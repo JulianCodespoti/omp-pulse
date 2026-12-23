@@ -186,6 +186,7 @@ export interface SessionState {
   steeringMode?: "all" | "one-at-a-time" | null;
   followUpMode?: "all" | "one-at-a-time" | null;
   interruptMode?: "immediate" | "wait" | null;
+  isDesktop?: boolean;
   settingsReadOnly?: boolean;
   autoCompactionEnabled?: boolean;
   // Not emitted by current daemon get_state but accepted via set_auto_retry;
@@ -241,6 +242,8 @@ export interface FilesResponse {
 // src/server/http.rs:1091  json!({ "ok": true, "name": ..., "path": rel, "size": meta.len(), "mtime": ..., "binary": binary, "truncated": meta.len() > MAX_FILE_READ })
 // src/server/http.rs:1101  out["content"] = json!(String::from_utf8_lossy(&buf))  — only when !binary
 export interface FileContent {
+  /** The daemon refuses a save: a file outside the chat's folder, or one of the chat's own saved files. */
+  readOnly?: boolean;
   name?: string;
   path?: string;
   size: number;

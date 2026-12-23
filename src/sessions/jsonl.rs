@@ -11,37 +11,41 @@ pub mod slim;
 pub mod usage;
 
 pub(crate) mod ask_form;
+mod continuation;
 mod listing;
 mod page;
 mod refile;
 pub(crate) mod resume;
 mod tail;
 mod tree;
+mod turn_work;
 mod turns;
 
 use page::*;
 use tail::*;
 
+pub use continuation::{goes_on_from, link_copies, moved_to, newest_copy, session_id};
 pub use listing::{
     DIRECTOR_SESSION_DIR, director_session_dir, is_director_session, latest_director_session,
     list_sessions,
 };
-pub(crate) use page::{RecentLines, pending_tool_approval};
-pub use page::{read_backward, read_forward, read_tool_result_output};
+pub use page::{LineEdge, read_backward, read_forward, read_tool_result_output, resolve_offset};
+pub(crate) use page::{RecentLines, bytes_before, pending_tool_approval};
 pub use refile::{
     RefileReport, RefileSkip, project_session_dir, refile_root_sessions, stranded_root_sessions,
 };
 pub use tail::{
-    AskQuestion, PendingAsk, last_model, last_snippet, last_user_message_ms, pending_ask,
-    session_metadata, turn_left_open,
+    AskQuestion, PendingAsk, TurnEnd, last_model, last_snippet, last_user_message_ms,
+    newest_turn_made_something, pending_ask, session_metadata, turn_end,
 };
 pub(crate) use tree::ActiveLeafSelection;
 pub use tree::{TreeRow, TurnStats, read_tree};
+pub use turn_work::{CallRun, TurnWork, call_runs, entry_ms, read_turn_work};
 pub use turns::{Subagent, UserTurns, read_subagents, read_user_turns};
 
 use serde_json::Value;
 use std::fs;
-use std::io::Read;
+use std::io::{BufRead, Read};
 use std::path::Path;
 
 /// Header region fields parsed from the first 4 KiB of a session file.
@@ -49,6 +53,8 @@ use std::path::Path;
 pub struct SessionHeader {
     pub id: Option<String>,
     pub parent_session: Option<String>,
+    /// The id of the session this file goes on with (see `continuation`).
+    pub continuation_of: Option<String>,
     pub title: Option<String>,
     pub cwd: Option<String>,
     chrome: bool,
@@ -152,6 +158,9 @@ pub struct SessionMetadata {
     /// Epoch ms of the newest visible entry: real conversational activity,
     /// unlike the file mtime that exit bookkeeping bumps.
     pub active_at: Option<f64>,
+    /// The newest conversation message is a reply that calls no tool, so
+    /// nothing in the file says the agent goes on.
+    pub is_answered: bool,
 }
 
 /// The pending approval a session file records, without its command or reason.
@@ -168,6 +177,8 @@ pub struct PendingToolApproval {
 
 /// Bytes of header region examined by `parse_header` (matches server.ts:4096).
 const HEADER_BYTES: u64 = 4096;
+/// Longest `session` line `parse_header` still reads to its end.
+const HEADER_LINE_MAX: u64 = 256 * 1024;
 /// Max bytes read per backward-window growth step (matches server.ts HISTORY_CHUNK).
 const BACKWARD_CHUNK: u64 = 256 * 1024;
 
@@ -181,20 +192,36 @@ fn count_newlines(s: &[u8]) -> usize {
 /// `type:"session"` entry's `id`/`cwd`. Blank, torn, or non-object lines are
 /// skipped. Any read failure yields the default header.
 pub fn parse_header(path: &Path) -> SessionHeader {
-    let f = match fs::File::open(path) {
-        Ok(f) => f,
-        Err(_) => return SessionHeader::default(),
+    let Ok(mut file) = fs::File::open(path) else {
+        return SessionHeader::default();
     };
     let mut buf = Vec::with_capacity(HEADER_BYTES as usize);
-    if f.take(HEADER_BYTES).read_to_end(&mut buf).is_err() {
+    let region = file.by_ref().take(HEADER_BYTES).read_to_end(&mut buf);
+    if region.is_err() {
         return SessionHeader::default();
     }
+    let header = header_fields(&buf);
+    // Nothing bounds a session line. Cut off, it had no id, and the chat could
+    // not be told from a file that is no session at all.
+    if header.id.is_none()
+        && buf.len() as u64 == HEADER_BYTES
+        && std::io::BufReader::new(file)
+            .take(HEADER_LINE_MAX)
+            .read_until(b'\n', &mut buf)
+            .is_ok()
+    {
+        return header_fields(&buf);
+    }
+    header
+}
+
+fn header_fields(region: &[u8]) -> SessionHeader {
     let mut out = SessionHeader::default();
     let mut first_title: Option<String> = None;
     let mut first_title_at: Option<f64> = None;
     let mut first_session_title: Option<String> = None;
     let mut title_change_at: Option<f64> = None;
-    for line in buf.split(|&b| b == b'\n') {
+    for line in region.split(|&b| b == b'\n') {
         let text = String::from_utf8_lossy(line);
         if text.trim().is_empty() {
             continue;
@@ -235,10 +262,9 @@ pub fn parse_header(path: &Path) -> SessionHeader {
             {
                 out.chrome = obj.get("origin").and_then(Value::as_str) == Some("chrome");
                 out.id = Some(i.to_string());
-                out.parent_session = obj
-                    .get("parentSession")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
+                let link = |key: &str| obj.get(key).and_then(Value::as_str).map(str::to_owned);
+                out.parent_session = link("parentSession");
+                out.continuation_of = link("continuationOf");
             }
             if out.cwd.is_none()
                 && let Some(c) = obj.get("cwd").and_then(|v| v.as_str())
@@ -284,6 +310,7 @@ pub fn first_prompt_title(path: &Path) -> Option<String> {
         // most header-region lines are bookkeeping.
         if !line.windows(6).any(|w| w == b"\"user\"")
             && !line.windows(13).any(|w| w == b"collab-prompt")
+            && !line.windows(15).any(|w| w == b"live-delegation")
         {
             continue;
         }

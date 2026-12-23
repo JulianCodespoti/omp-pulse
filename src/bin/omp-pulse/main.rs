@@ -5,10 +5,14 @@
 //! channels; exactly ONE router task consumes both, serializes each event to
 //! a frame string once, and fans it out via the [`WsHub`] — O(1) per client.
 
+#[cfg(test)]
+mod alert_tests;
 mod native_publish;
 mod plugin;
+mod setup;
 
-use std::io::Write;
+use std::collections::HashMap;
+use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,22 +22,37 @@ use tokio::sync::broadcast;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
+use omp_pulse::authority::interrupted::{self, Cause, Lost};
+use omp_pulse::authority::session_state::{SessionState, SourceIdentity, SourceKind, Turn};
 use omp_pulse::cli::{self, Cli, Command, ServeArgs, ServiceCommand};
 use omp_pulse::omp::child::ChildManager;
-use omp_pulse::paths;
+use omp_pulse::paths::{self, RuntimeInfo};
 use omp_pulse::server::assets;
 use omp_pulse::server::delta::DeltaEncoder;
-use omp_pulse::server::device_auth::{DeviceRegistry, DeviceRole};
+use omp_pulse::server::device_auth::DeviceRegistry;
 use omp_pulse::server::http::AppState;
-use omp_pulse::server::push::{self, Push};
+use omp_pulse::server::push::{self, Push, Run};
 use omp_pulse::server::ws::{Collapse, FrameText, WsHub};
-use omp_pulse::service::ServiceState;
+use omp_pulse::service;
 use omp_pulse::sessions::watcher::Watcher;
+use omp_pulse::tailscale;
 use omp_pulse::types::{ChildEvent, CliOverrides, Config, SharedConfig, WatchEvent};
 
 fn init_tracing() {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    use tracing_subscriber::Layer as _;
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::util::SubscriberInitExt as _;
+    let journal = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                // The service's log is a file or the journal, where colour
+                // codes are noise around every word.
+                .with_ansi(std::io::stdout().is_terminal())
+                .with_filter(journal),
+        )
+        .with(omp_pulse::telemetry::log_layer())
+        .init();
 }
 
 /// Runtime workers: `OMP_PULSE_WORKER_THREADS`, else at most 2. The default
@@ -55,29 +74,57 @@ fn worker_threads_from(env: Option<&str>, cores: usize) -> usize {
 }
 
 fn main() {
+    #[cfg(not(windows))]
     let cli = Cli::parse();
-    if matches!(&cli.command, Some(Command::NativePublish)) {
-        if let Err(error) = native_publish::run() {
+    #[cfg(windows)]
+    let cli = Cli::parse_from(omp_pulse::service::supervisor::arguments(
+        std::env::args_os(),
+    ));
+    let without_runtime = match &cli.command {
+        Some(Command::NativePublish) => Some(native_publish::run().map_err(str::to_owned)),
+        Some(Command::Service(cli::ServiceArgs {
+            command: ServiceCommand::Run(args),
+        })) => Some(setup::run_in_background(args)),
+        _ => None,
+    };
+    if let Some(result) = without_runtime {
+        if let Err(error) = result {
             eprintln!("omp-pulse error: {error}");
             std::process::exit(1);
         }
         return;
     }
-    tokio::runtime::Builder::new_multi_thread()
+    // `serve` starts a daemon with the state its caller chose. Every other
+    // command is about the Pulse this user already has.
+    if !matches!(cli.command, None | Some(Command::Serve(_)))
+        && let Some(dir) =
+            service::state_dir_in_use(service::registered().unwrap_or_default().as_ref())
+    {
+        // SAFETY: this is the only thread until the runtime below is built.
+        unsafe { std::env::set_var("OMP_PULSE_STATE_DIR", dir) };
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(worker_threads())
         .enable_all()
         .build()
-        .expect("build the tokio runtime")
-        .block_on(run(cli));
+        .expect("build the tokio runtime");
+    runtime.block_on(run(cli));
+    // Dropping it waits for whatever still blocks a thread. That is up to 20
+    // seconds for a push service that does not answer, and for good when the
+    // computer's display hangs: the daemon had stopped, and was not gone.
+    runtime.shutdown_timeout(STOP_TIMEOUT);
 }
+
+/// Longest that a daemon which has stopped waits for its last writes.
+const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
 async fn run(cli: Cli) {
     let result = match cli.command.unwrap_or(Command::Serve(ServeArgs::default())) {
         Command::Serve(args) => cmd_serve(args).await,
-        Command::Setup(args) => cmd_setup(args),
+        Command::Setup(args) => setup::setup(args),
         Command::DesktopControl(args) => cmd_desktop_control(args),
         Command::Plugin(args) => plugin::run(args),
-        Command::Pair(args) => cmd_pair(args),
+        Command::Pair(args) => setup::pair(args),
         Command::Doctor => cmd_doctor().await,
         Command::MigrateOwnerToken => cmd_migrate_owner_token(),
         Command::NativePublish => {
@@ -98,7 +145,7 @@ async fn run(cli: Cli) {
                 }
             }
         },
-        Command::Service(service) => cmd_service(service),
+        Command::Service(args) => setup::service(args),
         Command::PushTest(args) => cmd_push_test(args).await,
         Command::Version => cmd_version().await,
     };
@@ -248,163 +295,6 @@ fn write_token_file(path: &Path, token: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn request_pairing_code(
-    host: &str,
-    port: u16,
-    owner_token: &str,
-    role: DeviceRole,
-    name: Option<&str>,
-) -> Result<String, String> {
-    // The daemon is the registry's sole writer while running. Writing a code
-    // from this CLI process would miss its in-memory snapshot and can overwrite
-    // device revocations with an older copy of the registry.
-    let host = match host {
-        "0.0.0.0" => "127.0.0.1",
-        "::" | "[::]" => "[::1]",
-        other => other,
-    };
-    let authority = if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    };
-    let agent = ureq::Agent::config_builder()
-        .timeout_connect(Some(Duration::from_secs(3)))
-        .timeout_global(Some(Duration::from_secs(6)))
-        .build()
-        .new_agent();
-    let mut response = agent
-        .post(format!("http://{authority}/api/devices/pairing-codes"))
-        .header("Authorization", format!("Bearer {owner_token}"))
-        .send_json(serde_json::json!({ "role": role, "name": name }))
-        .map_err(|error| {
-            format!("cannot issue enrollment code; start the updated daemon first: {error}")
-        })?;
-    let body: serde_json::Value = response
-        .body_mut()
-        .read_json()
-        .map_err(|error| format!("invalid enrollment response: {error}"))?;
-    if body.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
-        return Err("the daemon did not issue an enrollment code".to_string());
-    }
-    body.get("code")
-        .and_then(serde_json::Value::as_str)
-        .filter(|code| !code.is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| "the daemon returned no enrollment code".to_string())
-}
-
-/// Role of the code `setup` prints. The person running setup pairs their own
-/// phone, and a `control` default left people unable to add a model provider
-/// or remove a lost device (both admin-only) without ever having heard of roles.
-const PAIRING_ROLE: DeviceRole = DeviceRole::Admin;
-
-fn cmd_setup(args: cli::SetupArgs) -> Result<(), String> {
-    init_tracing();
-    let paths = paths::Paths::resolve()?;
-    paths.ensure_dirs()?;
-    // The bind/port a user passes to `setup` are exactly the ones their phone
-    // will use, so they must flow into the config file AND into the enrollment
-    // URL printed below.
-    let overrides = CliOverrides {
-        bind: args.bind.clone(),
-        port: args.port,
-        ..Default::default()
-    };
-    let cfg: SharedConfig = Arc::new(Config::from_layers(&overrides)?);
-
-    // The owner credential is retained for desktop administration only. Setup
-    // never prints it; it prints a short-lived control enrollment code instead.
-    let owner_token = match current_token(&cfg) {
-        Some(token) => {
-            if !cfg.paths.token_file.exists() {
-                write_token_file(&cfg.paths.token_file, &token)?;
-            }
-            token
-        }
-        None => {
-            let token = cli::generate_token();
-            write_token_file(&cfg.paths.token_file, &token)?;
-            info!(path = %cfg.paths.token_file.display(), "generated a new desktop owner credential");
-            token
-        }
-    };
-    let devices = Arc::new(DeviceRegistry::open(&cfg.state_dir)?);
-    let (pairing_host, pairing_port, pairing_code) = match paths::read_runtime(&cfg.paths) {
-        Some(runtime) => {
-            let code = request_pairing_code(
-                &runtime.bind,
-                runtime.port,
-                &owner_token,
-                PAIRING_ROLE,
-                None,
-            )?;
-            (runtime.bind, runtime.port, code)
-        }
-        None => {
-            // First-time setup happens before serve opens the registry.
-            let code = devices.issue_pairing_code(PAIRING_ROLE, None)?.code;
-            (cfg.host.clone(), cfg.port, code)
-        }
-    };
-
-    let _push = Push::load_cli(Arc::clone(&cfg), Arc::clone(&devices))?;
-
-    // Config file: written once with commented defaults; never clobbers an
-    // existing one (re-running setup must be safe).
-    if cfg.paths.config_file.exists() {
-        info!(
-            path = %cfg.paths.config_file.display(),
-            "config file exists; leaving it unchanged"
-        );
-    } else {
-        if let Some(parent) = cfg.paths.config_file.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-        }
-        let content = omp_pulse::types::config_toml_with(args.bind.as_deref(), args.port);
-        std::fs::write(&cfg.paths.config_file, content)
-            .map_err(|e| format!("cannot write {}: {e}", cfg.paths.config_file.display()))?;
-        info!(
-            path = %cfg.paths.config_file.display(),
-            "wrote config file with commented defaults"
-        );
-    }
-
-    let extension_path = omp_pulse::omp::desktop::install_extension(&cfg)?;
-    info!(
-        path = %extension_path.display(),
-        "installed omp desktop-control extension"
-    );
-    // A skill or command of the same name that the user wrote is theirs to keep:
-    // the installer refuses it, and setup still completes.
-    match paths::omp_agent_dir(&cfg.home)
-        .and_then(|agent_dir| omp_pulse::plugins::skill::install(&agent_dir))
-    {
-        Ok(done) => info!(
-            path = %done.skill_dir.display(),
-            "installed the pulse-plugin omp skill and /pulse-plugin command"
-        ),
-        Err(e) => warn!(error = %e, "pulse-plugin omp skill not installed"),
-    }
-    println!("omp-pulse is configured.\n");
-    println!("Open this address on your phone, or scan the QR code below:\n");
-    let plan =
-        cli::plan_pairing_with_owner(&pairing_host, pairing_port, &owner_token, &pairing_code);
-    cli::print_pairing(&plan);
-    cli::print_pairing_role(PAIRING_ROLE);
-    println!("\nTo run it as a background service:");
-    println!(
-        "  omp-pulse service install --bind {} --port {}",
-        cfg.host, cfg.port
-    );
-    println!(
-        "\nThe enrollment code expires in five minutes and can be redeemed once. \
-         Then start the daemon with `omp-pulse serve`."
-    );
-    Ok(())
-}
-
 fn cmd_desktop_control(args: cli::DesktopControlArgs) -> Result<(), String> {
     match args.command {
         cli::DesktopControlCommand::Install => {
@@ -420,29 +310,6 @@ fn cmd_desktop_control(args: cli::DesktopControlArgs) -> Result<(), String> {
             Ok(())
         }
     }
-}
-
-fn cmd_pair(args: cli::PairArgs) -> Result<(), String> {
-    let cfg = Config::from_layers(&CliOverrides::default())?;
-    let owner_token = current_token(&cfg).ok_or_else(|| {
-        "no owner credential found: run `omp-pulse setup` first (or set OMP_PULSE_TOKEN)"
-            .to_string()
-    })?;
-    let role = args.role.parse::<DeviceRole>()?;
-    // Prefer the RUNNING daemon's address: pairing against the configured
-    // default would hand the phone a URL nothing is listening on whenever the
-    // daemon was started by a service unit with its own --bind.
-    let (host, port) = match paths::read_runtime(&cfg.paths) {
-        Some(rt) => (rt.bind, rt.port),
-        None => (cfg.host.clone(), cfg.port),
-    };
-    let pairing_code = request_pairing_code(&host, port, &owner_token, role, args.name.as_deref())?;
-    // The owner token stays in authenticated requests to the local daemon;
-    // the printed URL carries only the one-use enrollment code.
-    let plan = cli::plan_pairing_with_owner(&host, port, &owner_token, &pairing_code);
-    cli::print_pairing(&plan);
-    cli::print_pairing_role(role);
-    Ok(())
 }
 
 /// Explicitly rotate the desktop owner credential. This is intentionally a
@@ -487,48 +354,14 @@ fn cmd_migrate_owner_token() -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_service(service: cli::ServiceArgs) -> Result<(), String> {
-    match service.command {
-        ServiceCommand::Install { bind, port } => {
-            if !omp_pulse::service::supported() {
-                return Err(format!(
-                    "background service is not supported on this platform (manager: {})",
-                    omp_pulse::service::manager_name()
-                ));
-            }
-            // Defaults come from the resolved daemon config so the unit always
-            // matches what `serve` would do.
-            let cfg = Config::from_layers(&CliOverrides::default())?;
-            let bind = bind.unwrap_or(cfg.host);
-            let port = port.unwrap_or(cfg.port);
-            println!("{}", omp_pulse::service::install(&bind, port)?);
-        }
-        ServiceCommand::Uninstall => {
-            println!("{}", omp_pulse::service::uninstall()?);
-        }
-        ServiceCommand::Status => match omp_pulse::service::status()? {
-            ServiceState::NotInstalled => {
-                println!(
-                    "not installed (manager: {})",
-                    omp_pulse::service::manager_name()
-                );
-                println!("install with: omp-pulse service install");
-            }
-            ServiceState::Installed { running, detail } => {
-                println!(
-                    "installed (manager: {}): running = {running}; {detail}",
-                    omp_pulse::service::manager_name()
-                );
-            }
-        },
-    }
-    Ok(())
-}
-
 async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
     init_tracing();
     std::panic::set_hook(Box::new(|info| {
         eprintln!("panic: {info}");
+        omp_pulse::telemetry::record(
+            "panic",
+            || serde_json::json!({ "at": info.location().map(ToString::to_string) }),
+        );
     }));
 
     let overrides = args.overrides();
@@ -536,6 +369,23 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         Ok(cfg) => Arc::new(cfg),
         Err(e) => return Err(format!("config error: {e}")),
     };
+    let listener = claim(&cfg).await?;
+    let addr = listener
+        .local_addr()
+        .map_err(|e| format!("local_addr: {e}"))?;
+    // Publish where we actually are, so `omp-pulse doctor` and `omp-pulse pair`
+    // work for a daemon started by a service unit with flags they cannot see.
+    paths::write_runtime(
+        &cfg.paths,
+        &RuntimeInfo {
+            bind: addr.ip().to_string(),
+            port: addr.port(),
+            pid: std::process::id(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            build: assets::build_id().to_string(),
+        },
+    );
+    omp_pulse::telemetry::init(&cfg.state_dir);
     // Developer override: serve the web app from a live directory instead of
     // the embedded copy (http.rs reads through `assets::read`, which consults
     // this), so UI iteration needs no rebuild.
@@ -639,13 +489,17 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
     );
     // Push needs the VAPID keys to sign anything; without them the feature is
     // dead, so treat a load failure as fatal with a clear message.
-    let push = match Push::load(cfg.clone(), Arc::clone(&devices)) {
+    let push = match Push::load(cfg.clone(), Arc::clone(&devices), push::idle_time) {
         Ok(push) => push,
         Err(e) => {
             error!(error = %e, "push init failed; aborting startup");
             return Err(e);
         }
     };
+
+    // Before the router starts, so that none it has yet to hear of can be taken
+    // for an old one.
+    push.take_over();
 
     // Dictation. Construction never fails and never loads a model: the sidecar
     // starts on the first recording and the reaper gives its ~1 GiB back when
@@ -669,14 +523,11 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         Arc::new(omp_pulse::authority::session_state::SessionStateRegistry::default());
     // Turns the previous daemon's children were running when it died: each is
     // shown as interrupted until a new turn starts or the user dismisses it,
-    // and announced once. Before the router starts, so no new turn can race it.
-    for session in omp_pulse::authority::interrupted::init(&cfg.state_dir) {
-        info!(session = %session, "turn cut off by the last shutdown");
-        notify_interrupted(
-            &push,
-            &session,
-            omp_pulse::authority::interrupted::Cause::Restart,
-        );
+    // and announced once. So is background work that died with one that was
+    // killed. Before the router starts, so no new turn can race it.
+    for (session, lost) in interrupted::init(&cfg.state_dir) {
+        info!(session = %session, ?lost, "cut off by the last shutdown");
+        notify_interrupted(&push, &session, Cause::Restart, lost);
     }
     let state = Arc::new(AppState {
         cfg: cfg.clone(),
@@ -693,7 +544,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         // `tailscale serve status --json` and `/api/status` is polled. A daemon
         // that gains a front door later is one restart from advertising it —
         // the same lifetime as the bind address it is published beside.
-        https_origin: cli::detect_front_door(&cfg.host, cfg.port),
+        https_origin: tailscale::front_door(&cfg.host, cfg.port),
         saved_images: omp_pulse::server::saved_images::SavedImages::new(
             &cfg.state_dir,
             cfg.saved_images.clone(),
@@ -703,6 +554,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
     let app = omp_pulse::server::http::router(Arc::clone(&state));
     omp_pulse::server::http::spawn_export_sweeper(&cfg.state_dir);
     omp_pulse::server::http::spawn_admin_warmup(Arc::clone(&state));
+    omp_pulse::server::http::spawn_telemetry_sampler(Arc::clone(&state));
 
     tokio::spawn(supervise_router(
         Arc::clone(&children),
@@ -722,16 +574,6 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         warn!(%error, "desktop link unavailable");
     }
 
-    // Bind the resolved host. Desktop omp processes dial the separate loopback
-    // link listener started above (`desktop::serve`), which always binds
-    // 127.0.0.1 regardless of `--bind`.
-    let listener = match tokio::net::TcpListener::bind((cfg.host.as_str(), cfg.port)).await {
-        Ok(l) => l,
-        Err(e) => {
-            error!(host = %cfg.host, port = cfg.port, error = %e, "bind failed");
-            return Err(format!("bind {}:{} failed: {e}", cfg.host, cfg.port));
-        }
-    };
     // Warm the default listing only once the socket is accepting: see
     // `index::warm_default` for why this must never delay the bind.
     {
@@ -742,9 +584,6 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
             }
         });
     }
-    let addr = listener
-        .local_addr()
-        .map_err(|e| format!("local_addr: {e}"))?;
     state.children.set_director_loopback(addr);
     // Loopback verdict from the ACTUAL bound address, never the configured
     // string, so the log cannot diverge from what the listener accepted.
@@ -779,35 +618,6 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         );
     }
     info!("listening on http://{addr}");
-    // Two daemons sharing one state dir is a misconfiguration, not a feature:
-    // they would fight over the token file, the push store and the desktop
-    // link endpoint, and whichever wrote last would own the descriptor that
-    // `doctor` and `pair` trust. Say so plainly rather than letting the symptoms
-    // later as "my phone paired with the wrong instance".
-    if let Some(other) = paths::read_runtime(&cfg.paths)
-        && other.pid != std::process::id()
-    {
-        warn!(
-            other_pid = other.pid,
-            other_bind = %format!("{}:{}", other.bind, other.port),
-            state_dir = %cfg.paths.state_dir.display(),
-            "another omp-pulse is already running against this state directory; \
-             they will contend for the token, push store and desktop link endpoint. Use a \
-             separate OMP_PULSE_STATE_DIR per instance."
-        );
-    }
-    // Publish where we actually are, so `omp-pulse doctor` and `omp-pulse pair`
-    // work for a daemon started by a service unit with flags they cannot see.
-    paths::write_runtime(
-        &cfg.paths,
-        &paths::RuntimeInfo {
-            bind: addr.ip().to_string(),
-            port: addr.port(),
-            pid: std::process::id(),
-            version: env!("CARGO_PKG_VERSION").to_string(),
-            build: assets::build_id().to_string(),
-        },
-    );
 
     // Live frames are 100-200 B. With Nagle on, a frame written while the last
     // one is unacknowledged waits for that ACK (up to ~40 ms with delayed ACKs
@@ -826,74 +636,78 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         }
         _ = shutdown_signal() => {
             info!("shutdown signal received; killing children");
+            // Before the agents go, as it is not the user who ends their turns.
+            if let Some(journal) = interrupted::journal() {
+                journal.close();
+            }
+            push.close();
             children.shutdown().await;
             asr.shutdown().await;
+            push.closed().await;
         }
     }
     omp_pulse::omp::desktop::clear_endpoint(&cfg.state_dir);
     paths::clear_runtime(&cfg.paths);
     info!("omp-pulse stopped");
+    omp_pulse::telemetry::flush();
     Ok(())
 }
 
-/// Best-effort `needs_input` push for a child `extension_ui_request` event:
-/// only blocking dialogs (`ui_dialog::BLOCKING_METHODS`, `ask` included)
-/// warrant a push; setWidget/notify/setStatus/setTitle/... are
-/// fire-and-forget UI pushes, not questions. The body is the question itself
-/// (`ui_dialog::question_text`), never the method name: every such request
-/// carries `method`, so trying it first made every push read "confirm". The
-// The debounce and 120-char cap live in `push::maybe_push_needs_input`.
-// The dialog's id travels as the payload's optional `reqId` so a
-// notification tap can land on the exact question.
-fn maybe_push_needs_input(push: &Arc<Push>, session: &str, event: &serde_json::Value) {
-    use omp_pulse::omp::ui_dialog;
-    if !ui_dialog::is_blocking(event.get("method").and_then(|m| m.as_str())) {
-        return;
+/// Take the port, and with it the state folder, before anything that another
+/// daemon shares is touched.
+///
+/// WHY FIRST: this used to come last. A second Pulse had by then withdrawn the
+/// questions on people's phones, reported running turns as cut off and written
+/// its own address into the desktop link's descriptor, and only then found the
+/// port taken. The daemon that was running never writes that descriptor again,
+/// so terminal chats opened later did not link until it restarted.
+async fn claim(cfg: &Config) -> Result<tokio::net::TcpListener, String> {
+    // Looked at before the bind, or the answer could be our own listener's.
+    // The connection tells a daemon from a leftover file whose process number
+    // something else has by now.
+    let other = match paths::read_runtime(&cfg.paths) {
+        Some(daemon) => {
+            let address = cli::local_authority(&daemon.bind, daemon.port);
+            let connect = tokio::net::TcpStream::connect(&address);
+            let answered = tokio::time::timeout(Duration::from_secs(2), connect).await;
+            matches!(answered, Ok(Ok(_))).then_some((daemon.pid, address))
+        }
+        None => None,
+    };
+    if let Some((pid, address)) = other {
+        // On another port too: both would write the pairings, the push store
+        // and the desktop link's address, and `pair` would reach either one.
+        return Err(format!(
+            "Pulse is already running on {address} (process {pid}), with its state in {}. \
+             Nothing was changed.\n\
+             To run a second one, give it a folder and a port of its own:\n  \
+             omp-pulse serve --state-dir DIR --port PORT",
+            cfg.state_dir.display()
+        ));
     }
-    let body = ui_dialog::question_text(event).unwrap_or_else(|| "agent needs your input".into());
-    let quick_actions = ui_dialog::quick_actions(event);
-    push::maybe_push_needs_input_with_actions(
-        push,
-        session,
-        &body,
-        extension_req_id(event),
-        quick_actions,
-    );
+    let bound = tokio::net::TcpListener::bind((cfg.host.as_str(), cfg.port)).await;
+    bound.map_err(|e| {
+        error!(host = %cfg.host, port = cfg.port, error = %e, "bind failed");
+        omp_pulse::setup::probe(&cfg.host, cfg.port)
+            .obstacle(&cfg.host, cfg.port, "omp-pulse serve")
+            .unwrap_or_else(|| format!("cannot listen on {}:{}: {e}", cfg.host, cfg.port))
+    })
 }
 
-/// The one notification for a turn that was cut off. It goes out as
-/// `agent_end`, the kind the phone already treats as "this turn is over":
-/// it clears the live working notification and offers Reply, and the user
-/// asked to be notified on turn ends only. Nothing is resent; the chat offers
-/// Continue.
-fn notify_interrupted(
-    push: &Arc<Push>,
-    session: &str,
-    cause: omp_pulse::authority::interrupted::Cause,
-) {
+/// The one notification for a turn that was cut off, or for background work
+/// that an agent waited for in vain. It goes out as `agent_end`, the kind the
+/// phone already treats as "this turn is over": it clears the live working
+/// notification and offers Reply, and the user asked to be notified on turn
+/// ends only. Nothing is resent; the chat offers Continue for a turn.
+fn notify_interrupted(push: &Arc<Push>, session: &str, cause: Cause, lost: Lost) {
     let push = Arc::clone(push);
     let title = push::session_title(session);
-    // A partial reply the dead turn noted must not become a later turn's body.
-    push::take_assistant_text(session);
-    let body = omp_pulse::authority::interrupted::notice(cause).to_string();
+    let body = interrupted::notice(cause, lost);
     let session = session.to_string();
     tokio::spawn(async move {
-        push.notify(&session, &title, &body, push::KIND_AGENT_END)
+        push.notify(&session, &title, body, push::KIND_AGENT_END)
             .await;
     });
-}
-
-/// The child's `extension_ui_request` id is a 16-hex-char snowflake STRING on
-/// the wire (rpc-types.ts `Snowflake`), but the push contract carries a
-/// numeric `reqId` — parse it here so a tap can land on the exact dialog.
-/// `None` when the id is not numeric (the payload field is optional).
-fn extension_req_id(event: &serde_json::Value) -> Option<u64> {
-    let id = event.get("id")?.as_str()?;
-    if id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
-        u64::from_str_radix(id, 16).ok()
-    } else {
-        id.parse().ok()
-    }
 }
 
 /// Tail kept from each text block of a `tool_execution_update`'s partial
@@ -956,6 +770,9 @@ fn clone_without_wire_bloat(
                 if !omp_pulse::sessions::jsonl::slim::UNREAD_DETAILS_KEYS.contains(&dk.as_str()) {
                     slim_details.insert(dk.clone(), dv.clone());
                 }
+            }
+            for (dk, dv) in omp_pulse::sessions::jsonl::slim::kept_from_trace(details) {
+                slim_details.insert(dk.to_string(), dv);
             }
             out.insert(k.clone(), serde_json::Value::Object(slim_details));
             continue;
@@ -1093,6 +910,7 @@ fn handle_child_event(
             {
                 // An idle child moved to another chat (retarget): like a
                 // planned stop, this chat is simply no longer held.
+                push.owner_gone(&session, &source.identity);
                 if state
                     .session_states
                     .release_source(&session, &source.identity)
@@ -1100,6 +918,8 @@ fn handle_child_event(
                     hub.forget_stream(&session);
                     omp_pulse::authority::activity::publish_idle(&session);
                 }
+                // A turn that moved with it ends in the other chat, never here.
+                clear_journal(state, &session);
                 omp_pulse::sessions::index::trigger_refresh(state);
                 return;
             }
@@ -1117,8 +937,29 @@ fn handle_child_event(
                     // the cached listing and open chat still need its count.
                     publish_roster_projection(state, &session);
                 }
+                // The same goes for the alerts and the turn journal. The page
+                // that a phone loaded at that moment shows how the turn stands,
+                // and tells nobody: the end of the turn was dropped, its alert
+                // with it, and the next daemon called the turn cut off.
+                let current = state.session_states.source_snapshot(&session);
+                if current.is_some_and(|current| current.identity == source.identity) {
+                    push.observe(&session, &source.identity, &event, || {
+                        open_questions(state, &session, source.identity.kind)
+                    });
+                    let stands = state.session_states.current(&session);
+                    keep_journal(push, &session, &source.identity, &event, stands.as_ref());
+                }
                 return;
             };
+            omp_pulse::telemetry::omp_event(
+                &session,
+                match source.identity.kind {
+                    omp_pulse::authority::session_state::SourceKind::Desktop => "laptop",
+                    omp_pulse::authority::session_state::SourceKind::Child => "pulse",
+                },
+                hub.client_count(&session),
+                &event,
+            );
             let lost = event.get("bridgeLost").and_then(serde_json::Value::as_bool) == Some(true);
             if lost {
                 if event
@@ -1180,151 +1021,30 @@ fn handle_child_event(
                 delta.reset_session(&session);
             }
             omp_pulse::authority::activity::observe(&session, &event);
-            // The turn journal follows the authority's turn: a turn the
-            // daemon's own child starts is in flight until the record goes
-            // idle, so a kill in between leaves it to be found at startup.
-            if let Some(journal) = omp_pulse::authority::interrupted::journal() {
-                if event.get("type").and_then(serde_json::Value::as_str) == Some("agent_start") {
-                    journal.started(
-                        &session,
-                        omp_pulse::authority::activity::now_ms(),
-                        source.identity.kind
-                            == omp_pulse::authority::session_state::SourceKind::Child,
-                    );
-                } else if authority.as_ref().map(|a| a.turn)
-                    == Some(omp_pulse::authority::session_state::Turn::Idle)
-                {
-                    journal.settled(&session);
-                }
-            }
+            push.observe(&session, &source.identity, &event, || {
+                open_questions(state, &session, source.identity.kind)
+            });
+            keep_journal(
+                push,
+                &session,
+                &source.identity,
+                &event,
+                authority.as_deref(),
+            );
             // Neither owner activity nor a roster count change requires new
             // transcript bytes. Also invalidate the HTTP cache with no phone
-            // watching, so the next listing has the current count.
+            // watching, so the next listing has the current count. A message
+            // inside the turn only moves the row's preview.
+            let kind = event.get("type").and_then(|t| t.as_str()).unwrap_or("");
             if roster_changed
-                || event.get("type").and_then(|t| t.as_str()).is_some_and(|t| {
-                    matches!(
-                        t,
-                        "agent_start"
-                            | "agent_end"
-                            | "message_start"
-                            | "message_end"
-                            | "prompt_result"
-                            | "session_settled"
-                    )
-                })
+                || matches!(
+                    kind,
+                    "agent_start" | "agent_end" | "prompt_result" | "session_settled"
+                )
             {
                 omp_pulse::sessions::index::trigger_refresh(state);
-            }
-            match event.get("type").and_then(|t| t.as_str()) {
-                Some("agent_end") => {
-                    let is_terminal = event
-                        .get("isTerminal")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(true)
-                        && event.get("bridgeLost").and_then(serde_json::Value::as_bool)
-                            != Some(true);
-                    // conversation as done. Intermediate tool-loop iterations
-                    // have isTerminal:false — the "numerous requests" case
-                    // the user asked not to be notified for.
-                    tracing::info!(session=%session, clients=hub.client_count(&session), is_terminal, "agent_end seen");
-                    // INVARIANT: a terminal turn always notifies, even while the
-                    // app is foregrounded. Previous versions suppressed this
-                    // when a client was attached to the session (`has_headroom`,
-                    // then `client_count > 0`, then a `watching` flag) — which
-                    // made the buzz unreliable exactly when it was wanted: a
-                    // quick background after sending raced the flag flip, and
-                    // the user asked for "notify whether or not im in the
-                    // app". Nothing may be reintroduced here without that
-                    // decision changing.
-                    if is_terminal {
-                        // The turn's dialogs are gone; the next turn's first
-                        // question must buzz.
-                        push::rearm_needs_input(&session);
-                        if push::turn_was_aborted(
-                            &session,
-                            Some(&source.identity),
-                            event.get("commandId").and_then(serde_json::Value::as_str),
-                            event.get("stopReason").and_then(serde_json::Value::as_str),
-                        ) {
-                            push::take_assistant_text(&session);
-                        } else if push::take_turn_failed(&session) {
-                            // The failed-turn marker was consumed; prompt_failed
-                            // owns the buzz.
-                        } else {
-                            let push = Arc::clone(push);
-                            let title = push::session_title(&session);
-                            // Say what it actually replied. Falls back only
-                            // when the turn produced no readable text at all.
-                            let body = push::take_assistant_text(&session)
-                                .unwrap_or_else(|| "agent finished".to_string());
-                            tokio::spawn(async move {
-                                // Skip buzzing the phone for a desktop-owned turn if the user is
-                                // actively typing/mousing at the computer right now.
-                                if omp_pulse::omp::desktop::live_pid(&session).is_some()
-                                    && push::desktop_user_recently_active().await
-                                {
-                                    return;
-                                }
-                                push.notify(&session, &title, &body, push::KIND_AGENT_END)
-                                    .await;
-                            });
-                        }
-                    }
-                }
-                Some("agent_start") => {
-                    // A new run supersedes any un-consumed failure marker (a
-                    // run that died between message_end and agent_end): this
-                    // run's completion must buzz normally.
-                    push::clear_turn_failed(&session);
-                    push::clear_turn_aborted(&session);
-                }
-                Some("message_end") => {
-                    // stopReason "error" is the wire signal for a failed or
-                    // refused turn (the PWA renders it as the red stop chip).
-                    // Record it as the turn's failure marker; the alert itself
-                    // was disabled per user preference, so `prompt_failed`
-                    // pushes nothing and only the marker survives, consumed by
-                    // the `agent_end` that follows.
-                    let message = event.get("message");
-                    let stop = message
-                        .and_then(|m| m.get("stopReason"))
-                        .and_then(|s| s.as_str());
-                    let failed = stop == Some("error");
-                    if failed {
-                        push::note_turn_failed(&session);
-                        // Notify-only-on-agent-end: the prompt_failed alert is
-                        // disabled per user preference, so a failed turn keeps
-                        // only the marker the `agent_end` consumes.
-                        push::take_assistant_text(&session);
-                    } else if stop == Some("aborted") {
-                        push::clear_turn_failed(&session);
-                        push::note_turn_aborted(
-                            &session,
-                            Some(&source.identity),
-                            event.get("commandId").and_then(serde_json::Value::as_str),
-                        );
-                        push::take_assistant_text(&session);
-                    } else if stop.is_some() {
-                        // An assistant message that ended cleanly (or was
-                        // aborted) supersedes a failure marker; a USER
-                        // message_end carries no stopReason and must not
-                        // disturb the marker of the turn still settling.
-                        push::clear_turn_failed(&session);
-                        if let Some(text) = message.and_then(push::summarise_assistant) {
-                            push::note_assistant_text(&session, text);
-                        }
-                    }
-                }
-                Some("extension_ui_request") => {
-                    // A cancel resolves a dialog: omp's own (abort, timeout)
-                    // or the daemon's when a client answered it.
-                    if event.get("method").and_then(serde_json::Value::as_str) == Some("cancel") {
-                        push::rearm_needs_input(&session);
-                    } else {
-                        maybe_push_needs_input(push, &session, &event);
-                    }
-                }
-                _ => {}
+            } else if matches!(kind, "message_start" | "message_end") {
+                omp_pulse::sessions::index::trigger_growth_refresh(state);
             }
         }
         ChildEvent::BashResult {
@@ -1373,6 +1093,32 @@ fn handle_child_event(
             let out = delta.encode_plain(hub, &session, frame, Collapse::None);
             hub.broadcast_frame(&session, out);
         }
+        // Says only where to look, so the sender need not own the original:
+        // another omp does.
+        ChildEvent::Continued {
+            session,
+            file,
+            writer,
+            moved,
+        } => {
+            omp_pulse::server::http::chat_goes_on(state, &session, &file);
+            let message = if moved {
+                "This chat moved to another folder."
+            } else if writer.is_some() {
+                "This chat was open in another omp, so your message continued in a copy."
+            } else {
+                "This chat went on in a copy that is open on your computer."
+            };
+            let frame = serde_json::json!({"type": "event", "event": {
+                "type": "session_follow",
+                "sessionPath": file,
+                "reason": "continued",
+                "message": message,
+            }});
+            let out = delta.encode_plain(hub, &session, frame.to_string().into(), Collapse::None);
+            hub.broadcast_frame(&session, out);
+            omp_pulse::sessions::index::trigger_refresh(state);
+        }
         ChildEvent::Exited {
             session,
             message,
@@ -1394,9 +1140,14 @@ fn handle_child_event(
                 .session_states
                 .retire_source(&session, &source.identity)
             {
+                // What it was saying goes with it: a client whose queue
+                // overflowed later would be sent it again, as still written.
+                hub.forget_stream(&session);
                 publish_roster_projection(state, &session);
             }
+            push.owner_gone(&session, &source.identity);
             if !accepted {
+                clear_journal(state, &session);
                 return;
             }
             if !session.is_empty() {
@@ -1404,15 +1155,13 @@ fn handle_child_event(
                 omp_pulse::authority::activity::end(&session);
                 // Notify-only-on-agent-end: child_died pushes are disabled per
                 // user preference. A turn the death cut off is the exception:
-                // it is a turn ending, so it says so once, as one.
-                if omp_pulse::authority::interrupted::journal().is_some_and(|journal| {
-                    journal.agent_exited(&session, omp_pulse::authority::activity::now_ms())
-                }) {
-                    notify_interrupted(
-                        push,
-                        &session,
-                        omp_pulse::authority::interrupted::Cause::Exited,
-                    );
+                // it is a turn ending, so it says so once, as one. So is
+                // background work that would have woken the agent.
+                let now = omp_pulse::authority::activity::now_ms();
+                if let Some(lost) =
+                    interrupted::journal().and_then(|journal| journal.agent_exited(&session, now))
+                {
+                    notify_interrupted(push, &session, Cause::Exited, lost);
                     omp_pulse::sessions::index::trigger_refresh(state);
                 }
             }
@@ -1438,6 +1187,7 @@ fn handle_child_event(
             if session.is_empty() {
                 return;
             }
+            push.owner_gone(&session, &source.identity);
             tracing::debug!(%session, %why, "child stopped as planned");
             if state
                 .session_states
@@ -1447,8 +1197,88 @@ fn handle_child_event(
                 omp_pulse::authority::activity::publish_idle(&session);
                 omp_pulse::sessions::index::trigger_refresh(state);
             }
+            clear_journal(state, &session);
         }
     }
+}
+
+/// Write down what would be lost if the daemon were killed now, for the next one
+/// to find. A turn that the daemon's own child starts is in flight until the
+/// authority record (`stands`) goes idle. Background work that an agent waits
+/// for is what `push` would tell of, which has heard `event` by now.
+fn keep_journal(
+    push: &Push,
+    session: &str,
+    owner: &SourceIdentity,
+    event: &serde_json::Value,
+    stands: Option<&SessionState>,
+) {
+    let Some(journal) = interrupted::journal() else {
+        return;
+    };
+    let kind = event.get("type").and_then(serde_json::Value::as_str);
+    if kind == Some("agent_start") {
+        let now = omp_pulse::authority::activity::now_ms();
+        journal.started(session, now, owner.kind == SourceKind::Child);
+    } else if stands.is_some_and(|stands| stands.turn == Turn::Idle) {
+        journal.settled(session);
+    }
+    if let Some("agent_start" | "agent_end" | "prompt_result" | "session_settled") = kind {
+        journal.waits(session, push.would_miss_work(session));
+    }
+}
+
+/// An agent has left `session` for good, and nothing of it was cut off. What is
+/// written down there now may be about another one that has come since.
+fn clear_journal(state: &AppState, session: &str) {
+    if state.session_states.source_snapshot(session).is_none()
+        && let Some(journal) = interrupted::journal()
+    {
+        journal.released(session);
+    }
+}
+
+/// The questions the owner of `session` is asking.
+fn open_questions(state: &AppState, session: &str, owner: SourceKind) -> Vec<serde_json::Value> {
+    match owner {
+        SourceKind::Child => state.children.pending_ui_requests(session),
+        SourceKind::Desktop => omp_pulse::omp::desktop::stored_dialogs(session),
+    }
+}
+
+/// Every chat with an open question, who runs it and what it is asking.
+fn chats_asking(state: &AppState) -> Vec<(String, SourceIdentity, Vec<serde_json::Value>)> {
+    let mut sessions = state.children.sessions_awaiting_ui();
+    sessions.extend(omp_pulse::omp::desktop::sessions_awaiting_dialog());
+    sessions
+        .into_iter()
+        .filter_map(|session| {
+            let owner = state.session_states.source_snapshot(&session)?.identity;
+            let questions = open_questions(state, &session, owner.kind);
+            Some((session, owner, questions))
+        })
+        .collect()
+}
+
+/// How the runs of these chats stand, by the word of whoever runs them.
+fn runs_now(state: &AppState, chats: Vec<String>) -> HashMap<String, Run> {
+    use omp_pulse::omp::desktop;
+    let run = |chat: &str| {
+        if state.children.is_streaming(chat) || desktop::is_streaming(chat) {
+            Run::On
+        } else if state.children.awaits_work(chat) || desktop::awaits_work(chat) {
+            Run::Waiting
+        } else {
+            Run::Over
+        }
+    };
+    chats
+        .into_iter()
+        .map(|chat| {
+            let run = run(&chat);
+            (chat, run)
+        })
+        .collect()
 }
 
 fn publish_roster_projection(state: &Arc<AppState>, session: &str) {
@@ -1468,7 +1298,12 @@ fn handle_watch_event(
     state: &Arc<omp_pulse::server::http::AppState>,
 ) {
     match ev {
-        WatchEvent::Entries { session, entries } => {
+        WatchEvent::Entries {
+            session,
+            entries,
+            from,
+            to,
+        } => {
             // Entries are ALWAYS forwarded. Two narrower rules were tried and
             // both were wrong: suppressing them whenever a child exists, and
             // suppressing them while it streams. Either way the phone lost
@@ -1483,14 +1318,23 @@ fn handle_watch_event(
             // audience policy in `cmd_serve`), and per-client queues are byte-capped.
             // `Value::Array` moves the batch into the frame; `json!(entries)`
             // deep-cloned every entry (tool outputs included) just to print it.
+            omp_pulse::telemetry::record("tail", || {
+                serde_json::json!({
+                    "chat": omp_pulse::telemetry::chat_id(&session),
+                    "from": from,
+                    "to": to,
+                    "entries": entries.len(),
+                    "viewers": hub.client_count(&session),
+                })
+            });
             let frame = Arc::<str>::from(format!(
-                r#"{{"type":"entries","entries":{}}}"#,
+                r#"{{"type":"entries","from":{from},"to":{to},"entries":{}}}"#,
                 serde_json::Value::Array(entries)
             ));
             let out = delta.encode_plain(hub, &session, frame, Collapse::None);
             hub.broadcast_frame(&session, out);
             // File grew — the sessions list's snippet/mtime is stale.
-            omp_pulse::sessions::index::trigger_refresh(state);
+            omp_pulse::sessions::index::trigger_growth_refresh(state);
         }
         WatchEvent::Partial {
             session,
@@ -1521,6 +1365,9 @@ fn handle_watch_event(
     }
 }
 
+/// Time enough for the router to deal with what a lag has left it.
+const CATCH_UP: Duration = Duration::from_secs(10);
+
 /// The ONE serializer: consumes child + watcher events, serializes each to a
 /// frame string exactly once, and broadcasts it to the session's WS clients.
 async fn router_task(
@@ -1545,6 +1392,22 @@ async fn router_task(
                     omp_pulse::metrics::inc("router_lagged_child");
                     hub.forget_streams();
                     hub.resync_all("lagged");
+                    push.events_lost(&chats_asking(&state));
+                    // What is left in the channel comes first: it may hold the
+                    // end of a turn, and what the agent said in it.
+                    let (push, state) = (Arc::clone(&push), Arc::clone(&state));
+                    tokio::spawn(async move {
+                        tokio::time::sleep(CATCH_UP).await;
+                        let runs = runs_now(&state, push.open_runs());
+                        push.runs_are(&runs);
+                        // Or the next daemon would say that work ended with this
+                        // one which had long been done.
+                        if let Some(journal) = interrupted::journal() {
+                            for chat in runs.keys() {
+                                journal.waits(chat, push.would_miss_work(chat));
+                            }
+                        }
+                    });
                 }
                 Err(broadcast::error::RecvError::Closed) => {
                     info!("child event channel closed; router task ending");
@@ -1675,7 +1538,7 @@ mod tests {
     #[test]
     fn a_tool_result_reaches_the_phone_without_omps_execution_trace() {
         use serde_json::json;
-        let trace = json!({"history": [{"kind": "RunStart", "t_ns": 0}]});
+        let trace = json!({"status": 0, "history": [{"kind": "RunStart", "t_ns": 0}]});
         let content = json!([{"type": "text", "text": "7692c3ad  -\n"}]);
         let end = trim_for_wire(&json!({"type": "tool_execution_end", "toolName": "bash",
             "result": {"content": content, "details": {"timeoutSeconds": 300, "trace": trace}}}))
@@ -1683,6 +1546,7 @@ mod tests {
         assert!(end["result"]["details"].get("trace").is_none());
         assert_eq!(end["result"]["content"][0]["text"], "7692c3ad  -\n");
         assert_eq!(end["result"]["details"]["timeoutSeconds"], 300);
+        assert_eq!(end["result"]["details"]["exitCode"], 0);
 
         for kind in ["message_start", "message_end"] {
             let result = trim_for_wire(&json!({"type": kind, "message": {"role": "toolResult",

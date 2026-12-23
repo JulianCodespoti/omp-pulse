@@ -2,7 +2,10 @@
 //! controls, and file/managed-child branch and fork.
 
 use super::*;
-use crate::{omp::child::PhoneControl, sessions::jsonl};
+use crate::{
+    omp::child::{ChildManager, PhoneControl},
+    sessions::jsonl,
+};
 use axum::{Json, extract::State, http::StatusCode, response::Response};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
@@ -62,7 +65,6 @@ const ALLOWED_RPC_COMMANDS: &[&str] = &[
     "predict_word",
     "predict_word_feedback",
     "get_subagents",
-    "get_subagent_messages",
     "get_messages",
     "get_messages_page",
     "get_branch_messages",
@@ -177,6 +179,28 @@ const MUTATING_RPC_COMMANDS: &[&str] = &[
     "tree_label",
 ];
 
+/// RPC commands about the row a person touched, wherever its conversation went:
+/// its name, and copying it.
+const ROW_RPC_COMMANDS: &[&str] = &["set_session_name", "fork", "branch", "get_branch_messages"];
+
+/// The session file a command is for. Nothing falls into either meaning of "the
+/// chat" by default: a new command has to be placed here first.
+async fn chat_for(children: &ChildManager, cmd: &str, peek: bool, asked: &str) -> Option<Chat> {
+    Some(match cmd {
+        _ if ROW_RPC_COMMANDS.contains(&cmd) => Chat::row(asked),
+        // The header of the chat somebody has open.
+        "get_state" if peek => Chat::row(asked),
+        _ if MUTATING_RPC_COMMANDS.contains(&cmd) => Chat::act(children, asked).await,
+        "acknowledge_queue_recovery" | "abort_bash" | "set_subagent_subscription" => {
+            Chat::look(children, asked).await
+        }
+        _ if cmd.starts_with("get_") || cmd.starts_with("predict_word") => {
+            Chat::look(children, asked).await
+        }
+        _ => return None,
+    })
+}
+
 /// RPC commands that read a catalogue rather than session state, and can
 /// therefore be answered by a session-less child (see `catalogue_rpc`). Adding
 /// to this list is a claim that the answer does not depend on WHICH session
@@ -212,6 +236,39 @@ fn rpc_ownership_refusal(command: &str, path: WritePath) -> Option<Response> {
             ))
         }
         path => ownership_refusal(path),
+    }
+}
+
+/// Capability required on a linked desktop owner to execute an `/api/rpc`
+/// command directly inside that owner. Single source of truth used by both
+/// routing and the parity guardrail test.
+fn desktop_rpc_capability(cmd: &str) -> Option<&'static str> {
+    match cmd {
+        "get_available_commands" => Some("commands"),
+        "resume" => Some("resume"),
+        "abort_and_deliver_queue" => Some("abort_and_deliver_queue"),
+        "set_todos" => Some("set_todos"),
+        "abort_bash" => Some("abort_bash"),
+        "tree_label" => Some("tree_label"),
+        "tree_goto" => Some("tree_goto"),
+        "btw" | "btw_cancel" | "get_btw_history" => Some("btw"),
+        "goal" => Some("goal"),
+        "plan_mode" => Some("plan_mode"),
+        "set_steering_mode" | "set_follow_up_mode" | "set_interrupt_mode" | "set_auto_retry"
+        | "set_fast_mode" | "set_slow_mode" => Some("session_settings"),
+        "abort_retry" => Some("abort_retry"),
+        "abort_branch_summary" => Some("abort_branch_summary"),
+        "clear_context" => Some("clear_context"),
+        "get_model_picker" => Some("model_picker"),
+        "steer_subagent" | "cancel_subagent" => Some("agents"),
+        "get_session_stats"
+        | "get_available_thinking_levels"
+        | "get_last_assistant_text"
+        | "get_messages"
+        | "get_messages_page"
+        | "get_subagents"
+        | "set_subagent_subscription" => Some("session_queries"),
+        _ => None,
     }
 }
 
@@ -272,7 +329,7 @@ fn valid_cost_caps(params: &Value) -> bool {
 /// reads take no payload; mutation arguments are validated before dispatch.
 async fn phone_control_rpc(
     state: &Arc<AppState>,
-    session: &str,
+    chat: &Chat,
     control: PhoneControl,
     params: &Value,
 ) -> Response {
@@ -316,11 +373,7 @@ async fn phone_control_rpc(
             }
         }
     };
-    match state
-        .children
-        .phone_control(session, control, payload)
-        .await
-    {
+    match state.children.phone_control(chat, control, payload).await {
         Ok(data) => ok(json!({ "ok": true, "data": data })),
         Err(e) if owned_by_terminal(&e) => {
             ok(json!({ "ok": false, "error": e, "code": "session_owned_by_terminal" }))
@@ -403,6 +456,19 @@ async fn desktop_agent_follow_up_rpc(
 
 pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) -> Response {
     let body = body_value(body);
+    let operation = body
+        .get("command")
+        .and_then(Value::as_str)
+        .filter(|command| ALLOWED_RPC_COMMANDS.contains(command))
+        .map(str::to_owned);
+    let mut response = run_rpc(state, body).await;
+    if let Some(operation) = operation {
+        response.extensions_mut().insert(Operation(operation));
+    }
+    response
+}
+
+async fn run_rpc(state: Arc<AppState>, body: Value) -> Response {
     let Some(raw) = session_path_from_body(&body) else {
         return err("invalid session path");
     };
@@ -420,9 +486,22 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
         Some(Value::Object(_)) => body["params"].clone(),
         _ => json!({}),
     };
-    let Ok(session) = session_str(&path) else {
+    let Ok(asked) = session_str(&path) else {
         return err("invalid session path");
     };
+    // `peek`: a passive read (the chat header polls this on every open and
+    // every 30 s). It must never boot a ~400 MB child plus its MCP servers
+    // just to show a model name: that is what made merely browsing
+    // conversations from the phone cost a child each. A live child or owner
+    // still answers with full state; otherwise the file answers.
+    let peek = cmd == "get_state" && body.get("peek").and_then(Value::as_bool) == Some(true);
+    let Some(chat) = chat_for(&state.children, cmd, peek, &asked).await else {
+        return err("command not allowed");
+    };
+    let (session, path) = (chat.file().to_string(), PathBuf::from(chat.file()));
+    if crate::omp::desktop::live_pid(&session).is_some() {
+        state.children.lead_to_desktop(&chat);
+    }
     if cmd == "set_cost_caps" && !valid_cost_caps(&params) {
         return err_status(
             StatusCode::BAD_REQUEST,
@@ -460,13 +539,16 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
     // moment after one withdrew a message, so ownership gates must not apply.
     if matches!(cmd, "get_queue_recovery" | "acknowledge_queue_recovery") {
         let state_dir = state.cfg.state_dir.clone();
+        let working = state.children.working_file(&chat);
         let acknowledge = cmd == "acknowledge_queue_recovery";
         return match tokio::task::spawn_blocking(move || {
             if acknowledge {
                 let id = params.get("recoveryId").and_then(Value::as_str);
-                queue_recovery::acknowledge(&state_dir, &session, id.unwrap_or(""))
+                let id = id.unwrap_or("");
+                queue_recovery::acknowledge(&state_dir, &asked, id)?;
+                queue_recovery::acknowledge(&state_dir, &working, id)
             } else {
-                queue_recovery::replay(&state_dir, &session)
+                queue_recovery::replay(&state_dir, &asked, &working)
             }
         })
         .await
@@ -479,7 +561,7 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
     if matches!(cmd, "predict_word" | "predict_word_feedback") {
         // Autocomplete must NEVER boot a cold 280 MiB omp child just because the
         // user typed into an idle or desktop-owned chat. Only query an already-live child.
-        if !state.children.has_child(&session) {
+        if !state.children.has_agent(&chat) {
             return ok(json!({ "ok": true, "data": { "suggestion": Value::Null } }));
         }
     }
@@ -507,7 +589,7 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
             }
             WritePath::Refused(reason) => refusal_body(&reason),
             WritePath::Child => {
-                phone_control_rpc(&state, &session, PhoneControl::ModelSpeed, &params).await
+                phone_control_rpc(&state, &chat, PhoneControl::ModelSpeed, &params).await
             }
         };
     }
@@ -531,48 +613,68 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
     }
     // Discovery reflects extensions loaded in the linked TUI, not ones a
     // session-less child happened to load. Never pick one of several owners.
-    // Run controls and todo changes belong to that same writer.
-    let desktop_capability = match cmd {
-        "get_available_commands" => Some("commands"),
-        "resume" | "abort_and_deliver_queue" => Some(cmd),
-        "set_todos" => Some("set_todos"),
-        "abort_bash" => Some("abort_bash"),
-        "tree_label" => Some("tree_label"),
-        "tree_goto" => Some("tree_goto"),
-        _ => None,
-    };
+    // Run controls, side questions, goals, plan mode, settings, tree ops and
+    // live queries belong to that same writer.
+    if cmd == "tree_goto"
+        && let Err(message) = tree_move_payload(&params)
+    {
+        return err_status(StatusCode::BAD_REQUEST, message);
+    }
+    if cmd == "tree_label" {
+        if params
+            .get("entryId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .is_none()
+        {
+            return err_status(StatusCode::BAD_REQUEST, "entryId required");
+        }
+        let valid_label = match params.get("label") {
+            None | Some(Value::Null) => true,
+            Some(Value::String(label)) => label.chars().count() <= TREE_LABEL_MAX,
+            Some(_) => false,
+        };
+        if !valid_label {
+            return err_status(
+                StatusCode::BAD_REQUEST,
+                "label must be a short string or null",
+            );
+        }
+    }
+    if cmd == "plan_mode" && params.get("enabled").and_then(Value::as_bool).is_none() {
+        return err_status(StatusCode::BAD_REQUEST, "enabled must be true or false");
+    }
+    if cmd == "get_model_picker"
+        && params
+            .get("limit")
+            .is_some_and(|limit| !matches!(limit.as_u64(), Some(1..=200)))
+    {
+        return err("The model picker limit must be between 1 and 200.");
+    }
+    let desktop_capability = desktop_rpc_capability(cmd);
     if let Some(capability) = desktop_capability
         && let [owner] = crate::omp::desktop::owners(&session).as_slice()
-        && owner.has(capability)
     {
-        return match crate::omp::desktop::call(&session, owner.pid, cmd, params).await {
-            Ok(response) => ok(response),
-            Err(e) => err(&e),
-        };
+        if owner.has(capability) {
+            return match crate::omp::desktop::call(&session, owner.pid, cmd, params).await {
+                Ok(response) => ok(response),
+                Err(e) => err(&e),
+            };
+        }
+        if !CATALOGUE_RPC_COMMANDS.contains(&cmd) && cmd != "get_model_picker" {
+            return extension_outdated_body();
+        }
     }
     if cmd == "get_model_picker" {
-        // The desktop extension has no picker query API; an isolated child
-        // cannot answer contextual rows for that owner. Only its ordinary
-        // model catalogue is a truthful fallback.
+        // Only an owner without `model_picker` (foreign or outdated bridge)
+        // falls back to the ordinary model catalogue.
         if !matches!(
             session_authority(&state, &session).owner.kind.as_str(),
             "child" | "none"
         ) {
             return model_picker_unavailable();
         }
-        if params
-            .get("limit")
-            .is_some_and(|limit| !matches!(limit.as_u64(), Some(1..=200)))
-        {
-            return err("The model picker limit must be between 1 and 200.");
-        }
     }
-    // `peek`: a passive read (the chat header polls this on every open and
-    // every 30 s). It must never boot a ~400 MB child plus its MCP servers
-    // just to show a model name: that is what made merely browsing
-    // conversations from the phone cost a child each. A live child or owner
-    // still answers with full state; otherwise the file answers.
-    let peek = cmd == "get_state" && body.get("peek").and_then(Value::as_bool) == Some(true);
     // A foreign omp process owns the session: settings, rename and compaction
     // must use the desktop extension's real session API, never a second RPC child.
     if matches!(
@@ -637,9 +739,14 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
     // empty merely because the daemon has no child for the conversation.
     if matches!(cmd, "remove_queued_message" | "promote_queued_message") {
         let owner = write_path(&state, &session).await;
-        if let WritePath::Desktop(pid) = owner
-            && cmd == "remove_queued_message"
-        {
+        if let WritePath::Desktop(pid) = owner {
+            if cmd == "promote_queued_message"
+                && !crate::omp::desktop::owners(&session)
+                    .iter()
+                    .any(|o| o.pid == pid && o.has("promote_queued_message"))
+            {
+                return extension_outdated_body();
+            }
             return match crate::omp::desktop::call(&session, pid, cmd, params).await {
                 Ok(response) => ok(response),
                 Err(e) => err(&e),
@@ -648,7 +755,7 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
         if let Some(response) = rpc_ownership_refusal(cmd, owner) {
             return response;
         }
-        if !state.children.has_child(&session) {
+        if !state.children.has_agent(&chat) {
             let data = if cmd == "remove_queued_message" {
                 json!({ "removed": false })
             } else {
@@ -667,15 +774,14 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
                 .map(str::to_owned)
         {
             let children = Arc::clone(&state.children);
-            let removal_session = session.clone();
             return match queue_recovery::capture(
                 state.cfg.state_dir.clone(),
-                session,
+                children.working_file(&chat),
                 "message",
                 Some(item_id),
                 async move {
                     children
-                        .rpc(&removal_session, "remove_queued_message", params)
+                        .rpc(&chat, "remove_queued_message", params)
                         .await
                         .map(Some)
                 },
@@ -693,21 +799,21 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
         return response;
     }
     if let Some(control) = phone_control_for(cmd) {
-        return phone_control_rpc(&state, &session, control, &params).await;
+        return phone_control_rpc(&state, &chat, control, &params).await;
     }
     // Subagents live only in the running parent. Check after ownership so
     // desktop-owned sessions still receive the typed refusal, without
     // resuming a second writer just to control an agent it cannot own.
-    if matches!(cmd, "steer_subagent" | "cancel_subagent") && !state.children.has_child(&session) {
+    if matches!(cmd, "steer_subagent" | "cancel_subagent") && !state.children.has_agent(&chat) {
         return err("agent process not running");
     }
     // A retry backoff exists only inside a running child. After the ownership
     // gate (a desktop-owned session gets the typed refusal), no child means
     // nothing to cancel: answer success rather than boot one.
-    if cmd == "abort_retry" && !state.children.has_child(&session) {
+    if cmd == "abort_retry" && !state.children.has_agent(&chat) {
         return ok(json!({ "ok": true, "data": {} }));
     }
-    if cmd == "abort_and_deliver_queue" && !state.children.has_child(&session) {
+    if cmd == "abort_and_deliver_queue" && !state.children.has_agent(&chat) {
         return ok(json!({ "ok": true, "data": { "aborted": false } }));
     }
     // Read-only catalogues belong to the omp BUILD and the project, not to a
@@ -756,7 +862,7 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
     } else {
         params
     };
-    match state.children.rpc(&session, cmd, child_params).await {
+    match state.children.rpc(&chat, cmd, child_params).await {
         Ok(data) => {
             let mut model_data = if data.is_null() { json!({}) } else { data };
             if cmd == "get_state" {
@@ -767,10 +873,10 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
             };
             match state
                 .children
-                .rpc(&session, "set_thinking_level", json!({ "level": level }))
+                .rpc(&chat, "set_thinking_level", json!({ "level": level }))
                 .await
             {
-                Ok(_) => match state.children.rpc(&session, "get_state", json!({})).await {
+                Ok(_) => match state.children.rpc(&chat, "get_state", json!({})).await {
                     Ok(actual) => {
                         let mut actual = if actual.is_null() { json!({}) } else { actual };
                         jsonl::slim::slim_state(&mut actual);
@@ -802,7 +908,7 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
                 Err(e) => {
                     let observed = state
                         .children
-                        .rpc(&session, "get_state", json!({}))
+                        .rpc(&chat, "get_state", json!({}))
                         .await
                         .ok()
                         .filter(|value| !value.is_null())
@@ -941,9 +1047,23 @@ async fn fork_rpc(state: &Arc<AppState>, path: PathBuf, session: &str, params: &
         };
     }
     if stop {
-        // Ownership can change between rendering the action and the tap.
-        // Do not silently replace an interrupt with a partial file copy.
-        return err("Only a response controlled by Pulse can be stopped and forked.");
+        if let WritePath::Desktop(pid) = write_path(state, session).await {
+            let method = if crate::omp::desktop::owners(session)
+                .iter()
+                .any(|o| o.pid == pid && o.has("abort_and_restore_queue"))
+            {
+                "abort_and_restore_queue"
+            } else {
+                "abort"
+            };
+            if let Err(e) = crate::omp::desktop::call(session, pid, method, json!({})).await {
+                return err(&e);
+            }
+        } else {
+            // Ownership can change between rendering the action and the tap.
+            // Do not silently replace an interrupt with a partial file copy.
+            return err("Only a response controlled by Pulse can be stopped and forked.");
+        }
     }
     match tokio::task::spawn_blocking(move || crate::sessions::branch::fork_whole(&path)).await {
         Ok(Ok(forked)) => {
@@ -1216,6 +1336,18 @@ mod tests {
         }
     }
 
+    /// A command that is placed nowhere is refused, whatever the allowlist says.
+    #[tokio::test]
+    async fn every_command_says_which_file_it_is_for() {
+        let children = crate::omp::child::tests::fixture_manager();
+        for cmd in ALLOWED_RPC_COMMANDS {
+            let chat = chat_for(&children, cmd, false, "/s/a.jsonl").await;
+            assert!(chat.is_some(), "{cmd}");
+        }
+        let unknown = chat_for(&children, "launch", false, "/s/a.jsonl").await;
+        assert!(unknown.is_none());
+    }
+
     #[test]
     fn allowlist_gains_every_new_phone_command() {
         // Every command this wave adds must be allowlisted verbatim; a typo
@@ -1414,5 +1546,62 @@ mod tests {
         }
         assert!(ALLOWED_RPC_COMMANDS.contains(&"get_btw_history"));
         assert!(rpc_ownership_refusal("get_btw_history", WritePath::Desktop(42)).is_none());
+    }
+
+    /// Guardrail: every command in `ALLOWED_RPC_COMMANDS` must be accounted for
+    /// on linked desktop (`bridge`) sessions — routed via desktop link, served
+    /// from file/journal/catalogue, or in the explicit tiny exclusion list.
+    #[test]
+    fn every_allowed_rpc_command_is_accounted_for_on_desktop() {
+        const DIRECT_DESKTOP_ROUTES: &[&str] = &[
+            "get_state",
+            "get_prompt_config",
+            "get_model_mention_choices",
+            "get_session_controls",
+            "set_cost_caps",
+            "set_auto_compaction",
+            "set_cache_warming",
+            "set_model",
+            "set_model_speed",
+            "set_thinking_level",
+            "set_session_name",
+            "compact",
+            "remove_queued_message",
+            "promote_queued_message",
+            "get_desktop_agent_follow_up",
+            "desktop_agent_follow_up",
+        ];
+        const OWNER_AGNOSTIC_ROUTES: &[&str] = &[
+            "get_queue_recovery",
+            "acknowledge_queue_recovery",
+            "get_available_models",
+            "get_branch_messages",
+            "branch",
+            "fork",
+        ];
+        // Intentionally child-only or no-op on desktop (autocomplete never
+        // wakes a child; lease queries are internal child-pool state).
+        const INTENTIONALLY_EXCLUDED: &[&str] =
+            &["predict_word", "predict_word_feedback", "get_session_lease"];
+        for &cmd in ALLOWED_RPC_COMMANDS {
+            let cap = desktop_rpc_capability(cmd);
+            let handled = cap.is_some()
+                || DIRECT_DESKTOP_ROUTES.contains(&cmd)
+                || OWNER_AGNOSTIC_ROUTES.contains(&cmd)
+                || INTENTIONALLY_EXCLUDED.contains(&cmd);
+            assert!(
+                handled,
+                "ALLOWED_RPC_COMMANDS entry `{cmd}` has no desktop-link route or explicit exclusion"
+            );
+            if let Some(expected_cap) = cap {
+                let rpc_cap = crate::omp::desktop::method_capability(cmd)
+                    .unwrap_or_else(|| panic!("desktop::rpc::Method::parse({cmd:?}) missing"));
+                assert_eq!(
+                    rpc_cap,
+                    Some(expected_cap),
+                    "desktop_rpc_capability({cmd:?}) must match desktop::rpc::Method::requirement"
+                );
+            }
+        }
     }
 }

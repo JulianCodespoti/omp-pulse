@@ -12,11 +12,12 @@ const code = await bundleDomFixture(`
  import {SessionSwitcher} from ${JSON.stringify(resolve(root, 'web/src/app/nav/SessionSwitcher.tsx'))};
  import {createOmpStore} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
  import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-session-controller.ts'))};
+ import {ListingSocket} from ${JSON.stringify(resolve(root, 'web/src/runtime/listing-socket.ts'))};
  import {usePanels} from ${JSON.stringify(resolve(root, 'web/src/app/nav/panels.ts'))};
  import {togglePin} from ${JSON.stringify(resolve(root, 'web/src/app/session-format.ts'))};
  const calls={switch:[],switcherProject:null,projects:false};
  function Probe(){const p=usePanels();calls.switcherProject=p.switcherProject;calls.projects=p.projects;return null;}
- OmpSessionController.prototype.connectSessionsSocket=function(){};
+ ListingSocket.prototype.connectSessionsSocket=function(){};
  window.fixture={act,calls,togglePin,mount:(sessions,currentPath,options)=>{
   const store=createOmpStore();
   store.getState().setSessionPage(options.main??sessions,'main-next','main-filter-alpha');
@@ -25,7 +26,7 @@ const code = await bundleDomFixture(`
   const makeController=()=>{
    const controller=new OmpSessionController(store,'synthetic-token-'+controllers.length);
    controllers.push(controller);
-   controller.fetchAuthed=(url,init)=>{
+   controller.http.fetchAuthed=(url,init)=>{
     if(!url.startsWith('/api/sessions?'))throw Error('Unexpected request '+url);
     const params=new URL(url,'http://synthetic.invalid').searchParams;
     const request={url,init,controller,params};requests.push(request);
@@ -162,7 +163,7 @@ test('holding a row opens its action menu instead of switching', async t => {
  assert.deepEqual(Array.from(f.calls.switch), []);
  assert.ok(f.byId('drawer-actions'));
  assert.deepEqual(Array.from(f.w.document.querySelectorAll('[data-testid="drawer-actions"] [role="menuitem"]')).map(i => i.dataset.testid),
-  ['drawer-action-rename', 'drawer-action-pin', 'drawer-action-duplicate', 'drawer-action-delete', 'drawer-action-more']);
+  ['drawer-action-rename', 'drawer-action-pin', 'drawer-action-watch', 'drawer-action-duplicate', 'drawer-action-delete', 'drawer-action-more']);
  await f.act(async () => f.byId('drawer-action-pin').click());
  assert.equal(f.byId('drawer-actions'), null);
  assert.deepEqual(f.sections(), [['Pinned', ['/synthetic/s1.jsonl']], ['Recent', ['/synthetic/s0.jsonl']]]);
@@ -195,6 +196,49 @@ test('closed panels do not fetch and pre-close responses cannot replace a reopen
  assert.deepEqual(f.paths(), ['/synthetic/s2.jsonl']); assert.equal(listingSnapshot(f.store), before);
  assert.equal(f.store.getState().sessionAuthorities['/synthetic/s1.jsonl'], undefined);
 });
+/** An open drawer whose five-second refresh runs when the test says so. */
+async function refreshable(t) {
+ const f = await fixture(t, [], null, { manual: true, active: false }), interval = f.w.setInterval.bind(f.w), ticks = [];
+ f.w.setInterval = (run, ms) => ms === 5000 ? -ticks.push(run) : interval(run, ms);
+ await f.act(async () => f.setActive(true));
+ const last = () => f.requests.findLastIndex(request => request.params.has('cursor') || request.params.get('limit') === '12');
+ return {
+  ...f, last,
+  tick: () => f.act(async () => { for (const run of ticks) run() }),
+  more: () => f.act(async () => Array.from(f.w.document.querySelectorAll('button')).find(b => /Load older/.test(b.textContent)).click()),
+ };
+}
+test('a refresh keeps the older chats a reader loaded, and only drops the ones that are gone', async t => {
+ const f = await refreshable(t);
+ const page = (from, to) => Array.from({ length: to - from }, (_, i) => session(from + i));
+ const path = i => `/synthetic/s${i}.jsonl`;
+ const refresh = async (sessions, nextCursor) => {
+  await f.tick();
+  await f.reply(f.last(), { sessions, nextCursor });
+ };
+ await f.reply(f.last(), { sessions: page(0, 12), nextCursor: 'after-11' });
+ await f.more();
+ assert.equal(f.requests[f.last()].params.get('cursor'), 'after-11');
+ await f.reply(f.last(), { sessions: page(12, 24), nextCursor: 'after-23' });
+ assert.equal(f.rows().length, 24);
+ // Chat 20 gets a message, which pushes 11 off the first page; chat 5 is deleted elsewhere.
+ const woken = session(20, { activeAt: 1700000001000 });
+ await refresh([woken, ...page(0, 5), ...page(6, 11)], 'after-10');
+ assert.deepEqual(f.paths(), [20, 0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23].map(path));
+ await f.more();
+ assert.equal(f.requests[f.last()].params.get('cursor'), 'after-23', 'loading continues from the oldest chat shown');
+});
+test('older chats read from an end the list has moved on from are asked for again', async t => {
+ const f = await refreshable(t);
+ await f.reply(f.last(), { sessions: [session(1), session(2)], nextCursor: 'after-2' });
+ await f.more(); const late = f.last();
+ await f.tick();
+ await f.reply(f.last(), { sessions: [session(0), session(1)], nextCursor: 'after-1' });
+ await f.reply(late, { sessions: [session(3)], nextCursor: null });
+ assert.deepEqual(f.paths(), ['/synthetic/s0.jsonl', '/synthetic/s1.jsonl'], 'chat 2 is not silently skipped');
+ await f.more();
+ assert.equal(f.requests[f.last()].params.get('cursor'), 'after-1');
+});
 test('hidden document fences in-flight reads and resume requests a fresh page', async t => {
  const f = await fixture(t, [], null, { manual: true }), before = listingSnapshot(f.store);
  await f.visibility('hidden'); assert.equal(f.requests[0].init.signal.aborted, true);
@@ -215,7 +259,7 @@ test('credential/controller replacement fences the previous controller and its r
  await f.reply(0, { sessions: [session(1, { sessionState: authority })] });
  assert.deepEqual(f.paths(), ['/synthetic/s2.jsonl']); assert.equal(listingSnapshot(f.store), before);
  assert.equal(f.store.getState().sessionAuthorities['/synthetic/s1.jsonl'], undefined);
- assert.equal(f.controllers[0].switcherPageCache.size, 0);
+ assert.equal(f.controllers[0].listing.switcherPageCache.size, 0);
 });
 for (const failure of ['network', 'invalid', 'server']) test(`${failure} failure reports Retry instead of a false empty result`, async t => {
  const f = await fixture(t, [], null, { manual: true }), before = listingSnapshot(f.store);
@@ -243,8 +287,8 @@ test('reopening reuses the drawer ETag without touching the main list scope', as
  await f.act(async () => f.setActive(false)); await f.act(async () => f.setActive(true));
  assert.equal(f.requests[2].init.headers.get('If-None-Match'), '"recent"');
  await f.reply(2, null, { status: 304 }); assert.deepEqual(f.paths(), ['/synthetic/s0.jsonl']);
- assert.equal(f.controllers[0].sessionsPageCache.size, 1);
- assert.equal(Array.from(f.controllers[0].sessionsPageCache.values())[0].etag, '"main"');
+ assert.equal(f.controllers[0].listing.sessionsPageCache.size, 1);
+ assert.equal(Array.from(f.controllers[0].listing.sessionsPageCache.values())[0].etag, '"main"');
  assert.equal(listingSnapshot(f.store), before);
 });
 test('offline drawer falls back to cached unscoped store sessions when its own listing fails', async t => {
@@ -259,7 +303,7 @@ test('an active drawer follows a socket refresh without copying the main scope o
  const sessions = [session(1)];
  const f = await fixture(t, sessions, null, {active:false});
  const controller = f.controllers[0];
- controller.isSessionsSocketOpen = () => true;
+ controller.feed.isSessionsSocketOpen = () => true;
  let dialogReads = 0;
  f.w.localStorage.setItem('omp-remote-token', 'fixture');
  f.w.fetch = async url => {
@@ -295,7 +339,7 @@ test('an active drawer follows a socket refresh without copying the main scope o
  assert.equal(dialogReads, 2, 'quiet socket skips five polls');
  await poll();
  assert.equal(dialogReads, 3, 'fallback covers dialogs outside the listing');
- controller.isSessionsSocketOpen = () => false;
+ controller.feed.isSessionsSocketOpen = () => false;
  await poll();
  assert.equal(dialogReads, 4, 'stale link reconciles on every tick');
 });

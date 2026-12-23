@@ -192,9 +192,16 @@ async fn tick_parks_without_audience_and_resumes_on_wake() {
     watcher.audience_changed();
     tokio::time::sleep(Duration::from_millis(1)).await;
     match rx.try_recv() {
-        Ok(WatchEvent::Entries { session, entries }) => {
+        Ok(WatchEvent::Entries {
+            session,
+            entries,
+            from,
+            to,
+        }) => {
             assert_eq!(session, p);
             assert_eq!(entries.len(), 1);
+            assert_eq!(to - from, 8, "the appended line, newline included");
+            assert_eq!(to, std::fs::metadata(&path).unwrap().len());
         }
         other => panic!("the wake must catch up at once, got {other:?}"),
     }
@@ -385,8 +392,8 @@ fn shrink_below_offset_resets_state_and_re_emits() {
         Err(tokio::sync::broadcast::error::TryRecvError::Empty)
     ));
 
-    // Re-emit from the reset offset; the torn "{\"i" prefix is skipped.
-    append(&path, "{\"i\":1}\n");
+    // The line left torn is delivered whole once the rest of it is written.
+    append(&path, "\":1}\n");
     watcher.drain(path.to_str().unwrap());
     match rx.try_recv().unwrap() {
         WatchEvent::Entries { entries, .. } => {
@@ -400,6 +407,41 @@ fn shrink_below_offset_resets_state_and_re_emits() {
         Err(tokio::sync::broadcast::error::TryRecvError::Empty)
     ));
 
+    std::fs::remove_file(&path).ok();
+}
+
+/// omp marks a retry by rewriting the session through a temporary file, and
+/// the retry's own lines can follow before the watcher looks. The file has only
+/// grown then, but every line has moved: reading on from the old offset started
+/// in the middle of one, and the line it cut was never delivered.
+#[test]
+fn a_rewrite_that_also_grew_is_not_taken_for_an_append() {
+    let first = "{\"i\":0,\"error\":\"overloaded\"}\n{\"i\":1}\n";
+    let path = scratch("rewritten-longer", first);
+    let (tx, _) = tokio::sync::broadcast::channel::<WatchEvent>(16);
+    let watcher = Watcher::new(test_config(), tx.clone(), always_watch());
+    let mut rx = tx.subscribe();
+    watcher.watch(path.to_str().unwrap());
+
+    rewrite(
+        &path,
+        "{\"i\":0,\"error\":\"overloaded\",\"retry\":\"superseded\"}\n{\"i\":1}\n{\"i\":2}\n",
+    );
+    watcher.drain(path.to_str().unwrap());
+    assert!(matches!(rx.try_recv().unwrap(), WatchEvent::Poll { .. }));
+    assert!(rx.try_recv().is_err());
+
+    append(&path, "{\"i\":3}\n");
+    watcher.drain(path.to_str().unwrap());
+    match rx.try_recv().unwrap() {
+        WatchEvent::Entries { entries, .. } => {
+            assert_eq!(
+                entries.iter().map(|e| e["i"].as_u64()).collect::<Vec<_>>(),
+                [Some(3)]
+            );
+        }
+        other => panic!("expected Entries, got {other:?}"),
+    }
     std::fs::remove_file(&path).ok();
 }
 

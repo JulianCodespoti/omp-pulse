@@ -58,6 +58,8 @@ export interface TimelineMarkerInput {
   /** Model markers: the thinking level in force from here, for the
    * `Switched to … · High` divider. */
   thinkingLevel?: string;
+  /** The line of the file it was made from. */
+  entryId?: string;
 }
 
 let _markers: TimelineMarkerInput[] = [];
@@ -81,6 +83,11 @@ export function addTimelineMarkers(markers: readonly TimelineMarkerInput[]): boo
 
 export function clearTimelineMarkers(): void {
   _markers = [];
+}
+
+/** The markers from `since` on, to keep with a saved copy of the chat. */
+export function timelineMarkers(since: number): TimelineMarkerInput[] {
+  return _markers.filter(({ at }) => at >= since);
 }
 
 
@@ -165,6 +172,7 @@ export function buildTimeline(
   let runHidden = false;
   let turnStart = 0;
   let turnEnd = 0;
+  let lastReply = -1;
   let editReply = -1;
   let prevDayKey: string | null = null;
   let prevDate: Date | null = null;
@@ -226,6 +234,9 @@ export function buildTimeline(
     emit({ kind: "marker", key: marker.key, at: marker.at, label: marker.label, tone: marker.tone ?? "muted", icon: marker.icon, detail: marker.detail });
   };
 
+  /** An attempt omp went on from. A refusal carries no note of it: another reply in its turn says so. */
+  const replaced = (index: number): boolean => !!messages[index]!.retry || index < lastReply && !!messages[index]!.refused;
+
   for (let i = 0; i < messages.length; i++) {
     const message = messages[i]!;
     if (i === turnEnd) {
@@ -246,6 +257,7 @@ export function buildTimeline(
       }
       // Only place the edit summary after the turn's final reply — never mid-turn before a trailing tool run.
       if (!edited || editReply !== lastAssistant) editReply = -1;
+      lastReply = lastAssistant;
     }
     const date: Date | null = message.createdAt ?? prevDate;
     const at = date?.getTime() ?? 0;
@@ -275,18 +287,18 @@ export function buildTimeline(
       lastModel = message.model;
       modelMarked = false;
     }
-    if (message.retry) {
+    if (replaced(i)) {
       flushRun(i);
       // The attempts omp replaced, up to the one that went through or the
       // error the turn ended on.
       let end = i;
       const attempts: UiMessage[] = [];
       let recovered = false;
-      while (end < messages.length && (messages[end]!.retry || isHiddenStep(messages[end]!))) {
+      while (end < messages.length && (replaced(end) || isHiddenStep(messages[end]!))) {
         const attempt = messages[end]!;
-        if (attempt.retry) {
+        if (replaced(end)) {
           attempts.push(attempt);
-          if (attempt.retry.status === "recovered") recovered = true;
+          if (attempt.retry?.status === "recovered") recovered = true;
         }
         end++;
       }

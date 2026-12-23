@@ -45,7 +45,8 @@ if (!TERN_CONFIG.startsWith(`${TMP}/`) || !TERN_SOCKET.startsWith(`${TMP}/`)) {
 }
 const WRAPPER = new URL("./tern-omp-wrapper.sh", import.meta.url).pathname;
 if (process.argv[2] !== "--private-display") {
-  const desktop = `${TMP}/tern-desktop`;
+  // Short: herdr puts its sockets under here, and a socket's path may not pass 107 bytes.
+  const desktop = `${TMP}/d`;
   for (const dir of ["cache", "config", "data", "logs", "runtime", "state"]) {
     mkdirSync(`${desktop}/${dir}`, { recursive: true, mode: 0o700 });
   }
@@ -92,7 +93,7 @@ if (process.argv[2] !== "--private-display") {
 }
 if (process.env.OMP_BIN !== WRAPPER || !process.env.OMP_PULSE_TEST_OMP_DATA_HOME
   || !/^:\d+$/.test(process.env.DISPLAY ?? "") || process.env.WAYLAND_DISPLAY
-  || !process.env.XDG_RUNTIME_DIR?.endsWith("/tern-desktop/runtime")) {
+  || !process.env.XDG_RUNTIME_DIR?.endsWith("/d/runtime")) {
   throw new Error("refusing to run Tern without this suite's private desktop");
 }
 if (!process.env.HERDR_SESSION?.startsWith("omp-pulse-test-") || !process.env.HERDR_CONFIG_PATH?.startsWith(`${TMP}/`)) {
@@ -186,7 +187,9 @@ const C = fixture("c", 3);
 
 const extension = `${TMP}/tern-handoff-control.ts`;
 writeFileSync(extension, readFileSync(new URL("../../extensions/omp-pulse-control.ts", import.meta.url), "utf8").replace("__OMP_PULSE_STATE_DIR_JSON__", JSON.stringify(STATE)));
-for (const helper of ["pulse-queue.ts", "pulse-model-speed.ts"]) {
+// Every module the extension imports: a list here missed the third one, and the
+// extension then failed to load without a word.
+for (const helper of readdirSync(new URL("../../extensions/", import.meta.url)).filter((name) => /^pulse-.*\.ts$/.test(name))) {
   writeFileSync(`${TMP}/${helper}`, readFileSync(new URL(`../../extensions/${helper}`, import.meta.url), "utf8"));
 }
 const ompBin = execFileSync("which", ["omp"], { encoding: "utf8" }).trim();

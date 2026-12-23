@@ -7,30 +7,64 @@ import { createHash } from 'node:crypto';
 
 // The launcher normally replaces this expression before loading the extension.
 globalThis.__OMP_PULSE_STATE_DIR_JSON__ = '';
-const { default: install, validConversationSlash } = await import('../omp-pulse-control.ts');
+const { default: install } = await import('../omp-pulse-control.ts');
 delete globalThis.__OMP_PULSE_STATE_DIR_JSON__;
+const { validConversationSlash } = await import('../pulse-control-commands.ts');
 
 test('the desktop extension never imports removed @oh-my-pi/pi-tui subpaths that omp 19+ rejects at load time', async () => {
   // Node strips `import type` at runtime, whereas omp's extension loader statically
   // rejects any import from removed subpaths such as `@oh-my-pi/pi-tui/tools/todo`.
-  const source = await readFile(new URL('../omp-pulse-control.ts', import.meta.url), 'utf8');
-  assert.doesNotMatch(
-    source,
-    /from\s+["']@oh-my-pi\/pi-tui\/[^"']+["']/,
-    'extensions/omp-pulse-control.ts must not import removed @oh-my-pi/pi-tui/* subpaths',
-  );
+  const modules = (await readdir(new URL('../', import.meta.url))).filter((name) => /^pulse-.*\.ts$/.test(name));
+  for (const name of ['omp-pulse-control.ts', ...modules]) {
+    assert.doesNotMatch(
+      await readFile(new URL(`../${name}`, import.meta.url), 'utf8'),
+      /from\s+["']@oh-my-pi\/pi-tui\/[^"']+["']/,
+      `extensions/${name} must not import removed @oh-my-pi/pi-tui/* subpaths`,
+    );
+  }
 });
 
-test('the desktop bridge only accepts the exact session-only slash commands', () => {
-  for (const command of ['/advisor on', '/advisor off', '/advisor status', '/prewalk', '/prewalk off', '/prewalk openrouter/org/model']) {
+test('the desktop bridge accepts safe slash commands and rejects internal or session-hijacking ones', () => {
+  for (const command of [
+    '/advisor on',
+    '/advisor off',
+    '/advisor status',
+    '/prewalk',
+    '/prewalk off',
+    '/prewalk openrouter/org/model',
+    '/mcp list',
+    '/mcp enable github',
+    '/context',
+    '/stats',
+    '/jobs',
+    '/fast status',
+  ]) {
     assert.equal(validConversationSlash(command), true, command);
   }
-  for (const command of [null, '/jobs', '/reload', '/advisor', '/advisor reload', '/prewalk bogus', '/prewalk /id', '/prewalk p/', '/prewalk p/m trailing', '/advisor on\n/prewalk off']) {
+  for (const command of [
+    null,
+    '',
+    'not-a-slash',
+    '/pulse-plan',
+    '/pulse-bash ls',
+    '/switch',
+    '/fresh',
+    '/cd /tmp',
+    '/move /tmp',
+    '/exit',
+    '/quit',
+    '/new',
+    '/resume',
+    '/session delete',
+    '/session new',
+    '/session switch',
+    '/advisor on\n/prewalk off',
+  ]) {
     assert.equal(validConversationSlash(command), false, command);
   }
 });
 
-async function fixture(t, configure = () => { }, loadSpeed) {
+async function fixture(t, configure = () => { }, loadSpeed, loaders) {
   const root = await mkdtemp(join(tmpdir(), 'pulse-owner-lifecycle-'));
   const previousSocket = globalThis.WebSocket;
   const previousSetTimeout = globalThis.setTimeout;
@@ -192,6 +226,7 @@ async function fixture(t, configure = () => { }, loadSpeed) {
     editor: terminalDialog('editor', 2),
     askDialog: terminalDialog('askDialog', 1),
     formDialog: terminalDialog('formDialog', 1),
+    declinableFormDialog: terminalDialog('declinableFormDialog', 1),
     approve: terminalDialog('approve', 1),
   };
   const originalUI = { ...ui };
@@ -283,7 +318,7 @@ async function fixture(t, configure = () => { }, loadSpeed) {
     sendUserMessage() { throw new Error('bypasses normal prompt processing'); },
   };
   configure({ api, context, owner, commandSubscribers });
-  install(api, undefined, loadSpeed);
+  install(api, undefined, loadSpeed, loaders);
   const emit = (type, event = {}) => handlers.get(type)?.({ type, ...event }, context);
   t.after(async () => {
     await emit('session_shutdown');
@@ -577,6 +612,137 @@ test('an omp loop waiting on background work stops streaming, survives hello, an
   assert.notEqual((await f.connect()).hello.awaitingAsyncWork, true);
 });
 
+test('a run that omp meant to go on with, and that only waits now, is reported', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const f = await fixture(t);
+  const stream = await f.connect();
+  const waiting = { type: 'agent_end', messages: [], isTerminal: false, awaitingAsyncWork: true, yielded: true };
+  const run = (state) => Object.assign(f.owner, { isRunActive: true, isStreaming: false, isRetrying: false, wakeSources: { jobs: [{}] } }, state);
+  const pause = async () => {
+    await f.emit('agent_start');
+    await stream.next();
+    await f.emit('agent_end', { messages: [], willContinue: true });
+    assert.equal((await stream.next()).awaitingAsyncWork, undefined);
+  };
+
+  // A retry is on its way, then dropped. The dev server is still running.
+  run({ isRetrying: true });
+  await pause();
+  t.mock.timers.tick(60_000);
+  run({});
+  t.mock.timers.tick(5_000);
+  assert.deepEqual(stream.socket.frames, [], 'the retry may be about to start');
+  t.mock.timers.tick(5_000);
+  assert.deepEqual(await stream.next(), waiting);
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(stream.socket.frames, [], 'said once');
+  assert.equal((await f.connect()).hello.awaitingAsyncWork, true);
+});
+
+test('a run that goes on, ends or has nothing to wait for is not reported as waiting', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const f = await fixture(t);
+  const stream = await f.connect();
+  const quiet = { isRunActive: true, isStreaming: false, wakeSources: { jobs: [{}] } };
+  for (const [state, next] of [
+    [{ isStreaming: true }, undefined], [{ isCompacting: true }, undefined], [{ wakeSources: undefined }, undefined],
+    [{ isRunActive: false }, undefined], [{}, 'agent_start'], [{}, 'agent_end'],
+  ]) {
+    Object.assign(f.owner, quiet, { isCompacting: false }, state);
+    await f.emit('agent_end', { messages: [], willContinue: true });
+    await stream.next();
+    t.mock.timers.tick(5_000);
+    if (next) {
+      await f.emit(next, { messages: [] });
+      await stream.next();
+    }
+    t.mock.timers.tick(60_000);
+    assert.deepEqual(stream.socket.frames, [], JSON.stringify([state, next]));
+  }
+});
+
+test('a run that stops while the daemon is away reaches it with the next hello, once', async (t) => {
+  const f = await fixture(t);
+  const said = (text, stopReason = 'stop') => ({ type: 'message_end', message: { role: 'assistant', stopReason, content: [{ type: 'text', text }] } });
+  const end = { type: 'agent_end', messages: [], isTerminal: true };
+  /** The daemon is gone while `during` happens; what its next hello brings. */
+  const away = async (stream, during) => {
+    stream.socket.drop();
+    await during();
+    return f.connect();
+  };
+  let stream = await f.connect();
+  assert.equal(stream.hello.missed, undefined);
+
+  await f.emit('agent_start');
+  stream = await away(stream, async () => {
+    await f.emit('message_end', said('Tests pass.'));
+    await f.emit('message_end', { message: { role: 'user', content: 'Thanks' } });
+    await f.emit('agent_end', { messages: [said('Tests pass.').message] });
+  });
+  assert.equal(stream.hello.isStreaming, false);
+  assert.deepEqual(stream.hello.missed, [said('Tests pass.'), end]);
+  stream = await f.connect();
+  assert.equal(stream.hello.missed, undefined, 'told once');
+
+  // The daemon heard the words, and not that they were the last. Another daemon
+  // may be the one that hears the end.
+  await f.emit('agent_start');
+  await f.emit('message_end', said('', 'aborted'));
+  stream = await away(stream, () => f.emit('agent_end', { messages: [] }));
+  assert.deepEqual(stream.hello.missed, [said('', 'aborted'), end]);
+
+  // The agent waits for background work.
+  await f.emit('agent_start');
+  stream = await away(stream, () => f.emit('agent_end', { messages: [], willContinue: true, awaitingAsyncWork: true }));
+  assert.equal(stream.hello.awaitingAsyncWork, true);
+  assert.deepEqual(stream.hello.missed.map(({ type, isTerminal, awaitingAsyncWork }) => ({ type, isTerminal, awaitingAsyncWork })),
+    [{ type: 'agent_end', isTerminal: false, awaitingAsyncWork: true }]);
+
+  // The run goes on: only what it said meanwhile is missing.
+  await f.emit('agent_start');
+  stream = await away(stream, async () => {
+    await f.emit('message_end', said('Running the tests.'));
+    await f.emit('agent_end', { messages: [], willContinue: true });
+  });
+  assert.equal(stream.hello.isStreaming, true);
+  assert.deepEqual(stream.hello.missed, [said('Running the tests.')]);
+  await f.emit('agent_end', { messages: [] });
+  assert.equal((await stream.next()).isTerminal, true);
+  assert.equal((await f.connect()).hello.missed, undefined);
+});
+
+test('a missed end that is no longer news, or too large, is not carried along', async (t) => {
+  const f = await fixture(t);
+  const now = Date.now;
+  t.after(() => { Date.now = now; });
+  const away = async (during) => {
+    const { socket } = await f.connect();
+    await f.emit('agent_start');
+    socket.drop();
+    await during();
+    return (await f.connect()).hello.missed;
+  };
+  const finish = () => f.emit('agent_end', { messages: [] });
+
+  assert.equal(await away(async () => {
+    await finish();
+    await f.emit('agent_start');
+  }), undefined, 'another run has started');
+  assert.equal(await away(async () => {
+    await finish();
+    await f.switchSession();
+  }), undefined, 'the terminal has moved to another chat');
+  assert.deepEqual((await away(async () => {
+    await f.emit('message_end', { message: { role: 'assistant', stopReason: 'stop', content: 'x'.repeat(300_000) } });
+    await finish();
+  })).map(({ type }) => type), ['agent_end']);
+  assert.equal(await away(async () => {
+    await finish();
+    Date.now = () => now() + 11 * 60_000;
+  }), undefined, 'the user started the daemon much later');
+});
+
 test('aborts and terminal errors clear only on the owner end, not on the control request', async (t) => {
   const f = await fixture(t);
   const stream = await f.connect();
@@ -648,6 +814,89 @@ test('a desktop role model selection applies through the owner and reports its n
   assert.equal(data.model.id, model.id);
   assert.equal(data.configuredThinkingLevel, 'auto');
   assert.deepEqual(data.thinkingLevels, ['off', 'auto']);
+});
+
+test('Stop and state reads reach a desktop turn or compaction the phone itself started', async (t) => {
+  const f = await fixture(t, undefined, undefined, {
+    loadAcpBuiltins: async () => ({ executeAcpBuiltinSlashCommand: async () => ({ prompt: 'Commit the changes' }) }),
+  });
+  // The turn is accepted at once and never finishes on its own.
+  f.setSubmission((_text, options) => { options.onPromptAdmitted(); return new Promise(() => {}); });
+  const commit = await (await f.request('session_command', { text: '/commit' })).json();
+  assert.deepEqual(commit.data, { output: '', agentInvoked: true });
+  assert.equal((await f.request('abort')).status, 200);
+  assert.equal(f.aborts, 1);
+
+  const compaction = Promise.withResolvers();
+  f.context.getContextUsage = () => undefined;
+  f.context.compact = () => compaction.promise;
+  const compacted = f.request('compact');
+  assert.equal((await f.request('get_state')).status, 200);
+  assert.equal((await f.request('abort')).status, 200);
+  assert.equal(f.aborts, 2);
+  compaction.resolve();
+  assert.equal((await compacted).status, 200);
+});
+
+test('clearing context and rewinding wait on the owner events they raise without blocking them', async (t) => {
+  const f = await fixture(t);
+  f.owner.resetSessionContext = async () => { await f.emit('session_clear'); return true; };
+  assert.equal((await (await f.request('clear_context')).json()).data.cleared, true);
+
+  f.context.sessionManager.getEntry = (id) => ({ id });
+  f.context.sessionManager.appendCustomEntry = (type, data) => f.entries.push({ type, data });
+  f.owner.navigateTree = async () => {
+    // omp asks this extension before it moves, and tells it after.
+    if ((await f.emit('session_before_tree'))?.cancel) return { cancelled: true };
+    await f.emit('session_tree');
+    return { cancelled: false, editorText: 'Fix the tests' };
+  };
+  assert.deepEqual((await (await f.request('tree_goto', { entryId: 'entry-1' })).json()).data,
+    { cancelled: false, editorText: 'Fix the tests' });
+});
+
+test('a long-running desktop omp offers and accepts a model released after it started', async (t) => {
+  const old = { provider: 'fixture', id: 'old', name: 'Old' };
+  const released = { provider: 'fixture', id: 'released', name: 'Released', reasoning: true, thinking: { efforts: ['low'] } };
+  const later = { ...released, id: 'later', name: 'Later' };
+  let loaded = [old];
+  const calls = [];
+  const registry = {
+    find: (provider, id) => loaded.find(model => model.provider === provider && model.id === id),
+    async refresh(strategy, options) { calls.push([strategy, options.keepSuppressedSelectors]); loaded = [old, released]; },
+    async refreshProvider(provider) { calls.push([provider]); loaded = [old, released, later]; },
+  };
+  const f = await fixture(t, ({ owner, context }) => { owner.modelRegistry = registry; context.modelRegistry = registry; }, undefined, {
+    loadPicker: async () => ({ RpcModelPicker: class { query() { return { rows: loaded, recent: 0, total: loaded.length }; } } }),
+  });
+  const ids = async () => (await (await f.request('get_model_picker', { query: '' })).json()).data.rows.map(({ id }) => id);
+  assert.deepEqual(await ids(), ['old', 'released'], 'the first answer already includes it');
+  await ids();
+  assert.deepEqual(calls, [['online-if-uncached', true]], 'searching does not refresh on every keystroke');
+
+  f.owner.setModel = async (model) => { f.setModel(model); return { switched: true }; };
+  const choose = (modelId) => f.request('set_model', { provider: 'fixture', modelId, role: 'slow' });
+  assert.equal((await (await choose('later')).json()).data.model.id, 'later', 'a model this omp had not heard of is fetched, then set');
+  assert.deepEqual(calls.at(-1), ['fixture']);
+  const missing = await choose('never');
+  assert.equal(missing.status, 404);
+  assert.equal((await missing.json()).code, 'model_not_found');
+});
+
+test('a model refresh that hangs or fails still answers with the models already loaded', async (t) => {
+  for (const refresh of [() => new Promise(() => {}), async () => { throw new Error('offline'); }]) {
+    const registry = { refresh };
+    const f = await fixture(t, ({ owner }) => { owner.modelRegistry = registry; }, undefined, {
+      loadPicker: async () => ({ RpcModelPicker: class { query() { return { rows: [{ provider: 'p', id: 'm', name: 'M' }], recent: 0, total: 1 }; } } }),
+    });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const answer = f.request('get_model_picker', { query: '' });
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    await new Promise(setImmediate);
+    t.mock.timers.tick(4_000);
+    assert.equal((await (await answer).json()).data.rows.length, 1);
+    t.mock.timers.reset();
+  }
 });
 
 test('desktop Stop withdraws both queues with original photos before awaiting owner abort', async (t) => {
@@ -1146,6 +1395,10 @@ test('phone answers become exactly what each terminal method returns', async (t)
   assert.deepEqual((await settle(f.ui.approve(prompt), { value: 'Always approve for build/' })).value, { grant: 'folder', always: true });
   assert.equal((await settle(f.ui.approve({ full: 'Allow tool: bash' }), { value: 'Approve' })).value, 'once');
   assert.equal((await settle(f.ui.approve(prompt), { cancelled: true })).value, 'deny', 'dismissing an approval denies it');
+  f.host.VERSION = '18.11.2'; // the last omp that took a plain yes or no
+  assert.equal((await settle(f.ui.approve({ full: 'Allow tool: bash' }), { value: 'Approve' })).value, true);
+  assert.equal((await settle(f.ui.approve({ full: 'Allow tool: bash' }), { value: 'Deny' })).value, false);
+  f.host.VERSION = '19.4.1';
 
   assert.equal((await settle(f.ui.confirm('Sure?'), { cancelled: true })).value, false);
   assert.equal((await settle(f.ui.input('Name', 'e.g. main'), { value: 'release' })).value, 'release');
@@ -1159,6 +1412,24 @@ test('phone answers become exactly what each terminal method returns', async (t)
   const form = await settle(f.ui.formDialog(html), { data: { db: 'pg' } });
   assert.deepEqual(form.asked, { type: 'extension_ui_request', id: form.asked.id, method: 'form', html });
   assert.deepEqual(form.value, { data: { db: 'pg' } });
+});
+
+test("an MCP server's questions reach the phone, and dismissing them there never declines for the user", async (t) => {
+  const f = await fixture(t);
+  const html = '<form><input name="branch"></form>';
+  const stream = await f.connect();
+  const settle = async (pending, reply) => {
+    const asked = await stream.next();
+    assert.equal((await answer(f, { id: asked.id, ...reply })).status, 200);
+    await stream.next(); // the notice that the dialog has settled
+    return { asked, value: await pending };
+  };
+
+  const answered = await settle(f.ui.declinableFormDialog(html), { data: { branch: 'main' } });
+  assert.deepEqual(answered.asked, { type: 'extension_ui_request', id: answered.asked.id, method: 'form', html });
+  assert.deepEqual(answered.value, { data: { branch: 'main' } });
+  // "decline" tells the server the user refused; closing a sheet does not.
+  assert.equal((await settle(f.ui.declinableFormDialog(html), { cancelled: true })).value, 'cancel');
 });
 
 test('a single-choice ask refuses two answers, and an ask refuses answers for other questions', async (t) => {
@@ -1823,6 +2094,164 @@ test('watching a paused desktop restores the last unwatched update without anoth
   await new Promise(resolve=>setTimeout(resolve,12));
   await f.emit('agent_end',{messages:[],willContinue:false});
   assert.equal((await stream.next()).type,'agent_end');
+});
+
+test('desktop /btw asks, streams btw_record, reads history, and cancels while streaming', async (t) => {
+  const records = [];
+  let cancelledId;
+  let closed = 0;
+  class FakeBtwController {
+    constructor(_session, emit) { this.emit = emit; }
+    async ask(question, recordId) {
+      const record = { id: recordId ?? 'btw-1', question, answer: '', status: 'running', createdAt: 1, updatedAt: 1 };
+      records.push(record);
+      this.emit({ type: 'btw_record', record });
+      return record;
+    }
+    cancel(recordId) { cancelledId = recordId; return true; }
+    async history() { return records; }
+    async close() { closed++; }
+  }
+  const f = await fixture(t, () => {}, undefined, {
+    loadBtw: async () => ({ RpcBtwController: FakeBtwController }),
+  });
+  const stream = await f.connect();
+  assert.ok(stream.hello.capabilities.includes('btw'));
+  const askRes = await (await f.request('btw', { question: 'what changed?' })).json();
+  assert.equal(askRes.ok, true);
+  assert.equal(askRes.data.record.id, 'btw-1');
+  const evt = await stream.next();
+  assert.equal(evt.type, 'btw_record');
+  assert.equal(evt.record.question, 'what changed?');
+  const histRes = await (await f.request('get_btw_history', {})).json();
+  assert.equal(histRes.ok, true);
+  assert.equal(histRes.data.records.length, 1);
+  const cancelRes = await (await f.request('btw_cancel', { recordId: 'btw-1' })).json();
+  assert.equal(cancelRes.ok, true);
+  assert.equal(cancelRes.data.cancelled, true);
+  assert.equal(cancelledId, 'btw-1');
+  await f.emit('session_shutdown');
+  assert.equal(closed, 1);
+});
+
+test('desktop full parity: goal, plan_mode, settings, export_html, clear_context, picker, stats, slash /mcp, interrupt prompt', async (t) => {
+  const calls = [];
+  let goalState = null;
+  let planState = undefined;
+  let steeringMode = 'all';
+  let followUpMode = 'all';
+  let interruptMode = 'wait';
+  let autoRetry = true;
+  let fast = false;
+  let slow = false;
+  class FakeGoalController {
+    async handle(params) {
+      calls.push(['goal', params.op]);
+      if (params.op === 'create') goalState = { enabled: true, goal: { objective: params.objective, status: 'active' } };
+      else if (params.op === 'pause' && goalState) goalState = { enabled: false, goal: { ...goalState.goal, status: 'paused' } };
+      else if (params.op === 'drop') goalState = null;
+      return { goal: goalState?.goal ?? null, state: goalState };
+    }
+    observe() {}
+    stopForHostAbort() { calls.push(['goal_abort']); }
+    async settled() {}
+  }
+  class FakeModelPicker {
+    query(query, limit) { return { rows: [{ provider: 'p', id: 'm', current: true }], recent: 1, total: 1, query, limit }; }
+  }
+  const f = await fixture(t, ({ owner, context, api }) => {
+    api.getSessionName = () => 'Desktop Session';
+    context.getContextUsage = () => ({ tokens: 1200, contextWindow: 100_000, percent: 1.2 });
+    Object.assign(owner, {
+      get steeringMode() { return steeringMode; },
+      get followUpMode() { return followUpMode; },
+      get interruptMode() { return interruptMode; },
+      get autoRetryEnabled() { return autoRetry; },
+      setSteeringMode: (m) => { steeringMode = m; calls.push(['steering', m]); },
+      setFollowUpMode: (m) => { followUpMode = m; calls.push(['followUp', m]); },
+      setInterruptMode: (m) => { interruptMode = m; calls.push(['interrupt', m]); },
+      setAutoRetryEnabled: (v) => { autoRetry = v; calls.push(['autoRetry', v]); },
+      abortRetry: () => calls.push(['abortRetry']),
+      abortBranchSummary: () => calls.push(['abortBranchSummary']),
+      isFastModeEnabled: () => fast,
+      isFastModeActive: () => fast,
+      isUltrafastModeEnabled: () => false,
+      setFastMode: (v) => { fast = v; return true; },
+      isSlowModeSupported: () => true,
+      isSlowModeEnabled: () => slow,
+      getSlowModeScope: () => 'session',
+      setSlowMode: (v) => { slow = v; return true; },
+      resetSessionContext: async () => { calls.push(['clear_context']); return true; },
+      exportToHtml: async (outputPath) => { calls.push(['export_html', outputPath]); return outputPath; },
+      getSessionStats: () => ({ tokens: { total: 42 } }),
+      getAvailableThinkingLevels: () => ['low', 'high'],
+      getLastAssistantText: () => 'done',
+      getGoalModeState: () => goalState ?? undefined,
+      goalRuntime: { createGoal: async () => goalState },
+      getPlanModeState: () => planState,
+      setPlanModeState: (s) => { planState = s; },
+      setActiveToolsByName: async () => {},
+      restoreNonMCPToolPresentation: async () => {},
+      getEnabledToolNames: () => ['read', 'write'],
+      getAllToolNames: () => ['read', 'write'],
+      hasBuiltInTool: () => true,
+      modelRegistry: { getAvailable: () => [], awaitBackgroundRefresh: async () => {} },
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+  }, undefined, {
+    loadGoal: async () => ({ RpcGoalController: FakeGoalController }),
+    loadPicker: async () => ({ RpcModelPicker: FakeModelPicker, DEFAULT_MODEL_PICKER_LIMIT: 50 }),
+    loadAcpBuiltins: async () => ({
+      async executeAcpBuiltinSlashCommand(text, rt) {
+        if (text === '/mcp list') {
+          rt.output('github: enabled');
+          return { consumed: true };
+        }
+        return false;
+      },
+    }),
+  });
+
+  const stream = await f.connect();
+  for (const cap of ['btw', 'goal', 'plan_mode', 'session_settings', 'abort_retry', 'abort_branch_summary', 'clear_context', 'export_html', 'model_picker', 'slash_commands', 'interrupt_prompt']) {
+    assert.ok(stream.hello.capabilities.includes(cap), `missing capability ${cap}`);
+  }
+
+  const st = (await (await f.request('get_state')).json()).data;
+  assert.equal(st.isDesktop, true);
+  assert.equal(st.settingsReadOnly, false);
+  assert.equal(st.sessionName, 'Desktop Session');
+  assert.equal(st.contextUsage.tokens, 1200);
+  assert.equal(st.fastModeEnabled, false);
+  assert.equal(st.slowModeSupported, true);
+  assert.equal(st.autoRetryEnabled, true);
+  assert.equal(st.messageCount, 1);
+
+  assert.equal((await (await f.request('set_steering_mode', { mode: 'one-at-a-time' })).json()).ok, true);
+  assert.equal((await (await f.request('set_follow_up_mode', { mode: 'one-at-a-time' })).json()).ok, true);
+  assert.equal((await (await f.request('set_interrupt_mode', { mode: 'immediate' })).json()).ok, true);
+  assert.equal((await (await f.request('set_auto_retry', { enabled: false })).json()).ok, true);
+  assert.equal((await (await f.request('set_fast_mode', { enabled: true })).json()).data.enabled, true);
+  assert.equal((await (await f.request('set_slow_mode', { enabled: true })).json()).data.enabled, true);
+  assert.equal((await (await f.request('abort_retry')).json()).ok, true);
+  assert.equal((await (await f.request('abort_branch_summary')).json()).ok, true);
+  assert.equal((await (await f.request('clear_context')).json()).data.cleared, true);
+  assert.equal((await (await f.request('export_html', { outputPath: '/tmp/out.html' })).json()).data.path, '/tmp/out.html');
+  assert.equal((await (await f.request('get_model_picker', { query: 'm', limit: 10 })).json()).data.rows.length, 1);
+  assert.equal((await (await f.request('get_session_stats')).json()).data.tokens.total, 42);
+  assert.deepEqual((await (await f.request('get_available_thinking_levels')).json()).data.levels, ['off', 'low', 'high']);
+  assert.equal((await (await f.request('get_last_assistant_text')).json()).data.text, 'done');
+  assert.equal((await (await f.request('get_messages_page', { limit: 10 })).json()).data.total, 1);
+
+  assert.equal((await (await f.request('goal', { op: 'create', objective: 'ship parity' })).json()).data.goal.objective, 'ship parity');
+  assert.equal((await (await f.request('goal', { op: 'drop' })).json()).data.goal, null);
+
+  assert.equal((await (await f.request('plan_mode', { enabled: true })).json()).data.enabled, true);
+  assert.equal((await (await f.request('plan_mode', { enabled: false })).json()).data.enabled, false);
+
+  const mcp = await (await f.request('session_command', { text: '/mcp list' })).json();
+  assert.equal(mcp.ok, true);
+  assert.equal(mcp.data.output, 'github: enabled');
 });
 
 test('a widget set through an extension\'s own omp 19 facade reaches the phone', async (t) => {

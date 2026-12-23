@@ -27,7 +27,8 @@ export const INBOX_CHAT_ROWS = 3;
  */
 export const INBOX_SEEN_MS = 1200;
 
-export type InboxAckState = "read" | "dismissed";
+/** `checked`: the work of a finished turn was approved, which is more than having read its reply. */
+export type InboxAckState = "read" | "dismissed" | "checked";
 
 export interface InboxQuickAction {
   label: string;
@@ -55,6 +56,10 @@ export interface InboxNotification {
   quickActions?: InboxQuickActions;
   read: boolean;
   dismissed: boolean;
+  /** A finished turn whose work nobody has approved yet, the latest of its chat. */
+  toCheck: boolean;
+  /** When the daemon recorded it (epoch ms). */
+  at: number;
 }
 
 /** A notification as held locally: when this device first learned of it, for read evidence. */
@@ -90,6 +95,8 @@ export function parseInboxNotification(raw: unknown): InboxNotification | null {
     tag: text(value.tag) ?? "",
     read: value.read === true,
     dismissed: value.dismissed === true,
+    toCheck: value.toCheck === true,
+    at: typeof value.at === "number" ? value.at : 0,
   };
   if (typeof value.reqId === "number" && Number.isFinite(value.reqId)) parsed.reqId = value.reqId;
   else if (typeof value.reqId === "string" && value.reqId) parsed.reqId = value.reqId;
@@ -150,10 +157,11 @@ export function inboxOrdinal(notificationId: string): number {
   return match ? Number(match[1]) : Number.NaN;
 }
 
-/** Read and dismissed only ever advance: nothing becomes unread or comes back. */
+/** Read, dismissed and checked only ever advance: nothing becomes unread or comes back. */
 export function withAckState<T extends InboxNotification>(item: T, state: InboxAckState | undefined): T {
   if (state === undefined) return item;
   if (state === "read") return item.read ? item : { ...item, read: true };
+  if (state === "checked") return item.toCheck ? { ...item, toCheck: false, read: true } : item;
   return item.dismissed && item.read ? item : { ...item, dismissed: true, read: true };
 }
 
@@ -176,6 +184,21 @@ export function visibleInbox(
     .filter((item) => !item.dismissed)
     .sort((a, b) => (olderThan(a, b) ? 1 : olderThan(b, a) ? -1 : 0))
     .slice(0, limit);
+}
+
+/**
+ * The finished turns waiting for somebody to check their work, newest first. The
+ * daemon marks one a chat, the latest. A notification swiped away is still to be
+ * checked. `approved` holds ids that can still be taken back.
+ */
+export function toCheck(
+  items: readonly InboxItem[],
+  pending: ReadonlyMap<string, InboxAckState>,
+  approved: ReadonlySet<string>,
+): InboxItem[] {
+  return items
+    .filter((item) => withAckState(item, pending.get(item.notificationId)).toCheck && !approved.has(item.notificationId))
+    .sort((a, b) => (olderThan(a, b) ? 1 : -1));
 }
 
 export function unreadCount(visible: readonly InboxNotification[]): number {

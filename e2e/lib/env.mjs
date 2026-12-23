@@ -8,10 +8,11 @@
 //   OMP_PULSE_WS           ws module file             $OMP_PULSE_OMP_MODULES → web/node_modules
 //   OMP_PULSE_OMP_MODULES  node_modules dir of an omp checkout to borrow puppeteer-core/ws from (optional)
 //   OMP_PULSE_CHROMIUM     browser executable         puppeteer default → /usr/bin/chromium
+//   OMP_PULSE_HEADLESS_SHELL  chrome-headless-shell   the one Playwright keeps beside that browser → none
 //   OMP_PULSE_E2E_APP      embedded | vite            vite when mise is on PATH, else embedded /app/
 //   OMP_PULSE_TEST_MODEL   provider/id                Muse Contributor when offered, else a cheap one
 
-import { existsSync } from "fs";
+import { existsSync, readdirSync } from "fs";
 import { createRequire } from "module";
 import { delimiter, join } from "path";
 import { fileURLToPath } from "url";
@@ -65,6 +66,18 @@ export async function loadWs() {
 /** Browser executable for `puppeteer.launch`; call after `loadPuppeteer()`. */
 export function chromium() {
   return env.OMP_PULSE_CHROMIUM || bundledChromium || "/usr/bin/chromium";
+}
+
+/**
+ * Chromium's headless shell, or null. Unlike the browser it draws a frame when it is told to, so it can stand in for a
+ * screen that is faster than 60 Hz. `npx playwright install chromium-headless-shell` puts it beside Playwright's Chromium.
+ */
+export function headlessShell() {
+  if (env.OMP_PULSE_HEADLESS_SHELL) return env.OMP_PULSE_HEADLESS_SHELL;
+  const [, cache, build] = /^(.+)\/chromium(-\d+)\//.exec(chromium()) ?? [];
+  const home = cache && join(cache, `chromium_headless_shell${build}`);
+  if (!home || !existsSync(home)) return null;
+  return readdirSync(home).map((dir) => join(home, dir, "chrome-headless-shell")).find(existsSync) ?? null;
 }
 
 function onPath(command) {

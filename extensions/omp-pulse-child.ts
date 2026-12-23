@@ -5,18 +5,27 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, Settings 
 import type { AnySetting } from "@oh-my-pi/pi-coding-agent/config/registry";
 import { OwnerQueueAccess, type QueueOwner } from "./pulse-queue.ts";
 import { applyModelSpeed, loadModelSpeedApi, modelSpeedState, modelTierCapabilities, type ModelSpeedOwner } from "./pulse-model-speed.ts";
+import { refreshModels, refreshProviderModels, type ModelRegistryRefresh } from "./pulse-models.ts";
+import { watchQuietRun, type RunOwner } from "./pulse-quiet-run.ts";
 
 /**
  * Phone-only TUI parity for omp children the omp-pulse daemon drives.
  *
- * omp's RPC protocol has no in-place tree navigation, no entry labels and no
- * `!!` (bash kept out of the model's context). Its plan mode (omp 19.8.3)
- * offers only approve or refine, keeps the session's model and does not survive
- * a respawn, so the phone's fuller plan review stays here. The TUI does all
- * four through internals it owns. This file is passed with `-e` ONLY to the
- * daemon's own `--mode rpc-ui` children (src/omp/child.rs), never to the user's
- * terminal omp, and exposes each capability as a slash command the daemon
- * sends as an RPC `prompt`:
+ * omp's RPC protocol covers part of each job below, but not what the phone
+ * needs from it (checked against omp 19.8.9):
+ * - tree moves (`navigate_tree`, 18.13.2) refuse a question that would be asked
+ *   again, and leave nothing in the file for a respawned child to continue from
+ *   (see GOTO_MARKER);
+ * - labels (`set_label`, 18.13.2) are complete: that command is a drop-in for
+ *   `/pulse-label`;
+ * - `bash` keeps output out of the model's context (`excludeFromContext`,
+ *   18.18.1), but does not stream it or run the user's own shell;
+ * - plan mode (19.8.3) offers only approve or refine, keeps the session's model
+ *   and does not survive a respawn.
+ *
+ * This file is passed with `-e` ONLY to the daemon's own `--mode rpc-ui`
+ * children (src/omp/child.rs), never to the user's terminal omp, and exposes
+ * each capability as a slash command the daemon sends as an RPC `prompt`:
  *
  *   /pulse-plan  <reqId> {"enabled":bool}
  *   /pulse-goto  <reqId> {"entryId":string}
@@ -32,7 +41,7 @@ import { applyModelSpeed, loadModelSpeedApi, modelSpeedState, modelTierCapabilit
  * as `setStatus` frames keyed `omp-pulse-out:<stream>` (RPC `bash` has no
  * output stream); the daemon re-sends those as `bash_output` events.
  *
- * What is official and what is not (omp 18.8.6):
+ * What is official and what is not:
  * - official: `ctx.navigateTree`, `ctx.sessionManager` (the live
  *   SessionManager: appendLabelChange/appendModeChange/appendCustomEntry),
  *   `ctx.ui.select`, session lifecycle events.
@@ -42,6 +51,7 @@ import { applyModelSpeed, loadModelSpeedApi, modelSpeedState, modelTierCapabilit
  *   same singleton omp registers every session in. Every access is
  *   feature-detected; a missing method fails that one command with a
  *   sentence the phone shows, never a crash of the agent.
+ *   extensions/README.md lists every such surface and what checks it.
  */
 
 const REPLY_KEY_PREFIX = "omp-pulse:";
@@ -149,9 +159,7 @@ type TreeResult = {
   askReanswerCommitted?: boolean;
 };
 /** The AgentSession surface this file uses. All of it is internal. */
-type LiveSession = QueueOwner & ModelSpeedOwner & {
-  isStreaming?: boolean;
-  isCompacting?: boolean;
+type LiveSession = QueueOwner & ModelSpeedOwner & RunOwner & {
   runEphemeralTurn?: (options: {
     purpose: "composer-prediction"; promptText: string; signal: AbortSignal; minimizeEffort: true;
   }) => Promise<unknown>;
@@ -186,7 +194,7 @@ type LiveSession = QueueOwner & ModelSpeedOwner & {
   };
   scopedModels?: ReadonlyArray<{ model: PlanModel }>;
   getAvailableModels?: () => PlanModel[];
-  modelRegistry?: { getAvailable?: () => PlanModel[] };
+  modelRegistry?: ModelRegistryRefresh & { getAvailable?: () => PlanModel[] };
   resolveModelMention?: (selector: string) => { selector: string; name: string } | undefined;
   findMentionableModel?: (selector: string) => unknown;
   navigateTree?: (entryId: string, options: TreeOptions) => Promise<TreeResult>;
@@ -473,6 +481,7 @@ const READ_ONLY_CONTROLS: Record<string, true> = {
   "pulse-session-controls": true,
   "pulse-model-mention-choices": true,
   "pulse-model-speed-catalogue": true,
+  "pulse-refresh-models": true,
   "pulse-command-templates": true,
   "pulse-queue-state": true,
 };
@@ -1302,8 +1311,11 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
     prediction?.abort();
     prediction = undefined;
   };
+  let unwatchRun: (() => void) | undefined;
   pi.on("agent_start", (_event, ctx) => {
-    if (!ctx.agent || ctx.agent.kind === "main") cancelPrediction();
+    if (ctx.agent && ctx.agent.kind !== "main") return;
+    cancelPrediction();
+    unwatchRun?.();
   });
   const predictReply = async (ctx: ExtensionContext, session: LiveSession, sessionId: string, generation: number) => {
     const sm = ctx.sessionManager;
@@ -1349,12 +1361,20 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
   };
 
   pi.on("agent_end", (event, ctx) => {
-    if (event.willContinue === true) return;
     const agent = ctx.agent;
     if (agent && agent.kind !== "main") return;
     const session = liveSession(ctx);
-    const predictionSession = ctx.sessionManager.getSessionId?.();
     const generation = lifecycle;
+    unwatchRun?.();
+    if (event.willContinue === true) {
+      if ((event as { awaitingAsyncWork?: boolean }).awaitingAsyncWork !== true) {
+        // The daemon takes this for the `agent_end` that omp leaves out.
+        unwatchRun = watchQuietRun(() => (generation === lifecycle ? session : undefined),
+          () => ctx.ui.setStatus("omp-pulse-waiting", "true"));
+      }
+      return;
+    }
+    const predictionSession = ctx.sessionManager.getSessionId?.();
     // Dispatch happens before AgentSession fully settles; also fence deferred
     // work against a session/branch change while a dialog or compaction awaits.
     setTimeout(() => {
@@ -1557,6 +1577,13 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
           speedChoices: modelTierCapabilities(session, model, api)?.choices ?? [],
         })),
       };
+    },
+    "pulse-refresh-models": async (args, ctx) => {
+      const registry = liveSession(ctx).modelRegistry;
+      // Named: the phone chose a model omp's own set_model could not find.
+      if (typeof args.provider === "string") await refreshProviderModels(registry, args.provider);
+      else await refreshModels(registry);
+      return {};
     },
     "pulse-set-model-speed": async (params, ctx) => {
       const sessionId = ctx.sessionManager.getSessionId();

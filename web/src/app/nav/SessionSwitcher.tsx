@@ -37,6 +37,7 @@ import {
 } from "../session-format";
 import { sessionStatus } from "../session-status";
 import { resolveAnswerSession } from "../sessions/answer-session";
+import { appendPage, firstPageOnly, refreshPages, type DrawerPages } from "../sessions/drawer-pages";
 import { useDeletedPaths } from "../sessions/pending-delete";
 import { sessionSearchPresentation } from "../sessions/search-presentation";
 import { TranscriptSearch } from "../sessions/transcript-search";
@@ -68,7 +69,7 @@ const LazyAnswerSheet = lazy(async () => {
 const RECENT_LIMIT = 12;
 const NO_SESSIONS: OmpSessionSummary[] = [];
 const NO_AWAITING: ReadonlySet<string> = new Set();
-// Matches normalizeSessionListingScope({}) in omp-session-controller.ts; empty
+// Matches normalizeSessionListingScope({}) in session-listing.ts; empty
 // string is the IndexedDB cache hydration scope (omp-store.ts setSessions).
 const DEFAULT_UNSCOPED_SCOPE = '["",[],true,null]';
 const NOOP_SUBSCRIBE = () => () => {};
@@ -162,11 +163,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     nextCursor: string | null;
     error: string | null;
   } | null>(null);
-  const [good, setGood] = useState<{
-    scopeKey: string;
-    sessions: OmpSessionSummary[];
-    nextCursor: string | null;
-  } | null>(null);
+  const [good, setGood] = useState<DrawerPages | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [failedCursor, setFailedCursor] = useState<string | null>(null);
   const [moreSentinel, setMoreSentinel] = useState<HTMLElement | null>(null);
@@ -175,7 +172,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
   const publish = useCallback(
     (from: typeof request, sessions: OmpSessionSummary[], nextCursor: string | null) => {
       const key = `${from.query}\u0000${from.project ?? ""}`;
-      setGood({ scopeKey: key, sessions, nextCursor });
+      setGood((previous) => refreshPages(previous, key, { sessions, nextCursor }, from.currentPath));
       setResult({ request: from, sessions, nextCursor, error: null });
     },
     [],
@@ -200,14 +197,8 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     }
   }, [active, visible, switcherSessions, currentPath, lean]);
 
-  // Subscribe to the live /ws/sessions stream while the drawer is open so
-  // activity updates and new conversations appear immediately, and close the
-  // list socket cleanly as soon as a chat opens or the drawer closes.
-  useEffect(() => {
-    if (!active || !visible || typeof controller.startSessionsPolling !== "function") return;
-    controller.startSessionsPolling();
-    return () => controller.stopSessionsPolling?.();
-  }, [active, visible, controller]);
+  // The rows on screen follow each message for as long as they are.
+  useEffect(() => active && visible ? controller.browseSessions?.() : undefined, [active, visible, controller]);
 
   useEffect(() => {
     if (!active || !visible) return;
@@ -250,37 +241,6 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     );
     return () => abort.abort();
   }, [request, controller, currentPath, active, visible, publish]);
-
-  // Warm the default unscoped drawer once while closed so the first swipe shows rows immediately.
-  const warmedFor = useRef<{ controller: OmpSessionController; path: string | null } | null>(null);
-  useEffect(() => {
-    if (active || !visible || activeQuery || project) return;
-    const done = warmedFor.current;
-    if (done && done.controller === controller && done.path === currentPath) return;
-    const abort = new AbortController();
-    const isCurrent = () => !abort.signal.aborted && document.visibilityState !== "hidden";
-    const timer = window.setTimeout(() => {
-      warmedFor.current = { controller, path: currentPath };
-      const run =
-        typeof controller.querySwitcherSessionsPage === "function"
-          ? controller.querySwitcherSessionsPage({ query: "", project: null, cursor: null, currentPath, signal: abort.signal, isCurrent })
-          : controller.querySwitcherSessions({ query: "", currentPath, signal: abort.signal, isCurrent }).then((sessions) => ({ sessions, nextCursor: null }));
-      void run.then(
-        (page) => {
-          if (isCurrent() && latestRequest.current.query === "" && latestRequest.current.project === null) {
-            publish(latestRequest.current, page.sessions, page.nextCursor ?? null);
-          }
-        },
-        () => {
-          warmedFor.current = null;
-        },
-      );
-    }, 800);
-    return () => {
-      window.clearTimeout(timer);
-      abort.abort();
-    };
-  }, [active, visible, activeQuery, project, controller, currentPath, publish]);
 
   // Re-read while open so chats started on the computer appear automatically.
   // The socket refreshes the main list, not the drawer's separate twelve-row
@@ -435,12 +395,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
         (page) => {
           if (!isCurrent()) return;
           setFailedCursor(null);
-          setGood((prev) => {
-            if (!prev || prev.scopeKey !== scopeKey) return prev;
-            const seen = new Set(prev.sessions.map((s) => s.path));
-            const merged = [...prev.sessions, ...page.sessions.filter((s) => !seen.has(s.path))];
-            return { scopeKey, sessions: merged, nextCursor: page.nextCursor ?? null };
-          });
+          setGood((prev) => appendPage(prev, scopeKey, cursor, { sessions: page.sessions, nextCursor: page.nextCursor ?? null }));
         },
         () => {
           if (isCurrent()) setFailedCursor(cursor);
@@ -448,6 +403,13 @@ export const SessionSwitcher = memo(function SessionSwitcher({
       )
       .finally(() => setLoadingMore(false));
   }, [good, scopeKey, loadingMore, controller, currentPath]);
+
+  // After the closing slide, so the rows on their way out do not jump.
+  useEffect(() => {
+    if (active) return;
+    const timer = window.setTimeout(() => setGood(firstPageOnly), 1_000);
+    return () => window.clearTimeout(timer);
+  }, [active]);
 
   const scopedGood = good?.scopeKey === scopeKey ? good : null;
   const nextCursor = scopedGood?.nextCursor ?? null;

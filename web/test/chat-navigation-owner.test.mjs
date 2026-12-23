@@ -12,6 +12,7 @@ import {ChatScreen} from ${JSON.stringify(resolve(root, 'web/src/app/ChatScreen.
 import {GlobalPalette} from ${JSON.stringify(resolve(root, 'web/src/app/commands/GlobalPalette.tsx'))};
 import {createOmpStore} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
 import {DaemonApi} from ${JSON.stringify(resolve(root, 'web/src/runtime/rpc-client.ts'))};
+import {tellChat} from ${JSON.stringify(resolve(root, 'web/test/support/transcript.mjs'))};
 import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-session-controller.ts'))};
 import {Notices} from ${JSON.stringify(resolve(root, 'web/src/app/Notices.tsx'))};
 import {classifyCommand} from ${JSON.stringify(resolve(root, 'web/src/app/commands/command-registry.ts'))};
@@ -29,7 +30,6 @@ DaemonApi.prototype.getBranchMessages = (...args) => new Promise((resolve,reject
 DaemonApi.prototype.branch = (...args) => new Promise((resolve,reject)=>branches.push({args,resolve,reject}));
 DaemonApi.prototype.runCommand = (...args) => {const request=Promise.withResolvers();commands.push({args,...request});return request.promise};
 DaemonApi.prototype.getChangesSummary = async () => ({cwd:'/synthetic',repoRoot:null,branch:null,notRepo:true,files:[],totals:{files:0,additions:0,deletions:0},truncated:false});
-DaemonApi.prototype.sessionRow = async () => null;
 DaemonApi.prototype.getPromptConfig = async () => ({magicKeywords:[]});
 DaemonApi.prototype.listFiles = async () => [];
 DaemonApi.prototype.rpc = async () => ({});
@@ -41,7 +41,7 @@ window.fetch=(url,...args)=>String(url).startsWith('/api/files?')
  : originalFetch(url,...args);
 const emptyInbox={phase:'ready',daemonId:null,items:[],pending:new Map(),canMutate:false};
 const controller = {noteUserActivity(){},notificationInbox:{subscribe:()=>()=>{},getSnapshot:()=>emptyInbox,view:()=>({visible:[],unread:0}),start(){},stop(){},invalidate(){},noteTap(){}},getReceiptScope:()=>'',getStore:()=>store,loadCommands:async()=>[{name:'fork',source:'builtin'},{name:'branch',source:'builtin'},{name:'compact',source:'builtin'},{name:'handoff',source:'builtin'}],
-setAtBottom(){},setViewportMetrics(){},loadSessions:async()=>{discoveries.push(true)},startSessionsPolling(){},stopSessionsPolling(){},prewarm(){},
+setAtBottom(){},setViewportMetrics(){},loadSessions:async()=>{discoveries.push(true)},peekSessionState:async()=>({}),prewarm(){},
 openSession:async path=>{navigations.push(path);store.setState({sessionPath:path})}};
 let r, sink, startedCommand;
 const takeStartedCommand=path=>{
@@ -53,8 +53,8 @@ const render=()=>r.render(h('div',null,h(ChatScreen,{controller,onBack(){},takeS
 window.fixture={act,store,forks,points,branches,navigations,discoveries,commands,bash,compacts,state,laptopOpens,mount(subcommand){
  if(subcommand)startedCommand={command:classifyCommand({name:'session',source:'builtin',subcommands:[{name:subcommand}]}),subcommand};
  r=createRoot(document.getElementById('root'));render();return r},
-ingest(entries){sink??=new OmpSessionController(store,'synthetic-token','http://synthetic.invalid');sink.runningAgentCount.stop();sink.stopOfflineTicker();sink.activeSession=store.getState().sessionPath;sink.mergeHistory(entries)},
-native(event){sink??=new OmpSessionController(store,'synthetic-token','http://synthetic.invalid');sink.runningAgentCount.stop();sink.stopOfflineTicker();sink.activeSession=store.getState().sessionPath;sink.handleFrame({type:'event',event},sink.generation,store.getState().sessionPath)},
+ingest(entries){sink??=new OmpSessionController(store,'synthetic-token','http://synthetic.invalid');sink.upkeep.stopOfflineTicker();sink.chat.path=store.getState().sessionPath;sink.frames.handleFrame(tellChat(store).grown(entries),sink.chat.generation,sink.chat.path)},
+native(event){sink??=new OmpSessionController(store,'synthetic-token','http://synthetic.invalid');sink.upkeep.stopOfflineTicker();sink.chat.path=store.getState().sessionPath;sink.frames.handleFrame({type:'event',event},sink.chat.generation,store.getState().sessionPath)},
 dispose(){sink?.dispose()},
 visit(path){store.setState({sessionPath:path});render()}};
 `, [{ name: 'test-import-meta', options(options) { return { ...options, transform: { ...options.transform, define: { ...options.transform?.define, 'import.meta': '{}' } } } } }]);

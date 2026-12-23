@@ -28,22 +28,22 @@ pub(super) async fn desktop_open(
     let Some(path) = resolve_session_path(&state.cfg, raw) else {
         return err_status(StatusCode::BAD_REQUEST, "invalid session path");
     };
+    let Ok(session) = session_str(&path) else {
+        return err("invalid session path");
+    };
+    let chat = Chat::act(&state.children, &session).await;
     // A fresh `/api/new` session has no file until its first write, and omp
     // cannot resume what does not exist.
-    if !path.is_file() {
+    if !FsPath::new(chat.file()).is_file() {
         return err_status(
             StatusCode::NOT_FOUND,
             "Send a message to save this chat before opening it on the computer.",
         );
     }
-    let Ok(session) = session_str(&path) else {
-        return err("invalid session path");
-    };
-    let cwd = session_cwd(&state.cfg, &path);
     if body.get("waitForIdle").and_then(Value::as_bool) == Some(true) {
-        return progress_response(queue::request(&state, session, cwd).await);
+        return progress_response(queue::request(&state, session).await);
     }
-    match open_on_laptop(&state, &session, &cwd).await {
+    match open_on_laptop(&state, &chat).await {
         Ok(opened) => ok(opened.to_json()),
         Err(error) => refused(error),
     }
@@ -103,13 +103,14 @@ pub(super) async fn desktop_close(
     let Some(path) = resolve_session_path(&state.cfg, raw) else {
         return err_status(StatusCode::BAD_REQUEST, "invalid session path");
     };
-    if !path.is_file() {
-        return err_status(StatusCode::NOT_FOUND, "session file not found");
-    }
     let Ok(session) = session_str(&path) else {
         return err("invalid session path");
     };
-    match crate::terminal::handoff::close_on_laptop(&state, &session).await {
+    let chat = Chat::act(&state.children, &session).await;
+    if !FsPath::new(chat.file()).is_file() {
+        return err_status(StatusCode::NOT_FOUND, "session file not found");
+    }
+    match crate::terminal::handoff::close_on_laptop(&state, chat.file()).await {
         Ok(()) => ok(json!({
             "ok": true,
             "closed": true,

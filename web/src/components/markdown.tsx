@@ -19,7 +19,8 @@ import { ImagePart } from "@/app/parts/ImagePart";
 import { SandboxImageLink } from "@/app/parts/SandboxImageLink";
 import { MagicKeywordText, useMagicKeywordSource } from "@/app/parts/MagicKeywordText";
 import { isSessionResource, PageLinkButton, SessionResourceLink, usePageOpener } from "@/app/parts/SessionResources";
-import { pageLinkFromHref, pageLinkFromText } from "@/domain/page-link";
+import { fileKind } from "@/domain/file-kind";
+import { filePathFromHref, pageLinkFromHref, pageLinkFromText } from "@/domain/page-link";
 import { isSvgFence, SvgFence } from "@/app/parts/SvgFence";
 import { Segmented } from "@/app/ui/Segmented";
 import { parseRichBlocks, RICH_HINT_RE } from "@/domain/rich-blocks";
@@ -65,6 +66,18 @@ function isPathLike(token: string): boolean {
   // Absolute tokens without an extension are usually API routes (`/charges`,
   // `/api/v1/users`), so only well-known filesystem roots count as paths.
   return /^\/(?:home|Users|tmp|etc|usr|var|opt|mnt|srv|root|private|Volumes)\//.test(withoutLine);
+}
+
+/**
+ * Inline code that is one file path and nothing else: not a glob, a command,
+ * a route, a branch or a version. Stricter than prose, where a path is only
+ * ever written to be read: `release/1.2.3` and a bare folder stay code. Spaces
+ * are allowed only in a path that says where it starts.
+ */
+function isFileCode(code: string): boolean {
+  if (code.length > 512 || !code.includes("/") || code.includes("://") || /[*{}$()=;"'<>|]/.test(code)) return false;
+  if (!/[^/\s]\.[A-Za-z][A-Za-z0-9]{0,9}(?::\d+){0,2}$/.test(code) && fileKind(code) === "text") return false;
+  return !/\s/.test(code) || (/^(?:~|\.{0,2})\//.test(code) && !/\n|\.[A-Za-z0-9]{1,10}\s/.test(code));
 }
 
 function renderTextWithChips(
@@ -154,7 +167,10 @@ function processChildren(
       // inline code reaches here: fences arrive inside their `pre`.
       if ((type === "code" || props?.node?.tagName === "code") && typeof props?.children === "string") {
         const page = resourceLinks ? pageLinkFromText(props.children) : null;
-        return page ? <InlineCodePage page={page}>{child}</InlineCodePage> : child;
+        if (page) return <InlineCodePage page={page}>{child}</InlineCodePage>;
+        // Agents name most files in backticks, which left `out/report.pdf` as
+        // the one thing in the reply that could not be opened.
+        return onOpenPath && isFileCode(props.children) ? <PathChip path={props.children} onOpen={onOpenPath} /> : child;
       }
       if (type === "code" || type === "a" || type === "pre") return child;
       // Streamdown supplies wrapped components rather than literal <pre>.
@@ -447,6 +463,12 @@ function LinkWrapper(props: {
   }
   // A historical sandbox image: a button that opens the image viewer, never an anchor.
   if (href && isSandboxImagePath(href)) return <SandboxImageLink path={href}>{children}</SandboxImageLink>;
+  // `[the report](out/report.pdf)`: a file on the computer, opened in the file
+  // viewer. Where nothing can open it, only its words: as an anchor it would
+  // ask the daemon's own web server for that path.
+  const file = href ? filePathFromHref(href) : null;
+  if (file && !openPage) return <span>{processChildren(children, undefined, source, start, false) as React.ReactNode}</span>;
+  if (file) return <SessionResourceLink uri={file}>{processChildren(children, undefined, source, start, false) as React.ReactNode}</SessionResourceLink>;
   const external = !!href && !href.startsWith("#");
   return (
     <a
@@ -874,13 +896,15 @@ async function buildHeavyMarkdown() {
         if (!node) return;
         if (node.type === "element" && node.tagName === "a"
           && typeof node.properties.href === "string"
-          && (isSessionResource(node.properties.href) || isSandboxImagePath(node.properties.href))) {
+          && (isSessionResource(node.properties.href) || isSandboxImagePath(node.properties.href) || filePathFromHref(node.properties.href))) {
           // Native selectors use colons in the authority (artifact://0:2-3).
           // WHATWG URL rejects them as invalid ports. These sanitized links
           // never navigate: keep their URI bytes for our in-app reader. A
           // sandbox image link is the same: its renderer reads the picture
           // from the computer, and only a reference that passes the strict
           // gate is kept (any other `sandbox:` link loses its address, below).
+          // So is a file on the computer: harden refuses a bare `out/report.pdf`
+          // as an address and wrote "[blocked]" after the words.
           node.tagName = "span";
           internalLinks.push(node);
         }

@@ -12,6 +12,9 @@ struct State<P> {
     charge: Option<RetainedCharge>,
     stopped: bool,
     finished: bool,
+    /// The session files the process may still write as it exits. Set by
+    /// [`Owner::finish`], when no route names them any more.
+    files: Vec<String>,
     reaped: bool,
 }
 
@@ -53,8 +56,10 @@ impl<P> Owner<P> {
 
     /// Mark before logical liveness/routing is withdrawn. EOF without a stop
     /// is also pending retirement, so another admission cannot evict siblings.
-    pub(super) fn finish(&self) {
-        self.lock().finished = true;
+    pub(super) fn finish(&self, files: Vec<String>) {
+        let mut state = self.lock();
+        state.finished = true;
+        state.files = files;
     }
 
     /// Stop submission and successful wait share the handle lock. Never send
@@ -120,6 +125,7 @@ impl<P> Registry<P> {
                 charge: Some(charge),
                 stopped: false,
                 finished: false,
+                files: Vec::new(),
                 reaped: false,
             }),
             reaped_notify: tokio::sync::Notify::new(),
@@ -142,6 +148,20 @@ impl<P> Registry<P> {
                 let state = owner.lock();
                 !state.reaped && (state.stopped || state.finished)
             })
+    }
+
+    /// A process that has lost its route but not exited, and may still write
+    /// `file`: omp appends to the session as it shuts down.
+    pub(super) fn leaving(&self, file: &str) -> Option<Arc<Owner<P>>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .find(|owner| {
+                let state = owner.lock();
+                !state.reaped && state.files.iter().any(|open| open == file)
+            })
+            .cloned()
     }
 
     pub(super) fn remove_reaped(&self, owner: &Arc<Owner<P>>) {

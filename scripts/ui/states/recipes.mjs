@@ -32,6 +32,8 @@ import { CAPTURE_SVG, CLOCK, gradientPng } from "./fixtures.mjs";
 
 const MAIN = "Fix double retries";
 const PARTS = "Capture: part variants";
+const MADE = "Capture: files made";
+const CHECKS = "Capture: checks";
 /** Stub and frame timestamps: the page clock is pinned to CLOCK (fixtures.mjs). */
 const now = CLOCK;
 const PROTOCOL = JSON.parse(readFileSync(new URL("../../../protocol-version.json", import.meta.url), "utf8"));
@@ -57,6 +59,23 @@ async function selectReply(ui) {
     throw new Error("Missing quote in reply");
   });
   await ui.el("[data-testid='quote-selection']");
+}
+
+/** Point at a spot on the picture that is open for comments, and write about it. */
+async function commentOnSpot(ui, x, y, words) {
+  await ui.el("[data-testid='image-viewer-stage'][data-commenting]");
+  await ui.page.waitForFunction(() => document.querySelector("[data-testid='image-viewer-stage'] img")?.naturalWidth > 0);
+  await ui.quiet();
+  const box = await ui.page.$eval("[data-testid='image-viewer-stage'] img", (img) => { const { x, y, width, height } = img.getBoundingClientRect(); return { x, y, width, height }; });
+  await ui.page.mouse.click(box.x + box.width * x, box.y + box.height * y);
+  await ui.el("[data-testid='comment-note']");
+  await ui.page.keyboard.type(words);
+}
+async function openMadePicture(ui) {
+  await ui.chat();
+  await ui.click("[data-testid='made-files-all']");
+  await ui.click("[data-testid='made-file'][aria-label='Open screen.png']");
+  await ui.click("[data-testid='comment-start']");
 }
 
 async function reviewEdits(ui) {
@@ -250,6 +269,16 @@ const INBOX_STUB = (env) => ({
     ],
   },
 });
+/** Three chats with finished work; the first made files. */
+const CHECK_STUB = (env) => ({
+  method: "GET", path: "/api/notifications",
+  body: {
+    daemonId: "daemon-capture", cursor: "c9",
+    notifications: [[PARTS, "Done. Every part type renders.", 180], [MAIN, "Retries are capped at five and the webhook test passes.", 42], [MADE, "The report is ready.", 4]].map(([title, body, minutes], i) => ({
+      daemonId: "daemon-capture", notificationId: `daemon-capture-${i + 1}`, kind: "agent_end", title, body, sessionPath: env.path(title), tag: `t${i}`, read: false, dismissed: false, toCheck: true, at: now - minutes * 60_000,
+    })),
+  },
+});
 async function openSettings(ui) {
   await openDrawer(ui);
   await ui.click("[data-testid='switcher-settings']");
@@ -290,20 +319,33 @@ const patchBridge = (ui, answers) =>
     }
     window.OmpLocal.setPhoneTools = () => { };
   }, answers);
-/** omp's `/usage` text (slash-commands/builtin-session.ts), three providers, one near its cap. */
-const USAGE_TEXT = [
-  "Usage", "",
-  "Anthropic", "  Models with usage data", "    anthropic/claude-opus-4-1",
-  "- Claude 5 Hour", "  me@example.com (Acme): 62.00% used (38.0% left)  ← in use by this session", "  [███████████████░░░░░░░░░] 62%", "  resets in 2h 10m",
-  "- Claude 7 Day", "  me@example.com (Acme): 41.00% used (59.0% left)  ← in use by this session", "  [██████████░░░░░░░░░░░░░░] 41%", "  resets in 3d 4h",
-  "- Claude 7 Day (Opus)", "  me@example.com (Acme): 93.00% used (7.0% left)  ← in use by this session", "  [███████████████████████░] 93%", "  resets in 3d 4h",
-  "OpenAI Codex", "  Models with usage data", "    openai-codex/gpt-5",
-  "- Codex 5 Hour", "  me@example.com: 12.00% used (88.0% left)", "  [███░░░░░░░░░░░░░░░░░░░░░] 12%", "  resets in 4h 31m",
-  "- Codex Weekly", "  me@example.com: 27.00% used (73.0% left)", "  [██████░░░░░░░░░░░░░░░░░░] 27%", "  resets in 5d",
-  "GitHub Copilot", "  Models with usage data", "    github-copilot/gpt-5",
-  "- Premium Requests — Monthly", "  me: 314.00 requests used (of 1500)", "  [█████░░░░░░░░░░░░░░░░░░░] 21%", "  resets in 18d",
-].join("\n");
-const USAGE_STUB = { method: "POST", path: "/api/command", body: { ok: true, output: USAGE_TEXT, agentInvoked: false } };
+/** Three signed-in providers, one limit near its cap and one saved reset. */
+const planLimit = (label, percent, hours, extra) => ({ label, percent, endsAt: now + hours * 3_600_000 + 30_000, expires: false, notes: [], ...extra });
+const PLANS = [
+  { provider: "anthropic", account: "me@example.com", notes: [], savedResets: { count: 1, expiresAt: new Date(now + 50 * 3_600_000).toISOString() },
+    limits: [planLimit("Claude 5 Hour", 62, 2), planLimit("Claude 7 Day", 41, 76), planLimit("Claude 7 Day (Opus)", 93, 76)] },
+  { provider: "openai-codex", account: "me@example.com", notes: [], limits: [planLimit("Codex 5 Hour", 12, 4), planLimit("Codex Weekly", 27, 120)] },
+  { provider: "github-copilot", notes: [], limits: [planLimit("Premium Requests", 21, 432, { window: "Monthly", amount: { used: 314, limit: 1500, unit: "requests" } })] },
+];
+// The daemon's answer for the "files made" fixture: every POST is stubbed, this read included.
+const MADE_STUB = {
+  method: "POST", path: "/api/file-info",
+  body: { ok: true, files: [["out/summary.md", 312], ["out/retries.csv", 78], ["out/chart.svg", 640], ["out/screen.png", 1_840]].map(([path, size]) => ({ path, size, mtime: now - 3_600_000 })) },
+};
+// A file that no command and no reply names: found by its time.
+const SCRIPT_MADE_STUB = { method: "POST", path: "/api/changed-files", body: { ok: true, files: [{ path: "out/by-region.xlsx", size: 5_120, mtime: now - 3_700_000, named: false }] } };
+/** The line that says `line`, in the middle of the screen, under the reply that begins with `reply`. Opened when it has `rows`. */
+const showChecks = async (ui, reply, line, rows = 0) => {
+  if (!await ui.page.$("[data-testid='turn-checks']")) await ui.chat();
+  await ui.revealText(reply);
+  const at = (text) => [...document.querySelectorAll("[data-testid='turn-checks']")].find((one) => one.textContent.startsWith(text));
+  await ui.page.waitForFunction(`(${at})(${JSON.stringify(line)})`);
+  await ui.page.evaluate(`(${at})(${JSON.stringify(line)}).scrollIntoView({ block: "center" })`);
+  if (!rows) return;
+  await ui.page.evaluate(`(${at})(${JSON.stringify(line)}).querySelector("button").click()`);
+  await ui.page.waitForFunction((count) => document.querySelectorAll("[data-testid='turn-check']").length === count, {}, rows);
+};
+const USAGE_STUB = { method: "GET", path: "/api/omp/usage", body: { ok: true, plans: PLANS } };
 /** get_state with every field the Session settings sheet can show (the default stub omits auto-retry and slow mode). */
 const FULL_STATE = { ok: true, data: { model: { provider: "anthropic", id: "claude-opus-4-1", name: "Claude Opus 4.1" }, thinkingLevel: "medium", isStreaming: false, steeringMode: "one-at-a-time", followUpMode: "one-at-a-time", interruptMode: "immediate", autoCompactionEnabled: true, autoRetryEnabled: true, fastModeEnabled: false, slowModeSupported: true, slowModeEnabled: false, contextUsage: { percent: 34, tokens: 68_000, contextWindow: 200_000 }, messageCount: 84, queuedMessageCount: 0 } };
 const stateStub = (extra) => ({ method: "POST", path: "/api/rpc", rpc: "get_state", ...extra });
@@ -848,6 +890,16 @@ export const RECIPES = [
     }
   },
   {
+    id: "pair-notifications", group: "Pairing", title: "Paired: offer notifications", note: "the last step; a phone that cannot be asked skips it",
+    setup: (env) => ({ unpaired: true, hash: "#pair=483920", stubs: [{ method: "POST", path: "/api/pair", body: { ok: true, token: env.token } }], notificationPermission: "default" }),
+    run: async (ui) => { await ui.clickText("Connect", { exact: true }); await ui.el("[data-testid='paired-notifications']"); }
+  },
+  {
+    id: "pair-iphone-tab", group: "Pairing", title: "iPhone: Safari tab, before the code is used",
+    setup: { unpaired: true, hash: "#pair=483920", userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1" },
+    run: (ui) => ui.el("[data-testid='pair-home-screen']")
+  },
+  {
     id: "pair-lazy-splash", group: "Pairing", title: "Pairing chunk loading", note: "Suspense fallback while the PairScreen chunk is in flight",
     setup: { unpaired: true, hold: [/PairScreen/] },
     run: (ui) => ui.el("main svg")
@@ -881,6 +933,26 @@ export const RECIPES = [
       await ui.el(`${more}[aria-expanded='${expanded}']`);
     },
   })),
+
+  {
+    id: "to-check", group: "To check", title: "Finished work waiting",
+    setup: (env) => ({ stubs: [CHECK_STUB(env), MADE_STUB] }),
+    run: async (ui) => { await ui.click("[data-testid='tab-to-check']"); await ui.el("[data-testid='made-file']"); }
+  },
+  {
+    id: "to-check-send-back", group: "To check", title: "Sending work back",
+    setup: (env) => ({ stubs: [CHECK_STUB(env), MADE_STUB] }),
+    run: async (ui) => {
+      await ui.click("[data-testid='tab-to-check']");
+      await ui.el("[data-testid='made-file']");
+      await ui.click("[data-testid='check-send-back']");
+      await ui.el("[data-testid='check-reply-input']");
+    }
+  },
+  {
+    id: "to-check-empty", group: "To check", title: "Nothing to check",
+    run: async (ui) => { await ui.click("[data-testid='tab-to-check']"); await ui.el("[data-testid='to-check-empty']"); }
+  },
 
   // ── Sessions list ─────────────────────────────────────────────────────────
   {
@@ -1622,6 +1694,13 @@ export const RECIPES = [
     run: async (ui) => { await ui.chat(); await ui.click("[data-testid='chat-message'].is-user"); await ui.text("Edit"); }
   },
   {
+    id: "chat-continued-in-copy", group: "Conversation", title: "Original of a chat that went on in a copy", note: "omp copies a chat another omp has open; the newer turns are in the copy only",
+    setup: (env) => ({
+      hash: env.chatHash("tsconfig"), stubs: [env.listingStub((row) => row.path === env.path("tsconfig") ? { continuedIn: env.row(MAIN).path } : null)],
+    }),
+    run: async (ui) => { await ui.chat(); await ui.el("[data-testid='view-copy']"); }
+  },
+  {
     id: "chat-branch-original", group: "Conversation", title: "Branch with a link to the original",
     setup: (env) => ({
       hash: env.chatHash(MAIN), stubs: [env.listingStub(r => r.title?.includes(MAIN) ? { parentSession: env.path("tsconfig") } : null)],
@@ -1645,6 +1724,12 @@ export const RECIPES = [
     id: "chat-jump-latest", group: "Conversation", title: "Jump to latest (scrolled up)",
     setup: (env) => ({ hash: env.chatHash(MAIN) }),
     run: async (ui) => { await ui.chat(); await ui.scroll(".chat-scroll", "middle"); await ui.el("[data-testid='jump-nav'][aria-hidden='false']"); }
+  },
+
+  {
+    id: "chat-outdated-extension", group: "Conversation", title: "Activity: omp on the computer runs an old Pulse extension", note: "a terminal omp keeps the extension it started with until it restarts",
+    setup: (env) => ({ hash: env.chatHash("tsconfig"), stubs: [env.listingStub((row) => row.path === env.path("tsconfig") ? { bridge: true, linkOutdated: true } : null)] }),
+    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-activity"); await ui.el("[data-testid='extension-outdated']"); }
   },
 
   // ── Connection ────────────────────────────────────────────────────────────
@@ -2149,7 +2234,7 @@ export const RECIPES = [
 
   // ── Commands ──────────────────────────────────────────────────────────────
   {
-    id: "command-usage", group: "Commands", title: "/usage result", setup: (env) => ({ hash: env.chatHash("tsconfig") }),
+    id: "command-usage", group: "Commands", title: "/usage result", setup: (env) => ({ hash: env.chatHash("tsconfig"), stubs: [USAGE_STUB] }),
     run: async (ui) => { await runSlash(ui, "usage"); await ui.el("[data-testid='command-result-sheet']"); await ui.el("[data-testid='usage-summary'], [data-testid='usage-details']"); }
   },
   {
@@ -2204,6 +2289,102 @@ export const RECIPES = [
   {
     id: "file-editor", group: "Session sheets", title: "File editor", setup: (env) => ({ hash: env.chatHash(MAIN) }),
     run: async (ui) => { await ui.chat(); await openWorkspaceTab(ui, "files"); await ui.clickText("README.md", { within: "[data-testid='files-tab']", exact: true }); await ui.click("[data-testid='file-edit']"); await ui.el("[data-testid='file-editor']"); }
+  },
+  {
+    id: "made-files", group: "Conversation", title: "Files a reply made, listed under it", setup: (env) => ({ hash: env.chatHash(MADE), stubs: [MADE_STUB, SCRIPT_MADE_STUB] }),
+    run: async (ui) => { await ui.chat(); await ui.el("[data-testid='made-files-all']"); await ui.click("[data-testid='made-files-all']"); await ui.page.waitForFunction(() => document.querySelectorAll("[data-testid='made-file']").length === 5 && document.querySelector("[data-testid='made-file'] img")?.naturalWidth > 0); }
+  },
+  {
+    id: "checks-passed", group: "Conversation", title: "Under a reply: its checks passed", setup: (env) => ({ hash: env.chatHash(CHECKS) }),
+    // The first turn is above the page the chat opens on: it is read once the view is near the top.
+    run: async (ui) => { await ui.chat(); await ui.revealText("Refunds follow the same policy"); await showChecks(ui, "Failed charges are no longer retried", "3 checks passed"); }
+  },
+  {
+    id: "checks-failed", group: "Conversation", title: "Under a reply: one check failed, opened to its output", setup: (env) => ({ hash: env.chatHash(CHECKS) }),
+    run: async (ui) => {
+      await showChecks(ui, "Refunds follow the same policy", "1 of 3 checks failed", 3);
+      await ui.page.evaluate(() => document.querySelectorAll("[data-testid='turn-check'] button")[1].click());
+      await ui.text("expected 1 charge, got 2");
+    }
+  },
+  {
+    id: "checks-out-of-date", group: "Conversation", title: "Under a reply: a check from before the last change", setup: (env) => ({ hash: env.chatHash(CHECKS) }),
+    run: async (ui) => { await showChecks(ui, "The policy is called", "1 check passed, 1 out of date", 2); await ui.text("Files changed after this ran"); }
+  },
+  {
+    id: "checks-none", group: "Conversation", title: "Under a reply: code changed and nothing checked it", setup: (env) => ({ hash: env.chatHash(CHECKS) }),
+    run: async (ui) => { await showChecks(ui, "The pool now holds", "No checks ran"); }
+  },
+  {
+    id: "file-viewer-markdown", group: "Session sheets", title: "File viewer: Markdown, formatted", setup: (env) => ({ hash: env.chatHash(MADE), stubs: [MADE_STUB] }),
+    run: async (ui) => { await ui.chat(); await ui.click("[data-testid='made-file'][aria-label='Open summary.md']"); await ui.el("[data-testid='file-markdown'] [data-testid='table-chart']"); }
+  },
+  {
+    id: "file-viewer-table", group: "Session sheets", title: "File viewer: a CSV as a table, one cell picked", setup: (env) => ({ hash: env.chatHash(MADE), stubs: [MADE_STUB] }),
+    run: async (ui) => { await ui.chat(); await ui.click("[data-testid='made-file'][aria-label='Open retries.csv']"); await ui.el("[data-testid='sheet-grid']"); await ui.page.evaluate(() => document.querySelectorAll("[data-testid='sheet-grid'] td")[4].click()); }
+  },
+  {
+    id: "comment-picture", group: "Session sheets", title: "Commenting on a picture: the spot, and its words", setup: (env) => ({ hash: env.chatHash(MADE), stubs: [MADE_STUB] }),
+    run: async (ui) => {
+      await openMadePicture(ui);
+      await commentOnSpot(ui, 0.3, 0.3, "This corner is too dark.");
+      await ui.click("[data-testid='comment-save']");
+      await ui.text("1 comment here");
+      await commentOnSpot(ui, 0.7, 0.6, "Move this up, level with the title.");
+    }
+  },
+  {
+    id: "comment-picture-start", group: "Session sheets", title: "Commenting on a picture: before the first tap", setup: (env) => ({ hash: env.chatHash(MADE), stubs: [MADE_STUB] }),
+    run: async (ui) => { await openMadePicture(ui); await ui.el("[data-testid='comment-hint']"); }
+  },
+  {
+    id: "comment-cell", group: "Session sheets", title: "Commenting on a cell", setup: (env) => ({ hash: env.chatHash(MADE), stubs: [MADE_STUB] }),
+    run: async (ui) => {
+      await ui.chat(); await ui.click("[data-testid='made-file'][aria-label='Open retries.csv']"); await ui.el("[data-testid='sheet-grid']");
+      await ui.page.evaluate(() => document.querySelectorAll("[data-testid='sheet-grid'] td")[4].click());
+      await ui.click("[data-testid='comment-start']"); await ui.type("[data-testid='comment-note']", "This should match the invoice.");
+    }
+  },
+  {
+    id: "comment-paragraph", group: "Session sheets", title: "Commenting on a paragraph of a document", setup: (env) => ({ hash: env.chatHash(MADE), stubs: [MADE_STUB] }),
+    run: async (ui) => {
+      await ui.chat(); await ui.click("[data-testid='made-file'][aria-label='Open summary.md']"); await ui.el("[data-testid='file-markdown'] [data-testid='table-chart']");
+      await ui.click("[data-testid='comment-start']"); await ui.click("[data-testid='file-markdown'] p"); await ui.type("[data-testid='comment-note']", "Say by how many.");
+    }
+  },
+  {
+    id: "composer-comments", group: "Composer", title: "A draft holding comments on two files", setup: (env) => ({ hash: env.chatHash(MADE), stubs: [MADE_STUB] }),
+    run: async (ui) => {
+      await openMadePicture(ui);
+      for (const [x, y, words] of [[0.3, 0.3, "This corner is too dark."], [0.7, 0.6, "Move this up, level with the title."]]) {
+        await commentOnSpot(ui, x, y, words);
+        await ui.click("[data-testid='comment-save']");
+        await ui.page.waitForSelector("[data-testid='comment-editor']", { hidden: true });
+      }
+      await ui.click("[data-testid='comment-done']");
+      await ui.page.waitForSelector("[data-testid='image-viewer-stage']", { hidden: true });
+      await ui.click("[data-testid='sheet-close']");
+      await ui.page.waitForSelector("[data-testid='file-image']", { hidden: true });
+      await ui.click("[data-testid='made-file'][aria-label='Open retries.csv']"); await ui.el("[data-testid='sheet-grid']");
+      await ui.page.evaluate(() => document.querySelectorAll("[data-testid='sheet-grid'] td")[4].click());
+      await ui.click("[data-testid='comment-start']"); await ui.type("[data-testid='comment-note']", "This should match the invoice."); await ui.click("[data-testid='comment-save']");
+      await ui.page.waitForSelector("[data-testid='comment-editor']", { hidden: true });
+      await ui.click("[data-testid='sheet-close']");
+      await ui.page.waitForFunction(() => document.querySelectorAll("[data-testid='comment-row']").length === 3 && !document.querySelector("[data-testid='sheet-grid']"));
+    }
+  },
+  {
+    id: "watch-working", group: "Conversation", title: "Watching another chat: working",
+    setup: (env) => ({
+      hash: env.chatHash(MADE), storage: { "omp-pulse-watched-chat": JSON.stringify({ path: env.path(MAIN), corner: "top-right" }) },
+      stubs: [MADE_STUB, env.listingStub((r) => r.title?.includes(MAIN) ? { sessionState: undefined, status: "streaming", streaming: true, running: true, now: { state: "tool", tool: "Bash", label: "npm test -- payments", since: now - 9_000, turnStartedAt: now - 252_000, tools: 6 }, snippet: { role: "assistant", text: "The pool no longer retries. Running the payments suite to check the webhook path." } } : null)],
+    }),
+    run: async (ui) => { await ui.chat(); await ui.el("[data-testid='watch-card'][data-tone='running']"); }
+  },
+  {
+    id: "watch-done", group: "Conversation", title: "Watching another chat: done, in a lower corner",
+    setup: (env) => ({ hash: env.chatHash(MADE), storage: { "omp-pulse-watched-chat": JSON.stringify({ path: env.path(MAIN), corner: "bottom-left" }) }, stubs: [MADE_STUB] }),
+    run: async (ui) => { await ui.chat(); await ui.el("[data-testid='watch-card'][data-tone='success']"); }
   },
   {
     id: "file-viewer-svg", group: "Session sheets", title: "File viewer: an .svg as a picture", setup: (env) => ({ hash: env.chatHash(MAIN) }),
@@ -2432,8 +2613,9 @@ export const RECIPES = [
     run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-performance']"); await ui.el("[data-testid='performance-settings']"); }
   },
   {
-    id: "settings-performance-report", group: "Settings pages", title: "Performance: a local recording",
-    run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-performance']"); await ui.click("[data-testid='capture-start']"); await ui.click("[data-testid='capture-stop']"); await ui.el("[data-testid='capture-copy']"); }
+    id: "settings-recording", group: "Settings pages", title: "Diagnostics: recording on",
+    setup: { stubs: [{ method: "GET", path: "/api/telemetry", body: { ok: true, telemetry: { enabled: true, bytes: 12_900_000, limitBytes: 209_715_200, since: now - 9 * 86_400_000 } } }] },
+    run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-diagnostics']"); await ui.el("[data-testid='recording'] [data-testid='recording-delete']"); }
   },
   {
     id: "settings-omp", group: "Settings pages", title: "Settings › omp settings",

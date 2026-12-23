@@ -12,21 +12,21 @@ window.fixture = () => {
  window.cacheWrites=[];
  const controller = () => {
   const c=new OmpSessionController(store,'synthetic-review');
-  c.fetchAuthed=(url,init)=>{
+  c.http.fetchAuthed=(url,init)=>{
    if(!url.startsWith('/api/sessions?'))throw Error('Unexpected '+url);
    return new Promise((resolve,reject)=>requests.push({url,init,resolve,reject}));
   };
-  c.connectSessionsSocket=()=>{};
+  c.feed.connectSessionsSocket=()=>{};
   controllers.push(c);return c;
  };
  return {store,requests,controllers,controller};
 };
 `, [{name:'listing-reentrancy-cache-boundary',transform(code,id){
- if(id.endsWith('/omp-session-controller.ts'))return code.replaceAll('import.meta',JSON.stringify({env:{VITE_PROTOCOL_VERSION:1,VITE_RELEASE_ID:'unit'}}));
+ if(id.endsWith('/server-version.ts'))return code.replaceAll('import.meta',JSON.stringify({env:{VITE_PROTOCOL_VERSION:1,VITE_RELEASE_ID:'unit'}}));
 },resolveId(id,importer){
- if(id==='./offline-cache' && importer?.endsWith('/omp-session-controller.ts'))return '\0review-cache';
+ if(id==='./offline-cache' && importer?.startsWith(resolve(root, 'web/src/runtime')))return '\0review-cache';
 },load(id){if(id==='\0review-cache')return `
- export const clearAllCachedHistory=async()=>{},clearOfflineHistory=async()=>{},loadSessionList=async()=>null,loadTail=async()=>null,peekHotTail=()=>null,saveTail=async()=>{},setOfflineCacheNamespace=()=>{};
+ export const clearAllCachedHistory=async()=>{},clearOfflineHistory=async()=>{},loadSessionList=async()=>null,loadTail=async()=>null,peekHotTail=()=>null,pageOfTail=()=>null,tailOf=()=>null,saveTail=async()=>{},setOfflineCacheNamespace=()=>{};
  export const saveSessionList=async(...args)=>{window.cacheWrites.push(args)};
 `;}}]);
 const serial=x=>JSON.parse(JSON.stringify(x));
@@ -66,18 +66,18 @@ for(const phase of ['first-authority','passive-flush','page','projects','error']
  assert.equal(triggered,true);
  assert.deepEqual(snapshot(f.store),before,'remaining old work preserves replacement state');
  assert.equal(f.w.cacheWrites.length,cacheCount,'no persistence starts after retirement');
- if(phase==='first-authority'||phase==='passive-flush')assert.equal(c.sessionsPageCache.size,0,'no retired page cache write');
+ if(phase==='first-authority'||phase==='passive-flush')assert.equal(c.listing.sessionsPageCache.size,0,'no retired page cache write');
 });
 
 test('same-controller reuse during active authority notification cannot commit replacement stream',async t=>{
  const f=await fixture(t),c=f.controller();
- c.activeSession='/active';f.store.getState().beginSession('/active');
- c.setStreamingMessage({role:'assistant',id:'old-stream',content:[{type:'text',text:'Old'}]});
+ c.chat.path='/active';f.store.getState().beginSession('/active');
+ c.live.setStreamingMessage({role:'assistant',id:'old-stream',content:[{type:'text',text:'Old'}]});
  const pending=c.loadSessions();await settle();let before;
  const unsubscribe=f.store.subscribe(s=>{
   if(!s.sessionAuthorities['/active'])return;
-  unsubscribe();c.dispose();c.startSessionsPolling();c.activeSession='/active';f.store.getState().beginSession('/active');
-  c.setStreamingMessage({role:'assistant',id:'replacement-stream',content:[{type:'text',text:'Replacement'}]});
+  unsubscribe();c.dispose();c.startSessionsPolling();c.chat.path='/active';f.store.getState().beginSession('/active');
+  c.live.setStreamingMessage({role:'assistant',id:'replacement-stream',content:[{type:'text',text:'Replacement'}]});
   f.store.getState().setError('Replacement notice');before=snapshot(f.store);
  });
  f.requests[0].resolve(new Response(JSON.stringify({sessions:[row('/active')],nextCursor:null}),{headers:{ETag:'old-etag'}}));
@@ -87,14 +87,14 @@ test('same-controller reuse during active authority notification cannot commit r
 
 test('disposal during an active idle delta flush cannot commit or clear replacement stream',async t=>{
  const f=await fixture(t),c=f.controller();
- c.activeSession='/active';f.store.getState().beginSession('/active');
- c.setStreamingMessage({role:'assistant',id:'old-stream',content:[{type:'text',text:'Old'}]});
- c.pendingDeltas=[{keep:null,text:' delta'}];
+ c.chat.path='/active';f.store.getState().beginSession('/active');
+ c.live.setStreamingMessage({role:'assistant',id:'old-stream',content:[{type:'text',text:'Old'}]});
+ c.live.pendingDeltas=[{keep:null,text:' delta'}];
  const pending=c.loadSessions();await settle();let before;
  const unsubscribe=f.store.subscribe(s=>{
   if(s.streamingMessage?.text!=='Old delta')return;
-  unsubscribe();c.dispose();const current=replace(f);current.activeSession='/replacement';f.store.getState().beginSession('/replacement');
-  current.setStreamingMessage({role:'assistant',id:'replacement-stream',content:[{type:'text',text:'Replacement'}]});
+  unsubscribe();c.dispose();const current=replace(f);current.chat.path='/replacement';f.store.getState().beginSession('/replacement');
+  current.live.setStreamingMessage({role:'assistant',id:'replacement-stream',content:[{type:'text',text:'Replacement'}]});
   before=snapshot(f.store);
  });
  f.requests[0].resolve(new Response(JSON.stringify({sessions:[row('/active')],nextCursor:null}),{headers:{ETag:'old-etag'}}));
@@ -107,7 +107,7 @@ test('resumed first-page refresh cannot share a retired older-page request',asyn
  const initial=c.loadSessions({query:'synthetic'});await settle();
  f.requests[0].resolve(new Response(JSON.stringify({sessions:[row('/first')],nextCursor:'same-cursor'}),{headers:{ETag:'first'}}));
  await initial;
- const older=c.loadMoreSessions();await settle();assert.equal(f.requests.length,2);
+ const older=c.listing.loadMoreSessions();await settle();assert.equal(f.requests.length,2);
  c.dispose();c.startSessionsPolling();
  const fresh=c.loadSessions();await settle();
  assert.equal(f.requests.length,3,'resume issues fresh first page rather than joining retired pagination');
@@ -120,20 +120,20 @@ test('resumed first-page refresh cannot share a retired older-page request',asyn
 
 for(const phase of ['stream-commit','partial-clear'])test('same-controller reuse during '+phase+' preserves replacement stream accumulators',async t=>{
  const f=await fixture(t),c=f.controller();
- c.activeSession='/active';f.store.getState().beginSession('/active');
- c.setStreamingMessage({role:'assistant',id:'old-stream',content:[{type:'text',text:'Old'}]});
+ c.chat.path='/active';f.store.getState().beginSession('/active');
+ c.live.setStreamingMessage({role:'assistant',id:'old-stream',content:[{type:'text',text:'Old'}]});
  f.store.setState({partialLine:'old partial'});
  const pending=c.loadSessions();await settle();let before,source;
  const unsubscribe=f.store.subscribe(s=>{
-  const fire=phase==='stream-commit'?s.messages.some(m=>m.id==='old-stream'):s.partialLine===null;
+  const fire=phase==='stream-commit'?s.messages.length>0:s.partialLine===null;
   if(!fire)return;
-  unsubscribe();c.dispose();c.startSessionsPolling();c.activeSession='/active';f.store.getState().beginSession('/active');
-  c.setStreamingMessage({role:'assistant',id:'replacement-stream',content:[{type:'text',text:'Replacement'}]});
-  c.pendingDeltas=[{keep:null,text:' new delta'}];f.store.setState({partialLine:'replacement partial'});
-  before=snapshot(f.store);source=serial({chain:c.responseChain,text:c.streamText,raw:c.streamRawText,display:c.streamDisplay,deltas:c.pendingDeltas});
+  unsubscribe();c.dispose();c.startSessionsPolling();c.chat.path='/active';f.store.getState().beginSession('/active');
+  c.live.setStreamingMessage({role:'assistant',id:'replacement-stream',content:[{type:'text',text:'Replacement'}]});
+  c.live.pendingDeltas=[{keep:null,text:' new delta'}];f.store.setState({partialLine:'replacement partial'});
+  before=snapshot(f.store);source=serial({chain:c.live.responseChain,raw:c.live.streamRawText,display:c.live.streamDisplay,deltas:c.live.pendingDeltas});
  });
  f.requests[0].resolve(new Response(JSON.stringify({sessions:[row('/active')],nextCursor:null}),{headers:{ETag:'old-etag'}}));
  await pending;await settle();
  assert.ok(before);assert.deepEqual(snapshot(f.store),before);
- assert.deepEqual(serial({chain:c.responseChain,text:c.streamText,raw:c.streamRawText,display:c.streamDisplay,deltas:c.pendingDeltas}),source,'retired finalizer does not reset current stream state');
+ assert.deepEqual(serial({chain:c.live.responseChain,raw:c.live.streamRawText,display:c.live.streamDisplay,deltas:c.live.pendingDeltas}),source,'retired finalizer does not reset current stream state');
 });

@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 
+import { CommentPill } from "@/app/comments/CommentPill";
+import { ImageViewer } from "@/app/parts/ImageViewer";
 import { Notice } from "@/app/ui/Notice";
+import type { CommentSubject } from "@/domain/result-comment";
 import { cn } from "@/lib/utils";
 import { prepareSvg, svgProblemMessage, type SvgProblem } from "./svg-source";
 
@@ -19,6 +22,7 @@ export function SvgPreview({
   fallback,
   className,
   testId = "svg-preview",
+  subject,
 }: {
   source: string;
   alt: string;
@@ -28,6 +32,8 @@ export function SvgPreview({
   /** Sizing for the `<img>`; the default fits a phone column. */
   className?: string;
   testId?: string;
+  /** The file this is, when it is one that can be commented on. */
+  subject?: CommentSubject | null;
 }) {
   const prepared = useMemo(
     () => (truncated ? { ok: false, problem: "malformed" } as const : prepareSvg(source)),
@@ -36,6 +42,7 @@ export function SvgPreview({
   const text = prepared.ok ? prepared.source : null;
   const [shown, setShown] = useState<{ text: string; url: string } | null>(null);
   const [broken, setBroken] = useState<string | null>(null);
+  const [commenting, setCommenting] = useState(false);
   // A source the browser could not draw holds no blob.
   const drawable = text !== null && broken !== text ? text : null;
   useEffect(() => {
@@ -59,7 +66,7 @@ export function SvgPreview({
   return (
     <div
       data-testid={testId}
-      className={cn("not-prose overflow-hidden rounded-lg border border-hairline bg-white", !current && "min-h-24")}
+      className={cn("not-prose relative overflow-hidden rounded-lg border border-hairline bg-white", !current && "min-h-24")}
     >
       {current ? (
         <img
@@ -70,6 +77,12 @@ export function SvgPreview({
           onError={() => setBroken(current.text)}
           className={cn("mx-auto block h-auto max-h-[min(60dvh,28rem)] w-auto max-w-full object-contain", className)}
         />
+      ) : null}
+      {current && subject ? (
+        <>
+          <CommentPill subject={subject} label="Comment" onClick={() => setCommenting(true)} />
+          <ImageViewer src={current.url} alt={alt} mimeType="image/svg+xml" subject={subject} startCommenting open={commenting} onOpenChange={setCommenting} />
+        </>
       ) : null}
     </div>
   );

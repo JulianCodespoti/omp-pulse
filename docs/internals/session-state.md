@@ -101,13 +101,22 @@ Every child also loads the helper extension `extensions/omp-pulse-child.ts`; see
 
 `src/authority/interrupted.rs` keeps `turns-in-flight.json` in the state dir. The
 router records a session when the daemon's own child starts a turn and drops it when
-the authority record goes idle. At startup every turn still recorded, whose
+the authority record goes idle, or the daemon gives the child up on purpose. At startup
+every turn still recorded, whose
 transcript tail does not show a closing reply for it, becomes interrupted (cause
-`restart`); a child that exits mid-turn does the same at once (cause `exited`). Each
-gets one `agent_end` notification. Listing rows, history pages and the socket bundle
+`restart`); a child that exits mid-turn does the same at once (cause `exited`). A
+daemon that stops aborts the turns of its agents, and leaves them recorded: an aborted
+reply counts as cut off at startup, as a turn that the user stopped has long been
+dropped. Each gets one `agent_end` notification. Listing rows, history pages and the socket bundle
 carry `interrupted: {startedAt, detectedAt, cause}` (hidden while a live owner runs a
 turn) until a new turn starts or `POST /api/interrupted/dismiss` clears it. The chat
 offers Continue; nothing is resent automatically.
+
+The file also names the sessions whose agent has stopped and waits for background work.
+That work ends with the agent, which then never goes on, so it gets one `agent_end`
+notification of its own: from the daemon itself when it stops in good order, from the
+next one when it was killed, and at once when only the agent died. Nothing was cut off
+in the chat, which therefore shows no banner.
 
 ## Mid-turn prompt delivery
 
@@ -117,13 +126,11 @@ exists. Only a streaming owner applies it. A daemon-hosted child always gets
 `prompt{streamingBehavior:"steer"|"followUp"}` (our streaming flag lags omp's, and an
 idle omp ignores the field), or `abort_and_prompt` for an interrupt while we know a
 turn runs (same `pulse-prompt:<commandId>` id, so receipts correlate unchanged). A
-send held for a free agent keeps its mode until it dispatches. The desktop link
-gets `deliverAs` (`steer`, or `followUp` for queue and interrupt: it has no
-abort-and-prompt, so the message is kept rather than the turn killed). Session
-capabilities report `queue` and `interrupt` per owner (child both, desktop link
-queue only) and the phone hides what is unavailable. Both outboxes persist the mode
-with the durable
-intent so a replay keeps it.
+send held for a free agent keeps its mode until it dispatches. The desktop link gets `deliverAs` (`steer`, `followUp`, or `interrupt` when the
+extension advertises `interrupt_prompt`, falling back to `followUp` on older
+extensions). Session capabilities report `queue`, `bash`, and `interrupt` for
+both daemon children and linked desktop owners. Both outboxes persist the mode
+with the durable intent so a replay keeps it.
 
 ## The child pool
 
@@ -175,7 +182,7 @@ could smuggle in an unchecked destination and leave the registry bound to the wr
 session. New/open and branch/fork navigation use their existing managed routes;
 branch/fork return the destination path for the client to open normally.
 
-**Lifecycle ownership.** Never-registered catalogue-spawn and detached-command
+**Lifecycle ownership.** Never-registered catalogue-spawn
 children own cancellation cleanup in the monitor and retain admission until
 successful observed reap. Reused registered catalogue children instead use bound RPC
 ownership. A shared per-child gate covers registered admission, raw UI writes,
@@ -187,11 +194,120 @@ resident-plus-swap accounting, unconditional followUp, direct libc TERM and
 `Result<bool>` abort remain intact. Planned stop intent is latched under the gate
 before signal submission; failed submission rolls back both intent and phase. These
 are observed-work fences, not proof of every post-ACK continuation. Idle maintenance
-never invokes the forced graceful-abort path. A registered timeout or cancellation
-keeps exact-response ownership: ordinary new requests are refused while abandoned
-work remains, and the exact reply or teardown releases it. Uncertain raw writes or
-bindings stay quarantined. Registered physical-reap capacity retention and
-unobserved post-ACK continuations are outside these fences.
+never invokes the forced graceful-abort path. Registered physical-reap capacity
+retention and unobserved post-ACK continuations are outside these fences.
+
+**A call omp never answered.** A dropped phone request leaves its call alone: the
+call belongs to the daemon until omp answers or its own deadline passes. After the
+deadline only omp knows how it ended, so the child's settler (`settle.rs`) asks with
+one `get_state`. omp runs the calls it reads in order and answers each before the
+next (checked in 18.10.4 to 19.8.9), so the `sessionFile` in that answer is final.
+`ChildGate::judge` decides:
+
+| omp says | nothing running | a turn or other work running |
+|---|---|---|
+| the expected file | reopen | reopen |
+| another file | register the child there, reopen | register the child there, reopen |
+| a file another agent or a desktop has | replace the child | wait for the work, then replace |
+| nothing for 30 s | replace the child | reopen if the file was never in doubt, else wait |
+
+Registering the child under the file it is on frees the chat it left at once. Whether
+the conversation went there too is a separate question (`ChildGate::conversation_went`):
+it did when omp moved the file or made a copy of it, and only then do phones and later
+messages follow. A fork is the case to beware of. It names its source in `parentSession`,
+as a copy by omp before 18.13.2 does, so the gate remembers that the call that got lost
+was a fork, and takes an unmarked file for a copy only when omp said that it made one.
+
+Until then an unanswered write refuses new calls at the gate, and sends wait for the
+verdict instead of failing. An unanswered read refuses nothing. While the file is
+unknown only Stop and the settler's own read are admitted. Stop is admitted whatever
+else is unanswered. An error answer to `switch_session` is not a doubt: omp restores
+the session it came from. A plan hand-off that never reports its end becomes a doubt
+after two minutes. Any `get_state` that names a file other than the registry key
+closes the gate the same way.
+
+**A chat omp continues in a copy.** omp never writes a session file that another omp
+holds, or that changed under it. It goes on in a sibling file whose header names the
+old id in `continuationOf` (only in `parentSession` before 18.13.2). 19.4.11 and 19.8.9
+move as they open the file, 18.10.4 and 18.14.1 at the first write, inside the first
+turn. `e2e/omp/verify-continued-copy.mjs` passes on all four.
+
+`follow.rs` keeps every child registered under the file it writes:
+
+- After each `switch_session` the daemon reads `sessionFile` before it sends anything.
+  A copy of the requested chat is registered under its own path. Any other file fails
+  the open.
+- A live child that moves says so with a `session-persistence` notice. The gate closes,
+  the settler asks for the new file, checks its header and moves the child there with
+  its turn, open questions and roster. The receipt watcher follows the same event.
+- `ChildEvent::Continued` sends phones on the original along (`session_follow`, reason
+  `continued`). It is emitted only for something a person asked for. Opening a chat, or
+  a move for omp's own bookkeeping, takes nobody anywhere.
+- Receipts stay bound to the chat the phone sent the message for, and remember the file
+  it was written to. Only that file can prove a message whose answer was lost. They and
+  the withdrawn drafts follow every `Continued` event.
+- The list gives the copy `continued` and `parentSession`, and the original
+  `continuedIn`. A copy with no turn of its own is left out unless something runs in
+  it: omp also makes one when it exits.
+
+**Which file a call is for.** Once a chat went on in a copy, "the chat" is two files,
+and the original is still a row in the list. A `Chat` (`follow.rs`) is the only thing an
+agent can be called with, and there is no default: whoever makes one says which is meant.
+
+| | the file | when another omp holds it | phones |
+|---|---|---|---|
+| `Chat::row`: delete, rename, export, fork | the one named | refused | stay |
+| `Chat::look`: reads, `/api/prewarm` | where the conversation goes on | refused, no copy | stay |
+| `Chat::act`: messages, Stop, answers, settings, opening on the computer | where the conversation goes on | omp makes a copy | go along |
+
+A route makes it once, before it asks who may write, and stays with that file.
+`chat_for` in `http/rpc.rs` places every `/api/rpc` command. Where the conversation goes
+on is decided by omp's own rule (`jsonl::newest_copy`): a copy counts only if it holds
+the newest turn of the file it was made from. An original that went on keeps its own
+turns, so the next message there makes a new copy. The one exception is an agent of ours
+that made a copy while the other omp was still answering: it gets the next message too.
+
+**A chat that changes folder.** `/move`, `/cd` and `/wt` file the same session, with its
+name and id, under another project folder. The state read after every command finds it,
+and the child, its receipts and the phones go along. A call for the old path finds the
+file by its name in the other folders. One for a file that is nowhere is refused: told to
+open it, omp starts an empty session under that name. The child stays with the chat. It
+loaded the settings, skills and tools of the old folder, so it is never switched to
+another chat (`Child::serves`).
+
+**Another process takes the chat during a boot.** Who may write the file (process
+scan, desktop link, handoff in progress) is asked when an open begins and again right
+before `switch_session`, because a boot takes seconds. After that only the link and the
+handoff are asked, which needs no scan: as the child is registered or re-keyed, under
+the `children` lock, and before each write. A link publishes itself before it looks for
+a child to retire, so one of the two always sees the other. A child that has opened the
+file by then is killed outright: on SIGTERM omp still appends a line, and the other
+process would find its file changed and leave it for a copy. `src/omp/child/tests/takeover.rs`
+has a test for each gap.
+
+**A chat that omp says is held.** omp keeps a lease per session it writes and tells
+any other omp about it (`get_session_lease`; 18.10.4 does not know the command). Only
+an omp can ask, so the child asks just before `switch_session`. "Held" is evidence that
+no process scan gives: a chat opened from inside a running terminal, or an RPC omp that
+is not ours. "Free" is not evidence and skips no check (`authority/lease.rs` says why).
+A held chat gets up to 3 s, counted from the answer that says so. If the holder exits,
+the chat is opened. If its terminal links, as it does within 2 s of a daemon restart, the
+open is refused and `/api/prompt` hands the message to that terminal. If neither happens the chat is opened anyway, and
+omp goes on in a copy as above: refusing would lock the chat for as long as a forgotten
+terminal has it open. Only something a person does is worth a copy. A read or a prewarm
+is refused at once, and for 10 s without starting another agent to ask.
+
+Leases live under `$XDG_STATE_HOME/omp` if that folder exists, else under `~/.omp`. A
+terminal and a login service can disagree on it, and then neither omp sees the other's
+leases and both write one file. The daemon logs one warning when it links such a
+terminal.
+
+A replaced child gets SIGTERM, then SIGKILL after 20 s, or after 5 s when its chat is
+being reopened. A new child for a session is not started while an older one that may
+still write the file is alive.
+
+`gate/properties.rs` checks the table against random histories: no call runs in a
+conversation it was not admitted for, and every state ends open or replaced.
 
 **Physical admission.** Registered physical admission is retained separately from
 live routing: successful spawn installs a manager-owned handle and charge before

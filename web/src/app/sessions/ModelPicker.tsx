@@ -13,6 +13,7 @@ import { shortModel } from "../session-format";
 import { ProviderLogo } from "../ui/ProviderLogo";
 import { EffortGaugeSlider } from "../composer/EffortGaugeSlider";
 import { haptic } from "../../platform/haptic";
+import { track } from "../../platform/telemetry";
 import { readPairingToken } from "../../platform/browser-storage";
 import { peekResource, resourceKeys, seedResource } from "../../runtime/resource-cache";
 import { DaemonApi, isOwnershipError, reportedModelSpeed, reportedThinkingLevels, type ModelPickerRow, type NativeModelPicker } from "../../runtime/rpc-client";
@@ -360,6 +361,7 @@ function ModelSheet({
   models,
   recent,
   native,
+  warm,
   search,
   loading,
   stalled,
@@ -381,6 +383,8 @@ function ModelSheet({
   models: readonly ModelInfo[];
   recent: readonly string[];
   native?: NativeModelPicker;
+  /** Rows to show until `native` answers; never searched by omp, so a query filters them here. */
+  warm?: NativeModelPicker;
   search?: { query: string; setQuery: (query: string) => void };
   loading: boolean;
   /** Loading has outlasted LOAD_PATIENCE_MS. */
@@ -413,6 +417,14 @@ function ModelSheet({
       setSort("default");
     }
   }, [open]);
+  // For the recording: whoever searches for a model and leaves without one did not find it.
+  const visit = useRef({ query: "", rows: 0, chosen: "" });
+  useEffect(() => {
+    if (!open) return;
+    const seen = visit.current = { query: "", rows: 0, chosen: "" };
+    const opened = performance.now();
+    return () => track("picker", { ...seen, ms: Math.round(performance.now() - opened) });
+  }, [open]);
   const query = search?.query ?? draftQuery;
   const setQuery = search?.setQuery ?? setDraftQuery;
   const quickRoles = native !== undefined && query.trimStart().startsWith("@");
@@ -438,17 +450,23 @@ function ModelSheet({
   const sorts = useMemo(() => availableModelSorts(models), [models]);
   const activeSort = sorts.includes(sort) ? sort : "default";
 
-  const nativeRows = useMemo(() => native && !quickRoles ? new Map(native.rows.map((row) => [row.model, row])) : undefined, [native, quickRoles]);
+  const picker = native ?? warm;
+  const nativeRows = useMemo(() => picker && !quickRoles ? new Map(picker.rows.map((row) => [row.model, row])) : undefined, [picker, quickRoles]);
   const groups = useMemo(() => {
-    if (!native) return groupModels(models, recent, selected, query, activeProviderFilter, activeSort);
+    if (!picker || (!native && searching)) return groupModels(models, recent, selected, query, activeProviderFilter, activeSort);
     if (quickRoles) return [];
     // Keep omp's recent order in Recent. Group the rest by provider so a
     // busy catalogue does not bury a whole provider beneath other releases.
-    const current = native.rows.find((row) => row.current)?.model;
-    const recentKeys = searching ? [] : native.rows.slice(0, native.recent).map((row) => modelKey(row.model));
+    const current = picker.rows.find((row) => row.current)?.model;
+    const recentKeys = searching ? [] : picker.rows.slice(0, picker.recent).map((row) => modelKey(row.model));
     // omp already matched the query, including its provider/ search syntax.
     return groupModels(models, recentKeys, current, "", activeProviderFilter, activeSort);
-  }, [native, models, recent, selected, query, quickRoles, searching, activeProviderFilter, activeSort]);
+  }, [native, picker, models, recent, selected, query, quickRoles, searching, activeProviderFilter, activeSort]);
+  useEffect(() => {
+    if (!searching) return;
+    visit.current.query = query.trim().slice(0, 60);
+    visit.current.rows = quickRoles ? native.rows.length : groups.reduce((total, group) => total + group.models.length, 0);
+  }, [searching, query, quickRoles, native, groups]);
   // Detect ambiguity against the whole catalogue so narrowing the search does
   // not make the exact version disappear from the one remaining result.
   const ambiguous = useMemo(() => {
@@ -502,6 +520,7 @@ function ModelSheet({
             className="min-w-0 flex-1"
             onClick={() => {
               haptic("selection");
+              visit.current.chosen = key;
               onSelectModel(model, row);
             }}
             // Show the maker rather than the host (one provider can mix makers).
@@ -979,6 +998,7 @@ function useNativePicker(sessionPath: string | null, open: boolean, token: strin
       const api = new DaemonApi(visit.token);
       const data = await api.getModelPicker(path, requested, controller.signal);
       if (!data?.rows.length || !currentRequest()) return data;
+      if (!requested) seedResource(visit.token, resourceKeys.modelPicker(), data, { persist: true });
       // One catalogue metadata read per visit, shared by every search in it.
       // It is not tied to this request's signal: a keystroke that supersedes
       // this read must reuse it, not start another. It starts only after the
@@ -1045,22 +1065,61 @@ function modelLevels(state: SessionState | undefined, model: Partial<SessionMode
   return levels ? { model: model.model, provider: model.provider, levels } : undefined;
 }
 
+/**
+ * What the sheet shows until the chat's own omp answers: the last answer any
+ * chat got, marked with this chat's model, or the plain catalogue when there
+ * has been none.
+ *
+ * It must group exactly as the answer will. The catalogue alone used to be
+ * painted, without a Current group or omp's Recent order; a second later the
+ * answer inserted both above the rows being read, and a tap aimed at one model
+ * switched the chat to the one that had moved under the finger.
+ */
+function warmPicker(token: string, hint: SessionModel): NativeModelPicker | undefined {
+  const catalogue = peekResource<ModelInfo[]>(token, resourceKeys.models())?.data ?? EMPTY_CATALOGUE.models;
+  const last = peekResource<NativeModelPicker>(token, resourceKeys.modelPicker())?.data;
+  let rows: readonly ModelPickerRow[];
+  let recent: number;
+  if (last) {
+    const byKey = new Map(catalogue.map((model) => [modelKey(model), model]));
+    rows = last.rows.map((row) => ({ ...row, model: byKey.get(modelKey(row.model)) ?? row.model }));
+    recent = last.recent;
+  } else {
+    const used = peekResource<string[]>(token, resourceKeys.recentModels())?.data ?? recentKeys();
+    const rank = new Map(used.map((key, index) => [key, index]));
+    const [first, rest]: [ModelInfo[], ModelInfo[]] = [[], []];
+    for (const model of catalogue) (rank.has(modelKey(model)) ? first : rest).push(model);
+    first.sort((a, b) => rank.get(modelKey(a))! - rank.get(modelKey(b))!);
+    rows = [...first, ...rest].map((model) => ({ model, overContext: false, current: false }));
+    recent = first.length;
+  }
+  if (rows.length === 0) return undefined;
+  const id = hint.model?.slice(hint.model.lastIndexOf("/") + 1);
+  const matches = rows.filter((row) => isCurrent(row.model, hint));
+  const current = matches.find((row) => row.model.id === id) ?? matches[0];
+  return {
+    // Reasoning and window warnings belong to the chat that asked last time.
+    rows: rows.map((row) => ({ ...row, thinkingLevel: undefined, overContext: false, current: row === current })),
+    recent,
+    total: last?.total ?? rows.length,
+  };
+}
+
 function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint, sessionModelHint, onStateChanged, onChanged }: { open: boolean; onOpenChange: (open: boolean) => void } & SessionProps) {
   const token = readPairingToken();
   const native = useNativePicker(sessionPath, open, token);
   const catalogue = useModelCatalogue(sessionPath, open && native.unsupported);
   const load = native.unsupported ? catalogue : native;
   const nativeModels = useMemo(() => native.data?.rows.map((row) => row.model), [native.data]);
-  // Frame-0 paint: show the pre-hydrated model catalogue immediately while the
-  // native picker RPC settles in the background (zero skeleton flash).
-  const warmCachedModels = open && !nativeModels && !native.unsupported
-    ? peekResource<ModelInfo[]>(token, resourceKeys.models())?.data
-    : undefined;
-  const warmCachedRecent = open && !native.unsupported
-    ? peekResource<string[]>(token, resourceKeys.recentModels())?.data
-    : undefined;
-  const models = nativeModels ?? (native.unsupported ? catalogue.models : warmCachedModels ?? EMPTY_CATALOGUE.models);
-  const recent = catalogue.recent.length ? catalogue.recent : (warmCachedRecent ?? recentKeys());
+  // Frame-0 paint: the last known list while the chat's omp answers (zero skeleton flash).
+  const warming = open && !native.data && !native.unsupported;
+  const warm = useMemo(
+    () => warming ? warmPicker(token, { model: currentModelHint ?? undefined, ...sessionModelHint }) : undefined,
+    [warming, token, currentModelHint, sessionModelHint],
+  );
+  const warmModels = useMemo(() => warm?.rows.map((row) => row.model), [warm]);
+  const models = nativeModels ?? (native.unsupported ? catalogue.models : warmModels ?? EMPTY_CATALOGUE.models);
+  const recent = native.unsupported ? catalogue.recent : EMPTY_CATALOGUE.recent;
   const sheetLoading = load.loading && models.length === 0;
   const [current, setCurrent] = useState<SessionModel>({});
   const [ownerLevels, setOwnerLevels] = useState<ModelLevels>();
@@ -1084,14 +1143,20 @@ function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint,
     return cancelMutation;
   }, [open, native.visit, cancelMutation]);
 
-  useEffect(() => {
-    if (!open || !sessionPath || !native.ready) return;
+  // Start every opening from what the chat already shows. Doing this only once
+  // omp had answered also erased the error of a choice made before then.
+  useLayoutEffect(() => {
+    if (!open || !sessionPath) return;
     const hint = propsRef.current;
     setCurrent({ model: hint.currentModelHint ?? undefined, ...hint.sessionModelHint });
     setError(null);
     setOwnedByState(false);
     setOwnerLevels(undefined);
     setOwnerSpeed(undefined);
+  }, [open, sessionPath, token, native.visit]);
+
+  useEffect(() => {
+    if (!open || !sessionPath || !native.ready) return;
     let cancelled = false;
     // A change made from this sheet is newer than a read still in flight.
     const epoch = mutationEpoch.current;
@@ -1152,10 +1217,11 @@ function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint,
       }
       return row?.model;
     }
+    if (warm) return warm.rows.find((row) => row.current)?.model;
     const models = catalogue.models;
     const exact = models.find((model) => !!current.model && isCurrent(model, current) && model.id.toLowerCase() === current.model.slice(current.model.lastIndexOf("/") + 1).toLowerCase());
     return exact ?? models.find((model) => isCurrent(model, current));
-  }, [catalogue.models, current, native.data]);
+  }, [catalogue.models, current, native.data, warm]);
   const liveLevels = ownerLevels?.model === current.model && ownerLevels?.provider === current.provider
     ? ownerLevels?.levels : undefined;
   const currentRow = native.data?.rows.find((row) => row.current && !row.role);
@@ -1250,7 +1316,10 @@ function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint,
       models={models}
       recent={recent}
       native={native.data}
-      search={native.data ? native : undefined}
+      warm={warm}
+      // From the first keystroke: a search typed before omp answered used to
+      // sit in a separate field that its answer then replaced with a blank one.
+      search={native.unsupported ? undefined : native}
       loading={sheetLoading}
       stalled={load.stalled}
       onRetry={load.retry}

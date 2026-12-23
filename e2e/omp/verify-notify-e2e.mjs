@@ -18,8 +18,8 @@
 //   - Only `isTerminal` turns notify. Intermediate tool-loop iterations carry
 //     isTerminal:false precisely so a long agent run buzzes once, not ten times.
 //
-// Runs under e2e/with-test-daemon.sh. Spawns a real ~270MB omp child and makes
-// real model calls, so run it alone. Exit code = number of failures.
+// Runs under e2e/with-test-daemon.sh. Spawns a real ~270MB omp child, answered
+// by the scripted model. Exit code = number of failures.
 
 import { randomUUID } from "crypto";
 import { mkdirSync, writeFileSync, utimesSync } from "node:fs";

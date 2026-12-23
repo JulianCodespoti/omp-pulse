@@ -14,16 +14,53 @@ use crate::types::Config;
 /// The source is embedded in the daemon so setup/install is reproducible and
 /// cannot accidentally pick up a different user's extension file.
 pub const EXTENSION_SOURCE: &str = include_str!("../../../extensions/omp-pulse-control.ts");
-pub(crate) const CONTROL_HELPERS: &[(&str, &str)] = &[
-    (
-        "pulse-queue",
-        include_str!("../../../extensions/pulse-queue.ts"),
-    ),
-    (
-        "pulse-model-speed",
-        include_str!("../../../extensions/pulse-model-speed.ts"),
-    ),
+
+/// A module the extension imports: its name and its embedded source.
+type Module = (&'static str, &'static str);
+
+macro_rules! modules {
+    ($($name:literal),+ $(,)?) => {
+        &[$((
+            $name,
+            include_str!(concat!("../../../extensions/", $name, ".ts")),
+        )),+]
+    };
+}
+
+/// The modules the daemon's own child extension imports too.
+pub(crate) const SHARED_MODULES: &[Module] = modules![
+    "pulse-queue",
+    "pulse-model-speed",
+    "pulse-models",
+    "pulse-quiet-run",
 ];
+
+/// The rest of the desktop extension, by topic. Installed as written: only the
+/// entrypoint's placeholders are filled in.
+const CONTROL_MODULES: &[Module] = modules![
+    "pulse-control-types",
+    "pulse-control-request",
+    "pulse-control-session",
+    "pulse-control-stream",
+    "pulse-control-feedback",
+    "pulse-control-dialogs",
+    "pulse-control-plan-review",
+    "pulse-control-agents",
+    "pulse-control-models",
+    "pulse-control-commands",
+    "pulse-control-prompt",
+    "pulse-control-queue",
+    "pulse-control-modes",
+    "pulse-control-settings",
+    "pulse-control-conversation",
+    "pulse-control-dispatch",
+];
+
+/// Everything installed beside the entrypoint, which imports it directly or
+/// through another module.
+fn support_modules() -> impl Iterator<Item = &'static Module> {
+    SHARED_MODULES.iter().chain(CONTROL_MODULES)
+}
 
 /// Marker used to establish ownership before replacing an existing extension.
 /// Keep this distinctive: an unrelated extension must never be clobbered.
@@ -94,27 +131,45 @@ pub fn extension_status(cfg: &Config) -> Result<String, String> {
 /// The extension as installed for `state_dir`, and the hash naming the
 /// content-addressed directory its support imports point at.
 fn rendered_source(state_dir: &Path) -> Result<(String, String), String> {
-    use sha2::{Digest, Sha256};
-    use std::fmt::Write as _;
     let state_literal = serde_json::to_string(&state_dir.to_string_lossy().into_owned())
         .map_err(|e| format!("cannot encode the daemon state directory: {e}"))?;
-    let mut hash = Sha256::new();
-    for (name, source) in CONTROL_HELPERS {
-        hash.update(name.as_bytes());
-        hash.update(source.as_bytes());
-    }
-    let mut helper_hash = String::with_capacity(64);
-    for byte in hash.finalize() {
-        let _ = write!(helper_hash, "{byte:02x}");
-    }
+    let helpers = support_modules().flat_map(|(name, source)| [name.as_bytes(), source.as_bytes()]);
+    let helper_hash = hex_digest(helpers);
     let mut source = replace_state_dir_placeholder(state_literal.as_str())?;
-    for (name, _) in CONTROL_HELPERS {
+    for (name, _) in support_modules() {
         source = source.replace(
             &format!("\"./{name}.ts\""),
             &format!("\"../pulse-support/{helper_hash}/{name}.ts\""),
         );
     }
+    // Of the text around the placeholder, helpers included through their path.
+    let id = hex_digest([source.as_bytes()]);
+    let source = source.replace(EXTENSION_ID_PLACEHOLDER, &id[..EXTENSION_ID_CHARS]);
     Ok((source, helper_hash))
+}
+
+const EXTENSION_ID_PLACEHOLDER: &str = "__OMP_PULSE_EXTENSION_ID__";
+const EXTENSION_ID_CHARS: usize = 12;
+
+/// The id a desktop omp reports when it runs the extension this daemon installs.
+pub(super) fn extension_id(state_dir: &Path) -> Option<String> {
+    let (source, _) = rendered_source(state_dir).ok()?;
+    let (_, rest) = source.split_once("const EXTENSION_ID = \"")?;
+    rest.get(..EXTENSION_ID_CHARS).map(str::to_owned)
+}
+
+fn hex_digest<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update(part);
+    }
+    let mut text = String::with_capacity(64);
+    for byte in hash.finalize() {
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
 }
 
 fn install_at(agent_dir: &Path, state_dir: &Path) -> Result<PathBuf, String> {
@@ -159,7 +214,7 @@ fn install_at(agent_dir: &Path, state_dir: &Path) -> Result<PathBuf, String> {
     directory
         .create(&helper_dir)
         .map_err(|e| format!("cannot create extension support directory: {e}"))?;
-    for (name, helper) in CONTROL_HELPERS {
+    for (name, helper) in support_modules() {
         let helper_path = helper_dir.join(format!("{name}.ts"));
         if helper_path.exists() {
             let existing = read_file_bounded(&helper_path, MAX_MANAGED_FILE_BYTES)
@@ -314,6 +369,50 @@ fn set_private_file_mode(_file: &File) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A mismatch here would tell everyone that their omp needs a restart, always.
+    #[test]
+    fn an_installed_extension_reports_the_id_the_daemon_expects() {
+        let agent_dir = crate::paths::testenv::scratch("extension-id");
+        let state_dir = agent_dir.join("state");
+        let installed = fs::read_to_string(install_at(&agent_dir, &state_dir).unwrap()).unwrap();
+        let id = extension_id(&state_dir).unwrap();
+        assert!(installed.contains(&format!("const EXTENSION_ID = \"{id}\";")));
+        assert!(!installed.contains(EXTENSION_ID_PLACEHOLDER));
+    }
+
+    // omp drops an extension whose import does not resolve without a word on the
+    // phone, so a module missing from the list above looks like a dead link.
+    #[test]
+    fn every_module_the_installed_extension_imports_is_installed_with_it() {
+        let agent_dir = crate::paths::testenv::scratch("extension-modules");
+        let entry = install_at(&agent_dir, &agent_dir.join("state")).unwrap();
+        let mut pending = vec![entry];
+        let mut loaded = std::collections::BTreeSet::new();
+        while let Some(file) = pending.pop() {
+            let source = fs::read_to_string(&file)
+                .unwrap_or_else(|e| panic!("{} is not installed: {e}", file.display()));
+            assert!(
+                !source.contains("__OMP_PULSE_"),
+                "{} has a placeholder nothing fills in",
+                file.display()
+            );
+            for import in source.split(" from \"").skip(1) {
+                let import = import.split('"').next().unwrap();
+                if import.starts_with('.') {
+                    let file = file.parent().unwrap().join(import);
+                    if loaded.insert(file.file_name().unwrap().to_owned()) {
+                        pending.push(file);
+                    }
+                }
+            }
+        }
+        let embedded = support_modules()
+            .map(|(name, _)| format!("{name}.ts").into())
+            .collect();
+        assert_eq!(loaded, embedded, "an embedded module is never imported");
+        let _ = fs::remove_dir_all(&agent_dir);
+    }
 
     #[test]
     fn refresh_updates_only_a_stale_managed_extension() {

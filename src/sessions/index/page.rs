@@ -280,6 +280,7 @@ fn serialize_selected_rows_with_live(
     // last tool after the turn ended). The listing socket delivers activity
     // instead, with a snapshot of every working session on connect.
     let bridged = crate::omp::desktop::live_sessions();
+    let outdated = crate::omp::desktop::outdated_sessions();
     let row_count = selected_indices.map_or(rows.len(), |indices| indices.len());
     let mut out: Vec<Value> = Vec::with_capacity(row_count);
     // Shared by every row of this payload, page rows first, so a cold page
@@ -384,6 +385,9 @@ fn serialize_selected_rows_with_live(
         if bridged_row {
             // Exact: the owner reports its own turn state over the bridge.
             row["bridge"] = json!(true);
+            if outdated.contains(&s.path) {
+                row["linkOutdated"] = json!(true);
+            }
             row["activitySource"] = json!("omp");
             row["activityObservedAt"] = json!(daemon_observed_at);
             row["activityStale"] = json!(false);

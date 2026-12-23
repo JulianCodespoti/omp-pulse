@@ -2,7 +2,7 @@
 //! cap or following omp's fork, with an explicit stop before a busy fork.
 
 use super::*;
-use crate::{metrics, types::ChildEvent};
+use crate::metrics;
 
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -12,6 +12,8 @@ use tracing::{debug, info};
 fn retarget_ready(child: &Child, gate: &ChildGate) -> bool {
     child.alive.load(Ordering::SeqCst)
         && !child_busy_locked(child, gate, now_ms())
+        // A switch would queue behind a read omp has not answered.
+        && gate.pending.is_empty()
         && lock_poisoned(&child.active_prompt).command_id().is_none()
         // A switch ends a waiting or paused loop, which only this omp holds.
         && !background_pending(child.loop_held_since.load(Ordering::SeqCst), now_ms())
@@ -38,22 +40,28 @@ impl ChildManager {
     /// Any error falls back to evict+spawn — correctness beats the 444 ms.
     /// Only boot and this exclusive capability can switch; the generic RPC
     /// surface cannot move a child behind its registry key.
-    pub(super) async fn retarget_idle(&self, session_path: &str) -> bool {
+    ///
+    /// Fails only when no other child could open it for `chat` either.
+    pub(super) async fn retarget_idle(
+        &self,
+        chat: &Chat,
+        session_path: &str,
+        target_cwd: &str,
+    ) -> Result<Option<Ready>, String> {
         // INVARIANT: Director children carry the Director extension and internal
         // bearer token; ordinary children must never inherit them, and Director
         // sessions must never be hosted inside an ordinary child.
         if crate::sessions::jsonl::is_director_session(std::path::Path::new(session_path)) {
-            return false;
+            return Ok(None);
         }
         let _guard = self.retarget_lock.lock().await;
         if self.live_count() > self.config.max_children {
-            return false;
+            return Ok(None);
         }
-        // Only retarget an idle child booted in the SAME project directory:
-        // `child.cwd` is immutable and fixes omp's process cwd, `.omp/` config,
-        // local skills, command catalogue, and MCP servers. Retargeting across
-        // projects silently ran Project B inside Project A's runtime context.
-        let target_cwd = self.session_cwd(session_path);
+        // Only retarget an idle child that serves the SAME project directory:
+        // it fixes omp's process cwd, `.omp/` config, local skills, command
+        // catalogue, and MCP servers. Retargeting across projects silently ran
+        // Project B inside Project A's runtime context.
         // Selection and acquisition share registry -> gate ordering. Selection
         // is only a hint; recheck the winner before retaining its capability.
         let candidate = {
@@ -64,7 +72,7 @@ impl ChildManager {
                     if crate::sessions::jsonl::is_director_session(std::path::Path::new(path)) {
                         return None;
                     }
-                    if child.cwd != target_cwd {
+                    if !child.serves(target_cwd) {
                         return None;
                     }
                     let gate = lock_poisoned(&child.gate);
@@ -85,6 +93,7 @@ impl ChildManager {
                     RetargetLease {
                         child: Arc::clone(&child),
                         token,
+                        doing: Lost::Switch(session_path.to_string()),
                     }
                 };
                 let epoch = child.binding_epoch.load(Ordering::SeqCst);
@@ -92,43 +101,78 @@ impl ChildManager {
             })
         };
         let Some((old_path, child, epoch, lease)) = candidate else {
-            return false;
+            return Ok(None);
         };
-        let sw = match Self::rpc_with_id(
-            &child,
-            &self.next_rpc_id(),
-            "switch_session",
-            json!({ "sessionPath": session_path }),
-            SWITCH_SESSION_TIMEOUT,
-            RpcAccess::Retarget(lease.token),
-        )
-        .await
-        {
-            Ok(sw) => sw,
-            Err(e) => {
-                debug!("retarget switch_session failed ({e}); falling back to spawn");
-                return false; // lease quarantines an uncertain binding
+        let exclusive = RpcAccess::Retarget(lease.token);
+        let holder = self
+            .await_holder(&child, chat, session_path, exclusive)
+            .await;
+        if let Err(held) = holder {
+            lock_poisoned(&child.gate).end_retarget(lease.token);
+            child.gate_changed();
+            return Err(held);
+        }
+        // Waiting for `retarget_lock` alone can take as long as another switch.
+        let switched = match self.refuse_foreign(session_path) {
+            Err(refusal) => Err(refusal.into()),
+            Ok(()) => {
+                Self::dispatch_rpc(
+                    &child,
+                    &self.next_rpc_id(),
+                    "switch_session",
+                    json!({ "sessionPath": session_path }),
+                    SWITCH_SESSION_TIMEOUT,
+                    exclusive,
+                )
+                .await
             }
         };
-        if sw.get("cancelled").and_then(Value::as_bool) == Some(true) {
-            lock_poisoned(&child.gate).end_retarget(lease.token, true);
-            return false;
+        match switched {
+            Ok(sw) if sw.get("cancelled").and_then(Value::as_bool) != Some(true) => {}
+            // omp answered that it did not switch, or never got the call. A
+            // failed switch restores the session it came from (its
+            // switchSession, 18.10.4 to 19.8.9), so the child is as it was.
+            // Treating that as unknown cost a healthy child every time a
+            // chat's saved model was gone.
+            Ok(_) | Err(DispatchError::Rejected(_) | DispatchError::Unsent(_)) => {
+                debug!("the idle child could not switch; falling back to spawn");
+                lock_poisoned(&child.gate).end_retarget(lease.token);
+                child.gate_changed();
+                return Ok(None);
+            }
+            Err(DispatchError::Unconfirmed(e)) => {
+                debug!("retarget switch_session went unanswered ({e})");
+                return Ok(None); // the lease leaves the settler to ask where it is
+            }
         }
-        // Hold exclusive ownership through refresh, even after switch ACK.
-        if let Err(e) = Self::rpc_with_id(
+        // Hold exclusive ownership until omp has said where the switch ended.
+        let landed = match Self::rpc_with_id(
             &child,
             &self.next_rpc_id(),
             "get_state",
             Value::Null,
             GET_STATE_TIMEOUT,
-            RpcAccess::Retarget(lease.token),
+            exclusive,
         )
         .await
         {
-            debug!("retarget get_state refresh failed (non-fatal): {e}");
-        }
+            Ok(state) => follow::landing(&state, session_path).await,
+            Err(e) => Err(e),
+        };
+        let session = match landed {
+            Ok(session) => session,
+            Err(e) => {
+                debug!("the switched child's file is unknown: {e}");
+                return Ok(None);
+            }
+        };
         let retired_source = {
             let mut map = lock_poisoned(&self.children);
+            if spawn::refuse_linked(&session).is_err() {
+                drop(map);
+                self.discard(&child, "the chat is open elsewhere");
+                return Ok(None);
+            }
             let mut gate = lock_poisoned(&child.gate);
             if !child.alive.load(Ordering::SeqCst)
                 || gate.phase != ChildPhase::Retargeting(lease.token)
@@ -137,44 +181,27 @@ impl ChildManager {
                     .get(&old_path)
                     .is_some_and(|current| Arc::ptr_eq(current, &child))
                 || map
-                    .get(session_path)
+                    .get(&session)
                     .is_some_and(|current| !Arc::ptr_eq(current, &child))
+                || lock_poisoned(&child.session).as_str() != old_path
             {
-                return false;
+                return Ok(None);
             }
-            let mut binding = lock_poisoned(&child.session);
-            if binding.as_str() != old_path {
-                return false;
+            let retired = follow::rekey_locked(&self.tx, &mut map, &mut gate, &child, &session);
+            lock_poisoned(&child.retained_agents).reset(child.binding_epoch.load(Ordering::SeqCst));
+            if session != session_path {
+                follow::note_copy(&child, session_path, &session);
             }
-            let _ = self.tx.send(ChildEvent::Event {
-                session: old_path.clone(),
-                event: json!({"type":"extension_ui_snapshot","requests":[]}),
-                source: Some(child_source_stamp(&child)),
-            });
-            let retired_source = child_source_stamp(&child);
-            map.remove(&old_path);
-            if binding.as_str() != session_path {
-                child.binding_epoch.fetch_add(1, Ordering::SeqCst);
-                lock_poisoned(&child.retained_agents)
-                    .reset(child.binding_epoch.load(Ordering::SeqCst));
-                lock_poisoned(&child.feedback).clear();
-                *binding = session_path.to_string();
-            }
-            map.insert(session_path.to_string(), Arc::clone(&child));
-            touch_locked(&child);
-            gate.end_retarget(lease.token, true);
-            retired_source
+            gate.end_retarget(lease.token);
+            retired
         };
-        let _ = self.tx.send(ChildEvent::Event {
-            session: old_path.clone(),
-            event: json!({"type":"session_binding_retired"}),
-            source: Some(retired_source),
-        });
-        crate::authority::owner::release(&old_path, child.pid);
-        let _ = crate::authority::owner::declare(session_path, child.pid, "rpc");
+        follow::announce_rekey(&self.tx, &child, &old_path, &session, retired_source);
         metrics::inc("child_retarget");
-        info!("retargeted idle child ({old_path}) -> {session_path}");
-        true
+        info!("retargeted idle child ({old_path}) -> {session}");
+        Ok(Some(Ready {
+            child: Arc::clone(&child),
+            session,
+        }))
     }
 
     /// omp's `/fork` on a session this daemon's child writes: RPC `fork` with
@@ -261,6 +288,7 @@ impl ChildManager {
             let lease = RetargetLease {
                 child: Arc::clone(&child),
                 token,
+                doing: Lost::Fork,
             };
             (child.binding_epoch.load(Ordering::SeqCst), lease, !idle)
         };
@@ -283,7 +311,8 @@ impl ChildManager {
             };
             if let Err(error) = retained {
                 // No operation that can move the binding was submitted.
-                lock_poisoned(&child.gate).end_retarget(lease.token, true);
+                lock_poisoned(&child.gate).end_retarget(lease.token);
+                child.gate_changed();
                 return Err(error);
             }
         }
@@ -297,8 +326,8 @@ impl ChildManager {
         )
         .await;
         // Whatever the answer said, the file the child writes now decides the
-        // key. A timed-out fork leaves an abandoned request, which refuses
-        // this read and so quarantines the child.
+        // key. A timed-out fork refuses this read, and the settler asks once
+        // omp is past it.
         let current = Self::rpc_with_id(
             &child,
             &self.next_rpc_id(),
@@ -309,23 +338,20 @@ impl ChildManager {
         )
         .await
         .ok()
-        .and_then(|state| {
-            state
-                .get("sessionFile")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        });
+        .and_then(|state| Some(follow::canonical(state.get("sessionFile")?.as_str()?)));
         let stayed = current.as_deref() == Some(session_path);
         let new_path = match forked {
             Err(e) => {
                 if stayed {
-                    lock_poisoned(&child.gate).end_retarget(lease.token, true);
+                    lock_poisoned(&child.gate).end_retarget(lease.token);
+                    child.gate_changed();
                 }
                 return Err(e);
             }
             Ok(data) if data.get("cancelled").and_then(Value::as_bool) == Some(true) => {
                 if stayed {
-                    lock_poisoned(&child.gate).end_retarget(lease.token, true);
+                    lock_poisoned(&child.gate).end_retarget(lease.token);
+                    child.gate_changed();
                     return Ok(None);
                 }
                 return Err("fork was cancelled but the session file changed".to_string());
@@ -347,36 +373,16 @@ impl ChildManager {
                 || map
                     .get(&new_path)
                     .is_some_and(|current| !Arc::ptr_eq(current, &child))
+                || lock_poisoned(&child.session).as_str() != session_path
             {
                 return Err("agent process changed during the fork".to_string());
             }
-            let mut binding = lock_poisoned(&child.session);
-            if binding.as_str() != session_path {
-                return Err("agent process session binding changed".to_string());
-            }
-            lock_poisoned(&child.feedback).clear();
-            let _ = self.tx.send(ChildEvent::Event {
-                session: session_path.to_string(),
-                event: json!({"type":"extension_ui_snapshot","requests":[]}),
-                source: Some(child_source_stamp(&child)),
-            });
-            let retired_source = child_source_stamp(&child);
-            map.remove(session_path);
-            child.binding_epoch.fetch_add(1, Ordering::SeqCst);
+            let retired = follow::rekey_locked(&self.tx, &mut map, &mut gate, &child, &new_path);
             lock_poisoned(&child.retained_agents).reset(child.binding_epoch.load(Ordering::SeqCst));
-            *binding = new_path.clone();
-            map.insert(new_path.clone(), Arc::clone(&child));
-            touch_locked(&child);
-            gate.end_retarget(lease.token, true);
-            retired_source
+            gate.end_retarget(lease.token);
+            retired
         };
-        let _ = self.tx.send(ChildEvent::Event {
-            session: session_path.to_string(),
-            event: json!({"type":"session_binding_retired"}),
-            source: Some(retired_source),
-        });
-        crate::authority::owner::release(session_path, child.pid);
-        let _ = crate::authority::owner::declare(&new_path, child.pid, "rpc");
+        follow::announce_rekey(&self.tx, &child, session_path, &new_path, retired_source);
         metrics::inc("child_fork");
         info!("forked child session {session_path} -> {new_path}");
         Ok(Some(new_path))

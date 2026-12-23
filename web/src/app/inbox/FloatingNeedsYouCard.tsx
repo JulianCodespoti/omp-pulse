@@ -15,6 +15,7 @@ import { showToast } from "../Notices";
 import { sessionTitle } from "../session-format";
 import { sessionStatus } from "../session-status";
 import { useStoreValue } from "../store-hooks";
+import { useMeantPress } from "../ui/use-meant-press";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
 import { StatusDot } from "../ui/Status";
 import { questionState, useInbox } from "./use-inbox";
@@ -52,6 +53,7 @@ export function FloatingNeedsYouCard({
   const sessions = useStoreValue(controller.getStore(), (s) => s.sessions);
   const [snoozed, setSnoozed] = useState<ReadonlySet<string>>(() => new Set());
   const [answering, setAnswering] = useState<string | null>(null);
+  const onlyIfMeant = useMeantPress();
 
   const waiting = useMemo<WaitingOtherChat[]>(() => {
     if (!sessionPath) return [];
@@ -182,7 +184,8 @@ export function FloatingNeedsYouCard({
         </button>
       </div>
 
-      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+      {/* The next chat's request has buttons of its own, or a finger on this one's Approve would approve that. */}
+      <div key={current.key} onClickCapture={onlyIfMeant} className="mt-2.5 flex flex-wrap items-center gap-1.5">
         {actions.map((act, idx) => (
           <Button
             key={act.label}

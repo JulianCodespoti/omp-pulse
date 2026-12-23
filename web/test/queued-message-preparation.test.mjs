@@ -23,7 +23,7 @@ import { readDraft } from ${JSON.stringify(resolve(root,'web/src/app/composer/us
 window.fixture={act,createOmpStore,parseQueuedMessages,NO_QUEUED_MESSAGES,OmpSessionController,readDraft,
  mount(controller){const root=createRoot(document.getElementById('root'));root.render(h('div',null,h(QueuedMessagesBar,{controller,pending:[]}),h(Notices)));return root}};
 `, [{name:'synthetic-import-meta',transform(source,id){
-  if(id.endsWith('/omp-session-controller.ts'))return source.replaceAll('import.meta',JSON.stringify({env:{VITE_PROTOCOL_VERSION:3,VITE_RELEASE_ID:'synthetic-queue-preparation'}}));
+  if(id.endsWith('/server-version.ts'))return source.replaceAll('import.meta',JSON.stringify({env:{VITE_PROTOCOL_VERSION:3,VITE_RELEASE_ID:'synthetic-queue-preparation'}}));
 }}]);
 
 const queueValue = (liveSteered) => ({steering:['same','same',''],followUp:['later'],liveSteered});
@@ -90,9 +90,9 @@ async function withQueue(t,run,options={}){
     const store=controller.getStore();
     await act(()=>store.setState({sessionAuthorities:{[TARGET]:authority('child')}}));
     const update=async(value)=>act(()=>socket.message({type:'event',event:{type:'queue_update',...value}}));
-    const issue=async(generation=controller.generation,path=controller.activeSession)=>{
+    const issue=async(generation=controller.chat.generation,path=controller.chat.path)=>{
       holdSeeds=true;const n=seeds.length;let promise;
-      await act(()=>{promise=controller.seedQueuedMessages(generation,path)});
+      await act(()=>{promise=controller.owner.seedQueuedMessages(generation,path)});
       assert.equal(seeds.length,n+1);seeds[n].promise=promise;return seeds[n];
     };
     const settle=async(entry,data,error=false)=>act(async()=>{error?entry.reject(new w.Error('synthetic seed failure')):entry.resolve(data);await entry.promise});
@@ -151,9 +151,10 @@ test('P1 real store identity, notification equality and existing resets',()=>{
   const dom=createDomFixture(code),f=dom.window.fixture,store=f.createOmpStore(),parse=accepted(f);
   try{
     assert.deepEqual(plain(store.getState().queuedMessages),{steering:[],followUp:[],liveSteered:0});
-    const empty = store.getState();
-    empty.setQueuedMessages(parse({steering:[],followUp:[],steeringIds:[],followUpIds:[]}));
-    assert.equal(store.getState(),empty,'an empty queue acknowledgement must not republish the initial snapshot');
+    // The first answer is news even when empty: until it comes, nothing says what omp still holds.
+    const acknowledge = () => store.getState().setQueuedMessages(parse({steering:[],followUp:[],steeringIds:[],followUpIds:[]}));
+    acknowledge();const read = store.getState();acknowledge();
+    assert.equal(store.getState(),read,'an empty queue acknowledged again must not republish');
     store.getState().setQueuedMessages(parse(queueValue(0)));let queueNotifications=0,totalNotifications=0;
     store.subscribe((s,p)=>{totalNotifications++;if(s.queuedMessages!==p.queuedMessages)queueNotifications++});
     for(const marker of [1,null,3,0]){const before=store.getState().queuedMessages,n=queueNotifications,total=totalNotifications;store.getState().setQueuedMessages(parse(queueValue(marker)));assert.notEqual(store.getState().queuedMessages,before);assert.equal(queueNotifications,n+1);assert.equal(totalNotifications,total+1)}
@@ -310,16 +311,17 @@ for(const boundary of ['same-path reopen','A-B-A','close','dispose'])test(`P2 or
   });
 });
 
-test('queued promotion follows confirmed owner transitions; bridge preserves Edit/Remove without resending',async t=>{
+test('queued promotion follows confirmed owner transitions; bridge and child can Send now, unlinked owners preserve Edit/Remove',async t=>{
   await withQueue(t,async c=>{
     await c.update(actionableQueue(0));
     const follow=()=>rows(c.w).at(-1);
     for(const [index,kind] of ['bridge','child','foreign','child','ambiguous'].entries()){
       await c.act(()=>c.store.getState().reconcileSessionState(TARGET,{sessionState:authority(kind,index+2)},index+2));
-      assert.equal(!!follow().querySelector('button[aria-label="Send now"]'),kind==='child');
+      const canPromote=kind==='child'||kind==='bridge';
+      assert.equal(!!follow().querySelector('button[aria-label="Send now"]'),canPromote);
       assert.equal(!!follow().querySelector('button[aria-label="Edit"]'),true);
       assert.equal(!!follow().querySelector('button[aria-label="Remove queued message"]'),true);
-      if(kind!=='child')await assert.rejects(c.controller.promoteQueuedMessage('later','held-follow-up'),/cannot send queued/);
+      if(!canPromote)await assert.rejects(c.controller.promoteQueuedMessage('later','held-follow-up'),/cannot send queued/);
     }
     assert.equal(c.commands().length,0);
   });

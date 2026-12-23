@@ -1,4 +1,5 @@
 import type { CallStatusReply } from "./voice-call";
+import type { Plan } from "../domain/plan-limits";
 import {
   parsePluginInfo,
   parsePluginSourceReading,
@@ -13,7 +14,9 @@ import { deliveryFailed } from "./receipt-outcome";
 import { CATALOGUE_READ_TIMEOUT_MS, fetchWithDeadline, readJsonResponse, readRequestSignal } from "./request";
 import { startVisibleInterval } from "./visible-interval";
 import { parsePlanModeReply, type PlanModeState } from "./plan-state";
-import { isJsonObject } from "../domain/protocol";
+import type { ChangedFile, FileInfo } from "../domain/made-files";
+import type { InboxAckState } from "../domain/notification-inbox";
+import { isJsonObject, type OmpEntry } from "../domain/protocol";
 import { isModelSpeed, readModelSpeedChoices } from "./api-types";
 /**
  * Typed daemon API client — dependency-free, framework-free.
@@ -67,7 +70,7 @@ import {
 // The daemon protocol this client speaks. It comes from the repository-root
 // protocol-version.json via the web/vite.config.ts define, so there is no
 // literal here to drift out of step with the daemon, Gradle or the deploy
-// manifest. `omp-session-controller.ts` reads the same define.
+// manifest. `server-version.ts` reads the same define.
 const CLIENT_PROTOCOL_VERSION: number = import.meta.env.VITE_PROTOCOL_VERSION;
 
 const LAPTOP_OPEN_POLL_MS = 2_000;
@@ -111,6 +114,20 @@ export type ConversationControls = {
   prewalk?: { target: string } | null;
   cacheWarming?: CacheWarmingMode;
 };
+/** What an attached owner's `get_state` answer says it can do; null when it is no owner's or does not say. */
+export function parseRunControls(state: unknown, owner: "child" | "bridge"): RunControls | null {
+  if (!isJsonObject(state) || state.source === "file") return null;
+  if (owner === "bridge") {
+    const controls = state.runControls;
+    if (!isJsonObject(controls)) return null;
+    return { resume: controls.resume === true, deliverQueue: controls.deliverQueue === true };
+  }
+  // Native get_state has no capability object. thinkingLevels arrived in
+  // the same 19.1 wire revision as resume and abort_and_deliver_queue.
+  if (!reportedThinkingLevels(state)) return null;
+  return { resume: typeof state.messageCount === "number" && state.messageCount > 0, deliverQueue: true };
+}
+
 export type PrewalkChange = { enabled: false } | { enabled: true; target?: string };
 export type CompactionControls = {
   desktop: boolean;
@@ -176,7 +193,7 @@ function parseCompactionCompletion(value: unknown): CompactionCompletion | undef
 
 export function parseCompactionControls(state: unknown): CompactionControls {
   if (!isJsonObject(state) || state.source === "file") throw new Error("Compaction isn’t available for this conversation.");
-  const desktop = state.settingsReadOnly === true;
+  const desktop = state.isDesktop === true || state.settingsReadOnly === true;
   const model = state.model;
   const input = isJsonObject(model) ? model.input : undefined;
   return {
@@ -348,8 +365,6 @@ export type {
 /** A one-shot read-lease snapshot; connectionId is opaque and never a path. */
 export type DesktopAgentRosterPage = {
   ok: true;
-  /** Exact count from full source roster; absent on older servers. */
-  runningCount?: number | null;
   agents: unknown[];
   connectionId: string;
 };
@@ -363,6 +378,8 @@ export type DesktopAgentTranscriptPage = {
   nextByte: number;
   text: string;
   reset: boolean;
+  /** Given with a first page that starts past the top of the file: the agent's model and thinking level from up there. */
+  settings?: string;
 };
 
 export type DesktopAgentFollowUpTarget = {
@@ -560,26 +577,19 @@ export class DaemonApi {
     };
   }
 
-  /**
-   * One session's listing row, whatever the Sessions screen is filtered to.
-   * A pinned path is served on the first page of an unfiltered listing
-   * (src/sessions/index.rs select_page), so a one-row page plus the pin carries it.
-   * Null when the daemon no longer lists the file.
-   */
-  async sessionRow(sessionPath: string): Promise<OmpSessionSummary | null> {
-    const params = new URLSearchParams({ limit: "1", live: "false", pinned: sessionPath });
-    const data = await this.fetchJson<{ sessions?: unknown }>(`/api/sessions?${params}`);
-    const rows: unknown[] = Array.isArray(data.sessions) ? data.sessions : [];
-    const row = rows.find((r): r is OmpSessionSummary =>
-      typeof r === "object" && r !== null && "path" in r && r.path === sessionPath);
-    return row ?? null;
-  }
-
   /** Server-side listing search: the best matches across the whole archive, not just loaded rows. */
   async searchSessions(q: string, limit: number, signal?: AbortSignal): Promise<OmpSessionSummary[]> {
     const params = new URLSearchParams({ q, limit: String(limit), live: "false" });
     const data = await this.fetchJson<{ sessions?: unknown }>(`/api/sessions?${params}`, { signal });
     return Array.isArray(data.sessions) ? data.sessions as OmpSessionSummary[] : [];
+  }
+
+  /** One page of a chat's entries, the newest or the ones before `before` (GET /api/history). `before` in the answer: null at the start of the chat. */
+  async historyPage(sessionPath: string, before?: number, signal?: AbortSignal): Promise<{ entries: OmpEntry[]; before: number | null }> {
+    const params = new URLSearchParams({ session: sessionPath, limit: "200" });
+    if (before !== undefined) params.set("before", String(before));
+    const page = await this.fetchJson<{ entries?: OmpEntry[]; nextBefore?: unknown }>(`/api/history?${params}`, { signal });
+    return { entries: page.entries ?? [], before: typeof page.nextBefore === "number" ? page.nextBefore : null };
   }
 
   /**
@@ -854,21 +864,6 @@ export class DaemonApi {
     const reply = await this.runCommand(sessionPath, target ? `/prewalk ${target}` : "/prewalk");
     if (reply.agentInvoked || !/^Prewalk (?:on|off|already off)\b/.test(reply.output))
       throw new Error(reply.output || "The agent did not confirm prewalk.");
-  }
-
-  /** Probe only an attached owner; never start a child to find out whether a button can be shown. */
-  async getRunControls(sessionPath: string, owner: "child" | "bridge", signal: AbortSignal): Promise<RunControls | null> {
-    const state = await this.rpc<unknown>(sessionPath, "get_state", {}, { peek: true }, signal);
-    if (!isJsonObject(state) || state.source === "file") return null;
-    if (owner === "bridge") {
-      const controls = state.runControls;
-      if (!isJsonObject(controls)) return null;
-      return { resume: controls.resume === true, deliverQueue: controls.deliverQueue === true };
-    }
-    // Native get_state has no capability object. thinkingLevels arrived in
-    // the same 19.1 wire revision as resume and abort_and_deliver_queue.
-    if (!reportedThinkingLevels(state)) return null;
-    return { resume: typeof state.messageCount === "number" && state.messageCount > 0, deliverQueue: true };
   }
 
   async resume(sessionPath: string): Promise<void> {
@@ -1349,17 +1344,6 @@ export class DaemonApi {
   async cancelSubagent(sessionPath: string, id: string): Promise<{ cancelled: boolean }> {
     return this.rpc(sessionPath, "cancel_subagent", { subagentId: id });
   }
-  async getSubagentMessages(
-    sessionPath: string,
-    sel: { subagentId?: string; sessionFile?: string; fromByte?: number },
-    signal?: AbortSignal,
-  ): Promise<unknown> {
-    const params: Record<string, unknown> = {};
-    if (sel.subagentId) params.subagentId = sel.subagentId;
-    if (sel.sessionFile) params.sessionFile = sel.sessionFile;
-    if (typeof sel.fromByte === "number") params.fromByte = sel.fromByte;
-    return this.rpc(sessionPath, "get_subagent_messages", params, undefined, signal);
-  }
 
   /** One-shot passive discovery, including bridge-owned desktop read leases. */
   async getDesktopAgentRoster(sessionPath: string, signal?: AbortSignal): Promise<DesktopAgentRosterPage> {
@@ -1382,9 +1366,14 @@ export class DaemonApi {
     return this.fetchJson(`/api/agents/transcript?${query}`, { signal });
   }
 
-  /** A retained agent file beside the parent session: any agent, live or finished, with no host. */
-  async getAgentFileTranscript(sessionPath: string, agentId: string, fromByte = 0, signal?: AbortSignal): Promise<DesktopAgentTranscriptPage> {
+  /**
+   * The file omp writes for an agent: any the chat started, live or finished.
+   * `expectedFile` is the one the agent list named, so that an id used again
+   * is reported and not read on from the middle.
+   */
+  async getAgentFileTranscript(sessionPath: string, agentId: string, fromByte = 0, signal?: AbortSignal, expectedFile?: string): Promise<DesktopAgentTranscriptPage> {
     const query = new URLSearchParams({ session: sessionPath, agentId, fromByte: String(fromByte) });
+    if (expectedFile !== undefined) query.set("expectedFile", expectedFile);
     return this.fetchJson(`/api/agents/file?${query}`, { signal });
   }
 
@@ -1499,6 +1488,7 @@ export class DaemonApi {
       binary?: boolean;
       truncated?: boolean;
       size?: number;
+      readOnly?: boolean;
     }>(`/api/file?${qs}`);
     const preview: FileContent = {
       content: data.content ?? "",
@@ -1507,7 +1497,37 @@ export class DaemonApi {
       size: Number(data.size ?? 0),
     };
     if (typeof data.name === "string") preview.name = data.name;
+    if (data.readOnly === true) preview.readOnly = true;
     return preview;
+  }
+
+  // POST /api/file-info  src/server/http/files.rs file_info
+  /** Size and time of the files among `paths` this chat could open; the others are left out. */
+  async fileInfo(sessionPath: string, paths: readonly string[]): Promise<FileInfo[]> {
+    const data = await this.fetchJson<{ files?: unknown }>("/api/file-info", {
+      method: "POST",
+      body: JSON.stringify({ sessionPath, paths }),
+    });
+    const files: unknown[] = Array.isArray(data.files) ? data.files : [];
+    return files.filter((file): file is FileInfo =>
+      typeof file === "object" && file !== null && "path" in file && typeof file.path === "string" &&
+      "size" in file && typeof file.size === "number" && "mtime" in file && typeof file.mtime === "number");
+  }
+
+  // POST /api/changed-files  src/server/http/files.rs changed_files
+  /** The result files in the chat's folder that changed while one of `calls` ran: tool calls of the turn that the entry `reply` ends. */
+  async changedFiles(sessionPath: string, reply: string, calls: readonly string[]): Promise<ChangedFile[]> {
+    const { files } = await this.fetchJson<{ files: ChangedFile[] }>("/api/changed-files", {
+      method: "POST",
+      body: JSON.stringify({ sessionPath, reply, calls }),
+    });
+    return files;
+  }
+
+  // GET /api/turn-work  src/server/http/history.rs turn_work
+  /** The turn that the entry `reply` ends, back to the user's message, with little of each call's output. `whole` is false when it is too long to read. */
+  turnWork(session: string, reply: string): Promise<{ entries: OmpEntry[]; whole: boolean }> {
+    return this.fetchJson(`/api/turn-work?${new URLSearchParams({ session, reply })}`);
   }
 
   /** Optional early feedback only: writeFile's server precondition is authoritative. */
@@ -1630,6 +1650,11 @@ export class DaemonApi {
       return { result: inner as never, ok: true };
     }
     return { result: rec as never, ok: true };
+  }
+
+  /** Plan limits of every signed-in account (GET /api/omp/usage). */
+  async planLimits(): Promise<Plan[]> {
+    return (await this.fetchJson<{ plans: Plan[] }>("/api/omp/usage")).plans;
   }
 
   // ── Slash command (prints text; never a chat message) ─────────────────
@@ -1911,7 +1936,7 @@ export class DaemonApi {
   }
 
   // POST /api/notifications/ack: exact ids, idempotent; control or admin only.
-  async ackNotifications(body: { daemonId: string; ids: string[]; state: "read" | "dismissed" }): Promise<void> {
+  async ackNotifications(body: { daemonId: string; ids: string[]; state: InboxAckState }): Promise<void> {
     await this.fetchJson("/api/notifications/ack", { method: "POST", body: JSON.stringify(body) });
   }
 

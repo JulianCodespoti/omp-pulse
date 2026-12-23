@@ -10,11 +10,11 @@ import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runti
 window.fixture = () => {
  const requests = [], store = createOmpStore();
  const controller = new OmpSessionController(store, 'synthetic-token');
- controller.fetchAuthed = (url, init) => {
+ controller.http.fetchAuthed = (url, init) => {
   if (!url.startsWith('/api/sessions?')) throw Error('Unexpected request ' + url);
   return new Promise((resolve, reject) => requests.push({url, init, resolve, reject}));
  };
- controller.connectSessionsSocket = () => {};
+ controller.feed.connectSessionsSocket = () => {};
  return {requests, store, controller};
 };
 `);
@@ -33,7 +33,7 @@ async function fixture(t) {
   assert.ok(f.requests[i]);f.requests[i].resolve(new Response(JSON.stringify(body), {status}));await settle();
  };
  const poll = async () => {
-  const entry=[...timeouts].find(([,value])=>value.delay===3000);assert.ok(entry);
+  const entry=[...timeouts].find(([,value])=>value.delay===9000);assert.ok(entry);
   timeouts.delete(entry[0]);entry[1].fn();await settle();
  };
  f.controller.startSessionsPolling();

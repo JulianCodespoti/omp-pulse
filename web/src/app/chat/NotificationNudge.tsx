@@ -13,59 +13,11 @@ import {
   recordNudgeDecline,
   shouldShowNotificationNudge,
 } from "../../platform/notification-nudge";
-import {
-  hasNativeNotificationControls,
-  readNativeNotificationPrefs,
-  readNativeNotificationStatus,
-  requestNativeNotificationPermission,
-  writeNativeNotificationPrefs,
-} from "../../platform/native-notifications";
-import { isPushSupported, pushStatus, pushSubscriptionStatus } from "../../platform/push";
-import { pushMutationInFlight, turnOnPush } from "../settings/use-push-notifications";
+import { readNotificationAccess, turnOnNotifications, UNAVAILABLE } from "../settings/notification-access";
+import type { NotificationAccess } from "../settings/notification-access";
+import { pushMutationInFlight } from "../settings/use-push-notifications";
 import { showToast } from "../Notices";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
-
-type Access = { available: boolean; on: boolean; blocked: boolean };
-
-const UNAVAILABLE: Access = { available: false, on: false, blocked: false };
-
-/**
- * Where notifications stand on this device. Native shell: the permission is
- * askable, or granted with the switch off. Browser: push is supported and the
- * permission is still undecided. A read that fails counts as unavailable, so
- * the ask never shows on a guess.
- */
-async function readAccess(): Promise<Access> {
-  try {
-    if (hasNativeNotificationControls()) {
-      const [prefs, status] = await Promise.all([readNativeNotificationPrefs(), readNativeNotificationStatus()]);
-      if (!status.paired) return UNAVAILABLE;
-      if (status.permission === "blocked") return { available: false, on: false, blocked: true };
-      const on = status.permission === "granted" && prefs.enabled;
-      return { available: !on, on, blocked: false };
-    }
-    if (!isPushSupported()) return UNAVAILABLE;
-    const permission = pushStatus();
-    if (permission === "denied") return { available: false, on: false, blocked: true };
-    if (permission === "granted") return { available: false, on: (await pushSubscriptionStatus()) === true, blocked: false };
-    return { available: true, on: false, blocked: false };
-  } catch {
-    return UNAVAILABLE;
-  }
-}
-
-/**
- * The same enabling Settings › Notifications performs: the system prompt when
- * Android still asks, then the master switch; in a browser, the push subscribe.
- * False means the user or the system refused.
- */
-async function turnOn(): Promise<boolean> {
-  if (!hasNativeNotificationControls()) return turnOnPush();
-  const [prefs, status] = await Promise.all([readNativeNotificationPrefs(), readNativeNotificationStatus()]);
-  if (status.permission !== "granted" && !(await requestNativeNotificationPermission())) return false;
-  if (!prefs.enabled) await writeNativeNotificationPrefs({ enabled: true });
-  return true;
-}
 
 // The Android 13+ prompt and the browser's never appear unless someone finds
 // Settings, so most people never got notifications. This asks once a turn is
@@ -74,7 +26,7 @@ export function NotificationNudge({ store }: { store: OmpStoreApi }): JSX.Elemen
   const sessionPath = useStoreValue(store, (s) => s.sessionPath ?? "");
   const running = useStoreValue(store, (s) => selectSessionTurn(s, s.sessionPath ?? "") === "running");
   const turnStartedAt = useStoreValue(store, (s) => selectActivity(s, s.sessionPath ?? "")?.turnStartedAt);
-  const [access, setAccess] = useState<Access>(UNAVAILABLE);
+  const [access, setAccess] = useState<NotificationAccess>(UNAVAILABLE);
   const [declines, setDeclines] = useState(() => (typeof window === "undefined" ? NO_DECLINES : readNudgeDeclines()));
   const [now, setNow] = useState(() => Date.now());
   const [busy, setBusy] = useState(false);
@@ -90,7 +42,7 @@ export function NotificationNudge({ store }: { store: OmpStoreApi }): JSX.Elemen
     observedAt.current = Date.now();
     setNow(Date.now());
     let current = true;
-    void readAccess().then((read) => {
+    void readNotificationAccess().then((read) => {
       if (current) setAccess(read);
     });
     return () => {
@@ -119,7 +71,7 @@ export function NotificationNudge({ store }: { store: OmpStoreApi }): JSX.Elemen
     if (busy || pushMutationInFlight()) return;
     setBusy(true);
     try {
-      if (await turnOn()) {
+      if (await turnOnNotifications()) {
         setAccess({ available: false, on: true, blocked: false });
         showToast("Notifications on", "success");
       } else {
@@ -141,7 +93,8 @@ export function NotificationNudge({ store }: { store: OmpStoreApi }): JSX.Elemen
       <button type="button" disabled={busy} onClick={() => void accept()} className={`${action} text-primary-text`}>
         Turn on
       </button>
-      <button type="button" disabled={busy} onClick={decline} className={action}>
+      {/* Never disabled: where the service worker does not start, "Turn on" waits for good. */}
+      <button type="button" onClick={decline} className={action}>
         Not now
       </button>
     </div>

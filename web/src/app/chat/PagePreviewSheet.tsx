@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { previewAddress, type PageLink } from "../../domain/page-link";
 import { readPairingToken } from "../../platform/browser-storage";
+import { isPhoneMode } from "../../platform/local-mode";
 import { DaemonApi } from "../../runtime/rpc-client";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
 import { Notice } from "../ui/Notice";
@@ -77,7 +78,7 @@ export function PagePreviewSheet({
     }
     const token = readPairingToken();
     if (!token) {
-      setError("Pair with your computer first.");
+      setError(isPhoneMode() ? "Phone mode isn’t ready yet." : "Pair with your computer first.");
       return;
     }
     if (page.kind === "file" && !sessionPath) {

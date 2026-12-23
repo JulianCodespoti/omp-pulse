@@ -240,22 +240,36 @@ fn hash_plugin_manifests(root: &Path, hasher: &mut DefaultHasher) {
     }
 }
 
-fn hash_auth_db(home: &Path, hasher: &mut DefaultHasher) {
-    if let Some(db) = crate::paths::omp_agent_db(home) {
-        hash_stat(&db, hasher);
-        let wal = db.with_extension("db-wal");
-        if let Ok(meta) = std::fs::metadata(&wal)
-            && meta.len() != 0
-        {
-            wal.hash(hasher);
-            meta.len().hash(hasher);
-            meta.modified().ok().hash(hasher);
-        }
+/// Which credentials omp holds. The same database records the usage of every
+/// request any omp on this machine makes, so its size and time changed within
+/// seconds of each other and every cache they validated missed: opening a
+/// model picker booted a ~280 MiB omp to list the same models again.
+pub(crate) fn hash_auth_db(db: Option<&Path>, hasher: &mut DefaultHasher) {
+    let Some(db) = db else { return };
+    db.hash(hasher);
+    if let Some(credentials) = crate::sessions::model_usage::credential_fingerprint(db) {
+        credentials.hash(hasher);
+        return;
+    }
+    // Not a layout this build can read: notice every write instead.
+    hash_stat(db, hasher);
+    let wal = db.with_extension("db-wal");
+    // Opening a reader can create an empty WAL without a write.
+    if std::fs::metadata(&wal).is_ok_and(|meta| meta.len() != 0) {
+        hash_stat(&wal, hasher);
     }
 }
 
-/// Compute a cheap metadata-only fingerprint of every file omp reads for `kind`.
-/// Runs synchronously in ~0.1 ms with zero subprocesses.
+/// [`hash_auth_db`] alone, for a watcher deciding whether a write was a login.
+pub(crate) fn auth_fingerprint(home: &Path) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    hash_auth_db(crate::paths::omp_agent_db(home).as_deref(), &mut hasher);
+    hasher.finish()
+}
+
+/// Compute a cheap fingerprint of every file omp reads for `kind`: metadata,
+/// plus the credential rows for the kinds a login changes. Runs synchronously
+/// in well under a millisecond with zero subprocesses.
 pub(crate) fn fingerprint(
     kind: ResourceKind,
     omp_bin: &Path,
@@ -323,15 +337,15 @@ pub(crate) fn fingerprint(
             }
             ResourceKind::Providers => {
                 hash_config_files(agent, &mut hasher);
-                hash_auth_db(home, &mut hasher);
+                hash_auth_db(crate::paths::omp_agent_db(home).as_deref(), &mut hasher);
             }
             ResourceKind::Models => {
                 hash_config_files(agent, &mut hasher);
-                hash_auth_db(home, &mut hasher);
+                hash_auth_db(crate::paths::omp_agent_db(home).as_deref(), &mut hasher);
             }
         }
     } else if matches!(kind, ResourceKind::Providers | ResourceKind::Models) {
-        hash_auth_db(home, &mut hasher);
+        hash_auth_db(crate::paths::omp_agent_db(home).as_deref(), &mut hasher);
     }
 
     if let Some(cwd) = cwd {

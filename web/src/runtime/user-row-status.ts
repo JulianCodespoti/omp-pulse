@@ -123,8 +123,13 @@ export function bindUserRowStatus(
     const rows = transcriptRows.get(key)!;
     list.sort((a, b) => b.createdAt - a.createdAt);
     // Newest entry pairs with the newest row; more entries than rows (rows
-    // trimmed from memory) keep the surplus on the newest row.
-    list.forEach((entry, index) => attach(rows[index < rows.length ? rows.length - 1 - index : rows.length - 1]!, entry));
+    // trimmed from memory) keep the surplus on the newest row. Not the outcome
+    // of a finished turn: Try again removes the failed row and sends the same
+    // text, so the old failure was shown under the retry that had succeeded.
+    list.forEach((entry, index) => {
+      if (index < rows.length) attach(rows[rows.length - 1 - index]!, entry);
+      else if (!turnOutcome(entry)) attach(rows.at(-1)!, entry);
+    });
   }
   for (const [key, list] of rowless) {
     const newest = transcriptRows.get(key)!.at(-1)!;

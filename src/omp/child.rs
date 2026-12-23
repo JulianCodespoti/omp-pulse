@@ -36,6 +36,8 @@ mod call;
 mod catalogue;
 mod ephemeral;
 mod extension;
+mod follow;
+mod fresh;
 mod gate;
 mod monitor;
 mod plan_transition;
@@ -43,12 +45,16 @@ mod reap;
 mod registered;
 mod retarget;
 mod rpc;
+mod settle;
 mod spawn;
 mod teardown;
 
 use admission::*;
+pub use follow::Chat;
+use follow::Ready;
 use gate::*;
 use monitor::*;
+pub(crate) use reap::mem_mb;
 use reap::*;
 pub use rpc::DispatchError;
 use rpc::*;
@@ -196,14 +202,18 @@ impl PromptDelivery {
         }
     }
 
-    /// `deliverAs` for the desktop extension (extensions/omp-pulse-control.ts),
-    /// which can steer or queue but has no abort-and-prompt. Interrupt falls
-    /// back to queue there: the message is kept and the running work is not
-    /// touched. Session capabilities report `interrupt: false` for that owner,
-    /// so the phone does not offer it in the first place.
+    /// `deliverAs` for the desktop extension (extensions/omp-pulse-control.ts).
+    /// Newer extensions advertise `interrupt_prompt` and abort-and-prompt on
+    /// `"interrupt"`; older extensions fall back to `"followUp"` so the message
+    /// is kept without touching running work.
     pub fn bridge_deliver_as(self) -> &'static str {
+        self.bridge_deliver_as_for(false)
+    }
+
+    pub fn bridge_deliver_as_for(self, supports_interrupt: bool) -> &'static str {
         match self {
             Self::Steer => "steer",
+            Self::Interrupt if supports_interrupt => "interrupt",
             Self::Queue | Self::Interrupt => "followUp",
         }
     }
@@ -246,6 +256,9 @@ struct Child {
     /// Session path this child is bound to; empty while a `new_session` child
     /// has not yet produced its sessionFile.
     session: Mutex<String>,
+    /// The session files its conversation was in before this one, oldest first
+    /// (src/omp/child/follow.rs). A phone may still have one of them open.
+    came_from: Mutex<Vec<String>>,
     /// OS pid, captured at spawn (used for SIGTERM).
     pid: i32,
     source_id: u64,
@@ -254,8 +267,10 @@ struct Child {
     process_start: u64,
     /// The `--cwd` it was spawned in (its project). Command catalogues are
     /// per project, so any live child here can answer one for a session it
-    /// is not bound to.
+    /// is not bound to (see [`Self::serves`]).
     cwd: String,
+    /// Its chat has moved to another folder since.
+    changed_folder: AtomicBool,
     /// A child can serve model discovery only for the credential store it booted with.
     model_inputs_at_spawn: Option<u64>,
     /// Ephemeral lane only: preserves its existing monitor-owned wait.
@@ -263,7 +278,7 @@ struct Child {
     /// Registered handle and charge also retained by the manager registry.
     physical: Option<Arc<registered::Owner<TokioChild>>>,
     /// Serializes all stdin writes so frames never interleave mid-line.
-    stdin: AsyncMutex<ChildStdin>,
+    stdin: Arc<AsyncMutex<ChildStdin>>,
     alive: AtomicBool,
     /// Boots and one-shot RPC scopes are work even between protocol frames.
     unrouted_work: AtomicBool,
@@ -350,6 +365,19 @@ struct Child {
     /// The manager's busy-watcher wake (src/omp/child/busy.rs), poked after
     /// every write that can flip [`child_busy_locked`].
     busy_wake: Arc<Notify>,
+    /// Wakes this child's settler (src/omp/child/settle.rs), its only waiter.
+    doubt: Notify,
+    /// Wakes every send waiting for the gate to reopen, or for the child to go.
+    settled: Notify,
+}
+
+impl Child {
+    /// Whether it can answer for, or be switched to, another chat of project
+    /// `cwd`. One that went to another folder with its chat loaded its settings,
+    /// skills and tools here and works there, so it is right for neither.
+    fn serves(&self, cwd: &str) -> bool {
+        self.cwd == cwd && !self.changed_folder.load(Ordering::SeqCst)
+    }
 }
 
 /// Busy = stopping or retargeting this child abandons someone's work: a live
@@ -367,7 +395,13 @@ fn child_busy(c: &Child, now: u64) -> bool {
 /// Called only while the shared gate is held: observations and admissions
 /// cannot race the final eligibility decision or signal submission.
 fn child_busy_locked(c: &Child, gate: &ChildGate, now: u64) -> bool {
-    !gate.quiescent()
+    !gate.quiescent() || child_working_locked(c, gate, now)
+}
+
+/// The part of busy that is real work, as opposed to calls nobody answered:
+/// what decides whether a child in doubt may be replaced.
+fn child_working_locked(c: &Child, gate: &ChildGate, now: u64) -> bool {
+    gate.call_running()
         || c.streaming.load(Ordering::SeqCst)
         || c.compacting.load(Ordering::SeqCst)
         || lock_poisoned(&c.active_prompt).outstanding(now)
@@ -441,6 +475,11 @@ pub struct ChildManager {
     /// Serializes idle-child retargeting (`switch_session` re-use): two
     /// concurrent at-cap opens must not both pick the same child.
     retarget_lock: AsyncMutex<()>,
+    /// Chats made here whose file omp had not written yet, with their folder,
+    /// newest last (src/omp/child/fresh.rs).
+    fresh: Mutex<Vec<(String, String)>>,
+    /// When another omp was last found to hold a chat somebody only looked at.
+    held: Mutex<HashMap<String, Instant>>,
     /// Process-wide rpc id counter (r1, r2, …).
     next_id: AtomicU64,
     next_source_id: AtomicU64,
@@ -466,6 +505,13 @@ pub struct ChildManager {
     /// Bound loopback base URL (`http://127.0.0.1:<port>`) set once the HTTP
     /// listener binds in `main.rs` (or test harnesses).
     director_loopback: OnceLock<String>,
+}
+
+/// The right to open one session. Fields drop in order: the cleanup counts
+/// the waiters that remain once this one has let go of the lock.
+struct Opening<'a> {
+    _turn: tokio::sync::OwnedMutexGuard<()>,
+    _cleanup: OpenGateCleanup<'a>,
 }
 
 /// Keep the per-session lock through concurrent retries, but not after the
@@ -497,9 +543,26 @@ impl Drop for BootGuard<'_> {
             if child.alive.load(Ordering::SeqCst) && term_proc(child) {
                 gate.phase = ChildPhase::Terminating;
                 gate.intended_exit = Some(Exit::Planned);
+                if let Some(owner) = &child.physical {
+                    // It writes to the file as it exits. The next open waits
+                    // for that instead of taking it for another program.
+                    owner.finish(vec![lock_poisoned(&child.session).clone()]);
+                }
+                child.gate_changed();
             }
         }
     }
+}
+
+/// Where a prompt went: the agent that took it, and the session file it is in.
+/// That is a copy of the one asked for when omp could not write the original.
+#[derive(Debug)]
+pub struct Sent {
+    pub session: String,
+    pub source: crate::authority::session_state::SourceIdentity,
+    /// Everything since the prompt was written. Waiting for an agent first can
+    /// take longer than the channel remembers.
+    pub events: broadcast::Receiver<ChildEvent>,
 }
 
 /// Initial slash-command acknowledgement: text printed so far and whether the
@@ -600,6 +663,8 @@ impl ChildManager {
             physical: Arc::new(registered::Registry::new()),
             admission: Mutex::new(()),
             retarget_lock: AsyncMutex::new(()),
+            fresh: Mutex::new(Vec::new()),
+            held: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(0),
             next_source_id: AtomicU64::new(1),
             shutting_down: AtomicBool::new(false),
@@ -692,6 +757,12 @@ impl ChildManager {
             .unwrap_or(false)
     }
 
+    /// Whether the agent has stopped, and work in the background may wake it.
+    pub fn awaits_work(&self, session_path: &str) -> bool {
+        self.child(session_path)
+            .is_some_and(|c| c.background_since.load(Ordering::SeqCst) != 0)
+    }
+
     /// Sessions whose daemon child is mid-turn or on a voice call. These are
     /// exactly what a daemon restart cuts off (desktop-bridged and terminal
     /// turns run in their own processes and survive it), so the deploy script
@@ -729,12 +800,14 @@ impl ChildManager {
             .count()
     }
 
-    /// OS pids of currently alive children (0/unset pids skipped). Feeds the
-    /// session-file guard so it never mistakes our own writers for foreign
-    /// owners.
+    /// OS pids of every omp of ours that has not ended (0/unset pids skipped).
+    /// Feeds the session-file guard so it never mistakes our own writers for
+    /// foreign owners. One that is still booting, or was given up on while it
+    /// did, has declared itself in the owner file but is on no route.
     pub fn live_pids(&self) -> Vec<i32> {
-        lock_poisoned(&self.children)
-            .values()
+        lock_poisoned(&self.work_children)
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
             .filter(|c| c.alive.load(Ordering::SeqCst))
             .map(|c| c.pid)
             .filter(|pid| *pid > 0)
@@ -934,11 +1007,28 @@ impl ChildManager {
 
     /// Sending a prompt or querying state already has its own RPC. Going through
     /// open's UI refresh first serialized a second state read ahead of both.
-    async fn ensure_child(&self, path: &str) -> Result<(), String> {
-        if self.has_child(path) {
-            return Ok(());
+    async fn ensure_child(&self, chat: &Chat) -> Result<Ready, String> {
+        match self.ready_child(chat.file()).await? {
+            Some(child) => Ok(Ready {
+                child,
+                session: chat.file().to_string(),
+            }),
+            None => self.open_child(chat).await,
         }
-        self.open(path).await
+    }
+
+    /// The session's child, once nothing about it is in doubt. `None` means
+    /// one has to be booted: there was none, or it ended while in doubt.
+    async fn ready_child(&self, session_path: &str) -> Result<Option<Arc<Child>>, String> {
+        let until = tokio::time::Instant::now() + settle::READY_TIMEOUT;
+        while let Some(child) = self.child(session_path) {
+            match settle::ready(&child, session_path, until).await {
+                settle::Readiness::Ready => return Ok(Some(child)),
+                settle::Readiness::Gone => {}
+                settle::Readiness::Unsettled => return Err(UNAVAILABLE.to_string()),
+            }
+        }
+        Ok(None)
     }
 
     /// Lazy spawn/reuse. Coalesces concurrent opens for the same path so only
@@ -946,8 +1036,12 @@ impl ChildManager {
     /// spawn → negotiate_protocol{protocolVersion:2} (60s: includes the cold boot) →
     /// set_subagent_subscription{level:"progress"} (5s, non-fatal) →
     /// switch_session{sessionPath} (30s) → get_state (30s).
-    pub async fn open(&self, session_path: &str) -> Result<(), String> {
-        if let Some(child) = self.child(session_path) {
+    ///
+    /// Returns the session file the child writes: this one, or the copy its
+    /// conversation went on in.
+    pub async fn open(&self, chat: &Chat) -> Result<String, String> {
+        let session_path = chat.file();
+        if let Some(child) = self.ready_child(session_path).await? {
             // Reuse: refresh cached state best-effort (server.ts openChild); a
             // stale cache is preferable to a failed open.
             match self
@@ -963,12 +1057,45 @@ impl ChildManager {
                 Ok(_) => touch(&child),
                 Err(e) => debug!("get_state refresh on re-open failed: {e}"),
             }
-            return Ok(());
+            // The refresh may be what found the agent silent. Say the chat is
+            // open only when it can take a send, or once another agent can.
+            if self.ready_child(session_path).await?.is_some() {
+                return Ok(session_path.to_string());
+            }
         }
-        // Single in-flight spawn per path: the first caller inserts the gate
-        // and spawns; concurrent callers await the same gate, then re-check.
+        Ok(self.open_child(chat).await?.session)
+    }
+
+    async fn open_child(&self, chat: &Chat) -> Result<Ready, String> {
+        // Single in-flight spawn per path: the first caller spawns; concurrent
+        // callers await their turn, then find its child.
+        let _file = self.opening(chat.file()).await;
+        // The one before may have gone on in a copy, and this call goes there
+        // too. A second look, because the first was before that.
+        let session = if chat.is_row() {
+            chat.file().to_string()
+        } else {
+            self.current_file(chat.file()).await
+        };
+        // Its own opener may be at work. A copy is always newer than what it
+        // was made from, so no two openers wait for each other.
+        let _copy = if session == chat.file() {
+            None
+        } else {
+            Some(self.opening(&session).await)
+        };
+        match self.ready_child(&session).await? {
+            Some(child) => Ok(Ready {
+                child,
+                session: session.clone(),
+            }),
+            None => self.do_open(chat, &session).await,
+        }
+    }
+
+    async fn opening<'a>(&'a self, session_path: &'a str) -> Opening<'a> {
         // Declared before the Arc so cleanup sees only the remaining waiters.
-        let _cleanup = OpenGateCleanup(self, session_path);
+        let cleanup = OpenGateCleanup(self, session_path);
         let gate = {
             let mut opening = lock_poisoned(&self.opening);
             Arc::clone(
@@ -977,17 +1104,15 @@ impl ChildManager {
                     .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
             )
         };
-        let _guard = gate.lock().await;
-        if self.has_child(session_path) {
-            return Ok(());
+        Opening {
+            _turn: gate.lock_owned().await,
+            _cleanup: cleanup,
         }
-        self.do_open(session_path).await
     }
 
     /// Wait out an open already in flight for this session (a boot measured
-    /// 1.3-2.7 s). The laptop handoff needs a settled answer: mid-boot the
-    /// child's owner sidecar already names its pid while `live_pids` does not
-    /// yet, so the guard reads our own booting child as a foreign owner.
+    /// 1.3-2.7 s). The laptop handoff needs a settled answer: a child that is
+    /// still booting has the file, and is on no route yet.
     pub async fn settle_open(&self, session_path: &str) {
         let _cleanup = OpenGateCleanup(self, session_path);
         let gate = lock_poisoned(&self.opening).get(session_path).cloned();
@@ -996,13 +1121,27 @@ impl ChildManager {
         }
     }
 
+    /// omp reads its model list at startup and its RPC commands never ask
+    /// again, so a child kept busy or watched for hours neither listed nor
+    /// accepted a model released since. Best effort: whatever list the child
+    /// has is still an answer.
+    async fn refresh_models(&self, child: &Arc<Child>, session_path: &str, params: Value) {
+        if let Err(error) = self
+            .extension_call(
+                child,
+                session_path,
+                "pulse-refresh-models",
+                params,
+                EXTENSION_TIMEOUT,
+            )
+            .await
+        {
+            tracing::debug!(%error, "model list not refreshed");
+        }
+    }
+
     /// Auto-opens. Returns response `data`. Timeout per [`rpc_timeout`].
-    pub async fn rpc(
-        &self,
-        session_path: &str,
-        command: &str,
-        params: Value,
-    ) -> Result<Value, String> {
+    pub async fn rpc(&self, chat: &Chat, command: &str, params: Value) -> Result<Value, String> {
         // Only open/retarget may switch a child: they admit the destination
         // and own its registry binding. Reject before auto-open, so even an
         // unbound source cannot spawn a writer for an unsupported raw switch.
@@ -1010,8 +1149,8 @@ impl ChildManager {
             return Err("command not allowed".to_string());
         }
         if matches!(command, "remove_queued_message" | "promote_queued_message") {
-            let child = self
-                .child(session_path)
+            let Ready { child, session } = self
+                .running(chat)
                 .ok_or_else(|| "agent process not running".to_string())?;
             let name = if command == "remove_queued_message" {
                 "pulse-queue-remove"
@@ -1019,28 +1158,48 @@ impl ChildManager {
                 "pulse-queue-promote"
             };
             return self
-                .extension_call(&child, session_path, name, params, EXTENSION_TIMEOUT)
+                .extension_call(&child, &session, name, params, EXTENSION_TIMEOUT)
                 .await;
         }
-        // A transcript reference belongs to the existing native owner; a new
-        // child cannot recover it and must not be started merely for this read.
-        // Word prediction must also stay cold if the child retired between
-        // HTTP admission and this lookup.
-        if !matches!(
+        // A child booted for this request already has the current list.
+        let running_picker = command == "get_model_picker"
+            && params["query"].as_str().is_none_or(str::is_empty)
+            && self.has_child(chat.file());
+        let model_provider = (command == "set_model").then(|| params["provider"].clone());
+        // A new child knows nothing of the agents an earlier one started, and
+        // must not be started merely to say so. Word prediction must also stay
+        // cold if the child retired between HTTP admission and this lookup.
+        let ready = if matches!(
             command,
-            "get_subagents" | "get_subagent_messages" | "predict_word" | "predict_word_feedback"
+            "get_subagents" | "predict_word" | "predict_word_feedback"
         ) {
-            self.ensure_child(session_path).await?;
-        }
-        let child = self
-            .child(session_path)
-            .ok_or_else(|| "agent process not running".to_string())?;
+            self.running(chat)
+                .ok_or_else(|| "agent process not running".to_string())?
+        } else {
+            self.ensure_child(chat).await?
+        };
+        let Ready { child, session } = ready;
+        self.lead(chat, &session, Some(child_identity(&child)));
+        let session_path = session.as_str();
         let epoch = child.binding_epoch.load(Ordering::SeqCst);
         let request_sequence = child.source_sequence.load(Ordering::SeqCst);
         let context_measured_after = (command == "get_state").then(now_ms);
-        let mut data = self
-            .rpc_on_bound(&child, session_path, command, params, rpc_timeout(command))
-            .await?;
+        if running_picker {
+            self.refresh_models(&child, session_path, json!({})).await;
+        }
+        let send =
+            |params| self.rpc_on_bound(&child, session_path, command, params, rpc_timeout(command));
+        let mut data = match model_provider {
+            None => send(params).await?,
+            Some(provider) => match send(params.clone()).await {
+                Err(error) if error.starts_with("Model not found:") => {
+                    self.refresh_models(&child, session_path, json!({ "provider": provider }))
+                        .await;
+                    send(params).await?
+                }
+                result => result?,
+            },
+        };
         if let Some(at) = context_measured_after
             && data.is_object()
         {
@@ -1084,18 +1243,7 @@ impl ChildManager {
                 data["modelSpeed"] = speed;
             }
         }
-        if command == "get_subagent_messages"
-            && let Some(file) = data.get("sessionFile").and_then(Value::as_str)
-            && !std::path::Path::new(file).is_file()
-        {
-            return Err(
-                "Agent transcript is unavailable; its retained file no longer exists.".to_string(),
-            );
-        }
-        if matches!(
-            command,
-            "get_state" | "get_subagents" | "get_subagent_messages"
-        ) {
+        if matches!(command, "get_state" | "get_subagents") {
             let _gate = lock_poisoned(&child.gate);
             let binding = lock_poisoned(&child.session);
             if !child.alive.load(Ordering::SeqCst)
@@ -1129,28 +1277,69 @@ impl ChildManager {
     /// completion signal. Correlated prompt responses and generation lifecycle
     /// evidence are broadcast with commandId; message_end is never turn end.
     /// `delivery` decides how the prompt joins a turn already streaming.
+    ///
+    /// `into` is told which session file the message is about to be written to.
+    /// Nothing is sent when it fails: only that file can prove a delivery whose
+    /// answer is lost.
     pub async fn prompt(
         &self,
+        chat: &Chat,
+        command_id: &str,
+        text: &str,
+        images: &[Value],
+        delivery: PromptDelivery,
+        into: impl Fn(&str) -> Result<(), String>,
+    ) -> Result<Sent, DispatchError> {
+        let mut retried = false;
+        loop {
+            let warm = self.has_child(chat.file());
+            let start = std::time::Instant::now();
+            let Ready { child, session } = self.ensure_child(chat).await?;
+            crate::metrics::observe_ms(
+                if warm {
+                    "prompt_ready_warm_ms"
+                } else {
+                    "prompt_ready_cold_ms"
+                },
+                start.elapsed().as_millis() as u64,
+            );
+            into(&session)?;
+            let events = self.tx.subscribe();
+            let sent =
+                Self::prompt_child(&child, &session, command_id, text, images, delivery).await;
+            // Nothing was sent. The agent ended after it was found ready (an
+            // idle reap, or a desktop took the session), or omp moved it to a
+            // copy: find out again who can take the message.
+            let gone =
+                || !child.alive.load(Ordering::SeqCst) || *lock_poisoned(&child.session) != session;
+            if matches!(sent, Err(DispatchError::Unsent(_)))
+                && gone()
+                && !std::mem::replace(&mut retried, true)
+            {
+                continue;
+            }
+            if !matches!(
+                sent,
+                Err(DispatchError::Unsent(_) | DispatchError::Rejected(_))
+            ) {
+                self.lead(chat, &session, Some(child_identity(&child)));
+            }
+            return sent.map(|source| Sent {
+                session,
+                source,
+                events,
+            });
+        }
+    }
+
+    async fn prompt_child(
+        child: &Arc<Child>,
         session_path: &str,
         command_id: &str,
         text: &str,
         images: &[Value],
         delivery: PromptDelivery,
     ) -> Result<crate::authority::session_state::SourceIdentity, DispatchError> {
-        let warm = self.has_child(session_path);
-        let start = std::time::Instant::now();
-        self.ensure_child(session_path).await?;
-        crate::metrics::observe_ms(
-            if warm {
-                "prompt_ready_warm_ms"
-            } else {
-                "prompt_ready_cold_ms"
-            },
-            start.elapsed().as_millis() as u64,
-        );
-        let child = self
-            .child(session_path)
-            .ok_or_else(|| "agent process not running".to_string())?;
         let source = {
             let _gate = lock_poisoned(&child.gate);
             let binding = lock_poisoned(&child.session);
@@ -1159,7 +1348,7 @@ impl ChildManager {
                     "agent process session binding changed".to_string(),
                 ));
             }
-            child_identity(&child)
+            child_identity(child)
         };
         let mut params = serde_json::Map::<String, Value>::with_capacity(3);
         params.insert("message".to_string(), Value::String(text.to_string()));
@@ -1185,7 +1374,7 @@ impl ChildManager {
             );
         }
         let result = Self::dispatch_rpc(
-            &child,
+            child,
             &format!("pulse-prompt:{command_id}"),
             command,
             Value::Object(params),
@@ -1208,15 +1397,14 @@ impl ChildManager {
     /// of silently falling back to the agent tool's different shell environment.
     pub async fn bash(
         &self,
-        session_path: &str,
+        chat: &Chat,
         command: &str,
         exclude_from_context: bool,
         stream: Option<&str>,
     ) -> Result<BashResult, String> {
-        self.ensure_child(session_path).await?;
-        let child = self
-            .child(session_path)
-            .ok_or_else(|| "agent process not running".to_string())?;
+        let Ready { child, session } = self.ensure_child(chat).await?;
+        self.lead(chat, &session, Some(child_identity(&child)));
+        let session_path = session.as_str();
         let id = self.next_rpc_id();
         let reply = self
             .extension_call(
@@ -1248,14 +1436,12 @@ impl ChildManager {
     /// session's child and return the extension's reply data.
     pub async fn phone_control(
         &self,
-        session_path: &str,
+        chat: &Chat,
         control: PhoneControl,
         payload: Value,
     ) -> Result<Value, String> {
-        self.ensure_child(session_path).await?;
-        let child = self
-            .child(session_path)
-            .ok_or_else(|| "agent process not running".to_string())?;
+        let Ready { child, session } = self.ensure_child(chat).await?;
+        self.lead(chat, &session, Some(child_identity(&child)));
         let (name, timeout) = match control {
             PhoneControl::Plan => ("pulse-plan", EXTENSION_TIMEOUT),
             PhoneControl::TreeMove => ("pulse-goto", TREE_MOVE_TIMEOUT),
@@ -1266,7 +1452,7 @@ impl ChildManager {
             PhoneControl::CostCaps => ("pulse-cost-caps", EXTENSION_TIMEOUT),
             PhoneControl::ModelSpeed => ("pulse-set-model-speed", EXTENSION_TIMEOUT),
         };
-        self.extension_call(&child, session_path, name, payload, timeout)
+        self.extension_call(&child, &session, name, payload, timeout)
             .await
     }
 
@@ -1307,6 +1493,7 @@ impl ChildManager {
                         | "pulse-session-controls"
                         | "pulse-command-templates"
                         | "pulse-model-speed-catalogue"
+                        | "pulse-refresh-models"
                         | "pulse-queue-state"
                 )
             {
@@ -1409,15 +1596,12 @@ impl ChildManager {
     /// again (omp rpc.md "abort"). Only a caller that hands the withdrawn text
     /// back to the user may ask for it: the notification Stop action ignores
     /// the reply, and withdrawing there would lose the messages.
-    pub async fn abort(
-        &self,
-        session_path: &str,
-        restore_queue: bool,
-    ) -> Result<Option<Value>, String> {
-        self.settle_open(session_path).await;
-        let Some(child) = self.child(session_path) else {
+    pub async fn abort(&self, chat: &Chat, restore_queue: bool) -> Result<Option<Value>, String> {
+        self.settle_open(chat.file()).await;
+        let Some(Ready { child, session }) = self.running(chat) else {
             return Ok(None);
         };
+        let session_path = session.as_str();
         let tree_pending = lock_poisoned(&child.extension_replies)
             .keys()
             .any(|id| id.starts_with("tree-"));
@@ -1429,7 +1613,9 @@ impl ChildManager {
             cancel.request_id.clone()
         };
         if let Some(id) = cancel_id {
-            self.forward_ui_response(
+            forward_ui_response_to_child(
+                &self.tx,
+                Arc::clone(&child),
                 session_path,
                 &json!({
                     "type":"extension_ui_response", "id":id, "cancelled":true,
@@ -1442,7 +1628,9 @@ impl ChildManager {
         // gate while a human is answering.
         let dialog_ids: Vec<String> = lock_poisoned(&child.pending_ui).keys().cloned().collect();
         for id in dialog_ids {
-            self.forward_ui_response(
+            forward_ui_response_to_child(
+                &self.tx,
+                Arc::clone(&child),
                 session_path,
                 &json!({
                     "type": "extension_ui_response", "id": id, "cancelled": true,
@@ -1460,7 +1648,7 @@ impl ChildManager {
             command,
             Value::Null,
             ABORT_TIMEOUT,
-            RpcAccess::Bound(session_path, child.binding_epoch.load(Ordering::SeqCst)),
+            RpcAccess::Stop(session_path, child.binding_epoch.load(Ordering::SeqCst)),
         )
         .await
         {
@@ -1527,9 +1715,8 @@ impl ChildManager {
             let session_file = st
                 .get("sessionFile")
                 .and_then(|s| s.as_str())
-                .ok_or_else(|| "new_session: no sessionFile in get_state".to_string())?
-                .to_string();
-            Ok(session_file)
+                .ok_or_else(|| "new_session: no sessionFile in get_state".to_string())?;
+            Ok(follow::canonical(session_file))
         }
         .await;
         match outcome {
@@ -1541,6 +1728,7 @@ impl ChildManager {
                     return Err(error);
                 }
                 touch(&child);
+                self.note_fresh(&session_file, cwd);
                 // The session file only exists after the new_session RPC, so
                 // the ownership claim is declared here (see do_open for why
                 // the sidecar matters); best-effort, non-fatal.
@@ -1557,57 +1745,33 @@ impl ChildManager {
         }
     }
 
-    /// Run ONE slash command on a short-lived, never-registered child and return
-    /// what it printed. For commands whose answer belongs to the account or the
-    /// build, not to a conversation (`/usage` reports provider quota): no
-    /// session is bound, nothing is written, and it works while the desktop owns
-    /// every session file. The phone gets a sheet, never a chat message.
-    pub async fn run_command_detached(&self, cwd: &str, text: &str) -> Result<CommandRun, String> {
-        let reserved = self.try_reserve().await.ok_or_else(|| self.busy_error())?;
-        let (child, scope) = self.spawn_ephemeral(cwd, reserved)?;
-        let mut events = self.tx.subscribe();
-        let identity = child_identity(&child);
-        let outcome = async {
-            self.rpc_on(
-                &child,
-                "negotiate_protocol",
-                json!({ "protocolVersion": 2 }),
-                NEGOTIATE_TIMEOUT,
-            )
-            .await?;
-            self.rpc_on(&child, "prompt", json!({ "message": text }), PROMPT_TIMEOUT)
-                .await
-        }
-        .await;
-        let run = outcome.map(|data| command_run(&mut events, &identity, &data));
-        drop(scope);
-        run
-    }
-
     /// Run a slash command on the session's own child and return what it
     /// printed. The command goes straight to omp's prompt handler, which runs
     /// builtins locally: nothing is queued, no user message is written, and the
     /// phone shows the output in a sheet. `agent_invoked` is true when the
     /// command went on to start a model turn (some do), which then streams like
     /// any other.
-    pub async fn run_command(&self, session_path: &str, text: &str) -> Result<CommandRun, String> {
-        self.ensure_child(session_path).await?;
-        let child = self
-            .child(session_path)
-            .ok_or_else(|| "agent process not running".to_string())?;
+    pub async fn run_command(&self, chat: &Chat, text: &str) -> Result<CommandRun, String> {
+        let ready = self.ensure_child(chat).await?;
+        self.lead(chat, &ready.session, Some(child_identity(&ready.child)));
+        self.command_on(&ready, text).await
+    }
+
+    async fn command_on(&self, ready: &Ready, text: &str) -> Result<CommandRun, String> {
+        let Ready { child, session } = ready;
         let mut events = self.tx.subscribe();
-        let id = format!("pulse-command:{}", self.next_rpc_id());
-        let identity = child_identity(&child);
+        let id = format!("{COMMAND_ID_PREFIX}{}", self.next_rpc_id());
+        let identity = child_identity(child);
         let data = Self::rpc_with_id(
-            &child,
+            child,
             &id,
             "prompt",
             json!({ "message": text }),
             PROMPT_TIMEOUT,
-            RpcAccess::Bound(session_path, identity.binding_epoch),
+            RpcAccess::Bound(session, identity.binding_epoch),
         )
         .await?;
-        touch(&child);
+        touch(child);
         Ok(command_run(&mut events, &identity, &data))
     }
 
@@ -1615,23 +1779,22 @@ impl ChildManager {
     /// child's stdin, serialized through the same stdin mutex as rpc writes.
     /// A pipe write only reserves the matching request. OMP cancellation,
     /// its ask tool result or turn termination provides closure evidence.
-    pub fn forward_ui_response(&self, session_path: &str, frame: &Value) {
-        let Some(child) = self.child(session_path) else {
-            return;
-        };
-        forward_ui_response_to_child(&self.tx, child, session_path, frame);
+    pub fn forward_ui_response(&self, chat: &Chat, frame: &Value) {
+        if let Some(Ready { child, session }) = self.running(chat) {
+            forward_ui_response_to_child(&self.tx, child, &session, frame);
+        }
     }
 
     /// Report pipe handoff to an HTTP answer caller; never claim callback acceptance.
     pub(crate) async fn answer_ui_response(
         &self,
-        session_path: &str,
+        chat: &Chat,
         frame: &Value,
     ) -> Result<(), ChildAnswerError> {
-        let child = self.child(session_path).ok_or_else(|| {
+        let Ready { child, session } = self.running(chat).ok_or_else(|| {
             ChildAnswerError::Undelivered("the session is no longer running".to_string())
         })?;
-        start_ui_response_to_child(&self.tx, child, session_path, frame)?
+        start_ui_response_to_child(&self.tx, child, &session, frame)?
             .await
             .map_err(|_| {
                 ChildAnswerError::Undelivered(
@@ -1673,40 +1836,47 @@ impl ChildManager {
             .await;
     }
 
-    /// Stop the child whose session omp just deleted (`/session delete`).
-    /// omp closes its writer before deleting, but the session manager still
-    /// names the deleted path, so the next prompt would resurrect the file
-    /// (builtin-session.ts). A planned stop: the end is known, nothing is lost.
+    /// Delete a session file through omp, which closes its writer first and
+    /// takes the artifacts along. `Ok(Err(reason))` when omp refused.
     ///
-    /// Returns once the process is reaped (SIGKILL after
-    /// [`DELETED_EXIT_GRACE`]), so the caller can unlink without the exiting
-    /// writer flushing the file back. `has_child` is no exit signal:
-    /// `finish_child` deregisters at SIGTERM, before the process is gone.
-    /// `false` when no exit was observed within the deadlines.
-    pub async fn stop_deleted(&self, session_path: &str) -> bool {
-        let Some(child) = self.child(session_path) else {
-            return true;
-        };
-        self.graceful_terminate(&child, "session deleted", Exit::Planned)
+    /// The agent that did it is stopped, whatever file it is on by then. omp's
+    /// session manager still named the deleted path in 18.10.4, so the next
+    /// prompt would resurrect the file (builtin-session.ts), and newer ones have
+    /// started an empty session nobody asked for. This returns once the process
+    /// is reaped (SIGKILL after [`DELETED_EXIT_GRACE`]): an exiting writer can
+    /// flush one last entry and put the file back, so what is left of it is
+    /// removed only then.
+    pub async fn delete_session(&self, session: &str) -> Result<Result<(), String>, String> {
+        let ready = self.ensure_child(&Chat::row(session)).await?;
+        let run = self.command_on(&ready, "/session delete").await?;
+        // omp answers a refusal ("Cannot delete the session while streaming.")
+        // as printed text too; only its success line means the file is gone.
+        let said = run.output.trim();
+        if !said.starts_with("Session deleted:") {
+            return Ok(Err(if said.is_empty() {
+                "omp did not delete the session".to_string()
+            } else {
+                said.to_string()
+            }));
+        }
+        self.graceful_terminate(&ready.child, "session deleted", Exit::Planned)
             .await;
-        if await_reaped(&child, DELETED_EXIT_GRACE).await {
-            return true;
+        let exited = match &ready.child.physical {
+            Some(owner) => ensure_exited(owner, DELETED_EXIT_GRACE).await,
+            None => true,
+        };
+        if !exited {
+            warn!(%session, "deleted session's agent process did not exit in time");
         }
-        warn!(
-            "deleted session's child pid={} ignored SIGTERM; killing it",
-            child.pid
-        );
-        if let Some(owner) = &child.physical {
-            owner.request_stop(|process| submit_kill(child.pid, process));
+        self.forget_fresh(session);
+        let file = std::path::Path::new(session);
+        if file.exists() && !self.has_child(session) {
+            let _ = tokio::fs::remove_file(file).await;
         }
-        let reaped = await_reaped(&child, DELETED_KILL_GRACE).await;
-        if !reaped {
-            warn!(
-                "deleted session's child pid={} still not reaped after SIGKILL",
-                child.pid
-            );
+        if file.exists() {
+            return Err("omp reported the session deleted, but its file is still there".into());
         }
-        reaped
+        Ok(Ok(()))
     }
 
     // --- internal -----------------------------------------------------------
@@ -1791,4 +1961,4 @@ fn lock_poisoned<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -32,6 +32,8 @@ export const resourceKeys = {
   providers: () => "providers",
   recentModels: () => "models:recent",
   models: (cwd?: string) => (cwd ? `models:cwd:${cwd}` : "models:global"),
+  /** The last unfiltered `get_model_picker` answer, whichever chat asked. */
+  modelPicker: () => "models:picker",
   ompConfig: (cwd?: string) => (cwd ? `omp:config:cwd:${cwd}` : "omp:config:global"),
   ompAgents: (cwd?: string) => (cwd ? `omp:agents:cwd:${cwd}` : "omp:agents:global"),
   ompSkills: (cwd?: string) => (cwd ? `omp:skills:cwd:${cwd}` : "omp:skills:global"),

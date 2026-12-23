@@ -5,7 +5,7 @@ This package is the React client: a Vite + React + TypeScript PWA served by the 
 ## Boundaries
 
 - `src/domain/` is framework-free: wire types, normalized messages, and pure state concepts only.
-- `src/runtime/omp-session-controller.ts` owns REST/WebSocket I/O for sessions, authentication headers, reconnects, and omp command routing.
+- `src/runtime/omp-session-controller.ts` is what components call: it opens and closes a chat, routes omp commands, and wires up the units that own the rest of the session's REST/WebSocket I/O, each in its own module (credentials in `daemon-requests.ts`, the chat's socket in `chat-socket.ts`, sends in `durable-sends.ts`). Which module owns what is in [web-client.md](../docs/internals/web-client.md#the-session-controller-and-its-units). Put new state in the unit it belongs to, not in the controller.
 - `src/runtime/omp-store.ts` is the client state source of truth. Components subscribe to selectors and never mutate it directly.
 - `src/app/` owns presentation. Session ownership decisions never belong there, and new I/O goes through `src/runtime/`, not into components. That is the direction, not yet the whole state: today some components still call `fetch` for side panels and media (`parts/ImagePart.tsx`, `parts/ImageViewer.tsx`, `tools/AgentsTab.tsx`, `parts/MessageParts.tsx`, `tools/TasksTab.tsx`), and several read or write `localStorage` for UI preferences and drafts (`PairScreen.tsx`, `nav/SessionSwitcher.tsx`, `session-format.ts`, `composer/use-draft.ts`, `composer/prompt-history-store.ts`, `sessions/ModelPicker.tsx`, `sessions/NewSessionScreen.tsx`, `tools/TerminalTab.tsx`). Do not add to that list; move code out of it when you touch it. No component opens a `WebSocket`.
 - `public/` is copied verbatim into the build.
@@ -36,4 +36,4 @@ Unit tests live in `test/<name>.test.mjs`; how they load `src/` (Node type strip
 
 ## Integration contract
 
-`OmpSessionController` must preserve the existing `bundle`, `event`, `md`, `entries`, `partial`, `resync`, `poll`, `bash_result`, and `error` frames. Desktop ownership, file-tail policy, and write arbitration stay in Rust. Add a typed adapter for a new frame before adding UI for it.
+`src/runtime/chat-frames.ts` must preserve the existing `bundle`, `event`, `md`, `live`, `entries`, `partial`, `resync`, `poll`, `bash_result`, and `error` frames. Desktop ownership, file-tail policy, and write arbitration stay in Rust. Add a typed adapter for a new frame before adding UI for it.

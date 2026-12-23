@@ -75,16 +75,54 @@ impl PromptLifecycle {
 }
 
 // One mutex linearizes observed work with the synchronous retirement request.
-// The pending map owns registered work: cancellation marks, never erases it.
+// The pending map owns registered work: giving up on a call marks it, and only
+// omp's answer, or proof that omp is past it, erases it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum ChildPhase {
     #[default]
     Active,
     Retargeting(u64),
     Switching(u64),
-    PlanTransition,
+    PlanTransition(u64),
     Terminating,
     Finished,
+}
+
+/// What a call can still do to the session after its caller gave up on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Effect {
+    Nothing,
+    Writes,
+    /// Leaves the child on another session file when it lands.
+    Moves,
+}
+
+/// Unknown commands count as writes: calling one harmless claims that a send
+/// may overtake its missing answer.
+fn effect(command: &str) -> Effect {
+    match command {
+        "switch_session" | "fork" | "new_session" => Effect::Moves,
+        // A stop ends a turn or a voice call. omp runs it before whatever is
+        // sent after it.
+        "abort" | "abort_and_restore_queue" | "abort_bash" | "live_stop" => Effect::Nothing,
+        read if read.starts_with("get_") => Effect::Nothing,
+        _ => Effect::Writes,
+    }
+}
+
+pub(super) fn writes(command: &str) -> bool {
+    effect(command) != Effect::Nothing
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Call {
+    Waiting,
+    /// Its deadline passed. Only omp knows whether it still lands, so the
+    /// settler (settle.rs) asks.
+    Abandoned,
+    /// omp could not be asked because it was working. The call no longer holds
+    /// up sends, but it is still unanswered.
+    Waived,
 }
 
 pub(super) struct PendingRpc {
@@ -94,14 +132,78 @@ pub(super) struct PendingRpc {
     pub(super) stream_generation: u64,
     pub(super) maintenance_generation: u64,
     pub(super) maintenance_after_commands: bool,
-    abandoned: bool,
-    operator: bool,
+    call: Call,
     pub(super) tx: oneshot::Sender<Result<Value, DispatchError>>,
+}
+
+impl PendingRpc {
+    /// Its caller has gone, so this answer tells the gate something new.
+    pub(super) fn overdue(&self) -> bool {
+        self.call != Call::Waiting
+    }
+}
+
+/// A call that moves the child to another file has no known outcome, or omp
+/// named a file this child is not registered for.
+struct LostBinding {
+    since: u64,
+    by: Lost,
+}
+
+/// How the file a child is on came into question. Of two reasons at once the
+/// earlier one here says more about where the child is.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Lost {
+    /// By a fork nobody heard the end of. The file it makes names its source in
+    /// `parentSession`, as a copy by an older omp does, so without this the
+    /// fork passed for the chat itself and got its next message.
+    Fork,
+    /// By a switch to this file. The child may be on it, so no other process
+    /// of ours may open it yet.
+    Switch(String),
+    /// omp said that it could not keep writing the file.
+    Copied,
+    Unexplained,
+}
+
+/// What the file omp is on has to do with the one its child is registered for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kin {
+    /// It is that file, in another folder.
+    Moved,
+    /// Its header says that it goes on with it (`continuationOf`).
+    Continues,
+    /// Its header names it as the source (`parentSession`): a fork, or a copy
+    /// by an omp older than 18.13.2.
+    Names,
+    Unrelated,
+}
+
+/// Where omp says the child is, when asked after an unanswered call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Whereabouts {
+    /// On the file it is registered for.
+    Bound,
+    /// On one it cannot be registered for: another agent or a desktop has it.
+    Elsewhere,
+    /// No answer by the deadline.
+    Silent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Verdict {
+    Settled,
+    /// Something is running that must not be cut. Ask again.
+    AskAgain,
+    /// The gate is closed for good: stop the process.
+    Retire,
 }
 
 #[derive(Default)]
 pub(super) struct ChildGate {
     pub(super) phase: ChildPhase,
+    /// A run has begun and has not yielded yet.
+    pub(super) in_run: bool,
     next_token: u64,
     pub(super) stream_generation: u64,
     /// A command acknowledgement is not completion of native maintenance.
@@ -110,18 +212,89 @@ pub(super) struct ChildGate {
     pub(super) maintenance_probe_running: bool,
     pub(super) pending: HashMap<String, PendingRpc>,
     pub(super) raw_writes: usize,
-    unknown_write: bool,
-    pub(super) unknown_binding: bool,
+    /// The token count when a dialog answer failed on its way into the pipe.
+    unknown_write: Option<u64>,
+    lost_binding: Option<LostBinding>,
+    /// Someone's call that writes went to the file this child is on now. The
+    /// daemon's own extension calls do not count.
+    pub(super) asked_to_write: bool,
+    /// Token of the settler's latest state read.
+    asked: u64,
     /// Latched before a submitted stop so monitor EOF preserves its meaning.
     pub(super) intended_exit: Option<Exit>,
 }
 
 impl ChildGate {
     pub(super) fn ordinary_ready(&self) -> bool {
-        self.phase == ChildPhase::Active
-            && !self.unknown_write
-            && !self.unknown_binding
-            && !self.pending.values().any(|rpc| rpc.abandoned)
+        self.phase == ChildPhase::Active && !self.fenced()
+    }
+
+    /// A new call could collide with one whose outcome is unknown. A read
+    /// cannot collide, so an unanswered one never fences.
+    fn fenced(&self) -> bool {
+        self.lost_binding.is_some()
+            || self.unknown_write.is_some()
+            || self
+                .pending
+                .values()
+                .any(|rpc| rpc.call == Call::Abandoned && writes(&rpc.command))
+    }
+
+    /// Only omp can say how something ended, and nobody has asked it yet.
+    pub(super) fn in_doubt(&self) -> bool {
+        self.lost_binding.is_some()
+            || self.unknown_write.is_some()
+            || self.pending.values().any(|rpc| rpc.call == Call::Abandoned)
+    }
+
+    /// [`Self::in_doubt`], or a call that was waived without an answer: the
+    /// settler keeps asking about those, or the child would count as busy and
+    /// hold its slot for good.
+    pub(super) fn unanswered(&self) -> bool {
+        self.in_doubt() || self.pending.values().any(|rpc| rpc.call == Call::Waived)
+    }
+
+    pub(super) fn binding_known(&self) -> bool {
+        self.lost_binding.is_none()
+    }
+
+    /// Whether this child may have landed on `session` without being
+    /// registered for it.
+    pub(super) fn may_be_on(&self, session: &str) -> bool {
+        self.lost_binding
+            .as_ref()
+            .is_some_and(|lost| matches!(&lost.by, Lost::Switch(file) if file == session))
+    }
+
+    /// The file a lost switch was for, taken as the child leaves.
+    pub(super) fn take_lost_target(&mut self) -> Option<String> {
+        match self.lost_binding.take()?.by {
+            Lost::Switch(file) => Some(file),
+            _ => None,
+        }
+    }
+
+    /// Whether the conversation itself is in the file omp is on now, so that
+    /// everyone goes along. Otherwise the child has only left it.
+    pub(super) fn conversation_went(&self, kin: Kin) -> bool {
+        match kin {
+            Kin::Moved | Kin::Continues => true,
+            Kin::Names => self.said_it_copied(),
+            Kin::Unrelated => false,
+        }
+    }
+
+    pub(super) fn said_it_copied(&self) -> bool {
+        matches!(&self.lost_binding, Some(lost) if lost.by == Lost::Copied)
+    }
+
+    /// A write that omp may still be carrying out within its deadline.
+    pub(super) fn call_running(&self) -> bool {
+        self.raw_writes != 0
+            || self
+                .pending
+                .values()
+                .any(|rpc| rpc.call == Call::Waiting && writes(&rpc.command))
     }
 
     pub(super) fn quiescent(&self) -> bool {
@@ -139,6 +312,8 @@ impl ChildGate {
         Ok(self.next_token)
     }
 
+    /// INVARIANT: the caller holds the child's stdin, so tokens are handed out
+    /// in the order the frames reach omp. [`Self::judge`] relies on it.
     pub(super) fn admit_rpc(
         &mut self,
         id: &str,
@@ -159,24 +334,17 @@ impl ChildGate {
             return Err("duplicate in-flight rpc id".to_string());
         }
         let allowed = match access {
-            RpcAccess::Boot | RpcAccess::Bound(_, _) => self.ordinary_ready(),
+            RpcAccess::Boot | RpcAccess::Bound(..) => self.ordinary_ready(),
             RpcAccess::Retarget(token) => {
-                self.phase == ChildPhase::Retargeting(token)
-                    && !self.unknown_binding
-                    && !self.unknown_write
-                    && !self.pending.values().any(|rpc| rpc.abandoned)
+                self.phase == ChildPhase::Retargeting(token) && !self.fenced()
             }
-            RpcAccess::Operator => {
-                !matches!(
-                    self.phase,
-                    ChildPhase::PlanTransition | ChildPhase::Terminating | ChildPhase::Finished
-                ) && !self.pending.values().any(|rpc| rpc.operator)
+            RpcAccess::Stop(..) => {
+                !matches!(self.phase, ChildPhase::Terminating | ChildPhase::Finished)
             }
+            RpcAccess::Ask(..) => self.phase == ChildPhase::Active && command == "get_state",
         };
         if !allowed {
-            return Err(
-                "agent process unavailable: retiring, retargeting, or uncertain work".to_string(),
-            );
+            return Err(UNAVAILABLE.to_string());
         }
         let direct_switch =
             command == "switch_session" && !matches!(access, RpcAccess::Retarget(_));
@@ -191,6 +359,15 @@ impl ChildGate {
         if direct_switch {
             self.phase = ChildPhase::Switching(token);
         }
+        if matches!(access, RpcAccess::Ask(..)) {
+            self.asked = token;
+        }
+        if matches!(access, RpcAccess::Bound(..))
+            && writes(command)
+            && !id.starts_with(extension::RPC_ID_PREFIX)
+        {
+            self.asked_to_write = true;
+        }
         let maintenance_after_commands =
             command == "get_state" && !self.maintenance_commands_pending();
         self.pending.insert(
@@ -202,8 +379,7 @@ impl ChildGate {
                 stream_generation: self.stream_generation,
                 maintenance_generation: self.maintenance_generation,
                 maintenance_after_commands,
-                abandoned: false,
-                operator: matches!(access, RpcAccess::Operator),
+                call: Call::Waiting,
                 tx,
             },
         );
@@ -257,78 +433,151 @@ impl ChildGate {
         true
     }
 
-    fn abandon_rpc(&mut self, id: &str, token: u64) {
-        if let Some(rpc) = self.pending.get_mut(id).filter(|rpc| rpc.token == token) {
-            rpc.abandoned = true;
-            // Both move the child to another session file when they land.
-            if matches!(rpc.command.as_str(), "switch_session" | "fork") {
-                self.unknown_binding = true;
-            }
-        }
-    }
-
-    pub(super) fn fail_rpc(&mut self, id: &str, token: u64, access: RpcAccess<'_>) {
-        if self.pending.get(id).is_none_or(|rpc| rpc.token != token) {
+    pub(super) fn fail_rpc(&mut self, id: &str, token: u64, boot: bool) {
+        // A response may already have removed this record and freed its id.
+        // Never abandon the call that reused it.
+        let Some(rpc) = self.pending.get_mut(id).filter(|rpc| rpc.token == token) else {
             return;
-        }
-        if matches!(access, RpcAccess::Boot) {
+        };
+        if boot {
             // Preserve unregistered boot's non-fatal timeout/write cleanup.
             // Registered ownership is stronger; this private access is never
             // used by a request routed to a registered session.
             self.complete_rpc(id);
-        } else {
-            self.abandon_rpc(id, token);
+            return;
+        }
+        rpc.call = Call::Abandoned;
+        if effect(&rpc.command) == Effect::Moves {
+            let by = match rpc.command.as_str() {
+                "fork" => Lost::Fork,
+                _ => Lost::Unexplained,
+            };
+            self.lose_binding(by);
         }
     }
 
-    /// Release the unknown-binding latch a failed `switch_session` set on a
-    /// child that was never registered. Only its opener talks to such a child,
-    /// and the opener registers it only after a later switch_session succeeds
-    /// and binds it to the requested file; a second failure latches again.
-    pub(super) fn release_boot_switch_failure(&mut self) {
-        self.unknown_binding = false;
+    /// Nothing may be sent under this child's registry key until omp has said
+    /// which file the child is on.
+    pub(super) fn lose_binding(&mut self, by: Lost) {
+        let by = match self.lost_binding.take() {
+            Some(known) => known.by.min(by),
+            None => by,
+        };
+        self.lost_binding = Some(LostBinding {
+            since: self.next_token,
+            by,
+        });
     }
 
-    pub(super) fn end_retarget(&mut self, token: u64, known_binding: bool) {
+    /// The exclusive move is over and the child's file is known.
+    pub(super) fn end_retarget(&mut self, token: u64) {
         if self.phase == ChildPhase::Retargeting(token) {
-            self.unknown_binding |= !known_binding;
             self.phase = ChildPhase::Active;
         }
     }
+
+    /// The exclusive move ended without anyone learning where it left the
+    /// child.
+    pub(super) fn lose_retarget(&mut self, token: u64, by: Lost) {
+        if self.phase == ChildPhase::Retargeting(token) {
+            self.lose_binding(by);
+            self.phase = ChildPhase::Active;
+        }
+    }
+
+    /// The extension closed the gate to create an approved plan's session and
+    /// never said how that ended, which used to lock the chat for good.
+    pub(super) fn expire_plan_transition(&mut self, token: u64) {
+        if self.phase == ChildPhase::PlanTransition(token) {
+            self.lose_binding(Lost::Unexplained);
+            self.phase = ChildPhase::Active;
+        }
+    }
+
+    /// Decide what to do about a child in doubt, from its answer to the
+    /// settler's latest state read ([`RpcAccess::Ask`]).
+    ///
+    /// WHY one read is proof: omp runs the calls it reads one at a time, in
+    /// order, and answers each before the next (its RPC input dispatcher,
+    /// checked in 18.10.4 to 19.8.9). So a read sent after an unanswered
+    /// switch is answered after the switch has ended, and the file it names is
+    /// where the child stays.
+    ///
+    /// Prompts and shell commands it only starts in that order. One of them,
+    /// `/move`, still changes the file after such a read. That is the same
+    /// chat in a new place, so nothing sent meanwhile goes astray, and the read
+    /// that follows every command finds it.
+    ///
+    /// `working` is a turn or other work that stopping the child would cut.
+    pub(super) fn judge(&mut self, omp: Whereabouts, working: bool) -> Verdict {
+        let asked = self.asked;
+        match omp {
+            Whereabouts::Bound => {
+                self.pending
+                    .retain(|_, rpc| rpc.call == Call::Waiting || rpc.token > asked);
+                self.unknown_write.take_if(|since| *since < asked);
+                self.lost_binding.take_if(|lost| lost.since < asked);
+                return if self.unanswered() {
+                    Verdict::AskAgain
+                } else {
+                    Verdict::Settled
+                };
+            }
+            Whereabouts::Elsewhere if working => self.lose_binding(Lost::Unexplained),
+            // The file was never in question. omp takes calls in order, so a
+            // send now waits behind the unanswered one inside omp and cannot
+            // overtake it; holding it back here would only refuse it.
+            Whereabouts::Silent if working && self.binding_known() => {
+                self.unknown_write = None;
+                for rpc in self.pending.values_mut() {
+                    if rpc.call == Call::Abandoned {
+                        rpc.call = Call::Waived;
+                    }
+                }
+            }
+            Whereabouts::Silent if working => {}
+            Whereabouts::Elsewhere | Whereabouts::Silent => {
+                self.phase = ChildPhase::Terminating;
+                self.intended_exit = Some(Exit::Planned);
+                return Verdict::Retire;
+            }
+        }
+        Verdict::AskAgain
+    }
+
+    /// Prompts omp may still start although nobody waits for their answer.
+    pub(super) fn unanswered_prompts(&self) -> impl Iterator<Item = &str> {
+        self.pending
+            .iter()
+            .filter(|(_, rpc)| rpc.call != Call::Waiting)
+            .filter_map(|(id, _)| id.strip_prefix("pulse-prompt:"))
+    }
 }
+
+pub(super) const UNAVAILABLE: &str =
+    "agent process unavailable: it has not answered an earlier request yet";
+
+pub(super) const COMMAND_ID_PREFIX: &str = "pulse-command:";
 
 /// Internal request lanes, not slash-command content. These may acknowledge
 /// before native maintenance finishes; extension controls have their own
 /// completion guard and are deliberately not included.
 fn tracks_maintenance(id: &str, command: &str) -> bool {
     matches!(command, "prompt" | "abort_and_prompt")
-        && (id.starts_with("pulse-command:") || id.starts_with("pulse-prompt:"))
+        && (id.starts_with(COMMAND_ID_PREFIX) || id.starts_with("pulse-prompt:"))
 }
 
-/// Boot is used only before registration. Operator is restricted to the
-/// explicit/forced graceful abort and to hanging up a voice call; it cannot
-/// reopen admission.
 #[derive(Clone, Copy)]
 pub(super) enum RpcAccess<'a> {
+    /// Before registration only.
     Boot,
     Bound(&'a str, u64),
     Retarget(u64),
-    Operator,
-}
-
-pub(super) struct RpcWaiter {
-    pub(super) child: Arc<Child>,
-    pub(super) id: String,
-    pub(super) token: u64,
-}
-
-impl Drop for RpcWaiter {
-    fn drop(&mut self) {
-        // A response may already have removed this record, and even allowed
-        // reuse of the string ID. Never abandon a replacement waiter.
-        lock_poisoned(&self.child.gate).abandon_rpc(&self.id, self.token);
-        self.child.busy_may_have_changed();
-    }
+    /// Ends a turn or a voice call. Admitted whatever else is unanswered, including an earlier
+    /// Stop: refusing it left the person watching a turn they could not end.
+    Stop(&'a str, u64),
+    /// The settler's own state read, the only other call allowed past a fence.
+    Ask(&'a str, u64),
 }
 
 /// Owns one `extension_replies` slot for the lifetime of its request, so a
@@ -365,13 +614,15 @@ pub(super) fn extension_reply_result(mut reply: Value) -> Result<Value, String> 
 pub(super) struct RetargetLease {
     pub(super) child: Arc<Child>,
     pub(super) token: u64,
+    pub(super) doing: Lost,
 }
 
 impl Drop for RetargetLease {
     fn drop(&mut self) {
         // Cancellation cannot establish which session the remote now owns.
-        lock_poisoned(&self.child.gate).end_retarget(self.token, false);
-        self.child.busy_may_have_changed();
+        // A move that ended properly left this phase already.
+        lock_poisoned(&self.child.gate).lose_retarget(self.token, self.doing.clone());
+        self.child.gate_changed();
     }
 }
 
@@ -394,11 +645,14 @@ impl Drop for RawWriteLease {
         if !self.complete {
             let mut gate = lock_poisoned(&self.child.gate);
             gate.raw_writes -= 1;
-            gate.unknown_write = true;
-            self.child.busy_may_have_changed();
+            gate.unknown_write = Some(gate.next_token);
+            self.child.gate_changed();
         }
     }
 }
+
+#[cfg(test)]
+mod properties;
 
 #[cfg(test)]
 mod tests {
@@ -475,45 +729,48 @@ mod tests {
     }
 
     #[test]
-    fn fixes4_registered_catalogue_timeout_is_not_pool_full_or_boot_cleanup() {
-        for command in ["get_available_commands", "get_available_models"] {
+    fn an_unanswered_read_lets_sends_through_and_a_write_does_not() {
+        for (command, fences) in [
+            ("get_state", false),
+            ("get_messages", false),
+            ("get_available_commands", false),
+            ("get_available_models", false),
+            ("abort", false),
+            ("set_model", true),
+            ("prompt", true),
+            ("a_command_omp_adds_next_year", true),
+        ] {
             let mut gate = ChildGate::default();
-            let access = RpcAccess::Bound("/fixture", 1);
+            let token = gate_admit(&mut gate, "lost", command);
+            gate.fail_rpc("lost", token, false);
+            assert!(gate.in_doubt(), "{command}: omp has to be asked either way");
             let (tx, _rx) = oneshot::channel();
-            let token = gate.admit_rpc("catalogue", command, 1, tx, access).unwrap();
-            gate.fail_rpc("catalogue", token, access);
-            assert!(gate.pending["catalogue"].abandoned);
-            let (tx, _rx) = oneshot::channel();
-            let error = gate
-                .admit_rpc("prompt", "prompt", 1, tx, access)
-                .unwrap_err();
-            assert!(
-                agents_busy_message(&error).is_none(),
-                "uncertainty must not trigger held-send retries"
-            );
-            gate.complete_rpc("catalogue").unwrap();
-            assert!(gate.quiescent());
+            let send = gate.admit_rpc("send", "prompt", 1, tx, RpcAccess::Bound("/fixture", 1));
+            assert_eq!(send.is_err(), fences, "{command}");
+            if let Err(error) = send {
+                // The sender holds a message for a full pool. This is not one.
+                assert!(agents_busy_message(&error).is_none());
+            }
         }
     }
 
     #[test]
-    fn gate_boot_timeout_preserves_nonfatal_admission_but_bound_timeout_does_not() {
-        for access in [RpcAccess::Boot, RpcAccess::Bound("/fixture", 1)] {
+    fn gate_boot_timeout_is_forgotten_and_a_registered_one_is_not() {
+        for boot in [true, false] {
             let mut gate = ChildGate::default();
             let (tx, _rx) = oneshot::channel();
             let token = gate
-                .admit_rpc("subscribe", "set_subagent_subscription", 1, tx, access)
+                .admit_rpc(
+                    "subscribe",
+                    "set_subagent_subscription",
+                    1,
+                    tx,
+                    RpcAccess::Boot,
+                )
                 .unwrap();
-            gate.fail_rpc("subscribe", token, access);
-            let (tx, _rx) = oneshot::channel();
-            let following = gate.admit_rpc("switch", "switch_session", 1, tx, access);
-            if matches!(access, RpcAccess::Boot) {
-                assert!(!gate.pending.contains_key("subscribe"));
-                assert!(following.is_ok());
-            } else {
-                assert!(gate.pending["subscribe"].abandoned);
-                assert!(following.is_err());
-            }
+            gate.fail_rpc("subscribe", token, boot);
+            assert_eq!(gate.pending.is_empty(), boot);
+            assert_eq!(gate.ordinary_ready(), boot);
         }
     }
 
@@ -521,7 +778,7 @@ mod tests {
     fn gate_timeout_retains_exact_rpc_until_late_response() {
         let mut gate = ChildGate::default();
         let token = gate_admit(&mut gate, "slow", "bash");
-        gate.abandon_rpc("slow", token);
+        gate.fail_rpc("slow", token, false);
         assert!(!gate.ordinary_ready());
         assert!(!gate.quiescent());
         assert!(gate.complete_rpc("unrelated").is_none());
@@ -533,13 +790,13 @@ mod tests {
     }
 
     #[test]
-    fn gate_all_abandoned_records_must_drain_before_reopening() {
+    fn gate_every_unanswered_write_must_drain_before_reopening() {
         let mut gate = ChildGate::default();
-        let first = gate_admit(&mut gate, "first", "get_state");
+        let first = gate_admit(&mut gate, "first", "set_model");
         let second = gate_admit(&mut gate, "second", "bash");
         gate_admit(&mut gate, "healthy", "get_messages");
-        gate.abandon_rpc("first", first);
-        gate.abandon_rpc("second", second);
+        gate.fail_rpc("first", first, false);
+        gate.fail_rpc("second", second, false);
         gate.complete_rpc("second");
         assert!(!gate.ordinary_ready());
         gate.complete_rpc("first");
@@ -568,15 +825,15 @@ mod tests {
     }
 
     #[test]
-    fn gate_old_waiter_token_cannot_abandon_reused_id() {
+    fn gate_an_old_call_cannot_abandon_the_one_that_reused_its_id() {
         let mut gate = ChildGate::default();
-        let first = gate_admit(&mut gate, "same", "get_state");
+        let first = gate_admit(&mut gate, "same", "set_model");
         gate.complete_rpc("same");
-        let replacement = gate_admit(&mut gate, "same", "get_state");
-        gate.abandon_rpc("same", first);
+        let replacement = gate_admit(&mut gate, "same", "set_model");
+        gate.fail_rpc("same", first, false);
         assert!(gate.ordinary_ready());
         assert_eq!(gate.pending["same"].token, replacement);
-        gate.abandon_rpc("same", replacement);
+        gate.fail_rpc("same", replacement, false);
         assert!(!gate.ordinary_ready());
     }
 
@@ -606,7 +863,11 @@ mod tests {
 
     #[test]
     fn gate_raw_switch_cannot_bypass_managed_retargeting() {
-        for access in [RpcAccess::Bound("/fixture", 1), RpcAccess::Operator] {
+        for access in [
+            RpcAccess::Bound("/fixture", 1),
+            RpcAccess::Stop("/fixture", 1),
+            RpcAccess::Ask("/fixture", 1),
+        ] {
             let mut gate = ChildGate::default();
             let (tx, rx) = oneshot::channel();
             assert_eq!(
@@ -626,34 +887,6 @@ mod tests {
     }
 
     #[test]
-    fn gate_failed_boot_switch_blocks_until_released_for_the_model_retry() {
-        let mut gate = ChildGate::default();
-        let (tx, _rx) = oneshot::channel();
-        gate.admit_rpc("switch", "switch_session", 1, tx, RpcAccess::Boot)
-            .unwrap();
-        // handle_response's latch for a failed switch_session.
-        gate.unknown_binding = true;
-        gate.complete_rpc("switch");
-        let (tx, _rx) = oneshot::channel();
-        assert!(
-            gate.admit_rpc("state", "get_state", 1, tx, RpcAccess::Boot)
-                .is_err()
-        );
-        gate.release_boot_switch_failure();
-        let (tx, _rx) = oneshot::channel();
-        assert!(
-            gate.admit_rpc("state", "get_state", 1, tx, RpcAccess::Boot)
-                .is_ok()
-        );
-        gate.complete_rpc("state");
-        let (tx, _rx) = oneshot::channel();
-        assert!(
-            gate.admit_rpc("retry", "switch_session", 1, tx, RpcAccess::Boot)
-                .is_ok()
-        );
-    }
-
-    #[test]
     fn gate_retarget_capability_outlives_switch_and_refresh_responses() {
         let mut gate = ChildGate::default();
         let owner = gate.token().unwrap();
@@ -670,7 +903,7 @@ mod tests {
             assert_eq!(gate.phase, ChildPhase::Retargeting(owner));
             assert!(!gate.ordinary_ready());
         }
-        gate.end_retarget(owner, true);
+        gate.end_retarget(owner);
         assert!(gate.quiescent());
     }
 
@@ -678,14 +911,14 @@ mod tests {
     fn gate_raw_write_and_binding_uncertainty_survive_unrelated_reply() {
         let mut gate = ChildGate::default();
         gate_admit(&mut gate, "read", "get_state");
-        gate.unknown_write = true;
+        gate.unknown_write = Some(gate.next_token);
         let owner = gate.token().unwrap();
         gate.phase = ChildPhase::Retargeting(owner);
-        gate.end_retarget(owner, false);
+        gate.lose_retarget(owner, Lost::Fork);
         gate.complete_rpc("read");
         assert!(gate.pending.is_empty());
-        assert!(gate.unknown_write);
-        assert!(gate.unknown_binding);
+        assert!(gate.unknown_write.is_some());
+        assert!(!gate.binding_known());
         assert!(!gate.ordinary_ready());
         assert!(!gate.quiescent());
     }
@@ -701,42 +934,38 @@ mod tests {
         let token = gate
             .admit_rpc("fork", "fork", 1, tx, RpcAccess::Retarget(owner))
             .unwrap();
-        gate.fail_rpc("fork", token, RpcAccess::Retarget(owner));
-        assert!(gate.unknown_binding);
-        gate.end_retarget(owner, true);
+        gate.fail_rpc("fork", token, false);
+        assert!(!gate.binding_known());
+        gate.end_retarget(owner);
         assert!(!gate.ordinary_ready());
 
         // An abandoned settings write says nothing about the binding.
         let mut gate = ChildGate::default();
         let token = gate_admit(&mut gate, "rename", "set_session_name");
-        gate.fail_rpc("rename", token, RpcAccess::Bound("/fixture", 1));
-        assert!(!gate.unknown_binding);
+        gate.fail_rpc("rename", token, false);
+        assert!(gate.binding_known());
     }
 
     #[test]
-    fn gate_operator_bypass_has_one_owned_slot_even_when_abandoned() {
-        let mut gate = ChildGate {
-            unknown_write: true,
-            ..ChildGate::default()
-        };
+    fn gate_an_older_state_read_cannot_clear_a_newer_doubt() {
+        let mut gate = ChildGate::default();
+        let rename = gate_admit(&mut gate, "rename", "set_session_name");
+        gate.fail_rpc("rename", rename, false);
         let (tx, _rx) = oneshot::channel();
-        let first = gate
-            .admit_rpc("abort", "abort", 1, tx, RpcAccess::Operator)
+        gate.admit_rpc("ask", "get_state", 1, tx, RpcAccess::Ask("/fixture", 1))
             .unwrap();
-        gate.abandon_rpc("abort", first);
-        let (tx, _rx) = oneshot::channel();
-        assert!(
-            gate.admit_rpc("another-abort", "abort", 1, tx, RpcAccess::Operator)
-                .is_err()
-        );
-        assert_eq!(gate.pending.len(), 1);
-        gate.complete_rpc("abort");
+        // A dialog answer fails on the pipe while omp composes its reply.
+        gate.unknown_write = Some(gate.next_token);
+        gate.complete_rpc("ask");
+        assert_eq!(gate.judge(Whereabouts::Bound, false), Verdict::AskAgain);
+        assert!(!gate.pending.contains_key("rename"));
         assert!(!gate.ordinary_ready());
         let (tx, _rx) = oneshot::channel();
-        assert!(
-            gate.admit_rpc("later-abort", "abort", 1, tx, RpcAccess::Operator)
-                .is_ok()
-        );
+        gate.admit_rpc("again", "get_state", 1, tx, RpcAccess::Ask("/fixture", 1))
+            .unwrap();
+        gate.complete_rpc("again");
+        assert_eq!(gate.judge(Whereabouts::Bound, false), Verdict::Settled);
+        assert!(gate.quiescent());
     }
 
     #[test]

@@ -35,5 +35,5 @@ test('Tailscale is named only for a tailnet host', t => {
   assert.equal(linkAdvice('100.128.0.1'), lan, 'just above 100.64.0.0/10');
   assert.equal(linkAdvice('192.168.1.20'), lan);
   assert.equal(linkAdvice('studio.local'), lan);
-  assert.equal(linkAdvice('127.0.0.1', true), 'Open Settings › Computer to restart it.');
+  assert.equal(linkAdvice('127.0.0.1', true), 'Open Settings › Run on to restart it.');
 });

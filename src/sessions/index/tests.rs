@@ -91,6 +91,8 @@ pub(super) fn row(path: &str, id: &str, title: &str, cwd: &str) -> SessionInfo {
     SessionInfo {
         path: path.to_string(),
         parent_session: None,
+        continued: false,
+        continued_in: None,
         id: id.to_string(),
         title: title.to_string(),
         cwd: cwd.to_string(),
@@ -124,9 +126,9 @@ fn refresh_throttle_leading_trailing_and_timer() {
             refreshed,
             projects_expire: None,
             refreshing,
-            pending: false,
+            pending: None,
             changed: false,
-            timer_armed: false,
+            timer_due: None,
             refreshes: 0,
             hits_304: 0,
             served: 0,
@@ -135,37 +137,67 @@ fn refresh_throttle_leading_trailing_and_timer() {
     }
     let mut cold = inner_for_test(Instant::now() - TTL, false);
     cold.rows = None;
-    assert_eq!(refresh_decision(&mut cold), RefreshDecision::Drop);
-    assert!(cold.pending && !cold.refreshing);
+    assert_eq!(
+        refresh_decision(&mut cold, MIN_INTERVAL),
+        RefreshDecision::Drop
+    );
+    assert!(cold.pending.is_some() && !cold.refreshing);
     // Past the interval and idle: leading edge spawns.
     let mut idle = inner_for_test(
         Instant::now() - MIN_INTERVAL - Duration::from_secs(1),
         false,
     );
-    assert_eq!(refresh_decision(&mut idle), RefreshDecision::Spawn);
+    assert_eq!(
+        refresh_decision(&mut idle, MIN_INTERVAL),
+        RefreshDecision::Spawn
+    );
     assert!(idle.refreshing);
-    assert!(!idle.pending);
+    assert!(idle.pending.is_none());
     // While refreshing: drop but mark pending (trailing edge kept).
-    assert_eq!(refresh_decision(&mut idle), RefreshDecision::Drop);
-    assert!(idle.pending);
+    assert_eq!(
+        refresh_decision(&mut idle, MIN_INTERVAL),
+        RefreshDecision::Drop
+    );
+    assert!(idle.pending.is_some());
     // Inside the interval, no timer yet: arm one for the remainder.
     let mut cool = inner_for_test(Instant::now(), false);
-    let d = refresh_decision(&mut cool);
+    let d = refresh_decision(&mut cool, MIN_INTERVAL);
     assert!(matches!(d, RefreshDecision::Later(_)));
-    assert!(cool.pending && cool.timer_armed);
+    assert!(cool.pending.is_some() && cool.timer_due.is_some());
     // Second trigger inside the interval: timer already armed, just drop
     // (pending is already set — the trailing edge is covered).
-    assert_eq!(refresh_decision(&mut cool), RefreshDecision::Drop);
+    assert_eq!(
+        refresh_decision(&mut cool, MIN_INTERVAL),
+        RefreshDecision::Drop
+    );
     // The trailing scan consumes its hint. Only a NEW event during that
     // scan may schedule another, regardless of whether its payload changes.
     cool.refreshed = Instant::now() - MIN_INTERVAL - Duration::from_secs(1);
-    assert_eq!(refresh_decision(&mut cool), RefreshDecision::Spawn);
-    assert!(!cool.pending && !cool.timer_armed);
+    assert_eq!(
+        refresh_decision(&mut cool, MIN_INTERVAL),
+        RefreshDecision::Spawn
+    );
+    assert!(cool.pending.is_none() && cool.timer_due.is_none());
+    // A turn that ends is not held behind the longer wait of a grown file,
+    // and the growth it covers needs no scan of its own.
+    let mut mixed = inner_for_test(Instant::now(), false);
+    let grown = refresh_decision(&mut mixed, GLANCE_INTERVAL);
+    assert!(matches!(grown, RefreshDecision::Later(wait) if wait > MIN_INTERVAL));
+    let ended = refresh_decision(&mut mixed, MIN_INTERVAL);
+    assert!(matches!(ended, RefreshDecision::Later(wait) if wait <= MIN_INTERVAL));
+    assert_eq!(
+        refresh_decision(&mut mixed, GLANCE_INTERVAL),
+        RefreshDecision::Drop
+    );
+    assert_eq!(mixed.pending, Some(MIN_INTERVAL));
     // A recorded change is consumed by the scan that starts after it.
     cool.refreshing = false;
     cool.changed = true;
     cool.refreshed = Instant::now() - MIN_INTERVAL - Duration::from_secs(1);
-    assert_eq!(refresh_decision(&mut cool), RefreshDecision::Spawn);
+    assert_eq!(
+        refresh_decision(&mut cool, MIN_INTERVAL),
+        RefreshDecision::Spawn
+    );
     assert!(!cool.changed);
     // A poll after a recorded change starts the refresh and waits for it;
     // a poll during that refresh waits for the same one; no change, no wait.
@@ -195,9 +227,9 @@ fn query_cache_evicts_oldest_queries_past_the_byte_budget() {
         refreshed: Instant::now(),
         projects_expire: None,
         refreshing: false,
-        pending: false,
+        pending: None,
         changed: false,
-        timer_armed: false,
+        timer_due: None,
         refreshes: 0,
         hits_304: 0,
         served: 0,

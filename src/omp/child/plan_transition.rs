@@ -44,7 +44,7 @@ pub(super) fn consume(
     };
     let child = Arc::clone(child);
     tokio::spawn(async move {
-        match write_ui_line(&child, &line).await {
+        match write_ui_line(&child, line).await {
             Ok(()) => lease.complete(),
             Err(error) => warn!("fresh-plan handshake write failed: {error}"),
         }
@@ -90,12 +90,18 @@ fn apply_transition(
             {
                 return false;
             }
-            gate.phase = ChildPhase::PlanTransition;
+            let Ok(token) = gate.token() else {
+                return false;
+            };
+            gate.phase = ChildPhase::PlanTransition(token);
+            // Starts the settler's clock on a "finish" that never comes.
+            child.gate_changed();
             true
         }
-        Some("finish") if gate.phase == ChildPhase::PlanTransition => {
+        Some("finish") if matches!(gate.phase, ChildPhase::PlanTransition(_)) => {
             if from == to {
                 gate.phase = ChildPhase::Active;
+                child.gate_changed();
                 return true;
             }
             let destination = Path::new(to);
@@ -112,9 +118,7 @@ fn apply_transition(
             if crate::authority::owner::declare(to, child.pid, "rpc").is_err() {
                 return false;
             }
-            let mut binding = lock_poisoned(&child.session);
             lock_poisoned(&child.pending_ui).clear();
-            lock_poisoned(&child.feedback).clear();
             lock_poisoned(&child.active_prompt).finish();
             if request.get("follow").and_then(Value::as_bool) == Some(true) {
                 let _ = tx.send(ChildEvent::Event {
@@ -123,17 +127,13 @@ fn apply_transition(
                     source: Some(child_source_stamp(child)),
                 });
             }
-            let retired = child_source_stamp(child);
-            map.remove(from);
-            child.binding_epoch.fetch_add(1, Ordering::SeqCst);
+            let retired = follow::rekey_locked(tx, &mut map, &mut gate, child, to);
             lock_poisoned(&child.retained_agents).reset(child.binding_epoch.load(Ordering::SeqCst));
-            *binding = to.to_string();
-            map.insert(to.to_string(), Arc::clone(child));
             *lock_poisoned(&child.session_name) = String::new();
             *lock_poisoned(&child.message_count) = 0;
             *lock_poisoned(&child.context_percent) = None;
             gate.phase = ChildPhase::Active;
-            touch_locked(child);
+            child.gate_changed();
             crate::authority::owner::release(from, child.pid);
             let _ = tx.send(ChildEvent::Event {
                 session: from.to_string(),

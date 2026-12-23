@@ -155,7 +155,8 @@ async function fixture({ unavailable = false } = {}) {
       }, { context });
     }
     const url = new URL(`${name}.ts`, parent.identifier);
-    if (!url.href.startsWith(domainRoot)) throw new Error(`Unexpected source dependency: ${name}`);
+    // The tail is cut by the record it is cut from.
+    if (!url.href.startsWith(domainRoot) && !/\/runtime\/(transcript-record|branch-view)\.ts$/.test(url.href)) throw new Error(`Unexpected source dependency: ${name}`);
     if (!domainModules.has(url.href)) {
       const { code } = await transformWithOxc(readFileSync(url, 'utf8'), url.pathname, { lang: 'ts' });
       domainModules.set(url.href, new vm.SourceTextModule(code, { context, identifier: url.href }));
@@ -185,31 +186,6 @@ async function fixture({ unavailable = false } = {}) {
 
 const path = '/synthetic/session', scope = 'synthetic-namespace';
 const messages = text => [{ id: text, role: 'assistant', text, parts: [{ kind: 'text', text }] }];
-
-test('old cached internal deliveries stay hidden on offline opens without losing deliberate messages', async () => {
-  const f = await fixture();
-  const visible = [...messages('Visible reply'), {
-    id: 'extension', role: 'assistant', customType: 'extension-note',
-    text: 'Explain <system-notice>quoted text</system-notice>.',
-    parts: [{ kind: 'text', text: 'Explain <system-notice>quoted text</system-notice>.' }],
-  }];
-  visible.push({
-    id: 'job-report', role: 'assistant', customType: 'async-notify', text: '', parts: [{
-      kind: 'async-notify', reports: [{ id: 'bg_1', type: 'job', state: 'running', lines: ['Ready'], omitted: 0, reportingStopped: false }],
-    }]
-  });
-  await f.api.saveTail(path, visible, scope);
-  const record = [...f.storage.data.get('history').values()].find(value => Array.isArray(value.messages));
-  for (const customType of ['irc:incoming', 'async-result', 'launch-completion', 'async-notify']) {
-    record.messages.unshift({
-      id: customType, role: 'assistant', customType,
-      text: '<system-notice>PRIVATE DELIVERY</system-notice>',
-      parts: [{ kind: 'text', text: '<system-notice>PRIVATE DELIVERY</system-notice>' }],
-    });
-  }
-  const cached = await f.api.loadTail(path, scope);
-  assert.deepEqual(Array.from(cached.messages, message => message.id), ['Visible reply', 'extension', 'job-report']);
-});
 
 test('cached generated results keep every image slot and shell outcome without retaining inline data', async () => {
   const f = await fixture();

@@ -95,6 +95,12 @@ const result = (callId, text, isError = false) => ({ type: "message", timestamp:
 /** A small retry-flow diagram: two boxes and an arrow, no text, so no font reaches the baseline. */
 export const CAPTURE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="96" viewBox="0 0 240 96"><rect x="12" y="24" width="72" height="48" rx="8" fill="#e8eefc" stroke="#3b5bdb" stroke-width="3"/><rect x="156" y="24" width="72" height="48" rx="8" fill="#e6f7ec" stroke="#2b8a3e" stroke-width="3"/><path d="M92 48h56m-12-10 12 10-12 10" fill="none" stroke="#495057" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>\n';
 
+/** A finished command: the call and its result, with how each command of a script ended. */
+const ran = (id, command, output, details = {}) => [
+  assistant([{ type: "toolCall", id, name: "bash", arguments: { command } }], { stopReason: "toolUse" }),
+  { type: "message", timestamp: at(0), message: { role: "toolResult", toolCallId: id, toolName: "bash", isError: false, content: [{ type: "text", text: output }], details: { exitCode: 0, ...details } } },
+];
+
 function seedExtras(sessionsRoot) {
   // Files for the Files sheet / viewer / editor, in the main fixture's cwd.
   const payments = `${SANDBOX}/payments`;
@@ -197,6 +203,58 @@ function seedExtras(sessionsRoot) {
     user("Show me the new colour palette."),
     assistant([{ type: "text", text: '### Design review\n\n<img src="ui-audit-captures/screen-dark.png" alt="Proposed colour palette" width="340">\n\nThe same image is available in the project.' }]),
   ], 70);
+
+  // A turn whose reply names what it made. Written after the turn began, so
+  // the daemon counts them as its results; README.md is older and is not one.
+  const made = `${SANDBOX}/quarterly`;
+  mkdirSync(`${made}/out`, { recursive: true });
+  const results = {
+    "README.md": "# quarterly\n",
+    "out/summary.md": "---\nowner: payments\n---\n# Second quarter\n\nRetries fell by **two thirds** after the client stopped repeating charges.\n\n| Month | Retries |\n|---|---|\n| April | 312 |\n| May | 140 |\n| June | 98 |\n\nThe chart is in [the same folder](chart.svg).\n",
+    "out/retries.csv": "month,retries,share\nApril,312,56.7%\nMay,140,25.5%\nJune,98,17.8%\n",
+    "out/chart.svg": CAPTURE_SVG,
+    "out/screen.png": Buffer.from(gradientPng(), "base64"),
+  };
+  for (const [name, content] of Object.entries(results)) {
+    writeFileSync(`${made}/${name}`, content);
+    const when = new Date(CLOCK - (name === "README.md" ? 5 * 86_400_000 : 60 * 60_000));
+    utimesSync(`${made}/${name}`, when, when);
+  }
+  clock = CLOCK - 75 * 60_000;
+  write(sessionsRoot, "-Capture-made", "Capture: files made", made, [
+    user("Write up the second quarter.", 0),
+    ...ran("made-1", "python plot.py --quarter 2", "ok"),
+    assistant([{ type: "text", text: "The write-up is in `out/summary.md`, with the numbers in `out/retries.csv`, the chart in `out/chart.svg` and a screenshot in `out/screen.png`. I kept the layout from `README.md`." }], { stopReason: "stop" }, 16),
+  ], 59);
+
+  // What a turn checked: one turn for each thing the line under its reply can say.
+  const edited = (id, path) => [
+    assistant([{ type: "toolCall", id, name: "edit", arguments: { path } }], { stopReason: "toolUse" }),
+    { type: "message", timestamp: at(0), message: { role: "toolResult", toolCallId: id, toolName: "edit", content: [{ type: "text", text: "ok" }], details: { path, diff: "@@ -1 +1 @@\n-const retries = 3;\n+const retries = 0;", op: "update" }, isError: false } },
+  ];
+  const done = (text) => assistant([{ type: "text", text }], { stopReason: "stop" });
+  clock = CLOCK - 120 * 60_000;
+  write(sessionsRoot, "-Capture-checks", "Capture: checks", `${SANDBOX}/payments`, [
+    user("Stop retrying failed charges."),
+    ...edited("chk-a1", "src/payments/client.ts"),
+    ...ran("chk-a2", "npm run typecheck", "0 errors"),
+    ...ran("chk-a3", "npm test -- payments", "Tests  34 passed (34)"),
+    ...ran("chk-a4", "npm run lint", "ok"),
+    done("Failed charges are no longer retried. Types, tests and lint pass."),
+    user("Do the same for refunds."),
+    ...edited("chk-b1", "src/payments/refunds.ts"),
+    ...ran("chk-b2", "npm run typecheck && npm test -- refunds 2>&1 | tail -20", "FAIL src/payments/refunds.test.ts\n  expected 1 charge, got 2\n\nTests  1 failed | 11 passed (12)", { commands: [["npm run typecheck", 0], ["npm test -- refunds 2>&1", 1], ["tail -20", 0]] }),
+    ...ran("chk-b3", "cd packages/api && npx tsc --noEmit", "ok"),
+    done("Refunds follow the same policy now. All tests pass."),
+    user("Rename the policy as well."),
+    ...ran("chk-c1", "npm test -- payments", "Tests  34 passed (34)"),
+    ...edited("chk-c2", "src/payments/policy.ts"),
+    ...ran("chk-c3", "npm run typecheck", "0 errors"),
+    done("The policy is called `chargeOnce` everywhere."),
+    user("And raise the pool size."),
+    ...edited("chk-d1", "src/payments/pool.ts"),
+    done("The pool now holds 64 connections."),
+  ], 61);
 }
 
 async function listing(base, token) {
@@ -209,7 +267,7 @@ async function listing(base, token) {
 export async function seedFixtures({ base, token, sessionsRoot }) {
   execFileSync(process.execPath, [resolve(ROOT, "e2e/lib/ux-fixture.mjs"), sessionsRoot], { stdio: "ignore" });
   seedExtras(sessionsRoot);
-  const expected = ["Fix double retries", "Capture: empty conversation", "Capture: part variants", "Capture: very long reply", "Capture: image reply", "Capture: workspace image embed", "Capture: recorded changes", "Capture: source example", "scratch"];
+  const expected = ["Fix double retries", "Capture: empty conversation", "Capture: part variants", "Capture: very long reply", "Capture: image reply", "Capture: workspace image embed", "Capture: recorded changes", "Capture: source example", "Capture: files made", "Capture: checks", "scratch"];
   for (let i = 0; i < 100; i++) {
     const rows = await listing(base, token);
     if (expected.every((t) => rows.some((r) => (r.title ?? "").includes(t)))) return rows;

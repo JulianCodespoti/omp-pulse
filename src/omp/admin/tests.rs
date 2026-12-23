@@ -3,7 +3,7 @@
 use super::{
     Result, agents, config, jobs, mcp, plugins,
     runner::{Runner, Scratch},
-    skills, validated_cwd,
+    skills, usage, validated_cwd,
 };
 use serde_json::{Map, Value, json};
 use std::{
@@ -655,4 +655,39 @@ async fn cwd_validation_never_treats_invalid_project_as_global() {
             "invalid_input"
         );
     }
+}
+
+#[tokio::test]
+async fn plan_limits_keep_what_a_meter_needs_and_nothing_else_about_the_account() {
+    let runner = Fake(|_: &Path, args: &[OsString]| {
+        assert_eq!(strings(args), ["usage", "--json"]);
+        bytes(json!({"generatedAt": 1, "reports": [
+            {"provider": "anthropic", "metadata": {"email": "me@example.test", "accountId": "secret"},
+             "limits": [{"id": "5h", "label": "Claude 5 Hour", "scope": {},
+                "window": {"id": "5h", "label": "5 Hour", "resetsAt": 1_798_005_600_000_u64},
+                "amount": {"used": 6, "limit": 100, "usedFraction": 0.06, "unit": "percent"}}],
+             "resetCredits": {"availableCount": 1, "credits": [
+                {"status": "used", "expiresAt": "2026-01-01T00:00:00.000Z"},
+                {"status": "available", "expiresAt": "2026-12-25T07:59:00.000Z"}]}},
+            {"provider": "kiro", "limits": [
+                {"label": "Bonus credits", "window": {"resetLabel": "expires", "resetsAt": 5},
+                 "amount": {"used": 5, "limit": 20, "unit": "credits"}, "notes": ["Drawn on first"]},
+                {"label": "Unknown", "amount": {"unit": "credits"}}]},
+            {"provider": "openai-codex", "limits": [], "resetCredits": {"availableCount": 0}}
+        ]}))
+    });
+    let plans = usage::plans(&runner, Path::new("/")).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(plans).unwrap(),
+        json!([
+            {"provider": "anthropic", "account": "me@example.test", "notes": [],
+             "limits": [{"label": "Claude 5 Hour", "window": "5 Hour", "percent": 6.0,
+                "endsAt": 1_798_005_600_000.0, "expires": false, "notes": []}],
+             "savedResets": {"count": 1, "expiresAt": "2026-12-25T07:59:00.000Z"}},
+            {"provider": "kiro", "notes": [],
+             "limits": [{"label": "Bonus credits", "percent": 25.0,
+                "amount": {"used": 5.0, "limit": 20.0, "unit": "credits"},
+                "endsAt": 5.0, "expires": true, "notes": ["Drawn on first"]}]}
+        ])
+    );
 }

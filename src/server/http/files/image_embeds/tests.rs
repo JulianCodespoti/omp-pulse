@@ -473,7 +473,10 @@ fn a_file_is_searched_to_its_first_line_across_windows() {
             assert!(file_embeds_local_image(&path, name).unwrap(), "{name}");
         }
         assert!(!file_embeds_local_image(&path, "none.png").unwrap());
-        assert!(file_mentions_text(&path, "oldest.png").unwrap());
+        assert_eq!(
+            file_names_paths(&path, &["oldest.png", "none.png"]).unwrap(),
+            [true, false]
+        );
     }
     let _ = std::fs::remove_file(path);
 }

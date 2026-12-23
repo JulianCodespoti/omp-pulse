@@ -13,6 +13,7 @@ import { ChoiceRow } from "@/app/ui/SelectRow";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { readPairingToken } from "@/platform/browser-storage";
+import { isPhoneMode } from "@/platform/local-mode";
 import { DaemonApi, isOwnershipError, parseCompactionControls } from "@/runtime/rpc-client";
 import type { SessionState } from "@/runtime/api-types";
 import type { CompactionChoice } from "@/domain/composer-route";
@@ -245,7 +246,9 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
       if (!current()) return;
       generation.current++;
       setLoading(false);
-      setError("Your computer didn’t answer. The session may still be starting.");
+      setError(isPhoneMode()
+        ? "The local agent didn’t answer. The session may still be starting."
+        : "Your computer didn’t answer. The session may still be starting.");
     }, SETTINGS_WAIT_MS);
     try {
       const state = await new DaemonApi(readPairingToken() ?? "").getState(sessionPath);

@@ -52,6 +52,8 @@ const check = (name, ok, detail = "") => {
 function writeSession(dirName, fileName, title, cwd, entries, ageMs = 2 * 60 * 1000) {
   const dir = `${SESSIONS}/${dirName}`;
   mkdirSync(dir, { recursive: true });
+  // The daemon starts no agent for a chat whose folder is gone.
+  mkdirSync(cwd, { recursive: true });
   const p = `${dir}/${fileName}`;
   writeFileSync(p, entries.map((e) => JSON.stringify(e)).join("\n") + "\n");
   const when = new Date(Date.now() - ageMs);
@@ -79,7 +81,6 @@ writeSession(
   "Verify main transcript",
   "/tmp/verify-main",
   [
-    { type: "title", title: "Verify main transcript" },
     { type: "session", id: "019ff400-0000-7000-0000-0000000000a1", cwd: "/tmp/verify-main", title: "Verify main transcript" },
     // Day 1 message (older day)
     {
@@ -146,7 +147,6 @@ const XPAGE_DIR = "-tmp-verify-xpage";
 const XPAGE_FILE = "2026-08-20T12-01-00-000Z_019ff400-0000-7000-0000-0000000000a2.jsonl";
 {
   const entries = [];
-  entries.push({ type: "title", title: "Cross-page tool stitch" });
   entries.push({ type: "session", id: "019ff400-0000-7000-0000-0000000000a2", cwd: "/tmp/verify-xpage", title: "Cross-page tool stitch" });
   // Generate 70 filler pairs (user+assistant) = 140 entries would be too many, so 70 single user msgs
   // We want >50 entries so initial 50 excludes the early call.
@@ -193,7 +193,6 @@ writeSession(
   "Unread Alpha",
   "/tmp/verify-unread-a",
   [
-    { type: "title", title: "Unread Alpha" },
     { type: "session", id: "019ff400-0000-7000-0000-0000000000a3", cwd: "/tmp/verify-unread-a", title: "Unread Alpha" },
     { type: "message", timestamp: ts("2026-08-20T11:00:01.000Z"), message: { id: "ua1", role: "user", content: [{ type: "text", text: "hello alpha" }] } },
     // make file larger by adding extra long text
@@ -207,7 +206,6 @@ writeSession(
   "Unread Beta",
   "/tmp/verify-unread-b",
   [
-    { type: "title", title: "Unread Beta" },
     { type: "session", id: "019ff400-0000-7000-0000-0000000000a4", cwd: "/tmp/verify-unread-b", title: "Unread Beta" },
     { type: "message", timestamp: ts("2026-08-20T11:01:01.000Z"), message: { id: "ub1", role: "user", content: [{ type: "text", text: "hello beta" }] } },
   ],
@@ -223,7 +221,6 @@ writeSession(
   "Idle Session",
   "/tmp/verify-idle",
   [
-    { type: "title", title: "Idle Session" },
     { type: "session", id: "019ff400-0000-7000-0000-0000000000a5", cwd: "/tmp/verify-idle", title: "Idle Session" },
     { type: "message", timestamp: ts("2026-08-20T11:02:01.000Z"), message: { id: "ui1", role: "user", content: [{ type: "text", text: "idle hello" }] } },
   ],
@@ -260,73 +257,42 @@ try {
   let capturedPromptBody = null;
   page.on("request", (req) => {
     try {
-      const url = req.url();
-      if (url.includes("/api/prompt") && req.method() === "POST") {
-        const data = req.postData();
-        if (data) {
-          try {
-            capturedPromptBody = JSON.parse(data);
-          } catch {
-            capturedPromptBody = data;
-          }
+    const url = req.url();
+    if (url.includes("/api/prompt") && req.method() === "POST") {
+      const data = req.postData();
+      if (data) {
+        try {
+          capturedPromptBody = JSON.parse(data);
+        } catch {
+          capturedPromptBody = data;
         }
       }
+    }
     } catch {}
   });
 
-  // Intercept /api/rpc get_available_commands to provide slash palette commands + fake sessions for check d
-  // Use request interception via setRequestInterception if available; fallback to fetch override via evaluateOnNewDocument
-  // Puppeteer-core: page.setRequestInterception
-  let useFakeSessions = true; // for check d — return one streaming + one idle
-  let interceptCommands = true;
-  try {
-    await page.setRequestInterception(true);
-    page.on("request", (req) => {
-      const url = req.url();
-      const method = req.method();
-      // Fake sessions listing for d while flag is true
-      if (useFakeSessions && url.includes("/api/sessions") && method === "GET" && !url.includes("q=")) {
-        const now = Date.now();
-        const fake = {
-          sessions: [
-            { path: "/tmp/fake-streaming/2026-08-20T12-00-00-000Z_fake1.jsonl", id: "fake-streaming", title: "Streaming session demo", cwd: "/tmp/fake-streaming", mtime: now, size: 1234, status: "streaming", live: true, streaming: true, snippet: { text: "live demo" } },
-            { path: "/tmp/fake-idle/2026-08-20T12-00-00-000Z_fake2.jsonl", id: "fake-idle", title: "Idle session demo", cwd: "/tmp/fake-idle", mtime: now - 10000, size: 567, status: "idle", live: false, streaming: false, snippet: { text: "idle demo" } },
-            // include real unread sessions as well so e still has them after flag flips, but for d we keep minimal
-          ],
-        };
-        req.respond({ status: 200, contentType: "application/json", body: JSON.stringify(fake) });
-        return;
-      }
-      if (url.includes("/api/rpc") && method === "POST") {
-        const post = req.postData() || "";
-        if (post.includes("get_available_commands")) {
-          req.respond({
-            status: 200,
-            contentType: "application/json",
-            body: JSON.stringify({ ok: true, commands: [{ name: "/commit", description: "commit changes", source: "file" }, { name: "/review", description: "review code", source: "file" }, { name: "/status", description: "show status", source: "file" }, { name: "usage", description: "Show provider usage and limits", source: "builtin", subcommands: [{ name: "show", description: "Show provider usage and limits" }] }, { name: "login", description: "Sign in", source: "builtin" }] }),
-          });
-          return;
-        }
-      }
-      req.continue();
-    });
-  } catch {
-    interceptCommands = false;
-  }
-  if (!interceptCommands) {
-    await page.evaluateOnNewDocument(() => {
-      const origFetch = window.fetch;
-      // @ts-ignore
-      window.fetch = async (input, init) => {
-        const url = typeof input === "string" ? input : input.url || String(input);
-        const body = init && typeof init.body === "string" ? init.body : "";
-        if (url.includes("/api/rpc") && body.includes("get_available_commands")) {
-          return new Response(JSON.stringify({ ok: true, commands: [{ name: "/commit", description: "commit", source: "file" }, { name: "/review", description: "review", source: "file" }, { name: "usage", description: "Show provider usage and limits", source: "builtin", subcommands: [{ name: "show", description: "Show provider usage and limits" }] }, { name: "login", description: "Sign in", source: "builtin" }] }), { status: 200, headers: { "Content-Type": "application/json" } });
-        }
-        return origFetch(input, init);
+  // Fake listing for check d: one streaming chat and one idle one. The slash
+  // commands used to be faked too, and raced the list omp itself pushes.
+  let useFakeSessions = true;
+  await page.setRequestInterception(true);
+  page.on("request", (req) => {
+    const url = req.url();
+    const method = req.method();
+    // Fake sessions listing for d while flag is true
+    if (useFakeSessions && url.includes("/api/sessions") && method === "GET" && !url.includes("q=")) {
+      const now = Date.now();
+      const fake = {
+        sessions: [
+          { path: "/tmp/fake-streaming/2026-08-20T12-00-00-000Z_fake1.jsonl", id: "fake-streaming", title: "Streaming session demo", cwd: "/tmp/fake-streaming", mtime: now, size: 1234, status: "streaming", live: true, streaming: true, snippet: { text: "live demo" } },
+          { path: "/tmp/fake-idle/2026-08-20T12-00-00-000Z_fake2.jsonl", id: "fake-idle", title: "Idle session demo", cwd: "/tmp/fake-idle", mtime: now - 10000, size: 567, status: "idle", live: false, streaming: false, snippet: { text: "idle demo" } },
+          // include real unread sessions as well so e still has them after flag flips, but for d we keep minimal
+        ],
       };
-    });
-  }
+      req.respond({ status: 200, contentType: "application/json", body: JSON.stringify(fake) });
+      return;
+    }
+    req.continue();
+  });
 
   await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
   // Projects are checked against the real folders first, before the fake
@@ -799,8 +765,7 @@ try {
     });
     await page.keyboard.type("/", { delay: 30 });
     await new Promise((r) => setTimeout(r, 600));
-    // The palette lists the live omp catalogue (a child pushes it after the
-    // canned reply above), so assert on its builtins, not the canned names.
+    // The live omp catalogue, so assert on omp's own builtins.
     const paletteRows = () => page.evaluate(() => Array.from(document.querySelectorAll("[data-testid='slash-palette'] [data-testid='command-name']")).map((e) => e.textContent || ""));
     const slashVisible = { rows: await paletteRows() };
     check("composer slash palette opens on /", slashVisible.rows.includes("/model") && slashVisible.rows.includes("/compact"), JSON.stringify(slashVisible).slice(0, 700));

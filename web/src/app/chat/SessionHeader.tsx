@@ -9,6 +9,7 @@ import {
   MonitorIcon,
   MonitorOffIcon,
   PencilIcon,
+  PictureInPicture2Icon,
   RefreshCwIcon,
   Share2Icon,
   SlidersHorizontalIcon,
@@ -33,8 +34,7 @@ import { ClipboardAttempt } from "../../platform/clipboard";
 import type { OmpSessionSummary } from "../../domain/protocol";
 import { DaemonApi } from "../../runtime/rpc-client";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
-import { startVisibleInterval } from "../../runtime/visible-interval";
-import { contextWindowFor, parsePassiveSessionModel, rememberContextWindows, selectSessionTurn, type ConnectionState, type OmpStoreApi } from "../../runtime/omp-store";
+import { contextWindowFor, rememberContextWindows, selectSessionTurn, type ConnectionState, type OmpStoreApi } from "../../runtime/omp-store";
 import { ContextChip, ModelChip } from "../composer/ComposerChips";
 import { useBackLayer } from "../back-layer";
 import { openSwitcher } from "../nav/panels";
@@ -49,6 +49,7 @@ import { PluginMenuItems } from "../plugins/PluginMenuItems";
 import { toPluginSession } from "../plugins/session-info";
 import { usePluginKey } from "../plugins/use-plugin-host";
 import type { SessionTracking } from "./session-tracking";
+import { stopWatching, useWatchedChat, watchChat, WATCH_TOAST } from "./watched-chat";
 import { ContextMeter, formatTokens } from "../ui/ContextMeter";
 
 /** Models whose window was already requested this run: one catalogue call each. */
@@ -74,7 +75,7 @@ function ActivityDot({ controller, path }: { controller: OmpSessionController; p
 export interface SessionHeaderProps {
   sessionPath: string | null;
   store: OmpStoreApi;
-  /** This chat's resolved summary (listed row, else its own fetched row); null while unknown. */
+  /** This chat's listing row; null while unknown. */
   summary?: OmpSessionSummary | null;
   connection: ConnectionState;
   /** Lets the ≡ button show when another chat needs you. */
@@ -151,15 +152,13 @@ export function SessionHeader({
   // patches the listing row and the title follows at once.
   const listedSummary = useStoreValue(store, (s) => s.sessions.find((row) => row.path === sessionPath) ?? null);
   const working = useStoreValue(store, (s) => selectSessionTurn(s, sessionPath ?? "") === "running");
-  // A chat missing from the listing (an old or filtered session) still has
-  // its own fetched row from the chat screen; the listing row wins when both
-  // exist because it is the one patched live.
+  // The listing row wins over the prop: it is the one patched live.
   const summary = listedSummary ?? summaryProp;
   // Before the listing arrives (a deep-linked or notification boot) the title
   // comes from the session's own state, else the line stays empty: a generic
   // word in the title slot reads as the conversation's name.
-  const [peekedName, setPeekedName] = useState<{ path: string; name: string } | null>(null);
-  const title = summary ? sessionTitle(summary) : peekedName?.path === sessionPath ? peekedName.name : "";
+  const ownName = useStoreValue(store, (s) => s.sessionPath === sessionPath ? s.sessionName : null);
+  const title = summary ? sessionTitle(summary) : ownName ?? "";
 
   const [actionsOpen, setActionsOpen] = useState(false);
   // Retained only while the menu is open, and only for a conversation we have a row for.
@@ -167,42 +166,6 @@ export function SessionHeader({
   const pluginMenu = usePluginKey("session.menu", actionsOpen && summary ? summary.path : null, pluginContext);
   const [pathCopy] = useState(() => new ClipboardAttempt());
   useLayoutEffect(() => () => pathCopy.cancel(), [pathCopy, sessionPath]);
-
-  useEffect(() => {
-    if (!sessionPath) return;
-    const owner = controller;
-    let cancelled = false;
-    const path = sessionPath;
-    async function fetchState(): Promise<void> {
-      try {
-        // Passive peek never boots a child just because the phone viewed a chat.
-        const before = store.getState().sessionModel;
-        const state = owner ? await owner.peekSessionState(path)
-          : await new DaemonApi(readPairingToken()).getState(path, { peek: true });
-        if (cancelled || store.getState().sessionPath !== path) return;
-        const name = typeof state.sessionName === "string" ? state.sessionName.trim() : "";
-        if (name) setPeekedName({ path, name });
-        const current = store.getState();
-        if (current.sessionModel === before) current.setSessionModel(
-          parsePassiveSessionModel(state, before, current.sessionModelProvenance),
-          state.source === "file" ? "file" : "live",
-        );
-      } catch {
-        // Offline or owned by your computer: preserve the last known model.
-      }
-    }
-    // The live socket seeds the model. Only deep links without a listing
-    // need the extra name lookup. Reconnect churn must not restart polling.
-    if (!owner || !summary) void fetchState();
-    const stopPolling = startVisibleInterval(() => void fetchState(), 30_000);
-    const onVisible = () => { if (document.visibilityState === "visible") void fetchState(); };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      cancelled = true;
-      stopPolling();
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [sessionPath, controller, store, !!summary]);
 
   // An idle session's state names its model but not the window, and the window
   // is what turns a turn's prompt size into a percentage. Ask the catalogue
@@ -414,10 +377,11 @@ export function SessionHeader({
                   ) : undefined}
                 />
               ) : null}
-              {onOpenActivity ? <DropdownMenuChoice data-testid="session-activity" onClick={onOpenActivity} icon={<ActivityIcon />} title="Activity" subtitle="Notifications and extension updates" /> : null}
+              {onOpenActivity ? <DropdownMenuChoice data-testid="session-activity" onClick={onOpenActivity} icon={<ActivityIcon />} title="Activity" subtitle={summary?.linkOutdated ? "Restart omp to finish a Pulse update" : "Notifications and extension updates"} /> : null}
               <DropdownMenuChoice data-testid="session-settings" disabled={!sessionPath} onClick={onOpenSessionSettings} icon={<SlidersHorizontalIcon />} title="Session settings" />
               <DropdownMenuSeparator className="my-1.5" />
               <DropdownMenuChoice data-testid="session-rename" disabled={!sessionPath} onClick={onRename} icon={<PencilIcon />} title="Rename" />
+              {sessionPath ? <WatchMenuItem path={sessionPath} /> : null}
               {onOpenOnComputer ? <DropdownMenuChoice data-testid="session-open-on-computer" disabled={openOnComputerDisabled} onClick={onOpenOnComputer} icon={<MonitorIcon />} title={onCloseOnComputer ? "Show on computer" : "Open on computer"} /> : null}
               {onCloseOnComputer ? <DropdownMenuChoice data-testid="session-close-on-computer" disabled={closeOnComputerDisabled} onClick={onCloseOnComputer} icon={<MonitorOffIcon />} title="Close on computer" /> : null}
               <DropdownMenuChoice data-testid="session-copy-path" disabled={!sessionPath} onClick={copyPath} icon={<CopyIcon />} title="Copy path" />
@@ -436,6 +400,25 @@ export function SessionHeader({
       </header>
       <div className="pointer-events-auto flex items-center bg-background px-2 empty:hidden">{children}</div>
     </div>
+  );
+}
+
+/** Its own subscriber, so the header does not redraw for a card it never shows. */
+function WatchMenuItem({ path }: { path: string }) {
+  const watching = useWatchedChat()?.path === path;
+  return (
+    <DropdownMenuChoice
+      data-testid="session-watch"
+      icon={<PictureInPicture2Icon />}
+      title={watching ? "Stop watching" : "Watch"}
+      subtitle={watching ? undefined : "Stays live in the corner of your other chats"}
+      onClick={() => {
+        if (watching) { stopWatching(); return; }
+        watchChat(path);
+        // Nothing shows here: the card belongs to the other chats.
+        showToast("Watching. Open another chat and this one stays in the corner.", "info", undefined, { group: WATCH_TOAST });
+      }}
+    />
   );
 }
 

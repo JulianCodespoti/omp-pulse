@@ -11,9 +11,10 @@ const sourcePath = path => JSON.stringify(resolve(root, 'web/src', path));
 // App, navigation, React.lazy, draft owners and the durability barrier are real.
 // Transport/module downloads and the browser document-reload boundary are synthetic.
 const stubs = {
-  '../runtime/omp-session-controller': `export class OmpSessionController {
-    constructor(store) { this.store = store; this.notificationInbox = { start() {}, stop() {}, invalidate() {}, noteTap() {} }; } getStore() { return this.store; }
-    resume() {} dispose() {} async loadSessions() {} closeSession() {} fencePairingReplacement() {}
+  '../runtime/omp-session-controller': `const EMPTY_INBOX = { phase: 'ready', daemonId: null, items: [], pending: new Map(), canMutate: false };
+  export class OmpSessionController {
+    constructor(store) { this.store = store; this.notificationInbox = { subscribe: () => () => {}, getSnapshot: () => EMPTY_INBOX, view: () => ({ visible: [], unread: 0 }), start() {}, stop() {}, invalidate() {}, noteTap() {} }; } getStore() { return this.store; }
+    resume() {} dispose() {} async loadSessions() {} startSessionsPolling() {} stopSessionsPolling() {} closeSession() {} fencePairingReplacement() {}
     async openSession(path) { this.store.setState({sessionPath:path}); }
   }`,
   '../platform/service-worker': `export const registerServiceWorker=async()=>{},onOpenMessage=()=>()=>{},onInboxMessage=()=>()=>{};`,

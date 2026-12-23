@@ -37,6 +37,7 @@ import { mkdirSync, writeFileSync, utimesSync, mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
+import { currentFormat } from "../lib/session-file.mjs";
 
 
 import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
@@ -82,7 +83,6 @@ const filler = (n) =>
   ).join("\n\n");
 
 const entries = [
-  { type: "title", title: "Warm tail fixture" },
   { type: "session", id: "019ff400-0000-7000-0000-0000000000f1", cwd: `${SESSIONS}/${DIR}`, title: "Warm tail fixture" },
 ];
 for (let i = 1; i <= TURNS; i++) {
@@ -106,7 +106,7 @@ for (let i = 1; i <= TURNS; i++) {
 const dir = `${SESSIONS}/${DIR}`;
 mkdirSync(dir, { recursive: true });
 const fixture = `${dir}/${FILE}`;
-writeFileSync(fixture, entries.map((e) => JSON.stringify(e)).join("\n") + "\n");
+writeFileSync(fixture, currentFormat(entries).map((e) => JSON.stringify(e)).join("\n") + "\n");
 const when = new Date(Date.now() - 2 * 60 * 1000);
 utimesSync(fixture, when, when);
 
@@ -127,15 +127,16 @@ try {
   const pageErrors = [];
   page.on("pageerror", (e) => pageErrors.push(String(e)));
 
-  // Exercise the delayed HTTP fallback with a real socket that does not
-  // negotiate bundle history. Otherwise a fast bundle wins before the warm
-  // timer, and delaying /api/history proves nothing about cached painting.
+  // The first open is a real one: the socket brings the page. After it, exercise
+  // the delayed HTTP fallback with a socket that does not negotiate bundle
+  // history. Otherwise a fast bundle wins before the warm timer, and delaying
+  // /api/history proves nothing about cached painting.
   await page.evaluateOnNewDocument(() => {
     const NativeWebSocket = window.WebSocket;
     window.WebSocket = class extends NativeWebSocket {
       constructor(url, protocols) {
         const endpoint = new URL(url, location.href);
-        if (endpoint.pathname === "/ws") {
+        if (endpoint.pathname === "/ws" && localStorage.getItem("e2e-no-bundle")) {
           endpoint.searchParams.set("caps", (endpoint.searchParams.get("caps") || "")
             .split(",").filter((cap) => cap !== "bundle").join(","));
         }
@@ -254,10 +255,10 @@ try {
           rq.onerror = () => res(null);
         }),
     );
-  // Rewrite the cached tail so its (lastMessageId, count) cannot match the
-  // authoritative page: keep the three OLDEST messages and stamp a probe into
-  // one of them, so "the cache is on screen" is distinguishable from "the page
-  // is on screen" for the mismatching case.
+  // Rewrite the cached tail so the authoritative page has something to correct:
+  // keep three messages the page also has, without the ones after them, and
+  // stamp a probe into one, so "the cache is on screen" is distinguishable from
+  // "the page is on screen".
   const staleCache = (probe) =>
     page.evaluate(
       (p) =>
@@ -268,8 +269,12 @@ try {
             const rd = db.transaction("history", "readonly").objectStore("history").getAll();
             rd.onsuccess = () => {
               const rec = rd.result[0];
-              if (!rec || rec.messages.length < 5) return res(null);
-              rec.messages = rec.messages.slice(0, 3);
+              const { messages, place } = rec ?? {};
+              if (!(messages?.length >= 15)) return res(null);
+              const first = messages.length - 12, line = (draws) => place.lines.findIndex((other) => other.draws === draws);
+              rec.messages = messages.slice(first, first + 3);
+              place.lines = place.lines.slice(line(first), line(first + 2) + 1).map((other) => ({ ...other, draws: other.draws === undefined ? undefined : other.draws - first }));
+              place.lines[0].at = place.from;
               rec.messages[0] = { ...rec.messages[0], text: p, parts: [{ kind: "text", text: p }] };
               const wr = db.transaction("history", "readwrite").objectStore("history").put(rec);
               wr.onsuccess = () => res(rec.messages.length);
@@ -288,9 +293,11 @@ try {
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
   await sleep(500);
 
-  // No cached history exists on the first open. The HTTP fallback must paint
-  // the authoritative page and persist it for the following warm openings.
+  // No cached history exists on the first open. The page the socket brings must
+  // be painted, without waiting for the HTTP fallback (1.5 s), and be persisted
+  // for the following warm openings.
   const coldPaint = await timeToPaint(20000);
+  await page.evaluate(() => localStorage.setItem("e2e-no-bundle", "1"));
   await page.waitForSelector("[data-testid='jump-next']", { timeout: 20000 });
   for (let i = 0; i < 200 && earlierResponses === 0; i++) await sleep(100);
   await sleep(1500); // let saveTail land
@@ -298,12 +305,13 @@ try {
   const authoritativeRows = await rendered();
   check(
     "cold open paints the authoritative page",
-    authoritativeRows > 0 && coldPaint < 5000,
+    authoritativeRows > 0 && coldPaint < 1500,
     `${authoritativeRows} rows in ${coldPaint}ms`,
   );
   const cached = await readCache();
   check("prefetch reads the cursor without adding offscreen rows",
-    earlierResponses === 1 && authoritativeRows === 20,
+    // omp's own line about the visit can be among the page's 20.
+    earlierResponses === 1 && authoritativeRows > 15 && authoritativeRows <= 20,
     `${earlierResponses} backward reads, ${authoritativeRows} rows`);
   check("the open wrote a cached tail", !!cached && cached.count > 0, `cache=${JSON.stringify(cached)}`);
 
@@ -315,7 +323,7 @@ try {
   const warmPaint = await timeToPaint(20000);
   check(
     "the cached tail paints while the page is still in flight",
-    warmPaint < 900 && tailResponses === resBefore,
+    warmPaint < 400 && tailResponses === resBefore,
     `paint=${warmPaint}ms, page already back=${tailResponses !== resBefore}`,
   );
   // Park the reader mid-list and let layout settle BEFORE the page lands, so
@@ -385,7 +393,7 @@ try {
   const probeOnPaint = await hasProbe(PROBE);
   check(
     "the stale tail paints warm too",
-    stalePaint < 900 && staleRows === 3 && probeOnPaint,
+    stalePaint < 400 && staleRows === 3 && probeOnPaint,
     `paint=${stalePaint}ms with ${staleRows} rows, probe=${probeOnPaint}`,
   );
   for (let i = 0; i < 300 && tailResponses === resBeforeStale; i++) await sleep(50);
@@ -393,14 +401,14 @@ try {
   historyDelayMs = 0;
   let staleAfterRows = 0;
   let probeAfter = true;
-  for (let i = 0; i < 50 && (probeAfter || staleAfterRows !== authoritativeRows); i++) {
+  for (let i = 0; i < 50 && (probeAfter || staleAfterRows <= staleRows); i++) {
     await sleep(200);
     staleAfterRows = await rendered();
     probeAfter = await hasProbe(PROBE);
   }
   check(
     "a mismatching tail converges on the authoritative window",
-    !probeAfter && staleAfterRows === authoritativeRows,
+    !probeAfter && staleAfterRows > staleRows && (await hasProbe(`WARM TURN ${TURNS}`)),
     `probe still present=${probeAfter}, ${staleRows} -> ${staleAfterRows} rows (cold open: ${authoritativeRows})`,
   );
 

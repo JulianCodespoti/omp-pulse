@@ -46,15 +46,15 @@ const code = await bundleDomFixture(`
     controller() {
       const path = '/synthetic/send-mode-' + (++seq), store = createOmpStore(), bodies = [];
       store.getState().beginSession(path);
-      const controller = Object.assign(Object.create(OmpSessionController.prototype), {
-        queueNamespace: namespace, activeSession: path, generation: 1, store, recordSuccess() {},
-        ensureReceiptProtocol: async () => {},
-        request: async (route, init) => {
-          if (route !== '/api/prompt') throw new Error('unexpected route ' + route);
-          bodies.push(JSON.parse(init.body));
-          throw new Error('synthetic transport stop');
-        },
-      });
+      const controller = new OmpSessionController(store, 'synthetic-send-modes', 'http://synthetic.invalid');
+      controller.upkeep.stopOfflineTicker();
+      Object.assign(controller.chat, { path, generation: 1 });
+      controller.version.ensureReceiptProtocol = async () => {};
+      controller.http.request = async (route, init) => {
+        if (route !== '/api/prompt') throw new Error('unexpected route ' + route);
+        bodies.push(JSON.parse(init.body));
+        throw new Error('synthetic transport stop');
+      };
       return { controller, store, path, bodies };
     },
     unmountAll() { for (const r of mounted.splice(0)) r.unmount(); },
@@ -323,8 +323,8 @@ test('Retry re-sends the failed prompt with its image once, or refuses without t
   const { f } = await fixture(t);
   const { controller, bodies, path } = f.controller();
   const photo = { kind: 'image', src: 'data:image/png;base64,c3ludGhldGlj', mimeType: 'image/png' };
-  const handed = [], send = controller.sendPrompt;
-  controller.sendPrompt = function (text, images, ...rest) { handed.push(JSON.stringify(images)); return send.call(this, text, images, ...rest); };
+  const handed = [], send = controller.sends.sendPrompt;
+  controller.sends.sendPrompt = function (text, images, ...rest) { handed.push(JSON.stringify(images)); return send.call(this, text, images, ...rest); };
   await f.act(async () => { await controller.retryFailedTurn(user('u1', 'describe this', { parts: [{ kind: 'text', text: 'describe this' }, photo] }), path); });
   assert.deepEqual(handed, [JSON.stringify([{ data: 'c3ludGhldGlj', mimeType: 'image/png' }])]);
   assert.equal(bodies.length, 1);

@@ -9,6 +9,7 @@ import {
   unreadCount,
   unreadForChat,
   repliesSeenInChat,
+  toCheck,
   visibleInbox,
   withAckState,
 } from '../src/domain/notification-inbox.ts';
@@ -73,4 +74,24 @@ test('a finished reply is never a chat row; it is read when the chat is seen, a 
   assert.deepEqual(unreadForChat(visible, '/a').map((n) => n.notificationId), ['d1-2']);
   assert.deepEqual(repliesSeenInChat(visible, '/a').map((n) => n.notificationId), ['d1-1']);
   assert.deepEqual(repliesSeenInChat(visible, null), []);
+});
+
+test('finished work is listed newest first until it is approved, read or not', () => {
+  const NONE = new Map();
+  const items = [
+    item(1),
+    item(2, { toCheck: true, sessionPath: '/b' }),
+    item(3, { toCheck: true }),
+    item(4, { kind: 'needs_input', reqId: 1, toCheck: false }),
+    item(5, { sessionPath: '/c' }),
+  ];
+  const ids = (list) => list.map((entry) => entry.notificationId);
+  assert.deepEqual(ids(toCheck(items, NONE, new Set())), ['d1-3', 'd1-2']);
+  // Read and swiped away are not approval.
+  assert.deepEqual(ids(toCheck(items.map((entry) => ({ ...entry, read: true, dismissed: true })), NONE, new Set())), ['d1-3', 'd1-2']);
+  assert.deepEqual(ids(toCheck(items, new Map([['d1-3', 'checked']]), new Set())), ['d1-2']);
+  assert.deepEqual(ids(toCheck(items, NONE, new Set(['d1-3']))), ['d1-2']);
+  // An older computer says nothing of it.
+  assert.deepEqual(toCheck([item(9)], NONE, new Set()), []);
+  assert.equal(parseInboxSnapshot({ daemonId: 'd1', cursor: 'c', notifications: [wire(1)] }).notifications[0].toCheck, false);
 });

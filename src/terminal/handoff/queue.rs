@@ -1,13 +1,13 @@
 //! Bounded desktop handoffs that outlive the HTTP request, not the daemon.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::sync::watch;
 
 use super::{Opened, Refusal, open_on_laptop, refusal};
+use crate::omp::child::Chat;
 use crate::server::http::AppState;
 
 const MAX_QUEUED: usize = 32;
@@ -57,8 +57,8 @@ impl DesktopHandoffs {
 
 /// Join a pending request for this session, or enqueue one. A disconnected
 /// phone does not cancel a move it already requested.
-pub(crate) async fn request(state: &Arc<AppState>, session: String, cwd: PathBuf) -> Progress {
-    let mut rx = match enqueue(state, session, cwd) {
+pub(crate) async fn request(state: &Arc<AppState>, session: String) -> Progress {
+    let mut rx = match enqueue(state, session) {
         Ok(rx) => rx,
         Err(error) => return Progress::Finished(Instant::now(), Err(error)),
     };
@@ -77,11 +77,7 @@ pub(crate) async fn request(state: &Arc<AppState>, session: String, cwd: PathBuf
     }
 }
 
-fn enqueue(
-    state: &Arc<AppState>,
-    session: String,
-    cwd: PathBuf,
-) -> Result<watch::Receiver<Progress>, Refusal> {
+fn enqueue(state: &Arc<AppState>, session: String) -> Result<watch::Receiver<Progress>, Refusal> {
     let mut requests = state
         .desktop_handoffs
         .0
@@ -114,7 +110,7 @@ fn enqueue(
     drop(requests);
     let state = Arc::clone(state);
     tokio::spawn(async move {
-        let result = move_when_idle(&state, &session, &cwd, &tx).await;
+        let result = move_when_idle(&state, &session, &tx).await;
         tx.send_replace(Progress::Finished(Instant::now(), result));
     });
     Ok(rx)
@@ -123,12 +119,13 @@ fn enqueue(
 async fn move_when_idle(
     state: &Arc<AppState>,
     session: &str,
-    cwd: &std::path::Path,
     tx: &watch::Sender<Progress>,
 ) -> Result<Opened, Refusal> {
     let deadline = tokio::time::Instant::now() + WAIT_LIMIT;
     loop {
-        match open_on_laptop(state, session, cwd).await {
+        // Anew each time: the turn it waits for may have gone on in a copy.
+        let chat = Chat::act(&state.children, session).await;
+        match open_on_laptop(state, &chat).await {
             Err(error) if error.code == "turn_running" => {
                 tx.send_if_modified(|current| {
                     if matches!(current, Progress::Opening) {
@@ -151,7 +148,8 @@ async fn move_when_idle(
             }
             // Retry ownership only when something can change. While waiting,
             // do not hold the handoff lock or repeatedly probe terminals.
-            if !state.children.handoff_busy(session) {
+            let working = state.children.working_file(&chat);
+            if !state.children.handoff_busy(&working) {
                 break;
             }
         }

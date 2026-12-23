@@ -19,6 +19,7 @@ import {createElement as h, act, StrictMode} from ${JSON.stringify(require.resol
 import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
 import {App} from ${JSON.stringify(resolve(root, 'web/src/app/App.tsx'))};
 import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-session-controller.ts'))};
+import {DurableSends} from ${JSON.stringify(resolve(root, 'web/src/runtime/durable-sends.ts'))};
 import * as queue from ${JSON.stringify(resolve(root, 'web/src/runtime/offline-queue.ts'))};
 import {recoverDraft} from ${JSON.stringify(resolve(root, 'web/src/app/composer/use-draft.ts'))};
 import {handleNativeBack} from ${JSON.stringify(resolve(root, 'web/src/platform/native-back.ts'))};
@@ -26,7 +27,14 @@ import {registerServiceWorker} from ${JSON.stringify(resolve(root, 'web/src/plat
 import {openSettingsPage,closeSettings,openSwitcher,openNewSession} from ${JSON.stringify(resolve(root,'web/src/app/nav/panels.ts'))};
 import {clearPairingToken} from ${JSON.stringify(resolve(root,'web/src/platform/browser-storage.ts'))};
 const controllers=[], calls=[];
-for (const method of ['bindVisibility','loadSessions','startSessionsPolling','stopSessionsPolling','openSession','dispose']) {
+// StrictMode builds a controller and throws it away before any method below runs,
+// yet it holds timers the sweep has to end. Its constructor counts its outbox.
+const syncQueuedCount=DurableSends.prototype.syncQueuedCount;
+DurableSends.prototype.syncQueuedCount=function() {
+  if(!controllers.includes(this.sender))controllers.push(this.sender);
+  return syncQueuedCount.call(this);
+};
+for (const method of ['resume','loadSessions','startSessionsPolling','stopSessionsPolling','openSession','dispose']) {
   const original=OmpSessionController.prototype[method];
   OmpSessionController.prototype[method]=function(...args) {
     if(!controllers.includes(this))controllers.push(this);
@@ -54,7 +62,7 @@ window.fixture={act,controllers,calls,queue,recoverDraft,openSettingsPage,closeS
       }`;
   },
   transform(source, id) {
-    if (id.endsWith('/omp-session-controller.ts') || id.endsWith('/service-worker.ts') || id.endsWith('/SettingsScreen.tsx')) {
+    if (id.endsWith('/server-version.ts') || id.endsWith('/service-worker.ts') || id.endsWith('/SettingsScreen.tsx')) {
       return source.replaceAll('import.meta', JSON.stringify({env:{VITE_PROTOCOL_VERSION:3,VITE_RELEASE_ID:'synthetic-cold-link'}}));
     }
   },
@@ -218,12 +226,13 @@ async function runColdBoot(strict, options={}) {
       const batch=[...frames.entries()];
       await act(()=>{for(const [id,callback] of batch)if(frames.delete(id))callback(w.performance.now())});
     },
-    controller(){return f.controllers.find(c=>!c.disposed)??f.controllers[0]},
+    controller(){return f.controllers.find(c=>!c.chat.disposed)??f.controllers[0]},
     hash(path){w.history.replaceState(null,'','#s='+encodeURIComponent(path));w.dispatchEvent(new w.HashChangeEvent('hashchange'))},
     notify(path){for(const fn of swHandlers)fn({data:{type:'omp-open',sessionPath:path,kind:'message'}})},
     pop(){w.dispatchEvent(new w.PopStateEvent('popstate',{state:null}))},
     unmountSync(){if(!unmounted){mounted.unmount();unmounted=true}},
-    counts(){return {list:sockets.filter(s=>s.path==='/ws/sessions').length,chat:sockets.filter(s=>s.path==='/ws').length,opens:f.calls.filter(c=>c.method==='openSession').map(c=>c.args[0]),pushes:historyPushes.length}},
+    // Every screen shares one listing socket, held for as long as the app is paired and on screen.
+    counts(){return {list:sockets.filter(s=>s.path==='/ws/sessions'&&s.readyState<2).length,chat:sockets.filter(s=>s.path==='/ws').length,opens:f.calls.filter(c=>c.method==='openSession').map(c=>c.args[0]),pushes:historyPushes.length}},
   };
   try {
     await options.prepare?.(controls);
@@ -240,7 +249,7 @@ async function runColdBoot(strict, options={}) {
     const current=controls.controller();
     const beforeCleanup={
       strict,target:TARGET,scenario,fixtureConditions:{answerOpen:false,laptopAsk:false,bridge:false},
-      listConstructors:list.length,chatConstructors:chat.length,openSessionInvocations:opens.length,
+      listConstructors:list.length,liveLists:list.filter(s=>s.readyState<2).length,chatConstructors:chat.length,openSessionInvocations:opens.length,
       actualOpenPaths:opens.map(c=>c.args[0]),historyPushes:historyPushes.length,historyState:w.history.state,
       currentSession:current?.getStore().getState().sessionPath??null,
       currentListing:current?.getStore().getState().sessions??[],
@@ -274,24 +283,23 @@ for(const strict of [false,true])test(`cold deep-link boot avoids transient sess
   assert.equal(result.chatConstructors,1,'one actual chat socket');
   assert.equal(result.historyPushes,1,'one boot history push');
   assert.equal(result.currentSession,TARGET,'actual controller owns boot target');
-  assert.deepEqual(result.currentListing,[],'no laptop/bridge listing enables legitimate chat polling');
+  assert.deepEqual(result.currentListing,[],'nothing to list');
   assert.ok(result.chatScreen||result.conversationLoading,'chat route or existing loading surface is rendered');
-  assert.ok(result.listSocketStates.every(s=>s.closeCalls.some(c=>c.readyState===0)),'every observed boot list socket closed while CONNECTING');
-  if(!strict&&result.listConstructors>0)assert.equal(result.listConstructors,1,'ordinary baseline has exactly one transient list socket');
-  assert.equal(result.listConstructors,0,'known ordinary boot route must construct zero transient sessions-list sockets');
+  assert.equal(result.liveLists,1,'one listing socket for the whole app');
+  // StrictMode disposes the controller between its two effect setups.
+  assert.equal(result.listConstructors,strict?2:1,'none is opened only to be closed');
 });
 
 // QA D-B2: StrictMode runs App's controller.dispose() cleanup between its two
-// effect setups. A chat booted from a link never starts list polling, so the
-// listing must still be fetched over HTTP (no list socket) and installed, or
-// the switcher, header title and palette have nothing to show.
+// effect setups. The listing must still be fetched and installed, or the
+// switcher, header title and palette have nothing to show.
 for(const strict of [false,true])test(`cold deep-link boot loads the session listing (StrictMode=${strict})`,{timeout:10_000},async()=>{
   const row={path:TARGET,id:'boot-target',title:'Boot target',cwd:'/synthetic/boot scope',activeAt:Date.now()};
   const result=await runColdBoot(strict,{listing:[row]});
   assert.deepEqual(result.unexpectedAfterCleanup,[]);
   assert.ok(result.requests.some(r=>r.method==='GET'&&r.path==='/api/sessions'),'the listing was requested');
   assert.deepEqual(result.currentListing.map(s=>s.path),[TARGET],'the listing reached the store');
-  assert.equal(result.listConstructors,0,'still no transient sessions-list socket');
+  assert.equal(result.liveLists,1);
 });
 
 function safety(result){
@@ -301,13 +309,13 @@ function safety(result){
   assert.equal(result.cleanup.afterControllerSweep.activeSockets,0);
 }
 function onlyBoot(result){
-  safety(result);assert.equal(result.listConstructors,0);assert.equal(result.chatConstructors,1);
+  safety(result);assert.equal(result.liveLists,1);assert.equal(result.chatConstructors,1);
   assert.deepEqual(result.actualOpenPaths,[TARGET]);assert.equal(result.historyPushes,1);
 }
 
 for(const strict of [false,true])test(`unmount before the boot microtask never opens (StrictMode=${strict})`,{timeout:10_000},async()=>{
   const result=await runColdBoot(strict,{beforeBoot:c=>c.unmountSync()});safety(result);
-  assert.equal(result.listConstructors,0);assert.equal(result.chatConstructors,0);assert.equal(result.openSessionInvocations,0);assert.equal(result.historyPushes,0);
+  assert.equal(result.liveLists,0);assert.equal(result.chatConstructors,0);assert.equal(result.openSessionInvocations,0);assert.equal(result.historyPushes,0);
 });
 
 for(const event of ['hash','back','native-back','notification'])test(`newer ${event} before boot consumption retires the captured target`,{timeout:10_000},async()=>{
@@ -333,18 +341,17 @@ test('warm notification tap on an open chat replaces its history entry',{timeout
   assert.equal(result.currentSession,OTHER);
 });
 
-// Home is the new-chat screen, not a list: the listing arrives over HTTP and
-// nothing subscribes to the list socket until the drawer or All chats needs it.
+// Home is the new-chat screen, not a list, but its "Continue" follows the listing.
 for(const hash of ['', '#s='])test(`ordinary boot lands on home, not a list or a chat, for ${hash||'no fragment'}`,{timeout:10_000},async()=>{
   const result=await runColdBoot(false,{hash});safety(result);
-  assert.equal(result.listConstructors,0);assert.equal(result.chatConstructors,0);assert.equal(result.openSessionInvocations,0);
+  assert.equal(result.liveLists,1);assert.equal(result.chatConstructors,0);assert.equal(result.openSessionInvocations,0);
   assert.match(result.text,/What should we work on\?/);assert.equal(result.chatScreen,false);
   assert.equal(result.requests.some(r=>r.path==='/api/sessions'),true,'the launch decision reads the listing over HTTP');
 });
 
-test('StrictMode ordinary boot keeps no list subscription', {timeout:10_000},async()=>{
-  const result=await runColdBoot(true,{hash:'',scenario:c=>({liveLists:c.sockets.filter(s=>s.path==='/ws/sessions'&&s.readyState<2).length})});safety(result);
-  assert.equal(result.scenario.liveLists,0);assert.equal(result.chatConstructors,0);
+test('StrictMode ordinary boot keeps one list subscription', {timeout:10_000},async()=>{
+  const result=await runColdBoot(true,{hash:''});safety(result);
+  assert.equal(result.liveLists,1);assert.equal(result.chatConstructors,0);
 });
 
 // Launch rule (domain/launch-target.ts): the most recent chat opens when it is
@@ -457,7 +464,7 @@ for (const strict of [false, true]) for (const event of ['hash', 'notification']
     safety(result);
     assert.deepEqual(result.actualOpenPaths,[OTHER]);
     assert.equal(result.currentSession,OTHER);
-    assert.equal(result.listConstructors,0);
+    assert.equal(result.liveLists,1);
     assert.equal(result.historyPushes,1);
   });
 }
@@ -470,7 +477,7 @@ test('handoff failure and retry retain only the latest notification', {timeout:1
     await c.act(()=>[...c.w.document.querySelectorAll('button')].find(b=>b.textContent.includes('Try again')).click());
     await c.act(()=>c.tokenAttempts[1].resolve({ok:true}));
   }});
-  safety(result);assert.deepEqual(result.actualOpenPaths,[TARGET]);assert.equal(result.listConstructors,0);
+  safety(result);assert.deepEqual(result.actualOpenPaths,[TARGET]);assert.equal(result.liveLists,1);
 });
 
 test('Back while handoff waits cancels a newly received notification', {timeout:10_000}, async()=>{
@@ -478,12 +485,12 @@ test('Back while handoff waits cancels a newly received notification', {timeout:
     await c.act(()=>c.hash(OTHER));await c.act(()=>c.pop());
     await c.act(()=>c.tokenAttempts[0].resolve({ok:true}));
   }});
-  safety(result);assert.deepEqual(result.actualOpenPaths,[]);assert.equal(result.listConstructors,0);
+  safety(result);assert.deepEqual(result.actualOpenPaths,[]);assert.equal(result.liveLists,1);
 });
 
 test('readiness withdrawal and rejected credential cannot let the old token open', {timeout:10_000},async()=>{
   const result=await runColdBoot(false,{native:true,holdPaths:['/api/sessions'],scenario:async c=>{
-    await c.act(()=>{void c.controller().request('/api/sessions').catch(()=>undefined)});
+    await c.act(()=>{void c.controller().http.request('/api/sessions').catch(()=>undefined)});
     await c.act(()=>c.deferredFetches.find(row=>row.path==='/api/sessions').resolve(401));
     await c.act(()=>c.tokenAttempts[0].resolve({ok:true}));
   }});safety(result);assert.equal(result.storedToken === null, true);assert.match(result.text,/Connect to your computer/);assert.equal(result.chatConstructors,0);assert.equal(result.openSessionInvocations,0);
@@ -508,32 +515,33 @@ test('warm A to B keeps B current after retired A callbacks', {timeout:10_000},a
   }});safety(result);assert.deepEqual(result.actualOpenPaths,[TARGET,OTHER]);assert.equal(result.currentSession,OTHER);assert.equal(result.scenario.error === null, true);
 });
 
-test('genuine list interruption still closes CONNECTING and fences retired callbacks', {timeout:10_000},async()=>{
+test('losing the pairing closes a CONNECTING list socket and fences its callbacks', {timeout:10_000},async()=>{
   const result=await runColdBoot(false,{hash:'',scenario:async c=>{
-    await c.act(()=>c.f.openSwitcher());await c.settle();
     const old=c.sockets[0],lateOpen=old.onopen,lateMessage=old.onmessage,lateClose=old.onclose;
-    await c.act(()=>c.hash(TARGET));assert.equal(old.closeCalls[0].readyState,0);
+    await c.act(()=>{c.f.clearPairingToken();c.controller().getStore().getState().setAuthRejected(true)});await c.settle();
+    assert.equal(old.closeCalls[0].readyState,0);
     const before=c.sockets.length;await c.act(()=>{lateOpen?.({});lateMessage?.({data:JSON.stringify({type:'sessions'})});lateClose?.({})});
     assert.equal(c.sockets.length,before);return {syntheticWireErrorRecorded:c.events.some(e=>e.kind==='synthetic-pre-open-close-error'&&e.id===old.id)};
-  }});safety(result);assert.equal(result.listConstructors,1);assert.equal(result.chatConstructors,1);assert.equal(result.scenario.syntheticWireErrorRecorded,true);
+  }});safety(result);assert.equal(result.listConstructors,1);assert.equal(result.liveLists,0);assert.equal(result.scenario.syntheticWireErrorRecorded,true);
 });
 
 test('current list handshake failure remains recorded and schedules existing recovery', {timeout:10_000},async()=>{
   const result=await runColdBoot(false,{hash:'',scenario:async c=>{
-    await c.act(()=>c.f.openSwitcher());await c.settle();
     const socket=c.sockets[0];await c.act(()=>{c.events.push({kind:'injected-current-wire-error',id:socket.id});socket.onerror?.({type:'error'})});
     return {recorded:c.events.some(e=>e.kind==='injected-current-wire-error'),reconnectScheduled:[...c.timers.values()].some(t=>t.delay===1000)};
   }});safety(result);assert.deepEqual(result.scenario,{recorded:true,reconnectScheduled:true});
 });
 
-test('bridged chat retains its intentional listing subscription', {timeout:10_000},async()=>{
-  const result=await runColdBoot(false,{listing:[{path:TARGET,title:'Synthetic bridged session',bridge:true,status:'idle'}]});safety(result);
-  assert.equal(result.chatConstructors,1);assert.equal(result.listConstructors,1);assert.deepEqual(result.actualOpenPaths,[TARGET]);
+test('opening and closing the drawer over a chat keeps the one listing socket', {timeout:10_000},async()=>{
+  const result=await runColdBoot(false,{listing:[{path:TARGET,title:'Synthetic bridged session',bridge:true,status:'idle'}],scenario:async c=>{
+    await c.act(()=>c.f.openSwitcher());await c.settle();await c.act(()=>c.hash(OTHER));await c.settle();
+  }});safety(result);
+  assert.equal(result.listConstructors,1);assert.equal(result.liveLists,1);
 });
 
 test('unresolved HTTP and history do not delay the chat route or change its fallback deadline', {timeout:10_000},async()=>{
   const result=await runColdBoot(false,{holdPaths:['/api/sessions','/api/history'],scenario:async c=>{
-    assert.ok(c.w.document.querySelector('[data-screen="chat"]'));assert.equal(c.counts().list,0);
+    assert.ok(c.w.document.querySelector('[data-screen="chat"]'));
     // App also idles a 1500 ms screen-prefetch timer; pick the controller's history fallback.
     const historyTimer=[...c.timers.entries()].find(([,t])=>t.delay===1500&&String(t.callback).includes('startInitialHistoryFallback'));
     assert.ok(historyTimer,'existing 1500 ms bundle fallback timer');
@@ -542,9 +550,9 @@ test('unresolved HTTP and history do not delay the chat route or change its fall
   }});onlyBoot(result);
 });
 
-test('held lazy chunk shows the existing loading surface without a list subscription', {timeout:10_000},async()=>{
+test('held lazy chunk shows the existing loading surface', {timeout:10_000},async()=>{
   const result=await runColdBoot(false,{holdChatChunk:true,scenario:async c=>{
-    assert.ok(c.w.document.querySelector('[aria-label="Loading conversation"]'));assert.equal(c.counts().list,0);assert.equal(c.counts().opens.length,1);
+    assert.ok(c.w.document.querySelector('[aria-label="Loading conversation"]'));assert.equal(c.counts().opens.length,1);
     await c.act(()=>c.w.releaseChatChunk());
   }});onlyBoot(result);assert.equal(result.chatScreen,true);
 });
@@ -590,17 +598,17 @@ for(const strict of [false,true])test(`eligible queued boot is retired by explic
     queuedBeforeRejection=c.events.filter(e=>e.kind==='eligible-boot-callback-queued').length;
     assert.equal(queuedBeforeRejection,strict?2:1,'actual eligible boot effect queued before rejection');
     assert.equal(c.events.filter(e=>e.kind==='eligible-boot-callback-invoked').length,0,'no boot callback has run');
-    assert.deepEqual(plain(c.counts()),{list:0,chat:0,opens:[],pushes:0},'eligible callback remains pending');
+    assert.deepEqual(plain(c.counts()),{list:1,chat:0,opens:[],pushes:0},'eligible callback remains pending');
     retiredIndex=c.f.calls.filter(x=>x.method==='loadSessions').at(-1).controller;
     retired=c.f.controllers[retiredIndex];disposeCount=c.f.calls.filter(x=>x.method==='dispose'&&x.controller===retiredIndex).length;
     c.events.push({kind:'explicit-credential-removal',controller:retiredIndex});
     c.f.clearPairingToken();
     retired.getStore().getState().setAuthRejected(true);
   },scenario:c=>{
-    assert.equal(retired.disposed,true,'real replacement effect disposed old controller');
+    assert.equal(retired.chat.disposed,true,'real replacement effect disposed old controller');
     assert.ok(c.f.calls.filter(x=>x.method==='dispose'&&x.controller===retiredIndex).length>disposeCount,'replacement cleanup ran after injection');
-    assert.ok(c.f.controllers.some(x=>x!==retired&&x.token===''),'real tokenless replacement constructed');
-    return {queuedBeforeRejection,retiredIndex,retiredDisposed:retired.disposed,replacementTokenlessControllers:c.f.controllers.filter(x=>x!==retired&&x.token==='').length,invokedAfterRejection:c.events.filter(e=>e.kind==='eligible-boot-callback-invoked').length};
+    assert.ok(c.f.controllers.some(x=>x!==retired&&x.http.token===''),'real tokenless replacement constructed');
+    return {queuedBeforeRejection,retiredIndex,retiredDisposed:retired.chat.disposed,replacementTokenlessControllers:c.f.controllers.filter(x=>x!==retired&&x.http.token==='').length,invokedAfterRejection:c.events.filter(e=>e.kind==='eligible-boot-callback-invoked').length};
   }});
   t.diagnostic('COLD_LINK_QUEUED_RETIREMENT '+JSON.stringify(result));
   assert.deepEqual(result.unexpectedAfterCleanup,[]);
@@ -609,14 +617,14 @@ for(const strict of [false,true])test(`eligible queued boot is retired by explic
   assert.equal(result.cleanup.afterControllerSweep.activeSockets,0);
   assert.equal(result.storedToken === null, true);assert.match(result.text,/Connect to your computer/);
   assert.equal(result.scenario.invokedAfterRejection,queuedBeforeRejection,'queued callbacks ran after retirement');
-  assert.equal(result.listConstructors,0,'no list socket before or after replacement');
+  assert.equal(result.liveLists,0,'the list socket goes with the credential');
   assert.equal(result.chatConstructors,0,'no old chat socket from cancelled callback');
   assert.equal(result.openSessionInvocations,0,'no late old or new controller open');
   assert.equal(result.historyPushes,0,'no late history effect');
   assert.equal(result.currentSession === null, true);
 });
 
-for(const strict of [false,true])test(`re-pair after queued boot retirement has no transient list (StrictMode=${strict})`,{timeout:10_000},async t=>{
+for(const strict of [false,true])test(`re-pair after queued boot retirement lists again on one socket (StrictMode=${strict})`,{timeout:10_000},async t=>{
   let beforePair;
   const result=await runColdBoot(strict,{allowPair:true,hash:'#pair=SYNTHETIC&s='+encodeURIComponent(TARGET),beforeBoot:c=>{
     assert.equal(c.events.filter(e=>e.kind==='eligible-boot-callback-queued').length,strict?2:1);
@@ -636,7 +644,7 @@ for(const strict of [false,true])test(`re-pair after queued boot retirement has 
   assert.equal(result.promptAttempts,0);assert.equal(result.cleanup.afterControllerSweep.activeSockets,0);
   assert.equal(result.storedToken,'synthetic-token');
   assert.deepEqual(result.actualOpenPaths,[TARGET]);assert.equal(result.chatConstructors,1);assert.equal(result.historyPushes,1);
-  assert.equal(result.currentSession,TARGET);assert.equal(result.listConstructors,0,'still-pending boot route must not mount transient list after re-pair');
+  assert.equal(result.currentSession,TARGET);assert.equal(result.liveLists,1);
 });
 
 for(const strict of [false,true])for(const handled of ['consumed','Back-cancelled'])test(`re-pair never revives a ${handled} boot target (StrictMode=${strict})`,{timeout:10_000},async t=>{
@@ -646,11 +654,11 @@ for(const strict of [false,true])for(const handled of ['consumed','Back-cancelle
     c.f.controllers[actualIndex].getStore().getState().setAuthRejected(true);
   };
   const result=await runColdBoot(strict,{allowPair:true,hash:'#pair=SYNTHETIC&s='+encodeURIComponent(TARGET),beforeBoot:handled==='Back-cancelled'?c=>{c.pop();reject(c)}:undefined,scenario:async c=>{
-    if(handled==='consumed'){assert.deepEqual(plain(c.counts()),{list:0,chat:1,opens:[TARGET],pushes:1});await c.act(()=>reject(c));await c.settle()}
+    if(handled==='consumed'){assert.deepEqual(plain(c.counts()),{list:1,chat:1,opens:[TARGET],pushes:1});await c.act(()=>reject(c));await c.settle()}
     assert.equal(c.w.localStorage.getItem('omp-remote-token') === null, true);assert.match(c.w.document.body.textContent,/Connect to your computer/);
     const beforePair=plain(c.counts());
     await c.act(()=>c.w.document.querySelector('form').dispatchEvent(new c.w.Event('submit',{bubbles:true,cancelable:true})));
-    await c.settle();return {handled,beforePair,afterPair:plain(c.counts()),liveLists:c.sockets.filter(s=>s.path==='/ws/sessions'&&s.readyState<2).length};
+    await c.settle();return {handled,beforePair,afterPair:plain(c.counts())};
   }});
   t.diagnostic('COLD_LINK_NO_REVIVAL '+JSON.stringify(result));safety(result);
   assert.equal(result.storedToken,'synthetic-token');
@@ -659,7 +667,7 @@ for(const strict of [false,true])for(const handled of ['consumed','Back-cancelle
   assert.equal(result.scenario.afterPair.chat,result.scenario.beforePair.chat,'re-pair constructs no boot chat socket');
   assert.deepEqual(result.scenario.afterPair.opens,result.scenario.beforePair.opens,'re-pair does not reopen handled target');
   assert.equal(result.scenario.afterPair.pushes,result.scenario.beforePair.pushes,'re-pair does not push handled history');
-  assert.equal(result.scenario.liveLists,0,'re-pair lands on home: no list subscription, no revived chat');
+  assert.equal(result.scenario.beforePair.list,0);assert.equal(result.scenario.afterPair.list,1);
   assert.equal(result.currentSession === null, true);assert.equal(result.chatScreen,false);
 });
 

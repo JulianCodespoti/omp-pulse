@@ -81,6 +81,11 @@ impl CallLine {
         self.active.as_ref().is_some_and(|call| call.id == id)
     }
 
+    /// It holds this call, or held it last.
+    fn knows(&self, id: &str) -> bool {
+        self.holds(id) || self.ended.as_ref().is_some_and(|(ended, _)| ended == id)
+    }
+
     fn close(&mut self, id: &str, end: CallEnd) {
         if let Some(call) = self.active.as_mut().filter(|call| call.id == id) {
             call.closing.get_or_insert(end);
@@ -177,15 +182,17 @@ async fn hang_up(child: &Arc<Child>, id: &str, end: CallEnd) -> bool {
         }
         line.close(id, end.clone());
     }
-    // The Stop lane: ordinary commands wait while an earlier one is unanswered,
-    // and that one may be this call's own connect.
+    // A stop goes past an unanswered command, and that one may be this call's
+    // own connect. An omp that changed chats meanwhile is asked again.
+    let session = lock_poisoned(&child.session).clone();
+    let epoch = child.binding_epoch.load(Ordering::SeqCst);
     let stopped = ChildManager::dispatch_rpc(
         child,
         &format!("pulse-call:{id}:{}", now_ms()),
         "live_stop",
         json!({}),
         STOP_TIMEOUT,
-        RpcAccess::Operator,
+        RpcAccess::Stop(&session, epoch),
     )
     .await;
     if !matches!(stopped, Ok(_) | Err(DispatchError::Rejected(_)))
@@ -201,6 +208,17 @@ async fn hang_up(child: &Arc<Child>, id: &str, end: CallEnd) -> bool {
     }
     child.busy_may_have_changed();
     true
+}
+
+/// End an omp that will not end its call.
+fn stop_process(child: &Child) {
+    let mut gate = lock_poisoned(&child.gate);
+    if matches!(gate.phase, ChildPhase::Terminating | ChildPhase::Finished) {
+        return;
+    }
+    gate.phase = ChildPhase::Terminating;
+    let _ = term_proc(child);
+    child.gate_changed();
 }
 
 /// Watches one call until it is over.
@@ -228,20 +246,17 @@ async fn hold_line(child: Arc<Child>, id: String) {
         stops += 1;
         if stops >= MAX_STOPS {
             warn!("omp did not end a voice call; stopping its process");
-            retire_stalled_writer(&child);
+            stop_process(&child);
             return;
         }
     }
 }
 
 impl ChildManager {
-    /// Connect the phone's WebRTC offer to a call in this session. A call
+    /// Connect the phone's WebRTC offer to a call in this chat. A call
     /// already running there ends first: the newest device has the line.
-    pub async fn start_call(&self, session: &str, offer: &str) -> Result<Value, String> {
-        self.ensure_child(session).await?;
-        let child = self
-            .child(session)
-            .ok_or_else(|| "agent process not running".to_string())?;
+    pub async fn start_call(&self, chat: &Chat, offer: &str) -> Result<Value, String> {
+        let follow::Ready { child, session } = self.ensure_child(chat).await?;
         let previous = lock_poisoned(&child.call)
             .active
             .as_ref()
@@ -269,7 +284,7 @@ impl ChildManager {
         let connected = self
             .rpc_on_bound(
                 &child,
-                session,
+                &session,
                 "live_connect",
                 json!({ "sdpOffer": offer }),
                 CONNECT_TIMEOUT,
@@ -296,16 +311,28 @@ impl ChildManager {
         }
     }
 
+    /// The child with this call. Looked up by the call, because omp can carry
+    /// the chat on in another file while people talk, and the phone then still
+    /// renews under the old one: its call was hung up as lost.
+    fn on_call(&self, session: &str, id: &str) -> Option<Arc<Child>> {
+        // Its own statement: the lock must be free again before `child` takes it.
+        let holder = lock_poisoned(&self.children)
+            .values()
+            .find(|c| c.alive.load(Ordering::SeqCst) && lock_poisoned(&c.call).knows(id))
+            .map(Arc::clone);
+        holder.or_else(|| self.child(session))
+    }
+
     /// Keep a call alive and read its state. Never starts a child.
     pub fn renew_call(&self, session: &str, id: &str) -> Value {
-        match self.child(session) {
+        match self.on_call(session, id) {
             Some(child) => lock_poisoned(&child.call).renew(id, now_ms()),
             None => json!({ "active": false, "reason": "lost" }),
         }
     }
 
     pub async fn end_call(&self, session: &str, id: &str) {
-        if let Some(child) = self.child(session) {
+        if let Some(child) = self.on_call(session, id) {
             // An unconfirmed hang-up stays marked, and `hold_line` repeats it.
             hang_up(&child, id, CallEnd::Ended).await;
         }
@@ -394,11 +421,10 @@ mod tests {
             "connect",
             "live_connect",
             json!({}),
-            CONNECT_TIMEOUT,
+            Duration::from_millis(50),
             RpcAccess::Bound(&session, 1),
         );
-        let abandoned = tokio::time::timeout(Duration::from_millis(50), connect).await;
-        assert!(abandoned.is_err());
+        assert!(matches!(connect.await, Err(DispatchError::Unconfirmed(_))));
         assert!(!lock_poisoned(&child.gate).ordinary_ready());
         let stop = hang_up(&child, "a", CallEnd::Lost);
         tokio::pin!(stop);
@@ -416,6 +442,17 @@ mod tests {
         answer.tx.send(Ok(Value::Null)).unwrap();
         assert!(stop.await);
         assert_eq!(lock_poisoned(&child.call).renew("a", 2)["reason"], "lost");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_call_goes_on_when_omp_carries_the_chat_on_in_another_file() {
+        let manager = super::super::tests::fixture_manager();
+        let child = super::super::tests::stand_in_child();
+        assert!(lock_poisoned(&child.call).reserve("a", now_ms()));
+        lock_poisoned(&manager.children).insert("/copy.jsonl".to_string(), child);
+        assert_eq!(manager.renew_call("/original.jsonl", "a")["active"], true);
+        assert_eq!(manager.renew_call("/original.jsonl", "b")["reason"], "lost");
     }
 
     #[cfg(unix)]

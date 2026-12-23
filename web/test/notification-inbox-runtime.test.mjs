@@ -5,6 +5,7 @@ import { importBundled } from './support/bundle-module.mjs';
 
 const { NotificationInbox } = await importBundled('web/src/runtime/notification-inbox.ts');
 const { INBOX_ACK_BATCH } = await importBundled('web/src/domain/notification-inbox.ts');
+const { closeSettledNotifications } = await importBundled('web/src/platform/service-worker.ts');
 
 const wire = (n, extra = {}) => ({
   daemonId: 'd1', notificationId: `d1-${n}`, kind: 'agent_end', title: 'omp', body: `reply ${n}`,
@@ -182,6 +183,51 @@ test('concurrent invalidations coalesce into one follow-up read', async () => {
   assert.equal(h.calls.list, 2);
 });
 
+test('told how far the inbox goes, it is read only when that is news', async () => {
+  const h = harness();
+  h.inbox.changed('d1', 'c');
+  await h.inbox.refresh();
+  const { list } = h.calls;
+  h.inbox.changed('d1', 'c');
+  assert.equal(h.calls.list, list, 'the greeting of a new connection names what is held already');
+  h.inbox.changed('d1', 'd');
+  await h.inbox.refresh();
+  assert.ok(h.calls.list > list);
+  h.state.listError = new TypeError('offline');
+  await h.inbox.refresh();
+  const offline = h.calls.list;
+  h.inbox.changed('d1', 'c');
+  assert.equal(h.calls.list, offline + 1, 'a list that could not be read is read again whatever it held');
+});
+
+test('the background poll rests while changes are pushed, except for what is still owed', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  globalThis.document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} };
+  globalThis.window = { addEventListener() {}, removeEventListener() {}, setTimeout, clearTimeout };
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  let pushed = true, reads = 0, failing = false;
+  const inbox = new NotificationInbox({
+    api: { list: async () => { reads++; return snapshot([wire(1)]); }, ack: async () => { if (failing) throw new TypeError('offline'); }, role: async () => 'control' },
+    pollMs: 1000, isPushed: () => pushed,
+  });
+  const tick = async () => { t.mock.timers.tick(1000); for (let i = 0; i < 20; i++) await Promise.resolve(); };
+  inbox.start();
+  await inbox.refresh();
+  const started = reads;
+  await tick();
+  assert.equal(reads, started);
+  pushed = false;
+  await tick();
+  assert.equal(reads, started + 1, 'the socket is down');
+  pushed = true;
+  failing = true;
+  inbox.markRead(['d1-1']);
+  await inbox.flush();
+  await tick();
+  assert.equal(reads, started + 2, 'an acknowledgement is still owed');
+  inbox.stop();
+});
+
 test('clearing local state forgets the list and its owed changes', async () => {
   const storage = memoryStorage();
   const h = harness({ storage });
@@ -192,4 +238,64 @@ test('clearing local state forgets the list and its owed changes', async () => {
   h.inbox.clearLocal();
   assert.deepEqual(h.ids(), []);
   assert.equal(storage.saved, null);
+});
+
+// An iPhone is not told what was read elsewhere, and any phone can have been
+// away for too long. That stayed until it was swiped away. So did a note of the
+// worker when it was stopped before it had closed it.
+test('opening the app takes down what was settled while it was closed', async (t) => {
+  const up = (id, daemonId = 'd1') => ({ data: { daemonId, notificationId: id }, close() { this.closed = true; } });
+  const note = { tag: 'omp-pulse-quiet', data: {}, close() { this.closed = true; } };
+  const settled = [up('d1-3'), up('d1-4'), up('d1-1'), note];
+  const waiting = [up('d1-5'), up('d1-9'), up('d2-2', 'd2'), { data: null, close() { this.closed = true; } }];
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const registration = { getNotifications: async () => [...settled, ...waiting] };
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true, value: { serviceWorker: { getRegistration: async () => registration } },
+  });
+  globalThis.document = { hidden: true };
+  t.after(() => {
+    Object.defineProperty(globalThis, 'navigator', previous);
+    delete globalThis.document;
+  });
+  let closing;
+  const inbox = new NotificationInbox({
+    api: {
+      // d1-1 has been forgotten, and d1-9 came after this answer was given.
+      list: async () => ({
+        ...snapshot([wire(3, { kind: 'needs_input', read: true, dismissed: true }), wire(4, { read: true }), wire(5)]),
+        cursor: 'v1.d1.8',
+      }),
+      ack: async () => {}, role: async () => 'control',
+    },
+    onSnapshot: (current) => { closing = closeSettledNotifications(current); },
+    pollMs: 0,
+  });
+  await inbox.refresh();
+  await closing;
+  assert.ok(settled.every((n) => !n.closed), 'a page in the background leaves them to the worker');
+  document.hidden = false;
+  await inbox.refresh();
+  await closing;
+  assert.ok(settled.every((n) => n.closed), 'read, answered or forgotten');
+  assert.ok(waiting.every((n) => !n.closed), 'unread, newer, from another computer, or not ours');
+});
+
+test('approving goes to the daemon as its own state, over a read still owed, and survives a reload', async () => {
+  const storage = memoryStorage();
+  const h = harness({ storage, list: snapshot([wire(1, { toCheck: true }), wire(2)]) });
+  await h.inbox.refresh();
+  h.state.ackError = failure('NetworkError');
+  h.inbox.markRead(['d1-1']);
+  h.inbox.check(['d1-1', 'd1-2']);
+  // Read it already was: no step back.
+  h.inbox.markRead(['d1-1']);
+  await h.inbox.flush();
+  assert.deepEqual(storage.saved.pending, [['d1-1', 'checked']], 'nothing to approve in the second');
+
+  const again = harness({ storage, list: snapshot([wire(1, { toCheck: true }), wire(2)]) });
+  await again.inbox.refresh();
+  await again.inbox.flush();
+  assert.deepEqual(again.calls.ack, [{ daemonId: 'd1', ids: ['d1-1'], state: 'checked' }]);
+  assert.equal(again.inbox.getSnapshot().items[0].toCheck, false);
 });

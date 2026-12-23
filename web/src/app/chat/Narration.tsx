@@ -12,6 +12,7 @@ import {
   type NarrationStage,
 } from "../../runtime/narration";
 import { showToast } from "../Notices";
+import { BRIEF_SEEN_PREFIX } from "../session-format";
 import { useWorkspaceHost } from "../tools/workspace-host";
 import { BottomSheet } from "../ui/Sheet";
 
@@ -122,12 +123,10 @@ function TimelineRow({ narration }: { narration: NarrationData }) {
 
 // ── The brief ────────────────────────────────────────────────────────────────
 
-const SEEN_PREFIX = "narration-seen:";
-
 /** When the reader last opened this session's brief; 0 if never. Kept per device. */
 function readSeen(key: string): number {
   try {
-    const value = Number(localStorage.getItem(SEEN_PREFIX + key));
+    const value = Number(localStorage.getItem(BRIEF_SEEN_PREFIX + key));
     return Number.isFinite(value) ? value : 0;
   } catch {
     return 0;
@@ -136,7 +135,7 @@ function readSeen(key: string): number {
 
 function writeSeen(key: string, at: number): void {
   try {
-    localStorage.setItem(SEEN_PREFIX + key, String(at));
+    localStorage.setItem(BRIEF_SEEN_PREFIX + key, String(at));
   } catch {
     // Storage full or blocked: the new-item dots just stay as they are.
   }

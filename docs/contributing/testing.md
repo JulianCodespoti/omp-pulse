@@ -10,13 +10,15 @@ a file in the right folder, because every runner discovers its files.
 (`.github/workflows/ci.yml`) runs its default tier on Linux for every push to
 main and every pull request, split into two parallel jobs (`--group web`:
 every step up to e2e helper tests; `--group rust`: cargo fmt onwards; both
-build the web client first), plus `cargo test` on real macOS and Windows, which
-the Linux gate can only cross-check (Windows) or not compile (macOS). Each
-step prints its duration.
+build the web client first). Beside them, `--group browser` runs every browser
+suite in four parallel shards against a real omp and a scripted model, and
+`cargo test` runs on real macOS and Windows, which the Linux gate can only
+cross-check (Windows) or not compile (macOS). Each step prints its duration.
 
 ```sh
 scripts/ci.sh              # default tier: no browser, emulator, container or model provider
 scripts/ci.sh --group web  # one half of it (or --group rust)
+scripts/ci.sh --group browser   # every browser suite, about 16 minutes; needs omp and Chromium
 scripts/ci.sh --full       # also the musl build, the Android JVM tests and every e2e tier
 ```
 
@@ -41,7 +43,8 @@ scripts/ci.sh --full       # also the musl build, the Android JVM tests and ever
 | fresh-machine acceptance | `bash e2e/fresh-install.sh` | default |
 | musl static build | `cargo build --release --locked --target x86_64-unknown-linux-musl` in Docker | `--full` |
 | Android unit tests | `npx cap sync android`, `scripts/android/build-runtime.sh`, then `./gradlew testDebugUnitTest` | `--full` |
-| e2e: omp / browser / android | `e2e/run.sh omp`, `browser`, `android` | `--full` |
+| e2e: browser | `e2e/run.sh browser` | `--group browser` (every pull request) and `--full` |
+| e2e: omp / android | `e2e/run.sh omp`, `android` | `--full` |
 
 Paste its final summary (`N passed, M failed`) into the pull request.
 
@@ -89,6 +92,16 @@ Paste its final summary (`N passed, M failed`) into the pull request.
 
 `npm run typecheck` (`tsc --noEmit`) is a separate gate step.
 
+`transcript-replay.test.mjs` replays whole conversations through the shipped controller and store while a simulated link delays, drops, repeats and reorders what omp said. Each seed is one schedule. In it people send commands and take messages back, agents crash, the daemon is started again, and the app opens on a saved copy. A normal run covers a good link, a phone that was away while omp wrote hundreds of lines, and one short schedule for every way the chat has broken before. After changing how the transcript is put together, search further from `web/`:
+
+```bash
+PULSE_REPLAY_SEEDS=20000 PULSE_REPLAY_FROM=1 node --test test/transcript-replay.test.mjs
+```
+
+`chat-switching.test.mjs` opens three chats one after another faster than they answer, and asks that the last one shows its own rows within three seconds of a good link. The same two variables choose its seeds.
+
+It stops at the first failure and prints the seed with the shortest schedule that still breaks. Fix the cause, then add that schedule to `web/test/fixtures/replay-schedules.json`.
+
 ## Extension and tooling tests
 
 - **Where:** `extensions/test/*.test.mjs` (the two omp extensions; see
@@ -133,9 +146,9 @@ Details are in [docs/contributing/android.md](android.md#jvm-tests).
 
 ## End-to-end suites
 
-Real daemon, real `omp` children (about 280 MiB each), and in some suites real
-model calls. Grouped in tiers by what they need: `e2e/daemon/` (default gate),
-`e2e/omp/`, `e2e/browser/` and `e2e/android/` (`--full`). Run with
+Real daemon and real `omp` children (about 280 MiB each), answered by a scripted
+local model. Grouped in tiers by what they need: `e2e/daemon/` (default gate),
+`e2e/browser/` (every pull request), `e2e/omp/` and `e2e/android/` (`--full`). Run with
 `e2e/run.sh <tier|suite>`. [e2e/README.md](../../e2e/README.md) lists every
 suite, the isolation the harness provides, the overrides and how to add one. The
 Tern handoff suite, `e2e/omp/verify-tern-handoff.mjs`, covers opening a

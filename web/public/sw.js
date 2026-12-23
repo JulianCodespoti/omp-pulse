@@ -172,15 +172,23 @@ self.addEventListener("fetch", (event) => {
 
 // Kind strings are a contract with the daemon (src/server/push/alerts.rs).
 const KIND_AGENT_END = "agent_end";
-const KIND_NEEDS_INPUT = "needs_input";
 const AUTO_CLOSE_MS = 4000;
+// How long a notification that has to go stays up as a silent note. Chrome
+// looks for one as the push event ends and Firefox three seconds after the push
+// (dom.push.quotaUpdateDelay); nobody looks after that, and both keep a worker
+// alive for 30 seconds without an event.
+const NOTE_MS = 5000;
 
 // Notification inbox contract (src/server/push). A capable worker is told, by a
 // silent {type:"notification_state"} push, that a notification was read or
 // dismissed on some device. The worker never holds a credential and never calls
 // the daemon: it only closes what it showed and remembers ids so a delayed push
 // cannot bring a cleared notification back. The open page owns every request.
-const INBOX_VERSION = 1;
+//
+// Version 2 promises that every push shows something on Apple's browsers. The
+// daemon tells them only then that a question was answered (`takes` in
+// src/server/push.rs).
+const INBOX_VERSION = 2;
 const NOTIFICATION_STATE = "notification_state";
 const NOTIFY_STATE_URL = BASE + "__worker_notification_state__";
 const LEDGER_LIMIT = 128;
@@ -229,33 +237,85 @@ async function tellPages(notificationId) {
   for (const client of windows) client.postMessage({ type: "omp-inbox-changed", notificationId: notificationId });
 }
 
-// A push must end in a visible notification unless a page of this app is in
-// front, or the browser posts its own "updated in the background" one. A
-// push that has nothing to show (a clear, a duplicate, a cleared late arrival)
-// shows a silent placeholder and withdraws it at once: no sound, no vibration.
-async function stayQuiet() {
-  const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-  if (windows.some((client) => client.visibilityState === "visible")) return;
-  await self.registration.showNotification("omp", { tag: QUIET_TAG, silent: true, icon: BASE + "icon-192.png", badge: BASE + "badge-96.png" });
-  for (const notification of await self.registration.getNotifications({ tag: QUIET_TAG })) notification.close();
+const idOf = (notification) => textOr(notification.data && notification.data.notificationId, null);
+
+// Whether Apple carries this browser's pushes, by the rule the daemon uses.
+// When there is no telling it is assumed: a needless note costs less than the
+// subscription.
+async function pushedByApple() {
+  try {
+    const subscription = await self.registration.pushManager.getSubscription();
+    return new URL(subscription.endpoint).hostname.endsWith(".push.apple.com");
+  } catch (_err) {
+    return true;
+  }
 }
 
-async function closeShown(notificationId) {
-  for (const notification of await self.registration.getNotifications()) {
-    if (notification.data && notification.data.notificationId === notificationId) notification.close();
+// Take down what `tag` shows about `data`, in such a way that the browser goes
+// on delivering pushes.
+//
+// INVARIANT: a push leaves something of this app in sight, or shows a note, and
+// on Apple's browsers always shows one. WebKit has no exception: the third push
+// that shows nothing ends every subscription of this site for good. Chrome and
+// Firefox are content with a page in front or another notification that is up.
+// Finding neither once the event is over, Chrome posts an "updated in the
+// background" of its own, and Firefox ends the subscription after 16. A note
+// that was closed within its event counted as nothing there.
+//
+// The note makes no sound and takes itself down. Should the worker be stopped
+// before that, what stays on screen is at least true, and the app closes it the
+// next time it opens.
+async function showNote(title, body, tag, data) {
+  const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  const others = await self.registration.getNotifications();
+  const inSight = windows.some((client) => client.visibilityState === "visible") ||
+    others.some((notification) => notification.tag !== tag);
+  // With the app in front, every reply read there used to flash a note.
+  if (!inSight || (await pushedByApple())) {
+    await self.registration.showNotification(title, {
+      body: body, tag: tag, data: data, silent: true, icon: BASE + "icon-192.png", badge: BASE + "badge-96.png",
+    });
   }
+  const takeDown = async () => {
+    for (const notification of await self.registration.getNotifications({ tag: tag })) {
+      if (idOf(notification) === idOf({ data })) notification.close();
+    }
+  };
+  if (inSight) return takeDown();
+  // Not awaited: the event has to end while the note is up.
+  setTimeout(() => takeDown().catch(() => {}), NOTE_MS);
+}
+
+// For a push with nothing to tell: a clear, a duplicate, a late arrival.
+function stayQuiet() {
+  return showNote("omp", "Up to date", QUIET_TAG, {});
+}
+
+// Whether the notification `shown` is `id` or an older one that it stood in for.
+// Ids count up: `<daemonId>-<n>`.
+function isNoNewerThan(shown, id) {
+  const split = (value) => [value.slice(0, value.lastIndexOf("-")), Number(value.slice(value.lastIndexOf("-") + 1))];
+  const [[shownBy, shownAt], [daemon, at]] = [split(shown), split(id)];
+  return shown === id || (shownBy === daemon && shownAt <= at);
 }
 
 async function applyNotificationState(payload) {
-  const id = typeof payload.notificationId === "string" && payload.notificationId ? payload.notificationId : null;
-  if (id && (payload.read === true || payload.dismissed === true)) {
-    await withLedger((ledger) => {
-      if (!ledger.cleared.includes(id)) ledger.cleared.push(id);
-    });
-    await closeShown(id);
-  }
-  if (id) await tellPages(id);
-  await stayQuiet();
+  const id = textOr(payload.notificationId, null);
+  if (!id) return stayQuiet();
+  await tellPages(id);
+  if (payload.read !== true && payload.dismissed !== true) return stayQuiet();
+  await withLedger((ledger) => {
+    if (!ledger.cleared.includes(id)) ledger.cleared.push(id);
+  }).catch(() => {});
+  // A push service keeps the last message of a tag for a phone that is away. So
+  // the question on its screen may be older than the one it hears was answered.
+  const tag = textOr(payload.tag, null);
+  const stale = (await self.registration.getNotifications()).find((notification) => {
+    const shown = idOf(notification);
+    return shown !== null && (shown === id || (notification.tag === tag && isNoNewerThan(shown, id)));
+  });
+  if (!stale) return stayQuiet();
+  await showNote(stale.title, payload.dismissed === true ? "Handled elsewhere" : "Read elsewhere", stale.tag, stale.data);
 }
 
 function textOr(value, fallback) {
@@ -310,9 +370,11 @@ self.addEventListener("push", (event) => {
         badge: BASE + "badge-96.png",
         data: data,
       };
-      // A second question from the same conversation shares the first one's
-      // tag; without renotify it replaced the first silently, with no buzz.
-      if (payload.kind === KIND_NEEDS_INPUT && payload.tag) options.renotify = true;
+      // A later alert of the same kind from the same conversation shares the
+      // earlier one's tag; without renotify it replaces that one silently. Only
+      // questions used to say so, and a second finished turn made no sound
+      // while the first one's notification was still up.
+      if (payload.tag) options.renotify = true;
       if (notificationId) {
         // A delayed push can arrive after the notification was read or
         // dismissed elsewhere, and a provider may deliver one twice. Neither
@@ -324,7 +386,9 @@ self.addEventListener("push", (event) => {
           if (ledger.delivered.includes(notificationId)) return "duplicate";
           ledger.delivered.push(notificationId);
           return "new";
-        });
+        })
+          // Storage can be full or refused. Told twice is better than never.
+          .catch(() => (alreadyClear ? "cleared" : "new"));
         if (outcome === "cleared") {
           await tellPages(notificationId);
           return stayQuiet();
@@ -351,7 +415,7 @@ self.addEventListener("push", (event) => {
         const shown = await self.registration.getNotifications({ tag: tag });
         for (const notification of shown) notification.close();
       }
-    })().catch(() => {})
+    })().catch(stayQuiet).catch(() => {})
   );
 });
 

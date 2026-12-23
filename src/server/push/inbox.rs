@@ -2,9 +2,9 @@
 //! notifications with shared read/dismissed state, and the cursor-addressed
 //! stream clients resume from.
 //!
-//! Every notification the daemon raises (`Push::notify_with_req_id` is the one
-//! caller) is recorded here BEFORE it reaches a transport, so a push or SSE
-//! event never names a notification that a restart could forget. Each daemon
+//! Every notification the daemon raises is recorded here BEFORE it reaches a
+//! transport, so a push or SSE event never names a notification that a restart
+//! could forget. Each daemon
 //! has one inbox and a durable `daemonId`; paired devices share its read and
 //! dismissed state, and a client that knows two computers keeps one cursor per
 //! `daemonId`.
@@ -30,12 +30,15 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use p256::elliptic_curve::rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use tracing::warn;
+
+use super::alerts::KIND_AGENT_END;
 
 #[cfg(test)]
 mod tests;
@@ -71,13 +74,45 @@ struct Record {
     updated: u64,
     read: bool,
     dismissed: bool,
+    /// Listed only. No phone has alerted for it, nor may one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    quiet: bool,
+    /// Quiet until it is decided whether to tell it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    held_back: bool,
+    /// Some browser may not have been sent the alert yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unsent: bool,
+    /// A finished turn nobody has checked, the latest of its chat. Reading it is
+    /// not checking it: the reply says what was done, and the work itself may
+    /// still be wrong.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    to_check: bool,
+    /// When it was recorded, or told if that came later (epoch ms). A file from
+    /// before this was kept has none, which makes the record old.
+    #[serde(default)]
+    at: u64,
+    /// Revisions it was alerted under before. A phone that was away since may
+    /// still show it under the id of one of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earlier: Vec<u64>,
     payload: Value,
 }
 
 impl Record {
-    /// Still worth alerting for: neither read nor dismissed anywhere.
+    /// Neither read nor dismissed anywhere.
     fn unread(&self) -> bool {
         !self.read && !self.dismissed
+    }
+
+    /// Still worth alerting for.
+    fn alerts(&self) -> bool {
+        self.unread() && !self.quiet
+    }
+
+    /// By the wall clock, as a restart may lie in between.
+    fn age(&self) -> Duration {
+        Duration::from_millis(now_millis().saturating_sub(self.at))
     }
 
     /// The wire `Notification`: the push payload plus identity and shared state.
@@ -88,6 +123,7 @@ impl Record {
             object.insert("notificationId".into(), json!(self.id));
             object.insert("read".into(), json!(self.read));
             object.insert("dismissed".into(), json!(self.dismissed));
+            object.insert("toCheck".into(), json!(self.to_check));
         }
         view
     }
@@ -135,6 +171,8 @@ pub struct Event {
 pub enum AckState {
     Read,
     Dismissed,
+    /// The work of a finished turn was approved.
+    Checked,
 }
 
 impl AckState {
@@ -142,6 +180,7 @@ impl AckState {
         match raw {
             "read" => Some(Self::Read),
             "dismissed" => Some(Self::Dismissed),
+            "checked" => Some(Self::Checked),
             _ => None,
         }
     }
@@ -292,6 +331,8 @@ impl Inbox {
     /// live state and is announced. A failed write therefore changes nothing,
     /// issues no id and sends no event, and the inbox in memory never runs
     /// ahead of the file (so no id can be handed out twice after a restart).
+    /// `mutate` returns the events that announce its change: none for one that
+    /// no client can see, and `None` when nothing changed.
     ///
     /// Changes run one at a time behind `writer`, so at most one blocking
     /// thread is ever busy with inbox I/O. The work is spawned, so a caller
@@ -299,7 +340,7 @@ impl Inbox {
     /// memory by abandoning the step half way.
     async fn commit<R, E>(
         self: &Arc<Self>,
-        mutate: impl FnOnce(&mut State) -> Result<(R, Vec<Event>), E> + Send + 'static,
+        mutate: impl FnOnce(&mut State) -> Result<(R, Option<Vec<Event>>), E> + Send + 'static,
         write_failed: fn(String) -> E,
     ) -> Result<R, E>
     where
@@ -311,9 +352,9 @@ impl Inbox {
             let _writer = this.writer.acquire().await;
             let mut next = this.lock().clone();
             let (result, events) = mutate(&mut next)?;
-            if events.is_empty() {
+            let Some(events) = events else {
                 return Ok(result);
-            }
+            };
             if let Some(path) = this.path.clone() {
                 let json = serialise(&next).map_err(write_failed)?;
                 tokio::task::spawn_blocking(move || super::write_atomic(&path, &json))
@@ -341,6 +382,17 @@ impl Inbox {
     /// wire view, once it is durable. Fails, recording nothing, when the write
     /// fails or the payload exceeds [`MAX_RECORD_BYTES`].
     pub async fn record(self: &Arc<Self>, payload: Value) -> Result<Value, String> {
+        self.add(payload, false).await
+    }
+
+    /// Record a notification that no phone alerts for yet: the app lists it,
+    /// unread. [`Inbox::announce`] makes an alert of it, and
+    /// [`Inbox::keep_quiet`] leaves it at that.
+    pub async fn record_quietly(self: &Arc<Self>, payload: Value) -> Result<Value, String> {
+        self.add(payload, true).await
+    }
+
+    async fn add(self: &Arc<Self>, payload: Value, quiet: bool) -> Result<Value, String> {
         let size = payload.to_string().len();
         if size > MAX_RECORD_BYTES {
             return Err(format!(
@@ -357,8 +409,71 @@ impl Inbox {
                     updated: rev,
                     read: false,
                     dismissed: false,
+                    quiet,
+                    held_back: quiet,
+                    unsent: true,
+                    to_check: payload["kind"] == KIND_AGENT_END,
+                    at: now_millis(),
+                    earlier: Vec::new(),
                     payload,
                 };
+                let view = record.view(&next.daemon_id);
+                let event = Event {
+                    rev,
+                    kind: if quiet {
+                        EventKind::State
+                    } else {
+                        EventKind::New
+                    },
+                    id: record.id.clone(),
+                };
+                if record.to_check {
+                    // This turn went on from the one before, so checking it checks both.
+                    let session = &record.payload["sessionPath"];
+                    for earlier in &mut next.records {
+                        earlier.to_check &= earlier.payload["sessionPath"] != *session;
+                    }
+                }
+                next.records.push_back(record);
+                while next.records.len() > INBOX_CAPACITY {
+                    // Work still to be checked outlives notifications that are only history:
+                    // on a busy day a chat finished in the morning was forgotten by the evening.
+                    let settled = next.records.iter().position(|r| !r.to_check);
+                    if let Some(evicted) = next.records.remove(settled.unwrap_or(0)) {
+                        next.floor = next.floor.max(evicted.updated);
+                    }
+                }
+                Ok((view, Some(vec![event])))
+            },
+            std::convert::identity,
+        )
+        .await
+    }
+
+    /// Alert for a notification that was recorded quietly, or once more for one
+    /// that nobody has read. It moves to the end under a new id, because every
+    /// client alerts for an id once. `None` when it has been read, dismissed or
+    /// forgotten since.
+    pub async fn announce(self: &Arc<Self>, id: &str) -> Result<Option<Value>, String> {
+        let id = id.to_string();
+        self.commit(
+            move |next| {
+                let index = next.records.iter().position(|r| r.id == id && r.unread());
+                let Some(mut record) = index.and_then(|index| next.records.remove(index)) else {
+                    return Ok((None, None));
+                };
+                next.rev += 1;
+                let rev = next.rev;
+                if !record.quiet {
+                    record.earlier.push(record.created);
+                }
+                record.id = format!("{}-{rev}", next.daemon_id);
+                record.created = rev;
+                record.updated = rev;
+                record.quiet = false;
+                record.held_back = false;
+                record.unsent = true;
+                record.at = now_millis();
                 let view = record.view(&next.daemon_id);
                 let event = Event {
                     rev,
@@ -366,19 +481,114 @@ impl Inbox {
                     id: record.id.clone(),
                 };
                 next.records.push_back(record);
-                while next.records.len() > INBOX_CAPACITY {
-                    if let Some(evicted) = next.records.pop_front() {
-                        next.floor = next.floor.max(evicted.updated);
-                    }
-                }
-                Ok((view, vec![event]))
+                Ok((Some(view), Some(vec![event])))
             },
             std::convert::identity,
         )
         .await
     }
 
-    /// Mark exact notification ids read or dismissed. Unknown ids (never
+    /// Nobody will be told of `id`, which was recorded quietly.
+    pub async fn keep_quiet(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        self.clear(id, |record| &mut record.held_back).await
+    }
+
+    /// Every browser has been sent the alert `id`, or never will be.
+    pub async fn sent(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        self.clear(id, |record| &mut record.unsent).await
+    }
+
+    /// Take a mark off a record that only the next daemon would look at.
+    async fn clear(
+        self: &Arc<Self>,
+        id: &str,
+        mark: fn(&mut Record) -> &mut bool,
+    ) -> Result<(), String> {
+        let id = id.to_string();
+        self.commit(
+            move |next| {
+                let record = next.records.iter_mut().find(|r| r.id == id);
+                let marked = record.is_some_and(|record| std::mem::take(mark(record)));
+                Ok(((), marked.then(Vec::new)))
+            },
+            std::convert::identity,
+        )
+        .await
+    }
+
+    /// Nothing the agent has finished in `session` so far needs checking. Its
+    /// notification stays as it is: it may not have been told yet, and an agent
+    /// in a loop goes on by itself at once. Without `tell`, clients hear with
+    /// the next change, which is on its way: each one is a request from every
+    /// phone that is on.
+    pub async fn settle(self: &Arc<Self>, session: &str, tell: bool) -> Result<(), String> {
+        let session = session.to_string();
+        self.commit(
+            move |next| {
+                let mut events = Vec::new();
+                let mut settled = false;
+                for record in &mut next.records {
+                    if !record.to_check || record.payload["sessionPath"] != session {
+                        continue;
+                    }
+                    settled = true;
+                    record.to_check = false;
+                    if tell {
+                        next.rev += 1;
+                        record.updated = next.rev;
+                        events.push(Event {
+                            rev: next.rev,
+                            kind: EventKind::State,
+                            id: record.id.clone(),
+                        });
+                    }
+                }
+                Ok(((), settled.then_some(events)))
+            },
+            std::convert::identity,
+        )
+        .await
+    }
+
+    /// The ids of what was recorded quietly and never decided, because the
+    /// daemon was killed first, and how long ago that was.
+    pub fn held_back(&self) -> Vec<(String, Duration)> {
+        let state = self.lock();
+        let held_back = |r: &&Record| r.held_back && r.unread();
+        let records = state.records.iter().filter(held_back);
+        records.map(|r| (r.id.clone(), r.age())).collect()
+    }
+
+    /// The alerts that may not have gone out to every browser, unless they are
+    /// older than `oldest`.
+    pub fn unsent(&self, oldest: Duration) -> Vec<Value> {
+        let state = self.lock();
+        let unsent = |r: &&Record| r.unsent && r.alerts() && r.age() <= oldest;
+        let records = state.records.iter().filter(unsent);
+        records.map(|r| r.view(&state.daemon_id)).collect()
+    }
+
+    /// The ids of the notifications of `kind` that nobody has read.
+    pub fn unread(&self, kind: &str) -> Vec<String> {
+        let state = self.lock();
+        let unread = state.records.iter().filter(|r| r.unread());
+        unread
+            .filter(|r| r.payload["kind"] == kind)
+            .map(|r| r.id.clone())
+            .collect()
+    }
+
+    /// The sessions whose finished turn is one of `ids` and not checked.
+    pub fn to_check(&self, ids: &[String]) -> Vec<String> {
+        let state = self.lock();
+        let open = |r: &&Record| r.to_check && ids.contains(&r.id);
+        let records = state.records.iter().filter(open);
+        records
+            .filter_map(|r| r.payload["sessionPath"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    /// Mark exact notification ids read, dismissed or checked. Unknown ids (never
     /// existed, or evicted) are ignored and already-set flags are untouched,
     /// so the call is idempotent and a repeat creates no revision. Either the
     /// whole change is durable or none of it applies.
@@ -400,20 +610,24 @@ impl Inbox {
                     let Some(index) = next.records.iter().position(|r| &r.id == id) else {
                         continue;
                     };
-                    let (read, dismissed) =
-                        (next.records[index].read, next.records[index].dismissed);
-                    let (next_read, next_dismissed) = match to {
-                        AckState::Read => (true, dismissed),
-                        AckState::Dismissed => (true, true),
+                    let Record {
+                        read,
+                        dismissed,
+                        to_check,
+                        ..
+                    } = next.records[index];
+                    let after = match to {
+                        AckState::Read => (true, dismissed, to_check),
+                        AckState::Dismissed => (true, true, to_check),
+                        AckState::Checked => (true, dismissed, false),
                     };
-                    if (read, dismissed) == (next_read, next_dismissed) {
+                    if (read, dismissed, to_check) == after {
                         continue;
                     }
                     next.rev += 1;
                     let rev = next.rev;
                     let record = &mut next.records[index];
-                    record.read = next_read;
-                    record.dismissed = next_dismissed;
+                    (record.read, record.dismissed, record.to_check) = after;
                     record.updated = rev;
                     events.push(Event {
                         rev,
@@ -430,7 +644,7 @@ impl Inbox {
                     cursor: cursor_for(&next.daemon_id, next.rev),
                     updated,
                 };
-                Ok((ack, events))
+                Ok((ack, (!events.is_empty()).then_some(events)))
             },
             AckError::Persist,
         )
@@ -464,23 +678,52 @@ impl Inbox {
     }
 
     /// The current wire view of `id`, if still retained.
-    fn view_of(&self, id: &str, only_unread: bool) -> Option<Value> {
+    fn view_of(&self, id: &str, only_alerts: bool) -> Option<Value> {
         let state = self.lock();
         state
             .records
             .iter()
             .find(|r| r.id == id)
-            .filter(|r| !only_unread || r.unread())
+            .filter(|r| !only_alerts || r.alerts())
             .map(|r| r.view(&state.daemon_id))
+    }
+
+    /// What a push about `id` may claim now. One the inbox has forgotten, a
+    /// hundred notifications later, may claim nothing.
+    pub fn standing(&self, id: &str) -> Standing {
+        let state = self.lock();
+        let record = state.records.iter().find(|r| r.id == id);
+        let latest = record.and_then(|record| {
+            let tag = &record.payload["tag"];
+            let mut shown = state.records.iter().filter(|r| !r.quiet);
+            shown.rfind(|r| r.payload["tag"] == *tag)
+        });
+        Standing {
+            unread: record.is_some_and(Record::unread),
+            latest: latest.is_some_and(|r| r.id == id),
+        }
     }
 }
 
 fn snapshot_of(state: &State) -> Value {
+    let listed = state.records.iter().map(|record| {
+        let mut view = record.view(&state.daemon_id);
+        view["at"] = json!(record.at);
+        view
+    });
     json!({
         "daemonId": state.daemon_id,
         "cursor": cursor_for(&state.daemon_id, state.rev),
-        "notifications": state.records.iter().map(|r| r.view(&state.daemon_id)).collect::<Vec<_>>(),
+        "notifications": listed.collect::<Vec<_>>(),
     })
+}
+
+/// What a push about a notification may still claim, asked as it is sent.
+pub struct Standing {
+    /// Nobody has read or dismissed it.
+    pub unread: bool,
+    /// Nothing recorded since has taken its notification slot (its `tag`).
+    pub latest: bool,
 }
 
 /// The revision a cursor names, only when it is this daemon's.
@@ -521,9 +764,24 @@ pub enum Mode {
 
 #[derive(Debug)]
 enum Item {
-    Snapshot { rev: u64, data: Value },
-    Notify { id: String, rev: u64 },
-    State { id: String, rev: u64 },
+    Snapshot {
+        rev: u64,
+        data: Value,
+    },
+    Notify {
+        id: String,
+        rev: u64,
+    },
+    State {
+        id: String,
+        rev: u64,
+    },
+    /// `id` is settled, and the client knows it as `known_as`.
+    Settled {
+        id: String,
+        known_as: String,
+        rev: u64,
+    },
 }
 
 /// What a resume owes a client, and the revision it is then current through.
@@ -549,8 +807,18 @@ fn backlog(state: &State, mode: Mode, from: Option<u64>) -> (VecDeque<Item>, u64
                     .filter_map(|r| {
                         let (id, rev) = (r.id.clone(), r.updated);
                         if r.created > from {
-                            // New to the client: alert only if still unread.
-                            r.unread().then_some(Item::Notify { id, rev })
+                            // New to the client: alert only if still unread. But
+                            // it may show the same question from before.
+                            let known = r.earlier.iter().rfind(|rev| **rev <= from);
+                            if r.alerts() {
+                                Some(Item::Notify { id, rev })
+                            } else {
+                                known.map(|known| Item::Settled {
+                                    id,
+                                    known_as: format!("{}-{known}", state.daemon_id),
+                                    rev,
+                                })
+                            }
                         } else {
                             Some(Item::State { id, rev })
                         }
@@ -564,7 +832,7 @@ fn backlog(state: &State, mode: Mode, from: Option<u64>) -> (VecDeque<Item>, u64
             let items = state
                 .records
                 .iter()
-                .filter(|r| r.created > from && r.unread())
+                .filter(|r| r.created > from && r.alerts())
                 .map(|r| Item::Notify {
                     id: r.id.clone(),
                     rev: r.created,
@@ -660,6 +928,16 @@ impl Subscription {
                 Some(Delivery {
                     id: self.event_id(rev),
                     event: "notify",
+                    data,
+                })
+            }
+            Item::Settled { id, known_as, rev } => {
+                self.delivered = self.delivered.max(rev);
+                let mut data = self.inbox.view_of(&id, false)?;
+                data["notificationId"] = json!(known_as);
+                Some(Delivery {
+                    id: self.event_id(rev),
+                    event: "state",
                     data,
                 })
             }

@@ -18,7 +18,14 @@ export async function bundleDomFixture(source, plugins = []) {
     plugins: [{ name: "dom-fixture-entry",
       resolveId: (id) => id === "dom-fixture" ? "\0dom-fixture" : null,
       load: (id) => id === "\0dom-fixture" ? source : null,
-    }, ...plugins],
+    }, ...plugins, {
+      // pdf.js needs a real canvas, a worker and Vite's `?worker` imports. jsdom
+      // has none, and inlined it would add 2 MB to every fixture that can open
+      // a file. e2e/browser/verify-file-viewers.mjs draws real PDFs.
+      name: "no-pdf",
+      resolveId: (id) => id.endsWith("/viewers/PdfView") || id === "./PdfView" ? "\0no-pdf" : null,
+      load: (id) => id === "\0no-pdf" ? "export const PdfView = () => null;" : null,
+    }],
   });
   try {
     return (await build.generate({ format: "iife", codeSplitting: false })).output[0].code;

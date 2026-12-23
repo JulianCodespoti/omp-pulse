@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 import { NativeHandoff, PairSplash } from "./PairSplash";
+import { PairedNotifications } from "./PairedNotifications";
 
 import {
   clearPairingCode,
@@ -62,6 +63,8 @@ import { useStoreValue } from "./store-hooks";
 import { NativeUpgradeBoundary } from "./NativeUpgradeBoundary";
 import { useBackLayer } from "./back-layer";
 import { activeTime, sessionTitle } from "./session-format";
+import { WatchCard } from "./chat/WatchCard";
+import { watchedChat } from "./chat/watched-chat";
 import { detectReplyReady, replyPreview, replyRow } from "./reply-ready";
 import type { ReplyWatch } from "./reply-ready";
 import { sessionStatus } from "./session-status";
@@ -73,6 +76,7 @@ import {
   closePluginPage,
   closeProjects,
   closeSettings,
+  closeToCheck,
   openPluginPage,
   openSettingsPage,
   isSwitcherOpen,
@@ -98,6 +102,9 @@ const ChatScreen = lazy(() =>
 
 const PairScreen = lazy(() =>
   import("./PairScreen").then((module) => ({ default: module.PairScreen })),
+);
+const ToCheckScreen = lazy(() =>
+  import("./check/ToCheckScreen").then((module) => ({ default: module.ToCheckScreen })),
 );
 const ProjectsScreen = lazy(() =>
   import("./nav/ProjectsScreen").then((module) => ({ default: module.ProjectsScreen })),
@@ -152,7 +159,16 @@ function dropChatEntry(): void {
   try {
     const st = window.history.state as Record<string, unknown> | null;
     if (st && st.ompChat) window.history.back();
-    else window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    else forgetChatInUrl();
+  } catch {
+    // history unavailable in some embedded contexts — ignore
+  }
+}
+
+/** The address names no chat, so a reload starts at home. */
+function forgetChatInUrl(): void {
+  try {
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
   } catch {
     // history unavailable in some embedded contexts — ignore
   }
@@ -179,6 +195,8 @@ export function App() {
   const [pairCode, setPairCode] = useState(readPairingCode);
   const [pairAutoConnect, setPairAutoConnect] = useState(readPairingAutoConnect);
   const [token, setToken] = useState(() => readPairingToken());
+  // Pairing just finished on this page: its last step offers notifications.
+  const [justPaired, setJustPaired] = useState(false);
   // A captured boot destination never owns a temporary sessions subscription.
   // Readiness and the cancellable effect below still own opening its transport.
   const [screen, setScreen] = useState<"home" | "chat">(initialDeepLink ? "chat" : "home");
@@ -480,9 +498,14 @@ export function App() {
   // Nothing is listed or opened until the native listener holds the same
   // credential, so nothing can be requested with a hand-off that never landed.
   useEffect(() => {
+    if (!nativeReady) return;
+    // One connection for every screen, while the app is on screen: a chat hears
+    // through it of the others.
+    controller.startSessionsPolling();
     // SessionSwitcher owns its scope-aware error and Retry state. This startup
     // observer primes the launch listing and must consume its own rejection.
-    if (nativeReady) void controller.loadSessions().catch(() => undefined);
+    void controller.loadSessions().catch(() => undefined);
+    return () => controller.stopSessionsPolling();
   }, [controller, nativeReady]);
 
   // A re-paired daemon invalidates the saved token. Drop it and show pairing
@@ -979,6 +1002,10 @@ export function App() {
         handleOpen(target);
       } else {
         popToHome();
+        // Entering Director rewrites home's own history entry rather than
+        // pushing one, so there is nothing to go back past. Left in the
+        // address, Director reopened on the next reload instead of home.
+        forgetChatInUrl();
       }
       return;
     }
@@ -1036,13 +1063,14 @@ export function App() {
     <>
       {hideTabs ? null : <CallReturnBar store={store} openPath={callElsewhere} onReturn={handleSwitch} />}
       <MainTabBar
+        controller={controller}
         activeTab={inDirector ? "director" : "chats"}
         hidden={hideTabs}
         onSelectChats={handleSelectChatsTab}
         onSelectDirector={() => handleEnterDirector(directorSessionPath.current)}
       />
     </>
-  ), [store, callElsewhere, handleSwitch, inDirector, hideTabs, handleSelectChatsTab, handleEnterDirector]);
+  ), [store, controller, callElsewhere, handleSwitch, inDirector, hideTabs, handleSelectChatsTab, handleEnterDirector]);
 
   // Let the old chat come back into focus with the closing glass. Replacing
   // its DOM mid-spring stalls the animation on long chats. The drawer (not a
@@ -1110,6 +1138,8 @@ export function App() {
       // drop the rest of two replies finishing together. The group lets the
       // next batch update it in place.
       const finished = result.ready.flatMap((done) => {
+        // The card in the corner already turned to "Done".
+        if (current !== null && done.path === watchedChat()?.path) return [];
         const row = state.sessions.find((session) => session.path === done.path);
         return row ? [{ done, row }] : [];
       });
@@ -1137,14 +1167,7 @@ export function App() {
     const unsubscribe = store.subscribe((state, previous) => {
       if (state.sessions !== previous.sessions || state.sessionPath !== previous.sessionPath) check();
     });
-    // An open chat does not poll the listing, so while another session is
-    // known to be running, look for its end every 10 s (a 304 when nothing moved).
-    const timer = window.setInterval(() => {
-      if (watch.size > 0 && screenRef.current === "chat" && document.visibilityState === "visible") {
-        void controllerRef.current.loadSessions().catch(() => undefined);
-      }
-    }, 10_000);
-    return () => { unsubscribe(); window.clearInterval(timer); };
+    return unsubscribe;
   }, [store]);
 
   if (!token) {
@@ -1164,6 +1187,7 @@ export function App() {
               // credential, so the paired UI opens without a second hand-off.
               setAcknowledged(credential);
               setToken(credential);
+              setJustPaired(true);
               if (replacing) setPairingGeneration(value => value + 1);
             }}
           />
@@ -1188,6 +1212,15 @@ export function App() {
     );
   }
 
+  if (justPaired) {
+    return (
+      <>
+        <Notices />
+        <PairedNotifications onDone={() => setJustPaired(false)} />
+      </>
+    );
+  }
+
   // Held for one listing: home must not flash before the last chat replaces it.
   if (launching) {
     return (
@@ -1203,7 +1236,7 @@ export function App() {
   const inChat = screen === "chat";
   // A pushed screen covers everything beneath it; the screen under it keeps
   // its state (scroll, draft) but must not take focus or announce itself.
-  const covered = panels.settings || panels.projects || panels.pluginPage !== null;
+  const covered = panels.settings || panels.projects || panels.toCheck || panels.pluginPage !== null;
   // SidePanel portals above the screen; mark the pushed screen inert while a
   // drawer is out so hidden/scaled controls never take focus or pointer hits.
   const chatInert = covered || panels.switcher || panels.workspace !== null;
@@ -1222,6 +1255,9 @@ export function App() {
         testId="projects-layer"
       >
         <ProjectsScreen controller={controller} onOpen={openSwitcherProject} onClose={closeProjects} />
+      </PushedScreen>
+      <PushedScreen open={panels.toCheck} covered={panels.settings || panels.pluginPage !== null} onClose={closeToCheck} title="To check" testId="to-check-layer">
+        <ToCheckScreen controller={controller} onOpen={(path) => { resetPanels(); handleSwitch(path); }} onClose={closeToCheck} />
       </PushedScreen>
       <PushedScreen open={panels.settings} covered={panels.pluginPage !== null} onClose={closeSettings} title="Settings" testId="settings-layer">
         <SettingsScreen
@@ -1364,6 +1400,9 @@ export function App() {
             </div>
           </ScreenActivityContext.Provider>
         </ScreenBoundary>
+        <ScreenActivityContext.Provider value={!covered}>
+          <WatchCard controller={controller} currentPath={openPath} onOpen={handleSwitch} aboveTabs={!hideTabs} />
+        </ScreenActivityContext.Provider>
         {switcher}
         {layers}
         </PairingScope>

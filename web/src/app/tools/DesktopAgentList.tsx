@@ -32,6 +32,10 @@ type DesktopAgentListProps = {
   hints?: ReadonlyMap<string, AgentHint>;
   /** Current clock (epoch ms) so running agents show a live ticking elapsed duration. */
   now?: number;
+  /** Stop a running subagent on the computer. */
+  onStop?: (agent: DesktopAgent) => void;
+  /** Disable stop actions while a stop request is in flight. */
+  stopPending?: boolean;
 };
 
 function hintFor(agent: DesktopAgent, hints?: ReadonlyMap<string, AgentHint>): AgentHint | undefined {
@@ -123,6 +127,8 @@ export function DesktopAgentList({
   onOpen,
   hints,
   now = Date.now(),
+  onStop,
+  stopPending = false,
 }: DesktopAgentListProps): JSX.Element {
   const [grouped, setGrouped] = useState(false);
   const [search, setSearch] = useState("");
@@ -157,22 +163,37 @@ export function DesktopAgentList({
                 ? "Working on your computer"
                 : undefined);
           return (
-            <Row
-              key={JSON.stringify([agent.id, agent.createdAt])}
-              style={depth && !needle ? { paddingInlineStart: (1 + Math.min(depth, 3)) + "rem" } : undefined}
-              data-desktop-agent={agent.id}
-              data-ring={ring}
-              className={agentRowClass(state)}
-              aria-label={`Open ${name} conversation, ${label}${parent ? ", under " + parent : ""}`}
-              selected={selectedId === agent.id}
-              onClick={(event) => onOpen(agent, event.currentTarget)}
-              leading={<AgentTile kind={hint?.agentType ?? name} state={state} />}
-              leadingSize="tile"
-              title={<AgentTitle name={name} role={hint?.agentType} />}
-              subtitle={parent ? [parent, subtitle].filter(Boolean).join(" · ") : subtitle}
-              trailing={<AgentTrailing state={state} time={time} detail={detail} />}
-              chevron
-            />
+            <div key={JSON.stringify([agent.id, agent.createdAt])} data-ring={ring} className={agentRowClass(state)}>
+              <Row
+                style={depth && !needle ? { paddingInlineStart: (1 + Math.min(depth, 3)) + "rem" } : undefined}
+                data-desktop-agent={agent.id}
+                data-ring={ring}
+                aria-label={`Open ${name} conversation, ${label}${parent ? ", under " + parent : ""}`}
+                selected={selectedId === agent.id}
+                onClick={(event) => onOpen(agent, event.currentTarget)}
+                leading={<AgentTile kind={hint?.agentType ?? name} state={state} />}
+                leadingSize="tile"
+                title={<AgentTitle name={name} role={hint?.agentType} />}
+                subtitle={parent ? [parent, subtitle].filter(Boolean).join(" · ") : subtitle}
+                trailing={<AgentTrailing state={state} time={time} detail={detail} />}
+                chevron
+              />
+              {running && onStop ? (
+                <div className="flex gap-1.5 border-t border-hairline/70 pb-2.5 pl-4 pr-4 pt-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={stopPending}
+                    data-testid={`desktop-agent-stop-${agent.id}`}
+                    className="min-h-11 text-danger hover:text-danger"
+                    onClick={() => onStop(agent)}
+                  >
+                    Stop
+                  </Button>
+                </div>
+              ) : null}
+            </div>
           );
         })}
       </RowGroup>

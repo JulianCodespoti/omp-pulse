@@ -115,15 +115,32 @@ fn list_sessions_with_memo(root: &Path, memo: &mut HeaderMemo) -> Vec<SessionInf
     // A header is file content, not permission to navigate to a path. Check
     // against this walk (including the visibility rules), never stat a path
     // supplied by a session. This also drops links to deleted originals.
+    // omp names the parent by id and keeps the child beside it; our own
+    // branches name it by path.
+    let unlisted = |parent: &str| {
+        !memo
+            .get(Path::new(parent))
+            .is_some_and(|(_, _, header, _)| listed_header(header))
+    };
+    let folder = |path: &str| Path::new(path).parent().map(Path::to_path_buf);
+    let mut by_id = HashMap::new();
+    if out
+        .iter()
+        .any(|row| row.parent_session.as_deref().is_some_and(unlisted))
+    {
+        by_id = out
+            .iter()
+            .map(|row| ((folder(&row.path), row.id.clone()), row.path.clone()))
+            .collect();
+    }
     for row in &mut out {
-        if let Some(parent) = &row.parent_session
-            && (parent == &row.path
-                || !memo
-                    .get(Path::new(parent))
-                    .is_some_and(|(_, _, header, _)| listed_header(header)))
-        {
-            row.parent_session = None;
+        if row.parent_session.as_deref().is_some_and(unlisted) {
+            row.parent_session = row
+                .parent_session
+                .take()
+                .and_then(|id| by_id.get(&(folder(&row.path), id)).cloned());
         }
+        row.parent_session.take_if(|parent| *parent == row.path);
     }
     out.sort_by(|a, b| b.mtime.total_cmp(&a.mtime));
     out
@@ -211,7 +228,13 @@ fn scan_sessions(
         if listed && fresh && prompt.is_none() && hdr.chosen_title().is_none() {
             prompt = first_prompt_title(&path);
         }
-        next.insert(path.clone(), (mtime, st.len(), hdr.clone(), prompt.clone()));
+        // A header without an ID may be a read that failed (out of file
+        // descriptors, a busy disk), which parses like an empty file.
+        // Remembering it hid the conversation from the list until something
+        // else was written to its file; the few real sidecars cost a read.
+        if hdr.id.is_some() {
+            next.insert(path.clone(), (mtime, st.len(), hdr.clone(), prompt.clone()));
+        }
         if !listed {
             continue;
         }
@@ -219,7 +242,9 @@ fn scan_sessions(
         let Some(id) = hdr.id else { continue };
         out.push(SessionInfo {
             path: path.to_string_lossy().into_owned(),
-            parent_session: hdr.parent_session,
+            continued: hdr.continuation_of.is_some(),
+            continued_in: None,
+            parent_session: hdr.continuation_of.or(hdr.parent_session),
             id,
             // Metadata-only sessions are real new/abandoned chats, not files
             // for the user to interpret. Keep them, with an honest fallback.
@@ -432,9 +457,8 @@ mod tests {
             );
             write_memo_title_session(&file, "{\"type\":\"session\",", 2);
             assert!(list_sessions_with_memo(&root, &mut memo).is_empty());
-            assert!(memo[&file].2.id.is_none());
             assert!(
-                memo[&file].3.is_none(),
+                !memo.contains_key(&file),
                 "an unlisted identity must not retain a prompt"
             );
             write_memo_title_session(
@@ -447,6 +471,28 @@ mod tests {
             assert_eq!(rows[0].title, "Recovered prompt");
             let _ = std::fs::remove_dir_all(root);
         }
+    }
+
+    /// Unix only: permissions stand in for any read that fails on a file whose
+    /// size and time stay the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_conversation_whose_header_could_not_be_read_is_listed_once_it_can() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch_dir("header-unreadable");
+        let project = root.join("-proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let file = project.join("a.jsonl");
+        write_memo_title_session(&file, &memo_title_session("a", None, Some("Named")), 1);
+        let mode = |mode| {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let mut memo = HeaderMemo::new();
+        mode(0o000);
+        list_sessions_with_memo(&root, &mut memo);
+        mode(0o600);
+        assert_eq!(list_sessions_with_memo(&root, &mut memo)[0].title, "Named");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

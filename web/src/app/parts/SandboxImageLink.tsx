@@ -104,7 +104,10 @@ export function SandboxImageLink({ path, children }: { path: string; children: R
         <ImageIcon aria-hidden className="mr-1 inline size-[1em] -translate-y-px align-middle" />
         {label}
       </button>
-      {loaded ? <ImageViewer src={loaded.url} alt={text} mimeType={loaded.mimeType || undefined} open={open} onOpenChange={setOpen} /> : null}
+      {loaded ? (
+        <ImageViewer src={loaded.url} alt={text} mimeType={loaded.mimeType || undefined} open={open} onOpenChange={setOpen}
+          subject={session ? { session, key: path, path, name: sandboxImageName(path) ?? text, exact: true } : null} />
+      ) : null}
     </>
   );
 }

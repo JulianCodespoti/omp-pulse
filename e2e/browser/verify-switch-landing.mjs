@@ -3,7 +3,7 @@
 // instead recover the entry and the selection, even if the file grew and
 // Chromium went offline in the background. No model calls or live profiles.
 
-import { appendFileSync, mkdirSync, writeFileSync, utimesSync, mkdtempSync, rmSync } from "fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync, utimesSync, mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 
 import { openPairedPage } from "../lib/browser-pairing.mjs";
@@ -46,8 +46,9 @@ const DIR = "-tmp-verify-switch-landing";
 // timestamps tie and their order is arbitrary.
 const mkSession = (file, sid, title, turns, minute = 0) => {
   const entries = [
-    { type: "title", title },
-    { type: "session", id: sid, cwd: `${SESSIONS}/${DIR}`, title },
+    // Version 3 with a parent chain: omp rewrites an older file on first open
+    // and gives every entry a new id, and the ids are what this suite follows.
+    { type: "session", version: 3, id: sid, timestamp: shiftTs("2026-08-20T12:00:00.000Z"), cwd: `${SESSIONS}/${DIR}`, title },
   ];
   for (let i = 1; i <= turns; i++) {
     const t = String(i).padStart(3, "0");
@@ -80,6 +81,7 @@ const mkSession = (file, sid, title, turns, minute = 0) => {
       message: { id: `${sid}-ma-${t}`, role: "assistant", content: [{ type: "text", text: `${title} reply ${t}.` }] },
     });
   }
+  for (let i = 1; i < entries.length; i++) entries[i].parentId = i > 1 ? entries[i - 1].id : null;
   writeFileSync(`${SESSIONS}/${DIR}/${file}`, entries.map((e) => JSON.stringify(e)).join("\n") + "\n");
 };
 
@@ -217,6 +219,15 @@ try {
   const draft = "Preserve this unfinished thought";
   await page.type(input, draft);
   await page.$eval(input, field => { field.setSelectionRange(2, 8, "backward"); field.blur(); });
+  // Typing starts omp for this chat. Its first lines follow the reply that was the last one when it read the
+  // file. Written after the row this test adds, they left that on a branch the chat rightly does not show.
+  const inFile = () => readFileSync(`${SESSIONS}/${DIR}/${alpha}`, "utf8").trimEnd().split("\n").map((line) => JSON.parse(line));
+  let started = false;
+  for (let i = 0; i < 300 && !started; i++) {
+    started = inFile().some((entry) => entry.customType === "session_activation");
+    if (!started) await sleep(100);
+  }
+  check("omp has started for the chat with the draft", started);
   // One page of collapsed tools can be shorter than one screen. A reader
   // keeps scrolling as pages arrive, not just setting scrollTop to zero once.
   await page.mouse.move(170, 350);
@@ -229,6 +240,10 @@ try {
     }, { timeout: 500 }).then(() => true, () => false);
     if (away) break;
   }
+  // A little on into the older page that has just arrived. The line being read is still in the newest one, and with that alone
+  // there is too little above it to put it back where it was: it came up that much too high, and stayed there.
+  await page.waitForFunction((held) => document.querySelectorAll(".chat-scroll [data-entry-id]").length > held, { timeout: 5000 }, 25);
+  await page.mouse.wheel({ deltaY: -50 });
   await page.waitForSelector("[data-testid=jump-next][aria-hidden=false]", { timeout: 3000 });
   const readPlace = () => page.evaluate(async () => {
     const el = document.querySelector(".chat-scroll");
@@ -237,7 +252,8 @@ try {
     let last;
     for (let i = 0; i < 30; i++) {
       await new Promise(requestAnimationFrame);
-      const top = el.getBoundingClientRect().top;
+      // What is behind the header is on the page but not to be seen, and need not be there again for the reader to be back.
+      const top = Math.max(el.getBoundingClientRect().top, document.querySelector("header").getBoundingClientRect().bottom);
       const rows = Array.from(el.querySelectorAll("[data-entry-id]"));
       const row = rows.find(item => {
         const y = item.getBoundingClientRect().top;
@@ -245,7 +261,7 @@ try {
       }) ?? rows.find(item => item.getBoundingClientRect().bottom > top);
       if (!row) continue;
       // Prepending the rest of a folded run changes its first call, not its last.
-      const next = { id: row.dataset.readingId ?? row.dataset.entryId, offset: row.getBoundingClientRect().top - top };
+      const next = { id: row.dataset.readingId ?? row.dataset.entryId, offset: row.getBoundingClientRect().top - el.getBoundingClientRect().top };
       if (i >= 2 && last?.id === next.id && last.offset === next.offset) return next;
       last = next;
     }
@@ -261,7 +277,7 @@ try {
   await page.setOfflineMode(true);
   await page.waitForFunction(() => document.hidden && !navigator.onLine, { polling: 50 });
   appendFileSync(`${SESSIONS}/${DIR}/${alpha}`, JSON.stringify({
-    id: "alpha-arrival", type: "message", timestamp: shiftTs("2026-08-20T12:00:02.000Z"),
+    id: "alpha-arrival", parentId: inFile().at(-1).id, type: "message", timestamp: shiftTs("2026-08-20T12:00:02.000Z"),
     message: { role: "assistant", content: [{ type: "text", text: "Arrived while away" }] },
   }) + "\n");
   await page.setOfflineMode(false);

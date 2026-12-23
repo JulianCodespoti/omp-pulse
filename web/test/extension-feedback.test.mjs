@@ -16,6 +16,8 @@ import {getAttachmentDraft} from ${JSON.stringify(resolve(root, 'web/src/runtime
 import {DaemonApi} from ${JSON.stringify(resolve(root, 'web/src/runtime/rpc-client.ts'))};
 import {agentDiscussionReference} from ${JSON.stringify(resolve(root, 'web/src/domain/agent-discussion.ts'))};
 import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-session-controller.ts'))};
+import {ExtensionSurfaces} from ${JSON.stringify(resolve(root, 'web/src/runtime/extension-surfaces.ts'))};
+import {OpenChat} from ${JSON.stringify(resolve(root, 'web/src/runtime/open-chat.ts'))};
 import {createOmpStore} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
 import {getOfflineQueueNamespace} from ${JSON.stringify(resolve(root, 'web/src/runtime/offline-queue.ts'))};
 DaemonApi.prototype.getPromptConfig=async()=>({magicKeywords:[]});
@@ -29,24 +31,24 @@ receive:event=>update(v=>({...v,feedback:reduceExtensionFeedback(v.feedback,even
 startCatchUp:requests=>{
   const store=createOmpStore();
   const controller=catchUpController=new OmpSessionController(store,'','http://synthetic.invalid');
-  controller.runningAgentCount.stop();store.getState().beginSession('/a');store.getState().setExtensionFeedback(()=>currentView.feedback);
-  controller.activeSession='/a';
+  store.getState().beginSession('/a');store.getState().setExtensionFeedback(()=>currentView.feedback);
+  controller.chat.path='/a';
   store.subscribe(()=>update(v=>({...v,feedback:store.getState().extensionFeedback})));
   let finish;const held=new Promise(resolve=>{finish=resolve});
-  controller.request=async()=>{await held;return {entries:[],endOffset:1,nextBefore:null,
+  controller.http.request=async()=>{await held;return {entries:[],endOffset:1,nextBefore:null,
     extensionFeedback:{type:'extension_ui_snapshot',requests},
     sessionState:{daemonInstanceId:'synthetic-daemon',revision:1,bindingEpoch:1,owner:{kind:'child',pid:1},
       turn:'idle',confidence:'confirmed',connection:'connected',observedAt:1,activity:null,capabilities:{read:true}}}};
-  controller.handleFrame({type:'resync'},0,'/a');
+  controller.frames.handleFrame({type:'resync'},0,'/a');
   return finish;
 },
 stopCatchUp:()=>catchUpController?.dispose(),
 prepareFromTree:(path,text)=>{
-  const controller=Object.create(OmpSessionController.prototype);
-  Object.assign(controller,{activeSession:'/a',queueNamespace:getOfflineQueueNamespace(),store:{getState:()=>({
+  const store={getState:()=>({
     authRejected:false,setExtensionFeedback:apply=>update(v=>({...v,feedback:apply(v.feedback)})),
-  })}});
-  return controller.prepareEditorDraft(path,text);
+  })};
+  const chat=new OpenChat();chat.path='/a';
+  return new ExtensionSurfaces({store,chat,http:{},sends:{namespace:getOfflineQueueNamespace()}}).prepareEditorDraft(path,text);
 },
 switch:path=>{flushAllDraftWrites();update(v=>({...v,path,feedback:{...EMPTY_EXTENSION_FEEDBACK,editorDraft:readExtensionDraft(getDraftNamespace(),path)}}))},
 prepareReference:()=>actions.current.prepareAgentResponse('/a',agentDiscussionReference({id:'worker',name:'Worker',source:'desktop',createdAt:7,connectionId:'desktop-a'})),

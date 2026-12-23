@@ -31,11 +31,14 @@ const KIND_LABEL = { steering: "Steering", followUp: "Queued" } as const;
 
 const heldForAgent = (entry: QueuedPrompt) => entry.receipt?.code === "agents_busy";
 
+/** It waited in omp's queue as the agent died, so it has no row and never will: its words are the user's again. */
+const neverRan = (entry: QueuedPrompt) => turnOutcome(entry) === "interrupted";
+
 /** The computer has this message (omp took it; a turn may be running it) and
  * only the transcript row has yet to confirm it. Not "Sending…": nothing is in
  * flight. A send held for a free agent is a real wait and keeps its own row. */
 const isDelivered = (entry: QueuedPrompt) =>
-  (entry.state === "accepted" && !heldForAgent(entry)) || entry.state === "received" || entry.state === "running";
+  (entry.state === "accepted" && !heldForAgent(entry)) || entry.state === "received" || entry.state === "running" || entry.state === "forwarded" && !neverRan(entry);
 
 /**
  * The one queue surface, directly above the composer card: messages omp is
@@ -157,7 +160,7 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
     removeLabel: "Remove queued message",
   });
 
-  const dropEcho = (commandId: string) => store.getState().dropOptimisticEcho(commandId);
+  const dropEcho = (commandId: string) => store.getState().apply({ type: "withdrawn", id: `local:${commandId}` });
   // Every outbox removal (Discard after its undo window, the unconfirmed
   // sheet) drops the entry and its echo together and says so when the send
   // had moved on and was kept.
@@ -168,15 +171,16 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
     const actions = pendingIntentActions(entry);
     // A reserved saved row resumes the same transfer after reload/ack loss.
     // Uncertain and dispatching sends never gain edit authority.
-    const settled = entry.state !== "dispatching" && entry.state !== "accepted"
-      && entry.state !== "received" && entry.state !== "running";
+    const settled = neverRan(entry) || entry.state !== "dispatching" && entry.state !== "accepted"
+      && entry.state !== "received" && entry.state !== "running" && entry.state !== "completed" && entry.state !== "forwarded";
     return {
       edit: entry.state === "saved" ? () => act(key, async () => {
         const restored = await actions.edit(async (withdrawn, namespace, recoveryId) => {
           await restoreWithdrawnDraft(entry.sessionPath, withdrawn, namespace, recoveryId);
         });
-        if (!restored) showToast("This saved message has moved on.", "info");
-      }) : entry.state === "failed" ? () => act(key, () => editFailedSend(entry, actions.cancel, dropEcho)) : undefined,
+        if (restored) dropEcho(entry.commandId);
+        else showToast("This saved message has moved on.", "info");
+      }) : entry.state === "failed" || neverRan(entry) ? () => act(key, () => editFailedSend(entry, actions.cancel, dropEcho)) : undefined,
       sendNow: (entry.state === "saved" || entry.state === "uncertain") && !entry.editToken ? () => act(key, async () => {
         const receipt = await actions.retry();
         if (receipt?.state === "failed" || receipt?.state === "uncertain") {
@@ -233,7 +237,8 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
             // The pill stays short; the hint says what to do. A failed outbox
             // row has no Retry (the command ID is spent): Edit puts it back in
             // the composer and Discard can be undone.
-            const hint = row.kind !== "outbox" || outcome ? undefined
+            const hint = outcome === "interrupted" ? "The agent stopped before it got to this message."
+              : row.kind !== "outbox" || outcome ? undefined
               : row.entry.state === "uncertain" ? UNCERTAIN_HINT
               : row.entry.state === "failed" ? (why || undefined)
               : undefined;
@@ -269,8 +274,8 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
                       : phase === "retrying" ? "Trying again…"
                       : phase === "stalled" ? "Not sent"
                       : row.entry.state === "saved" ? "Saved on device"
-                      : row.entry.state === "running" ? "Delivered"
-                      : row.entry.state === "accepted" || row.entry.state === "received"
+                      : row.entry.state === "running" || row.entry.state === "completed" ? "Delivered"
+                      : row.entry.state === "accepted" || row.entry.state === "received" || row.entry.state === "forwarded"
                         ? heldForAgent(row.entry) ? "Waiting for a free agent" : "Queued"
                         : "Sending…"}
                   </span>
@@ -288,7 +293,7 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
                     {row.entry.state === "uncertain" ? "Check" : "Try again"}
                   </Button>
                 ) : <IconAction label="Send now" disabled={busy} onClick={actions.sendNow}><ArrowUpIcon aria-hidden /></IconAction> : null}
-                {actions.remove ? row.kind === "outbox" && row.entry.state === "failed" ? (
+                {actions.remove ? row.kind === "outbox" && (row.entry.state === "failed" || outcome === "interrupted") ? (
                   <Button variant="ghost" aria-label="Discard" disabled={busy} onClick={actions.remove} className="h-auto min-h-[48px] max-w-full whitespace-normal text-primary-text">
                     <Trash2Icon aria-hidden />
                     Discard
@@ -326,10 +331,10 @@ function RowGlyph({ row, phase }: { row: Exclude<QueueRow, { kind: "summary" }>;
     return <Icon role="img" aria-label={KIND_LABEL[row.kind]} className="size-4 shrink-0 text-muted-foreground" />;
   }
   if (phase === "waiting") return <ClockIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />;
-  if (phase === "stalled" || row.entry.state === "uncertain" || row.entry.state === "failed" || turnOutcome(row.entry) === "refused")
+  if (phase === "stalled" || row.entry.state === "uncertain" || row.entry.state === "failed" || turnOutcome(row.entry) === "refused" || neverRan(row.entry))
     return <CircleAlertIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />;
   // The computer holds it: a clock, not a spinner that claims it is in flight.
-  if (row.entry.state === "accepted" || row.entry.state === "received")
+  if (row.entry.state === "accepted" || row.entry.state === "received" || row.entry.state === "forwarded")
     return <ClockIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />;
   return <Spinner size={16} label={null} className="shrink-0 text-muted-foreground" />;
 }

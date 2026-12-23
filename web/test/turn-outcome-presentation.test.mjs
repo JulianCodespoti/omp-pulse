@@ -151,7 +151,8 @@ test('receipt codes say how a received turn ended; old failed receipts read the 
   assert.equal(outcome('completed', 'agent_failed', 'socket closed'), 'errored');
   assert.equal(outcome('failed', 'agent_rejected', 'Agent is already processing.'), null);
   assert.equal(outcome('failed', undefined, 'agent_failed'), 'errored');
-  assert.equal(outcome('forwarded', 'agent_accepted_outcome_untracked', undefined), null);
+  assert.equal(outcome('forwarded', 'agent_accepted_outcome_untracked', undefined), 'interrupted');
+  assert.equal(outcome('forwarded', undefined, undefined), null);
 });
 
 test('status binds to the echo by command id and to transcript rows newest-first, image-only included', async t => {
@@ -215,6 +216,8 @@ test('provider errors without errorMessage, nested error fields, exhausted retry
   const failedReceipt = entry('e2', 'Fix it', 'completed', { receipt: { code: 'agent_failed', error: 'Quota exceeded' }, createdAt: 2 });
   const bound = f.bindUserRowStatus([user('u1', 'Fix it')], [failedReceipt], '/s', false);
   assert.equal(bound.get('u1')?.errored?.commandId, 'e2');
+  const retried = f.bindUserRowStatus([user('u2', 'Fix it')], [failedReceipt, entry('e3', 'Fix it', 'completed', { createdAt: 3 })], '/s', false);
+  assert.equal(retried.size, 0, 'the failure belongs to the row Try again replaced, not to the retry that worked');
   const suppressed = f.bindUserRowStatus([user('u1', 'Fix it'), assistant('a1', 'Quota exceeded')], [failedReceipt], '/s', false);
   assert.equal(suppressed.get('u1'), undefined);
 });

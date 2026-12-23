@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import type { JSX } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -34,6 +34,7 @@ import { BottomSheet, ConfirmSheet } from "../ui/Sheet";
 import { ErrorNotice } from "../ui/ErrorNotice";
 import { LinkedText } from "../ui/LinkedText";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
+import { useMeantPress } from "../ui/use-meant-press";
 
 // Closing hides a question without answering it. Cancelling an `ask` (a
 // whole form or any field of an older RPC ask) ends the turn and discards
@@ -178,6 +179,8 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath }
     });
     return () => window.cancelAnimationFrame(frame);
   }, [open, dialogKey, initialIndex]);
+
+  const onlyIfMeant = useMeantPress();
 
   if (!dialog || dialogKey === null) return null;
   const stopsTurn = dialog.method === "ask" || askRunning;
@@ -333,8 +336,9 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath }
     }
   })();
 
+  // Every question has its own buttons, by its key: one that was pressed is not there any more when the next has come.
   return (
-    <>
+    <div className="contents" onClickCapture={onlyIfMeant}>
       <BottomSheet
         open={open}
         onOpenChange={(next) => {
@@ -342,7 +346,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath }
         }}
         title={dialog.method === "ask" && questions.length > 1 ? `${questions.length} questions` : dialog.planFilePath ? "Review plan" : dialog.approval ? "Permission needed" : SHEET_TITLE[dialog.method]}
         testId="extension-dialog"
-        footer={footer}
+        footer={<Fragment key={id}>{footer}</Fragment>}
         subHeader={
           multiAsk ? (
             <AskProgress
@@ -357,7 +361,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath }
           ) : undefined
         }
       >
-        <div className="space-y-4 pb-2" data-method={dialog.method}>
+        <div key={id} className="space-y-4 pb-2" data-method={dialog.method}>
           {errors[id] ? <ErrorNotice message={errors[id]} testId="extension-dialog-error" /> : null}
           {capacityBlocked ? <ErrorNotice message="64 questions already have retained answers. Finish one before answering another; none of your drafts were removed." testId="extension-dialog-capacity" /> : null}
           {!errors[id] && (sendingId === id || handoffs[id] || dialog.delivery) ? <p role="status" className="text-meta text-muted-foreground">{handoffs[id] === "uncertain" || dialog.delivery === "uncertain" ? "Delivery is unknown. Your answer is kept." : sendingId === id || dialog.delivery === "sending" ? "Sending answer…" : "Answer sent."}</p> : null}
@@ -521,6 +525,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath }
         </div>
       </BottomSheet>
       <ConfirmSheet
+        key={`stop:${id}`}
         open={confirmStopId === id}
         onOpenChange={(next) => { if (!next) setConfirmStopId(null); }}
         title="Stop the agent's turn?"
@@ -544,6 +549,6 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath }
           Question waiting, tap to answer
         </button>
       ) : null}
-    </>
+    </div>
   );
 }

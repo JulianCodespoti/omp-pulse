@@ -105,6 +105,7 @@ pub fn session_metadata(path: &Path) -> SessionMetadata {
     let segments: Vec<&[u8]> = buf.split(|&b| b == b'\n').collect();
     let lo = if start > 0 { 1 } else { 0 };
     let mut out = SessionMetadata::default();
+    let mut has_message = false;
     for line in segments[lo..].iter().rev() {
         if line.is_empty() {
             continue;
@@ -112,10 +113,17 @@ pub fn session_metadata(path: &Path) -> SessionMetadata {
         let Ok(v) = serde_json::from_slice::<Value>(line) else {
             continue;
         };
-        if out.revision.is_none() && is_visible_entry(&v) {
+        if out.revision.is_none() && v.as_object().is_some_and(is_visible_entry) {
             out.revision = Some(stable_revision(line));
             out.latest_entry_id = visible_entry_id(&v);
             out.active_at = entry_time_ms(&v);
+        }
+        if !has_message
+            && let Some(role) = v.as_object().and_then(role)
+            && matches!(role, "user" | "assistant" | "toolResult")
+        {
+            has_message = true;
+            out.is_answered = role == "assistant" && !calls_tool(&v);
         }
         if out.last_turn_outcome.is_none() {
             out.last_turn_outcome = turn_outcome(&v);
@@ -145,13 +153,23 @@ pub fn last_user_message_ms(path: &Path, window: usize) -> Option<u64> {
         .map(|ms| ms as u64)
 }
 
-/// Whether the transcript leaves the turn that started at `started_ms` open:
+/// How a turn ended, by its transcript.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnEnd {
+    /// It did not.
+    Open,
+    Aborted,
+    /// It finished or failed, or there is nothing to go on with.
+    Closed,
+}
+
+/// How the transcript leaves the turn that started at `started_ms`: open when
 /// its newest conversation message (user, assistant or tool result, within
 /// the last `window` entries) is not an assistant message that ended the turn
 /// at or after that start. A turn whose closing reply reached the file did
 /// finish, even if the daemon died before it saw `agent_end`; one cut off
 /// mid-tool, mid-reply or before omp wrote anything did not.
-pub fn turn_left_open(path: &Path, started_ms: u64, window: usize) -> bool {
+pub fn turn_end(path: &Path, started_ms: u64, window: usize) -> TurnEnd {
     let page = read_backward(path, None, window);
     let newest = page.entries.iter().rev().find(|v| {
         v.get("type").and_then(Value::as_str) == Some("message")
@@ -163,25 +181,116 @@ pub fn turn_left_open(path: &Path, started_ms: u64, window: usize) -> bool {
     let Some(newest) = newest else {
         // Nothing readable (missing file, or no message yet): the turn's
         // prompt never landed, so there is nothing to continue.
-        return false;
+        return TurnEnd::Closed;
     };
-    let ended = newest.pointer("/message/role").and_then(Value::as_str) == Some("assistant")
-        && turn_outcome(newest).is_some();
+    let outcome = (newest.pointer("/message/role").and_then(Value::as_str) == Some("assistant"))
+        .then(|| turn_outcome(newest))
+        .flatten();
     // A closing reply from an EARLIER turn does not close this one. One
     // second of slack: the journal's start is the daemon's clock, the entry's
     // is omp's, and both run on this machine.
-    let ended_this_turn =
-        ended && entry_time_ms(newest).is_none_or(|at| at + 1000.0 >= started_ms as f64);
-    !ended_this_turn
+    let of_this_turn = entry_time_ms(newest).is_none_or(|at| at + 1000.0 >= started_ms as f64);
+    match outcome.as_deref().filter(|_| of_this_turn) {
+        None => TurnEnd::Open,
+        Some("interrupted") => TurnEnd::Aborted,
+        Some(_) => TurnEnd::Closed,
+    }
 }
 
-fn is_visible_entry(v: &Value) -> bool {
+/// Id and time of the newest visible entry, however much tool output follows it.
+/// More than [`session_metadata`] reads can come after it, and the file then
+/// looked as if it held no turn at all.
+pub(super) fn newest_turn(path: &Path) -> Option<(String, f64)> {
+    let tail = session_metadata(path);
+    if let (Some(id), Some(at)) = (tail.latest_entry_id, tail.active_at) {
+        return Some((id, at));
+    }
+    let entry = newest_matching(path, is_visible_entry)?;
+    Some((visible_entry_id(&entry)?, entry_time_ms(&entry)?))
+}
+
+/// Whether the newest turn left something to check besides its reply: it changed
+/// a file, handed work to another agent, or names a file somebody opens rather
+/// than reads as code.
+pub fn newest_turn_made_something(path: &Path) -> bool {
+    let mut made = false;
+    let stopped = newest_matching(path, |entry| {
+        if role(entry) == Some("user") || is_prompt_type(entry.get("customType")) {
+            return true;
+        }
+        made = role(entry) == Some("assistant") && makes_something(entry);
+        made
+    });
+    // Its start is further back than was read. A turn that long has done
+    // something, and one line too many on a list beats a missing one.
+    made || stopped.is_none()
+}
+
+fn makes_something(entry: &serde_json::Map<String, Value>) -> bool {
+    const MAKERS: &[&str] = &[
+        "write",
+        "edit",
+        "ast_edit",
+        "apply_patch",
+        "generate_image",
+        "task",
+    ];
+    const RESULTS: &[&str] = &[
+        ".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".xlsx", ".docx", ".pptx",
+        ".csv", ".stl", ".mp4", ".webm", ".mp3", ".wav", ".zip",
+    ];
+    let blocks = entry.get("message").and_then(|m| m.get("content"));
+    blocks
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|block| match block["type"].as_str() {
+            Some("toolCall") => block["name"].as_str().is_some_and(|name| {
+                let name = name.rsplit(['.', ':', '/']).next().unwrap_or(name);
+                MAKERS.contains(&name)
+            }),
+            Some("text") => block["text"].as_str().is_some_and(|text| {
+                text.split(|c: char| {
+                    c.is_whitespace() || matches!(c, '`' | '(' | ')' | '"' | '<' | '>')
+                })
+                .map(|word| {
+                    word.trim_end_matches(['.', ',', ':', ';', '*'])
+                        .to_ascii_lowercase()
+                })
+                .any(|word| {
+                    RESULTS
+                        .iter()
+                        .any(|end| word.len() > end.len() && word.ends_with(end))
+                })
+            }),
+            _ => false,
+        })
+}
+
+/// Id of the newest message a person sent.
+pub(super) fn newest_request(path: &Path) -> Option<String> {
+    let entry = newest_matching(path, |entry| role(entry) == Some("user"))?;
+    visible_entry_id(&entry)
+}
+
+fn role(entry: &serde_json::Map<String, Value>) -> Option<&str> {
+    entry.get("message")?.get("role")?.as_str()
+}
+
+fn calls_tool(entry: &Value) -> bool {
+    entry
+        .pointer("/message/content")
+        .and_then(Value::as_array)
+        .is_some_and(|parts| parts.iter().any(|part| part["type"] == "toolCall"))
+}
+
+fn is_visible_entry(entry: &serde_json::Map<String, Value>) -> bool {
     // Match entries the phone can actually render; bookkeeping events must
     // not make a conversation unread when its visible transcript is unchanged.
-    v.get("type").and_then(Value::as_str) == Some("custom_message")
-        && is_prompt_type(v.get("customType"))
+    entry.get("type").and_then(Value::as_str) == Some("custom_message")
+        && is_prompt_type(entry.get("customType"))
         || matches!(
-            v.pointer("/message/role").and_then(Value::as_str),
+            role(entry),
             Some("user" | "assistant" | "bashExecution" | "pythonExecution")
         )
 }
@@ -563,6 +672,46 @@ mod tests {
     use crate::sessions::jsonl::tests::scratch;
 
     #[test]
+    fn a_turn_made_something_when_it_changed_a_file_or_names_a_result() {
+        let user = r#"{"type":"message","message":{"role":"user","content":"go"}}"#;
+        let says = |text: &str| {
+            let content = serde_json::json!([{"type": "text", "text": text}]);
+            serde_json::json!({"type": "message", "message": {"role": "assistant", "content": content}}).to_string()
+        };
+        let calls = |name: &str| {
+            let content =
+                serde_json::json!([{"type": "toolCall", "id": "1", "name": name, "arguments": {}}]);
+            serde_json::json!({"type": "message", "message": {"role": "assistant", "content": content}}).to_string()
+        };
+        let made = |entries: &[String]| {
+            let lines = std::iter::once(user.to_string()).chain(entries.iter().cloned());
+            let text: String = lines.map(|line| line + "\n").collect();
+            newest_turn_made_something(&scratch("turn-made", &text))
+        };
+        assert!(!made(&[
+            calls("bash"),
+            calls("read"),
+            says("Yes, `main` is pushed.")
+        ]));
+        assert!(made(&[calls("edit"), says("Done.")]));
+        assert!(made(&[
+            calls("bash"),
+            says("The chart is in `out/Chart.PNG`.")
+        ]));
+        assert!(
+            !made(&[says("Pictures end in .png.")]),
+            "an ending is no file"
+        );
+        // Only the newest turn counts.
+        assert!(!made(&[
+            calls("write"),
+            says("Done."),
+            user.to_string(),
+            says("You are welcome.")
+        ]));
+    }
+
+    #[test]
     fn pending_ask_finds_unanswered_ask() {
         let content = concat!(
             "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}\n",
@@ -825,7 +974,7 @@ mod tests {
     }
 
     #[test]
-    fn turn_left_open_reads_the_transcript_tail() {
+    fn turn_end_reads_the_transcript_tail() {
         // 2026-10-14T10:00:00Z: when the journaled turn started.
         let started = 1_791_972_000_000u64;
         let msg = |at: &str, role: &str, stop: &str| {
@@ -838,40 +987,31 @@ mod tests {
                 tag,
                 &format!("{{\"type\":\"session\",\"id\":\"s\"}}\n{body}"),
             );
-            let open = turn_left_open(&p, started, 64);
+            let end = turn_end(&p, started, 64);
             let _ = std::fs::remove_file(&p);
-            open
+            end
         };
         // Cut off before any reply, mid-tool, and while a tool ran.
-        assert!(case("open-user", msg("10:00:00.100", "user", "")));
-        assert!(case(
-            "open-tool-call",
-            msg("10:00:00.100", "user", "") + &msg("10:00:03.000", "assistant", "toolUse")
-        ));
-        assert!(case(
-            "open-tool-result",
-            msg("10:00:03.000", "assistant", "toolUse") + &msg("10:00:04.000", "toolResult", "")
-        ));
-        // Its closing reply reached the file, or the user stopped it.
-        assert!(!case(
-            "closed-stop",
-            msg("10:00:00.100", "user", "") + &msg("10:00:09.000", "assistant", "stop")
-        ));
-        assert!(!case(
-            "closed-aborted",
-            msg("10:00:09.000", "assistant", "aborted")
-        ));
-        // A closing reply from an EARLIER turn does not close this one.
-        assert!(case(
-            "open-earlier-stop",
-            msg("09:58:00.000", "assistant", "stop") + "{\"type\":\"session_exit\",\"id\":\"x\"}\n"
-        ));
+        let asked = msg("10:00:00.100", "user", "");
+        let calls = msg("10:00:03.000", "assistant", "toolUse");
+        let result = msg("10:00:04.000", "toolResult", "");
+        assert_eq!(case("user", asked.clone()), TurnEnd::Open);
+        assert_eq!(case("tool-call", asked.clone() + &calls), TurnEnd::Open);
+        assert_eq!(case("tool-result", calls + &result), TurnEnd::Open);
+        // Its closing reply reached the file, or it was stopped.
+        let stop = asked + &msg("10:00:09.000", "assistant", "stop");
+        assert_eq!(case("stop", stop), TurnEnd::Closed);
+        let aborted = msg("10:00:09.000", "assistant", "aborted");
+        assert_eq!(case("aborted", aborted), TurnEnd::Aborted);
+        // The end of an EARLIER turn is not that of this one.
+        let exit = "{\"type\":\"session_exit\",\"id\":\"x\"}\n";
+        for stop in ["stop", "aborted"] {
+            let earlier = msg("09:58:00.000", "assistant", stop) + exit;
+            assert_eq!(case("earlier", earlier), TurnEnd::Open, "{stop}");
+        }
         // No prompt reached the file: nothing to continue.
-        assert!(!case("open-nothing", String::new()));
-        assert!(!turn_left_open(
-            Path::new("/nonexistent/s.jsonl"),
-            started,
-            64
-        ));
+        assert_eq!(case("nothing", String::new()), TurnEnd::Closed);
+        let missing = Path::new("/nonexistent/s.jsonl");
+        assert_eq!(turn_end(missing, started, 64), TurnEnd::Closed);
     }
 }

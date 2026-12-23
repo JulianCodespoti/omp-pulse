@@ -65,6 +65,18 @@ function Dismiss({ label, onClick }: { label: string; onClick: () => void }) {
   );
 }
 
+/** A terminal omp keeps the extension it started with, so an update reaches it only after a restart. */
+export function OutdatedExtension() {
+  return (
+    <section data-testid="extension-outdated" className="py-3 leading-6">
+      <h3 className="font-medium">Restart omp on your computer</h3>
+      <p className="text-muted-foreground">
+        This chat’s omp started before Pulse was last updated and still runs the old Pulse extension. Close it and open the chat again with <code className="whitespace-nowrap">omp --continue</code>.
+      </p>
+    </section>
+  );
+}
+
 /** One live line, never a stack of banners. Reading the full text happens in
  * a sheet so even a 32 KB hook report cannot move the input or hide Send. */
 export function ExtensionFeedback({

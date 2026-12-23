@@ -17,26 +17,20 @@ import {createElement as h, act} from ${JSON.stringify(require.resolve('react'))
 import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
 import {SessionPager} from ${JSON.stringify(resolve(root, 'web/src/app/nav/SessionPager.tsx'))};
 import {DaemonApi} from ${JSON.stringify(resolve(root, 'web/src/runtime/rpc-client.ts'))};
+import {tellChat} from ${JSON.stringify(resolve(root, 'web/test/support/transcript.mjs'))};
 import {createOmpStore} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
 import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-session-controller.ts'))};
-import {RunningAgentCountTracker} from ${JSON.stringify(resolve(root, 'web/src/runtime/running-agent-count.ts'))};
 DaemonApi.prototype.getChangesSummary = async () => ({notRepo: true, files: [], totals: {files: 0, additions: 0, deletions: 0}});
 const store = createOmpStore();
 store.getState().beginSession('/synthetic');
-const controller = Object.create(OmpSessionController.prototype);
-Object.assign(controller, {
- store, activeSession: '/synthetic', generation: 1, disposed: false,
- runningAgentCount: new RunningAgentCountTracker(store, async () => { throw Error('Unexpected count read'); }),
- stateIngressSequence: 0, clockShift: 0, flushHandle: null, flushKind: null,
- pendingDeltas: [], responseChain: null, streamText: '', atBottom: true,
- modelEntryAt: 0, thinkingEntryAt: 0, openingHistory: null,
- historyAbort: new AbortController(), reconnectTimer: null, socket: null,
- watchdogTimer: null, livenessProbe: null, catchUpTimer: null,
- recordSuccess() {}, reconcileReceipts: async () => {}, reloadHistory: async () => {},
- syncOffline() {}, syncQueuedCount() {}, startOfflineTicker() {},
- startLivenessProbe() {}, platformOffline: () => false,
-});
-window.fixture = {act, store, controller,
+const controller = new OmpSessionController(store, '', 'http://synthetic.invalid');
+controller.upkeep.stopOfflineTicker();
+Object.assign(controller.chat, {path: '/synthetic', generation: 1});
+// Reads are forbidden here: no desktop authority, no socket, no timers.
+controller.http.fetchAuthed = async () => { throw new Error('No reads in this fixture') };
+controller.sends.reconcileReceipts = async () => {};
+controller.upkeep.startOfflineTicker = controller.socket.startLivenessProbe = () => {};
+window.fixture = {act, store, controller, grown: tellChat(store).grown,
  mount() { const r = createRoot(document.getElementById('root')); r.render(h('main', {}, h(SessionPager, {sessionPath: '/synthetic', controller, header: () => null}, h('p', {}, 'chat')))); return r },
 };
 `, [{name: 'test-import-meta', options(options) {
@@ -80,7 +74,7 @@ async function fixture(t) {
  const tab = name => w.document.querySelector(`[data-testid="workspace-tabs"] [data-value="${name}"]`);
  return {
   w, store, change,
-  history: entries => change(() => controller.handleFrame({type: 'entries', entries}, controller.generation, controller.activeSession)),
+  history: entries => change(() => controller.frames.handleFrame(w.fixture.grown(entries), controller.chat.generation, controller.chat.path)),
   // `activity` drives the turn selector; null is a known idle turn.
   turn: (running, turnStartedAt = Date.now() - MINUTE) => change(() => store.setState({activity: running ? {state: 'tool', since: Date.now(), turnStartedAt, tools: 1} : null})),
   roster: agents => change(() => store.setState({liveAgents: agents})),
@@ -187,4 +181,18 @@ test('the Tasks tab counts what is left of the open plan and says how far it got
  await f.history(plan('todo-2', now + MINUTE, ['completed', 'completed', 'completed']));
  assert.equal(tasks(), null, 'a finished plan has nothing left to count');
  assert.equal(f.tab('tasks').getAttribute('aria-label'), 'Tasks');
+});
+
+test('the count a linked computer reports wins over the transcript, a missing one meaning none', async t => {
+ const f = await fixture(t), now = Date.now();
+ await f.turn(true);
+ await f.history([spawn('bg', now, ['Alpha', 'Beta']), spawned('bg', now + 5, ['Alpha', 'Beta'])]);
+ const linked = activeAgents => f.change(() => f.store.setState({connection: 'open', sessionAuthorities: {'/synthetic': {
+  daemonInstanceId: 'd', revision: 1, bindingEpoch: 1, owner: {kind: 'bridge', pid: 1}, turn: 'running', confidence: 'confirmed',
+  connection: 'connected', observedAt: 1, activity: null, capabilities: {read: true}, ...(activeAgents ? {activeAgents} : {}),
+ }}}));
+ await linked(5);
+ assert.equal(f.text(), '5');
+ await linked();
+ assert.equal(f.text(), null);
 });

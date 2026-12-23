@@ -1,5 +1,4 @@
 use super::*;
-use std::time::Duration;
 
 fn temp_path() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("omp-pulse-inbox-{}", rand::random::<u64>()));
@@ -81,6 +80,160 @@ async fn a_new_inbox_numbers_above_ids_older_phones_hold() {
     assert!(rev > 1_600_000_000_000, "seeded from the clock: {rev}");
 }
 
+/// A question whose alert was replaced on the phone is told again once the later
+/// one is answered. Clients alert for an id once, so it takes a new one, and it
+/// never comes back to someone who has read it.
+#[tokio::test]
+async fn an_unread_notification_can_be_announced_again() {
+    let inbox = Inbox::open(temp_path());
+    let first = id_of(&inbox.record(payload(1)).await.unwrap());
+    let second = id_of(&inbox.record(payload(2)).await.unwrap());
+    let mut phone = inbox.subscribe(Mode::Inbox, Some(&inbox.cursor()));
+
+    let again = inbox.announce(&first).await.unwrap().unwrap();
+    assert_eq!(again["body"], "body 1");
+    let told = next(&mut phone).await;
+    assert_eq!((told.event, &told.data), ("notify", &again));
+    let again = id_of(&again);
+    let listed = inbox.snapshot();
+    let listed: Vec<_> = listed["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(id_of)
+        .collect();
+    assert_eq!(listed, [second.clone(), again.clone()]);
+    assert!(inbox.standing(&again).latest && !inbox.standing(&second).latest);
+
+    inbox
+        .acknowledge(
+            &inbox.daemon_id(),
+            std::slice::from_ref(&again),
+            AckState::Read,
+        )
+        .await
+        .unwrap();
+    assert_eq!(next(&mut phone).await.event, "state");
+    for gone in [&again, &first] {
+        assert!(inbox.announce(gone).await.unwrap().is_none());
+    }
+    assert_quiet(&mut phone).await;
+}
+
+/// A question that was told again and then answered while a phone was away
+/// stayed on it for good: the phone knows it by its first id only.
+#[tokio::test]
+async fn a_phone_that_was_away_takes_down_what_it_knows_by_an_older_id() {
+    let inbox = Inbox::open(temp_path());
+    let before = inbox.cursor();
+    let mut id = id_of(&inbox.record(payload(1)).await.unwrap());
+    let first = id.clone();
+    let had_it = inbox.cursor();
+    for _ in 0..2 {
+        id = id_of(&inbox.announce(&id).await.unwrap().unwrap());
+    }
+    let settled = std::slice::from_ref(&id);
+    inbox
+        .acknowledge(&inbox.daemon_id(), settled, AckState::Dismissed)
+        .await
+        .unwrap();
+
+    let mut phone = inbox.subscribe(Mode::Inbox, Some(&had_it));
+    let gone = next(&mut phone).await;
+    assert_eq!((gone.event, id_of(&gone.data)), ("state", first));
+    assert_eq!(gone.data["dismissed"], true);
+    assert_quiet(&mut phone).await;
+    // One that never had it has nothing to take down.
+    let mut phone = inbox.subscribe(Mode::Inbox, Some(&before));
+    assert_quiet(&mut phone).await;
+}
+
+/// A turn that ended while its owner sat at the computer is listed, and no phone
+/// alerts for it: not at once, not when it reconnects, and not an older app
+/// that knows nothing of this. Then somebody has to be told after all.
+#[tokio::test]
+async fn a_quiet_record_alerts_nobody_until_it_is_announced() {
+    let path = temp_path();
+    let inbox = Inbox::open(path.clone());
+    let told = id_of(&inbox.record(payload(1)).await.unwrap());
+    let cursor = inbox.cursor();
+    let number = cursor.rsplit('.').next().unwrap().to_owned();
+    let mut current = inbox.subscribe(Mode::Inbox, Some(&cursor));
+    let mut older = inbox.subscribe(Mode::Legacy, Some(&number));
+
+    let quiet = id_of(&inbox.record_quietly(payload(2)).await.unwrap());
+    let listed = next(&mut current).await;
+    assert_eq!(
+        (listed.event, id_of(&listed.data)),
+        ("state", quiet.clone())
+    );
+    assert_eq!(listed.data["read"], false);
+    assert_quiet(&mut older).await;
+    // It has not taken the place of what the phone shows.
+    assert!(inbox.standing(&told).latest && !inbox.standing(&quiet).latest);
+
+    // The daemon restarts, and the phones come back.
+    let inbox = Inbox::open(path);
+    let mut current = inbox.subscribe(Mode::Inbox, Some(&cursor));
+    let mut older = inbox.subscribe(Mode::Legacy, Some(&number));
+    assert_quiet(&mut current).await;
+    assert_quiet(&mut older).await;
+
+    let announced = id_of(&inbox.announce(&quiet).await.unwrap().unwrap());
+    for phone in [&mut current, &mut older] {
+        let told = next(phone).await;
+        assert_eq!(
+            (told.event, id_of(&told.data)),
+            ("notify", announced.clone())
+        );
+    }
+    assert!(inbox.standing(&announced).latest);
+}
+
+/// Only what nobody has decided about is left for the next daemon to tell.
+#[tokio::test]
+async fn what_was_held_back_is_known_after_a_restart() {
+    let path = temp_path();
+    let inbox = Inbox::open(path.clone());
+    let mut ids = Vec::new();
+    for n in 0..4 {
+        ids.push(id_of(&inbox.record_quietly(payload(n)).await.unwrap()));
+    }
+    let [undecided, kept, told, read] = &ids[..] else {
+        unreachable!()
+    };
+    inbox.keep_quiet(kept).await.unwrap();
+    inbox.announce(told).await.unwrap();
+    inbox
+        .acknowledge(
+            &inbox.daemon_id(),
+            std::slice::from_ref(read),
+            AckState::Read,
+        )
+        .await
+        .unwrap();
+    let held_back = Inbox::open(path.clone()).held_back();
+    let [(id, age)] = &held_back[..] else {
+        panic!("{held_back:?}")
+    };
+    assert_eq!(id, undecided);
+    assert!(*age < Duration::from_secs(3600));
+
+    // A file from before the time was kept is read, and what it holds is old.
+    let mut saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    for record in saved["notifications"].as_array_mut().unwrap() {
+        record.as_object_mut().unwrap().remove("at");
+    }
+    std::fs::write(&path, saved.to_string()).unwrap();
+    let updated = Inbox::open(path);
+    assert_eq!(updated.daemon_id(), inbox.daemon_id());
+    let [(id, age)] = &updated.held_back()[..] else {
+        panic!("{:?}", updated.held_back())
+    };
+    assert_eq!(id, undecided);
+    assert!(*age > Duration::from_secs(365 * 24 * 3600));
+}
+
 /// Unreadable state starts a new identity (so clients resynchronise silently)
 /// instead of failing startup, and the bad file is kept for inspection.
 #[test]
@@ -120,6 +273,41 @@ async fn the_inbox_is_bounded_and_evicted_ids_are_ignored() {
         INBOX_CAPACITY,
         "the file is bounded too"
     );
+}
+
+/// The chats that wait to be checked, as the app lists them.
+fn to_check(inbox: &Inbox) -> Vec<String> {
+    let listed = inbox.snapshot();
+    let listed = listed["notifications"].as_array().unwrap().iter();
+    let open = listed.filter(|n| n["toCheck"] == true);
+    open.map(|n| n["sessionPath"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// A busy day brings more notifications than are kept, and work nobody has
+/// checked is not what goes. A chat waits once, for its latest turn.
+#[tokio::test]
+async fn unchecked_work_outlives_history() {
+    let inbox = Inbox::memory();
+    let end_of = |session: String, n| {
+        let mut payload = payload(n);
+        payload["sessionPath"] = json!(session);
+        payload
+    };
+    let waits = || "/waits".to_string();
+    inbox.record(end_of(waits(), 0)).await.unwrap();
+    let latest = id_of(&inbox.record(end_of(waits(), 1)).await.unwrap());
+    for n in 0..INBOX_CAPACITY + 5 {
+        inbox.record(end_of("/busy".into(), n)).await.unwrap();
+    }
+    assert_eq!(to_check(&inbox), ["/waits", "/busy"]);
+    assert_eq!(inbox.to_check(&[latest]), ["/waits"]);
+
+    for n in 0..INBOX_CAPACITY + 5 {
+        inbox.record(end_of(format!("/{n}"), n)).await.unwrap();
+    }
+    let kept = &inbox.snapshot()["notifications"];
+    assert_eq!(kept.as_array().unwrap().len(), INBOX_CAPACITY);
 }
 
 /// Acknowledgement is exact, idempotent and distinct per state: reading the

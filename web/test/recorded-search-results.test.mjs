@@ -12,16 +12,17 @@ const code = await bundleDomFixture(`
  import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
  import {entriesToTranscript,applyToolResults,mergeToolParts} from ${JSON.stringify(resolve(root,'web/src/domain/messages.ts'))};
  import {createOmpStore} from ${JSON.stringify(resolve(root,'web/src/runtime/omp-store.ts'))};
+ import {tellChat} from ${JSON.stringify(resolve(root, 'web/test/support/transcript.mjs'))};
  import {OmpSessionController} from ${JSON.stringify(resolve(root,'web/src/runtime/omp-session-controller.ts'))};
  import {ToolPart} from ${JSON.stringify(resolve(root,'web/src/app/parts/ToolPart.tsx'))};
  let controller;
  window.fixture={act,prepare(call,result,mode){
    const pending=entriesToTranscript([call]).messages;
    if(mode==='live'){
-     const store=createOmpStore();store.getState().beginSession('/synthetic/search');store.getState().mergeMessages(pending);
+     const store=createOmpStore();store.getState().beginSession('/synthetic/search');tellChat(store).save(pending);
      controller=new OmpSessionController(store,'synthetic-search-token','http://synthetic.invalid');
-     controller.runningAgentCount.stop();controller.stopOfflineTicker();controller.activeSession='/synthetic/search';
-     controller.reduceToolExecution({type:'tool_execution_end',toolCallId:'search',toolName:result.message.toolName,result:{content:result.message.content,details:result.message.details}});
+     controller.upkeep.stopOfflineTicker();controller.chat.path='/synthetic/search';
+     controller.live.reduceToolExecution({type:'tool_execution_end',toolCallId:'search',toolName:result.message.toolName,result:{content:result.message.content,details:result.message.details}});
      return [...store.getState().messages,...(store.getState().streamingMessage?[store.getState().streamingMessage]:[])];
    }
    if(mode==='paged')return applyToolResults(pending,entriesToTranscript([result]).orphanResults).messages;

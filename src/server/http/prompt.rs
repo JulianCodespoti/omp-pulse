@@ -3,10 +3,10 @@
 
 use super::*;
 use crate::{
-    authority::command_ledger::{CommandLedger, ReceiptState},
+    authority::command_ledger::{CommandLedger, CommandReceipt, ReceiptState},
     metrics,
     omp::{
-        child::{ChildManager, DispatchError},
+        child::{ChildManager, DispatchError, Sent},
         desktop::CallError,
     },
     sessions::index,
@@ -58,7 +58,7 @@ pub(super) async fn open(
         let Ok(session) = session_str(&path) else {
             return err("invalid session path");
         };
-        if is_recent_new(&session) {
+        if state.children.is_fresh(&session) {
             let authority = session_authority(&state, &session);
             return ok(json!({
                 "sessionState": authority,
@@ -97,22 +97,8 @@ pub(super) async fn open(
     // (measured) hides inside human typing latency. Set
     // OMP_REMOTE_PREWARM_ON_ATTACH=1 to restore the old eager behavior.
     // Fire-and-forget either way: `open` returns immediately.
-    //
-    // Skipped when a live desktop link or child already holds the session, and
-    // when the session file belongs to a desktop TUI (do_open refuses those to
-    // protect the file — see guard.rs).
-    if context.can_control()
-        && state.cfg.prewarm_on_attach
-        && crate::omp::desktop::live_pid(&session).is_none()
-        && !state.children.has_child(&session)
-    {
-        let children = Arc::clone(&state.children);
-        let warm = session.clone();
-        tokio::spawn(async move {
-            if children.open(&warm).await.is_err() {
-                tracing::debug!(session = %warm, "pre-warm skipped");
-            }
-        });
+    if context.can_control() && state.cfg.prewarm_on_attach {
+        warm_up(&state, &session);
     }
     let authority = session_authority(&state, &session);
     ok(json!({
@@ -132,17 +118,36 @@ pub(super) async fn open(
     }))
 }
 
-/// Intent-based pre-warm: the phone calls this when the composer gains focus,
-/// so the ~1.3-2.7 s child boot (measured) hides inside human typing latency
-/// instead of in front of the first message. Best-effort and fire-and-forget:
-/// the response is always `{"ok":true}` and the spawn runs detached.
+/// Have an agent ready for a chat before anything is sent to it. Best-effort,
+/// in a task of its own.
 ///
 /// Respects the same guard rails as the write-adjacent endpoints: a session a
 /// terminal owns must NOT get a second writer (checked via the cached
-/// ownership verdict — see `session_owner`), a desktop-linked session needs no
-/// child of ours, and an already-warm child makes this a no-op. So does a pool
-/// whose every slot holds a busy agent: a warm-up is never worth a refusal,
-/// let alone someone's running turn.
+/// ownership verdict — see `session_owner`; do_open asks again), a
+/// desktop-linked session needs no child of ours, and an already-warm child
+/// makes this a no-op. So does a pool whose every slot holds a busy agent: a
+/// warm-up is never worth a refusal, let alone someone's running turn.
+pub(super) fn warm_up(state: &Arc<AppState>, session: &str) {
+    let state = Arc::clone(state);
+    let session = session.to_owned();
+    tokio::spawn(async move {
+        let chat = Chat::look(&state.children, &session).await;
+        let file = chat.file();
+        if crate::omp::desktop::live_pid(file).is_none()
+            && !state.children.has_child(file)
+            && state.children.can_admit(file)
+            && session_owner(&state, file).is_none()
+            && let Err(error) = state.children.open(&chat).await
+        {
+            tracing::debug!(%session, %error, "prewarm skipped");
+        }
+    });
+}
+
+/// Intent-based pre-warm: the phone calls this when the composer gains focus,
+/// so the ~1.3-2.7 s child boot (measured) hides inside human typing latency
+/// instead of in front of the first message. The response is always
+/// `{"ok":true}`.
 pub(super) async fn prewarm(
     State(state): State<Arc<AppState>>,
     body: Option<Json<Value>>,
@@ -157,19 +162,7 @@ pub(super) async fn prewarm(
     let Ok(session) = session_str(&path) else {
         return err("invalid session path");
     };
-    if crate::omp::desktop::live_pid(&session).is_none()
-        && !state.children.has_child(&session)
-        && state.children.can_admit(&session)
-        && session_owner(&state, &session).is_none()
-    {
-        let children = Arc::clone(&state.children);
-        let warm = session.clone();
-        tokio::spawn(async move {
-            if children.open(&warm).await.is_err() {
-                tracing::debug!(session = %warm, "prewarm skipped");
-            }
-        });
-    }
+    warm_up(&state, &session);
     ok(json!({ "ok": true }))
 }
 
@@ -305,7 +298,10 @@ async fn prompt_route(
     delivery: crate::omp::child::PromptDelivery,
 ) -> Response {
     let (raw, command_id, text) = (raw.as_str(), command_id.as_str(), text.as_str());
-    match write_path(&state, &session).await {
+    // The receipt stays bound to the chat the phone sent it for. Everything else
+    // is about the file its conversation goes on in, whoever has that one.
+    let chat = Chat::act(&state.children, &session).await;
+    match write_path(&state, chat.file()).await {
         WritePath::Refused(reason) => {
             let receipt = state.commands.update(
                 command_id,
@@ -319,51 +315,18 @@ async fn prompt_route(
             };
         }
         WritePath::Desktop(pid) => {
-            let params = json!({
-                "text": text,
-                "images": images,
-                "deliverAs": delivery.bridge_deliver_as(),
-            });
-            let outcome = crate::omp::desktop::send_prompt(&session, pid, params).await;
-            // The owner answers only after omp accepted the message into its
-            // prompt flow, so a success is a real hand-off, not a socket
-            // write. A transport error is ambiguous (the body may have been
-            // accepted before the reply was lost): uncertain, never resent.
-            let (receipt_state, code, error) = match &outcome {
-                Ok(v) if v.get("ok").and_then(Value::as_bool) == Some(true) => {
-                    // An input handler (a `fileMention` skip, say) consumed it: omp ran
-                    // no turn, so "forwarded" would leave the row waiting for one.
-                    if v.pointer("/data/delivery").and_then(Value::as_str) == Some("local") {
-                        (ReceiptState::Completed, Some("handled_locally"), None)
-                    } else {
-                        (ReceiptState::Forwarded, None, None)
-                    }
-                }
-                Ok(v) => (
-                    ReceiptState::Failed,
-                    Some("desktop_rejected"),
-                    Some(
-                        v.get("error")
-                            .and_then(Value::as_str)
-                            .unwrap_or("the desktop rejected the prompt")
-                            .to_string(),
-                    ),
-                ),
-                Err(CallError::Unsent(e)) => (
-                    ReceiptState::Failed,
-                    Some("desktop_unsent"),
-                    Some(e.clone()),
-                ),
-                Err(CallError::Unconfirmed(e)) => (
-                    ReceiptState::Uncertain,
-                    Some("desktop_transport_unacknowledged"),
-                    Some(e.clone()),
-                ),
-            };
-            return match state
-                .commands
-                .update(command_id, receipt_state, code, error.as_deref())
-            {
+            let receipt = send_to_desktop(
+                &state.children,
+                &state.commands,
+                &chat,
+                pid,
+                command_id,
+                text,
+                &images,
+                delivery,
+            )
+            .await;
+            return match receipt {
                 Ok(receipt) => bound_receipt_response(raw, &session, receipt),
                 Err(e) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e),
             };
@@ -374,7 +337,6 @@ async fn prompt_route(
     let children = Arc::clone(&state.children);
     let ledger = Arc::clone(&state.commands);
     let text = text.to_string();
-    let events = children.subscribe();
     // The child boot and prompt RPC acknowledgement run in a task the HTTP
     // request does not own. A slow link or a cold child (session switch, model
     // negotiation) used to hold this response past the Android client's 20 s
@@ -387,22 +349,44 @@ async fn prompt_route(
     let mut dispatch = tokio::spawn({
         let ledger = Arc::clone(&ledger);
         let command_id = command_id.clone();
-        let session = session.clone();
         let title_state = Arc::clone(&state);
         async move {
-            let (result, events) = dispatch_child_prompt(
+            let result = dispatch_child_prompt(
                 &children,
                 &ledger,
-                events,
                 &command_id,
-                &session,
+                &chat,
                 &text,
                 &images,
                 delivery,
             )
             .await;
+            // Its terminal linked before anything was sent, and can have it.
+            let linked = match &result {
+                Err(DispatchError::Unsent(e)) if owned_by_terminal(e) => {
+                    crate::omp::desktop::live_pid(chat.file())
+                }
+                _ => None,
+            };
+            if let Some(pid) = linked {
+                return send_to_desktop(
+                    &children,
+                    &ledger,
+                    &chat,
+                    pid,
+                    &command_id,
+                    &text,
+                    &images,
+                    delivery,
+                )
+                .await;
+            }
             match result {
-                Ok(source) => {
+                Ok(Sent {
+                    session,
+                    source,
+                    events,
+                }) => {
                     tokio::spawn(title_untitled_session(title_state, session.clone(), text));
                     let receipt = ledger.update(&command_id, ReceiptState::Received, None, None);
                     if receipt.is_ok() {
@@ -430,6 +414,9 @@ async fn prompt_route(
                 }
                 Err(e) => {
                     let (state, code, e) = match e {
+                        DispatchError::Unsent(reason) if owned_by_terminal(&reason) => {
+                            (ReceiptState::Failed, "session_owned_by_terminal", reason)
+                        }
                         DispatchError::Unsent(reason) => {
                             (ReceiptState::Failed, "child_unsent", reason)
                         }
@@ -460,6 +447,71 @@ async fn prompt_route(
     }
 }
 
+/// Hand a prompt to the desktop omp that has the session, and record what it
+/// said.
+#[allow(clippy::too_many_arguments)]
+async fn send_to_desktop(
+    children: &ChildManager,
+    commands: &CommandLedger,
+    chat: &Chat,
+    pid: i32,
+    command_id: &str,
+    text: &str,
+    images: &[Value],
+    delivery: crate::omp::child::PromptDelivery,
+) -> Result<CommandReceipt, String> {
+    let session = chat.file();
+    commands.written_in(command_id, session)?;
+    let supports_interrupt = crate::omp::desktop::owners(session)
+        .iter()
+        .any(|o| o.pid == pid && o.has("interrupt_prompt"));
+    let params = json!({
+        "text": text,
+        "images": images,
+        "deliverAs": delivery.bridge_deliver_as_for(supports_interrupt),
+    });
+    let outcome = crate::omp::desktop::send_prompt(session, pid, params).await;
+    // The owner answers only after omp accepted the message into its
+    // prompt flow, so a success is a real hand-off, not a socket
+    // write. A transport error is ambiguous (the body may have been
+    // accepted before the reply was lost): uncertain, never resent.
+    let (receipt_state, code, error) = match &outcome {
+        Ok(v) if v.get("ok").and_then(Value::as_bool) == Some(true) => {
+            // An input handler (a `fileMention` skip, say) consumed it: omp ran
+            // no turn, so "forwarded" would leave the row waiting for one.
+            if v.pointer("/data/delivery").and_then(Value::as_str) == Some("local") {
+                (ReceiptState::Completed, Some("handled_locally"), None)
+            } else {
+                (ReceiptState::Forwarded, None, None)
+            }
+        }
+        Ok(v) => (
+            ReceiptState::Failed,
+            Some("desktop_rejected"),
+            Some(
+                v.get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("the desktop rejected the prompt")
+                    .to_string(),
+            ),
+        ),
+        Err(CallError::Unsent(e)) => (
+            ReceiptState::Failed,
+            Some("desktop_unsent"),
+            Some(e.clone()),
+        ),
+        Err(CallError::Unconfirmed(e)) => (
+            ReceiptState::Uncertain,
+            Some("desktop_transport_unacknowledged"),
+            Some(e.clone()),
+        ),
+    };
+    if !matches!(receipt_state, ReceiptState::Failed) {
+        children.lead_to_desktop(chat);
+    }
+    commands.update(command_id, receipt_state, code, error.as_deref())
+}
+
 /// How long a send waits for a free agent before it is given up as never
 /// sent. Turns on the phone routinely run 10-30 minutes; an hour covers a
 /// long one without holding a message forever.
@@ -487,23 +539,16 @@ static PROMPT_ORDER: std::sync::LazyLock<Mutex<HashMap<String, Arc<tokio::sync::
 /// can be dispatched), and a daemon restart turns it into a definite "never
 /// sent" failure (see `CommandLedger::open`).
 ///
-/// Returns the dispatch result and the event receiver the receipt watcher
-/// must use: re-subscribed right before the final attempt, so a long wait
-/// cannot leave it lagged.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn dispatch_child_prompt(
     children: &ChildManager,
     ledger: &CommandLedger,
-    mut events: tokio::sync::broadcast::Receiver<crate::types::ChildEvent>,
     command_id: &str,
-    session: &str,
+    chat: &Chat,
     text: &str,
     images: &[Value],
     delivery: crate::omp::child::PromptDelivery,
-) -> (
-    Result<crate::authority::session_state::SourceIdentity, DispatchError>,
-    tokio::sync::broadcast::Receiver<crate::types::ChildEvent>,
-) {
+) -> Result<Sent, DispatchError> {
+    let session = chat.file();
     let gate = Arc::clone(
         PROMPT_ORDER
             .lock()
@@ -516,14 +561,14 @@ pub(super) async fn dispatch_child_prompt(
     let mut wake: Option<tokio::sync::broadcast::Receiver<crate::types::ChildEvent>> = None;
     let result = loop {
         if wake.is_none() || children.can_admit(session) {
-            if wake.is_some() {
-                if let Err(e) = ledger.update(command_id, ReceiptState::Dispatching, None, None) {
-                    break Err(DispatchError::Unsent(e));
-                }
-                events = children.subscribe();
+            if wake.is_some()
+                && let Err(e) = ledger.update(command_id, ReceiptState::Dispatching, None, None)
+            {
+                break Err(DispatchError::Unsent(e));
             }
+            let into = |file: &str| ledger.written_in(command_id, file);
             match children
-                .prompt(session, command_id, text, images, delivery)
+                .prompt(chat, command_id, text, images, delivery, into)
                 .await
             {
                 Err(DispatchError::Unsent(e))
@@ -562,7 +607,7 @@ pub(super) async fn dispatch_child_prompt(
             gates.remove(session);
         }
     }
-    (result, events)
+    result
 }
 
 /// Sleep until something that can free an agent happens (a turn ends, a
@@ -638,7 +683,11 @@ async fn title_untitled_session(state: Arc<AppState>, session: String, text: Str
     }
     match state
         .children
-        .rpc(&session, "set_session_name", json!({ "name": title }))
+        .rpc(
+            &Chat::row(&session),
+            "set_session_name",
+            json!({ "name": title }),
+        )
         .await
     {
         Ok(_) => {

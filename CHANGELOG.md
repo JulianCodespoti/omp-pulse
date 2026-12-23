@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `omp-pulse setup` does the whole job on your computer. It asks once, then starts Pulse in the background, gives it a private HTTPS address through Tailscale and prints a QR code your phone can use. If Tailscale is missing, signed out or has HTTPS turned off, setup says which and what to do. Run it again at any time: it only does what is still missing. `--yes`, `--no-service` and `--no-tailscale` skip the question or a step.
+- Pairing a phone ends with an offer to turn on notifications.
+- `omp-pulse service restart` restarts the background service, for example after an update. It refuses while an agent is working.
+- On an iPhone, the pairing page says to add Pulse to the Home Screen before you use the code. Pairing in the Safari tab used up the code and left the Home Screen app unpaired.
+- A reply lists the files its turn made, ready to open. Pictures, PDFs, Word and Excel files, CSV tables, STL models, videos and formatted Markdown now show on the phone. They used to say "Binary file, not shown", or appear as raw text.
+- **To check**, beside Chats, lists the chats whose agent has finished: what it says it did and the files it made. Approve it, or send it back with what is wrong, without opening the chat. The list is the same on every device paired with your computer.
+- Finished replies show which tests, builds and other checks the agent really ran, and how they ended. Tap to see each command and its output. Checks from before the last file change are marked out of date.
+- Files made by a script are listed under the reply even when the reply doesn't name them.
+- Comment on a spot in what an agent made: tap or draw a box on a picture or PDF page, pick a cell in a spreadsheet, or tap a paragraph in a Word or Markdown file, and write what should change. Comments collect above the message box and go as one message. Pictures and pages arrive with the spots marked.
+- **Watch**, in a chat's menu, keeps that chat live in a corner while you read another: what its agent is doing, its last words, and when it is done or needs you. Drag it to another corner, or tap it to open the chat.
 - Talk with omp: with an empty message box, tap the call button, or send `/live`. omp works in the same chat and answers aloud. You can mute, look at other chats and come back. A call ends itself after 3 quiet minutes, and reconnects when the phone changes network. Needs a Codex (ChatGPT) or Stencil sign-in on the computer, and bills by the minute.
 - On Android 14 and later, a call with omp is a call to the phone too: a car or headset shows it, carries its sound and can hang it up, and it goes on with the screen locked. **Call omp** in the widget or the app icon's menu starts one with Director.
 - Replies can draw callouts, before-and-after figures, checklists, cards, tabs and folded details. Agents in Pulse-hosted chats are told the phone can show them; GitHub `> [!WARNING]` callouts draw too.
@@ -20,35 +30,124 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A permission request says which call it is for, and a plan review opens the full plan.
 - Compaction offers Smolscan and Spotlight where omp does.
 - 34 more omp settings, and newer choices for existing ones.
+- **Settings → Diagnostics → Record how Pulse behaves** (off by default) saves timings, errors, taps and screen movement on your computer, so an agent there can find what went wrong instead of asking you to remember it. It never holds your messages or replies, nothing is sent anywhere else, it stops at 200 MB, and you can delete it there. It replaces the 30-second recording in Performance.
+- A chat open on your computer says so when its omp still runs an older Pulse extension: **Activity** in the chat menu asks you to restart it. Fixes in the extension did not reach that chat until then, and nothing told you.
 
 ### Changed
 
 - Phone mode installs omp 19.8.9. It needs about 600 MB of free storage.
+- File paths in backticks and Markdown links to files on your computer open in Pulse. A file outside the chat's folder opens too, read-only, when the chat names it.
 - Director now fetches one compact chat overview per prompt, outside the system prompt, and skips repeating unchanged snapshots in recent context.
 - Open **Activity** from the chat menu for notifications, extension updates and context suggestions. The composer prioritizes one action at a time, and a lost connection shows Retry in the header instead of covering the conversation.
+- An open chat no longer keeps asking your computer for news. The chat list, notifications and agent counts reach the phone as they change, which saves battery and data. "Reply ready" for another chat appears as soon as its turn ends, and the context gauge follows each reply during a long turn.
 - Pulse skips redundant state requests and connection checks. It distinguishes rejected messages from missing acknowledgements and keeps recovery actions and Undo ahead of routine confirmations.
 - Director shows running and waiting chats instead of describing a page of recent results as watched chats.
+- The agent of the chat you left last stays ready for 15 minutes instead of 3 when memory permits, so coming back to it needs no start-up.
 - Switching chats can reuse one recent worker when memory permits. Pulse shares concurrent model and Director lookups and defers building large WebSocket snapshots for receivers using deltas.
+- The model picker opens in its final layout. **Current** and **Recent** are there from the start, so rows no longer move under your finger as the list finishes loading. A search typed while it loads is kept.
+- New chat and the model picker reuse the model list until you sign in or out of a provider or change omp's configuration, instead of starting an omp process most times they open.
 
 - Long chats open and page faster: a page no longer waits for up to 16 MB of unrelated reading. The Timeline of a very large chat uses a fraction of the memory and, once open, keeps up with new messages without reading the chat again.
 - Pictures near the end of a long chat load without searching it from the start.
 
 ### Fixed
 
+- Plan limits open at once and work while agents are busy. They needed a free agent slot, so with every slot in use they failed, and otherwise took up to 17 seconds. They also show a limit reset you have saved.
+- A chat running in a terminal shows as finished as soon as its reply is written, instead of up to 45 seconds later.
+- The pictures an agent looked at no longer push the reply down as they load.
+- The list of files under a reply no longer moves the text you are reading when it appears.
+- Send stays in its place for a moment after a message goes out. The call button took its place at once, so tapping twice started a voice call.
+- A chat no longer moves by itself while you read. Pictures that load, older messages arriving above, old ones being dropped, folds opening, the keyboard and turning the phone all leave the line you are on where it is.
+- Nothing moves under your finger. A reply being written, or a jump you had just asked for, waits until you lift it.
+- The steps of a long turn stay in view while you read them. They went behind the "N earlier steps" line each time older messages loaded.
+- A search result among those folded steps opens at that message. It opened at the end of the chat.
+- Tapping the notification of the chat you have open shows its newest message. It could take you to a place you had read earlier.
+- A picture you have seen before takes its own height straight away. It held a placeholder and slid open every time you came back to a chat, which moved the text under it.
+- A tap goes to what your finger came down on. If a step above it opened in that moment, the tap went to whatever had slid under your finger.
+- An answer to a permission request or a question counts only when your finger came down on that button of that question. With a thumb resting on the message box while the sheet came up, lifting it could tap **Allow** for a request you had not seen.
+- Leaving a chat part-way up and coming back shows the same line in the same place. Scrolling on before the chat has finished loading no longer takes you back.
+- Taking a queued message back with Edit or Remove no longer looks like the end of the turn. **Stop** went, the reply froze until it was finished, and a question the agent was asking closed on the phone.
+- Replies appear once and in order, whatever the connection does. On a weak one they could show twice, out of order, or go missing until you reopened the chat.
+- A message you send while the agent is working waits above the message box until the agent takes it. It could disappear, or stand above a reply that was still being written.
+- A message that was waiting for the agent when the agent crashed, or when Pulse restarted, is no longer lost without a word. It stays above the message box as **Interrupted** until you edit or discard it.
+- A message sent while a chat opens no longer stands below its own answer, and your messages no longer blink out when you return to a chat on a slow connection.
+- **Update** is not held back by a message your computer already has.
+- After a long absence the **Plan** chip shows what omp says, not what it was before you left.
+- A chat that opens from the copy saved on your phone keeps lines such as "Context compacted" and "Switched to Opus".
+- An attempt that failed or was refused makes way for the next one, and its error shows once.
+- A reply cut short by a slow connection completes by itself.
+- Opening a chat on a slow connection no longer leaves it stuck on the messages saved on the phone.
+- Older messages that failed to load when the connection dropped load by themselves once it is back.
+- A chat stays up to date when omp rewrites its file, for example after a failed attempt.
+- Pulse uses less battery while an agent works. The phone asked your computer every second about each message you had sent, for as long as the turn ran.
+- Opening an agent in the **Agents** tab shows its newest messages at once, also for an agent that has worked for hours. Pulse used to have omp read its whole conversation each time, which could stop every agent in the chat for a second or more, and a finished agent showed its oldest messages first.
+- Android stops saying "Thinking" about a chat where only a background job, such as a dev server, is still running.
+- The background service finds omp's files where your terminal does when you have moved them with `XDG_*` variables or chosen an omp profile. omp could not see that a chat was open in the other place, so both could write to it. To pick this up, run `omp-pulse service install`, then `omp-pulse service restart` when no agent is working. Your phones stay paired, and the service keeps its address and anything you added to it.
+- Setup finishes on an ordinary Windows account. It used to end in `Access is denied` unless you were an administrator. In the background, Pulse no longer has a window you can close by mistake, keeps running on battery and past three days, starts again after a crash and writes a log.
+- Setup stops and names the port when another program already uses it. It could start a service that never came up, or put the other program on your Tailscale network. Only your own running Pulse is ever sent the owner credential.
+- Starting Pulse a second time says that it is already running and changes nothing. It used to break the link to chats you opened in a terminal afterwards, until Pulse restarted.
+- On Linux, setup says when Pulse will stop as you log out, and how to keep it running. A Homebrew install still starts after `brew upgrade`.
+- `omp-pulse setup --bind 0.0.0.0` prints your computer's address on the network. It used to draw a QR code for `0.0.0.0`, which no phone can open. Setup also remembers the address and port you give it.
+- A browser that you pair again is offered notifications. It got none, and nothing said so.
+- **Unpair this phone** also clears what still named that computer's chats, folders and files: pinned, read and watched chats, the last folders you browsed and the pictures you had seen.
+- A pairing link for a Pulse served on another HTTPS port, such as `:8443`, keeps the port. It used to open whatever was on the default one.
+- Setup and `omp-pulse pair` no longer draw a QR code for an address only the computer itself can open. They say what is missing instead.
+- **/usage** says "No plan limits reported" when you use an API key. It showed the token counts a second time as provider limits it could not read.
+- A chat no longer stops taking messages after one request to omp goes unanswered. Pulse asks omp where it stands, waits for a running turn, and starts a fresh agent if omp stays silent. Messages sent meanwhile wait instead of failing.
+- A message sent to a chat that is open in another omp no longer disappears. omp continues such a chat in a copy; the phone now goes there with the message, and the original shows **Continued in a copy** with a link. Copies that hold nothing new stay out of the list.
+- Deleting or renaming a chat that went on in a copy changes only that chat. Deleting it used to delete the copy, with everything said since.
+- A chat stays usable after `/move`, `/cd` or `/wt`. The phone goes with it to its new folder, and so does a message sent before that. It used to start an empty chat in the old place.
+- Leaving the app while a chat is being forked no longer sends your next messages into the fork.
+- **Open on computer**, Stop, settings and answers find the agent of a chat that went on in a copy, also when that copy is open in a terminal. A message sent from the original goes there instead of failing.
+- A message that was delivered no longer stays on **Check status** because omp put it in a copy or because it waited long for a free agent.
+- A chat whose file is gone says so when you send to it.
+- Opening the settings of a chat that is open in another omp no longer leaves an empty copy behind.
+- Opening a chat on the computer while the phone starts an agent for it no longer leaves two agents on one chat. The phone's agent steps back before it opens the file, and before every message.
+- A message sent right after the daemon restarts goes to the terminal that has the chat open, once that terminal has reconnected, instead of to a copy. The daemon also logs a warning when a terminal and the phone's agents use different `XDG_STATE_HOME` folders, because omp cannot then tell that both have a chat open.
+- Stop works even when an earlier request, or an earlier Stop, got no answer.
+- Locking the phone while a request is on its way no longer blocks the next message in that chat.
+- An agent that ignores its shutdown is ended after 20 seconds instead of holding its place in the pool.
 - `/pause`, `/schedule`, `/status` and other commands that only work in omp's terminal no longer go to the agent as a message. Pulse says so and keeps your draft.
 - Rewinding or forking a very large chat could use several gigabytes of memory and take the whole service down. It now needs a few megabytes.
-- iPhone notifications: Apple refused every one because of the contact address Pulse sent. A refused push also logs the service's reason.
 - A moment without connection no longer ends the wait for a chat to open on the laptop.
 - A slow, older answer no longer replaces newer models, settings or provider details, or brings back data you just cleared.
 - On Android, going back to a chat no longer flashes "Bringing over your saved work…".
 - On omp 19.8.3 and later, reopening a chat in plan mode showed it as off, and reopening it again really ended it.
 - Output a background job was asked to report appears in the chat again.
 - Text widgets from desktop extensions reach the phone on omp 19.
+- Allowing a tool from the phone works for a chat open on your computer with omp 18.11.2 or older. It used to deny the tool.
+- Questions an MCP server asks in a chat open on your computer now reach the phone. On omp 19.4.1 and later they showed only in the terminal.
 - To-do changes made by helper agents, scripts or `/todo` update at once.
 - Advisor notes show who wrote them and how serious they are, instead of reading as the agent's reply.
 - Composer word suggestions now read omp's `suffix` response and send the original text and cursor with acceptance feedback. Data Saver skips predictions.
 - A first laptop connection no longer reloads to the home page when the origin had no service-worker controller at document start; stale-worker cleanup still reloads after app upgrades.
 - Android trusts user-installed CAs alongside system CAs, so a private-CA HTTPS origin such as a LAN server works in the WebView and native HTTP clients.
+- A chat that has been open on your computer since before a model was released now lists that model and can switch to it. It used to need an omp restart.
+- Coming back to a chat after a long turn shows it up to the latest message. It could stop part-way, looking finished, until something new was written on the computer.
+- The chat list keeps the older chats you scrolled to when it refreshes. It used to jump back to the first twelve every few seconds while an agent was working.
+- Stop works while a turn or compaction you started with a slash command runs on the computer.
+- **Clear context** on a chat open on the computer no longer hangs and then reports failure, and rewinding such a chat to an earlier message is no longer cancelled.
+- On Android, **Send** stays available while you type the last word of a message, instead of waiting for a space.
+- A chat whose project folder has been deleted says so, instead of reporting that the agent stopped unexpectedly.
+- An error from a failed message no longer appears under the retry that succeeded.
+- **Retry** and **Reload** work when a chat could not be loaded at all.
+- After pairing again, chats open promptly and show when they are working.
+- A message to Director that cannot be sent keeps the reply you were asking about. Returning home from Director stays home after a reload.
+- Alerts reach iPhones. Apple refused every one of them because of the contact address Pulse gave. When a push service turns an alert away, the daemon's log now says why.
+- On Android, the ongoing notification of a running turn goes away when the turn ends. It used to stay for up to 15 minutes.
+- A browser alert waits up to a day for a phone that is off or out of reach, and you get the latest one for each chat when it is back. Alerts used to expire after a minute.
+- When an agent stops and something it started is still running in the background, such as a dev server, your phone is told after two minutes. It used to be told nothing. This also holds when omp gives up on a retry and does not say that it now only waits.
+- In a browser, a finished reply is heard even while the notification of an earlier one from the same chat is still up.
+- Every question alerts you. A second one in the same chat used to be dropped when it came within half a minute of the first.
+- A question that has been answered, on any phone or at the computer, disappears from all your phones, also from one that was asleep or off. It used to stay until you swiped it away.
+- An iPhone keeps getting alerts. Reading three replies in the app was enough to end them for good, because Safari allows a site three messages that show nothing.
+- In Chrome and Firefox, clearing what you dealt with elsewhere no longer ends in "This site has been updated in the background", or in Firefox in no alerts at all. The notification says "Handled elsewhere" for a few seconds and goes.
+- An alert is shown when the browser's storage is full.
+- An alert that fails because your computer has no network yet, or because the push service is busy, is sent again for some minutes, also after a restart of Pulse. The first failure used to be the last.
+- Updating or restarting Pulse no longer swallows an alert that it was about to send. A turn it cuts off is told once Pulse is back, instead of counting as one you stopped, and the chat offers **Continue**. Background work in a chat that Pulse runs ends with it, and your phone hears about that: after a crash or a power cut as soon as Pulse is back, and at once when only the agent died.
+- A turn on your computer that ends while Pulse is restarting is told once Pulse is back. So is one that ends just as you open its chat, or while the computer is too busy to keep up. omp has to be restarted once for the first of these.
+- A question you have read in the app no longer keeps the next one from reaching your phone.
+- Your phone is told about a reply in a terminal that finishes just as you leave the computer. A key pressed within the last minute used to be enough to keep it quiet. Now it stays quiet only if you use the computer after the reply, and the app lists the reply as unread either way.
 
 ## [0.4.1] - 2026-12-16
 

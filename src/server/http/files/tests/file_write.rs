@@ -20,36 +20,7 @@ impl Fixture {
         fs::write(&session, format!("{}\n", json!({
             "type": "session", "version": 1, "id": "conditional-file-save", "cwd": root.join("project"),
         }))).unwrap();
-        let cfg = Config {
-            host: "127.0.0.1".into(),
-            port: 0,
-            sessions_root: root.join("sessions"),
-            omp_bin: root.join("no-transport-executable"),
-            public_dir: None,
-            token_hash: None,
-            max_children: 0,
-            push_store_path: root.join("push.json"),
-            vapid_path: root.join("vapid.json"),
-            state_dir: root.join("state"),
-            home: root.clone(),
-            watch_interval_ms: 250,
-            ws_queue_cap: 4,
-            ws_queue_bytes: 1 << 20,
-            child_idle_secs: 900,
-            child_unwatched_secs: 300,
-            child_recent_secs: 0,
-            child_rss_mb: 0,
-            child_lean_js: false,
-            prewarm_on_attach: false,
-            owner_cache_ms: 3000,
-            ws_deflate_min: 4096,
-            paths: Arc::new(crate::paths::Paths::default()),
-            asr_python: None,
-            asr_model_dir: None,
-            asr_threads: 1,
-            terminal: crate::types::TerminalPreference::Auto,
-            saved_images: Default::default(),
-        };
+        let cfg = test_config(&root);
         Self { root, cfg, session }
     }
 
@@ -62,7 +33,7 @@ impl Fixture {
         if let Some(expected) = expected {
             body["expectedContent"] = expected;
         }
-        post_file_sync(&self.cfg, Some(Json(body)))
+        post_file_sync(&self.cfg, |_| false, Some(Json(body)))
     }
 }
 

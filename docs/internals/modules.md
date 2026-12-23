@@ -8,25 +8,27 @@ Last verified: 2026-12-23
 
 | module | lines | purpose |
 |---|---|---|
-| `authority.rs` | 11 | Who may write each session and what it is doing: ownership detection (one writer per session file), the canonical owner, turn and activity state, turns cut off by a restart, and durable delivery recei |
-| `authority/activity.rs` | 569 | Live per-session activity: what each agent is doing RIGHT NOW. |
-| `authority/command_ledger.rs` | 1161 | Durable command receipts and request-ID deduplication. |
-| `authority/guard.rs` | 799 | Foreign-owner guard for session files. |
-| `authority/interrupted.rs` | 398 | Turns the daemon's own agents never finished. |
+| `authority.rs` | 12 | Who may write each session and what it is doing: ownership detection (one writer per session file), the canonical owner, turn and activity state, turns cut off by a restart, and durable delivery recei |
+| `authority/activity.rs` | 585 | Live per-session activity: what each agent is doing RIGHT NOW. |
+| `authority/command_ledger.rs` | 1231 | Durable command receipts and request-ID deduplication. |
+| `authority/guard.rs` | 809 | Foreign-owner guard for session files. |
+| `authority/interrupted.rs` | 566 | Turns the daemon's own agents never finished. |
+| `authority/lease.rs` | 146 | omp's own ownership lease, the fourth layer of [`super::guard`]. |
 | `authority/owner.rs` | 331 | Session ownership sidecar. |
-| `authority/receipt_proof.rs` | 428 | Settle `uncertain` command receipts from the session transcript. |
+| `authority/receipt_proof.rs` | 474 | Settle `uncertain` command receipts from the session transcript. |
 | `authority/session_state.rs` | 1673 | Canonical session owner, turn, approval and activity state with revisioned projections. |
-| `bin/omp-pulse/main.rs` | 1700 | Daemon wiring for omp-pulse: CLI dispatch, module construction, the single event serializer (router task), supervision, serving, and graceful shutdown. |
+| `bin/omp-pulse/main.rs` | 1564 | Daemon wiring for omp-pulse: CLI dispatch, module construction, the single event serializer (router task), supervision, serving, and graceful shutdown. |
 | `bin/omp-pulse/native_publish.rs` | 450 | Private, synchronous publication protocol for the Android archive importer. |
 | `bin/omp-pulse/plugin.rs` | 310 | `omp-pulse plugin <verb>`: manage plugin folders from the terminal. |
-| `cli.rs` | 718 | Command-line interface. |
-| `doctor.rs` | 1094 | `omp_pulse doctor` — self-test of the daemon chain, portable across platforms. |
-| `lib.rs` | 35 | The omp-pulse daemon as a library. |
-| `metrics.rs` | 84 | Process-lifetime diagnostic counters and timings for the live-sync paths. |
+| `bin/omp-pulse/setup.rs` | 596 | `omp-pulse setup`, `pair` and `service`: the commands that get Pulse running on this computer and a phone connected to it. |
+| `cli.rs` | 671 | Command-line interface. |
+| `doctor.rs` | 1072 | `omp_pulse doctor` — self-test of the daemon chain, portable across platforms. |
+| `lib.rs` | 38 | The omp-pulse daemon as a library. |
+| `metrics.rs` | 93 | Process-lifetime diagnostic counters and timings for the live-sync paths. |
 | `omp.rs` | 11 | Driving omp processes and CLI administration: daemon RPC children, the desktop link, and the dialogs, feedback and titles they produce. |
-| `omp/admin.rs` | 114 | Admin-facing omp operations: run bounded CLI calls and expose only the settings, definitions and operational state Pulse's controls need. |
+| `omp/admin.rs` | 115 | Admin-facing omp operations: run bounded CLI calls and expose only the settings, definitions and operational state Pulse's controls need. |
 | `omp/admin/agents.rs` | 681 | Discover omp's agent metadata and project/user model assignments. |
-| `omp/admin/cache.rs` | 836 | Fingerprinted, single-flight, bounded read cache for omp admin and provider endpoints, backed by atomic disk persistence under `state_dir/admin-cache`. |
+| `omp/admin/cache.rs` | 850 | Fingerprinted, single-flight, bounded read cache for omp admin and provider endpoints, backed by atomic disk persistence under `state_dir/admin-cache`. |
 | `omp/admin/config.rs` | 533 | Allowlisted settings read through omp's effective and persisted layers. |
 | `omp/admin/frontmatter.rs` | 48 | Read only bounded Markdown frontmatter; never expose a skill or agent body. |
 | `omp/admin/jobs.rs` | 153 | Project-scoped and global views of omp's supervised units and bounded logs. |
@@ -34,36 +36,41 @@ Last verified: 2026-12-23
 | `omp/admin/plugins.rs` | 311 | Read npm/link and marketplace plugin state, and delegate toggles to omp. |
 | `omp/admin/runner.rs` | 282 | Run omp's CLI with a bounded lifetime and capture, using its own argument parser rather than a shell. |
 | `omp/admin/skills.rs` | 477 | Use omp's live discovery for enabled skills; retain disabled authored skills and explicit exclusions so turning a skill off never removes its control. |
+| `omp/admin/usage.rs` | 179 | Plan limits of every signed-in account, as `omp usage` reports them. |
 | `omp/ansi.rs` | 163 | Terminal escape stripping for text omp prints for a terminal. |
 | `omp/autotitle.rs` | 299 | Titles for conversations the daemon's own RPC children run. |
-| `omp/child.rs` | 1794 | ChildManager — lazy-spawned `omp --mode rpc-ui` child processes. |
+| `omp/child.rs` | 1964 | ChildManager — lazy-spawned `omp --mode rpc-ui` child processes. |
 | `omp/child/admission.rs` | 280 | Pool admission: reserving a slot under the cap, retiring the least recently used child for room, and trimming the pool back to the cap. |
-| `omp/child/agents.rs` | 402 | Bounded agent conversation discovery for one native child binding. |
-| `omp/child/busy.rs` | 470 | Versioned CPU-work signal for the phone wake lock: every OMP child (including boots and one-shot scopes), native maintenance and active ASR. |
-| `omp/child/call.rs` | 434 | Voice calls. |
-| `omp/child/catalogue.rs` | 975 | Read-only command and model catalogues cached per project. |
+| `omp/child/agents.rs` | 412 | Bounded agent conversation discovery for one native child binding. |
+| `omp/child/busy.rs` | 478 | Versioned CPU-work signal for the phone wake lock: every OMP child (including boots and one-shot scopes), native maintenance and active ASR. |
+| `omp/child/call.rs` | 471 | Voice calls. |
+| `omp/child/catalogue.rs` | 967 | Read-only command and model catalogues cached per project. |
 | `omp/child/ephemeral.rs` | 146 | Caller-scope cleanup and reap-owned admission for unregistered RPC children. |
 | `omp/child/extension.rs` | 413 | The helper extension every phone-driven omp child loads with `-e`. |
-| `omp/child/gate.rs` | 797 | Per-child admission state: the prompt lifecycle, the phase gate that linearises RPCs against retirement, and the RAII leases and waiters around it. |
-| `omp/child/monitor.rs` | 2367 | Read child stdout and bounded stderr diagnostics, relay RPC events and keep phone dialogs in sync with their omp requests. |
+| `omp/child/follow.rs` | 420 | Keeping each child registered under the file omp really writes, and each call on the file it is meant for. |
+| `omp/child/fresh.rs` | 44 | Chats made here that have no file yet. |
+| `omp/child/gate.rs` | 1026 | Per-child admission state: the prompt lifecycle, the phase gate that linearises RPCs against retirement, and the RAII leases and waiters around it. |
+| `omp/child/gate/properties.rs` | 540 | The gate against a model of omp, over random histories. |
+| `omp/child/monitor.rs` | 2493 | Read child stdout and bounded stderr diagnostics, relay RPC events and keep phone dialogs in sync with their omp requests. |
 | `omp/child/plan_transition.rs` | 287 | Private extension handshake around native fresh-plan session creation. |
 | `omp/child/reap.rs` | 882 | Maintenance: the ticker that reaps idle, unwatched or oversized children and recycles them under memory pressure, and the policy that decides which. |
-| `omp/child/registered.rs` | 161 | Durable physical ownership for registered child admission, separate from routing. |
-| `omp/child/retarget.rs` | 384 | Re-keying a live child to another file: retargeting an idle child at the cap or following omp's fork, with an explicit stop before a busy fork. |
-| `omp/child/rpc.rs` | 645 | Sending RPC requests to a child: request ids, framing, timeouts, and waiting for the correlated response. |
-| `omp/child/spawn.rs` | 1016 | Spawning and opening children: the boot handshake, registration, the command line and settings overlay, and the monitor task's start. |
-| `omp/child/teardown.rs` | 383 | Teardown helpers: killing and gracefully terminating children, submitting signals, and recording how a child exited. |
-| `omp/desktop.rs` | 1413 | Desktop link: every interactive omp on this machine dials the daemon and streams its OWN agent events here. |
-| `omp/desktop/agents.rs` | 404 | A linked desktop omp's subagents, as a phone lists, reads and talks to them. |
+| `omp/child/registered.rs` | 181 | Durable physical ownership for registered child admission, separate from routing. |
+| `omp/child/retarget.rs` | 390 | Re-keying a live child to another file: retargeting an idle child at the cap or following omp's fork, with an explicit stop before a busy fork. |
+| `omp/child/rpc.rs` | 719 | Sending RPC requests to a child: request ids, framing, timeouts, and waiting for the correlated response. |
+| `omp/child/settle.rs` | 216 | Finding out what became of a call omp never answered. |
+| `omp/child/spawn.rs` | 1209 | Spawning and opening children: the boot handshake, registration, the command line and settings overlay, and the monitor task's start. |
+| `omp/child/teardown.rs` | 446 | Teardown helpers: killing and gracefully terminating children, submitting signals, and recording how a child exited. |
+| `omp/desktop.rs` | 1493 | Desktop link: every interactive omp on this machine dials the daemon and streams its OWN agent events here. |
+| `omp/desktop/agents.rs` | 538 | A linked desktop omp's subagents, as a phone lists, reads and talks to them. |
 | `omp/desktop/dialogs.rs` | 422 | Dialogs a desktop omp's terminal is showing, as the phone sees and answers them. |
 | `omp/desktop/endpoint.rs` | 238 | The loopback listener desktop omps dial, and the file that tells them where it is. |
-| `omp/desktop/install.rs` | 368 | Installing the desktop link extension into omp's agent directory, and the private-file helpers the link endpoint shares with it. |
-| `omp/desktop/rpc.rs` | 684 | Requests to a linked desktop omp, answered over its link socket. |
+| `omp/desktop/install.rs` | 467 | Installing the desktop link extension into omp's agent directory, and the private-file helpers the link endpoint shares with it. |
+| `omp/desktop/rpc.rs` | 751 | Requests to a linked desktop omp, answered over its link socket. |
 | `omp/desktop/stream.rs` | 274 | Rebuilding the streaming assistant message from the owner's deltas. |
 | `omp/form_dialog.rs` | 99 | Translate omp's native HTML dialogs to the phone's existing question sheet and map checked answers back to values keyed by form control name. |
 | `omp/ui_dialog.rs` | 962 | Store blocking omp dialogs and validate phone answers before either an RPC child or a desktop link sees them. |
 | `omp/ui_feedback.rs` | 330 | Nonblocking extension feedback, independent of pending dialogs and turn state. |
-| `paths.rs` | 1185 | Platform-aware paths. |
+| `paths.rs` | 1389 | Platform-aware paths. |
 | `plugins.rs` | 31 | Plugins: user-supplied folders (a manifest and one client script) that the daemon discovers, hashes, approves and serves, and whose declared host commands ("sources" read on demand, "actions" run on a |
 | `plugins/actions.rs` | 391 | Plugin actions: runs a host command a plugin declared in `[[actions]]` when the owner taps something it drew, with at most one validated argument. |
 | `plugins/manifest.rs` | 1503 | Plugin manifest: parses and validates `pulse-plugin.toml` and the client script next to it, and computes the content hash a plugin is approved by. |
@@ -76,85 +83,99 @@ Last verified: 2026-12-23
 | `server/assets.rs` | 495 | Embedded web app assets. |
 | `server/delta.rs` | 1415 | Prefix-delta encoding for the assistant message stream. |
 | `server/device_auth.rs` | 699 | Independent device credentials and one-time enrollment codes. |
-| `server/git_changes.rs` | 1479 | Git working-tree changes of a session's cwd against HEAD, for the phone's Workspace → Changes panel. |
-| `server/http.rs` | 843 | Axum HTTP router: REST API (wire-identical to omp-remote/server.ts), static UI serving, and the /ws endpoint. |
+| `server/git_changes.rs` | 1489 | Git working-tree changes of a session's cwd against HEAD, for the phone's Workspace → Changes panel. |
+| `server/http.rs` | 866 | Axum HTTP router: REST API (wire-identical to omp-remote/server.ts), static UI serving, and the /ws endpoint. |
 | `server/http/attachment.rs` | 210 | Documents attached to a message: saved with the conversation's own files so the agent can open them with `local://`, as omp's prompt channel carries only text and images. |
-| `server/http/auth.rs` | 605 | Bearer-token authentication and per-route roles, plus the device pairing, listing and revocation endpoints. |
-| `server/http/bootstrap.rs` | 590 | Single-request client bootstrap, conditional ETag responses, background admin cache warmup, external config watching and WebSocket cache-invalidation pushes over the `__sessions__` channel. |
-| `server/http/call.rs` | 80 | Voice calls: the phone's WebRTC offer goes to omp here, and the phone keeps the call open by renewing it (`omp/child/call.rs`). |
-| `server/http/control.rs` | 1087 | Session control endpoints: shell, slash commands, compaction, deletion, abort and creation. |
-| `server/http/desktop.rs` | 125 | Desktop handoff endpoints: opening a conversation in a laptop terminal tab or closing an idle desktop owner through its link. |
-| `server/http/dialog.rs` | 224 | Pending dialogs: which sessions wait for an answer, and answering one from the phone. |
-| `server/http/director.rs` | 389 | Persistent Director conversation endpoints: session lookup/bootstrap, reset, and compact fleet overview across all coding chats. |
-| `server/http/export.rs` | 261 | Session export: omp writes an HTML export into a daemon-named file that is served once and unlinked, and a sweeper removes leftovers. |
-| `server/http/files.rs` | 926 | Confined project-file and read-only session-resource endpoints: listing, search, changes, browsing, previews, raw downloads and project-file saves. |
+| `server/http/auth.rs` | 631 | Bearer-token authentication and per-route roles, plus the device pairing, listing and revocation endpoints. |
+| `server/http/bootstrap.rs` | 610 | Single-request client bootstrap, conditional ETag responses, background admin cache warmup, external config watching and WebSocket cache-invalidation pushes over the `__sessions__` channel. |
+| `server/http/call.rs` | 81 | Voice calls: the phone's WebRTC offer goes to omp here, and the phone keeps the call open by renewing it (`omp/child/call.rs`). |
+| `server/http/control.rs` | 1130 | Session control endpoints: shell, slash commands, compaction, deletion, abort and creation. |
+| `server/http/desktop.rs` | 126 | Desktop handoff endpoints: opening a conversation in a laptop terminal tab or closing an idle desktop owner through its link. |
+| `server/http/dialog.rs` | 236 | Pending dialogs: which sessions wait for an answer, and answering one from the phone. |
+| `server/http/director.rs` | 387 | Persistent Director conversation endpoints: session lookup/bootstrap, reset, and compact fleet overview across all coding chats. |
+| `server/http/export.rs` | 292 | Session export: omp writes an HTML export into a daemon-named file that is served once and unlinked, and a sweeper removes leftovers. |
+| `server/http/files.rs` | 905 | Confined project-file and read-only session-resource endpoints: listing, search, changes, browsing, previews, raw downloads and project-file saves. |
+| `server/http/files/changed.rs` | 219 | The result files a turn's own commands left in the chat's folder. |
 | `server/http/files/file_io.rs` | 53 | Bounded blocking work for project-file previews and saves. |
 | `server/http/files/file_search.rs` | 304 | Ignore-aware, bounded project-file suggestions for composer `@` mentions. |
 | `server/http/files/file_write.rs` | 187 | Serialised conditional project saves with same-directory staged replacement. |
-| `server/http/files/image_embeds.rs` | 440 | Recognition of images a conversation really embeds. |
+| `server/http/files/image_embeds.rs` | 508 | Recognition of images a conversation really embeds. |
 | `server/http/files/image_embeds/html_img.rs` | 342 | The benign HTML `<img>` rules, ported from the web client's `web/src/components/markdown-images.ts` so the daemon grants an image read only for a tag the phone actually renders as a picture: * the tag |
 | `server/http/files/image_embeds/sandbox.rs` | 205 | `sandbox:` images: the references a hosted assistant writes for a file in its own sandbox, such as `![Mockup](sandbox:/mnt/data/rooms/phone.png)`. |
 | `server/http/files/internal_resource.rs` | 266 | Native OMP resources, deliberately confined to the originating journal. |
-| `server/http/history.rs` | 732 | Read-side session endpoints: the listing, the command catalogue, history pages, turns, subagents, transcripts and the conversation tree. |
+| `server/http/files/readable.rs` | 210 | Which file on the computer a read request may open. |
+| `server/http/history.rs` | 818 | Read-side session endpoints: the listing, the command catalogue, history pages, turns, subagents, transcripts and the conversation tree. |
 | `server/http/local_direct.rs` | 195 | Loopback-direct requests: a client on this machine talking straight to the daemon gets identity bodies and no raw-deflate socket frames. |
 | `server/http/media.rs` | 263 | Media endpoints: image blobs from omp's blob store and speech-to-text for the dictation button. |
-| `server/http/notify.rs` | 372 | Web-push subscription endpoints and the SSE notify stream. |
-| `server/http/omp_admin.rs` | 657 | Control/Admin HTTP boundary for omp settings, catalogue, jobs and MCP. |
+| `server/http/notify.rs` | 378 | Web-push subscription endpoints and the SSE notify stream. |
+| `server/http/omp_admin.rs` | 664 | Control/Admin HTTP boundary for omp settings, catalogue, jobs and MCP. |
 | `server/http/ownership.rs` | 139 | Per-write ownership routing: the cached terminal-owner verdict and `write_path`. |
 | `server/http/plugins.rs` | 189 | Plugin endpoints for paired devices: the catalogue, a plugin's client script, the on/off decision, option values, the latest reading of a declared host source and the run of a declared host action. |
 | `server/http/preview.rs` | 547 | Authenticated page previews: a localhost dev server or an HTML file on this computer, shown on the phone under a short-lived capability path. |
 | `server/http/preview/folder.rs` | 381 | Folder grants: an HTML file on this computer, opened as a page on the phone. |
-| `server/http/prompt.rs` | 650 | The send path: opening and pre-warming sessions, then admitting a prompt and dispatching it to the writer that owns the session. |
+| `server/http/prompt.rs` | 699 | The send path: opening and pre-warming sessions, then admitting a prompt and dispatching it to the writer that owns the session. |
 | `server/http/providers.rs` | 864 | Model-provider management for paired devices: list providers and sign in through `omp login`. |
-| `server/http/queue_recovery.rs` | 335 | Durable withdrawn drafts, replayed until the phone explicitly acknowledges them. |
-| `server/http/receipts.rs` | 688 | Command receipts: the receipt endpoints, prompt admission responses and the watcher that settles a prompt's receipt from its child's events. |
-| `server/http/rpc.rs` | 1418 | Phone-callable omp RPCs: command/ownership gates, live settings and run controls, and file/managed-child branch and fork. |
+| `server/http/queue_recovery.rs` | 402 | Durable withdrawn drafts, replayed until the phone explicitly acknowledges them. |
+| `server/http/receipts.rs` | 777 | Command receipts: the receipt endpoints, prompt admission responses and the watcher that settles a prompt's receipt from its child's events. |
+| `server/http/rpc.rs` | 1607 | Phone-callable omp RPCs: command/ownership gates, live settings and run controls, and file/managed-child branch and fork. |
 | `server/http/saved_image.rs` | 215 | `GET`/`POST /api/saved-image`: durable copies of remote images a conversation embeds. |
 | `server/http/search.rs` | 719 | `/api/search`: bounded, byte-addressable full-text search over session files. |
-| `server/http/socket.rs` | 774 | The WebSocket endpoints: the per-session `/ws` stream and the sessions-list socket. |
-| `server/http/status.rs` | 286 | Daemon status endpoints: version, health, model usage, status, the busy long-poll and diagnostics. |
-| `server/push.rs` | 946 | Web-push notifications with a persisted device-scoped subscription store. |
-| `server/push/alerts.rs` | 297 | Debounced needs-input and alert notifications, gated per session and kind. |
-| `server/push/inbox.rs` | 692 | The daemon's shared notification inbox: one bounded, durable list of recent notifications with shared read/dismissed state, and the cursor-addressed stream clients resume from. |
-| `server/push/progress.rs` | 250 | Live "a turn is running" events for the native notification stream. |
-| `server/push/turns.rs` | 471 | Per-session turn bookkeeping for the agent-finished notification: the last assistant text, and whether the turn was aborted or failed. |
-| `server/push/webpush.rs` | 712 | Web Push implemented in-house: RFC 8291 payload encryption in RFC 8188 records, VAPID (RFC 8292) authorization and the notification payload. |
+| `server/http/socket.rs` | 863 | The WebSocket endpoints: the per-session `/ws` stream and the sessions-list socket. |
+| `server/http/status.rs` | 287 | Daemon status endpoints: version, health, model usage, status, the busy long-poll and diagnostics. |
+| `server/http/telemetry.rs` | 249 | `/api/telemetry`: the recording's switch, the rows a phone uploads, and the middleware that records every API request. |
+| `server/push.rs` | 1126 | Web-push notifications with a persisted device-scoped subscription store. |
+| `server/push/alerts.rs` | 637 | Feeds [`super::policy`] with what omp reports, and carries out what it decides. |
+| `server/push/inbox.rs` | 970 | The daemon's shared notification inbox: one bounded, durable list of recent notifications with shared read/dismissed state, and the cursor-addressed stream clients resume from. |
+| `server/push/policy.rs` | 854 | What a phone is told about a chat, decided from what the chat's owner reports. |
+| `server/push/progress.rs` | 271 | Live "a turn is running" events for the native notification stream. |
+| `server/push/turns.rs` | 276 | What a finished turn says on a lock screen: the agent's reply as one plain line. |
+| `server/push/webpush.rs` | 759 | Web Push implemented in-house: RFC 8291 payload encryption in RFC 8188 records, VAPID (RFC 8292) authorization and the notification payload. |
 | `server/saved_images.rs` | 510 | Durable copies of remote images a conversation embeds ("Save image"). |
 | `server/saved_images/testkit.rs` | 239 | A hermetic HTTPS upstream for tests: a real TLS server on 127.0.0.1 whose certificate chains to a private test CA. |
-| `server/ws.rs` | 2414 | WS client registry / fan-out hub. |
-| `server/ws/checkpoint.rs` | 364 | Bounded, owner-fenced snapshots at the instant a chat socket subscribes. |
-| `service.rs` | 824 | Service installation per platform. |
+| `server/ws.rs` | 2490 | WS client registry / fan-out hub. |
+| `server/ws/checkpoint.rs` | 369 | Bounded, owner-fenced snapshots at the instant a chat socket subscribes. |
+| `service.rs` | 577 | Running the daemon as the user's own background service. |
+| `service/launchd.rs` | 227 | launchd (macOS): a LaunchAgent in the user's own `gui/<uid>` domain. |
+| `service/supervisor.rs` | 143 | What the Windows logon task starts: the daemon, without a window. |
+| `service/systemd.rs` | 344 | The systemd user manager (Linux): a unit in the user's own unit folder. |
+| `service/task_scheduler.rs` | 346 | Task Scheduler (Windows): a task at this user's own logon. |
 | `sessions.rs` | 10 | omp's session files on disk: parsing and paging them, tailing them as they grow, the listing index built from them, and what can be derived from a file alone (branching, model usage). |
 | `sessions/branch.rs` | 1033 | Branching a conversation from its session file alone. |
-| `sessions/index.rs` | 814 | Incremental session index: one scan per refresh serves every listing query from a pre-serialized, content-addressed payload. |
+| `sessions/index.rs` | 828 | Incremental session index: one scan per refresh serves every listing query from a pre-serialized, content-addressed payload. |
 | `sessions/index/caches.rs` | 268 | Per-file memo caches for listing and reconnect projections (snippet, metadata, approval, activity, model, usage), keyed by file stamp. |
-| `sessions/index/discovery.rs` | 387 | Session discovery: watching the sessions root and its project directories, and turning file events into refresh nudges for the listing. |
+| `sessions/index/discovery.rs` | 417 | Session discovery: watching the sessions root and its project directories, and turning file events into refresh nudges for the listing. |
+| `sessions/index/feed.rs` | 346 | What one phone holds of the listing, and the frame that brings it up to date. |
 | `sessions/index/memo.rs` | 165 | Bound session memo retention independently of scan completeness or roots. |
-| `sessions/index/page.rs` | 1038 | Serving a listing query: catalogue order, cursors, filters, authority projection, page selection and the serialized payload with project summaries. |
-| `sessions/index/scan.rs` | 618 | The full scan behind a refresh: the directory walk, ONE `/proc` ownership sweep, the enrichment of every row and the total-order sort. |
-| `sessions/jsonl.rs` | 496 | Pure synchronous session-file scanning: header parsing, forward/backward history reads, session listing. |
+| `sessions/index/page.rs` | 1042 | Serving a listing query: catalogue order, cursors, filters, authority projection, page selection and the serialized payload with project summaries. |
+| `sessions/index/scan.rs` | 650 | The full scan behind a refresh: the directory walk, ONE `/proc` ownership sweep, the enrichment of every row and the total-order sort. |
+| `sessions/jsonl.rs` | 523 | Pure synchronous session-file scanning: header parsing, forward/backward history reads, session listing. |
 | `sessions/jsonl/ask_form.rs` | 1828 | Questions out of an `ask` call's `html` form, and the form data an answer to them submits. |
 | `sessions/jsonl/ask_form/svg.rs` | 209 | SVG pictures in an `ask` form, as the typed image blocks a question carries to the phone. |
-| `sessions/jsonl/listing.rs` | 506 | Session listing: walking the sessions root, with a header memo validated by each file's (mtime, length) so a refresh only re-reads changed files. |
-| `sessions/jsonl/page.rs` | 835 | Paged history and bounded transcript-tail reads. |
+| `sessions/jsonl/continuation.rs` | 479 | Copies omp makes of a session it cannot keep writing. |
+| `sessions/jsonl/listing.rs` | 552 | Session listing: walking the sessions root, with a header memo validated by each file's (mtime, length) so a refresh only re-reads changed files. |
+| `sessions/jsonl/page.rs` | 942 | Paged history and bounded transcript-tail reads. |
 | `sessions/jsonl/refile.rs` | 669 | Per-project session directories and the startup refile that moves sessions stranded in the sessions root into their project's directory. |
 | `sessions/jsonl/resume.rs` | 186 | Whole-file folds that resume where they stopped. |
-| `sessions/jsonl/slim.rs` | 507 | What the phone is never sent: fields omp records or reports for itself. |
-| `sessions/jsonl/tail.rs` | 877 | Tail reads: the last snippet, metadata, model, turn outcome and pending `ask`, found by paging backward from the end of a session file. |
+| `sessions/jsonl/slim.rs` | 673 | What the phone is never sent: fields omp records or reports for itself. |
+| `sessions/jsonl/tail.rs` | 1017 | Tail reads: the last snippet, metadata, model, turn outcome and pending `ask`, found by paging backward from the end of a session file. |
 | `sessions/jsonl/tree.rs` | 1486 | The `/api/tree` branch shape: user turns, decisions and completed-answer resume targets with turn stats, in omp `/tree` order, cached by file stamp. |
+| `sessions/jsonl/turn_work.rs` | 343 | What one turn did: its tool calls and how they ended, without what they printed, read or wrote. |
 | `sessions/jsonl/turns.rs` | 448 | The user-turn index (a backward window within a byte budget) and the subagent list (a forward scan) read from a session file. |
 | `sessions/jsonl/usage.rs` | 787 | Whole-session spend and context size, folded forward from a session file. |
-| `sessions/model_usage.rs` | 620 | Read omp's model and provider indexes without taking a SQLite lock. |
+| `sessions/model_usage.rs` | 702 | Read omp's model and provider indexes without taking a SQLite lock. |
 | `sessions/sqlite_read.rs` | 477 | Read-only SQLite table b-trees for omp's on-disk indexes. |
-| `sessions/watcher.rs` | 1031 | Cross-platform session-file tailer. |
+| `sessions/watcher.rs` | 1064 | Cross-platform session-file tailer. |
+| `setup.rs` | 478 | The part of `omp-pulse setup` that reaches outside Pulse's own files: start the background service and create the HTTPS address, so one command ends at a QR code a phone can use. |
+| `tailscale.rs` | 704 | Tailscale's HTTPS front door: find the one that serves this daemon, say what stands in the way when there is none, and create it on request. |
+| `telemetry.rs` | 706 | Opt-in recording of how Pulse behaves, for finding and fixing problems later. |
 | `terminal.rs` | 5 | The laptop's terminals: opening a conversation in a new herdr or Tern tab and closing an idle desktop owner through its link. |
-| `terminal/handoff.rs` | 1075 | Phone → laptop handoff: open a conversation in a new herdr or Tern tab on the laptop, and close an idle one. |
-| `terminal/handoff/queue.rs` | 159 | Bounded desktop handoffs that outlive the HTTP request, not the daemon. |
+| `terminal/handoff.rs` | 1082 | Phone → laptop handoff: open a conversation in a new herdr or Tern tab on the laptop, and close an idle one. |
+| `terminal/handoff/queue.rs` | 157 | Bounded desktop handoffs that outlive the HTTP request, not the daemon. |
 | `terminal/handoff/tern.rs` | 692 | Tern half of the phone -> laptop handoff. |
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
-| `types.rs` | 1365 | Shared types for the omp-pulse daemon. |
+| `types.rs` | 1477 | Shared types for the omp-pulse daemon. |
 
-Totals: 145 module files, 84879 lines (test-only files excluded).
+Totals: 166 module files, 96411 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

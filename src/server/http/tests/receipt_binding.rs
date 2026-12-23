@@ -497,6 +497,7 @@ async fn a_full_pool_holds_the_send_instead_of_failing_it() {
     let ledger = Arc::new(fixture.ledger());
     let children = ChildManager::new(Arc::new(fixture.config()));
     let session = fixture.path("held");
+    fs::write(&session, "{\"type\":\"session\",\"id\":\"held\"}\n").unwrap();
     ledger.submit("held-id", &session, "payload").unwrap();
     ledger
         .update("held-id", ReceiptState::Dispatching, None, None)
@@ -505,19 +506,16 @@ async fn a_full_pool_holds_the_send_instead_of_failing_it() {
         let (children, ledger, session) =
             (Arc::clone(&children), Arc::clone(&ledger), session.clone());
         async move {
-            let events = children.subscribe();
             dispatch_child_prompt(
                 &children,
                 &ledger,
-                events,
                 "held-id",
-                &session,
+                &Chat::row(&session),
                 "hi",
                 &[],
                 crate::omp::child::PromptDelivery::Steer,
             )
             .await
-            .0
         }
     });
     let mut held = None;

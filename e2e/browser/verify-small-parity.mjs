@@ -9,11 +9,11 @@
 //     chat's "Background job running" line, refuses delete while it runs, and
 //     both clear when omp reports the session settled;
 //   - delete removes the idle conversation.
-// One or two model calls. Runs under e2e/with-test-daemon.sh. Exit code = failures.
+// Uses the scripted model. Runs under e2e/with-test-daemon.sh. Exit code = failures.
 
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
-import { todoCommand } from "../../web/src/app/tools/todo-edit.ts";
+import { applyTodoEdit } from "../../web/src/app/tools/todo-edit.ts";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { loadPuppeteer, chromium } from "../lib/env.mjs";
 
@@ -67,16 +67,24 @@ check("/context runs in the session's own agent", context.body?.ok === true, JSO
 check("/context prints the category breakdown", /^Context window: \d+ tokens \(\d+% used\)/.test(out) && /tokens$/m.test(out), out.slice(0, 160));
 check("/context output carries no terminal escapes", !/[\u001b\u009b]/.test(out));
 
-// 2. Todo edits through the board's own command lines.
+// 2. Todo edits as the Tasks tab makes them: its own edit, then `set_todos`.
 const task = "Write the release notes";
 const tasks = (s) => (Array.isArray(s.todoPhases) ? s.todoPhases : []).flatMap((p) => p.tasks ?? []);
-await command(todoCommand("append", task.toLowerCase()));
+const editBoard = async (action) => {
+  const expectedPhases = (await state()).todoPhases ?? [];
+  const selection = expectedPhases.flatMap((p, phase) =>
+    p.tasks.flatMap((t, index) => (t.content === task ? [{ phase, task: index, content: task }] : [])));
+  const next = applyTodoEdit(expectedPhases, action === "append" ? { action, content: task } : { action, selection });
+  if (!next.ok) throw new Error(next.error);
+  await post("/api/rpc", { sessionPath: file, command: "set_todos", params: { phases: next.phases, expectedPhases } });
+};
+await editBoard("append");
 let found = tasks(await state()).find((t) => t.content === task);
 check("todo append lands in the session board", found?.status === "pending", JSON.stringify(found));
-await command(todoCommand("start", task));
+await editBoard("start");
 found = tasks(await state()).find((t) => t.content === task);
 check("todo start marks it in progress", found?.status === "in_progress", JSON.stringify(found));
-await command(todoCommand("done", task));
+await editBoard("done");
 found = tasks(await state()).find((t) => t.content === task);
 check("todo done marks it completed", found?.status === "completed", JSON.stringify(found));
 
@@ -134,11 +142,16 @@ try {
     if (line) {
       // The line is status only (docs/internals/web-client.md, "Known
       // `backgroundWork:true`"); the job list is `/jobs` from the composer.
+      const sent = [];
+      page.on("request", (request) => {
+        const route = new URL(request.url()).pathname;
+        if (request.method() === "POST") sent.push(`${route} ${(request.postData() ?? "").slice(-120)}`);
+      });
       await page.click("textarea");
       await page.keyboard.type("/jobs");
       await page.keyboard.press("Enter");
       const sheet = await page.waitForSelector("[data-testid='command-result-sheet']", { timeout: 20000 }).then(() => true, () => false);
-      check("/jobs opens its output while the job runs", sheet);
+      check("/jobs opens its output while the job runs", sheet, JSON.stringify({ sent, page: await page.evaluate(() => document.body.innerText.slice(-300)) }));
       await page.keyboard.press("Escape");
     }
     const refused = await post("/api/session/delete", { sessionPath: file });

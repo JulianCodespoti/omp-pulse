@@ -7,7 +7,9 @@ three live paths, is in [architecture.md](architecture.md#the-live-paths-and-why
 
 ## The desktop link
 
-The desktop omp runs the omp-pulse extension (`extensions/omp-pulse-control.ts`).
+The desktop omp runs the omp-pulse extension (`extensions/omp-pulse-control.ts`, with
+the `pulse-control-*.ts` modules it imports; layout in
+[extensions/README.md](../../extensions/README.md#omp-pulse-controlts-inside-the-desktop-omp)).
 It reads `link.json` from the daemon's state directory (`{version, port, token,
 pid}`, mode 0600, published by every daemon start) and dials one WebSocket to
 `ws://127.0.0.1:<port>/link` with the token as a Bearer header. The listener binds
@@ -33,6 +35,13 @@ terminal notice.
 The connection is the liveness. An omp that exits closes its socket; a closed link
 counts as reconnecting for 3 s before its turn is declared ended, which covers a
 session switch or a daemon hiccup without a false "turn ended".
+
+A turn can end while there is no link, as during an update of the daemon. The extension
+keeps how the last run stopped, and the agent's last message, until the next hello
+brings them as `missed`; the daemon publishes them as if they had just been sent. Only
+the last run counts: a new one or a switch to another chat drops them, and so do ten
+minutes, because a daemon that somebody starts later must not ring once for every omp
+that is open. Without `missed` a hello only says how the run stands.
 
 Phone prompts and Stop go back as `rpc` requests. The owner processes prompts
 through `AgentSession.prompt` and native skill invocation, preserving normal magic
@@ -102,8 +111,20 @@ differs, cannot rewrite the user's installed extension. Startup never installs
 one that is missing.
 `e2e/omp/verify-desktop-control.py` covers it.
 
-Delivery modes come from the active desktop session and are read-only on the
-phone. Unknown modes remain Unavailable; no default selection is invented.
+Delivery modes, auto-retry, fast/slow mode, side questions (`/btw`), goal mode,
+plan mode toggles, HTML export, model picker queries, session stats, context
+clearing (`clear_context`), queue promotion, retry/branch-summary cancellation,
+and safe slash commands (including `/mcp`) all ride the desktop link through
+the active desktop `AgentSession` when the installed extension advertises their
+capabilities (`session_settings`, `btw`, `goal`, `plan_mode`, `export_html`,
+`model_picker`, `session_queries`, `clear_context`, `promote_queued_message`,
+`abort_retry`, `abort_branch_summary`, `slash_commands`, `interrupt_prompt`).
+Older extensions without delivery-mode setters still report `settingsReadOnly: true`,
+and unknown modes remain Unavailable; no default selection is invented.
+Commands that wait for the owner to finish something (a prompt's admission,
+compaction, context clearing, a tree move, a slash command that starts a turn)
+run outside the extension's control queue: omp awaits this extension's own
+session handlers before those complete, and Stop must still get through.
 Context snapshots carry the native-clock start of their measurement so a response
 started before compaction cannot restore a stale percentage.
 

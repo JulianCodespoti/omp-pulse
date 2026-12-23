@@ -11,7 +11,7 @@ import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runti
 window.fixture = () => {
  const requests = [], store = createOmpStore();
  const controller = new OmpSessionController(store, 'synthetic-token');
- controller.fetchAuthed = (url, init) => {
+ controller.http.fetchAuthed = (url, init) => {
   if (!url.startsWith('/api/sessions?')) throw Error('Unexpected request ' + url);
   return new Promise(resolve => requests.push({url, init, resolve}));
  };
@@ -71,7 +71,7 @@ for (const page of ['first', 'next']) for (const [name, malformed] of malformedR
  test(`${page} page with ${name} cannot partially ingest an earlier authority row`, async t => {
   const f = await fixture(t), before = snapshot(f.store.getState());
   f.store.getState().setError('Existing notice');
-  const operation = () => page === 'first' ? f.controller.loadSessions() : f.controller.loadMoreSessions();
+  const operation = () => page === 'first' ? f.controller.loadSessions() : f.controller.listing.loadMoreSessions();
   const invalid = await f.request(operation, {sessions:[newerRow, malformed], nextCursor:null, projects:[]}, {etag:'"invalid"'});
   // The assertion before the rejection check proves the baseline corrupts state,
   // even when a null row already causes an incidental TypeError and rejection.
@@ -98,7 +98,7 @@ test('304 after invalid row reuses the retained first-page body and authority', 
  const unchanged = await f.request(() => f.controller.loadSessions(), null, {status:304});
  assert.equal(unchanged.error, undefined);
  assert.equal(unchanged.entry.init.headers.get('If-None-Match'), '"retained"');
- assert.equal(JSON.stringify(f.store.getState().sessions), JSON.stringify(rows.map(row => ({...row, running:true, streaming:true, now:null, capabilities:{read:true}}))));
+ assert.equal(JSON.stringify(f.store.getState().sessions), JSON.stringify(rows.map(row => ({...row, listedRevision:1, running:true, streaming:true, now:null, capabilities:{read:true}}))));
  assert.equal(f.store.getState().sessionsNextCursor, 'older');
 });
 
@@ -127,7 +127,7 @@ for (const page of ['first', 'next']) for (const [name, optionalFields] of inval
   const f = await fixture(t), before = snapshot(f.store.getState());
   const newer = {...rows[0], sessionState:authority('retained-daemon', 2, 'idle')};
   const malformed = {path:'/synthetic/invalid-optional', ...optionalFields({toString:null})};
-  const operation = () => page === 'first' ? f.controller.loadSessions() : f.controller.loadMoreSessions();
+  const operation = () => page === 'first' ? f.controller.loadSessions() : f.controller.listing.loadMoreSessions();
   const result = await f.request(operation, {sessions:[newer, malformed], nextCursor:null});
   assert.ok(!result.error || snapshot(f.store.getState()) === before,
    'an optional enum must not throw after the preceding authority row was reconciled');
@@ -146,7 +146,7 @@ for (const page of ['first', 'next']) for (const path of ['constructor', '__prot
  test(`${page} page treats ${path} as a string identity, never inherited authority`, async t => {
   const f = await fixture(t), before = snapshot(f.store.getState());
   const newer = {...rows[0], sessionState:authority('retained-daemon', 2, 'idle')};
-  const operation = () => page === 'first' ? f.controller.loadSessions() : f.controller.loadMoreSessions();
+  const operation = () => page === 'first' ? f.controller.loadSessions() : f.controller.listing.loadMoreSessions();
   const result = await f.request(operation, {sessions:[newer, {path}], nextCursor:'more'});
   assert.ok(!result.error || snapshot(f.store.getState()) === before,
    'inherited map entries must not throw after an earlier authority update');

@@ -65,9 +65,18 @@ enum Method {
     SessionCommand,
     SetModel,
     SetModelSpeed,
+    SetFastMode,
+    SetSlowMode,
     SetThinkingLevel,
     SetSessionName,
     SetTodos,
+    SetSteeringMode,
+    SetFollowUpMode,
+    SetInterruptMode,
+    SetAutoRetry,
+    AbortRetry,
+    AbortBranchSummary,
+    ClearContext,
     Compact,
     Prompt,
     Abort,
@@ -75,13 +84,30 @@ enum Method {
     AbortAndDeliverQueue,
     AbortAndRestoreQueue,
     RemoveQueuedMessage,
+    PromoteQueuedMessage,
     CloseIfIdle,
     AnswerDialog,
     AgentCommand,
+    SteerSubagent,
+    CancelSubagent,
+    GetSubagents,
+    SetSubagentSubscription,
     ExecuteBash,
     AbortBash,
     TreeLabel,
     TreeGoto,
+    Btw,
+    BtwCancel,
+    GetBtwHistory,
+    Goal,
+    PlanMode,
+    ExportHtml,
+    GetModelPicker,
+    GetSessionStats,
+    GetAvailableThinkingLevels,
+    GetLastAssistantText,
+    GetMessages,
+    GetMessagesPage,
 }
 
 impl Method {
@@ -98,9 +124,18 @@ impl Method {
             "session_command" => Self::SessionCommand,
             "set_model" => Self::SetModel,
             "set_model_speed" => Self::SetModelSpeed,
+            "set_fast_mode" => Self::SetFastMode,
+            "set_slow_mode" => Self::SetSlowMode,
             "set_thinking_level" => Self::SetThinkingLevel,
             "set_session_name" => Self::SetSessionName,
             "set_todos" => Self::SetTodos,
+            "set_steering_mode" => Self::SetSteeringMode,
+            "set_follow_up_mode" => Self::SetFollowUpMode,
+            "set_interrupt_mode" => Self::SetInterruptMode,
+            "set_auto_retry" => Self::SetAutoRetry,
+            "abort_retry" => Self::AbortRetry,
+            "abort_branch_summary" => Self::AbortBranchSummary,
+            "clear_context" => Self::ClearContext,
             "compact" => Self::Compact,
             "prompt" => Self::Prompt,
             "abort" => Self::Abort,
@@ -108,13 +143,30 @@ impl Method {
             "abort_and_deliver_queue" => Self::AbortAndDeliverQueue,
             "abort_and_restore_queue" => Self::AbortAndRestoreQueue,
             "remove_queued_message" => Self::RemoveQueuedMessage,
+            "promote_queued_message" => Self::PromoteQueuedMessage,
             "close_if_idle" => Self::CloseIfIdle,
             "answer_dialog" => Self::AnswerDialog,
             "agent_command" => Self::AgentCommand,
+            "steer_subagent" => Self::SteerSubagent,
+            "cancel_subagent" => Self::CancelSubagent,
+            "get_subagents" => Self::GetSubagents,
+            "set_subagent_subscription" => Self::SetSubagentSubscription,
             "execute_bash" => Self::ExecuteBash,
             "abort_bash" => Self::AbortBash,
             "tree_label" => Self::TreeLabel,
             "tree_goto" => Self::TreeGoto,
+            "btw" => Self::Btw,
+            "btw_cancel" => Self::BtwCancel,
+            "get_btw_history" => Self::GetBtwHistory,
+            "goal" => Self::Goal,
+            "plan_mode" => Self::PlanMode,
+            "export_html" => Self::ExportHtml,
+            "get_model_picker" => Self::GetModelPicker,
+            "get_session_stats" => Self::GetSessionStats,
+            "get_available_thinking_levels" => Self::GetAvailableThinkingLevels,
+            "get_last_assistant_text" => Self::GetLastAssistantText,
+            "get_messages" => Self::GetMessages,
+            "get_messages_page" => Self::GetMessagesPage,
             _ => return None,
         })
     }
@@ -123,97 +175,37 @@ impl Method {
         match self {
             Self::Prompt => MAX_PROMPT_REQUEST_BYTES,
             Self::AnswerDialog => MAX_DIALOG_REQUEST_BYTES,
-            Self::AgentCommand => MAX_AGENT_REQUEST_BYTES,
-            Self::GetState
-            | Self::GetAvailableCommands
-            | Self::GetPromptConfig
-            | Self::GetModelMentionChoices
-            | Self::GetSessionControls
-            | Self::SetCostCaps
-            | Self::SetAutoCompaction
-            | Self::SetCacheWarming
-            | Self::SessionCommand
-            | Self::SetModel
-            | Self::SetModelSpeed
-            | Self::SetThinkingLevel
-            | Self::SetSessionName
-            | Self::SetTodos
-            | Self::Compact
-            | Self::Abort
-            | Self::Resume
-            | Self::AbortAndDeliverQueue
-            | Self::AbortAndRestoreQueue
-            | Self::RemoveQueuedMessage
-            | Self::CloseIfIdle
-            | Self::ExecuteBash
-            | Self::AbortBash
-            | Self::TreeLabel
-            | Self::TreeGoto => MAX_REQUEST_BYTES,
+            Self::AgentCommand | Self::SteerSubagent => MAX_AGENT_REQUEST_BYTES,
+            _ => MAX_REQUEST_BYTES,
         }
     }
 
     fn max_response_bytes(self) -> usize {
         match self {
-            Self::AbortAndRestoreQueue | Self::RemoveQueuedMessage => MAX_QUEUE_RESPONSE_BYTES,
-            Self::GetState
-            | Self::GetAvailableCommands
-            | Self::GetPromptConfig
-            | Self::GetModelMentionChoices
-            | Self::GetSessionControls
-            | Self::SetCostCaps
-            | Self::SetAutoCompaction
-            | Self::SetCacheWarming
-            | Self::SessionCommand
-            | Self::SetModel
-            | Self::SetModelSpeed
-            | Self::SetThinkingLevel
-            | Self::SetSessionName
-            | Self::SetTodos
-            | Self::Compact
-            | Self::Prompt
-            | Self::Abort
-            | Self::Resume
-            | Self::AbortAndDeliverQueue
-            | Self::CloseIfIdle
-            | Self::AnswerDialog
-            | Self::AgentCommand
-            | Self::ExecuteBash
-            | Self::AbortBash
-            | Self::TreeLabel
-            | Self::TreeGoto => MAX_RESPONSE_BYTES,
+            Self::AbortAndRestoreQueue
+            | Self::RemoveQueuedMessage
+            | Self::GetMessages
+            | Self::GetMessagesPage
+            | Self::GetBtwHistory => MAX_QUEUE_RESPONSE_BYTES,
+            _ => MAX_RESPONSE_BYTES,
         }
     }
 
     fn timeout(self) -> Duration {
         match self {
-            Self::Compact => COMPACT_TIMEOUT,
+            Self::Compact | Self::ExportHtml => COMPACT_TIMEOUT,
             Self::ExecuteBash => BASH_TIMEOUT,
-            Self::TreeGoto => TREE_GOTO_TIMEOUT,
+            Self::TreeGoto | Self::SessionCommand => TREE_GOTO_TIMEOUT,
             Self::Prompt
             | Self::Resume
             | Self::AbortAndDeliverQueue
-            | Self::AbortAndRestoreQueue => PROMPT_TIMEOUT,
-            Self::GetState
-            | Self::GetAvailableCommands
-            | Self::GetPromptConfig
-            | Self::GetModelMentionChoices
-            | Self::GetSessionControls
-            | Self::SetCostCaps
-            | Self::SetAutoCompaction
-            | Self::SetCacheWarming
-            | Self::SessionCommand
-            | Self::SetModel
-            | Self::SetModelSpeed
-            | Self::SetThinkingLevel
-            | Self::SetSessionName
-            | Self::SetTodos
-            | Self::Abort
-            | Self::RemoveQueuedMessage
-            | Self::CloseIfIdle
-            | Self::AnswerDialog
-            | Self::AgentCommand
-            | Self::AbortBash
-            | Self::TreeLabel => TIMEOUT,
+            | Self::AbortAndRestoreQueue
+            | Self::Btw
+            | Self::Goal
+            | Self::PlanMode
+            | Self::ClearContext
+            | Self::GetModelPicker => PROMPT_TIMEOUT,
+            _ => TIMEOUT,
         }
     }
 
@@ -252,6 +244,61 @@ impl Method {
                 "model_speed",
                 "omp on your computer is running an older Pulse extension. Restart omp there to change model speed.",
             )),
+            Self::SetSteeringMode
+            | Self::SetFollowUpMode
+            | Self::SetInterruptMode
+            | Self::SetAutoRetry
+            | Self::SetFastMode
+            | Self::SetSlowMode => Some((
+                "session_settings",
+                "omp on your computer is running an older Pulse extension. Restart omp there to change these settings.",
+            )),
+            Self::AbortRetry => Some((
+                "abort_retry",
+                "omp on your computer is running an older Pulse extension. Restart omp there to cancel retries.",
+            )),
+            Self::AbortBranchSummary => Some((
+                "abort_branch_summary",
+                "omp on your computer is running an older Pulse extension. Restart omp there to cancel branch summaries.",
+            )),
+            Self::ClearContext => Some((
+                "clear_context",
+                "omp on your computer is running an older Pulse extension. Restart omp there to clear context.",
+            )),
+            Self::PromoteQueuedMessage => Some((
+                "promote_queued_message",
+                "omp on your computer is running an older Pulse extension. Restart omp there to promote queued messages.",
+            )),
+            Self::Btw | Self::BtwCancel | Self::GetBtwHistory => Some((
+                "btw",
+                "omp on your computer is running an older Pulse extension. Restart omp there to ask side questions.",
+            )),
+            Self::Goal => Some((
+                "goal",
+                "omp on your computer is running an older Pulse extension. Restart omp there to use goal mode.",
+            )),
+            Self::PlanMode => Some((
+                "plan_mode",
+                "omp on your computer is running an older Pulse extension. Restart omp there to toggle plan mode.",
+            )),
+            Self::ExportHtml => Some((
+                "export_html",
+                "omp on your computer is running an older Pulse extension. Restart omp there to export conversations.",
+            )),
+            Self::GetModelPicker => Some((
+                "model_picker",
+                "The runtime that owns this conversation does not expose a model picker.",
+            )),
+            Self::GetSessionStats
+            | Self::GetAvailableThinkingLevels
+            | Self::GetLastAssistantText
+            | Self::GetMessages
+            | Self::GetMessagesPage
+            | Self::GetSubagents
+            | Self::SetSubagentSubscription => Some((
+                "session_queries",
+                "omp on your computer is running an older Pulse extension. Restart omp there to inspect live session state.",
+            )),
             Self::ExecuteBash => Some((
                 "bash",
                 "omp on your computer is running an older Pulse extension. Restart omp there to run shell commands.",
@@ -274,7 +321,7 @@ impl Method {
                 "rename",
                 "the desktop's omp-pulse extension predates rename; run `omp-pulse desktop-control install`, then restart that omp",
             )),
-            Self::AgentCommand => Some((
+            Self::AgentCommand | Self::SteerSubagent | Self::CancelSubagent => Some((
                 "agents",
                 "the desktop's omp-pulse extension predates subagent control; run `omp-pulse desktop-control install`, then restart that omp",
             )),
@@ -572,6 +619,13 @@ pub(super) async fn call_bound(
     call_inner(session, owner_pid, method, params, Some(generation)).await
 }
 
+/// Test-only: look up a desktop RPC method's required capability so HTTP
+/// routing guardrails can verify both layers agree.
+#[cfg(test)]
+pub(crate) fn method_capability(name: &str) -> Option<Option<&'static str>> {
+    Method::parse(name).map(|m| m.requirement().map(|(cap, _)| cap))
+}
+
 async fn call_inner(
     session: &str,
     owner_pid: i32,
@@ -646,6 +700,14 @@ async fn call_inner(
     let started = tokio::time::Instant::now();
     let response = tokio::time::timeout(method_kind.timeout(), answer).await;
     crate::metrics::observe_ms("desktop_rpc_ms", started.elapsed().as_millis() as u64);
+    crate::telemetry::record("link.rpc", || {
+        json!({
+            "chat": crate::telemetry::chat_id(session),
+            "method": method,
+            "ms": started.elapsed().as_millis() as u64,
+            "ok": matches!(&response, Ok(Ok(Ok(_)))),
+        })
+    });
     if response.is_ok() {
         // resolve already removed the slot, or the link itself was dropped.
         // Disarm without acquiring a second exclusive registry lock.
@@ -678,7 +740,12 @@ mod session_control_tests {
         ] {
             let method = Method::parse(name).unwrap();
             assert_eq!(method.requirement().unwrap().0, "session_controls");
-            assert_eq!(method.timeout(), TIMEOUT);
+            let expected = if name == "session_command" {
+                TREE_GOTO_TIMEOUT
+            } else {
+                TIMEOUT
+            };
+            assert_eq!(method.timeout(), expected);
         }
     }
 }

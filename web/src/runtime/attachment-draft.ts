@@ -380,6 +380,32 @@ export class AttachmentDraft {
     });
   }
 
+  /**
+   * Draws the photo named `recoveryId` again. It counts as an intake: a send
+   * started meanwhile would carry the old picture, and leave the new one
+   * behind in the next message. Rejects with what the person should read.
+   */
+  async redrawImage(recoveryId: string, draw: () => Promise<{ data: string; mimeType: string }>): Promise<void> {
+    if (this.disposed) return;
+    this.start();
+    const generation = this.generation;
+    this.update({ pending: this.snapshot.pending + 1 });
+    const run = async () => {
+      try {
+        await this.ready;
+        const drawn = await draw();
+        if (generation !== this.generation) return;
+        this.replaceImage(this.snapshot.images.findIndex((image) => image.recoveryId === recoveryId), drawn.data, drawn.mimeType);
+      } finally {
+        if (generation === this.generation) this.update({ pending: this.snapshot.pending - 1 });
+        this.disposeIfIdle();
+      }
+    };
+    const result = this.intakeTail.then(run, run);
+    this.intakeTail = result.catch(() => undefined);
+    await result;
+  }
+
   beginSend(cleanup: () => boolean) {
     this.start();
     if (this.disposed || this.snapshot.loading || this.lease || this.unsavedRecoveryText.length) return null;

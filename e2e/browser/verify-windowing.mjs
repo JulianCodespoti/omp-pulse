@@ -22,6 +22,7 @@ import { tmpdir } from "os";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
 import { JUMP_TO_LATEST } from "../lib/jump-latest.mjs";
+import { currentFormat } from "../lib/session-file.mjs";
 
 
 import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
@@ -61,7 +62,6 @@ const FILE = "2026-08-20T12-10-00-000Z_019ff400-0000-7000-0000-0000000000d2.json
 const TURNS = 300;
 
 const entries = [
-  { type: "title", title: "Windowing fixture" },
   { type: "session", id: "019ff400-0000-7000-0000-0000000000d2", cwd: SESSIONS, title: "Windowing fixture" },
 ];
 for (let i = 1; i <= TURNS; i++) {
@@ -83,7 +83,7 @@ for (let i = 1; i <= TURNS; i++) {
 const dir = `${SESSIONS}/${DIR}`;
 mkdirSync(dir, { recursive: true });
 const fixture = `${dir}/${FILE}`;
-writeFileSync(fixture, entries.map((e) => JSON.stringify(e)).join("\n") + "\n");
+writeFileSync(fixture, currentFormat(entries).map((e) => JSON.stringify(e)).join("\n") + "\n");
 const when = new Date(Date.now() - 2 * 60 * 1000);
 utimesSync(fixture, when, when);
 
@@ -256,7 +256,7 @@ try {
     extra.push({ id: `w2-e-u-${t}`, type: "message", timestamp: shiftTs("2026-08-20T13:00:00.000Z"), message: { id: `w2-m-u-${t}`, role: "user", content: [{ type: "text", text: `LIVE TURN ${t}` }] } });
     extra.push({ id: `w2-e-a-${t}`, type: "message", timestamp: shiftTs("2026-08-20T13:00:01.000Z"), message: { id: `w2-m-a-${t}`, role: "assistant", content: [{ type: "text", text: `Live reply ${t}.` }] } });
   }
-  appendFileSync(fixture, extra.map((e) => JSON.stringify(e)).join("\n") + "\n");
+  appendFileSync(fixture, extra.map((e, i) => JSON.stringify({ ...e, parentId: extra[i - 1]?.id ?? entries.at(-1).id })).join("\n") + "\n");
   let grown = await span();
   for (let i = 0; i < 25 && !(grown.oldest > oldestHeld); i++) {
     await sleep(800);

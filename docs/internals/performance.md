@@ -156,11 +156,13 @@ human typing latency. Browsing a conversation costs ~14 MiB instead of 281 MiB.
 
 **Session index with stale-while-revalidate + ETag** (`src/sessions/index.rs`). One scan
 feeds every query; payloads are cached as `Arc<str>` with a content-addressed
-ETag; a poll never blocks on a refresh. With `If-None-Match` the steady-state poll
-is a 304 with no body. While the discovery watch is armed and a `/ws/sessions`
-client is attached, every file and child change already nudges a refresh, so the
-poll-driven refresh backs off from 3 s to 15 s (each scan measured 222 ms on the
-phone, every syscall also trapped by proot, repeated on every 3 s poll).
+ETag; a poll never blocks on a refresh. With `If-None-Match` an unchanged page is a
+304 with no body. A phone that holds a page is sent the rows that change over
+`/ws/sessions` ([web client](web-client.md#one-listing-for-the-whole-app)). While the
+discovery watch is armed and such a client is attached, every file and child change
+already starts a refresh, so the one for what has no event backs off from 3 s to 15 s
+(each scan measured 222 ms on the phone, every syscall also trapped by proot). With no
+list on screen a file that only grew starts one at most every 2 s.
 
 **First-screen bundle.** A client advertising `bundle` gets history page 1, cached
 child state and the listing ETag in ONE frame on the socket, replacing six
@@ -186,9 +188,9 @@ bytes alone a pocketed phone looked like an audience, and the tail plus the
 whose tail was skipped is owed one resync order, sent when it reports visible.
 With no audience on any watched session the tick parks until the hub reports one
 (attach, visible, a stalled client draining), then catches up at once. With no
-`/ws/sessions` client, discovery coalesces its hints over 1 s instead of 50 ms
-(they only set the `changed` flag then), and the first listing client to attach
-triggers the refresh.
+list of chats on screen, discovery coalesces its hints over 1 s instead of 50 ms,
+and with no `/ws/sessions` client they only set the `changed` flag; the first one to
+attach triggers the refresh.
 
 A skipped EOF or a new attachment may bisect a record: a bounded backward probe
 resumes from its delimiter. If the delimiter is beyond the cap, or an initial probe
@@ -242,13 +244,25 @@ hidden page or reduced motion shows everything at once. Settings → Diagnostics
 **Following a long reply after a send.** The send anchor holds the sent message
 at the top and the reply grows into the room below. Once the reply outgrows
 that room the view follows it (Auto-scroll "Follow"), unless the reader has
-touched the transcript since the send. Two things broke this when measured in a
-browser: the hold cannot be the signal (it ends when the echo's element is
-swapped for the committed one), and removing the marker shortens the scroll
-area, so the browser clamps `scrollTop` a few pixels and the viewport read that
-as the reader scrolling up. `TranscriptViewport` now ignores an upward scroll
-explained by `scrollHeight` shrinking. Measured on a long Muse Spark reply the
-gap behind the end stayed under about 60 px and ended at 0.
+touched the transcript since the send. The hold survives the echo's element being
+swapped for the saved one, and ends on the reader's touch or scroll alone, so its
+being there is the signal. `verify-reading-position.mjs` holds the follow to
+showing every new piece of text within a quarter of a second.
+
+**What holding the reader's place costs.** Once in each frame in which something
+moved, `settle` reads three rectangles and, when the paragraph at the reading line
+has changed, looks for the new one by bisection. Measured in a chat of 400 rows at
+4x CPU throttling, median of five runs against the viewport it replaced:
+
+| Main thread per frame | Before | After |
+|---|---|---|
+| A reply streaming at the end | 5.47 ms | 5.29 ms |
+| Reading further up while it streams | 2.01 ms | 1.86 ms |
+| Flinging upwards | 1.34 ms | 1.53 ms |
+| At rest | 0.71 ms | 0.68 ms |
+
+Neither missed a frame. At rest the viewport runs nothing; the rest is the page's own
+frame loop.
 
 **Lifecycle events are trimmed for the phone.** On a four-tool turn `turn_end`
 was 55 KB, `agent_end` 69 KB and an assistant `message_end` about 10 KB, against
@@ -267,8 +281,8 @@ blank room under the sent message and keeps it after a short reply. Distance
 from the bottom, the Jump to latest button and the follow target were all
 measured to the end of the scroll area, so with a tall history above, a short
 reply showed the button with nothing below, and tapping it scrolled everything
-off the screen into blank room. `contentEnd` in `transcript-viewport.tsx` bounds
-all three by the content's own end.
+off the screen into blank room. `transcript-viewport.tsx` measures all three to
+the content's own end.
 
 **The Down button keeps measuring while the reply grows.** Its "far enough to show"
 test (half a viewport plus the composer from the end) ran only on a scroll or a
@@ -277,15 +291,11 @@ tool run grew the reply below them sent neither, so the gap reached 900 px and t
 button never appeared until they scrolled again. It now also watches the content's
 size.
 
-**A follow-up sent while a reply streams goes after that reply.** omp delivers it
-after the reply it interrupted and writes it there (a reload shows prompt, reply,
-follow-up), but its optimistic echo is appended at send time, so the commit used
-to push the reply after the echo and the live view read follow-up first until the
-chat was reopened. The store records which local echoes exist when a reply starts
-(`streamEchoBaseline`, a set of ids, so no clock is compared), the chat holds back
-any echo that is not in it while the reply is live (a failed send stays visible,
-its Retry is on the echo), and `commitStreamingMessage` inserts the reply before
-those echoes (`midStreamEchoIndex`).
+**A follow-up sent while a reply streams goes after that reply.** omp delivers it after
+the reply it interrupted and writes it there. The phone drew it at the moment of sending, so
+the live view read follow-up first until the chat was reopened. It now waits in the queue
+bar until omp takes it, and stands under that reply from then on (see
+[web-client.md](web-client.md#one-ordered-record-per-conversation)).
 
 ### Corrections found only by running it
 
@@ -653,7 +663,8 @@ the three frames each tool result travels in (`message_start`, `message_end`,
 Both are now dropped on the daemon for every client (`src/sessions/jsonl/slim.rs`:
 live events through `trim_for_wire`, history and `entries` through `read_forward` /
 `read_backward`, `get_state` replies in `src/server/http/rpc.rs`). A `get_state`
-reply is now 1.6 KB, and a 60-entry history page carries no trace.
+reply is now 1.6 KB, and a 60-entry history page carries no trace. Of a trace the
+phone gets only how each command of a script ended (`details.commands`).
 
 **The lean stream** (`lean` socket capability, sent by the app in Data saver) skips
 what a phone cannot show yet, at the frame level in `src/server/ws.rs`:
@@ -681,7 +692,7 @@ Auto / Saver / Balanced / Max, that sets a profile other modules read when they 
 | Lean stream | yes | no | no |
 | Idle prefetch of the page above | no | yes | yes |
 | Chats kept on the device | 4 (1 MB) | 8 (4 MB) | 24 (16 MB) |
-| Sessions-list poll | 2x slower | as before | as before |
+| Sessions-list poll while its socket is down | 2x slower | as before | as before |
 | Screens preloaded while idle | no | yes | yes |
 
 Balanced is the app as it was. Auto picks Saver on `saveData` or a 2G link,
@@ -757,7 +768,7 @@ A second pass, on a 14-step narrated job, took the rest:
 
 | Found | Change | Measured after |
 |---|---|---|
-| Sending cut to the new message in one frame (540 px in a step) | The send hold eases: each frame closes a fifth of the remaining distance for 420 ms (`hold(..., { ease: true })`), reduced motion keeps the cut | One send scrolled 2490 to 2903 px over 25 frames, no step over 100 px |
+| Sending cut to the new message in one frame (540 px in a step) | The send hold eases: each frame closes a fifth of the remaining distance for 420 ms (now a spring: `hold(..., { glide: true })`), reduced motion keeps the cut | One send scrolled 2490 to 2903 px over 25 frames, no step over 100 px |
 | Twelve narrated steps left twelve sentences and twelve "Worked for" lines | Past six narrated steps in a turn the older ones fold behind one "N earlier steps" line; the newest three stay, a tap opens it in place (`planStepFolds`) | A 12-step turn read as one fold line plus the last two steps |
 | The "new version is ready" banner faded in and out over the transcript, text showing through | The banner moves and scales but never changes opacity | Not re-recorded: the banner did not appear in the second pass |
 | An arriving reply both faded up and typed in | A row whose text types in skips the fade | One motion per arrival |

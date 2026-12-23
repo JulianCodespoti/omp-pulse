@@ -102,6 +102,24 @@ pub(super) async fn commands(
             let Some(path) = resolve_session_path(&state.cfg, raw) else {
                 return err("invalid session path");
             };
+            if let Ok(session) = session_str(&path)
+                && let [owner] = crate::omp::desktop::owners(&session).as_slice()
+                && owner.has("commands")
+                && let Ok(reply) = crate::omp::desktop::call(
+                    &session,
+                    owner.pid,
+                    "get_available_commands",
+                    json!({}),
+                )
+                .await
+                && reply.get("ok").and_then(Value::as_bool) == Some(true)
+            {
+                let cmds = reply
+                    .pointer("/data/commands")
+                    .cloned()
+                    .unwrap_or_else(|| json!([]));
+                return ok(json!({ "ok": true, "commands": cmds }));
+            }
             match files::project_cwd(&path) {
                 Ok(cwd) => cwd,
                 Err(response) => return *response,
@@ -177,7 +195,7 @@ pub(super) async fn history(
         let Ok(session) = session_str(&path) else {
             return err("invalid session path");
         };
-        if is_recent_new(&session) {
+        if state.children.is_fresh(&session) {
             let mut page = json!({ "entries": [], "endOffset": 0, "nextBefore": null });
             let turn = turn_state(&state, &session);
             if q.feedback == Some(true)
@@ -221,18 +239,34 @@ pub(super) async fn history(
             Ok(n) => n,
             Err(_) => return err_status(StatusCode::BAD_REQUEST, "invalid after"),
         };
-        let Some((fr, configuration)) = off_runtime(move || {
+        let Some((read, configuration)) = off_runtime(move || {
             let configuration = index::session_configuration(&path.to_string_lossy());
-            (
-                jsonl::read_forward(&path, after, HISTORY_FORWARD_LIMIT),
-                configuration,
-            )
+            let from = match q.id.as_deref() {
+                Some(id) => jsonl::resolve_offset(&path, after, id, jsonl::LineEdge::End),
+                None => Some(after),
+            };
+            let read = from.map(|from| {
+                (
+                    from,
+                    jsonl::read_forward(&path, from, HISTORY_FORWARD_LIMIT),
+                )
+            });
+            (read, configuration)
         })
         .await
         else {
             return err_status(StatusCode::INTERNAL_SERVER_ERROR, "history read failed");
         };
-        let mut page = json!({ "entries": fr.entries, "endOffset": fr.end_offset });
+        // Said outright, because a phone that took a full page for the whole
+        // gap showed the chat as finished at its two-hundredth missed entry
+        // and stayed there until something new was written.
+        let mut page = match read {
+            Some((from, fr)) => json!({
+                "more": fr.entries.len() >= HISTORY_FORWARD_LIMIT,
+                "entries": fr.entries, "from": from, "endOffset": fr.end_offset,
+            }),
+            None => json!({ "entries": [], "endOffset": after, "lost": true }),
+        };
         page["sessionModelPending"] = json!(configuration.is_none());
         if let Some(configuration) = configuration {
             page["sessionModel"] = json!(configuration);
@@ -256,19 +290,29 @@ pub(super) async fn history(
     let limit = backward_limit(q.limit.as_deref());
     // `endOffset` comes from the read itself, never a later stat: see
     // `BackwardRead::end_offset`.
-    let Some((br, configuration)) = off_runtime(move || {
+    let Some((read, configuration)) = off_runtime(move || {
         let configuration = index::session_configuration(&path.to_string_lossy());
-        (jsonl::read_backward(&path, before, limit), configuration)
+        let to = match (before, q.id.as_deref()) {
+            (Some(before), Some(id)) => {
+                jsonl::resolve_offset(&path, before, id, jsonl::LineEdge::Start).map(Some)
+            }
+            _ => Some(before),
+        };
+        let read = to.map(|before| jsonl::read_backward(&path, before, limit));
+        (read, configuration)
     })
     .await
     else {
         return err_status(StatusCode::INTERNAL_SERVER_ERROR, "history read failed");
     };
-    let mut page = json!({
-        "entries": br.entries,
-        "nextBefore": br.next_before,
-        "endOffset": br.end_offset,
-    });
+    let mut page = match read {
+        Some(br) => json!({
+            "entries": br.entries,
+            "nextBefore": br.next_before,
+            "endOffset": br.end_offset,
+        }),
+        None => json!({ "entries": [], "nextBefore": before, "lost": true }),
+    };
     page["sessionModelPending"] = json!(configuration.is_none());
     if let Some(configuration) = configuration {
         page["sessionModel"] = json!(configuration);
@@ -311,7 +355,7 @@ pub(super) async fn turns(
         let Ok(session) = session_str(&path) else {
             return err("invalid session path");
         };
-        if !is_recent_new(&session) {
+        if !state.children.is_fresh(&session) {
             return err_status(StatusCode::NOT_FOUND, "session file not found");
         }
     }
@@ -331,6 +375,32 @@ pub(super) async fn turns(
     // bare strings, the wire wraps them.
     let turns: Vec<Value> = ut.turns.into_iter().map(|t| json!({ "text": t })).collect();
     ok(json!({ "ok": true, "turns": turns, "more": ut.more }))
+}
+
+/// The tool calls of the turn that ends with one reply, and how they ended,
+/// without their output. The phone asks when the page it holds starts in the
+/// middle of that turn: see `sessions/jsonl/turn_work.rs`.
+pub(super) async fn turn_work(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<TurnWorkQuery>,
+) -> Response {
+    let Some(path) = q
+        .session
+        .as_deref()
+        .and_then(|raw| resolve_session_path(&state.cfg, raw))
+    else {
+        return err("invalid session path");
+    };
+    let Some(reply) = q.reply.filter(|id| !id.is_empty() && id.len() <= 256) else {
+        return err("invalid reply");
+    };
+    let Some(found) = off_runtime(move || jsonl::read_turn_work(&path, &reply)).await else {
+        return err_status(StatusCode::INTERNAL_SERVER_ERROR, "turn read failed");
+    };
+    match found {
+        Some(turn) => ok(json!({ "ok": true, "entries": turn.entries, "whole": turn.whole })),
+        None => err_status(StatusCode::NOT_FOUND, "reply not found"),
+    }
 }
 
 /// On-demand hydration for a single settled `toolResult` whose output was
@@ -517,12 +587,17 @@ pub(super) struct AgentFileQuery {
     session: String,
     agent_id: String,
     from_byte: Option<String>,
+    /// The file the phone was told this agent writes, to be told when the same
+    /// id names another agent now. Compared, never opened.
+    expected_file: Option<String>,
 }
 
-/// A finished subagent has no live host to ask, but omp keeps its transcript
-/// at `<session stem>/<agent id>.jsonl` beside the parent; a running one is
-/// appended there as it works. Reading it lets the Agents tab open any agent
-/// the chat started, not only the ones a live child or desktop still reports.
+/// The transcript of any agent a chat started, from the file omp appends to as
+/// the agent works: the one our own omp names for it, or, once no omp has the
+/// chat, `<session stem>/<agent id>.jsonl` beside the parent. The running omp
+/// is not asked for the messages: it read and parsed the whole file for each
+/// phone that opened an agent, 1.3 s for one of 15 MB, and every agent it was
+/// running stood still meanwhile.
 /// Same chunk contract as `/agents/transcript`, minus the connection fence.
 pub(super) async fn agent_file(
     State(state): State<Arc<AppState>>,
@@ -535,22 +610,33 @@ pub(super) async fn agent_file(
     let Some(cursor) = transcript_cursor(query.from_byte.as_deref()) else {
         return transcript_error(E::InvalidRequest);
     };
-    let Some(file) = agent_file_path(&query.agent_id).and_then(|name| {
+    let agent_id = query.agent_id;
+    let Some((session, beside)) = agent_file_path(&agent_id).and_then(|name| {
         let session = resolve_session_path(&state.cfg, &query.session)?;
-        let stem = session
-            .file_name()?
-            .to_str()?
-            .strip_suffix(".jsonl")?
-            .to_owned();
-        Some(session.with_file_name(stem).join(name))
+        let beside = session.with_extension("").join(name);
+        Some((session.to_str()?.to_owned(), beside))
     }) else {
         return transcript_error(E::InvalidRequest);
     };
-    let agent_id = query.agent_id;
+    let chat = Chat::look(&state.children, &session).await;
+    let file = state
+        .children
+        .subagent_file(&chat, &agent_id)
+        .and_then(|named| resolve_session_path(&state.cfg, &named))
+        .unwrap_or(beside);
+    if query
+        .expected_file
+        .is_some_and(|expected| resolve_session_path(&state.cfg, &expected).as_ref() != Some(&file))
+    {
+        return transcript_error(E::AgentChanged);
+    }
     match off_runtime(move || crate::omp::desktop::read_chunk(&file, cursor)).await {
-        Some(Ok((text, next, reset))) => transcript_response(
+        Some(Ok(records)) => transcript_response(
             StatusCode::OK,
-            json!({"ok":true, "agentId":agent_id, "fromByte":cursor, "nextByte":next, "text":text, "reset":reset}),
+            json!({
+                "ok": true, "agentId": agent_id, "fromByte": records.from, "nextByte": records.next,
+                "text": records.text, "reset": records.reset, "settings": records.settings,
+            }),
         ),
         Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
             transcript_error(E::Unavailable)
@@ -646,7 +732,7 @@ pub(super) async fn tree(
         let Ok(session) = session_str(&path) else {
             return err("invalid session path");
         };
-        if !is_recent_new(&session) {
+        if !state.children.is_fresh(&session) {
             return err_status(StatusCode::NOT_FOUND, "session file not found");
         }
         return ok(json!({ "ok": true, "rows": [], "nextBefore": null, "total": 0 }));

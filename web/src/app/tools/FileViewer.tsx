@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { DownloadIcon, FileIcon, PencilIcon, SaveIcon, Share2Icon, XIcon } from "lucide-react";
 
+import { FileSubject } from "@/app/comments/comment-host";
+import { PassageComments } from "@/app/comments/PassageComments";
 import { showToast } from "@/app/Notices";
 import { CopyButton } from "@/app/parts/CopyButton";
+import { PROSE } from "@/app/parts/prose";
 import { Notice } from "@/app/ui/Notice";
 import { EmptyState } from "@/app/ui/EmptyState";
 import { Spinner } from "@/components/ui/spinner";
@@ -10,22 +13,27 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { readPairingToken } from "@/platform/browser-storage";
 import { fileSaveMode, saveBlob } from "@/platform/native-shell";
+import { drawnFromBytes, fileExtension, fileKind } from "@/domain/file-kind";
 import { editorText, fileText } from "@/domain/file-line-endings";
 import { useFileDraft } from "@/runtime/file-draft";
 import { DaemonApi, FileConflictError } from "@/runtime/rpc-client";
 import type { FileContent } from "@/runtime/api-types";
-import { fetchWithDeadline } from "@/runtime/request";
+import { fetchRawFile, RawFileError } from "@/runtime/raw-file";
 import type { BundledLanguage } from "shiki";
 import { EXTENSION_GRAMMAR, languageName, LINE_BREAK, SyntaxLine, useHighlightedTokens } from "../parts/SyntaxLine";
 import { BottomSheet, SheetLoading } from "@/app/ui/Sheet";
 import { humanizeDaemonError } from "@/app/ui/OwnedBySession";
 import { errorRecoveryAction } from "@/app/ui/error-recovery";
 import { LazyMount } from "@/app/ui/LazyMount";
-import { isSessionResource, LazyPagePreviewSheet } from "@/app/parts/SessionResources";
+import { DocumentFolder, isSessionResource, LazyPagePreviewSheet, SessionResources } from "@/app/parts/SessionResources";
 import { SvgPreview } from "@/app/parts/SvgPreview";
 import { Segmented } from "@/app/ui/Segmented";
+import { MessageResponse } from "@/components/ai-elements/message";
 
 import { formatBytes } from "./format";
+import { RichFileView } from "./viewers/RichFileView";
+import { parseCsv } from "./viewers/sheet-data";
+import { SheetGrid } from "./viewers/SheetView";
 
 type FileViewerProps = {
   open: boolean;
@@ -33,13 +41,6 @@ type FileViewerProps = {
   path: string | null;
   sessionPath?: string | null;
 };
-
-function extLanguage(p: string): string {
-  const base = p.split("/").pop() ?? p;
-  const dot = base.lastIndexOf(".");
-  if (dot === -1 || dot === base.length - 1) return "";
-  return base.slice(dot + 1).toLowerCase();
-}
 
 // One block per line so a soft-wrapped line keeps a hanging indent under its
 // number. The number is a CSS counter on ::before: generated content is not
@@ -74,45 +75,94 @@ function FileCode({ content, language }: { content: string; language: BundledLan
   );
 }
 
-const SVG_VIEWS = [
+const VIEWS = [
   { value: "preview", label: "Preview" },
   { value: "source", label: "Source" },
 ] as const;
 
-/**
- * An .svg file: its picture first, the markup one tap away. Always an image
- * (see SvgPreview), never inline markup. A file that cannot be drawn says why
- * and shows the text instead; a truncated one is never drawn from its prefix.
- */
-function SvgFileView({ name, content, truncated }: { name: string; content: string; truncated: boolean }) {
-  const [view, setView] = useState<"preview" | "source">("preview");
-  const source = <FileCode content={content} language={EXTENSION_GRAMMAR.get("svg") ?? null} />;
+/** A text file that also has a drawn form: that form first, its text one tap away. */
+function PreviewOrSource({ label, testId, source, sourceFirst = false, children }: {
+  label: string;
+  testId: string;
+  source: ReactNode;
+  sourceFirst?: boolean;
+  children: ReactNode;
+}) {
+  const [view, setView] = useState<"preview" | "source">(sourceFirst ? "source" : "preview");
   return (
     <div className="space-y-3">
-      <Segmented
-        size="compact"
-        aria-label="SVG view"
-        options={SVG_VIEWS}
-        value={view}
-        onChange={setView}
-        className="w-48"
-        testId="file-svg-toggle"
-      />
-      {view === "preview" ? (
-        <SvgPreview
-          source={content}
-          alt={name}
-          truncated={truncated}
-          testId="file-svg-preview"
-          fallback={(message) => (
-            <>
-              <Notice tone="warning" testId="file-svg-unavailable">{message}</Notice>
-              {source}
-            </>
-          )}
-        />
-      ) : source}
+      <Segmented size="compact" aria-label={label} options={VIEWS} value={view} onChange={setView} className="w-48" testId={testId} />
+      {view === "preview" ? children : source}
     </div>
+  );
+}
+
+/**
+ * An .svg file. Always an image (see SvgPreview), never inline markup. A file
+ * that cannot be drawn says why and shows the text instead; a truncated one is
+ * never drawn from its prefix.
+ */
+function SvgFileView({ name, content, truncated }: { name: string; content: string; truncated: boolean }) {
+  const source = <FileCode content={content} language={EXTENSION_GRAMMAR.get("svg") ?? null} />;
+  return (
+    <PreviewOrSource label="SVG view" testId="file-svg-toggle" source={source}>
+      <SvgPreview
+        source={content}
+        alt={name}
+        truncated={truncated}
+        testId="file-svg-preview"
+        subject={useContext(FileSubject)}
+        fallback={(message) => (
+          <>
+            <Notice tone="warning" testId="file-svg-unavailable">{message}</Notice>
+            {source}
+          </>
+        )}
+      />
+    </PreviewOrSource>
+  );
+}
+
+/** Markdown past this is a log or a data dump; formatting all of it holds the phone's main thread for seconds. */
+const MARKDOWN_PREVIEW_CHARS = 256 * 1024;
+const FRONT_MATTER = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+
+/**
+ * A Markdown file as a page. Its links and pictures are relative to its own
+ * folder, not to the chat's, and open over it. Front matter is settings, not
+ * prose: parsed as Markdown it became a giant heading.
+ */
+function MarkdownFileView({ path, content, sessionPath }: { path: string; content: string; sessionPath: string | null }) {
+  const settings = FRONT_MATTER.exec(content)?.[0] ?? "";
+  const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  // A plan the chat saved (`local://PLAN.md`) lives in no project folder; its links mean the project's.
+  const folder = slash < 0 || isSessionResource(path) ? "" : path.slice(0, slash + 1);
+  return (
+    <PreviewOrSource
+      label="Markdown view"
+      testId="file-markdown-toggle"
+      sourceFirst={content.length > MARKDOWN_PREVIEW_CHARS}
+      source={<FileCode content={content} language={EXTENSION_GRAMMAR.get("md") ?? null} />}
+    >
+      <PassageComments>
+        <div data-testid="file-markdown" className={`${PROSE} select-text`}>
+          <DocumentFolder value={folder}>
+            <SessionResources sessionPath={sessionPath}>
+              <MessageResponse className="max-w-full" eager readableTables>{content.slice(settings.length)}</MessageResponse>
+            </SessionResources>
+          </DocumentFolder>
+        </div>
+      </PassageComments>
+    </PreviewOrSource>
+  );
+}
+
+function CsvFileView({ content, truncated }: { content: string; truncated: boolean }) {
+  const data = useMemo(() => parseCsv(content, truncated), [content, truncated]);
+  return (
+    <PreviewOrSource label="Table view" testId="file-table-toggle" source={<FileCode content={content} language={null} />}>
+      <SheetGrid data={data} />
+    </PreviewOrSource>
   );
 }
 
@@ -255,7 +305,14 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
     el.setSelectionRange(el.value.length, el.value.length);
   }, [editing]);
 
-  const isEditable = Boolean(!readOnly && data && !data.binary && !data.truncated);
+  const fileName = data?.name ?? filePath.split("/").pop() ?? filePath;
+  const kind = fileKind(fileName);
+  const subject = useMemo(() => (resolvedSession && filePath
+    ? { session: resolvedSession, key: filePath, path: filePath, name: fileName }
+    : null), [resolvedSession, filePath, fileName]);
+  // Drawn from its bytes, so its text (a PDF or an STL can start as text) is no use to a reader or an editor.
+  const drawn = drawnFromBytes(kind);
+  const isEditable = Boolean(!readOnly && data && !data.readOnly && !data.binary && !data.truncated && !drawn);
 
   const handleStartEdit = useCallback(() => {
     if (!data || !isEditable) return;
@@ -344,7 +401,6 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
     void load();
   }, [load, discardDraft]);
 
-  const fileName = (readOnly ? data?.name : undefined) ?? filePath.split("/").pop() ?? filePath;
   // The Android shell cannot save blob: anchors; there the only working save
   // path is the share sheet, and with no file share we offer nothing.
   const saveMode = fileSaveMode(fileName || "download");
@@ -356,21 +412,14 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
     downloadPending.current = true;
     setDownloading(true);
     try {
-      const token = readPairingToken();
-      const qs = new URLSearchParams({ session: resolvedSession, path: filePath });
-      // Deadline: a stalled link left the Download/Share spinner running forever.
-      const res = await fetchWithDeadline(`/api/raw?${qs}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!current()) return;
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const blob = await res.blob();
+      const blob = await fetchRawFile(resolvedSession, filePath);
       if (!current()) return;
       await saveBlob(blob, fileName || "download");
-    } catch {
+    } catch (error) {
       if (current()) {
         showToast(
-          saveMode === "share"
+          error instanceof RawFileError && error.status === 413 ? "This file is over 64 MB, too big to send to this device."
+          : saveMode === "share"
             ? "Couldn't share this file. Check the connection and try again."
             : "Couldn't download this file. Check the connection and try again.",
           "warn",
@@ -385,14 +434,14 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
   }, [open, filePath, resolvedSession, fileName, saveMode]);
 
   // Size and kind live in the sheet description, so nothing stacks above the code.
-  const ext = extLanguage(fileName);
+  const ext = fileExtension(fileName);
   const [preview, setPreview] = useState<{ session: string; target: { kind: "file"; path: string; label: string } } | null>(null);
   useLayoutEffect(() => { setPreview(null); }, [open, filePath, resolvedSession]);
   const canPreview = !readOnly && (ext === "html" || ext === "htm")
     && filePath.split("/").every(part => part && !part.startsWith(".") && !/[\\:\0]/.test(part));
-  const kind = ext ? (languageName(ext) ?? ext.toUpperCase()) : "";
+  const type = ext ? (languageName(ext) ?? ext.toUpperCase()) : "";
   const description = data
-    ? [formatBytes(data.size), readOnly ? "Read-only session file" : "", data.binary ? "Binary" : kind].filter(Boolean).join(" · ")
+    ? [formatBytes(data.size), readOnly ? "Read-only session file" : "", drawn || !data.binary ? type : "Binary", data.readOnly && !readOnly ? "Read-only" : ""].filter(Boolean).join(" · ")
     : undefined;
   // The header's Download, offered again where the reader is looking: under a
   // truncated preview and in place of a binary file's body.
@@ -406,6 +455,8 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
   if (loading) body = <SheetLoading label="Loading…" />;
   else if (error) body = <Notice tone="danger" action={errorRecoveryAction(error) ?? { label: "Retry", onClick: () => void load() }}>{humanizeDaemonError(error)}</Notice>;
   else if (!data) body = <EmptyState icon={<FileIcon />} title="No file selected." />;
+  else if (drawn && resolvedSession)
+    body = <RichFileView session={resolvedSession} path={filePath} name={fileName} kind={kind} elsewhere={downloadAction} />;
   else if (data.binary)
     body = (
       <EmptyState
@@ -483,9 +534,6 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
             {saveError ? humanizeDaemonError(saveError) : "Saved"}
           </p>
         ) : null}
-        {/* The file as text, never through markdown: a file that contains a
-            ``` fence would otherwise break out and render as prose. Soft-wrapped
-            so nothing is cut off at the right edge of a phone. */}
         {canPreview && resolvedSession ? (
           <Button variant="secondary" className="min-h-12 w-full" data-testid="file-preview-page"
             onClick={() => setPreview({ session: resolvedSession, target: { kind: "file", path: filePath, label: fileName } })}>
@@ -494,6 +542,11 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
         ) : null}
         {ext === "svg"
           ? <SvgFileView name={fileName} content={data.content ?? ""} truncated={data.truncated} />
+          : kind === "markdown" ? <MarkdownFileView path={filePath} content={data.content ?? ""} sessionPath={resolvedSession} />
+          : kind === "table" ? <CsvFileView content={data.content ?? ""} truncated={data.truncated} />
+          // Source is shown as text, never through markdown: a file that contains
+          // a ``` fence would otherwise break out and render as prose. Soft-wrapped
+          // so nothing is cut off at the right edge of a phone.
           : <FileCode content={data.content ?? ""} language={EXTENSION_GRAMMAR.get(ext) ?? null} />}
         {data.truncated ? (
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 text-meta text-muted-foreground">
@@ -549,7 +602,7 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
   const headerActions =
     open && !loading && data ? (
       <span className="flex items-center gap-1">
-        {!data.binary ? (
+        {!data.binary && !drawn ? (
           <CopyButton
             key={JSON.stringify([resolvedSession, filePath, editing])}
             text={editing ? draft : data.content}
@@ -590,7 +643,7 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
       onOpenChange(value);
     }} title={fileName || "File"} description={description} headerActions={headerActions} footer={editorFooter}>
       {storageError ? <Notice tone="warning">{storageError}</Notice> : null}
-      {body}
+      <FileSubject value={subject}>{body}</FileSubject>
       {open && preview && preview.session === resolvedSession && preview.target.path === filePath ? (
         <LazyMount open onClose={() => setPreview(null)}>
           <LazyPagePreviewSheet open target={preview.target} sessionPath={preview.session}

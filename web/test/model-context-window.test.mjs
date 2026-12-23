@@ -12,9 +12,10 @@ import { createElement as h, act, StrictMode, useState } from ${JSON.stringify(r
 import { createRoot } from ${JSON.stringify(require.resolve('react-dom/client'))};
 import { SessionHeader } from ${JSON.stringify(resolve(root, 'web/src/app/chat/SessionHeader.tsx'))};
 import { ModelPicker } from ${JSON.stringify(resolve(root, 'web/src/app/sessions/ModelPicker.tsx'))};
-import { createOmpStore, selectContextPercent, contextWindowFor } from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
+import { createOmpStore, selectContextPercent, contextWindowFor, parsePassiveSessionModel } from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
 import { useStoreValue } from ${JSON.stringify(resolve(root, 'web/src/app/store-hooks.ts'))};
 import { contextTier } from ${JSON.stringify(resolve(root, 'web/src/app/session-format.ts'))};
+import {tellChat} from ${JSON.stringify(resolve(root, 'web/test/support/transcript.mjs'))};
 import { DaemonApi } from ${JSON.stringify(resolve(root, 'web/src/runtime/rpc-client.ts'))};
 
 const store = createOmpStore(), catalogues = [], mutations = [], stateCalls = [];
@@ -35,7 +36,7 @@ function App({ showHeader }) {
   const path = useStoreValue(store, s => s.sessionPath);
   const percent = useStoreValue(store, selectContextPercent);
   const [open, setOpen] = useState(false);
-  // The header owns passive reads. Keep the selector probes mounted as well
+  // Keep the selector probes mounted as well
   // for the cases which remove the header with a request still outstanding.
   return h('div', null,
     showHeader && h(SessionHeader, { key: path, sessionPath: path, store, summary: null, connection: 'open',
@@ -46,8 +47,8 @@ function App({ showHeader }) {
       sessionModelHint: { ...model, ctxPercent: percent }, onStateChanged: store.getState().setSessionModel })
   );
 }
-window.fixture = { act, store, catalogues, mutations, stateCalls, models, history,
-  contextWindowFor, selectContextPercent,
+window.fixture = { tellChat, act, store, catalogues, mutations, stateCalls, models, history,
+  contextWindowFor, selectContextPercent, parsePassiveSessionModel,
   setStateResponse(value) { stateResponse = value; },
   mount(strict) {
     store.setState({ sessionPath: '/synthetic/session', messages: history });
@@ -81,11 +82,12 @@ async function fixture(t, { strict = false } = {}) {
     navigate: (path, model) => f.act(async () => {
       f.store.getState().beginSession(path);
       f.store.getState().setSessionModel(model);
-      f.store.getState().setHistory(f.history);
+      f.tellChat(f.store).read(f.history);
     }),
+    // What the controller does with the state it reads when a chat opens and when a turn ends.
     peek: response => f.act(async () => {
-      f.setStateResponse(response);
-      w.document.dispatchEvent(new w.Event('visibilitychange'));
+      const { sessionModel, sessionModelProvenance, setSessionModel } = f.store.getState();
+      setSessionModel(f.parsePassiveSessionModel(response, sessionModel, sessionModelProvenance), response.source === 'file' ? 'file' : 'live');
     }),
     model: () => f.store.getState().sessionModel,
     percent: () => f.selectContextPercent(f.store.getState()),
@@ -274,7 +276,7 @@ test('newest assistant owns derived context while the open model picker clears a
   await f.finish(1);
   // The picker footer's ContextMeter carries the figure in its accessible name.
   const text = () => f.w.document.querySelector('[data-testid="model-context"]')?.getAttribute('aria-label') ?? '';
-  const history = async newest => f.act(async () => f.store.getState().setHistory([...f.history, newest]));
+  const history = async newest => f.act(async () => f.tellChat(f.store).read([...f.history, newest]));
   assert.equal(f.percent(), 95);
   assert.match(text(), /95% used/);
   await history({ id: 'newest', role: 'assistant', parts: [] });

@@ -228,6 +228,10 @@ struct QueueState {
     /// Sum of `entries[i].frame.text.len()`. Invariant: always exactly that
     /// sum, maintained only through the mutators below.
     bytes: usize,
+    /// Frames were thrown away that no later one was sure to say again: the
+    /// newest state of the reply being written, or of a running tool. See
+    /// [`ClientRx::take_owed_live`].
+    owes_live: bool,
 }
 
 impl QueueState {
@@ -264,6 +268,7 @@ impl QueueState {
 
     /// Drop the entry at `pos` and return it.
     fn remove_at(&mut self, pos: usize) -> Queued {
+        self.owes_live = true;
         let entry = self.entries.remove(pos).expect("pos is in range");
         self.bytes -= entry.frame.text.len();
         entry
@@ -277,6 +282,7 @@ impl QueueState {
 
     /// Discard every pending frame and leave exactly one (tiny) resync order.
     fn reset_to(&mut self, frame: Arc<OutFrame>) {
+        self.owes_live = true;
         self.entries.clear();
         self.bytes = frame.text.len();
         self.entries.push_back(Queued {
@@ -331,6 +337,7 @@ impl ClientQueue {
             q: Mutex::new(QueueState {
                 entries: VecDeque::with_capacity(cap.min(16)),
                 bytes: 0,
+                owes_live: false,
             }),
             notify: Notify::new(),
             closed: AtomicBool::new(false),
@@ -700,6 +707,22 @@ impl ClientRx {
         }
     }
 
+    /// Whether the live cut is due: the queue threw frames away since the last
+    /// one and has run dry. History has every finished reply, but the one being
+    /// written is nowhere else, and a model that goes quiet to think left the
+    /// phone without it, or with half of it, until it spoke again. Every chain
+    /// starts over, because the cut may be further on than the last base.
+    pub fn take_owed_live(&mut self) -> bool {
+        let owed = {
+            let mut state = self.queue.q.lock().unwrap_or_else(|p| p.into_inner());
+            state.entries.is_empty() && std::mem::take(&mut state.owes_live)
+        };
+        if owed {
+            self.chains.clear();
+        }
+        owed
+    }
+
     /// The capability bits this client advertised on attach — the socket
     /// writer needs `deflate`/`bundle` to pick encodings.
     pub fn caps(&self) -> ClientCaps {
@@ -840,6 +863,17 @@ impl WsHub {
             .clear(session);
     }
 
+    /// The reply being written and the tools running, for a client that already
+    /// follows the session. None while there is neither.
+    pub(crate) fn live_frame(&self, session: &str, lean: bool) -> Option<Arc<str>> {
+        let cut = {
+            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            inner.live.get(session)
+        }?;
+        let frame = serde_json::json!({ "type": "live", "live": cut.replay(lean) });
+        Some(Arc::from(frame.to_string()))
+    }
+
     pub(crate) fn attach_with_checkpoint(
         &self,
         session_path: String,
@@ -952,8 +986,7 @@ impl WsHub {
                 .collapsed
                 .fetch_add(out.superseded, Ordering::Relaxed);
             if out.resynced {
-                self.counters.resyncs.fetch_add(1, Ordering::Relaxed);
-                metrics::inc("ws_resync");
+                self.note_resync(session_path, "queue full");
             }
             self.counters
                 .queue_peak
@@ -980,6 +1013,18 @@ impl WsHub {
         );
     }
 
+    /// Every resync order goes through here: a client that gets one refetches
+    /// history, so how often and why is the first question about a chat that
+    /// falls behind.
+    fn note_resync(&self, session: &str, why: &str) {
+        self.counters.resyncs.fetch_add(1, Ordering::Relaxed);
+        metrics::inc("ws_resync");
+        crate::telemetry::record(
+            "resync",
+            || serde_json::json!({ "chat": crate::telemetry::chat_id(session), "why": why }),
+        );
+    }
+
     /// Force every attached client to resynchronise.
     ///
     /// INVARIANT: `broadcast::Lagged` means `n` events are gone forever.
@@ -1003,8 +1048,7 @@ impl WsHub {
         };
         for q in targets {
             q.force_resync(reason);
-            self.counters.resyncs.fetch_add(1, Ordering::Relaxed);
-            metrics::inc("ws_resync");
+            self.note_resync("every chat", reason);
             self.counters.queue_peak.fetch_max(1, Ordering::Relaxed);
         }
     }
@@ -1050,8 +1094,7 @@ impl WsHub {
         };
         // Outside the hub lock, like every other wake.
         if let Some(len) = owed.and_then(|queue| queue.request_resync("hidden")) {
-            self.counters.resyncs.fetch_add(1, Ordering::Relaxed);
-            metrics::inc("ws_resync");
+            self.note_resync(&session, "shown again");
             self.counters
                 .queue_peak
                 .fetch_max(len as u64, Ordering::Relaxed);
@@ -1127,8 +1170,7 @@ impl WsHub {
         // Outside the hub lock, like every other wake.
         for queue in full {
             if queue.resync_if_full() {
-                self.counters.resyncs.fetch_add(1, Ordering::Relaxed);
-                metrics::inc("ws_resync");
+                self.note_resync(session_path, "queue full, tail skipped");
             }
         }
         false
@@ -1164,8 +1206,7 @@ impl WsHub {
         };
         for queue in visible {
             if let Some(len) = queue.request_resync("hidden") {
-                self.counters.resyncs.fetch_add(1, Ordering::Relaxed);
-                metrics::inc("ws_resync");
+                self.note_resync(session_path, "tail skipped");
                 self.counters
                     .queue_peak
                     .fetch_max(len as u64, Ordering::Relaxed);
@@ -2105,6 +2146,41 @@ mod tests {
             terminal: crate::types::TerminalPreference::Auto,
             saved_images: Default::default(),
         }
+    }
+
+    /// A full queue throws away the newest state of the reply first, since a
+    /// later token says it again. A model gone quiet says nothing more: the
+    /// phone sat without the reply until it spoke.
+    #[test]
+    fn what_a_full_queue_threw_away_is_owed_once_it_runs_dry() {
+        let q = Arc::new(ClientQueue::new(2, 1 << 20));
+        let mut rx = rx_on(
+            Arc::clone(&q),
+            ClientCaps::default(),
+            Collapse::Update(Arc::from("m")),
+            None,
+        );
+        q.push(update("m", 1, "half a reply", None));
+        assert_eq!(rx.try_recv().as_deref(), Some("half a reply"));
+        assert!(!rx.take_owed_live(), "nothing was lost");
+
+        q.push(update(
+            "m",
+            2,
+            "half a reply and more",
+            Some((1, " and more")),
+        ));
+        q.push(frame(3, "tool", None, Collapse::None));
+        q.push(frame(4, "tool", None, Collapse::None));
+        assert!(!rx.take_owed_live(), "the queue has yet to run dry");
+        assert_eq!(rx.try_recv().as_deref(), Some("tool"));
+        assert_eq!(rx.try_recv().as_deref(), Some("tool"));
+        assert!(rx.take_owed_live());
+        assert!(!rx.take_owed_live(), "once");
+
+        // The cut can be further on than the last frame delivered, so no delta may build on that one.
+        q.push(update("m", 5, "whole", Some((1, "tail"))));
+        assert_eq!(rx.try_recv().as_deref(), Some("whole"));
     }
 
     #[test]

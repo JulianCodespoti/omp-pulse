@@ -27,14 +27,14 @@
 //! the gap between our child exiting and the TUI taking the file.
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tracing::{info, warn};
 
-use crate::omp::child::HandoffRetirement;
+use crate::omp::child::{Chat, HandoffRetirement};
 use crate::server::http::AppState;
 
 pub(crate) mod queue;
@@ -86,10 +86,10 @@ pub fn in_progress(session: &str) -> bool {
 
 /// Holds a session in [`IN_FLIGHT`] for the lifetime of one handoff, so every
 /// exit path (success, refusal, panic) releases it exactly once.
-struct Claim(String);
+pub(crate) struct Claim(String);
 
 impl Claim {
-    fn new(session: &str) -> Self {
+    pub(crate) fn new(session: &str) -> Self {
         IN_FLIGHT
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -659,11 +659,18 @@ async fn open_with(
 /// Show an existing Tern pane or move the session into the preferred terminal.
 /// Auto prefers a Tern window over herdr's server, which can live in the
 /// background long after the user has moved to Tern.
-pub async fn open_on_laptop(
-    state: &Arc<AppState>,
-    session: &str,
-    cwd: &Path,
-) -> Result<Opened, Refusal> {
+pub async fn open_on_laptop(state: &Arc<AppState>, chat: &Chat) -> Result<Opened, Refusal> {
+    let cwd = crate::sessions::jsonl::parse_header(Path::new(chat.file()))
+        .cwd
+        .map(PathBuf::from)
+        .filter(|cwd| cwd.is_dir())
+        .unwrap_or_else(|| state.cfg.home.clone());
+    let opened = open_file(state, chat.file(), &cwd).await?;
+    state.children.lead_to_desktop(chat);
+    Ok(opened)
+}
+
+async fn open_file(state: &Arc<AppState>, session: &str, cwd: &Path) -> Result<Opened, Refusal> {
     use crate::types::TerminalPreference;
 
     let _serial = SERIAL.lock().await;

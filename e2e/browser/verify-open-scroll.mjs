@@ -50,7 +50,6 @@ mkdirSync(CWD, { recursive: true });
 mkdirSync(`${SESSIONS}/${DIR}`, { recursive: true });
 const start = Date.now() - 2 * 60 * 60 * 1000;
 const entries = [
-  { type: "title", title: TITLE },
   { type: "session", id: SID, cwd: CWD, title: TITLE },
 ];
 for (let i = 1; i <= TURNS; i++) {

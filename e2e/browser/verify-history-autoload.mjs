@@ -18,6 +18,7 @@ import { tmpdir } from "os";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
 import { JUMP_TO_LATEST } from "../lib/jump-latest.mjs";
+import { currentFormat } from "../lib/session-file.mjs";
 import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
 
 const puppeteer = await loadPuppeteer();
@@ -46,7 +47,6 @@ const stamp = () => new Date(BASE_MS + tick++ * 1000).toISOString();
 
 function buildSession({ turns, toolsPerTurn, tailTools, title }) {
   const entries = [
-    { type: "title", title },
     { type: "session", id: "019ff400-0000-7000-0000-0000000000e1", cwd: "/tmp/verify-history-autoload", title },
   ];
   let n = 0;
@@ -73,7 +73,7 @@ const dir = `${SESSIONS}/${DIR}`;
 mkdirSync(dir, { recursive: true });
 const FILE = "2026-08-20T12-10-00-000Z_019ff400-0000-7000-0000-0000000000e1.jsonl";
 const fixture = `${dir}/${FILE}`;
-writeFileSync(fixture, buildSession({ turns: 40, toolsPerTurn: 8, tailTools: 40, title: "History autoload fixture" }).map((e) => JSON.stringify(e)).join("\n") + "\n");
+writeFileSync(fixture, currentFormat(buildSession({ turns: 40, toolsPerTurn: 8, tailTools: 40, title: "History autoload fixture" })).map((e) => JSON.stringify(e)).join("\n") + "\n");
 const when = new Date(Date.now() - 2 * 60 * 1000);
 utimesSync(fixture, when, when);
 
@@ -132,14 +132,25 @@ try {
   check("history was fetched without any interaction", historyCalls.length > requestsAtOpen || requestsAtOpen > 1, `requests ${requestsAtOpen} -> ${historyCalls.length}`);
 
   // --- A: scrolling up pulls older pages in, no button -------------------------
+  // With a finger. Setting scrollTop is no gesture, and pages fetched without one
+  // stop at four, so that a chat left open at its top does not read itself whole.
+  const cdp = await page.createCDPSession();
+  const touch = (type, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: 190, y }] });
+  const flingDown = async () => {
+    await touch("touchStart", 240);
+    for (let y = 290; y <= 640; y += 50) {
+      await wait(8);
+      await touch("touchMove", y);
+    }
+    await touch("touchEnd");
+  };
   let reachedFirst = false;
   let lastCount = await turnsOnPage();
   for (let i = 0; i < 80 && !reachedFirst; i++) {
-    await page.evaluate(() => { const el = document.querySelector(".chat-scroll"); if (el) el.scrollTop = 0; });
+    await flingDown();
     await wait(450);
-    const c = await turnsOnPage();
+    lastCount = await turnsOnPage();
     reachedFirst = await page.evaluate(() => (document.body.textContent || "").includes("HISTORY TURN 01"));
-    lastCount = c;
   }
   check("scrolling to the top repeatedly reaches the very first turn without pressing anything", reachedFirst, `turns on page=${lastCount}, history requests=${historyCalls.length}`);
   check("no 'Load earlier' button is left once everything is loaded", !(await loadButton()));

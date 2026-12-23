@@ -368,13 +368,18 @@ pub fn spawn_admin_warmup(state: Arc<AppState>) {
     start_omp_config_watcher(state);
 }
 
+/// Not a client scope: omp's credential database was written. It also records
+/// every request's usage, so the watcher asks what changed before telling
+/// clients to load providers and models again.
+const CREDENTIAL_DB: &str = "credential-db";
+
 fn scopes_for_path(path: &std::path::Path) -> &'static [&'static str] {
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or_default();
     if matches!(name, "agent.db" | "agent.db-wal") {
-        return &["providers", "models"];
+        return &[CREDENTIAL_DB];
     }
     if matches!(
         name,
@@ -493,6 +498,7 @@ fn start_omp_config_watcher(state: Arc<AppState>) {
     }
 
     let weak_state = Arc::downgrade(&state);
+    let mut credentials = crate::omp::admin::cache::auth_fingerprint(&state.cfg.home);
     tokio::spawn(async move {
         let _keep_watcher = watcher;
         while let Some(mut pending) = rx.recv().await {
@@ -516,6 +522,20 @@ fn start_omp_config_watcher(state: Arc<AppState>) {
             let Some(state) = weak_state.upgrade() else {
                 break;
             };
+            if let Some(at) = pending.iter().position(|scope| *scope == CREDENTIAL_DB) {
+                pending.swap_remove(at);
+                let now = crate::omp::admin::cache::auth_fingerprint(&state.cfg.home);
+                if std::mem::replace(&mut credentials, now) != now {
+                    for scope in ["providers", "models"] {
+                        if !pending.contains(&scope) {
+                            pending.push(scope);
+                        }
+                    }
+                }
+                if pending.is_empty() {
+                    continue;
+                }
+            }
             if pending.contains(&"models") {
                 state.children.invalidate_models();
             }
@@ -576,7 +596,7 @@ mod tests {
     fn external_path_mapping_targets_minimal_scopes() {
         assert_eq!(
             scopes_for_path(std::path::Path::new("/home/u/.omp/agent/agent.db-wal")),
-            &["providers", "models"]
+            &[CREDENTIAL_DB]
         );
         assert_eq!(
             scopes_for_path(std::path::Path::new("/home/u/.omp/agent/skills")),

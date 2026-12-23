@@ -152,6 +152,22 @@ struct StoredReceipt {
     /// fingerprint) can find a photo message there. Absent on older records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     witness: Option<String>,
+    /// The session file the prompt is in, when that is not the one it was sent
+    /// for: omp goes on in a copy of a chat another omp holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    written_in: Option<String>,
+}
+
+impl StoredReceipt {
+    fn file(&self) -> &str {
+        self.written_in
+            .as_deref()
+            .unwrap_or(&self.receipt.session_path)
+    }
+
+    fn put_in(&mut self, file: &str) {
+        self.written_in = (file != self.receipt.session_path).then(|| file.to_owned());
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -169,6 +185,8 @@ struct DiskSnapshot<'a> {
 pub(crate) struct ProofRow {
     pub command_id: String,
     pub session_path: String,
+    /// Where the prompt can be found (see `StoredReceipt::written_in`).
+    pub file: String,
     pub created_at: u64,
     pub uncertain: bool,
     pub fingerprint: String,
@@ -470,6 +488,7 @@ impl CommandLedger {
                     receipt: receipt.clone(),
                     fingerprint: fingerprint.into(),
                     witness: witness.map(str::to_owned),
+                    written_in: None,
                 },
             );
             if let Err(e) = self.persist_locked_inner(&inner) {
@@ -477,6 +496,7 @@ impl CommandLedger {
                 inner.receipts.insert(id, old);
                 return Err(SubmitError::Persistence(e));
             }
+            note_receipt(&receipt);
             return Ok(Submission::New(receipt));
         }
         inner.receipts.insert(
@@ -485,12 +505,14 @@ impl CommandLedger {
                 receipt: receipt.clone(),
                 fingerprint: fingerprint.into(),
                 witness: witness.map(str::to_owned),
+                written_in: None,
             },
         );
         if let Err(e) = self.persist_locked_inner(&inner) {
             inner.receipts.remove(command_id);
             return Err(SubmitError::Persistence(e));
         }
+        note_receipt(&receipt);
         Ok(Submission::New(receipt))
     }
 
@@ -537,7 +559,40 @@ impl CommandLedger {
         if matches!(receipt.state, ReceiptState::Uncertain) {
             self.uncertain_wake.notify_one();
         }
+        note_receipt(&receipt);
         Ok(receipt)
+    }
+
+    /// Record the session file a prompt is about to be written to. Should its
+    /// answer get lost, that file is the only proof that it arrived.
+    pub fn written_in(&self, command_id: &str, file: &str) -> Result<(), String> {
+        self.put_in(file, |stored| stored.receipt.command_id == command_id)
+    }
+
+    /// A chat goes on in another file, which holds everything the old one did.
+    pub fn follow(&self, from: &str, to: &str) -> Result<(), String> {
+        self.put_in(to, |stored| stored.file() == from)
+    }
+
+    fn put_in(&self, file: &str, concerns: impl Fn(&StoredReceipt) -> bool) -> Result<(), String> {
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let mut old = Vec::new();
+        for (id, stored) in &mut inner.receipts {
+            if stored.file() != file && concerns(stored) {
+                old.push((id.clone(), stored.clone()));
+                stored.put_in(file);
+            }
+        }
+        if old.is_empty() {
+            return Ok(());
+        }
+        if let Err(e) = self.persist_locked_inner(&inner) {
+            inner.receipts.extend(old);
+            return Err(e);
+        }
+        // There is another file to look for proof in.
+        self.uncertain_wake.notify_one();
+        Ok(())
     }
 
     pub fn get(&self, command_id: &str) -> Result<Option<CommandReceipt>, String> {
@@ -574,6 +629,7 @@ impl CommandLedger {
             .map(|r| ProofRow {
                 command_id: r.receipt.command_id.clone(),
                 session_path: r.receipt.session_path.clone(),
+                file: r.file().to_owned(),
                 created_at: r.receipt.created_at,
                 uncertain: matches!(r.receipt.state, ReceiptState::Uncertain),
                 fingerprint: r.fingerprint.clone(),
@@ -719,6 +775,19 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// Where a message sent from a phone has got to, under the id the phone gave it.
+fn note_receipt(receipt: &CommandReceipt) {
+    crate::telemetry::record("prompt", || {
+        serde_json::json!({
+            "cmd": receipt.command_id,
+            "chat": crate::telemetry::chat_id(&receipt.session_path),
+            "state": receipt.state.as_str(),
+            "code": receipt.code,
+            "sinceSendMs": receipt.updated_at.saturating_sub(receipt.created_at),
+        })
+    });
 }
 
 #[cfg(test)]
@@ -1059,6 +1128,7 @@ mod tests {
                     },
                     fingerprint: fp.clone(),
                     witness: None,
+                    written_in: None,
                 },
             );
         }

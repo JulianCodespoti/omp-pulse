@@ -15,7 +15,7 @@ phone as an `ask` with the same request ID.
 
 **Desktop-owned sessions (the normal case).** A phone usually watches a session a
 desktop `omp` holds open. That omp's Pulse control extension
-(`extensions/omp-pulse-control.ts`) wraps the blocking methods of omp's shared UI
+(`extensions/pulse-control-dialogs.ts`) wraps the blocking methods of omp's shared UI
 context (`select`, `confirm`, `input`, `editor`, the `ask` dialog, the HTML form
 dialog and tool approval), shows the dialog in the terminal exactly as omp asked,
 and offers the same dialog over the desktop link. A tool approval is offered as a
@@ -30,6 +30,11 @@ with a `cancel`, and a phone dismissal resolves the dialog as cancelled (a
 denial for an approval). On reconnect the owner re-offers its open dialogs.
 Pulse keeps the phone's request identity and draft for the same verified owner
 and dialog. Explicit closure or a different owner retires the old request.
+
+The sheet comes up by itself and one question can take the place of another, so a
+button can arrive under a finger that is already down, and the browser clicks what is
+there when it lifts. An answer counts only when the finger came down on that same button
+(`Press` in `web/src/lib/press.ts`), and every question has button elements of its own.
 An older extension that cannot link keeps its dialogs in the terminal.
 
 **Phone-driven sessions.** The daemon's own child runs `omp --mode rpc-ui` and speaks

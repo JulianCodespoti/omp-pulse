@@ -1,53 +1,44 @@
 "use client";
 
-import type { JSX } from "react";
+import { useState, type JSX } from "react";
 
-import { Markdown } from "@/components/markdown";
 import { formatTokens, MeterBlock } from "@/app/ui/ContextMeter";
 import { humanizeDaemonError } from "@/app/ui/OwnedBySession";
 import { errorRecoveryAction } from "@/app/ui/error-recovery";
 import { Row, RowGroup } from "@/app/ui/Row";
 import { SheetError } from "@/app/ui/Sheet";
 import type { FormatResult, FormattedSection } from "./format-result";
-import { groupByAccount, type UsageLimit, type UsageLimitsState } from "./usage-report";
+import { providerLabel } from "@/app/sessions/ModelPicker";
+import { amountText, limitTitle, plansByProvider, timeLeft, type Plan, type PlanLimit, type PlanLimitsState } from "@/domain/plan-limits";
 
-/**
- * One plan window as a labelled meter: window name + mono percentage on the
- * left, reset countdown on the right, and a full-width semantic bar below.
- */
-function LimitWindow({ provider, limit }: { provider: string; limit: UsageLimit }): JSX.Element {
-  const percent = Math.min(100, Math.max(0, limit.percent));
-  const rounded = Math.round(percent);
-  const creditText = limit.credits
-    ? `${limit.credits.used.toFixed(2)} credits used${limit.credits.remainingPercent === undefined ? "" : ` (${limit.credits.remainingPercent}% left)`}`
-    : undefined;
-  const detail = limit.expires
-    ? `Expires in ${limit.expires}`
-    : limit.resets
-      ? `Resets in ${limit.resets}`
-      : undefined;
-  const hasSecondary = Boolean(creditText || limit.notes?.length);
-  const secondary = hasSecondary ? (
-    <div className="flex flex-col gap-1">
-      {creditText ? <span className="tabular-nums">{creditText}</span> : null}
-      {limit.notes?.map((note, index) => (
-        <p key={index}>{note}</p>
-      ))}
-    </div>
-  ) : undefined;
+/** One limit as a labelled meter: what it is, how full, and when it starts again. */
+function LimitMeter({ provider, limit, now }: { provider: string; limit: PlanLimit; now: number }): JSX.Element {
+  const rounded = Math.round(limit.percent);
+  const title = limitTitle(limit);
+  const left = limit.endsAt === undefined ? null : timeLeft(limit.endsAt, now);
   return (
     <MeterBlock
-      label={limit.label}
+      label={title}
       valueText={`${rounded}%`}
-      detail={detail}
+      detail={left ? `${limit.expires ? "Expires" : "Resets"} in ${left}` : undefined}
       detailMono={false}
-      secondary={secondary}
-      percent={percent}
-      ariaLabel={`${provider} ${limit.label}: ${rounded}% used`}
+      secondary={limit.amount || limit.notes.length ? (
+        <div className="flex flex-col gap-1">
+          {limit.amount ? <span className="tabular-nums">{amountText(limit.amount)}</span> : null}
+          {limit.notes.map((note) => <p key={note}>{note}</p>)}
+        </div>
+      ) : undefined}
+      percent={limit.percent}
+      ariaLabel={`${provider} ${title}: ${rounded}% used`}
       testId="usage-limit"
       className="px-4 py-3"
     />
   );
+}
+
+function savedResetsText({ count, expiresAt }: NonNullable<Plan["savedResets"]>, now: number): string {
+  const left = expiresAt ? timeLeft(Date.parse(expiresAt), now) : null;
+  return `${count} saved ${count === 1 ? "reset" : "resets"}${left ? `, ${count === 1 ? "expires" : "the first expires"} in ${left}` : ""}. Use ${count === 1 ? "it" : "one"} with /usage reset in omp.`;
 }
 
 /** The shape of two meters while omp is asked for the limits. */
@@ -70,7 +61,8 @@ function LimitsSkeleton(): JSX.Element {
   );
 }
 
-function Limits({ limits, onRetry }: { limits: UsageLimitsState; onRetry?: () => void }): JSX.Element | null {
+function Limits({ limits, onRetry }: { limits: PlanLimitsState; onRetry?: () => void }): JSX.Element | null {
+  const [now] = useState(Date.now);
   if (limits === "loading") return <LimitsSkeleton />;
   if ("error" in limits) {
     const recovery = errorRecoveryAction(limits.recoveryError ?? limits.error);
@@ -83,43 +75,33 @@ function Limits({ limits, onRetry }: { limits: UsageLimitsState; onRetry?: () =>
       </RowGroup>
     );
   }
-  if (limits.providers.length === 0) {
-    // Unparseable text is the raw fallback at the bottom; only an empty report says there is nothing.
-    return limits.raw.trim() ? null : (
-      <RowGroup inset="sheet" title="Plan limits">
+  if (limits.plans.length === 0) {
+    return (
+      <RowGroup inset="sheet" title="Plan limits" testId="usage-limits">
         <Row title="No plan limits reported" />
       </RowGroup>
     );
   }
   return (
     <div data-testid="usage-limits" className="space-y-5">
-      {limits.providers.map((provider) => (
-        <RowGroup key={provider.name} inset="sheet" title={provider.name}>
-          {groupByAccount(provider).map((group) => (
-            <div key={group.account} role="group" aria-label={group.account || provider.name} className="flex min-w-0 flex-col">
-              {group.account ? (
-                <div className="flex min-w-0 items-center justify-between gap-2 border-b border-hairline bg-surface-3/35 px-4 py-2 text-meta text-muted-foreground">
-                  <span className="min-w-0 truncate">{group.account}</span>
-                  {group.inUse ? (
-                    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-hairline bg-surface-1 px-2.5 py-0.5 text-code text-foreground">
-                      <span aria-hidden className="size-1.5 rounded-full bg-primary" />
-                      used by this chat
-                    </span>
-                  ) : null}
-                </div>
+      {plansByProvider(limits.plans).map(([provider, plans]) => (
+        <RowGroup key={provider} inset="sheet" title={providerLabel(provider)}>
+          {plans.map((plan, index) => (
+            <div key={plan.account ?? index} role="group" aria-label={plan.account ?? providerLabel(provider)} className="flex min-w-0 flex-col">
+              {plan.account ? (
+                <div className="truncate border-b border-hairline bg-surface-3/35 px-4 py-2 text-meta text-muted-foreground">{plan.account}</div>
               ) : null}
               <div className="divide-y divide-hairline">
-                {group.limits.map((limit, index) => (
-                  <LimitWindow key={index} provider={provider.name} limit={limit} />
-                ))}
+                {plan.limits.map((limit, at) => <LimitMeter key={at} provider={providerLabel(provider)} limit={limit} now={now} />)}
+                {plan.savedResets || plan.notes.length ? (
+                  <div className="space-y-1 px-4 py-2.5 text-meta text-muted-foreground">
+                    {plan.savedResets ? <p data-testid="usage-saved-resets">{savedResetsText(plan.savedResets, now)}</p> : null}
+                    {plan.notes.map((note) => <p key={note}>{note}</p>)}
+                  </div>
+                ) : null}
               </div>
             </div>
           ))}
-          {provider.unparsedRows?.length ? (
-            <div className="space-y-1 px-4 py-2.5 text-meta text-muted-foreground">
-              {provider.unparsedRows.map((line, index) => <p key={index}>{line}</p>)}
-            </div>
-          ) : null}
         </RowGroup>
       ))}
     </div>
@@ -129,7 +111,7 @@ function Limits({ limits, onRetry }: { limits: UsageLimitsState; onRetry?: () =>
 /**
  * The Usage surface: this conversation first (context fill and one cost),
  * then plan limits per provider, then the token and message counts as a dense
- * mono grid. omp's unparseable limits text comes last, as a fallback.
+ * mono grid.
  */
 export function UsagePanel({
   formatted,
@@ -138,7 +120,7 @@ export function UsagePanel({
   onRetryLimits,
 }: {
   formatted: FormatResult;
-  limits?: UsageLimitsState;
+  limits?: PlanLimitsState;
   provenance?: "live" | "derived";
   onRetryLimits?: () => void;
 }): JSX.Element {
@@ -146,7 +128,6 @@ export function UsagePanel({
   const cost = formatted.usage?.cost;
   const aiCredits = formatted.usage?.aiCredits;
   const groups: FormattedSection[] = formatted.usage?.groups ?? (formatted.rows.length ? [{ title: "Details", rows: formatted.rows }] : []);
-  const raw = limits && typeof limits === "object" && "raw" in limits && limits.providers.length === 0 ? limits.raw.trim() : "";
   const footer =
     provenance === "derived"
       ? "Counts cover only the messages loaded on this device; older messages may not be included."
@@ -216,16 +197,6 @@ export function UsagePanel({
               </dl>
             </div>
           ))}
-        </RowGroup>
-      ) : null}
-
-      {raw ? (
-        // omp printed limits this build cannot parse: show its text as-is,
-        // never an empty code frame.
-        <RowGroup inset="sheet" title="Provider limits" footer="Shown as received; this app couldn’t read its layout." testId="usage-limits">
-          <div className="px-4 py-2">
-            <Markdown>{/^\s*```/.test(raw) ? raw : `\`\`\`\n${raw}\n\`\`\``}</Markdown>
-          </div>
         </RowGroup>
       ) : null}
     </div>

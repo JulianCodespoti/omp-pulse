@@ -10,16 +10,18 @@ export interface AttachmentStripProps {
   /** Optional tap handler to open the touch markup annotator on a photo. */
   onAnnotate?: (index: number) => void;
   max?: number;
+  /** Photos in the message, when some of them are shown elsewhere. */
+  attached?: number;
   /** Photos still being decoded and files still uploading: one neutral tile each, so a batch shows at once. */
   pendingFiles?: readonly { id: number; name: string; upload?: unknown }[];
   onCancelPending?: (id: number) => void;
 }
 
-export function AttachmentStrip({ images, pendingFiles = [], onCancelPending, onRemove, onAnnotate, max = 8 }: AttachmentStripProps) {
+export function AttachmentStrip({ images, pendingFiles = [], onCancelPending, onRemove, onAnnotate, max = 8, attached = images.length }: AttachmentStripProps) {
   if (images.length === 0 && pendingFiles.length === 0) return null;
 
   // The count only matters near the limit; below that it is noise.
-  const nearLimit = images.length >= max - 2;
+  const nearLimit = attached >= max - 2;
   return (
     <div className="no-scrollbar flex items-center gap-2 overflow-x-auto" data-testid="attachment-strip">
       {images.map((img, idx) => (
@@ -91,7 +93,7 @@ export function AttachmentStrip({ images, pendingFiles = [], onCancelPending, on
       ))}
       {nearLimit ? (
         <span className="shrink-0 pl-1 text-meta tabular-nums text-muted-foreground">
-          {images.length}/{max}
+          {attached}/{max}
         </span>
       ) : null}
     </div>

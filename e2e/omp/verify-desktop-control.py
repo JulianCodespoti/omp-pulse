@@ -17,6 +17,7 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -229,6 +230,87 @@ try:
     assert first in levels and second in levels, levels
     print(f'ok desktop model/reasoning persisted: {EFFORT} ({first}, {second}) then {PLAIN} (off); rejected changes added no prompts', flush=True)
     verify_dialogs()
+
+    # Full desktop-link parity: settings, queries, BTW/goal/plan controllers,
+    # slash commands (/mcp, /stats), HTML export, and detached bash all execute
+    # natively inside the owning desktop omp without refusing or spawning a child.
+    state_now = rpc('get_state')
+    assert state_now.get('isDesktop') is True, state_now
+    assert state_now.get('settingsReadOnly') is False, state_now
+    assert isinstance(state_now.get('autoRetryEnabled'), bool), state_now
+    assert (state_now.get('messageCount') or 0) >= 2, state_now
+
+    btw_hist = rpc('get_btw_history')
+    assert isinstance(btw_hist.get('records'), list), btw_hist
+
+    picker = rpc('get_model_picker', {'query': PLAIN})
+    picker_items = picker.get('rows') or []
+    assert any(
+        m.get('id') == PLAIN
+        for m in picker_items
+        if isinstance(m, dict)
+    ), picker
+
+    stats = rpc('get_session_stats')
+    assert isinstance(stats, dict) and stats, stats
+    levels_now = rpc('get_available_thinking_levels')
+    assert isinstance(levels_now.get('levels', levels_now), list), levels_now
+    last_text = rpc('get_last_assistant_text')
+    assert 'Desktop settings fixture ready.' in (last_text.get('text') or ''), last_text
+    msgs = rpc('get_messages')
+    assert isinstance(msgs.get('messages'), list) and len(msgs['messages']) >= 2, msgs
+    page = rpc('get_messages_page', {'limit': 1})
+    assert isinstance(page.get('messages'), list) and len(page['messages']) == 1, page
+    subs = rpc('get_subagents')
+    assert isinstance(subs.get('subagents'), list), subs
+
+    rpc('set_steering_mode', {'mode': 'all'})
+    rpc('set_follow_up_mode', {'mode': 'all'})
+    rpc('set_interrupt_mode', {'mode': 'wait'})
+    rpc('set_auto_retry', {'enabled': False})
+    updated = rpc('get_state')
+    assert updated.get('steeringMode') == 'all', updated
+    assert updated.get('followUpMode') == 'all', updated
+    assert updated.get('interruptMode') == 'wait', updated
+    assert updated.get('autoRetryEnabled') is False, updated
+    rpc('set_auto_retry', {'enabled': True})
+
+    goal_state = rpc('goal', {'op': 'get'})
+    assert isinstance(goal_state, dict), goal_state
+    # Also exercise RpcGoalController loading inside the real omp runtime
+    # (get without a controller takes the fast path above).
+    gp_status, gp_res = request(BASE + '/api/rpc', {'sessionPath': str(session), 'command': 'goal', 'params': {'op': 'drop'}})
+    assert gp_status == 200 and gp_res.get('code') != 'unsupported_owner_api', (gp_status, gp_res)
+    plan_on = rpc('plan_mode', {'enabled': True})
+    assert plan_on.get('enabled') is True, plan_on
+    plan_off = rpc('plan_mode', {'enabled': False})
+    assert plan_off.get('enabled') is False, plan_off
+    rpc('abort_retry')
+    rpc('abort_branch_summary')
+
+    cmd_status, cmd_list = request(BASE + '/api/commands?session=' + urllib.parse.quote(str(session)))
+    assert cmd_status == 200 and isinstance(cmd_list.get('commands'), list), (cmd_status, cmd_list)
+
+    for slash in ('/mcp list', '/stats'):
+        sc_status, sc_res = request(BASE + '/api/command', {'sessionPath': str(session), 'text': slash})
+        assert sc_status == 200 and sc_res.get('ok') is True, (slash, sc_status, sc_res)
+        assert sc_res.get('output', '').strip(), (slash, sc_res)
+
+    exp_req = urllib.request.Request(
+        BASE + '/api/export',
+        data=json.dumps({'sessionPath': str(session)}).encode(),
+        headers={'Authorization': 'Bearer ' + TOKEN, 'Content-Type': 'application/json'},
+    )
+    with urllib.request.urlopen(exp_req, timeout=30) as exp_resp:
+        html_body = exp_resp.read().decode('utf-8', errors='replace')
+        assert exp_resp.status == 200 and '<html' in html_body.lower(), (exp_resp.status, html_body[:300])
+
+    bash_status, bash_res = request(
+        BASE + '/api/bash',
+        {'sessionPath': str(session), 'command': 'echo desktop-bash-ok', 'includeInContext': False},
+    )
+    assert bash_status == 200 and bash_res.get('ok') is not False, (bash_status, bash_res)
+    print('ok desktop parity: state, BTW, model picker, queries, settings, goal, plan_mode, /mcp, /stats, export, bash', flush=True)
     if os.environ.get('PULSE_INSPECT') == '1':
         inspection = TMP / 'pulse-control-inspection.json'
         inspection.write_text(json.dumps({'base': BASE, 'token': TOKEN, 'session': str(session), 'root': str(ROOT), 'tmp': str(TMP), 'model': offered[PLAIN], 'thinkingLevel': 'off'}))

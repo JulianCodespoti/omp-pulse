@@ -8,6 +8,7 @@ import { installMotionTokens } from "./app/ui/motion";
 import { retryableLazy } from "./app/ui/retryable-lazy";
 import { ScreenBoundary } from "./app/ui/RecoveryBoundary";
 import { applyAppearance, followSystemFontScale } from "./platform/appearance";
+import { startTelemetry } from "./platform/telemetry";
 import { getOmpLocal, readLocalState } from "./platform/local-mode";
 import { installPressFeedback } from "./platform/press-feedback";
 import "./styles.css";
@@ -31,6 +32,7 @@ installPressFeedback();
 // One sampled spring for the sheet, menu, selection and bar transitions
 // (--ease-position / --ease-settle), computed once before the first paint.
 installMotionTokens();
+startTelemetry();
 
 // styles.css pauses every CSS animation under html[data-hidden]: a hidden
 // page still ran its infinite spinners and shimmers.

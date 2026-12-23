@@ -1,14 +1,14 @@
 //! Persistent Director conversation endpoints: session lookup/bootstrap,
 //! reset, and compact fleet overview across all coding chats.
 
-use super::{AppState, RECENT_NEW, child_error, ok};
+use super::{AppState, child_error, ok};
 use crate::sessions::{index, jsonl};
 use axum::{Json, extract::State, http::HeaderMap, response::Response};
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
     path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -16,30 +16,30 @@ use std::{
 // The index can also include live chats outside this page.
 const FLEET_LIMIT: usize = 25;
 
+/// The conversation made last. Until its first message the one before it can be
+/// the newest file, because that omp writes to it as it exits.
+static NEWEST: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+const NEWEST_FOR: Duration = Duration::from_secs(900);
+
 /// Return the newest Director session path, preferring a freshly created or
-/// reset session in `RECENT_NEW` (whose `.jsonl` is materialized lazily on
-/// first message) over older files on disk.
+/// reset session over older files on disk.
 fn current_director_session(state: &AppState) -> Option<String> {
-    if let Ok(mut recent) = RECENT_NEW.lock() {
-        let now = Instant::now();
-        recent.retain(|_, created| now.duration_since(*created) < Duration::from_secs(900));
-        if let Some((path, _)) = recent
-            .iter()
-            .filter(|(p, _)| jsonl::is_director_session(Path::new(p)))
-            .max_by_key(|(_, created)| *created)
+    let newest = NEWEST.lock().unwrap_or_else(|p| p.into_inner());
+    match &*newest {
+        Some((path, made))
+            if made.elapsed() < NEWEST_FOR
+                && (Path::new(path).exists() || state.children.is_fresh(path)) =>
         {
-            return Some(path.clone());
+            Some(path.clone())
         }
+        _ => jsonl::latest_director_session(&state.cfg.sessions_root)
+            .map(|p| p.to_string_lossy().into_owned()),
     }
-    jsonl::latest_director_session(&state.cfg.sessions_root)
-        .map(|p| p.to_string_lossy().into_owned())
 }
 
 fn record_recent_director(session_path: &str) {
-    if let Ok(mut recent) = RECENT_NEW.lock() {
-        recent.retain(|p, _| !jsonl::is_director_session(Path::new(p)));
-        recent.insert(session_path.to_string(), Instant::now());
-    }
+    *NEWEST.lock().unwrap_or_else(|p| p.into_inner()) =
+        Some((session_path.to_string(), Instant::now()));
 }
 
 fn awaiting_set(state: &AppState) -> HashSet<String> {
@@ -165,11 +165,13 @@ fn summarize_fleet(
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
+        // The listing sends milliseconds as a JSON float, which `as_u64`
+        // refuses: every chat reached the Director as last active in 1970.
         let active_at = row
             .get("activeAt")
             .or_else(|| row.get("mtime"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0) as u64;
         let snippet = row
             .get("snippet")
             .and_then(|v| v.as_str().or_else(|| v.get("text").and_then(Value::as_str)))
@@ -247,12 +249,8 @@ pub(super) async fn ensure_session(
         .unwrap_or(false);
 
     if let Some(session_path) = current_director_session(&state) {
-        if prewarm && !state.children.has_child(&session_path) {
-            let children = Arc::clone(&state.children);
-            let path = session_path.clone();
-            tokio::spawn(async move {
-                let _ = children.open(&path).await;
-            });
+        if prewarm {
+            super::prompt::warm_up(&state, &session_path);
         }
         let (running, model) = director_meta(&state, Some(&session_path));
         let fleet = load_fleet(&state, false).await;

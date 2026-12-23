@@ -1,7 +1,7 @@
 import { isJsonObject } from "./protocol";
 import type { JsonObject, OmpContentPart, OmpEntry, OmpMessage } from "./protocol";
 import { rawAssistantText, withRawAssistantText } from "./message-provenance";
-import { withAmbiguousResponseItem, withResponseItem } from "./response-item-provenance";
+import { replyStart } from "./reply-identity";
 export type UiRole = "user" | "assistant";
 
 /**
@@ -40,6 +40,12 @@ export type UiPart =
     images?: UiToolImage[];
     /** Reported shell completion, independent of the generic tool error flag. */
     shell?: UiShellOutcome;
+    /** How each command of a script ended, when omp recorded it: the call itself ends like its last one. */
+    commands?: UiCommandEnd[];
+    /** The background job this call became. Its output so far only says that it did; gone once the job's own result is in. */
+    job?: string;
+    /** The result is the background job's own, which omp wrote some time after the call's. */
+    late?: true;
     /** Native search coverage and provider outcome, independent of output wording. */
     search?: UiSearchResult;
     presentation?: UiToolPresentation;
@@ -66,9 +72,12 @@ export interface UiMessage {
   /**
    * Epoch ms when the assistant response began (from `message.timestamp` or
    * `completedAt - duration`), distinct from `createdAt` which records when
-   * the JSONL entry was persisted on completion.
+   * the JSONL entry was persisted on completion. On a message of the user's,
+   * when it was made: one that waited in omp's queue was persisted much later.
    */
   startedAt?: number;
+  /** Client only: when omp told that it had taken this message sent from here, on this device's clock. */
+  takenAt?: number;
   /** Wall time when the daemon marked this turn complete, when present. */
   completedAt?: Date;
   sourceEntryId?: string;
@@ -80,8 +89,10 @@ export interface UiMessage {
   customDetails?: unknown;
   /** Client-only composition of the admitted prompt; not a delivery or storage receipt. */
   localAttachmentCount?: number;
-  /** Shared stream/history identity, including replies stopped before a provider id exists. */
+  /** The provider's id for this reply, or where it started when it never got one. See `reply-identity.ts`. */
   responseKey?: string;
+  /** Where this reply started, or when this message of the user's was made and how it begins: the one name its live and saved copies always share. */
+  startKey?: string;
   /**
    * The id this row had on screen before the message that replaced it took its place
    * (a sent prompt's optimistic echo, a streamed reply's live copy). React keys and the
@@ -131,6 +142,8 @@ export interface UiMessage {
    * error a turn ended on.
    */
   retry?: { status: "superseded" | "recovered"; attempt: number };
+  /** The provider refused this reply: omp kept what it said out of the file and wrote down only the refusal. */
+  refused?: boolean;
 }
 
 /** The identity a message's row keeps for as long as it is on screen. */
@@ -155,6 +168,9 @@ export interface UiToolResult {
   /** Image blocks from the result; a tool_result may carry them (types.ts:941). */
   images?: UiToolImage[];
   shell?: UiShellOutcome;
+  commands?: UiCommandEnd[];
+  job?: string;
+  late?: true;
   search?: UiSearchResult;
   presentation?: UiToolPresentation;
   /** Epoch ms the result entry was written: the moment the tool finished. */
@@ -394,6 +410,8 @@ export function withAgents(agents: UiAgentStatus[] | undefined): { agents?: UiAg
 
 export interface Transcript {
   messages: UiMessage[];
+  /** What each entry of the batch draws, in step with the batch; null for one that draws nothing. */
+  rows: (UiMessage | null)[];
   /** Results whose call is in an older page than this batch. */
   orphanResults: UiToolResult[];
   /** Agents that custom `async-result` notices in this batch report as finished. */
@@ -761,6 +779,28 @@ export type UiShellOutcome =
   | { kind: "cancelled" }
   | { kind: "unknown" };
 
+export interface UiCommandEnd {
+  text: string;
+  /** Its exit status; null when `&&` or `||` passed over it. */
+  status: number | null;
+}
+
+/** `details.commands` as the daemon keeps it from omp's trace (`kept_from_trace` in src/sessions/jsonl/slim.rs). */
+export function parseCommandEnds(details: unknown): UiCommandEnd[] | undefined {
+  if (!isJsonObject(details) || !Array.isArray(details.commands)) return undefined;
+  return details.commands.flatMap((row) => {
+    if (!Array.isArray(row)) return [];
+    const [text, status] = row as unknown[];
+    return typeof text === "string" && (status === null || typeof status === "number") ? [{ text, status }] : [];
+  });
+}
+
+/** The background job a result says its command has become. */
+export function parseJob(details: unknown): string | undefined {
+  const job = isJsonObject(details) && isJsonObject(details.async) ? details.async : null;
+  return job?.state === "running" && typeof job.jobId === "string" ? job.jobId : undefined;
+}
+
 interface UiWorkflowProgress {
   name: string;
   status?: string;
@@ -921,7 +961,7 @@ export function parseShellOutcome(name: string, details: unknown, output: string
   // Thrown ToolError cancellations have no details. Match only native notices,
   // never a random mention in stdout, and never inspect an unbounded output.
   const tail = output.slice(-4096).trimEnd();
-  if (isError && (output.startsWith("[Command cancelled]") || /(?:^|\n)(?:\[Command (?:cancelled|aborted)\]|Command aborted)\s*$/.test(tail))) return { kind: "cancelled" };
+  if (isError && (/^\[(?:Command )?cancelled\]/.test(output) || /(?:^|\n)(?:\[(?:Command )?(?:cancelled|aborted)\]|Command aborted)\s*$/.test(tail))) return { kind: "cancelled" };
   if (isError && /(?:^|\n)\[?Command timed out(?: after [\d.]+ seconds)?\]?\s*$/.test(tail)) return { kind: "timeout" };
   const notice = /(?:^|\n)(?:\[)?Command exited with (?:code|status) (-?\d+)(?:\])?\s*$/.exec(tail);
   if (notice) return { kind: "exit", code: Number(notice[1]) };
@@ -968,6 +1008,7 @@ export function toolResultFromEntry(message: OmpMessage, at?: number): UiToolRes
     ...(typeof message.outputBytes === "number" && Number.isFinite(message.outputBytes) ? { outputBytes: message.outputBytes } : {}),
     images: parseToolImages(name, message.content, message.details),
     shell: parseShellOutcome(name, message.details, output, message.isError === true),
+    ...endings(message.details),
     ...(search ? { search } : {}),
     ...(presentation ? { presentation } : {}),
     at,
@@ -975,6 +1016,25 @@ export function toolResultFromEntry(message: OmpMessage, at?: number): UiToolRes
     todo: parseTodoPhases(typeof message.toolName === "string" ? message.toolName : "", message.details),
     ...withAgents(parseAgentStatuses(typeof message.toolName === "string" ? message.toolName : "", message.details)),
   };
+}
+
+/** Only the fields there are, so a result without them keeps its exact shape. */
+export function endings(details: unknown): { commands?: UiCommandEnd[]; job?: string } {
+  const commands = parseCommandEnds(details), job = parseJob(details);
+  return { ...(commands ? { commands } : {}), ...(job ? { job } : {}) };
+}
+
+/**
+ * omp's `job_result` entry: how a command ended that went on in the background,
+ * with its output. The call's first result only says that it went there.
+ */
+function lateResult(entry: OmpEntry): UiToolResult | null {
+  const { toolCallId, toolName, result } = isJsonObject(entry.data) ? entry.data : {};
+  if (!isJsonObject(result)) return null;
+  const details = isJsonObject(result.details) ? result.details : {};
+  const failed = isJsonObject(details.async) ? details.async.state !== "completed" : typeof details.exitCode === "number" && details.exitCode !== 0;
+  const parsed = toolResultFromEntry({ ...result, role: "toolResult", toolCallId, toolName, isError: failed } as OmpMessage, dateFromValue(entry.timestamp)?.getTime());
+  return parsed && { ...parsed, late: true };
 }
 
 const HARNESS_NOTE = /^\s*\[harness\] (?:turn \d+ \||transcript\.json )/;
@@ -1081,14 +1141,32 @@ function customEntryMessage(entry: OmpEntry, message: OmpMessage | undefined): U
   };
 }
 
+/** What the user typed for this row; null for one that is not the user's. A skill's row holds the skill, and notes how it was asked for. */
+export function typedText({ role, text, customType, customDetails }: UiMessage): string | null {
+  if (customType !== "skill-prompt") return role === "user" ? text : null;
+  const { prompt, name, args } = isJsonObject(customDetails) ? customDetails : {};
+  return typeof prompt === "string" ? prompt : [`/skill:${String(name)}`, args].filter(Boolean).join(" ");
+}
+
 /** Normalize a live custom/hook end without touching the assistant stream. */
 export function customMessageToTranscript(message: OmpMessage): Transcript | null {
   if (message.role !== "custom" && message.role !== "hookMessage") return null;
   return entriesToTranscript([{ type: "message", id: message.id, message }]);
 }
 
+/**
+ * omp keeps a reply its provider refused out of the conversation, and records
+ * that it was refused. The record stands where the reply did, as how it went:
+ * without it the reply stayed on screen below everything newer.
+ */
+function refusedReply({ type, customType, data }: OmpEntry): OmpMessage | undefined {
+  if (type !== "custom" || customType !== "provider_refusal" || !isJsonObject(data)) return undefined;
+  const { content: _partial, usage: _usage, ...reply } = data;
+  return { ...reply, role: "assistant", content: [], stopReason: "error", errorMessage: typeof data.errorMessage === "string" && data.errorMessage || "Refusal" };
+}
+
 export function entryToUiMessage(entry: OmpEntry, index: number): UiMessage | null {
-  const message = entry.message;
+  const message = entry.message ?? refusedReply(entry);
   if (entry.type === "custom_message" || message?.role === "custom" || message?.role === "hookMessage") {
     return customEntryMessage(entry, message);
   }
@@ -1149,21 +1227,20 @@ export function entryToUiMessage(entry: OmpEntry, index: number): UiMessage | nu
     ? { status: retryStatus as "superseded" | "recovered", attempt: typeof retryAttempt === "number" && Number.isFinite(retryAttempt) ? retryAttempt : 1 }
     : undefined;
   const rawDuration = (message as JsonObject | undefined)?.duration;
-  // Entry timestamps record persistence, not response start. Use the message
-  // timestamp shared by both transports when interruption precedes a provider id.
+  // Entry timestamps record persistence, not response start.
   const startedAt = dateFromValue(message?.timestamp);
+  const text = textFromParts(parts);
+  // Several messages can reach omp at once.
+  const startKey = role === "assistant" ? replyStart(message as JsonObject)
+    : role === "user" && typeof message.timestamp === "number" ? `said:${message.timestamp}:${text.length}:${text.slice(0, 40)}` : undefined;
   const responseKey = role !== "assistant" ? undefined
-    : typeof message?.responseId === "string" && message.responseId
-      ? `response:${message.responseId}`
-      : startedAt
-        ? `started:${startedAt.getTime()}:${String(message?.provider ?? "")}:${String(message?.model ?? "")}`
-        : undefined;
+    : typeof message?.responseId === "string" && message.responseId ? `response:${message.responseId}` : startKey;
   const createdAt = dateFromValue(entry.timestamp ?? message?.timestamp);
   const completedAt = dateFromValue(entry.completedAt ?? message?.completedAt);
   const durationMs = role === "assistant" && typeof rawDuration === "number" && Number.isFinite(rawDuration) && rawDuration > 0
     ? rawDuration
     : undefined;
-  const startedAtMs = role !== "assistant" ? undefined
+  const startedAtMs = role === "user" ? startedAt?.getTime() : role !== "assistant" ? undefined
     : startedAt ? startedAt.getTime()
       : durationMs !== undefined && (completedAt ?? createdAt)
         ? Math.round((completedAt ?? createdAt)!.getTime() - durationMs)
@@ -1183,7 +1260,7 @@ export function entryToUiMessage(entry: OmpEntry, index: number): UiMessage | nu
     // Execution turns render on the assistant side; UiRole has no separate kind
     // and inventing one would touch every renderer for no visible gain.
     role: isExecution || isFileMention ? "assistant" : role,
-    text: textFromParts(parts),
+    text,
     parts,
     createdAt,
     ...(startedAtMs !== undefined ? { startedAt: startedAtMs } : {}),
@@ -1193,33 +1270,36 @@ export function entryToUiMessage(entry: OmpEntry, index: number): UiMessage | nu
     errorMessage: rawError,
     stopReason: typeof message?.stopReason === "string" ? message.stopReason : undefined,
     responseKey,
+    ...(startKey ? { startKey } : {}),
     ...(usage ? { usage } : {}),
     ...(durationMs !== undefined ? { duration: durationMs } : {}),
     ...(contextSnapshot ? { contextSnapshot } : {}),
     ...(retry && role === "assistant" ? { retry } : {}),
+    ...(entry.message ? {} : { refused: true }),
   };
-  const sourced = message ? withResponseItem(uiMessage, message) : uiMessage;
-  return rawText === null ? sourced : withRawAssistantText(sourced, rawText, displayBoundaries);
+  return rawText === null ? uiMessage : withRawAssistantText(uiMessage, rawText, displayBoundaries);
 }
 
 /**
- * Merge two revisions of one assistant message's tool calls, keeping the
- * freshest execution state of each call. A persisted revision (no output, no
- * start time) inherits what the live stream saw; a live update keeps its own
- * new output. Taking the older side unconditionally discarded every
- * `tool_execution_update` for a call already in the transcript, so a tool
- * that started before the phone connected showed "Running · 0:00" and no
- * output for its whole run.
+ * One assistant message with the freshest state of each of its calls. A saved
+ * copy (no output, no start time) inherits what the live stream saw; a live
+ * update keeps its own new output. Taking the older side unconditionally
+ * discarded every `tool_execution_update` for a call already in the transcript,
+ * so a tool that started before the phone connected showed "Running · 0:00" and
+ * no output for its whole run.
+ *
+ * `incoming` names the calls. One only `previous` has was not made by this
+ * reply: adding it is how a call of one reply came to be shown under the next.
  */
 export function mergeToolParts(incoming: UiMessage, previous: UiMessage | null): UiMessage {
   if (!previous) return incoming;
   const live = previous.parts.filter((part): part is Extract<UiPart, { kind: "tool" }> => part.kind === "tool");
   if (!live.length) return incoming;
-  const seen = new Set<string>();
   const parts = incoming.parts.map((part) => {
     if (part.kind !== "tool") return part;
-    seen.add(part.callId);
     const older = live.find((item) => item.callId === part.callId);
+    // A page read again can end before the line that says how a background command ended.
+    if (older && part.job && !older.job && older.state !== "running") return older;
     if (!older || part.state !== "running") return part;
     const state = older.state;
     const output = part.output ?? older.output;
@@ -1231,17 +1311,16 @@ export function mergeToolParts(incoming: UiMessage, previous: UiMessage | null):
     const shell = part.shell ?? older.shell;
     const search = part.search ?? older.search;
     const presentation = part.presentation ?? older.presentation;
+    const commands = part.commands ?? older.commands;
     // Either side may have first seen the call late; the earlier sighting
     // is the closer one to the real start.
     const startedAt = part.startedAt !== undefined && older.startedAt !== undefined
       ? Math.min(part.startedAt, older.startedAt)
       : part.startedAt ?? older.startedAt;
-    if (state === part.state && output === part.output && startedAt === part.startedAt && endedAt === part.endedAt && edits === part.edits && agents === part.agents && images === part.images && todo === part.todo && shell === part.shell && search === part.search && presentation === part.presentation) return part;
-    return { ...part, state, output, startedAt, endedAt, edits, images, todo, shell, ...(search ? { search } : {}), ...(presentation ? { presentation } : {}), ...withAgents(agents) };
+    if (state === part.state && output === part.output && startedAt === part.startedAt && endedAt === part.endedAt && edits === part.edits && agents === part.agents && images === part.images && todo === part.todo && shell === part.shell && search === part.search && presentation === part.presentation && commands === part.commands) return part;
+    return { ...part, state, output, startedAt, endedAt, edits, images, todo, shell, ...(commands ? { commands } : {}), ...(older.job ? { job: older.job } : {}), ...(search ? { search } : {}), ...(presentation ? { presentation } : {}), ...withAgents(agents) };
   });
-  for (const part of live) if (!seen.has(part.callId)) parts.push(part);
-  return parts.length === incoming.parts.length && parts.every((part, index) => part === incoming.parts[index])
-    ? incoming : { ...incoming, parts };
+  return parts.every((part, index) => part === incoming.parts[index]) ? incoming : { ...incoming, parts };
 }
 
 /**
@@ -1286,8 +1365,9 @@ export function applyToolResults(
       if (!result && startAt === undefined) continue;
       parts ??= message.parts.slice();
       if (result) {
+        const { job: _job, late: _late, commands: _commands, outputTruncated: _truncated, outputBytes: _bytes, ...call } = part;
         parts[i] = {
-          ...part,
+          ...call,
           state: result.isError ? "error" : "ok",
           output: result.output,
           pruned: result.pruned,
@@ -1295,10 +1375,13 @@ export function applyToolResults(
           ...(result.outputBytes !== undefined ? { outputBytes: result.outputBytes } : {}),
           images: result.images,
           shell: result.shell,
+          ...(result.commands ? { commands: result.commands } : {}),
+          ...(result.job ? { job: result.job } : {}),
+          ...(result.late ? { late: result.late } : {}),
           ...(result.search ? { search: result.search } : {}),
           ...(result.presentation ? { presentation: result.presentation } : {}),
           ...(startAt !== undefined ? { startedAt: startAt } : {}),
-          endedAt: part.endedAt ?? result.at,
+          endedAt: result.late ? result.at : part.endedAt ?? result.at,
           edits: result.edits ?? part.edits,
           todo: result.todo ?? part.todo,
           ...withAgents(result.agents ?? part.agents),
@@ -1319,6 +1402,13 @@ export function applyToolResults(
   };
 }
 
+/** The result a finished call shows, as `applyToolResults` takes it. Null while the call runs. */
+export function resultOf(part: Extract<UiPart, { kind: "tool" }>): UiToolResult | null {
+  const { callId, name, state, output = "", pruned = false, outputTruncated, outputBytes, images, shell, commands, job, late, search, presentation, endedAt: at, edits, todo, agents } = part;
+  return state === "running" ? null
+    : { callId, name, output, isError: state === "error", pruned, outputTruncated, outputBytes, images, shell, commands, job, late, search, presentation, at, edits, todo, agents };
+}
+
 /**
  * Fold a page of entries into renderable turns. Tool results and
  * `tool_execution_start` timestamps are stitched onto their calls inside the
@@ -1326,19 +1416,14 @@ export function applyToolResults(
  * can apply it to what it already holds.
  */
 export function entriesToTranscript(entries: readonly OmpEntry[]): Transcript {
-  const seen = new Map<string, number>();
-  const rawIds = new Set<string>();
+  const known = new Set<string>();
   const messages: UiMessage[] = [];
+  const drawn: number[] = [];
   const results: UiToolResult[] = [];
   const toolStarts = new Map<string, number>();
   const settledAgents: UiAgentStatus[] = [];
-  let duplicateId = false;
 
   entries.forEach((entry, index) => {
-    if (typeof entry.id === "string") {
-      if (rawIds.has(entry.id)) duplicateId = true;
-      rawIds.add(entry.id);
-    }
     if (entry.type === "custom" && entry.customType === "tool_execution_start") {
       const data = isJsonObject(entry.data) ? entry.data : undefined;
       const callId = typeof data?.toolCallId === "string" ? data.toolCallId : undefined;
@@ -1347,6 +1432,11 @@ export function entriesToTranscript(entries: readonly OmpEntry[]): Transcript {
         const prev = toolStarts.get(callId);
         if (prev === undefined || at < prev) toolStarts.set(callId, at);
       }
+      return;
+    }
+    if (entry.type === "custom" && entry.customType === "job_result") {
+      const result = lateResult(entry);
+      if (result) results.push(result);
       return;
     }
     const message = entry.message;
@@ -1361,21 +1451,19 @@ export function entriesToTranscript(entries: readonly OmpEntry[]): Transcript {
       return;
     }
     const ui = entryToUiMessage(entry, index);
-    if (!ui) return;
-    const previous = seen.get(ui.id);
-    if (previous !== undefined) {
-      duplicateId = true;
-      return;
-    }
-    seen.set(ui.id, messages.length);
+    if (!ui || known.has(ui.id)) return;
+    known.add(ui.id);
+    drawn[index] = messages.length;
     messages.push(ui);
   });
 
-  // Role filtering and message IDs can conceal duplicate raw entry IDs.
-  // Hidden claims must veto aliases without changing transcript deduplication.
-  const unambiguous = duplicateId ? messages.map(withAmbiguousResponseItem) : messages;
-  const applied = applyToolResults(unambiguous, results, toolStarts);
-  return { messages: applied.messages, orphanResults: applied.unmatched, settledAgents };
+  const applied = applyToolResults(messages, results, toolStarts);
+  return {
+    messages: applied.messages,
+    rows: entries.map((_, index) => drawn[index] === undefined ? null : applied.messages[drawn[index]]!),
+    orphanResults: applied.unmatched,
+    settledAgents,
+  };
 }
 
 export function entriesToUiMessages(entries: readonly OmpEntry[]): UiMessage[] {

@@ -8,8 +8,8 @@
 // the app exists to do. A regression here would be invisible to every other
 // suite and instantly obvious to the owner.
 //
-// Runs under e2e/with-test-daemon.sh. Spawns a real omp child and makes a real
-// model call, so run it alone. Exit code = number of failures.
+// Runs under e2e/with-test-daemon.sh. Spawns a real omp child, answered by the
+// scripted model. Exit code = number of failures.
 
 import { mkdtempSync, mkdirSync } from "fs";
 import { tmpdir } from "os";

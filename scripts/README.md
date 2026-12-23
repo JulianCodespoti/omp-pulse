@@ -42,6 +42,12 @@ See [docs/contributing/deploying.md](../docs/contributing/deploying.md).
 - `verify-as-user.mjs`, `verify-perf.mjs`, `verify-herdr-alignment.py`:
   read-only checks against a deployed daemon (not in the gate).
 
+## `telemetry/`: what to fix next
+
+- `report.mjs [--since 24h] [--around <time>] [--chat <id>] [--json]`: ranks the
+  problems in an opt-in recording and prints its timings; see
+  [docs/internals/telemetry.md](../docs/internals/telemetry.md).
+
 ## `brand/`: one source for the brand colours
 
 See [docs/contributing/brand.md](../docs/contributing/brand.md).

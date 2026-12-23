@@ -34,7 +34,8 @@ pub(super) async fn start(
     let Some(session) = session(&state, &body.session_path) else {
         return err("invalid session path");
     };
-    match write_path(&state, &session).await {
+    let chat = Chat::act(&state.children, &session).await;
+    match write_path(&state, chat.file()).await {
         WritePath::Child => {}
         // The desktop link carries no call signalling.
         WritePath::Desktop(_) => {
@@ -48,7 +49,7 @@ pub(super) async fn start(
     // unanswered connect. The call then ends when nobody renews it.
     let children = Arc::clone(&state.children);
     let started =
-        tokio::spawn(async move { children.start_call(&session, &body.sdp_offer).await }).await;
+        tokio::spawn(async move { children.start_call(&chat, &body.sdp_offer).await }).await;
     match started.unwrap_or_else(|_| Err("The call couldn’t start.".to_string())) {
         Ok(mut call) => {
             call["ok"] = json!(true);

@@ -10,9 +10,9 @@ import {createElement as h, act} from ${JSON.stringify(require.resolve('react'))
 import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
 import {CommandResultSheet} from ${JSON.stringify(resolve(root, 'web/src/app/commands/CommandResultSheet.tsx'))};
 import {formatCommandResult} from ${JSON.stringify(resolve(root, 'web/src/app/commands/format-result.ts'))};
-import {groupByAccount, parseUsageReport} from ${JSON.stringify(resolve(root, 'web/src/app/commands/usage-report.ts'))};
+import {plansByProvider, timeLeft} from ${JSON.stringify(resolve(root, 'web/src/domain/plan-limits.ts'))};
 import {sessionUsageReport} from ${JSON.stringify(resolve(root, 'web/src/domain/session-stats.ts'))};
-window.fixture = {act, formatCommandResult, groupByAccount, parseUsageReport, sessionUsageReport,
+window.fixture = {act, formatCommandResult, plansByProvider, timeLeft, sessionUsageReport,
   mount(props){const r=createRoot(document.getElementById('root'));r.render(h(CommandResultSheet,props));return r;}};
 `);
 
@@ -21,22 +21,14 @@ const STATS = {
   tokens: { input: 412000, output: 38200, cacheRead: 1900000, cacheWrite: 96000, total: 2446200 },
   cost: 4.82, contextUsage: { tokens: 68000, contextWindow: 200000, percent: 34 },
 };
-const REPORT = [
-  'Anthropic', '  Models with usage data', '    anthropic/claude-opus-5',
-  '- Claude 5 Hour', '  me@example.com (Org): 2.00% used (98.0% left)  ← in use by this session', '  [░░░░] 2%', '  resets in 4h',
-  '- Claude 7 Day', '  me@example.com (Org): 41.00% used (59.0% left)', '  [██░░] 41%', '  resets in 3d',
-  'GitHub Copilot',
-  '- Premium Requests — Monthly', '  octo@example.com: 314.00 requests used (31.4% left)', '  [███░] 69%', '  resets in 9d',
-].join('\n');
-const KIRO = [
-  '```', 'Usage (1m ago)', '', 'Kiro',
-  '- Kiro Pro credits — Monthly', '  account 1: 12.50 credits used (98.8% left)  ← in use by this session',
-  '  [░░░░] 1%', '  resets in 14d',
-  '- Bonus credits', '  account 2: 1.25 credits used (87.5% left)', '  [█░░░] 13%', '  expires in 3d',
-  '- Overage credits — Monthly', '  account 3: 2.50 credits used (95.0% left)', '  [░░░░] 5%',
-  '  Overage charges: $0.10 ($0.04 per credit)',
-  '- New report row: no limits reported', '  trial status is pending', '```',
-].join('\n');
+const HOUR = 3_600_000, soon = (hours) => Date.now() + hours * HOUR + 30_000;
+const limit = (label, percent, extra) => ({ label, percent, expires: false, notes: [], ...extra });
+const PLANS = [
+  { provider: 'anthropic', account: 'me@example.com', notes: [], savedResets: { count: 1, expiresAt: new Date(soon(50)).toISOString() },
+    limits: [limit('Claude 5 Hour', 2, { window: '5 Hour', endsAt: soon(4) }), limit('Claude 7 Day', 41, { window: '7 Day', endsAt: soon(76) })] },
+  { provider: 'github-copilot', notes: ['Billing is delayed'], limits: [limit('AI Credits', 19.522, { window: 'Monthly', amount: { used: 9761, limit: 50000, unit: 'credits' } })] },
+  { provider: 'kiro', notes: [], limits: [limit('Bonus credits', 12.5, { endsAt: soon(72), expires: true, amount: { used: 1.25, unit: 'credits' }, notes: ['Overage charges: $0.10'] })] },
+];
 
 async function fixture(t, props) {
   const dom = createDomFixture(code), w = dom.window, { act } = w.fixture;
@@ -87,26 +79,18 @@ test('AI credits stay separate from money and disclose missing charges', async (
   assert.equal(credits(1, -1), undefined);
 });
 
-test('limits are grouped per provider: the account is named once and each window is a meter', async (t) => {
-  const dom = createDomFixture(code);
-  t.after(() => dom.close());
-  const { parseUsageReport: parse, groupByAccount: group } = dom.window.fixture;
-  const providers = JSON.parse(JSON.stringify(parse(REPORT)));
-  assert.deepEqual(providers.map((p) => p.name), ['Anthropic', 'GitHub Copilot']);
-  const accounts = JSON.parse(JSON.stringify(group(providers[0])));
-  assert.equal(accounts.length, 1);
-  assert.equal(accounts[0].limits.length, 2);
-  assert.equal(accounts[0].inUse, true);
-  const two = JSON.parse(JSON.stringify(group({ name: 'P', limits: [{ account: 'a', inUse: false, label: 'x', percent: 1 }, { account: 'b', inUse: false, label: 'y', percent: 1 }, { account: 'a', inUse: false, label: 'z', percent: 1 }] })));
-  assert.deepEqual(two.map((g) => [g.account, g.limits.length]), [['a', 2], ['b', 1]]);
-
-  const f = await open(t, { limits: { providers, raw: REPORT } });
-  assert.equal(f.all('usage-limit').length, 3);
-  assert.equal(f.text().split('me@example.com').length - 1, 1, 'the account appears once, not once per window');
-  assert.match(f.text(), /used by this chat/);
-  assert.equal(f.all('usage-limit')[0].getAttribute('aria-label'), 'Anthropic Claude 5 Hour: 2% used');
-  assert.equal(f.all('usage-limit')[1].getAttribute('aria-valuenow'), '41');
-  assert.match(f.text(), /Resets in 3d/);
+test('each limit is a meter under its provider and account, with its amount and when it comes back', async (t) => {
+  const f = await open(t, { limits: { plans: PLANS } });
+  const meters = f.all('usage-limit');
+  assert.deepEqual(meters.map((m) => m.getAttribute('aria-label')), [
+    'Anthropic Claude 5 Hour: 2% used', 'Anthropic Claude 7 Day: 41% used', 'GitHub Copilot AI Credits, monthly: 20% used', 'Kiro Bonus credits: 13% used',
+  ]);
+  assert.equal(f.text().split('me@example.com').length - 1, 1, 'the account appears once, not once per limit');
+  assert.match(meters[1].textContent, /Resets in 3d 4h/);
+  assert.match(meters[2].textContent, /9,761 of 50,000 credits used/);
+  assert.match(meters[3].textContent, /Expires in 3d.*1\.25 credits used.*Overage charges: \$0\.10/s);
+  assert.match(f.q('usage-saved-resets').textContent, /^1 saved reset, expires in 2d 2h\./);
+  assert.match(f.q('usage-limits').textContent, /Billing is delayed/);
   // Plan limits sit between the conversation summary and the dense details.
   const order = ['usage-summary', 'usage-limits', 'usage-details'].map((id) => f.q(id));
   assert.ok(order.every(Boolean));
@@ -115,24 +99,19 @@ test('limits are grouped per provider: the account is named once and each window
   assert.equal(f.q('usage-details').querySelectorAll('dt').length > 4, true, 'counts are a dense grid, not full rows');
 });
 
-test('Kiro shows fractional credits, grant expiry, charges, and unparsed rows with its meters', async (t) => {
+test('two accounts of one provider share its heading, and a limit that has passed names no time', async (t) => {
   const dom = createDomFixture(code);
   t.after(() => dom.close());
-  const providers = dom.window.fixture.parseUsageReport(KIRO);
-  const [plan, bonus, overage] = providers[0].limits;
-  assert.equal(plan.account, 'account 1');
-  assert.equal(plan.inUse, true);
-  assert.equal(plan.credits.used, 12.5);
-  assert.equal(bonus.expires, '3d');
-  assert.equal(bonus.resets, undefined);
-  assert.equal(overage.credits.used, 2.5);
+  const { plansByProvider: group, timeLeft } = dom.window.fixture;
+  const of = (provider, account) => ({ provider, account, limits: [], notes: [] });
+  const groups = group([of('a', '1'), of('b', '2'), of('a', '3')]);
+  assert.deepEqual(JSON.parse(JSON.stringify(groups.map(([name, plans]) => [name, plans.map((p) => p.account)]))), [['a', ['1', '3']], ['b', ['2']]]);
+  assert.deepEqual([-1, 0, 20_000, 12 * 60_000, 4 * HOUR + 31 * 60_000, 48 * HOUR].map((left) => timeLeft(left, 0)), [null, null, '1m', '12m', '4h 31m', '2d']);
+});
 
-  const f = await open(t, { limits: { providers, raw: KIRO } });
-  assert.equal(f.all('usage-limit').length, 3);
-  assert.match(f.all('usage-limit')[0].textContent, /12\.50 credits used/);
-  assert.match(f.all('usage-limit')[1].textContent, /Expires in 3d/);
-  assert.match(f.all('usage-limit')[2].textContent, /Overage charges: \$0\.10 \(\$0\.04 per credit\)/);
-  assert.match(f.q('usage-limits').textContent, /New report row: no limits reported.*trial status is pending/s);
+test('an account on a plain API key is told there are no plan limits', async (t) => {
+  const f = await open(t, { limits: { plans: [] } });
+  assert.match(f.q('usage-limits').textContent, /No plan limits reported/);
 });
 
 test('limits loading draws meter-shaped skeletons and keeps the conversation facts', async (t) => {
@@ -154,10 +133,3 @@ test('a limits failure is a Retry notice inside the limits group only', async (t
   assert.equal(retried, 1);
 });
 
-test('limits text this build cannot parse is shown last, as received', async (t) => {
-  const raw = 'Something new\nthat has no windows';
-  const f = await open(t, { limits: { providers: [], raw } });
-  assert.equal(f.all('usage-limit').length, 0);
-  assert.match(f.q('usage-limits').textContent, /Something new/);
-  assert.ok(f.q('usage-details').compareDocumentPosition(f.q('usage-limits')) & 4, 'the raw text is secondary');
-});

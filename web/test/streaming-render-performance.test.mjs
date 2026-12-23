@@ -12,6 +12,7 @@ import { createElement as h, act, StrictMode } from ${JSON.stringify(require.res
 import { createRoot } from ${JSON.stringify(require.resolve('react-dom/client'))};
 import { useLiveTurn } from ${JSON.stringify(resolve(root, 'web/src/app/chat/TurnStatus.tsx'))};
 import { TurnFooter } from ${JSON.stringify(resolve(root, 'web/src/app/parts/TurnFooter.tsx'))};
+import { tellChat } from ${JSON.stringify(resolve(root, 'web/test/support/transcript.mjs'))};
 import { createOmpStore } from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
 import { createLastUserMessageAtSelector } from ${JSON.stringify(resolve(root, 'web/src/app/chat/turn-status-selectors.ts'))};
 // The live turn exactly as ChatScreen composes it: useLiveTurn feeding a running TurnFooter.
@@ -19,7 +20,7 @@ function LiveFooter({ controller }) {
   const live = useLiveTurn(controller);
   return live ? h(TurnFooter, { running: true, startedAt: live.startedAt, currentStep: live.currentStep, action: live.action }) : null;
 }
-window.fixture = { act, createOmpStore, createLastUserMessageAtSelector, mount(store, strict = false) {
+window.fixture = { act, createOmpStore, tellChat, createLastUserMessageAtSelector, mount(store, strict = false) {
   const r = createRoot(document.getElementById('root'));
   const controller = { getStore: () => store };
   const render = () => r.render(strict ? h(StrictMode, null, h(LiveFooter, { controller })) : h(LiveFooter, { controller }));
@@ -47,7 +48,7 @@ async function fixture(t, messages, strict = false) {
   const stream = text => Object.freeze({ id: 'stream', role: 'assistant', createdAt: new w.Date(990_000), text: '', parts: Object.freeze([{ kind: 'thinking', text }]) });
   store.setState({ sessionPath: '/synthetic/a', messages, connection: 'open', agentWorking: true,
     activity: null });
-  store.getState().setStreamingMessage(stream('initial reasoning'));
+  store.setState({ streamingMessage: stream('initial reasoning') });
   let mounted;
   await act(async () => { mounted = w.fixture.mount(store, strict); });
   t.after(async () => { try { await act(async () => mounted.unmount()); assert.deepEqual(dom.blocked, []); assert.equal(intervals.size, 0); } finally { dom.close(); } });
@@ -56,7 +57,7 @@ async function fixture(t, messages, strict = false) {
   const elapsed = () => status()?.querySelector('[data-testid="turn-elapsed"]')?.textContent ?? null;
   // What the footer says the agent is doing: its text without the trailing clock.
   const step = () => { const el = status(); return el ? el.textContent.slice(0, el.textContent.length - (elapsed() ?? '').length) : null; };
-  return { w, store, act, update, stream, intervals, status, elapsed, step,
+  return { w, store, ...w.fixture.tellChat(store), act, update, stream, intervals, status, elapsed, step,
     tick: () => act(async () => { for (const fn of intervals.values()) fn(); }),
     remount: () => act(async () => { mounted.unmount(); mounted = w.fixture.mount(store, strict); }) };
 }
@@ -69,7 +70,7 @@ for (const strict of [false, true]) {
     assert.equal(f.step(), 'Thinking…');
     assert.equal(f.elapsed(), '20s');
     history.reset();
-    for (let i = 0; i < 100; i++) await f.act(async () => f.store.getState().setStreamingMessage(f.stream('reasoning ' + i)));
+    for (let i = 0; i < 100; i++) await f.act(async () => f.store.setState({ streamingMessage: f.stream('reasoning ' + i) }));
     assert.equal(f.store.getState().messages, history.messages);
     t.diagnostic(JSON.stringify({ metric: 'historical-role-reads-after-warmup', messages: 501, notifications: 100, strict, reads: history.count() }));
     assert.equal(history.count(), 0);
@@ -138,7 +139,7 @@ test('real history actions replace snapshots and keep the mounted timestamp trut
   const change = async (run, expected) => {
     const before = f.store.getState().messages, beforeEntries = [...before];
     Object.freeze(before);
-    await f.act(async () => run(f.store.getState()));
+    await f.act(async () => run());
     const after = f.store.getState().messages;
     assert.notEqual(after, before, 'history edits publish replacement array identities');
     assert.deepEqual(Array.from(before), beforeEntries, 'old array contents remain unchanged');
@@ -146,22 +147,21 @@ test('real history actions replace snapshots and keep the mounted timestamp trut
   };
   // The live clock is a Timer metric in short units (`20s`, `1m 04s`).
   assert.equal(duration(), '20s');
-  await change(s => s.setHistory([message('user', 'user', new Date(990_000)), message('a', 'assistant')]), '10s');
-  await change(s => s.mergeMessages([message('user', 'user', new Date(995_000))]), '5s');
-  await change(s => s.prependMessages([message('older', 'user', new Date(900_000))]), '5s');
-  await change(s => s.appendMessage(message('newest', 'user', new Date(997_000))), '3s');
-  await change(s => s.trimWindow(3, false), '5s');
-  await change(s => s.trimWindow(1, true), null); // no loaded user: the clock disappears rather than guessing
-  await change(s => s.prependMessages([message('restored', 'user', new Date(990_000))]), '10s');
-  await change(s => s.setHistory([]), null);
-  await change(s => s.setHistory([message('different', 'user', new Date(980_000))]), '20s');
+  await change(() => { f.read([message('user', 'user', new f.w.Date(990_000))], 1000); f.save([message('a', 'assistant')]); }, '10s');
+  await change(() => f.save([message('user', 'user', new f.w.Date(995_000))]), '5s');
+  await change(() => f.older([message('older', 'user', new f.w.Date(900_000))]), '5s');
+  // No question held: the clock disappears rather than guessing.
+  await change(() => f.store.getState().apply({ type: 'window', max: 1, keep: 'newest' }), null);
+  await change(() => f.older([message('restored', 'user', new f.w.Date(990_000))]), '10s');
+  await change(() => f.read([]), null);
+  await change(() => f.read([message('different', 'user', new f.w.Date(980_000))]), '20s');
+  await change(() => f.send(message('local:newest', 'user', new f.w.Date(997_000))), '3s');
   await f.act(async () => f.store.getState().beginSession('/synthetic/b'));
   assert.equal(f.status() === null, true, 'session switch clears active state and old history');
   assert.equal(f.store.getState().messages.length, 0);
   await f.act(async () => {
-    const s = f.store.getState();
-    s.setHistory([message('session-b', 'user', new Date(999_000))]);
-    s.setStreamingMessage(f.stream('new session reasoning'));
+    f.read([message('session-b', 'user', new Date(999_000))]);
+    f.write(f.stream('new session reasoning'));
     f.store.setState({ connection: 'open', agentWorking: true, activity: null });
   });
   assert.equal(duration(), '1s');
@@ -170,23 +170,23 @@ test('real history actions replace snapshots and keep the mounted timestamp trut
 });
 
 test('stream commits and tool results publish immutable transcript snapshots', t => {
-  const { createOmpStore, createLastUserMessageAtSelector } = selectorFixture(t), store = createOmpStore();
+  const { createOmpStore, tellChat, createLastUserMessageAtSelector } = selectorFixture(t), store = createOmpStore(), told = tellChat(store);
   const select = createLastUserMessageAtSelector();
   const user = message('u', 'user', new Date(980_000));
   const tool = Object.freeze({ ...message('a', 'assistant'), parts: Object.freeze([
     Object.freeze({ kind: 'tool', callId: 'call', name: 'read', args: { path: 'synthetic.txt' }, state: 'running' }),
   ]) });
-  store.getState().setHistory([user, tool]);
+  told.read([user, tool]);
   const before = store.getState().messages; Object.freeze(before);
   assert.equal(select(store.getState()), 980_000);
-  store.getState().applyResults([{ callId: 'call', name: 'read', output: 'exact result\n', isError: false, pruned: false }]);
+  store.getState().apply({ type: 'results', results: [{ callId: 'call', name: 'read', output: 'exact result\n', isError: false, pruned: false }] });
   assert.notEqual(store.getState().messages, before);
   assert.equal(before[1].parts[0].state, 'running');
   assert.equal(store.getState().messages[1].parts[0].output, 'exact result\n');
   assert.equal(select(store.getState()), 980_000);
   const beforeCommit = store.getState().messages; Object.freeze(beforeCommit);
-  store.getState().setStreamingMessage(message('new-a', 'assistant', new Date(990_000)));
-  store.getState().commitStreamingMessage();
+  told.write(message('new-a', 'assistant', new Date(990_000)));
+  told.finish();
   assert.notEqual(store.getState().messages, beforeCommit);
   assert.equal(beforeCommit.length, 2);
   assert.equal(select(store.getState()), 980_000);
@@ -224,19 +224,13 @@ test('the footer names what the newest block is, not whether the message ever he
   assert.equal(f.step(), 'Thinking…', 'a thought opened after the text is the newest block');
 });
 
-test('first-frame markdown ownership replaces history; further stream-only updates retain it', t => {
-  const { createOmpStore, createLastUserMessageAtSelector } = selectorFixture(t), store = createOmpStore();
-  const select = createLastUserMessageAtSelector();
-  store.getState().setHistory([message('u', 'user', new Date(980_000)), message('a', 'assistant')]);
-  const before = store.getState().messages; Object.freeze(before);
-  assert.equal(select(store.getState()), 980_000);
-  store.getState().setStreamingMessage(message('a', 'assistant'));
-  const promoted = store.getState().messages;
-  assert.notEqual(promoted, before);
-  assert.equal(before[1].eagerMarkdown, undefined);
-  assert.equal(promoted[1].eagerMarkdown, true);
-  assert.equal(select(store.getState()), 980_000);
-  store.getState().setStreamingMessage({ ...message('a', 'assistant'), text: 'exact streamed text' });
-  assert.equal(store.getState().messages, promoted);
-  assert.equal(select(store.getState()), 980_000);
+test('a reply being written leaves the array of saved rows as it was', t => {
+  const { createOmpStore, tellChat } = selectorFixture(t), store = createOmpStore(), told = tellChat(store);
+  told.read([message('u', 'user', new Date(980_000)), message('a', 'assistant')]);
+  const saved = store.getState().messages;
+  for (const text of ['exact', 'exact streamed', 'exact streamed text']) {
+    told.write({ ...message('live', 'assistant'), text });
+    assert.equal(store.getState().messages, saved);
+    assert.equal(store.getState().streamingMessage.text, text);
+  }
 });

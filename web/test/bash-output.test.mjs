@@ -119,18 +119,20 @@ import {BashTool} from ${JSON.stringify(resolve(root,'web/src/app/parts/tools/Ba
 import {ToolPart} from ${JSON.stringify(resolve(root,'web/src/app/parts/ToolPart.tsx'))};
 import {TranscriptActionsContext} from ${JSON.stringify(resolve(root,'web/src/app/parts/TurnNotices.tsx'))};
 import {createOmpStore} from ${JSON.stringify(resolve(root,'web/src/runtime/omp-store.ts'))};
-import {OmpSessionController} from ${JSON.stringify(resolve(root,'web/src/runtime/omp-session-controller.ts'))};
+import {LiveReply} from ${JSON.stringify(resolve(root,'web/src/runtime/live-reply.ts'))};
+import {OpenChat} from ${JSON.stringify(resolve(root,'web/src/runtime/open-chat.ts'))};
+import {PromptTiming} from ${JSON.stringify(resolve(root,'web/src/runtime/prompt-timing.ts'))};
 import {entriesToTranscript} from ${JSON.stringify(resolve(root,'web/src/domain/messages.ts'))};
 const calls=[];const actions={switchModel(){},editPrompt(){},stopTurn:()=>new Promise((resolve,reject)=>calls.push({resolve,reject}))};
-const store=createOmpStore();const controller=Object.create(OmpSessionController.prototype);
-Object.assign(controller,{store,activeSession:'/synthetic',clockShift:0,flushHandle:null,pendingDeltas:[],responseChain:null,streamText:''});
+const store=createOmpStore();const chat=new OpenChat();chat.path='/synthetic';
+const live=new LiveReply({store,chat,state:{clockShift:0},timing:new PromptTiming(),onLost(){}});
 function Live(){const message=useSyncExternalStore(store.subscribe,()=>store.getState().streamingMessage);const part=message?.parts.find(p=>p.kind==='tool');return part?h(ToolPart,{part,sessionPath:'/synthetic',live:true}):null;}
 let r;
 // Default: the Bash detail on its own. {row:true}: the transcript row that opens it in place.
-const render=(part,{row=false,...props}={})=>r.render(h(TranscriptActionsContext.Provider,{value:actions},part==='controller'?h(Live):Array.isArray(part)
+const render=(part,{row=false,...props}={})=>r.render(h(TranscriptActionsContext.Provider,{value:actions},part==='live'?h(Live):Array.isArray(part)
   ?part.map(p=>h('section',{key:p.callId,'data-call':p.callId},h(BashTool,{part:p,live:true})))
   :h(row?ToolPart:BashTool,{part,sessionPath:'/synthetic',live:true,...props})));
-window.fixture={act,render,calls,store,controller,entriesToTranscript,mount(part,props){r=createRoot(document.getElementById('root'));render(part,props);return r;}};
+window.fixture={act,render,calls,store,live,entriesToTranscript,mount(part,props){r=createRoot(document.getElementById('root'));render(part,props);return r;}};
 `,[{name:'test-import-meta',options(options){return {...options,transform:{...options.transform,define:{...options.transform?.define,'import.meta':'{}'}}}}},{name:'notice-sink',resolveId:(id,importer)=>((importer?.endsWith('/CopyButton.tsx')&&id==='../Notices')||(importer?.endsWith('/BashTool.tsx')&&id==='@/app/Notices'))?'\0notices':null,load:id=>id==='\0notices'?'export const showToast=(...args)=>window.notices.push(args);':null}]);
 const bash=(overrides={})=>({kind:'tool',callId:'t1',name:'bash',state:'ok',args:{command:'  printf "test"\n\t'},output:'plain\n',...overrides});
 async function fixture(t,part,props={}){
@@ -491,19 +493,19 @@ test('a command in an agent transcript (no session) offers no Stop',async t=>{
   none(f.stop());
 });
 
-for(const isError of [false,true])test(`real controller update/end and restored history use the same reader (error=${isError})`,async t=>{
-  const f=await fixture(t,'controller'),api=f.w.fixture;
+for(const isError of [false,true])test(`real live reply update/end and restored history use the same reader (error=${isError})`,async t=>{
+  const f=await fixture(t,'live'),api=f.w.fixture;
   const wire={role:'assistant',responseId:'r1',timestamp:1700000000000,content:[{type:'toolCall',id:'t1',name:'bash',arguments:{command:'fixture command'}}]};
-  await f.act(async()=>api.controller.setStreamingMessage(wire));
-  await f.act(async()=>api.controller.reduceToolExecution({type:'tool_execution_start',toolCallId:'t1',toolName:'bash',args:{command:'fixture command'}}));
+  await f.act(async()=>api.live.setStreamingMessage(wire));
+  await f.act(async()=>api.live.reduceToolExecution({type:'tool_execution_start',toolCallId:'t1',toolName:'bash',args:{command:'fixture command'}}));
   const raw=`${esc}[32mlive\n\n${esc}[31mfinal\n`;
-  for(const partialResult of [`${esc}[32mlive${esc}[`,raw,raw])await f.act(async()=>api.controller.reduceToolExecution({type:'tool_execution_update',toolCallId:'t1',partialResult}));
+  for(const partialResult of [`${esc}[32mlive${esc}[`,raw,raw])await f.act(async()=>api.live.reduceToolExecution({type:'tool_execution_update',toolCallId:'t1',partialResult}));
   assert.equal(f.tail().querySelector('[data-bash-output]').textContent,'live\n\nfinal\n');
   await f.open();assert.equal(projected(f),'live\n\nfinal\n');await f.act(async()=>f.button('Copy output').click());
   await f.act(async()=>f.button('Wrap lines').click());assertBlock(f,true);
-  for(const partialResult of [raw+'next',raw])await f.act(async()=>api.controller.reduceToolExecution({type:'tool_execution_update',toolCallId:'t1',partialResult}));
+  for(const partialResult of [raw+'next',raw])await f.act(async()=>api.live.reduceToolExecution({type:'tool_execution_update',toolCallId:'t1',partialResult}));
   assert.equal(f.button('Wrap lines').getAttribute('aria-pressed'),'true');assertBlock(f,true);
-  await f.act(async()=>api.controller.reduceToolExecution({type:'tool_execution_end',toolCallId:'t1',result:raw,isError}));
+  await f.act(async()=>api.live.reduceToolExecution({type:'tool_execution_end',toolCallId:'t1',result:raw,isError}));
   assert.equal(projected(f),'live\n\nfinal\n');none(f.tail());
   assert.equal(f.row().dataset.state,isError?'error':'ok');none(f.stop());
   assert.equal(f.row().textContent.includes('exit'),false,'a result that names no exit code claims none on the header; the error state carries the failure');
@@ -517,12 +519,12 @@ for(const isError of [false,true])test(`real controller update/end and restored 
   assert.deepEqual(f.writes,[raw,raw]);
 });
 
-test('real controller end cap keeps exact available raw Copy and documents lost introducer',async t=>{
-  const f=await fixture(t,'controller'),api=f.w.fixture;
+test('real live reply end cap keeps exact available raw Copy and documents lost introducer',async t=>{
+  const f=await fixture(t,'live'),api=f.w.fixture;
   const wire={role:'assistant',responseId:'r1',content:[{type:'toolCall',id:'t1',name:'bash',arguments:{command:'fixture command'}}]};
-  await f.act(async()=>api.controller.setStreamingMessage(wire));
+  await f.act(async()=>api.live.setStreamingMessage(wire));
   const raw=`prefix${esc}[32m${'x'.repeat(4093)}`;
-  await f.act(async()=>api.controller.reduceToolExecution({type:'tool_execution_end',toolCallId:'t1',result:raw,isError:false}));
+  await f.act(async()=>api.live.reduceToolExecution({type:'tool_execution_end',toolCallId:'t1',result:raw,isError:false}));
   await f.open();assert.equal(f.pre().textContent,raw.slice(-4096));
   assert.equal(f.pre().querySelector('[data-bash-color]') === null, true);
   await f.act(async()=>f.button('Copy output').click());assert.deepEqual(f.writes,[raw.slice(-4096)]);

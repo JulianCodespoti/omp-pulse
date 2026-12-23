@@ -17,27 +17,29 @@ import {ChatScreen} from ${JSON.stringify(resolve(root, 'web/src/app/ChatScreen.
 import {Notices} from ${JSON.stringify(resolve(root, 'web/src/app/Notices.tsx'))};
 import {createOmpStore} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
 import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-session-controller.ts'))};
+import {DaemonRequests} from ${JSON.stringify(resolve(root, 'web/src/runtime/daemon-requests.ts'))};
+import {ListingSocket} from ${JSON.stringify(resolve(root, 'web/src/runtime/listing-socket.ts'))};
 import {reduceExtensionUiRequest} from ${JSON.stringify(resolve(root, 'web/src/runtime/extension-dialogs.ts'))};
 import {openSwitcher} from ${JSON.stringify(resolve(root, 'web/src/app/nav/panels.ts'))};
 const requests=[], answers=[], nativeAnswers=[], controllers=[];
 const originalGetStore=OmpSessionController.prototype.getStore;
 OmpSessionController.prototype.getStore=function(){if(!controllers.includes(this))controllers.push(this);return originalGetStore.call(this)};
-OmpSessionController.prototype.fetchAuthed=function(url,init){
+DaemonRequests.prototype.fetchAuthed=function(url,init){
  if(url==='/api/panes/answer')return new Promise(resolve=>nativeAnswers.push({body:JSON.parse(init.body),resolve}));
  if(!url.startsWith('/api/sessions?'))throw Error('Unexpected controller request '+url);
  return new Promise((resolve,reject)=>requests.push({url,init,resolve,reject}));
 };
 // No socket, model, live daemon or native notification is opened by this fixture.
-OmpSessionController.prototype.connectSessionsSocket=function(){};
+ListingSocket.prototype.connectSessionsSocket=function(){};
 OmpSessionController.prototype.loadCommands=async()=>[];
 OmpSessionController.prototype.prewarm=async()=>{};
-OmpSessionController.prototype.openSession=async function(path){this.activeSession=path;this.store.setState({sessionPath:path,connection:'open'})};
+OmpSessionController.prototype.openSession=async function(path){this.chat.path=path;this.store.setState({sessionPath:path,connection:'open'})};
 window.fixture={act,requests,answers,nativeAnswers,controllers,openSwitcher,mount({chat=false,strict=false,formOwner}={}){
  const r=createRoot(document.getElementById('root'));
  let controller;
  if(chat){const store=createOmpStore();controller=new OmpSessionController(store,'synthetic-token');
  const path='/synthetic/a', bridge=formOwner==='bridge';
- if(formOwner)store.getState().setSessionScope(controller.sessionsListingScope.key);
+ if(formOwner)store.getState().setSessionScope(controller.listing.sessionsListingScope.key);
  const pendingAsk=formOwner?{id:'q1',total:1,index:0,question:'Which environment?',form:true}:{id:'q1',total:1,index:0,question:'Choose a direction?',options:['First','Second']};
  const args=formOwner?{html:'<form><fieldset><legend>Which environment?</legend><label><input type="radio" name="env" checked> Staging</label></fieldset></form>'}:{questions:[{question:pendingAsk.question,options:[{label:'First'},{label:'Second'}]}]};
  store.setState({sessionPath:path,connection:'open',sessionsUpdatedAt:Date.now(),sessions:[{path,title:'Synthetic A',status:'waiting',pendingAsk,...(bridge?{bridge:true}:{})}],
@@ -47,7 +49,9 @@ window.fixture={act,requests,answers,nativeAnswers,controllers,openSwitcher,moun
    store.getState().setExtensionDialogs(state=>reduceExtensionUiRequest(state,{id:'native-q1',method:'ask',questions:[{id:'q0',question:'Which environment?',options:['Staging'],form:{required:true,allowCustom:false,initialOptions:[0]}}]},Date.now()));
    window.fixture.cancelNative=()=>store.getState().setExtensionDialogs(state=>reduceExtensionUiRequest(state,{method:'cancel',targetId:'native-q1'},Date.now()));
  }
- window.fixture.rows=store.getState().sessions;}
+ window.fixture.rows=store.getState().sessions;
+ // As App does for every screen.
+ controller.startSessionsPolling();void controller.loadSessions().catch(()=>undefined);}
  // App mounts <Notices/> beside the chat; the chat's error portals into it.
  const child=chat?h(Fragment,null,h(Notices),h(ChatScreen,{controller,onBack(){}})):h(App);
  r.render(strict?h(StrictMode,null,child):child);
@@ -56,7 +60,7 @@ window.fixture={act,requests,answers,nativeAnswers,controllers,openSwitcher,moun
 `, [pluginHostStub, {
   name: 'session-refresh-platform-boundaries',
   transform(code, id) {
-    if (id.endsWith('/omp-session-controller.ts') || id.endsWith('/service-worker.ts')) return code.replaceAll('import.meta', JSON.stringify({env:{VITE_PROTOCOL_VERSION:1,VITE_RELEASE_ID:'unit'}}));
+    if (id.endsWith('/server-version.ts') || id.endsWith('/service-worker.ts')) return code.replaceAll('import.meta', JSON.stringify({env:{VITE_PROTOCOL_VERSION:1,VITE_RELEASE_ID:'unit'}}));
   },
   resolveId(id, importer) {
     if (importer?.endsWith('/QuickReplies.tsx') && id === '@/runtime/rpc-client'

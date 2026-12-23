@@ -10,8 +10,9 @@ and the measurements in [performance.md](performance.md).
 ## File-I/O admission
 
 `src/server/http/files/file_io.rs` holds one process-wide gate of two slots, shared by
-every router and listener. Five routes take it: file preview and save
-(`GET`/`POST /api/file`), both raw downloads (`/api/raw` and `/raw`), and the
+every router and listener. Seven routes take it: file preview and save
+(`GET`/`POST /api/file`), both raw downloads (`/api/raw` and `/raw`), file
+information (`POST /api/file-info`), the results a turn's commands left behind (`POST /api/changed-files`), and the
 directory listing (`GET /api/files`). Each runs its whole filesystem-dependent
 operation inside a slot on Tokio's blocking pool: session and path resolution,
 session-header and cwd lookup, containment, metadata and type checks, then the read,
@@ -38,7 +39,7 @@ before the response body is consumed.
 **What it does not bound.** It bounds admitted queued and running work and keeps
 blocking calls off request workers. It does not bound latency, scan duration, entry
 count, file size, response size, or the memory of completed responses still being
-sent (a raw download holds the whole file). Two stuck operations make all five routes
+sent (a raw download holds the whole file). Two stuck operations make all six routes
 busy, while other handlers are unaffected. Authentication, query extraction and
 middleware run before the handler; authentication may synchronously persist device
 last-seen data and is outside the offload. `/api/browse` and the transcript readers
@@ -59,6 +60,16 @@ or protection against metadata/read replacement races.
   regular bytes, MIME and `no-store` are unchanged. The precheck does not close
   replacement races or bound download memory. Its tests are source-bound and use
   protection mutants, so they cover handler decisions without opening special files.
+- **Files outside the project folder** (previews, raw downloads and file
+  information) cost one streamed pass over the transcript, to find where the
+  conversation names them. The pass skips tool results unparsed, parses at most
+  128 MiB of the rest, and answers all 64 paths a file-information request may
+  hold at once.
+- **Results a turn's commands left behind** (`src/server/http/files/changed.rs`) cost one
+  walk of the project folder, level by level: at most 8 levels, 50,000 entries, 1.5 s
+  and 24 files. Hidden folders and the ones tools fill (`node_modules`, `target`,
+  `dist` and the like) are not entered, and a link is never followed. The transcript is
+  read back from the reply to its question, 6,000 lines at most.
 - **Listings** keep their types, metadata-failure skips, iteration-error flattening,
   relative paths and dirs-first, name-ascending order.
 

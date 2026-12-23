@@ -51,7 +51,6 @@ const PROJECT_NAME = "verify-projects";
 const dirOf = (cwd) => `${SESSIONS}/${cwd.replaceAll("/", "-")}`;
 const mkSession = (file, sid, title, cwd = PROJECT) => {
   const entries = [
-    { type: "title", title },
     { type: "session", id: sid, cwd, title },
     {
       id: `${sid}-u`, type: "message", timestamp: ts("2026-08-20T12:00:00.000Z"),

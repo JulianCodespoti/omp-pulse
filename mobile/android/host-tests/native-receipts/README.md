@@ -61,6 +61,8 @@ job-schedule and notification counts are captured at their synthetic boundaries.
   notification failures cannot regress committed evidence.
 - Existing count/byte caps, tombstone anti-resurrection, clear-marker import fence,
   and dispatching remove/clear protection.
+- Settled rows leave after a day. Those whose agent died before it answered stay, up to
+  the entry limit.
 - Photo-edit reservations versus dispatch and receipt updates; exact original photo
   recovery, lost begin/finish acknowledgements, stale credential/intent/discard
   fencing, deadline and unreadable-photo refusal, commit/tombstone replay, and

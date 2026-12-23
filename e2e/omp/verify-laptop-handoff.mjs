@@ -98,6 +98,8 @@ const row = async (path) => (await listing()).find((s) => s.path === path);
 // Daemon RPC children for a fixture, found the way the one-writer rule cares
 // about: a live process marked OMP_PULSE_CHILD=1 running in that fixture's
 // (unique) cwd. The daemon exposes no per-session child pid, and must not.
+// What the child started (an MCP server, omp's own workers) carries the same
+// mark and cwd, ends a moment after it, and never writes to the session.
 function childPids(cwd) {
   const out = [];
   for (const pid of readdirSync("/proc")) {
@@ -105,7 +107,7 @@ function childPids(cwd) {
     try {
       if (readlinkSync(`/proc/${pid}/cwd`) !== cwd) continue;
       const env = readFileSync(`/proc/${pid}/environ`, "latin1").split("\0");
-      if (env.includes("OMP_PULSE_CHILD=1")) out.push(Number(pid));
+      if (env.includes("OMP_PULSE_CHILD=1") && readFileSync(`/proc/${pid}/cmdline`, "latin1").includes("--mode\0rpc")) out.push(Number(pid));
     } catch {
       // exited mid-scan or not ours
     }
@@ -165,15 +167,20 @@ const E = fixture("e", 5);
 // config, state directory, and omp wrapper PATH from the harness.
 const extension = `${TMP}/handoff-control.ts`;
 writeFileSync(extension, readFileSync(new URL("../../extensions/omp-pulse-control.ts", import.meta.url), "utf8").replace("__OMP_PULSE_STATE_DIR_JSON__", JSON.stringify(STATE)));
-for (const helper of ["pulse-queue.ts", "pulse-model-speed.ts"]) {
+// Every module the extension imports: a list here missed the third one, and the
+// extension then failed to load without a word.
+for (const helper of readdirSync(new URL("../../extensions/", import.meta.url)).filter((name) => /^pulse-.*\.ts$/.test(name))) {
   writeFileSync(`${TMP}/${helper}`, readFileSync(new URL(`../../extensions/${helper}`, import.meta.url), "utf8"));
 }
 const binDir = `${TMP}/handoff-bin`;
 mkdirSync(binDir, { recursive: true });
 const ompBin = execFileSync("which", ["omp"], { encoding: "utf8" }).trim();
 const quote = (s) => "'" + s.replaceAll("'", "'\\''") + "'";
-// herdr's omp agent-state extension; defaults to the per-user omp extensions dir.
-const herdrExtension = process.env.OMP_PULSE_HERDR_EXTENSION || `${process.env.HOME}/.omp/agent/extensions/herdr-omp-agent-state.ts`;
+// herdr's omp agent-state extension, as this herdr installs it, in a home of its own.
+const herdrHome = `${TMP}/herdr-home`;
+mkdirSync(`${herdrHome}/.omp/agent`, { recursive: true });
+execFileSync("herdr", ["integration", "install", "omp"], { env: { ...herdrEnv, HOME: herdrHome }, stdio: "ignore" });
+const herdrExtension = `${herdrHome}/.omp/agent/extensions/herdr-omp-agent-state.ts`;
 const want = await testModel();
 writeFileSync(`${binDir}/omp`, `#!/bin/sh
 exec ${quote(ompBin)} --model ${want.provider}/${want.id} --no-extensions -e ${quote(herdrExtension)} -e ${quote(extension)} "$@"
@@ -357,7 +364,8 @@ try {
   // An invalid config must fail closed without closing a phone child.
   stopHerdr();
   await post("/api/prewarm", { sessionPath: E.path });
-  check("phone child for E is running before failed startup", await waitFor(() => childPids(E.cwd).length > 0, 30_000));
+  // Up, not only started: a handoff takes the place of a child that is still opening.
+  check("phone child for E is running before failed startup", await waitFor(async () => childPids(E.cwd).length > 0 && (await row(E.path))?.sessionState?.owner?.kind === "child", 30_000));
   const malformedConfig = "[session\nresume_agents_on_restore = false\n";
   writeFileSync(HERDR_CONFIG, malformedConfig);
   r = await post("/api/desktop/open", { sessionPath: E.path });

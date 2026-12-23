@@ -56,3 +56,24 @@ for(const reason of ['disabled','queued','streaming','compacting','error','tool'
     await wait();assert.equal(f.requests.length,0);
   });
 }
+
+test('a run that omp meant to go on with, and that only waits now, is told to the daemon', (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const f = fixture();
+  const found = [];
+  f.ctx.ui.setStatus = (...status) => found.push(status);
+  Object.assign(f.session, { isRunActive: true, wakeSources: { jobs: [{}] } });
+  for (const [event, ...then] of [
+    [{ willContinue: true, awaitingAsyncWork: true }],
+    [{ willContinue: true }, 'agent_start'],
+    [{ willContinue: true }, 'session_shutdown'],
+    [{ willContinue: true }],
+  ]) {
+    assert.deepEqual(found, []);
+    f.emit('agent_end', event);
+    t.mock.timers.tick(5_000);
+    for (const type of then) f.emit(type);
+    t.mock.timers.tick(60_000);
+  }
+  assert.deepEqual(found, [['omp-pulse-waiting', 'true']]);
+});

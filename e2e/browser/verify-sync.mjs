@@ -5,7 +5,7 @@
 //
 //   1. scroll-up pagination actually fetches older pages
 //   2. prepending does not move the viewport (scroll anchoring)
-//   3. the session list refreshes itself, with 304s in the steady state
+//   3. the session list refreshes itself
 //   4. an append to the open session arrives over the websocket
 //
 // Exit code is the number of failed checks.
@@ -14,6 +14,7 @@ import { tmpdir } from "os";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { backToSessions, showSessionsList } from "../lib/chat-nav.mjs";
 import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { currentFormat } from "../lib/session-file.mjs";
 
 const puppeteer = await loadPuppeteer();
 
@@ -42,7 +43,6 @@ mkdirSync(LONG_DIR, { recursive: true });
 const BASE_MS = Date.now() - 2 * 60 * 60 * 1000;
 const TURNS = 200;
 const lines = [
-  { type: "title", title: "Long transcript" },
   { type: "session", id: "019ff400-0000-7000-0000-0000000000aa", cwd: LONG_DIR, title: "Long transcript" },
 ];
 for (let i = 0; i < TURNS; i++) {
@@ -61,7 +61,7 @@ for (let i = 0; i < TURNS; i++) {
     },
   });
 }
-writeFileSync(LONG_FILE, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+writeFileSync(LONG_FILE, currentFormat(lines).map((l) => JSON.stringify(l)).join("\n") + "\n");
 const old = new Date(Date.now() - 120000);
 utimesSync(LONG_FILE, old, old);
 
@@ -137,20 +137,19 @@ try {
   );
 
   // --- 2. scroll up: pagination + anchoring --------------------------------
-  // Growth is measured on the rows themselves (scroll-content top to the
-  // bottom of the newest row), not scrollHeight: the transcript's bottom
-  // clearance grows once the reader leaves the bottom (room for the jump
-  // button), and that is not content prepended above the viewport.
+  // Measured on the row at the top of the screen, which has to stay there. The
+  // heights around it say nothing: rows out of sight only have estimated ones,
+  // and they change as the rows are drawn.
   const before = await page.evaluate(() => {
     const el = document.querySelector('.chat-scroll');
     if (!el) return null;
     el.dispatchEvent(new WheelEvent("wheel", { deltaY: -400, bubbles: true }));
     el.scrollTop = 0;
-    const rows = document.querySelectorAll("[data-testid='chat-message']");
-    const last = rows[rows.length - 1];
+    const row = el.querySelector("[data-entry-id]");
     return {
-      rowsHeight: last ? last.getBoundingClientRect().bottom - el.getBoundingClientRect().top + el.scrollTop : -1,
-      messages: rows.length,
+      id: row.dataset.entryId,
+      y: row.getBoundingClientRect().top,
+      messages: document.querySelectorAll("[data-testid='chat-message']").length,
     };
   });
   await page.waitForFunction(
@@ -160,28 +159,20 @@ try {
   );
   await new Promise((r) => setTimeout(r, 600));
 
-  const after = await page.evaluate(() => {
-    const el = document.querySelector('.chat-scroll');
-    const rows = document.querySelectorAll("[data-testid='chat-message']");
-    const last = rows[rows.length - 1];
-    return {
-      messages: rows.length,
-      scrollTop: el?.scrollTop ?? -1,
-      rowsHeight: el && last ? last.getBoundingClientRect().bottom - el.getBoundingClientRect().top + el.scrollTop : -1,
-    };
-  });
+  const after = await page.evaluate((id) => ({
+    messages: document.querySelectorAll("[data-testid='chat-message']").length,
+    scrollTop: document.querySelector(".chat-scroll").scrollTop,
+    y: document.querySelector(`[data-entry-id="${id}"]`).getBoundingClientRect().top,
+  }), before.id);
   check(
     "scrolling up loads an older page",
     after.messages > before.messages,
     `${before.messages} -> ${after.messages} messages`,
   );
-  // Anchoring: content grew above the viewport, so scrollTop must have grown
-  // by the same amount. If it stayed at 0 the view jumped to the new top.
-  const grew = after.rowsHeight - before.rowsHeight;
   check(
     "prepending does not move the viewport",
-    grew > 0 && Math.abs(after.scrollTop - grew) < 24,
-    `content grew ${grew}px, scrollTop moved to ${after.scrollTop}`,
+    after.scrollTop > 0 && Math.abs(after.y - before.y) <= 2,
+    `the top row went from ${before.y}px to ${after.y}px, scrollTop is ${after.scrollTop}`,
   );
   check(
     "older pages are fetched with a before cursor",
@@ -196,7 +187,7 @@ try {
   appendFileSync(
     LONG_FILE,
     JSON.stringify({
-      type: "message", id: "entry-live",
+      type: "message", id: "entry-live", parentId: lines.at(-1).id,
       timestamp: new Date().toISOString(),
       message: { id: "live-append", role: "assistant", content: [{ type: "text", text: "APPENDED_LIVE" }] },
     }) + "\n",
@@ -227,7 +218,6 @@ try {
   writeFileSync(
     `${newDir}/2026-08-12T00-00-00-000Z_019ff400-0000-7000-0000-0000000000bb.jsonl`,
     [
-      { type: "title", title: "Appeared without a tap" },
       { type: "session", id: "019ff400-0000-7000-0000-0000000000bb", cwd: newDir, title: "Appeared without a tap" },
       { type: "message", id: "new-entry", timestamp: new Date().toISOString(), message: { id: "new-user", role: "user", content: [{ type: "text", text: "Appeared without a tap" }] } },
     ]
@@ -243,31 +233,26 @@ try {
     .catch(() => false);
   check("session list picks up a new session with no user action", appeared, `${rowsBefore} rows before`);
 
-  // Steady-state polls must be bodyless 304s; only a genuine listing change
-  // costs a 200. Sampled across the whole run, not a single 5s window.
-  const revalidated = sessionStatuses.filter((s) => s === 304).length;
+  // Changes are pushed. What is left are the reads of a start and of the open
+  // drawer (verify-quiet-phone.mjs counts an open chat's).
   check(
-    "listing polls are ETag-revalidated",
-    revalidated > 0,
-    `${sessionStatuses.length} listing requests, ${revalidated} answered 304`,
-  );
-  check(
-    "listing polling stays bounded",
-    sessionStatuses.length <= 40,
+    "listing reads stay bounded",
+    sessionStatuses.length <= 20,
     `${sessionStatuses.length} requests over the run`,
   );
 
   // --- 5. optimistic echo reconciliation ------------------------------------
   // Driven through the real store module (vite serves the TS directly): the
   // send path is deliberately not exercised end to end because POST
-  // /api/prompt spawns a real omp child and bills a model call.
+  // /api/prompt spawns a real omp child.
   const echo = await page.evaluate(async () => {
     const { createOmpStore } = await import("/src/runtime/omp-store.ts");
-    const store = createOmpStore();
+    const { tellChat } = await import("/test/support/transcript.mjs");
+    const store = createOmpStore(), chat = tellChat(store);
     // Well-formed UiMessages: `parts` is required, and the store merges tool
     // parts across revisions of one message.
-    store.getState().appendMessage({ id: "local:abc", role: "user", text: "warm the pool", parts: [] });
-    store.getState().mergeMessages([
+    chat.send({ id: "local:abc", role: "user", text: "warm the pool", parts: [] });
+    chat.save([
       { id: "u-real", role: "user", text: "warm the pool", parts: [] },
       { id: "a-real", role: "assistant", text: "on it", parts: [] },
     ]);

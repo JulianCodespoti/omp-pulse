@@ -92,14 +92,13 @@ function fixture(t, { native = false } = {}) {
     const c = new w.fixture.OmpSessionController(store, 'synthetic-token', 'http://synthetic.invalid');
     cleanups.push(() => c.dispose());
     const fetches = [], refreshes = [];
-    Object.assign(c, {
-      refreshSessions: async () => { refreshes.push(true); },
-      flushQueue: async () => {}, maintainLocalPendingSends: async () => {}, reconcileReceipts: async () => {}, reviveSocket: () => {},
-      fetchHistory: async (path, options) => { fetches.push({ path, options }); return page(); },
-    });
-    c.activeSession = '/synthetic/a';
-    c.lastFrameAt = Date.now();
-    store.setState({ sessionPath: c.activeSession });
+    c.listing.refreshSessions = async () => { refreshes.push(true); };
+    Object.assign(c.sends, { flushQueue: async () => {}, maintainLocalPendingSends: async () => {}, reconcileReceipts: async () => {} });
+    c.socket.reviveSocket = () => {};
+    c.pages.fetchHistory = async (path, options) => { fetches.push({ path, options }); return page(); };
+    c.chat.path = '/synthetic/a';
+    c.socket.lastFrameAt = Date.now();
+    store.setState({ sessionPath: c.chat.path });
     return { c, store, fetches, refreshes };
   };
   return { w, f: w.fixture, intervals, timeouts, visibility, periods, fire, fireTimeout, reply, settle, push, lists, controller };
@@ -141,57 +140,66 @@ test('a hidden-mounted timer stays unarmed and can stop itself during the show t
   assert.equal(intervals.size, 0);
 });
 
-test('controller timers and listing poll stop hidden; healthy pushes relax only the visible fallback', async (t) => {
+test('controller timers and the listing socket stop hidden; a healthy socket leaves nothing to poll', async (t) => {
   const f = fixture(t), { c, refreshes } = f.controller();
-  c.startWatchdog(); c.startLivenessProbe(); c.startSessionsPolling();
+  c.socket.startWatchdog(); c.socket.startLivenessProbe(); c.startSessionsPolling();
   // 1 s offline ticker, 5 s silence suspicion, 15 s watchdog, 30 s liveness probe.
   assert.deepEqual(f.periods(), [1000, 5000, 15000, 30000]);
-  assert.equal(f.timeouts.get(c.sessionsTimer).ms, 3000);
-  const oldPoll = f.timeouts.get(c.sessionsTimer).fn;
+  // Beside a chat a missing socket is polled for less often than under a list.
+  assert.equal(f.timeouts.get(c.feed.sessionsTimer).ms, 9000);
+  const closeList = c.browseSessions();
+  assert.equal(f.timeouts.get(c.feed.sessionsTimer).ms, 3000);
+  const oldPoll = f.timeouts.get(c.feed.sessionsTimer).fn;
   f.visibility('hidden');
   assert.deepEqual(f.periods(), []);
-  assert.equal(c.sessionsTimer, null);
-  c.scheduleSessionsPoll();
-  assert.equal(c.sessionsTimer, null);
+  assert.equal(c.feed.sessionsTimer, null);
+  assert.equal(c.feed.sessionsSocket, null, 'nothing is pushed to a page nobody sees');
+  c.feed.scheduleSessionsPoll();
+  assert.equal(c.feed.sessionsTimer, null);
   f.visibility('visible'); f.visibility('visible');
   assert.deepEqual(f.periods(), [1000, 5000, 15000, 30000]);
   assert.equal([...f.timeouts.values()].filter(({ ms }) => ms === 3000).length, 1);
-  const restoredPoll = c.sessionsTimer, restoredReads = refreshes.length;
+  const restoredPoll = c.feed.sessionsTimer, restoredReads = refreshes.length;
   oldPoll();
-  assert.equal(c.sessionsTimer, restoredPoll, 'an old queued poll cannot orphan the new timer');
+  assert.equal(c.feed.sessionsTimer, restoredPoll, 'an old queued poll cannot orphan the new timer');
   assert.equal(refreshes.length, restoredReads);
   await nextTask();
-  const pending = c.sessionsTimer, before = refreshes.length;
+  const pending = c.feed.sessionsTimer, before = refreshes.length;
   f.visibility('hidden', false);
   f.fireTimeout(pending);
   assert.equal(refreshes.length, before);
-  assert.equal(c.sessionsTimer, null);
+  assert.equal(c.feed.sessionsTimer, null);
   f.visibility('visible', false);
-  c.sessionsSocket.readyState = 1;
-  c.sessionsLastFrameAt = Date.now(); c.scheduleSessionsPoll();
-  assert.equal(f.timeouts.get(c.sessionsTimer).ms, 30000);
-  c.sessionsLastFrameAt = Date.now() - 40_000; c.scheduleSessionsPoll();
-  assert.ok(f.timeouts.get(c.sessionsTimer).ms <= 5000);
-  c.sessionsLastFrameAt = Date.now(); c.scheduleSessionsPoll();
-  c.sessionsSocket.close();
-  assert.equal(f.timeouts.get(c.sessionsTimer).ms, 3000);
-  const reconnect = f.timeouts.get(c.sessionsReconnectTimer).fn;
+  c.feed.sessionsSocket.readyState = 1;
+  c.feed.sessionsLastFrameAt = Date.now(); c.feed.scheduleSessionsPoll();
+  assert.ok(f.timeouts.get(c.feed.sessionsTimer).ms > 40_000, 'only to see whether the socket died silently');
+  const healthyReads = refreshes.length;
+  c.feed.sessionsLastFrameAt = Date.now() - 30_000;
+  f.fireTimeout(c.feed.sessionsTimer);
+  assert.equal(refreshes.length, healthyReads, 'and a live one costs no request');
+  assert.ok(f.timeouts.get(c.feed.sessionsTimer).ms <= 15_000);
+  c.feed.sessionsLastFrameAt = Date.now(); c.feed.scheduleSessionsPoll();
+  c.feed.sessionsSocket.close();
+  assert.equal(f.timeouts.get(c.feed.sessionsTimer).ms, 3000);
+  closeList(); closeList();
+  assert.equal(f.timeouts.get(c.feed.sessionsTimer).ms, 9000);
+  const reconnect = f.timeouts.get(c.feed.sessionsReconnectTimer).fn;
   f.visibility('hidden');
-  assert.equal(c.sessionsReconnectTimer, null);
+  assert.equal(c.feed.sessionsReconnectTimer, null);
   reconnect();
-  assert.equal(c.sessionsSocket, null, 'a queued reconnect cannot redial a hidden listing');
+  assert.equal(c.feed.sessionsSocket, null, 'a queued reconnect cannot redial a hidden listing');
   f.visibility('visible');
-  const stale = f.timeouts.get(c.sessionsTimer).fn;
+  const stale = f.timeouts.get(c.feed.sessionsTimer).fn;
   c.dispose();
   stale(); f.visibility('hidden'); f.visibility('visible');
   assert.deepEqual(f.periods(), []);
-  assert.equal(c.sessionsTimer, null);
+  assert.equal(c.feed.sessionsTimer, null);
 });
 
 test('visibility reports every hide/show and StrictMode-style resume rebinds the controller once', async (t) => {
   const f = fixture(t), { c, refreshes } = f.controller();
   const sent = [];
-  c.socket = { readyState: 1, send: (raw) => sent.push(JSON.parse(raw)), close() {} };
+  c.socket.socket = { readyState: 1, send: (raw) => sent.push(JSON.parse(raw)), close() {} };
   f.visibility('hidden'); f.visibility('visible'); f.visibility('hidden');
   assert.deepEqual(sent.filter(({ type }) => type === 'visibility').map(({ visible }) => visible), [false, true, false]);
   await nextTask();
@@ -208,15 +216,15 @@ test('visibility reports every hide/show and StrictMode-style resume rebinds the
 for (const reason of ['resync', 'poll']) test(`hidden ${reason} waits for show and survives the catch-up cooldown`, async (t) => {
   const f = fixture(t), { c, fetches } = f.controller();
   f.visibility('hidden');
-  await c.catchUp(reason);
+  await c.recovery.catchUp(reason);
   assert.equal(fetches.length, 0);
-  c.lastCatchUpAt = Date.now(); c.lastFrameAt = Date.now();
+  c.recovery.lastCatchUpAt = Date.now(); c.socket.lastFrameAt = Date.now();
   f.visibility('visible');
   await nextTask();
   assert.equal(fetches.length, 0);
-  assert.notEqual(c.catchUpTimer, null);
-  c.lastCatchUpAt -= 2000;
-  f.fireTimeout(c.catchUpTimer);
+  assert.notEqual(c.recovery.catchUpTimer, null);
+  c.recovery.lastCatchUpAt -= 2000;
+  f.fireTimeout(c.recovery.catchUpTimer);
   await nextTask();
   assert.equal(fetches.length, 1);
   assert.equal(fetches[0].options.feedback, true, 'restore retains dialog/command-feedback resync');
@@ -226,14 +234,14 @@ test('a short hidden restore queues a read newer than an older in-flight catch-u
   const f = fixture(t), { c } = f.controller();
   const hold = Promise.withResolvers();
   let reads = 0;
-  c.fetchHistory = () => { reads++; return reads === 1 ? hold.promise : Promise.resolve(page()); };
-  const first = c.catchUp('manual');
+  c.pages.fetchHistory = () => { reads++; return reads === 1 ? hold.promise : Promise.resolve(page()); };
+  const first = c.recovery.catchUp('manual');
   f.visibility('hidden'); f.visibility('visible');
   assert.equal(reads, 1);
-  assert.equal(c.catchUpOwed, 'resync');
+  assert.equal(c.recovery.catchUpOwed, 'resync');
   hold.resolve(page()); await first; await nextTask();
-  c.lastCatchUpAt -= 2000;
-  f.fireTimeout(c.catchUpTimer); await nextTask();
+  c.recovery.lastCatchUpAt -= 2000;
+  f.fireTimeout(c.recovery.catchUpTimer); await nextTask();
   assert.equal(reads, 2);
 });
 
@@ -242,127 +250,127 @@ test('restore before the initial bundle survives opening and session close cance
   const open = c.openSession('/synthetic/a');
   f.visibility('hidden'); f.visibility('visible');
   assert.equal(fetches.length, 0);
-  assert.equal(c.catchUpOwed, 'resync');
-  c.handleFrame({ type: 'bundle', history: page(), running: false }, c.generation, '/synthetic/a');
+  assert.equal(c.recovery.catchUpOwed, 'resync');
+  c.frames.handleFrame({ type: 'bundle', history: page(), running: false }, c.chat.generation, '/synthetic/a');
   await open; await nextTask();
   assert.equal(fetches.length, 1);
-  f.visibility('hidden'); await c.catchUp('resync');
+  f.visibility('hidden'); await c.recovery.catchUp('resync');
   c.closeSession(); f.visibility('visible'); await nextTask();
   assert.equal(fetches.length, 1, 'old conversation debt cannot refetch after closing');
-  assert.equal(c.resyncPending, false);
+  assert.equal(c.recovery.resyncPending, false);
 });
 
 test('failed restore on a healthy socket retains its error/debt and retries once without another event', async (t) => {
   const f = fixture(t), { c, store } = f.controller();
   const retry = Promise.withResolvers();
   let reads = 0;
-  c.socket = { readyState: 1, send() {}, close() {} };
+  c.socket.socket = { readyState: 1, send() {}, close() {} };
   store.setState({ connection: 'open' });
-  c.fetchHistory = async () => {
+  c.pages.fetchHistory = async () => {
     reads++;
     if (reads === 1) throw new Error('Synthetic history failure');
     return retry.promise;
   };
   f.visibility('hidden'); f.visibility('visible'); await nextTask();
   assert.equal(reads, 1);
-  assert.equal(c.resyncPending, true);
+  assert.equal(c.recovery.resyncPending, true);
   const errorBeforeRetry = store.getState().error;
   assert.equal(typeof errorBeforeRetry, 'string', 'the failed recovery remains visible');
   assert.equal(store.getState().connection, 'open');
-  assert.notEqual(c.catchUpTimer, null);
-  c.lastCatchUpAt -= 2000;
-  f.fireTimeout(c.catchUpTimer); await nextTask();
+  assert.notEqual(c.recovery.catchUpTimer, null);
+  c.recovery.lastCatchUpAt -= 2000;
+  f.fireTimeout(c.recovery.catchUpTimer); await nextTask();
   assert.equal(reads, 2);
-  assert.equal(c.resyncPending, true, 'an in-flight retry is not proof of recovery');
+  assert.equal(c.recovery.resyncPending, true, 'an in-flight retry is not proof of recovery');
   assert.equal(store.getState().error, errorBeforeRetry, 'retry does not suppress failure UI');
   retry.resolve(page()); await nextTask();
-  assert.equal(c.resyncPending, false);
+  assert.equal(c.recovery.resyncPending, false);
   assert.equal(store.getState().error, null);
-  assert.equal(c.catchUpTimer, null);
+  assert.equal(c.recovery.catchUpTimer, null);
 });
 
 test('exhausted resync retry preserves explicit failure until manual recovery, without a retry loop', async (t) => {
   const f = fixture(t), { c, store } = f.controller();
   let reads = 0, fail = true;
-  c.socket = { readyState: 1, send() {}, close() {} };
+  c.socket.socket = { readyState: 1, send() {}, close() {} };
   store.setState({ connection: 'open' });
-  c.fetchHistory = async () => {
+  c.pages.fetchHistory = async () => {
     reads++;
     if (fail) throw new Error('Synthetic persistent history failure');
     return page();
   };
-  await c.catchUp('resync');
-  c.lastCatchUpAt -= 2000;
-  f.fireTimeout(c.catchUpTimer); await nextTask();
+  await c.recovery.catchUp('resync');
+  c.recovery.lastCatchUpAt -= 2000;
+  f.fireTimeout(c.recovery.catchUpTimer); await nextTask();
   assert.equal(reads, 2);
-  assert.equal(c.catchUpTimer, null, 'one automatic retry, not an indefinitely rearmed loop');
-  assert.equal(c.resyncPending, true);
+  assert.equal(c.recovery.catchUpTimer, null, 'one automatic retry, not an indefinitely rearmed loop');
+  assert.equal(c.recovery.resyncPending, true);
   const exhaustedError = store.getState().error;
   assert.equal(typeof exhaustedError, 'string', 'exhausted recovery remains visible');
   assert.equal(store.getState().connection, 'open');
-  c.recordSuccess(); // Other healthy traffic must not reset this recovery's cap.
+  c.socket.recordSuccess(); // Other healthy traffic must not reset this recovery's cap.
   for (let i = 0; i < 10; i++) f.fire();
   await nextTask();
   assert.equal(reads, 2);
-  assert.equal(c.catchUpTimer, null);
+  assert.equal(c.recovery.catchUpTimer, null);
   assert.equal(store.getState().error, exhaustedError);
   fail = false;
   await c.reloadHistory();
   assert.equal(reads, 3);
-  assert.equal(c.resyncPending, false);
+  assert.equal(c.recovery.resyncPending, false);
   assert.equal(store.getState().error, null);
 });
 
 test('hide defers a failed resync retry; disposal and a different visit fence its queued callback', async (t) => {
   const f = fixture(t), { c } = f.controller();
   let reads = 0, fail = true;
-  c.fetchHistory = async () => {
+  c.pages.fetchHistory = async () => {
     reads++;
     if (fail) throw new Error('Synthetic history failure');
     return page();
   };
-  await c.catchUp('resync');
-  const stale = f.timeouts.get(c.catchUpTimer).fn;
+  await c.recovery.catchUp('resync');
+  const stale = f.timeouts.get(c.recovery.catchUpTimer).fn;
   f.visibility('hidden');
-  assert.equal(c.catchUpTimer, null);
+  assert.equal(c.recovery.catchUpTimer, null);
   stale(); await nextTask();
   assert.equal(reads, 1);
-  assert.equal(c.resyncPending, true);
-  fail = false; c.lastCatchUpAt -= 2000;
+  assert.equal(c.recovery.resyncPending, true);
+  fail = false; c.recovery.lastCatchUpAt -= 2000;
   f.visibility('visible'); await nextTask();
   assert.equal(reads, 2);
-  assert.equal(c.resyncPending, false);
-  fail = true; c.lastCatchUpAt -= 2000;
-  await c.catchUp('resync');
-  const disposed = f.timeouts.get(c.catchUpTimer).fn;
+  assert.equal(c.recovery.resyncPending, false);
+  fail = true; c.recovery.lastCatchUpAt -= 2000;
+  await c.recovery.catchUp('resync');
+  const disposed = f.timeouts.get(c.recovery.catchUpTimer).fn;
   c.dispose(); c.resume();
-  c.activeSession = '/synthetic/b';
+  c.chat.path = '/synthetic/b';
   disposed(); await nextTask();
   assert.equal(reads, 3, 'old session/visit retry cannot read the replacement session');
-  assert.equal(c.resyncPending, false);
+  assert.equal(c.recovery.resyncPending, false);
 });
 
 test('an older successful catch-up cannot settle newer hidden restore debt', async (t) => {
   const f = fixture(t), { c } = f.controller();
   const old = Promise.withResolvers();
   let reads = 0;
-  c.fetchHistory = () => { reads++; return reads === 1 ? old.promise : Promise.resolve(page()); };
-  const first = c.catchUp('resync');
+  c.pages.fetchHistory = () => { reads++; return reads === 1 ? old.promise : Promise.resolve(page()); };
+  const first = c.recovery.catchUp('resync');
   f.visibility('hidden');
   old.resolve(page()); await first;
-  assert.equal(c.resyncPending, true);
-  c.lastCatchUpAt -= 2000;
+  assert.equal(c.recovery.resyncPending, true);
+  c.recovery.lastCatchUpAt -= 2000;
   f.visibility('visible'); await nextTask();
   assert.equal(reads, 2);
-  assert.equal(c.resyncPending, false);
+  assert.equal(c.recovery.resyncPending, false);
 });
 
 test('ordinary catch-up failures do not gain a generic request retry policy', async (t) => {
   const f = fixture(t), { c, store } = f.controller();
-  c.fetchHistory = async () => { throw new Error('Synthetic manual read failure'); };
-  await c.catchUp('manual');
-  assert.equal(c.resyncPending, false);
-  assert.equal(c.catchUpTimer, null);
+  c.pages.fetchHistory = async () => { throw new Error('Synthetic manual read failure'); };
+  await c.recovery.catchUp('manual');
+  assert.equal(c.recovery.resyncPending, false);
+  assert.equal(c.recovery.catchUpTimer, null);
   assert.equal(typeof store.getState().error, 'string', 'the manual failure remains visible');
 });
 
@@ -411,6 +419,31 @@ test('failed push refresh on an idle supporting APK retains its fallback until s
   assert.deepEqual(f.periods(), [30000]);
   f.fire(); await f.settle();
   assert.equal(f.f.queue.getSnapshot()[0].state, 'dispatching');
+});
+
+test('on Android a message at work wakes its sender for news, and one that may not have arrived every second', async (t) => {
+  const f = fixture(t, { native: true }), { c } = f.controller();
+  delete c.sends.reconcileReceipts;
+  let wakes = 0;
+  c.sends.flushQueue = async () => { wakes++; };
+  c.sends.namespace = 'cred-synthetic';
+  f.f.queue.setOfflineQueueNamespace('cred-synthetic');
+  c.socket.startLivenessProbe(); c.upkeep.startOfflineTicker();
+  const holds = async (state) => { f.w.nativeRows = [row(state)]; f.push(); await f.settle(); wakes = 0; };
+  const seconds = (n) => { for (let i = 0; i < n; i++) for (const { fn, ms } of [...f.intervals.values()]) if (ms === 1000) fn(); };
+  await holds('running');
+  seconds(60);
+  assert.equal(wakes, 2, 'each wake is a round trip to the computer and a scheduled job');
+  await holds('dispatching');
+  seconds(10);
+  assert.equal(wakes, 10);
+  await holds('running');
+  c.events.handleEventFrame({ type: 'event', event: { type: 'agent_end' } }, c.chat.generation, '/synthetic/a');
+  seconds(5);
+  assert.equal(wakes, 3, 'the outcome is written down up to a second after the end');
+  await holds('completed');
+  seconds(60);
+  assert.equal(wakes, 0);
 });
 
 test('an old APK keeps 1 s pending / 5 s idle polling until capability is confirmed', async (t) => {

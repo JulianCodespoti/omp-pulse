@@ -298,7 +298,7 @@ try {
       previous: document.querySelector('header [data-testid=composer-model]')?.dataset.level,
     };
   });
-  check("the selected model offers High on an effort slider", !!high);
+  check("the selected model offers High on an effort slider", !!high, await page.evaluate(() => document.querySelector("[data-testid=model-thinking]")?.outerHTML.slice(0, 900) ?? "no slider"));
   if (high) {
     await page.mouse.move(high.start, high.y);
     await page.mouse.down();

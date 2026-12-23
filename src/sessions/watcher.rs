@@ -45,6 +45,9 @@ const BATCH_LIMIT: usize = 200;
 const MAX_TAIL_CATCHUP: u64 = 8 * 1024 * 1024;
 /// Fixed scratch space for the attachment-only backward boundary probe.
 const ATTACH_PROBE_CHUNK: usize = 4096;
+/// Bytes before the delivered offset compared on every change: enough to hold
+/// the end of a line no other line shares.
+const MARK_BYTES: u64 = 64;
 /// Keep ordinary partials reusable, but do not pin a large completed tail
 /// for the lifetime of a watched conversation.
 const MAX_IDLE_PARTIAL_CAPACITY: usize = 256 * 1024;
@@ -155,10 +158,31 @@ struct PathState {
     // runs every 250ms per watched session, so we keep it cheap — a single
     // stat's mtime, no hashing of file contents.
     mtime: Option<SystemTime>,
+    // The bytes that ended at `offset` when it was reached. omp rewrites a
+    // session through a temporary file; one that has grown again by the time
+    // it is looked at has the size of an append.
+    mark: Option<(u64, Vec<u8>)>,
     tail: PartialTail,
     broadcast: Option<(u64, u64, u64)>, // (anchor, extent, hash) last broadcast
 }
 impl PathState {
+    /// Remember what the file says before the offset it has been read to.
+    fn mark(&mut self, path: &str) {
+        if self.mark.as_ref().is_none_or(|(at, _)| *at != self.offset) {
+            self.mark = jsonl::bytes_before(Path::new(path), self.offset, MARK_BYTES)
+                .map(|bytes| (self.offset, bytes));
+        }
+    }
+
+    /// Whether other bytes stand before the offset now, so it no longer marks where a line ends.
+    fn moved(&self, path: &str) -> bool {
+        self.mark.as_ref().is_some_and(|(at, bytes)| {
+            *at == self.offset
+                && jsonl::bytes_before(Path::new(path), *at, MARK_BYTES)
+                    .is_some_and(|now| now != *bytes)
+        })
+    }
+
     fn new() -> Self {
         PathState {
             offset: 0,
@@ -166,6 +190,7 @@ impl PathState {
             skipped_fragment: false,
             size: 0,
             mtime: None,
+            mark: None,
             tail: PartialTail::new(),
             broadcast: None,
         }
@@ -530,6 +555,7 @@ impl Watcher {
         ps.skipped_fragment = skipped_fragment;
         ps.size = size;
         ps.mtime = mtime;
+        ps.mark(session_path);
         // Concurrent initial attaches keep whichever baseline was published
         // first; the other must not reset any progress it has already made.
         self.state()
@@ -581,7 +607,11 @@ impl Watcher {
         let mut ps = entry
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.drain_path(path, &mut ps);
+        ps.mark(path);
+    }
 
+    fn drain_path(&self, path: &str, ps: &mut PathState) {
         let metadata = match std::fs::metadata(path) {
             Ok(metadata) => metadata,
             // Vanished mid-watch: keep the state so a reappearance resumes;
@@ -591,13 +621,13 @@ impl Watcher {
         let size = metadata.len();
         let mtime = metadata.modified().ok();
 
-        // Shrink: the offset is past EOF (truncation or a rewrite to a
-        // smaller file). Reset the offset and tell clients to refetch
-        // history.
-        if size < ps.offset {
-            ps.offset = size;
+        // The offset is past EOF, or stands after other bytes than it did
+        // (truncation, or a rewrite). Start again from the last line there is
+        // and tell clients to refetch history.
+        let unchanged = size == ps.size && mtime == ps.mtime;
+        if size < ps.offset || (!unchanged && ps.moved(path)) {
+            (ps.offset, ps.skipped_fragment) = attachment_offset(Path::new(path), &metadata);
             ps.skipped_eof = None;
-            ps.skipped_fragment = false;
             ps.size = size;
             ps.mtime = mtime;
             ps.tail.clear();
@@ -613,11 +643,11 @@ impl Watcher {
         // AND mtime: a same-length rewrite preserves size but changes mtime,
         // so size-only comparison would miss it and the session would
         // silently stop updating until something else nudged it.
-        if size == ps.size && mtime == ps.mtime {
+        if unchanged {
             return;
         }
         // Up to `MAX_TAIL_CATCHUP` of reading and parsing.
-        crate::blocking_in_place(|| self.drain_changed(path, &mut ps, &metadata));
+        crate::blocking_in_place(|| self.drain_changed(path, ps, &metadata));
     }
 
     /// Deliver what changed since the last drain; the caller holds the path.
@@ -751,7 +781,8 @@ impl Watcher {
             }
             crate::metrics::inc("watch_read_tail");
             let fr = jsonl::read_forward(Path::new(path), ps.offset, BATCH_LIMIT);
-            let progressed = fr.end_offset != ps.offset;
+            let from = ps.offset;
+            let progressed = fr.end_offset != from;
             ps.offset = fr.end_offset;
             if fr.entries.is_empty() {
                 break;
@@ -759,6 +790,8 @@ impl Watcher {
             let _ = self.tx.send(WatchEvent::Entries {
                 session: path.to_string(),
                 entries: fr.entries,
+                from,
+                to: ps.offset,
             });
             if !progressed {
                 // Defensive: end_offset did not move; never spin.

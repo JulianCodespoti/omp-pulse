@@ -49,4 +49,5 @@ Directory guides:
 - [Dictation](internals/dictation.md): local speech-to-text.
 - [Voice calls](internals/voice-calls.md): talking with omp, and who ends a call.
 - [Performance](internals/performance.md): measured baseline and findings F1 to F13.
+- [The recording](internals/telemetry.md): what the opt-in recording holds, what it never holds, and the report that ranks problems from it.
 - [Phone mode internals](internals/phone-mode.md): the on-device runtime, install, upgrades and harness wiring.

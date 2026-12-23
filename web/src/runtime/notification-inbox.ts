@@ -6,6 +6,7 @@ import {
   withAckState,
   type InboxAckState,
   type InboxItem,
+  type InboxSnapshot,
 } from "../domain/notification-inbox";
 
 /**
@@ -55,9 +56,13 @@ export interface InboxSnapshotState {
 export interface InboxOptions {
   api: InboxApi;
   storage?: InboxStorage;
+  /** The inbox as the daemon has just given it. */
+  onSnapshot?: (inbox: InboxSnapshot) => void;
   now?: () => number;
   /** Background poll while visible; 0 disables timers and listeners. */
   pollMs?: number;
+  /** The connection that tells of changes (`changed`) is up, so an up-to-date list need not be polled. */
+  isPushed?: () => boolean;
 }
 
 const POLL_MS = 30_000;
@@ -79,7 +84,7 @@ export function browserInboxStorage(namespace: string): InboxStorage {
         if (!raw || typeof raw.daemonId !== "string" || !Array.isArray(raw.pending)) return null;
         const pending = raw.pending.filter(
           (entry): entry is [string, InboxAckState] =>
-            Array.isArray(entry) && typeof entry[0] === "string" && (entry[1] === "read" || entry[1] === "dismissed"),
+            Array.isArray(entry) && typeof entry[0] === "string" && (entry[1] === "read" || entry[1] === "dismissed" || entry[1] === "checked"),
         );
         return { daemonId: raw.daemonId, pending: pending.slice(0, PENDING_LIMIT) };
       } catch {
@@ -100,8 +105,12 @@ export function browserInboxStorage(namespace: string): InboxStorage {
 export class NotificationInbox {
   private readonly api: InboxApi;
   private readonly storage: InboxStorage | null;
+  private readonly onSnapshot: ((inbox: InboxSnapshot) => void) | undefined;
   private readonly now: () => number;
   private readonly pollMs: number;
+  private readonly isPushed: () => boolean;
+  /** How far the list held here goes. */
+  private cursor: string | null = null;
   private readonly listeners = new Set<() => void>();
   private state: InboxSnapshotState;
   private refreshing: Promise<void> | null = null;
@@ -116,8 +125,10 @@ export class NotificationInbox {
   constructor(options: InboxOptions) {
     this.api = options.api;
     this.storage = options.storage ?? null;
+    this.onSnapshot = options.onSnapshot;
     this.now = options.now ?? Date.now;
     this.pollMs = options.pollMs ?? POLL_MS;
+    this.isPushed = options.isPushed ?? (() => false);
     const saved = this.storage?.load() ?? null;
     this.state = {
       phase: "idle",
@@ -186,15 +197,22 @@ export class NotificationInbox {
     if (!this.started || this.state.phase === "unauthorized" || document.visibilityState === "hidden") return;
     this.timer = window.setTimeout(() => {
       this.timer = null;
-      void this.refresh();
+      // An owed acknowledgement is sent again after each read.
+      if (this.state.phase !== "ready" || this.state.pending.size > 0 || !this.isPushed()) void this.refresh();
       this.schedule();
     }, this.pollMs);
   }
 
-  /** The daemon says the inbox changed (or the worker did): read it again. Coalesced. */
+  /** The worker says the inbox changed, or the daemon refused what this list told it: read it again. Coalesced. */
   invalidate(): void {
     if (this.state.phase === "unauthorized") return;
     void this.refresh();
+  }
+
+  /** The daemon says how far its inbox goes: read it when that is news here. */
+  changed(daemonId: unknown, cursor: unknown): void {
+    if (this.state.phase === "ready" && daemonId === this.state.daemonId && cursor === this.cursor) return;
+    this.invalidate();
   }
 
   refresh(): Promise<void> {
@@ -244,8 +262,10 @@ export class NotificationInbox {
         if (owed && withAckState(item, owed) !== item) pending.set(item.notificationId, owed);
       }
     }
+    this.cursor = snapshot.cursor;
     this.set({ phase: "ready", daemonId: snapshot.daemonId, items, pending });
     this.persist();
+    this.onSnapshot?.(snapshot);
     await this.readRole();
     for (const id of [...this.taps]) {
       if (items.some((item) => item.notificationId === id)) {
@@ -286,6 +306,11 @@ export class NotificationInbox {
     return this.acknowledge(ids, "dismissed");
   }
 
+  /** The work these exact ids tell of is approved, on every device. */
+  check(ids: readonly string[]): boolean {
+    return this.acknowledge(ids, "checked");
+  }
+
   /**
    * The user tapped this notification. It is read on its own, once its row is
    * known here, and nothing else is: a tap never speaks for the session.
@@ -302,8 +327,9 @@ export class NotificationInbox {
       const item = this.state.items.find((candidate) => candidate.notificationId === id);
       if (!item) continue;
       const owed = pending.get(id);
-      if (owed === "dismissed" || (owed === "read" && state === "read")) continue;
-      if (state === "read" ? item.read : item.dismissed) continue;
+      // Both of the others also mean read.
+      if (owed === state || (owed !== undefined && state === "read")) continue;
+      if (withAckState(item, state) === item) continue;
       if (pending.size >= PENDING_LIMIT) break;
       pending.set(id, state);
     }
@@ -332,7 +358,8 @@ export class NotificationInbox {
   private async sendNext(): Promise<boolean> {
     const { daemonId, canMutate, pending } = this.state;
     if (canMutate !== true || daemonId === null || pending.size === 0 || this.state.phase === "unauthorized") return false;
-    const state: InboxAckState = [...pending.values()].includes("dismissed") ? "dismissed" : "read";
+    const owed = new Set(pending.values());
+    const state: InboxAckState = owed.has("dismissed") ? "dismissed" : owed.has("checked") ? "checked" : "read";
     const ids = [...pending].filter(([, value]) => value === state).map(([id]) => id).slice(0, INBOX_ACK_BATCH);
     try {
       await this.api.ack({ daemonId, ids, state });

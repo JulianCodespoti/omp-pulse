@@ -18,18 +18,19 @@ import {TranscriptActionsContext} from ${source('app/parts/TurnNotices.tsx')};
 import {Notices} from ${source('app/Notices.tsx')};
 import {createOmpStore} from ${source('runtime/omp-store.ts')};
 import {createUserMessage} from ${source('domain/messages.ts')};
+import {tellChat} from ${JSON.stringify(resolve(root, 'web/test/support/transcript.mjs'))};
 import * as queue from ${source('runtime/offline-queue.ts')};
 const path='/synthetic/removal',namespace=queue.offlineQueueNamespaceForCredential('synthetic-removal');
 queue.setOfflineQueueNamespace(namespace);
 const store=createOmpStore();store.setState({sessionPath:path});
 const controller={getStore:()=>store};
 let entry;
-window.fixture={act,store,queue,namespace,createUserMessage,
+window.fixture={act,store,queue,namespace,createUserMessage,...tellChat(store),
  async seed(text='Hello') {
   await queue.enqueue({commandId:'failed-hello',sessionPath:path,text,images:[],namespace});
   await queue.update('failed-hello',{state:'failed',error:'agent_rejected: Agent is already processing.'},namespace);
   entry=await queue.getQueued('failed-hello',namespace);
-  store.getState().appendMessage(createUserMessage(text,'failed-hello',entry.createdAt));
+  window.fixture.send(createUserMessage(text,'failed-hello',entry.createdAt));
  },
  // The captured entry goes stale: the intent moved on after the row rendered.
  async moveOn() { await new Promise(resolve=>setTimeout(resolve,5));await queue.update('failed-hello',{error:'Changed.'},namespace); },
@@ -41,7 +42,7 @@ window.fixture={act,store,queue,namespace,createUserMessage,
   function Live(){return h(QueuedMessagesBar,{controller,pending:useEntries().filter(e=>e.sessionPath===path)});}
   function Turn(){const e=useEntries().find(x=>x.commandId==='failed-hello');const state=useSyncExternalStore(store.subscribe,store.getState,store.getState);
    const message=state.messages.find(m=>m.id==='local:failed-hello');
-   return e&&message?h(TranscriptActionsContext.Provider,{value:{switchModel(){},editPrompt(){},stopTurn:async()=>{},dropOptimisticEcho:id=>store.getState().dropOptimisticEcho(id)}},
+   return e&&message?h(TranscriptActionsContext.Provider,{value:{switchModel(){},editPrompt(){},stopTurn:async()=>{},dropOptimisticEcho:id=>store.getState().apply({type:'withdrawn',id:'local:'+id})}},
     h(ChatMessageRow,{message,animate:false,bindings:{},sessionPath:path,rowStatus:{pills:[e],refused:null},localPendingEntry:e,toolsLive:false,finalReply:false,latestThought:false})):null;}
   r.render(h('div',null,mode==='turn'?h(Turn):mode==='live'?h(Live):h(QueuedMessagesBar,{controller,pending:[entry]}),h(Notices)));return r;}};
 `);
@@ -72,7 +73,7 @@ const userRows = (f, text) => f.store.getState().messages.filter(message => mess
 
 test('removing a send drops its echo by command id, not by text', async t => {
   const f = await fixture(t);
-  f.f.store.getState().appendMessage(f.f.createUserMessage('Hello', 'other-send', Date.now()));
+  f.f.send(f.f.createUserMessage('Hello', 'other-send', Date.now()));
   assert.deepEqual(f.echoIds(), ['local:failed-hello', 'local:other-send']);
   await f.click('Discard');
   assert.equal(f.row(), null, 'the row hides at once');
@@ -88,8 +89,8 @@ test('a discarded failed send leaves no ghost echo to swallow the next identical
   await f.hidePage();
   assert.equal(await f.f.entry(), null);
   // The user sends the same words again; its canonical row arrives.
-  f.f.store.getState().appendMessage(f.f.createUserMessage('Hello', 'second-send', Date.now()));
-  f.f.store.getState().mergeMessages([canonical(f.f, 'Hello')]);
+  f.f.send(f.f.createUserMessage('Hello', 'second-send', Date.now()));
+  f.f.save([canonical(f.f, 'Hello')]);
   assert.equal(userRows(f.f, 'Hello').length, 1);
   assert.equal(userRows(f.f, 'Hello')[0].id, 'entry-1');
 });

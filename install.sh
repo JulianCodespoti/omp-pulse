@@ -125,4 +125,4 @@ if ! printf '%s\n' "$PATH" | tr ':' '\n' | grep -Fxq -- "$dest"; then
   echo "  echo 'export PATH=\"$dest:\$PATH\"' >> ~/.profile"
 fi
 echo
-echo "next step: run  omp-pulse setup  then  omp-pulse service install  (or omp-pulse serve)."
+echo "next step: run  omp-pulse setup"

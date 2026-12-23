@@ -2,24 +2,24 @@
 // Proof that the desktop link makes a desktop conversation fully live on the
 // phone, with the desktop omp as the only writer.
 //
-// A real `omp` stands in for the laptop: it loads the repo's extension, owns its
-// session, and is prompted over its own stdin exactly as if someone typed at
-// the terminal. The phone side is this script talking to the test daemon. It
+// A real `omp` in a terminal of its own stands in for the laptop: it loads the
+// repo's extension, owns its session, and is prompted by typing. (It used to run
+// `--mode rpc`, which the extension does not link, so every check here failed
+// for that alone.) The phone side is this script talking to the test daemon. It
 // asserts the whole loop the link exists for:
 //
 //   laptop turn  -> phone sees it token by token, tools included, and once;
 //   listing      -> the row says "bridged", and `activity` names the running tool;
-//   phone prompt -> the LAPTOP process runs it (receipt forwarded, its own stdout
-//                   shows the turn), and the reply streams back to the phone;
+//   phone prompt -> the LAPTOP process runs it (receipt forwarded, an observer
+//                   extension inside it sees the turn), and the reply streams back to the phone;
 //   phone Stop   -> the laptop's running turn ends within seconds;
 //   laptop dies  -> the row stops claiming a link and ownership is released.
 //
-// Runs under e2e/with-test-daemon.sh. Costs real model calls: run it alone.
+// Runs under e2e/with-test-daemon.sh. Uses the scripted model.
 // Exit code = number of failures.
-import { spawn } from "child_process";
 import { randomUUID } from "crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "fs";
-import { createInterface } from "readline";
+import { readFileSync, writeFileSync } from "fs";
+import { startDesktopOmp } from "../lib/desktop-omp.mjs";
 import { testModel } from "../lib/env.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
@@ -74,61 +74,30 @@ const listing = async () => {
 
 // ── The stand-in laptop ────────────────────────────────────────────────────
 // Its cwd and sessions live in the harness scratch dir; nothing real is touched.
-const cwd = `${TMP}/bridge-desktop`;
 const sessionDir = `${SESSIONS}/-bridge-desktop`;
-mkdirSync(cwd, { recursive: true });
-mkdirSync(sessionDir, { recursive: true });
-const extension = `${TMP}/omp-pulse-control.ts`;
-writeFileSync(
-  extension,
-  readFileSync(new URL("../../extensions/omp-pulse-control.ts", import.meta.url), "utf8").replace(
-    "__OMP_PULSE_STATE_DIR_JSON__",
-    JSON.stringify(STATE),
-  ),
-);
-for (const helper of ["pulse-queue.ts", "pulse-model-speed.ts"]) {
-  writeFileSync(`${TMP}/${helper}`, readFileSync(new URL(`../../extensions/${helper}`, import.meta.url), "utf8"));
-}
-const desktopEnv = { ...process.env, OMP_PULSE_STATE_DIR: STATE };
-delete desktopEnv.OMP_PULSE_CHILD;
 const want = await testModel();
-const desktop = spawn(
-  "omp",
-  ["--mode", "rpc", "--model", `${want.provider}/${want.id}`, "--no-extensions", "-e", extension, "--cwd", cwd, "--session-dir", sessionDir, "--no-title"],
-  { env: desktopEnv, stdio: ["pipe", "pipe", "pipe"] },
-);
-const desktopEvents = [];
-createInterface({ input: desktop.stdout }).on("line", (line) => {
-  try {
-    desktopEvents.push(JSON.parse(line));
-  } catch { }
-});
-desktop.stderr.on("data", () => { });
-const typeAtDesktop = (message) =>
-  desktop.stdin.write(`${JSON.stringify({ type: "prompt", message })}\n`);
-const desktopEnds = () => desktopEvents.filter((e) => e.type === "agent_end").length;
 const text = (m) =>
   (Array.isArray(m?.content) ? m.content : [])
     .map((c) => (typeof c?.text === "string" ? c.text : ""))
     .join("");
 
 let exitCode = 1;
+let desktop;
 try {
-  // The laptop says which conversation it has open; the daemon learns the
-  // same from the link's hello, and the listing check below proves it did.
-  desktop.stdin.write(JSON.stringify({ type: "get_state", id: "verify-test-model" }) + "\n");
-  const modelState = await until(() => desktopEvents.find(e => e.id === "verify-test-model"), 30_000);
-  if (modelState?.data?.model?.provider !== want.provider || modelState?.data?.model?.id !== want.id) throw new Error(`Refusing model-backed test without ${want.provider}/${want.id}`);
-  const sessionPath = modelState.data.sessionFile;
-  if (typeof sessionPath !== "string" || !sessionPath) throw new Error("the laptop reports no session file");
+  desktop = await startDesktopOmp({ tmp: TMP, stateDir: STATE, sessionDir, model: want });
+  const { sessionPath, cwd } = desktop, desktopEnds = desktop.ends, desktopEvents = desktop.events, typeAtDesktop = desktop.type;
 
   // First laptop turn materialises the session file.
-  typeAtDesktop("Reply with exactly: desk-one");
+  await typeAtDesktop("Reply with exactly: desk-one");
   await until(() => desktopEnds() >= 1, 120_000);
 
   const row = await until(async () => (await listing()).find((s) => s.path === sessionPath && s.bridge), 20_000);
-  check("the listing marks the laptop conversation as bridged", Boolean(row), sessionPath);
+  check("the listing marks the laptop conversation as bridged", Boolean(row), `${sessionPath} ${desktop.screen()}`);
+  if (!row) throw new Error("nothing else here can work without the link");
   check("a bridged row advertises stream and control", row?.capabilities?.stream && row?.capabilities?.control);
+  // The repo's file, loaded as it is, carries no build id: to the daemon it is
+  // not the extension it installs.
+  check("the listing says this omp runs another build of the extension", row?.linkOutdated === true);
 
   // ── Phone sockets ────────────────────────────────────────────────────────
   const frames = [];
@@ -176,7 +145,7 @@ try {
 
   // ── Laptop turn with a tool, observed from the phone ─────────────────────
   frames.length = 0;
-  typeAtDesktop("Use the bash tool to run `sleep 2; echo desk-two-ok`. Then reply with exactly: desk-two");
+  await typeAtDesktop("Use the bash tool to run `sleep 2; echo desk-two-ok`. Then reply with exactly: desk-two");
   await until(() => desktopEnds() >= 2, 150_000);
   await sleep(800);
   const lifecycle = () =>
@@ -215,7 +184,7 @@ try {
     sent.text.slice(0, 300),
   );
   await until(() => desktopEnds() > before, 120_000);
-  const ranOnDesktop = desktopEvents.some(
+  const ranOnDesktop = desktopEvents().some(
     (e) => e.type === "message_start" && e.message?.role === "user" && text(e.message).includes("phone-three"),
   );
   check("the laptop's own omp ran the phone's prompt", ranOnDesktop);
@@ -228,7 +197,7 @@ try {
   // ── Phone Stop ────────────────────────────────────────────────────────────
   frames.length = 0;
   const beforeStop = desktopEnds();
-  typeAtDesktop("Use the bash tool to run `sleep 90`, then reply with exactly: too-late");
+  await typeAtDesktop("Use the bash tool to run `sleep 90`, then reply with exactly: too-late");
   const toolRunning = await until(() => eventsOf("tool_execution_start").length > 0, 90_000);
   check("a long laptop tool run is visible before stopping", Boolean(toolRunning));
   const t0 = Date.now();
@@ -251,7 +220,7 @@ try {
   // The phone misses agent_end (a daemon restart drops every socket); its
   // reconnect bundle must say the turn is over, or it shows Running forever.
   const afterMissed = desktopEnds();
-  typeAtDesktop("Reply with exactly: while-away");
+  await typeAtDesktop("Reply with exactly: while-away");
   await until(() => eventsOf("agent_start").length > 1 || frames.some((f) => f.type === "event" && f.event?.type === "message_update"), 60_000);
   sock.close();
   await until(() => desktopEnds() > afterMissed, 120_000);
@@ -291,7 +260,7 @@ try {
   sock.close();
   sseAbort.abort();
   await sseReader;
-  desktop.kill("SIGKILL");
+  process.kill(desktop.pid, "SIGKILL");
   const gone = await until(async () => {
     const r = (await listing()).find((s) => s.path === sessionPath);
     return r && !r.bridge ? r : null;
@@ -318,7 +287,7 @@ try {
   failures += 1;
   exitCode = failures;
 } finally {
-  if (desktop.exitCode === null) desktop.kill("SIGKILL");
+  desktop?.stop();
 }
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);
 process.exit(exitCode === 0 ? 0 : 1);

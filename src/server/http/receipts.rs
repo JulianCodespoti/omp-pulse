@@ -182,8 +182,8 @@ pub(super) async fn watch_child_receipt(
     ledger: Arc<CommandLedger>,
     mut events: tokio::sync::broadcast::Receiver<crate::types::ChildEvent>,
     command_id: String,
-    session: String,
-    expected_source: crate::authority::session_state::SourceIdentity,
+    mut session: String,
+    mut expected_source: crate::authority::session_state::SourceIdentity,
     session_states: Arc<crate::authority::session_state::SessionStateRegistry>,
 ) {
     // An accepted turn may legitimately run for hours (agent work on a phone
@@ -234,12 +234,23 @@ pub(super) async fn watch_child_receipt(
                     }
                 };
                 let (event_session, event) = match event {
+                    // The same turn goes on in a copy of the chat, and ends there.
+                    crate::types::ChildEvent::Continued { session: original, file, writer: Some(writer), .. }
+                        if original == session
+                            && writer.kind == expected_source.kind
+                            && writer.source_id == expected_source.source_id =>
+                    {
+                        session = file;
+                        expected_source = writer;
+                        continue;
+                    }
                     crate::types::ChildEvent::Event { session, event, source: Some(source) }
                         if source.identity == expected_source => (session, event),
                     crate::types::ChildEvent::Exited { session: notice_session, message, source: Some(source) }
-                        if source.identity == expected_source
-                            && notice_session == session
-                            && receipt_source_is_current(&session_states, &session, &expected_source) =>
+                        // Its own process by name, so it need not still be the
+                        // chat's: the router hears of the exit on its own and may
+                        // have retired it already.
+                        if source.identity == expected_source && notice_session == session =>
                     {
                         // The agent process exited (or was restarted) after it
                         // took this prompt: delivered, turn interrupted.
@@ -277,7 +288,8 @@ pub(super) async fn watch_child_receipt(
                 // outcome. `sessionSettled` describes the SESSION, not this
                 // prompt: omp reports a prompt when the agent yields its work
                 // and `session_settled` follows only once background jobs drain.
-                if typ == "prompt_result" {
+                // `prompt_settled` is one that ended no run (`child/monitor.rs`).
+                if matches!(typ, "prompt_result" | "prompt_settled") {
                     if event.get("agentInvoked").and_then(Value::as_bool) == Some(false) {
                         settle_received(&ledger, &command_id, None);
                         return;
@@ -356,6 +368,129 @@ pub(super) async fn watch_child_receipt(
 mod tests {
     use super::*;
 
+    /// omp moved the running turn to a copy of the chat. Its end is reported
+    /// under the copy, and the message sent to the original is done.
+    #[tokio::test]
+    async fn a_receipt_follows_its_turn_to_a_copy_of_the_chat() {
+        use crate::types::ChildEvent;
+        let root = crate::paths::testenv::scratch("receipt-copy");
+        let ledger = Arc::new(CommandLedger::open(&root).unwrap());
+        ledger.submit("mine", "/s/a.jsonl", "fingerprint").unwrap();
+        ledger
+            .update("mine", ReceiptState::Received, None, None)
+            .unwrap();
+        let writer = |binding_epoch| crate::authority::session_state::SourceIdentity {
+            kind: crate::authority::session_state::SourceKind::Child,
+            source_id: 1,
+            binding_epoch,
+            pid: Some(123),
+            process_start: Some(1),
+        };
+        let (tx, rx) = tokio::sync::broadcast::channel(16);
+        tx.send(ChildEvent::Continued {
+            session: "/s/a.jsonl".to_owned(),
+            file: "/s/b.jsonl".to_owned(),
+            writer: Some(writer(2)),
+            moved: false,
+        })
+        .unwrap();
+        tx.send(ChildEvent::Event {
+            session: "/s/b.jsonl".to_owned(),
+            event: json!({"type": "prompt_result", "commandId": "mine", "status": "completed"}),
+            source: Some(crate::authority::session_state::SourceStamp {
+                identity: writer(2),
+                sequence: 9,
+            }),
+        })
+        .unwrap();
+        let watched = watch_child_receipt(
+            Arc::clone(&ledger),
+            rx,
+            "mine".to_owned(),
+            "/s/a.jsonl".to_owned(),
+            writer(1),
+            Arc::default(),
+        );
+        tokio::time::timeout(Duration::from_secs(2), watched)
+            .await
+            .expect("the turn's end settles the receipt");
+        let receipt = ledger.get("mine").unwrap().unwrap();
+        assert!(matches!(receipt.state, ReceiptState::Completed));
+        assert_eq!(receipt.session_path, "/s/a.jsonl");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The states of one chat whose current writer is `source`.
+    fn states_of(
+        source: &crate::authority::session_state::SourceIdentity,
+    ) -> Arc<crate::authority::session_state::SessionStateRegistry> {
+        let states = Arc::new(crate::authority::session_state::SessionStateRegistry::default());
+        states.project(
+            "/isolated/session.jsonl",
+            crate::authority::session_state::Seed {
+                owner: source.wire_owner(),
+                turn: crate::authority::session_state::Turn::Unknown,
+                confidence: crate::authority::session_state::Confidence::Confirmed,
+                connection: crate::authority::session_state::Connection::Connected,
+                activity: None,
+                active_agents: 0,
+                capabilities: crate::authority::session_state::Capabilities::default(),
+                source: Some(source.clone()),
+                sequence: 0,
+            },
+        );
+        states
+    }
+
+    /// Each watcher and the router hear of the exit on their own. The router may be first.
+    #[tokio::test]
+    async fn an_agent_that_died_settles_its_message_also_when_the_chat_has_let_go_of_it() {
+        let root = crate::paths::testenv::scratch("receipt-exit");
+        let ledger = Arc::new(CommandLedger::open(&root).unwrap());
+        let session = "/isolated/session.jsonl";
+        ledger.submit("mine", session, "fingerprint").unwrap();
+        ledger
+            .update("mine", ReceiptState::Received, None, None)
+            .unwrap();
+        let source = crate::authority::session_state::SourceIdentity {
+            kind: crate::authority::session_state::SourceKind::Child,
+            source_id: 1,
+            binding_epoch: 1,
+            pid: Some(123),
+            process_start: Some(1),
+        };
+        let states = states_of(&source);
+        states.retire_source(session, &source);
+        let (tx, rx) = tokio::sync::broadcast::channel(16);
+        tx.send(crate::types::ChildEvent::Exited {
+            session: session.to_owned(),
+            message: "agent process exited".to_owned(),
+            source: Some(crate::authority::session_state::SourceStamp {
+                identity: source.clone(),
+                sequence: 1,
+            }),
+        })
+        .unwrap();
+        let watched = watch_child_receipt(
+            Arc::clone(&ledger),
+            rx,
+            "mine".to_owned(),
+            session.to_owned(),
+            source,
+            states,
+        );
+        tokio::time::timeout(Duration::from_secs(2), watched)
+            .await
+            .expect("the exit settles the receipt");
+        let receipt = ledger.get("mine").unwrap().unwrap();
+        assert!(matches!(receipt.state, ReceiptState::Completed));
+        assert_eq!(
+            receipt.code.as_deref(),
+            Some(crate::authority::command_ledger::AGENT_INTERRUPTED)
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     async fn receipt_after(events: &[Value]) -> crate::authority::command_ledger::CommandReceipt {
         let root = std::env::temp_dir().join(format!(
             "pulse-receipt-events-{}-{}",
@@ -399,25 +534,7 @@ mod tests {
                 "mine".to_owned(),
                 "/isolated/session.jsonl".to_owned(),
                 source.clone(),
-                {
-                    let registry =
-                        Arc::new(crate::authority::session_state::SessionStateRegistry::default());
-                    registry.project(
-                        "/isolated/session.jsonl",
-                        crate::authority::session_state::Seed {
-                            owner: source.wire_owner(),
-                            turn: crate::authority::session_state::Turn::Unknown,
-                            confidence: crate::authority::session_state::Confidence::Confirmed,
-                            connection: crate::authority::session_state::Connection::Connected,
-                            activity: None,
-                            active_agents: 0,
-                            capabilities: crate::authority::session_state::Capabilities::default(),
-                            source: Some(source),
-                            sequence: 0,
-                        },
-                    );
-                    registry
-                },
+                states_of(&source),
             ),
         )
         .await
@@ -428,7 +545,6 @@ mod tests {
     }
     #[test]
     fn receipt_source_fence_rejects_retired_binding() {
-        let registry = crate::authority::session_state::SessionStateRegistry::default();
         let source = crate::authority::session_state::SourceIdentity {
             kind: crate::authority::session_state::SourceKind::Child,
             source_id: 4,
@@ -436,20 +552,7 @@ mod tests {
             pid: Some(234),
             process_start: Some(5),
         };
-        registry.project(
-            "/isolated/session.jsonl",
-            crate::authority::session_state::Seed {
-                owner: source.wire_owner(),
-                turn: crate::authority::session_state::Turn::Unknown,
-                confidence: crate::authority::session_state::Confidence::Confirmed,
-                connection: crate::authority::session_state::Connection::Connected,
-                activity: None,
-                active_agents: 0,
-                capabilities: crate::authority::session_state::Capabilities::default(),
-                source: Some(source.clone()),
-                sequence: 1,
-            },
-        );
+        let registry = states_of(&source);
         assert!(receipt_source_is_current(
             &registry,
             "/isolated/session.jsonl",
@@ -554,21 +657,7 @@ mod tests {
             pid: Some(123),
             process_start: Some(1),
         };
-        let registry = Arc::new(crate::authority::session_state::SessionStateRegistry::default());
-        registry.project(
-            "/isolated/session.jsonl",
-            crate::authority::session_state::Seed {
-                owner: source.wire_owner(),
-                turn: crate::authority::session_state::Turn::Unknown,
-                confidence: crate::authority::session_state::Confidence::Confirmed,
-                connection: crate::authority::session_state::Connection::Connected,
-                activity: None,
-                active_agents: 0,
-                capabilities: crate::authority::session_state::Capabilities::default(),
-                source: Some(source.clone()),
-                sequence: 0,
-            },
-        );
+        let registry = states_of(&source);
         let (tx, rx) = tokio::sync::broadcast::channel(16);
         let watcher = tokio::spawn(watch_child_receipt(
             Arc::clone(&ledger),

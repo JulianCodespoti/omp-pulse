@@ -3,10 +3,9 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {resolve} from 'node:path';
 import {bundleDomFixture,createDomFixture,root} from './support/react-dom.mjs';
+import {layOut} from './support/transcript-layout.mjs';
 
-// Real React, real TranscriptViewport, real Conversation. Layout is stubbed:
-// jsdom has none, so geometry is a model, not browser evidence. Real touch and
-// scroll-anchoring behaviour still needs a Chromium pass.
+// Real React, real TranscriptViewport, real Conversation over a model of layout.
 const require=createRequire(resolve(root,'web/package.json'));
 const reactPath=JSON.stringify(require.resolve('react'));
 const domPath=JSON.stringify(require.resolve('react-dom/client'));
@@ -21,87 +20,81 @@ const conversationCode=await bundleDomFixture(`
  function Row(){
   const [open,setOpen]=useState(false);
   return h('div',null,
-   h('button',{type:'button','data-testid':'row',['aria-expanded']:open,onClick:()=>{setOpen(v=>!v);window.onToggle?.()}},'row'),
-   open?h('div',{'data-testid':'panel'},'detail'):null);
+   h('button',{type:'button','data-testid':'row','data-h':40,['aria-expanded']:open,onClick:()=>{setOpen(v=>!v);window.onToggle?.()}},'row'),
+   open?h('div',{'data-testid':'panel','data-h':200},'detail'):null);
  }
- window.fixture={act,viewport:()=>viewport,mount:()=>{
+ window.fixture={act,viewport:()=>viewport,mount:({above,below})=>{
   const r=createRoot(document.getElementById('root'));
-  r.render(h(Conversation,null,h(ConversationContent,{scrollClassName:'chat-scroll'},h(Row),h(Probe))));
+  r.render(h(Conversation,null,h(ConversationContent,{scrollClassName:'chat-scroll'},h('div',{'data-testid':'above','data-h':above}),h(Row),h('div',{'data-h':below}),h(Probe))));
   return r;
  }};
 `);
 
-// A reader at scrollTop=200 sees the row at viewport y=100. layoutGrowsAbove is
-// growth ABOVE the row (a late image, Shiki, a streaming block) that the browser
-// does not compensate: it moves the row and the scroll height without moving scrollTop.
-async function conversation(t,{scrollTop=200}={}){
-  const dom=createDomFixture(conversationCode),w=dom.window,{act}=w.fixture;
-  let r;await act(async()=>{r=w.fixture.mount()});
-  const scroller=w.document.querySelector('.chat-scroll');
-  let shift=0;
-  Object.defineProperties(scroller,{scrollHeight:{get:()=>2000+shift},clientHeight:{value:600}});
-  scroller.scrollTop=scrollTop;
+// The row starts 100 px down a 600 px screen, with a late picture or a streaming block somewhere above it.
+async function conversation(t,{above=300,below=1660,scrolled=200}={}){
+  const dom=createDomFixture(conversationCode),w=dom.window,{act}=w.fixture,layout=layOut(w);
+  let r;await act(async()=>{r=w.fixture.mount({above,below})});
+  await layout.frame();
+  if(scrolled!==null)await layout.scrollTo(scrolled);
   const row=w.document.querySelector('[data-testid="row"]');
-  row.getBoundingClientRect=()=>({top:300+shift-scroller.scrollTop});
   t.after(async()=>{try{await act(async()=>r.unmount());assert.deepEqual(dom.blocked,[])}finally{dom.close()}});
-  const frames=ms=>new Promise(done=>w.setTimeout(done,ms));
-  return{w,act,scroller,row,frames,viewport:()=>w.fixture.viewport(),
-    layoutGrowsAbove(px,afterMs=0){if(afterMs>0)w.setTimeout(()=>{shift+=px},afterMs);else shift+=px},
-    async scrollUp(){await act(async()=>w.fixture.viewport().release('reader'))},
-    top:()=>row.getBoundingClientRect().top};
+  return{w,act,layout,row,viewport:()=>w.fixture.viewport(),panel:()=>w.document.querySelector('[data-testid="panel"]')!==null,
+    grows(px){const element=w.document.querySelector('[data-testid="above"]');element.dataset.h=Number(element.dataset.h)+px},
+    tap:()=>act(async()=>row.click()),
+    top:()=>layout.at(row)};
 }
 
 test('toggling a row while scrolled up keeps it where the reader tapped it',async t=>{
   const f=await conversation(t);
-  await f.scrollUp();
   assert.equal(f.top(),100);
   // The panel mounts and layout above moves with it; more settles a few frames later.
-  f.w.onToggle=()=>{f.layoutGrowsAbove(120);f.layoutGrowsAbove(30,20)};
-  await f.act(async()=>{f.row.click();await f.frames(200)});
-  assert.equal(f.w.document.querySelector('[data-testid="panel"]')!==null,true);
+  f.w.onToggle=()=>f.grows(120);
+  await f.tap();
+  await f.layout.frame();
+  assert.equal(f.panel(),true);
   assert.equal(f.top(),100,'row must stay at its viewport position');
-  assert.equal(f.scroller.scrollTop,350);
+  f.grows(30);
+  await f.layout.frames(200);
+  assert.equal(f.top(),100);
+  assert.equal(f.layout.top,350);
 });
 
 test('collapsing keeps the row in place too',async t=>{
   const f=await conversation(t);
-  await f.scrollUp();
-  await f.act(async()=>f.row.click());
-  assert.ok(f.w.document.querySelector('[data-testid="panel"]'));
-  f.w.onToggle=()=>f.layoutGrowsAbove(-80);
-  await f.act(async()=>{f.row.click();await f.frames(100)});
-  assert.equal(f.w.document.querySelector('[data-testid="panel"]') === null, true);
+  await f.tap();
+  await f.layout.frame();
+  assert.equal(f.panel(),true);
+  f.w.onToggle=()=>f.grows(-80);
+  await f.tap();
+  await f.layout.frame();
+  assert.equal(f.panel(),false);
   assert.equal(f.top(),100);
 });
 
-test('at the end toggling a disclosure releases follow and keeps the trigger pinned under the thumb',async t=>{
-  const f=await conversation(t,{scrollTop:1399});
-  assert.equal(f.viewport().isFollowing(),true);
-  const before=f.top();
-  f.w.onToggle=()=>f.layoutGrowsAbove(120,10);
-  await f.act(async()=>{f.row.click();await f.frames(100)});
-  assert.equal(f.viewport().isFollowing(),false,'follow released so expanding opens downward instead of flinging the button up');
-  assert.equal(f.top(),before,'tapped button stays pinned at the same viewport offset');
-});
-
-test('within 70 px of the end toggling a disclosure also keeps the trigger pinned under the thumb',async t=>{
-  const f=await conversation(t,{scrollTop:1399});
-  await f.scrollUp();
-  assert.equal(f.viewport().isFollowing(),false);
-  assert.equal(f.viewport().distanceFromBottom(),1);
-  const before=f.top();
-  f.w.onToggle=()=>f.layoutGrowsAbove(120,10);
-  await f.act(async()=>{f.row.click();await f.frames(100)});
-  assert.equal(f.top(),before,'tapped button stays pinned even near the bottom');
-});
+// What opens fits above the composer, so there is no reason to move anything.
+for(const [where,scrolled] of [['at the end',null],['a little above the end',1440]]){
+  test(`${where}, toggling a disclosure keeps the trigger pinned under the thumb`,async t=>{
+    const f=await conversation(t,{above:1660,below:400,scrolled});
+    assert.equal(f.viewport().isFollowing(),scrolled===null);
+    const before=f.top();
+    await f.tap();
+    f.grows(120);
+    await f.layout.frame();
+    assert.equal(f.viewport().isFollowing(),false,'expanding opens downward instead of flinging the button up');
+    assert.equal(f.top(),before,'tapped button stays pinned at the same viewport offset');
+    await f.layout.frames(700);
+    assert.equal(f.top(),before);
+  });
+}
 
 test('the reader scrolling takes the position back from the hold',async t=>{
   const f=await conversation(t);
-  await f.scrollUp();
-  await f.act(async()=>{f.row.click();f.w.document.dispatchEvent(new f.w.Event('wheel',{bubbles:true}))});
-  f.layoutGrowsAbove(120);
-  await f.act(async()=>{await f.frames(100)});
-  assert.equal(f.scroller.scrollTop,200,'a hold must never fight a reader who is scrolling');
+  await f.tap();
+  await f.layout.scrollTo(f.layout.top-60);
+  assert.equal(f.top(),160);
+  f.grows(120);
+  await f.layout.frames(100);
+  assert.equal(f.top(),160,'a hold must never fight a reader who is scrolling');
 });
 
 const pillCode=await bundleDomFixture(`
@@ -122,7 +115,7 @@ const pillCode=await bundleDomFixture(`
   window.render();return r;
  }};
 `,[{name:'synthetic-scroll-context',resolveId:id=>id==='@/components/ai-elements/transcript-viewport'?'\0viewport':id==='@/components/ai-elements/navigation-ownership'?'\0ownership':null,
- load:id=>id==='\0viewport'?'export const NEAR_BOTTOM_PX=70;export const useTranscriptViewport=()=>({following:window.atBottom,nearBottom:window.atBottom,follow:async()=>true,release(){},scrollTo(){},hold(el){window.landed=el.dataset.entryId;return{done:Promise.resolve()}},scrollRef:{get current(){return window.scroller}}})':id==='\0ownership'?'const isActive=()=>false,setActive=()=>{};export const useNavigationOwnership=()=>({isActive,setActive})':null}]);
+ load:id=>id==='\0viewport'?'export const NEAR_BOTTOM_PX=70;export const useTranscriptViewport=()=>({following:window.atBottom,nearBottom:window.atBottom,follow:async()=>true,release(){},hold(el){window.landed=el.dataset.entryId;return{done:Promise.resolve()}},scrollRef:{get current(){return window.scroller}}})':id==='\0ownership'?'const isActive=()=>false,setActive=()=>{};export const useNavigationOwnership=()=>({isActive,setActive})':null}]);
 
 async function pill(t){
   const dom=createDomFixture(pillCode),w=dom.window,{act}=w.fixture;

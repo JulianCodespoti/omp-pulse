@@ -23,6 +23,7 @@ import { pendingQuickQuestion, summarizeRun, type PendingAsk } from "../parts/ru
 import { toolKind } from "../parts/tools/describe";
 import { shortModel } from "../session-format";
 import { thinkingLabel } from "./ModelPill";
+import type { StepFold } from "./step-folds";
 
 // The transcript's `Switched to …` divider names models exactly as the composer's chip does.
 export const TIMELINE_NAMES = { model: shortModel, thinking: thinkingLabel };
@@ -35,7 +36,13 @@ export interface TurnSummary {
   error: boolean;
   /** The turn's final prose reply, which Copy and ⋯ act on. */
   reply: UiMessage | null;
+  /** Its assistant messages, for what it checked and made. */
+  turn: readonly UiMessage[];
+  /** The user's message is above them. Otherwise earlier ones can be missing: a long turn is read page by page. */
+  whole: boolean;
 }
+
+const NO_TURN: readonly UiMessage[] = [];
 
 /**
  * Group the timeline into turns (a user message up to the next one) and key
@@ -48,6 +55,9 @@ export function summarizeTurns(timeline: readonly TimelineItem[]): Map<number, T
   let lastIndex = -1;
   let last: UiMessage | null = null;
   let reply: UiMessage | null = null;
+  // An `edits` item repeats messages its run already gave.
+  let turn = new Set<UiMessage>();
+  let whole = false;
   const close = (): void => {
     if (lastIndex < 0 || !last) return;
     const ended = (last.completedAt ?? last.createdAt)?.getTime();
@@ -57,6 +67,8 @@ export function summarizeTurns(timeline: readonly TimelineItem[]): Map<number, T
       stopped: last.stopReason === "aborted",
       error: last.stopReason === "error" || !!last.errorMessage,
       reply,
+      turn: [...turn],
+      whole,
     });
   };
   timeline.forEach((item, index) => {
@@ -67,13 +79,18 @@ export function summarizeTurns(timeline: readonly TimelineItem[]): Map<number, T
       lastIndex = -1;
       last = null;
       reply = null;
+      turn = new Set();
+      whole = true;
       return;
     }
     const messages = item.kind === "message" ? [item.message] : item.kind === "run" || item.kind === "edits" ? item.messages : null;
     if (!messages || messages.length === 0) return;
     lastIndex = index;
     last = messages.at(-1)!;
-    for (const message of messages) if (hasReplyActions(message)) reply = message;
+    for (const message of messages) {
+      if (hasReplyActions(message)) reply = message;
+      turn.add(message);
+    }
   });
   close();
   return out;
@@ -186,7 +203,7 @@ function stretchSummary(items: readonly WorkItem[], endedAt: number | undefined)
   }
   const end = endedAt ?? lastEnd;
   return startedAt !== undefined && end !== undefined && end > startedAt
-    ? { startedAt, endedAt: end, stopped: false, error: false, reply: null }
+    ? { startedAt, endedAt: end, stopped: false, error: false, reply: null, turn: NO_TURN, whole: false }
     : undefined;
 }
 
@@ -403,84 +420,6 @@ export function foldTurnWork(timeline: readonly TimelineItem[], summaries: Reado
   return { folded, workHidden, steps, preSteps, worked };
 }
 
-/** A turn with more narrated steps than this folds the older ones into one line. */
-export const FOLD_STEPS_AFTER = 6;
-/** The newest narrated steps a folded turn keeps in view (its final reply is always one of them). */
-export const KEEP_STEPS = 3;
-
-export interface StepFold {
-  /** Stable while the turn grows: the first folded item's own identity. */
-  key: string;
-  /** Narrated steps behind the line. */
-  count: number;
-  open: boolean;
-}
-
-export interface StepFolds {
-  /** Where each line is drawn: the first item of the folded stretch. */
-  starts: Map<number, StepFold>;
-  /** Rows that are not drawn: a closed fold's whole stretch, its first item included. */
-  hidden: Set<number>;
-}
-
-const isNarration = (item: TimelineItem): boolean =>
-  item.kind === "message" && item.message.role === "assistant" && item.message.text.trim() !== "";
-const isStepItem = (item: TimelineItem): boolean =>
-  item.kind === "run" || (item.kind === "message" && item.message.role === "assistant");
-
-/**
- * An agent that narrates every step leaves a sentence and a "Worked for 1s" line per step, and a dozen of
- * them push everything that matters off the screen. A turn with more than `after` narrated steps keeps its
- * newest `keep` and folds the older ones behind one line ("9 earlier steps"), as it goes: the line counts up
- * as steps arrive and the rows it replaces leave from above the reader's place. A tap opens them in place.
- * Only steps fold; a marker, a retry or the turn's edit summary stays where it is and ends the stretch.
- */
-export function planStepFolds(
-  timeline: readonly TimelineItem[],
-  open: ReadonlySet<string>,
-  after = FOLD_STEPS_AFTER,
-  keep = KEEP_STEPS,
-): StepFolds {
-  const starts = new Map<number, StepFold>();
-  const hidden = new Set<number>();
-  let from = 0;
-  const fold = (start: number, end: number): void => {
-    const narrated: number[] = [];
-    for (let i = start; i < end; i++) if (isNarration(timeline[i]!)) narrated.push(i);
-    if (narrated.length <= after) return;
-    const firstKept = narrated[narrated.length - keep]!;
-    // The stretch to fold: the steps before the first one kept, up to anything that is not a step.
-    let stretchStart = start;
-    let stretchCount = 0;
-    for (let i = start; i < firstKept; i++) {
-      const item = timeline[i]!;
-      if (!isStepItem(item)) {
-        if (stretchCount >= 2) emit(stretchStart, i, stretchCount);
-        stretchStart = i + 1;
-        stretchCount = 0;
-      } else if (isNarration(item)) {
-        stretchCount++;
-      }
-    }
-    if (stretchCount >= 2) emit(stretchStart, firstKept, stretchCount);
-  };
-  const emit = (start: number, end: number, count: number): void => {
-    const first = timeline[start]!;
-    const key = `fold:${first.kind === "message" ? slotOf(first.message) : "key" in first ? first.key : String(start)}`;
-    const isOpen = open.has(key);
-    starts.set(start, { key, count, open: isOpen });
-    if (!isOpen) for (let i = start; i < end; i++) hidden.add(i);
-  };
-  for (let i = 0; i <= timeline.length; i++) {
-    const item = timeline[i];
-    if (i === timeline.length || (item!.kind === "message" && item!.message.role === "user")) {
-      fold(from, i);
-      from = i + 1;
-    }
-  }
-  return { starts, hidden };
-}
-
 /** The line a fold leaves in the flow. */
 export function FoldedSteps({ fold, onToggle }: { fold: StepFold; onToggle: (key: string) => void }) {
   return (
@@ -595,6 +534,10 @@ export const ChatMessageRow = memo(
     // already on screen, so fading it up again flashed the whole reply. Decided once, at mount: the
     // record expires, and a class that appeared later would start the entrance then.
     const [continuesStream] = useState(() => !isUser && hasStreamed(message.text));
+    // Not taken back once a row has been laid out for being new. It leaves the newest rows in the commit that adds the next
+    // message, and the browser decides then and there whether it is near the screen. When the window dropped rows at the top
+    // in that commit, it was not, until the position was put right: the message being read was blank for a frame.
+    const [laidOut] = useState(animate || nearTail === true);
     const info = useBubbleInfo();
     const turn = (undoable?: UndoableDiscard) => (
       <Message
@@ -608,7 +551,7 @@ export const ChatMessageRow = memo(
           // reply was a 440px block for a frame or two, the transcript below it
           // jumping down and back, and the follow scroll chasing both. A row that
           // has arrived is laid out, and `auto` then remembers its real height.
-          !(animate || nearTail) && "[content-visibility:auto]",
+          !(animate || nearTail || laidOut) && "[content-visibility:auto]",
           // Entrance is reserved for turns that ARRIVE at the live edge.
           // Animating on every mount broke history paging: a prepended page
           // mounts 50 rows at opacity 0, and scroll anchoring skips invisible

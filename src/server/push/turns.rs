@@ -1,13 +1,7 @@
-//! Per-session turn bookkeeping for the agent-finished notification: the last
-//! assistant text, and whether the turn was aborted or failed.
+//! What a finished turn says on a lock screen: the agent's reply as one plain
+//! line.
 
 use super::*;
-
-/// The last clean assistant reply per session, remembered at `message_end` and
-/// consumed by the `agent_end` that follows.
-pub static LAST_ASSISTANT_TEXT: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, String>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
 /// Flatten an assistant message's content to a single short line.
 /// Strips markdown so the notification shade (plain BigTextStyle/MessagingStyle)
@@ -172,163 +166,10 @@ pub fn strip_notify_markup(s: &str) -> String {
     joined.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-pub fn note_assistant_text(session: &str, text: String) {
-    if let Ok(mut g) = LAST_ASSISTANT_TEXT.lock() {
-        g.insert(session.to_string(), text);
-    }
-}
-
-pub fn take_assistant_text(session: &str) -> Option<String> {
-    LAST_ASSISTANT_TEXT.lock().ok()?.remove(session)
-}
-
-/// The owner and prompt command whose turn was explicitly aborted. The marker
-/// is set by the owner's `message_end` disposition and consumed at its terminal
-/// `agent_end`; it cannot suppress a later owner or prompt.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct AbortedTurn {
-    owner: Option<crate::authority::session_state::SourceIdentity>,
-    command_id: Option<String>,
-}
-
-static ABORTED_TURNS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, AbortedTurn>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-
-pub fn note_turn_aborted(
-    session: &str,
-    owner: Option<&crate::authority::session_state::SourceIdentity>,
-    command_id: Option<&str>,
-) {
-    if let Ok(mut turns) = ABORTED_TURNS.lock() {
-        turns.insert(
-            session.to_owned(),
-            AbortedTurn {
-                owner: owner.cloned(),
-                command_id: command_id.map(str::to_owned),
-            },
-        );
-    }
-}
-
-/// A fresh start supersedes any disposition whose terminal event was lost.
-pub fn clear_turn_aborted(session: &str) {
-    if let Ok(mut turns) = ABORTED_TURNS.lock() {
-        turns.remove(session);
-    }
-}
-
-pub fn take_turn_aborted(
-    session: &str,
-    owner: Option<&crate::authority::session_state::SourceIdentity>,
-    command_id: Option<&str>,
-) -> bool {
-    let Ok(mut turns) = ABORTED_TURNS.lock() else {
-        return false;
-    };
-    let Some(turn) = turns.get(session) else {
-        return false;
-    };
-    if turn.owner.as_ref() != owner || turn.command_id.as_deref() != command_id {
-        return false;
-    }
-    turns.remove(session);
-    true
-}
-/// Whether a terminal agent event belongs to an explicitly aborted turn.
-/// The marker is consumed only by its exact owner/command; `stopReason` is
-/// authoritative when the terminal event itself carries the disposition.
-pub fn turn_was_aborted(
-    session: &str,
-    owner: Option<&crate::authority::session_state::SourceIdentity>,
-    command_id: Option<&str>,
-    stop_reason: Option<&str>,
-) -> bool {
-    take_turn_aborted(session, owner, command_id) || stop_reason == Some("aborted")
-}
-
-pub const TURN_FAILED_STALENESS: std::time::Duration = std::time::Duration::from_secs(120);
-pub static LAST_TURN_FAILED: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-pub fn note_turn_failed(session: &str) {
-    if let Ok(mut g) = LAST_TURN_FAILED.lock() {
-        g.insert(session.to_string(), std::time::Instant::now());
-    }
-}
-pub fn clear_turn_failed(session: &str) {
-    if let Ok(mut g) = LAST_TURN_FAILED.lock() {
-        g.remove(session);
-    }
-}
-pub fn take_turn_failed(session: &str) -> bool {
-    let mut g = match LAST_TURN_FAILED.lock() {
-        Ok(g) => g,
-        Err(_) => return false,
-    };
-    match g.remove(session) {
-        Some(t) => t.elapsed() < TURN_FAILED_STALENESS,
-        None => false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::server::push;
-
-    #[test]
-    fn aborted_stop_reason_suppresses_but_normal_reason_does_not() {
-        let session = "aborted-stop-reason-regression";
-        assert!(turn_was_aborted(session, None, None, Some("aborted")));
-        assert!(!turn_was_aborted(session, None, None, Some("end_turn")));
-    }
-
-    #[test]
-    fn aborted_completion_is_scoped_to_owner_and_command_then_cleared() {
-        let session = "aborted-policy-regression";
-        let owner = crate::authority::session_state::SourceIdentity {
-            kind: crate::authority::session_state::SourceKind::Child,
-            source_id: 900_001,
-            binding_epoch: 1,
-            pid: None,
-            process_start: None,
-        };
-        let next_owner = crate::authority::session_state::SourceIdentity {
-            source_id: 900_002,
-            ..owner.clone()
-        };
-
-        note_turn_aborted(session, Some(&owner), Some("stopped-command"));
-        assert!(!take_turn_aborted(
-            session,
-            Some(&next_owner),
-            Some("stopped-command")
-        ));
-        assert!(!take_turn_aborted(
-            session,
-            Some(&owner),
-            Some("next-command")
-        ));
-        assert!(take_turn_aborted(
-            session,
-            Some(&owner),
-            Some("stopped-command")
-        ));
-        assert!(!take_turn_aborted(
-            session,
-            Some(&owner),
-            Some("stopped-command")
-        ));
-
-        note_turn_aborted(session, Some(&owner), Some("lost-terminal"));
-        clear_turn_aborted(session);
-        assert!(!take_turn_aborted(
-            session,
-            Some(&owner),
-            Some("lost-terminal")
-        ));
-    }
 
     #[test]
     fn strip_markup_preserves_filenames_and_comparisons() {
@@ -361,28 +202,6 @@ mod tests {
         assert_eq!(strip_notify_markup("`code`"), "code");
         assert_eq!(strip_notify_markup("# Heading"), "Heading");
         assert_eq!(strip_notify_markup("[text](http://x)"), "text");
-    }
-
-    /// A failed `message_end` marks the run so its `agent_end` does not ALSO
-    /// buzz "agent finished"; a healthy follow-up run clears the marker.
-    #[test]
-    fn failed_turn_marker_is_consumed_and_cleared() {
-        push::note_turn_failed("s1");
-        assert!(
-            push::take_turn_failed("s1"),
-            "a fresh failure suppresses the agent_end buzz"
-        );
-        assert!(
-            !push::take_turn_failed("s1"),
-            "the marker is consumed exactly once"
-        );
-
-        push::note_turn_failed("s2");
-        push::clear_turn_failed("s2");
-        assert!(
-            !push::take_turn_failed("s2"),
-            "a new run clears a stale marker"
-        );
     }
 
     #[test]
@@ -453,19 +272,5 @@ mod tests {
         assert_eq!(push::summarise_assistant(&msg), None);
         let blank = serde_json::json!({ "content": "   \n  " });
         assert_eq!(push::summarise_assistant(&blank), None);
-    }
-
-    #[test]
-    fn assistant_text_marker_is_consumed_once() {
-        push::note_assistant_text("sum-s1", "hello".to_string());
-        assert_eq!(
-            push::take_assistant_text("sum-s1").as_deref(),
-            Some("hello")
-        );
-        assert_eq!(
-            push::take_assistant_text("sum-s1"),
-            None,
-            "a second agent_end must not reuse it"
-        );
     }
 }

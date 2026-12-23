@@ -111,10 +111,10 @@ The desktop link and laptop handoff are described in
 [desktop-integration.md](desktop-integration.md); the child pool, its admission and
 reaping in [session-state.md](session-state.md#the-child-pool).
 
-**INVARIANT: the file tail is suppressed only while a child is streaming.** Not
-merely while a child is alive. The user's own prompt row reaches the phone through
-the file, and suppressing on liveness dropped it: a bug the browser suite caught as
-a pill that never appeared.
+**INVARIANT: the file tail is always forwarded, also while a child is streaming.** Two
+narrower rules were tried, and each lost rows that reach the phone only through the file,
+such as the user's own prompt. The phone knows a saved line it has already heard live
+(`handle_watch_event` in `main.rs`).
 
 ## Boundaries (stated as absences, because that is what is load-bearing)
 
@@ -143,7 +143,7 @@ a pill that never appeared.
 - There is no runtime read of `public/` outside `src/server/assets.rs`: the web app
   is compiled in. `--public-dir` overrides it for development only, and `assets.rs`
   is the single place that consults the override.
-- Process-wide mutable state is NOT absent: there are 102 statics across 22 modules
+- Process-wide mutable state is NOT absent: there are 107 statics across 24 modules
   (counted over every file of a module, tests included), and pretending otherwise
   would mislead. They fall into six categories, and a new one should fit an existing
   category or justify itself:
@@ -155,21 +155,19 @@ a pill that never appeared.
      a header memo), `assets.rs` (the embedded tree and the development override),
      `child.rs` (command catalogues keyed by cwd, mirrored on disk, plus the
      per-key gate that makes concurrent misses share one fetch),
-     `child/extension.rs` (the content-hashed extension file name), `http.rs`
-     (the prebuilt heartbeat frame), `omp/admin` (omp's bundled agent definitions,
-     unpacked once per omp binary), and `plugins/sources.rs` (the latest reading of
+     `child/extension.rs` (the content-hashed extension file name), `omp/admin`
+     (omp's bundled agent definitions, unpacked once per omp binary), and
+     `plugins/sources.rs` (the latest reading of
      each declared plugin source, keyed by plugin id, plugin hash and source id, so
      one command run serves every device for its interval).
   2. **Short-lived dedup, debounce and per-turn holding maps.** `http.rs` (recent
      `/api/new` calls, owner verdicts, the per-chat gates that keep a held send
      ahead of later ones), `autotitle.rs` (sessions with a title request in flight),
-     `push.rs` (the per-(kind, session) notification debounce, the last assistant
-     reply held between `message_end` and the `agent_end` that turns it into the
-     notification body, aborted and failed turns), `handoff.rs` (the sessions
-     mid-move), `http/control.rs` (sessions whose slash-command compaction is still
-     waiting for omp's completion signal) and `http/bootstrap.rs` (the ETag each
-     warmed cache last announced, so a reload that changed nothing sends no
-     `invalidate`).
+     `push/progress.rs` (when each running turn's notification was last sent),
+     `handoff.rs` (the sessions mid-move), `http/control.rs` (sessions whose
+     slash-command compaction is still waiting for omp's completion signal) and
+     `http/bootstrap.rs` (the ETag each warmed cache last announced, so a reload
+     that changed nothing sends no `invalidate`).
   3. **Process-lifetime registries.** `desktop.rs` (the pid→session link registry
      with each link's notices, open dialogs, subagent roster and watch state, plus
      the wake that lets a request wait out an owner's reconnect: the truth the
@@ -197,8 +195,9 @@ a pill that never appeared.
      plugin source and action commands running at once), `plugins/actions.rs` (the
      plugins with a host action running, so one plugin runs one action at a time),
      and the test-only environment lock in `paths.rs`.
-  5. **Diagnostics and compiled regexes.** `metrics.rs`, `jsonl/ask_form.rs`, and
-     the boot timestamp in `index.rs`.
+  5. **Diagnostics and compiled regexes.** `metrics.rs`, `telemetry.rs` (whether
+     recording is on, the queue to its writer and the rows that queue refused),
+     `jsonl/ask_form.rs`, and the boot timestamp in `index.rs`.
   6. **Unique identities.** The provider sign-in generation in `http/providers.rs`
      (so a poll never reads a newer sign-in as its own); counters for temporary-file
      names (`herdr_startup.rs`, `child/spawn.rs`, `child/extension.rs`,

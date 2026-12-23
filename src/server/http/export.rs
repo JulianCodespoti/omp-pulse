@@ -133,8 +133,16 @@ pub(super) async fn export_session(
     let Ok(session) = session_str(&path) else {
         return err("invalid session path");
     };
-    if let Some(refusal) = daemon_child_refusal(&state, &session, "export it there") {
-        return refusal;
+    let owner = write_path(&state, &session).await;
+    if let WritePath::Refused(reason) = owner {
+        return refusal_body(&reason);
+    }
+    if let WritePath::Desktop(pid) = owner
+        && !crate::omp::desktop::owners(&session)
+            .iter()
+            .any(|o| o.pid == pid && o.has("export_html"))
+    {
+        return extension_outdated_body();
     }
     let dir = state.cfg.state_dir.join(EXPORT_DIR);
     if tokio::fs::create_dir_all(&dir).await.is_err() {
@@ -149,14 +157,37 @@ pub(super) async fn export_session(
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     )));
     let output_path = target.0.to_string_lossy().into_owned();
-    let written = state
-        .children
-        .rpc(
-            &session,
-            "export_html",
-            json!({ "outputPath": output_path }),
-        )
-        .await;
+    let written = match owner {
+        WritePath::Desktop(pid) => {
+            match crate::omp::desktop::call(
+                &session,
+                pid,
+                "export_html",
+                json!({ "outputPath": output_path }),
+            )
+            .await
+            {
+                Ok(v) if v.get("ok").and_then(Value::as_bool) == Some(true) => Ok(v),
+                Ok(v) => Err(v
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("desktop export failed")
+                    .to_owned()),
+                Err(e) => Err(e),
+            }
+        }
+        WritePath::Child => {
+            state
+                .children
+                .rpc(
+                    &Chat::row(&session),
+                    "export_html",
+                    json!({ "outputPath": output_path }),
+                )
+                .await
+        }
+        WritePath::Refused(reason) => Err(reason),
+    };
     let read = match written {
         Ok(_) => match tokio::fs::metadata(&target.0).await {
             Ok(meta) if meta.len() > EXPORT_MAX_BYTES => {

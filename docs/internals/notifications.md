@@ -8,20 +8,77 @@ user docs ([configuration](../user/configuration.md)).
 
 ## One payload, two transports
 
-`push_payload` in `src/server/push.rs` builds the title, body, session path, kind,
-replacement tag and optional question ID. Each new notification has its own ID
+`push_payload` in `src/server/push/webpush.rs` builds the title, body, session path,
+kind, replacement tag and optional question ID. Each new notification has its own ID
 within its daemon's inbox. Both transports refer to that same notification:
 
 - **Web Push** (browser): `PushManager` and the service worker. The RFC 8291
-  `aes128gcm` encryption and RFC 8292 VAPID signing are implemented in `push.rs`
-  itself, not through a crate, so no dependency pulls OpenSSL. The subscription list
-  is device-scoped (`DEVICE_SCOPE`), and the `tag` `omp-<kind>-<hash>` makes a new
-  notification replace the previous one of the same kind for the same session.
+  `aes128gcm` encryption and RFC 8292 VAPID signing are implemented in
+  `push/webpush.rs`, not through a crate, so no dependency pulls OpenSSL. The
+  subscription list is device-scoped (`DEVICE_SCOPE`), and the `tag`
+  `omp-<kind>-<hash>` makes a new notification replace the previous one of the same
+  kind for the same session. The VAPID contact (`sub`) is Cargo's `homepage`: Apple
+  answers a localhost address with `403 BadJwtToken`, so while it was
+  `mailto:omp@localhost` no iPhone was alerted. A refused push logs the status and
+  the provider's own one-word `reason`, never the endpoint or the signed token.
 - **Native stream** (Android app): `NotifyService` holds `/api/notify/stream` open
   (Server-Sent Events, with `Last-Event-ID` replay). Android 14+ uses the
   `remoteMessaging` foreground service type for cross-device conversation
   continuity; older versions use `dataSync`. It posts through `NotificationHelper`
   channels. No Firebase.
+
+A push service holds what it cannot deliver yet, and how is decided by three headers:
+
+- **`Urgency`** is `high` for a question, because the agent waits for it and a
+  sleeping Android phone holds anything less until it next wakes, `normal` for the
+  rest and `very-low` for state.
+- **`TTL`** is 24 hours for an alert. It was one minute, so a phone that was off when a
+  turn finished never heard about it. A `notification_state` push lives one minute,
+  or an hour when it takes back a question that has been answered or read elsewhere: a
+  phone sleeps in a pocket while its owner answers at the computer.
+- **`Topic`** is a hash of the tag, so a phone that comes back is told the latest per
+  chat and kind instead of everything it missed. A `notification_state` push takes the
+  topic of its alert, which also takes back an alert still waiting there, unless a later
+  one has the slot by then. An iPhone is sent that for a question and for nothing else
+  (below). Whichever message arrives last is the one kept, so
+  `Push::send_in_turn` sends to one subscription under one topic one at a time, and
+  skips an alert that was read, dismissed or replaced before its turn came. Firebase
+  documents four collapse keys per device and counts `Topic` as one, so a browser on
+  Android that was off while more than four chats called may buzz for only four of
+  them. The inbox still lists them all.
+
+A push that fails on the network, or is answered with 429 or a server error, is tried
+again after 5 seconds, 30 seconds, 2 minutes and 10 minutes, or later when `Retry-After`
+asks for up to an hour (`Push::send_until_through`). Every try starts by asking whether
+the alert is still unread and the latest of its slot, so nothing is told late that is
+no longer true. Until every browser has it or never will, its inbox record is marked
+`unsent`. Should the daemon end before that, the next one sends it again under the same
+ID, for which a browser that did get it stays silent. A push service that is out holds
+up nobody else: devices and notifications are all sent at once.
+
+A push that has nothing to tell is a risk to the ones that do. Browsers allow push on
+the promise that each message shows a notification, and enforce it in three ways:
+
+- **WebKit** counts the pushes whose handler never calls `showNotification`. The third
+  ends every subscription of the site for good (`maxSilentPushCount` in
+  `WebPushDaemonConstants.h`), and an open app is no excuse. So `takes` in
+  `src/server/push.rs` sends an Apple endpoint alerts, and one thing more: that a
+  question is settled, once its worker says `inboxVersion: 2`, which promises to show
+  something for every push. A reply that was read elsewhere is not taken back. An
+  iPhone that was off when it was read still rings for it, and the app takes the
+  notification down when it opens (`closeSettledNotifications`).
+- **Chrome** looks at the screen when the push event is over, unless a tab of the site
+  is visible. Finding nothing costs it a budget of at most six a day, and after that it
+  posts "This site has been updated in the background".
+- **Firefox** looks three seconds after the push, and ends the subscription after 16.
+
+A notification that has to go is therefore first replaced by a silent "Handled
+elsewhere" (or "Read elsewhere") under its own tag, which the worker closes five seconds
+later (`showNote` in `web/public/sw.js`). In Chrome and Firefox it goes without that
+while the app is in front or shows another notification. If the browser stops the worker
+before the five seconds are over, the app closes the note the next time it is in front. A
+phone that was away is sent only the last message of a tag, so a clear takes down
+whatever is up under that tag and no newer.
 
 Browser Web Push and native notifications are separate opt-ins, and the daemon does
 not merge separately enrolled devices: a phone with both enabled alerts twice.
@@ -29,6 +86,75 @@ not merge separately enrolled devices: a phone with both enabled alerts twice.
 The Android app loads the same React interface and chat runtime in a Capacitor
 WebView. `OmpNotify` connects pairing and settings to the native service,
 notification channels, event switches and quiet hours.
+
+## What earns an alert
+
+`src/server/push/policy.rs` answers every turn end and every question with one alert
+or one named reason for silence. It is a pure state machine: `push/alerts.rs` reads
+omp's events for it, passes the time in and carries out what it decides. What it knows
+about a chat sits in one entry, dropped when the chat's owner goes. The daemon's log
+has a line for each outcome (`alert`, `alert withdrawn`, or `no alert` with its
+`reason`) and `/api/status` counts them (`alert_sent`, `alert_withdrawn`,
+`alert_silent_*`), because "it never told me" could not be answered from a log that
+knew only what had been sent.
+
+- **The end of a turn** is always told, whether or not the app is open, unless the
+  user stopped the turn, it failed, or its owner is sitting in front of it (below).
+- **A stop with background work still running** is told once it has lasted two
+  minutes, as one `agent_end` that begins "Background work is still running." omp
+  marks it with `awaitingAsyncWork` on an `agent_end` that is not terminal. A dev
+  server never ends, so neither did the turn that started it, and the phone was told
+  nothing at all. The end of the turn is still told, whenever it comes. A desktop omp
+  repeats the pause when it reconnects: that keeps a timer that is running and starts
+  none, so a restarted daemon does not buzz once per dev server. omp leaves the pause
+  out when it had announced that the agent goes on, for a retry or after a compaction,
+  and then drops that plan. Both extensions find it out by looking at the run after
+  such a loop (`extensions/pulse-quiet-run.ts`).
+- **An end that got lost** is told when the owner of a running or waiting turn says it
+  has nothing left to do (`session_settled`, or an idle reconnect). Should its own
+  events turn up after all, they are not told again. A desktop omp that could not say
+  it, because the daemon was away, brings the end with its next hello
+  ([The desktop link](desktop-integration.md#the-desktop-link)). An event that the authority
+  record drops, because a page has just been shown a newer state, still counts here.
+- **Every question** is told. An agent can ask several at once and they are one
+  interruption, so a question asked within 30 seconds of an alert about one that is
+  still open is covered by it. An answer, wherever it was given, dismisses the
+  question's notification in the inbox and with that on every phone, and a second
+  later the next open question is alerted: as long as a chat has one, the phone shows
+  one. A question that somebody has read in the app is not alerted again, and covers no
+  other. omp reports an answer as a `cancel` that names the question (`targetId`), or as
+  `extension_ui_response_ack` with phase `handoff` when it came from a phone. A run or
+  a process that ends takes its questions with it and says nothing about them, so the
+  open ones are read again at the end of each run.
+- **At the computer.** Only a desktop omp shows its chat there. One that Pulse hosts is
+  on the phone and nowhere else, and never waits for anyone's keyboard. When a turn
+  ends or a question comes up in a terminal within a minute of the last key press or
+  pointer move, someone may be looking at it, so the policy waits 30 seconds. A
+  question that is still open by then is told. A turn is told unless the computer has
+  been used since it ended: having used it a moment before was once enough, and whoever
+  got up as the agent finished was never told. Meanwhile the turn is a quiet record in
+  the inbox: the app lists it unread and no phone alerts for it. The idle time comes
+  from `xprintidle` (X11) or `ioreg` (macOS). Where there is no telling (Wayland,
+  Windows, a headless server, `OMP_PULSE_DESKTOP_PRESENCE=0`) nothing is held back.
+- **A daemon that stops** tells at once what it was holding back, and gives its pushes
+  two seconds to go out. It is gone two seconds after that, whatever still blocks one of
+  its threads. Work in the background of a chat that Pulse hosts dies with it, so that is
+  told even to someone who knows that it was running. A turn that it aborts was not
+  stopped by the user, and is told by the next daemon
+  ([Interrupted turns](session-state.md#interrupted-turns)).
+- **A daemon that starts** dismisses the last one's questions. Its agents are gone, and
+  a desktop omp asks its open ones again once it links up. Those alert again: the
+  one-tap answers of the old notification name an ID that no longer exists. What the
+  last one had not told when it was killed, or not sent to every browser, is told if it
+  is less than ten minutes old (`STILL_NEWS`, and `UNHEARD_END_MS` for the turns that a
+  desktop omp ended meanwhile): a computer that loses power on a Friday must not ring on
+  Monday. The turns and the background work that a crash cut off are told however long
+  ago that was, and once: those chats wait for their user. A service on Windows always
+  ends that way, as it is never asked to stop.
+- **A router that falls behind** misses events. What rested on them is dropped and the
+  open questions are read again. Ten seconds later, when what was left of the events
+  has been dealt with, the owners are asked how their runs stand, because the end of a
+  turn may have been among the lost.
 
 ## Catch-up is not a new alert
 
@@ -48,9 +174,9 @@ pairing can inspect the inbox but cannot change its shared state.
 
 ## The inbox on the daemon
 
-`src/server/push/inbox.rs` owns the inbox. `Push::notify_with_req_id` records each
-notification there, durably, before Web Push or any stream announces it, so no
-transport names a notification a restart would forget. A change is made on a copy,
+`src/server/push/inbox.rs` owns the inbox. Each notification is recorded there,
+durably, before Web Push or any stream announces it, so no transport names a
+notification a restart would forget. A change is made on a copy,
 written to disk off the async workers (one at a time) and only then becomes live and
 is announced, so a failed write issues no id and sends no event, and memory never
 runs ahead of the file. The completion alert is not lost, though: it goes out as a
@@ -73,19 +199,34 @@ marked read. Native streams only carry recorded notifications.
 - **Stream (`?inbox=1`).** Resuming sends `notify` only for what is new to the
   client and still unread, and `state` for changes to what it already had. Whether
   an item is still unread is checked when its event is sent, so an acknowledgement
-  that lands mid-backlog wins. A subscriber that falls behind the live fan-out
+  that lands mid-backlog wins. A quiet record is sent as `state` and never as
+  `notify`; telling it after all moves it to the end under a new ID, because clients
+  alert for an ID once. A subscriber that falls behind the live fan-out
   recomputes what it is owed instead of skipping the gap. Without `inbox=1` the
   stream keeps the older contract: numeric ids and only unread `notify` events.
 - **Acknowledgement.** `POST /api/notifications/ack` needs the control role.
-  `read` sets read; `dismissed` sets both flags. Unknown ids and repeats are
+  `read` sets read; `dismissed` sets both flags; `checked` sets read and clears
+  `toCheck` (below). Unknown ids and repeats are
   no-ops that create no revision, and a change that cannot be saved is rolled back
   and reported.
+- **To check.** A finished turn (`agent_end`) is recorded with `toCheck: true`, which
+  is what the app's **To check** list shows. Reading the reply does not clear it: the
+  reply says what was done, and the work may still be wrong. It clears when the user
+  approves it (`checked`), when the agent is sent on (the next `Started`), when the
+  user was at the computer the turn ran on, and when a turn that saved no file and
+  changed nothing is read, since its reply was all of it
+  (`jsonl::newest_turn_made_something`). Only the latest turn of a chat is marked, and
+  notifications that are only history are forgotten before one that is. Clients hear
+  of a settled turn with the next change, not by itself: each change makes every phone
+  that is on ask, and a chat at work settles one a turn. The app hides a working chat.
 - **Other channels.** Every change sends `{"type":"notification_inbox_changed",
-  daemonId, cursor}` on `/ws/sessions`; the web client refetches. A Web Push
-  subscription that sent `inboxVersion: 1` with its subscribe request also gets a
-  silent, very-low-urgency `{"type":"notification_state", ...}` push when a
-  notification changes state. Subscriptions without it are never sent one, because
-  they would show it as an alert.
+  daemonId, cursor}` on `/ws/sessions`, and a new connection starts with one; the web
+  client refetches when it does not hold that cursor. A Web Push
+  subscription that sent an `inboxVersion` with its subscribe request, which is what its
+  active worker says it speaks, also gets a silent, very-low-urgency
+  `{"type":"notification_state", ...}` push when a notification changes state, unless a
+  later alert has its slot. Subscriptions without it are never sent one, because they
+  would show it as an alert, and Apple's only for a question (above).
 
 ## Running-turn progress (native only)
 
@@ -98,11 +239,15 @@ desktop sessions alike) feeds `server/push/progress.rs`, which throttles to one
 update per session per 2.5 s and sends them as `event: progress` on the same stream.
 They are not notifications in the table above: no SSE `id` (so `Last-Event-ID` stays an
 inbox cursor), never in the notification inbox (status ticks would evict the `agent_end` a
-dozing phone needs), never Web Push. A connecting stream is sent the running turns,
-and `NotifyService` first drops every progress notification still up, so a turn whose
-end the phone missed cannot tick forever (a 15-minute timeout is the last resort).
-The "Agent finished" switches also gate it, and the completion notification is
-unchanged.
+dozing phone needs), never Web Push. The end of a turn (kind `progress_end`) carries
+the tag of the running notification, `omp-progress-<hash>`, because that is what it
+clears; `NotificationHelper` ignores any other tag. A connecting stream is sent the
+running turns, and `NotifyService` first drops every progress notification still up, so
+a turn whose end the phone missed cannot tick forever (a 15-minute timeout is the last
+resort). Both payloads are pinned by
+`mobile/android/host-tests/notify-progress/payloads.json`, which a Rust test and the
+host-JDK test of the phone's code both read. The "Agent finished" switches also gate
+it, and the completion notification is unchanged.
 
 ## Native reconnect backoff
 
@@ -190,8 +335,8 @@ even with the app open, and nothing here suppresses a notification.
 
 `BigTextStyle` and `MessagingStyle` render plain text, so markdown (`**bold**`,
 `` `code` ``, `# heading`, `> quote`, links) must never reach a payload.
-`strip_notify_markup` in `src/server/push.rs` is the one scrub function; assistant
-replies reach it through `summarise_assistant`, which builds every `agent_end` body.
-Session titles (`session_title`) and dialog prompts (`maybe_push_needs_input`) are
-passed through as they are. A new notification kind or body source that can carry
+`strip_notify_markup` in `src/server/push/turns.rs` is the one scrub function;
+assistant replies reach it through `summarise_assistant`. Session titles
+(`session_title`) and dialog prompts (`question` in `push/alerts.rs`) are passed
+through as they are. A new notification kind or body source that can carry
 markdown must call it; a notification showing `**` or a backtick is a bug.

@@ -1661,17 +1661,26 @@ public final class NativeOutbox {
     private static void prune(Context context) {
         SQLiteDatabase db = database(context).getWritableDatabase();
         List<String> files = new ArrayList<>();
-        int pruned = 0;
+        int pruned = 0, kept = 0;
+        String outbox = null;
         long cutoff = System.currentTimeMillis() - TERMINAL_TTL_MS;
         db.beginTransaction();
         try {
-            try (Cursor rows = db.query("commands", new String[]{"namespace", "origin", "command_id"},
+            try (Cursor rows = db.query("commands", new String[]{"namespace", "origin", "command_id", "receipt"},
                     "state IN ('completed','forwarded','failed') AND updated_at<?",
-                    new String[]{String.valueOf(cutoff)}, null, null, null)) {
+                    new String[]{String.valueOf(cutoff)}, null, null, "namespace,origin,updated_at DESC")) {
                 while (rows.moveToNext()) {
                     String namespace = rows.getString(0);
                     String origin = rows.getString(1);
                     String commandId = rows.getString(2);
+                    String receipt = rows.getString(3);
+                    if (!(namespace + origin).equals(outbox)) kept = 0;
+                    outbox = namespace + origin;
+                    // A message that waited as its agent died has its words nowhere else, so it stays until it is edited or
+                    // discarded. Which ones the agent did get to the chat knows, not this queue: of both together it keeps
+                    // the newest, as many as it takes. The codes are those of receipt-outcome.ts.
+                    if (receipt != null && (receipt.contains("\"agent_interrupted\"") || receipt.contains("\"agent_accepted_outcome_untracked\""))
+                            && kept++ < MAX_ROWS) continue;
                     pruned++;
                     db.execSQL("INSERT OR IGNORE INTO tombstones(namespace,origin,command_id,created_at) VALUES(?,?,?,?)",
                             new Object[]{namespace, origin, commandId, System.currentTimeMillis()});

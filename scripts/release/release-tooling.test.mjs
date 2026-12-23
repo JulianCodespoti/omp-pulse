@@ -139,3 +139,35 @@ test("set-repo.sh rewrites repository slugs idempotently without double-appendin
   assert.equal(run2.status, 0, run2.stdout + run2.stderr);
   assert.match(run2.stdout, /nothing to change/);
 });
+
+test("a fork's README, Cargo.toml and website name the same site after set-repo.sh", (t) => {
+  const work = mkdtempSync(join(tmpdir(), "pulse-set-repo-"));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  mkdirSync(join(work, "scripts/release"), { recursive: true });
+  writeFileSync(join(work, "scripts/release/set-repo.sh"), readFileSync(SET_REPO_SH, "utf8"), { mode: 0o755 });
+  // The repository's own files, so a new way of writing the address is caught here.
+  for (const file of ["Cargo.toml", "README.md"]) {
+    writeFileSync(join(work, file), readFileSync(fileURLToPath(new URL(`../../${file}`, import.meta.url)), "utf8"));
+  }
+  const retarget = (owner, name) => {
+    const run = spawnSync("bash", [join(work, "scripts/release/set-repo.sh"), owner, name], { cwd: work, encoding: "utf8" });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    return run.stdout;
+  };
+
+  retarget("BetaCo", "pulse-fork");
+  const cargo = readFileSync(join(work, "Cargo.toml"), "utf8");
+  const readme = readFileSync(join(work, "README.md"), "utf8");
+  // The rules website/build.mjs applies to `repository`.
+  const [owner, name] = cargo.match(/^repository = "https:\/\/github\.com\/([^"]+)"/m)[1].split("/");
+  const site = `https://${owner.toLowerCase()}.github.io/${name}/`;
+  assert.equal(site, "https://betaco.github.io/pulse-fork/");
+  assert.equal(cargo.match(/^homepage = "([^"]+)"/m)[1], site);
+  assert.equal(cargo.match(/^documentation = "([^"]+)"/m)[1], `${site}docs/`);
+  const addresses = readme.match(/https:\/\/[^/"]+\.github\.io\/[^"]*/g);
+  assert.ok(addresses.length > 0);
+  for (const address of addresses) assert.ok(address.startsWith(site), address);
+  assert.equal(readme.match(/brew install (\S+)/)[1], `${owner.toLowerCase()}/tap/${name}`);
+
+  assert.match(retarget("BetaCo", "pulse-fork"), /nothing to change/);
+});

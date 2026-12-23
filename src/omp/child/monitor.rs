@@ -126,7 +126,7 @@ pub(super) fn start_ui_response_to_child(
     let id = id.to_owned();
     let tx = tx.clone();
     Ok(tokio::spawn(async move {
-        let result = write_ui_line(&child, &line).await;
+        let result = write_ui_line(&child, line).await;
         let phase = if result.is_ok() {
             DialogDelivery::Handoff
         } else {
@@ -366,7 +366,7 @@ fn dispatch_line(
     dispatch_value(tx, child, &v);
 }
 
-fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Child>, v: &Value) {
+pub(super) fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Child>, v: &Value) {
     let Some(t) = v.get("type").and_then(|t| t.as_str()) else {
         warn!("malformed frame from child (missing type)");
         return;
@@ -397,6 +397,18 @@ fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Child>, v: &Va
                     source: Some(source),
                 });
             }
+            return;
+        }
+        // The extension found out that the run waits for background work, which
+        // omp does not say about a loop that it had meant to go on with.
+        if v.get("method").and_then(Value::as_str) == Some("setStatus")
+            && v.get("statusKey").and_then(Value::as_str) == Some("omp-pulse-waiting")
+        {
+            let pause = json!({
+                "type": "agent_end", "messages": [], "isTerminal": false,
+                "yielded": true, "awaitingAsyncWork": true,
+            });
+            dispatch_value(tx, child, &pause);
             return;
         }
         if v.get("method").and_then(Value::as_str) == Some("setStatus")
@@ -515,6 +527,19 @@ fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Child>, v: &Va
             }
         }
         "rpc_chunk" => handle_chunk(tx, child, v),
+        // omp has left the file and writes a copy. The settler finds out which
+        // and tells the phone in words, not with two file paths. A boot or a
+        // move reads the file itself before anything is sent.
+        "notice"
+            if v.get("source").and_then(Value::as_str) == Some("session-persistence")
+                && v.get("level").and_then(Value::as_str) == Some("warning") =>
+        {
+            let mut gate = lock_poisoned(&child.gate);
+            if gate.phase == ChildPhase::Active && !child.unrouted_work.load(Ordering::SeqCst) {
+                gate.lose_binding(Lost::Copied);
+                child.gate_changed();
+            }
+        }
         // A control command's completion is not a conversation turn; the
         // receipt and turn tracking below must not see it.
         "prompt_result"
@@ -551,12 +576,26 @@ fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Child>, v: &Va
             // the TUI's editor is free. A printing slash command
             // (`pulse-command:*`, `agentInvoked: false`) never ran the agent
             // and must not end a real turn. Mirrors session_state's reducer.
-            let resolved_prompt = t == "prompt_result"
+            let prompt_outcome = t == "prompt_result"
                 && v.get("agentInvoked").and_then(Value::as_bool) != Some(false)
                 && !v
                     .get("id")
                     .and_then(Value::as_str)
                     .is_some_and(|id| id.starts_with("pulse-command:"));
+            // omp tells of a run's prompts once the run has yielded, after its
+            // `agent_end`. An outcome that comes in the middle of a run is
+            // about a message taken back from the queue (omp >= 19.4.8), or
+            // about the run before this one, and ends nothing. Taken for the
+            // end, it hid Stop, froze the reply and closed open questions.
+            if t == "agent_start" {
+                gate.in_run = true;
+            } else if t == "session_settled"
+                || t == "agent_end" && v.get("yielded").and_then(Value::as_bool) != Some(false)
+            {
+                gate.in_run = false;
+            }
+            let of_another_run = prompt_outcome && gate.in_run;
+            let resolved_prompt = prompt_outcome && !of_another_run;
             let terminal = (t == "agent_end"
                 && v.get("isTerminal").and_then(Value::as_bool) != Some(false)
                 && v.get("bridgeLost").and_then(Value::as_bool) != Some(true))
@@ -568,11 +607,17 @@ fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Child>, v: &Va
             // from the prompt RPC, so a turn that ran longer than the idle TTL
             // was reaped on the first pass after it ended, while the user was
             // still reading the answer.
-            if matches!(t, "auto_compaction_start" | "auto_compaction_end") {
+            // The manual pair (omp >= 18.14.1) also covers RPC `compact`, which
+            // holds up every answer omp owes, so no state read can report it.
+            if let "auto_compaction_start"
+            | "auto_compaction_end"
+            | "manual_compaction_start"
+            | "manual_compaction_end" = t
+            {
                 gate.maintenance_generation = gate.maintenance_generation.wrapping_add(1);
                 child
                     .compacting
-                    .store(t == "auto_compaction_start", Ordering::SeqCst);
+                    .store(t.ends_with("_start"), Ordering::SeqCst);
             }
             if t == "agent_start" {
                 gate.stream_generation = gate.stream_generation.wrapping_add(1);
@@ -589,6 +634,7 @@ fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Child>, v: &Va
             // (rpc-mode settle check: no queued messages, no pending async
             // work). Until then the child is busy for reaping and eviction.
             if t == "prompt_result"
+                && !of_another_run
                 && v.get("sessionSettled").and_then(Value::as_bool) == Some(false)
             {
                 gate.stream_generation = gate.stream_generation.wrapping_add(1);
@@ -689,6 +735,10 @@ fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Child>, v: &Va
                 lock_poisoned(&child.dialog_scope).take();
             }
             let mut event = phone_request.unwrap_or_else(|| v.clone());
+            if of_another_run {
+                // Still the outcome of that message, for its receipt.
+                event["type"] = json!("prompt_settled");
+            }
             let command_id = if t == "prompt_result" {
                 let id = v
                     .get("id")
@@ -772,61 +822,67 @@ fn handle_response(child: &Arc<Child>, v: &Value) {
     };
     let pending = {
         let mut gate = lock_poisoned(&child.gate);
-        let request = gate.pending.get(id).map(|rpc| {
-            (
-                rpc.command == "get_state",
-                rpc.command == "switch_session",
-                rpc.binding_epoch,
-                rpc.stream_generation,
-                rpc.maintenance_generation,
-                rpc.maintenance_after_commands,
-            )
-        });
-        if let Some((
-            is_state,
-            is_switch,
-            epoch,
-            generation,
-            maintenance_generation,
-            after_commands,
-        )) = request
+        let state_read = gate
+            .pending
+            .get(id)
+            .filter(|rpc| rpc.command == "get_state")
+            .map(|rpc| {
+                (
+                    rpc.binding_epoch,
+                    rpc.stream_generation,
+                    rpc.maintenance_generation,
+                    rpc.maintenance_after_commands,
+                )
+            });
+        if let Some((epoch, generation, maintenance_generation, after_commands)) = state_read
+            && epoch == child.binding_epoch.load(Ordering::SeqCst)
+            && let Ok(data) = &mut result
         {
-            if is_state
-                && epoch == child.binding_epoch.load(Ordering::SeqCst)
-                && let Ok(data) = &mut result
+            // Apply in wire order. A snapshot admitted before a newer
+            // event or positive snapshot cannot overwrite its stream.
+            let apply_streaming = gate.accept_stream_snapshot(
+                generation,
+                data.get("isStreaming")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            );
+            apply_state_locked(child, data, apply_streaming);
+            if let Some(compacting) = data.get("isCompacting").and_then(Value::as_bool)
+                && gate.accept_maintenance_snapshot(
+                    maintenance_generation,
+                    compacting,
+                    after_commands,
+                )
             {
-                // Apply in wire order. A snapshot admitted before a newer
-                // event or positive snapshot cannot overwrite its stream.
-                let apply_streaming = gate.accept_stream_snapshot(
-                    generation,
-                    data.get("isStreaming")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                );
-                apply_state_locked(child, data, apply_streaming);
-                if let Some(compacting) = data.get("isCompacting").and_then(Value::as_bool)
-                    && gate.accept_maintenance_snapshot(
-                        maintenance_generation,
-                        compacting,
-                        after_commands,
-                    )
-                {
-                    child.compacting.store(compacting, Ordering::SeqCst);
-                }
-                if let Some(level) = lock_poisoned(&child.configured_thinking).as_ref() {
-                    data["configuredThinkingLevel"] = json!(level);
-                }
-                if let Some(fallback) = lock_poisoned(&child.model_fallback).as_ref() {
-                    data["modelFallback"] = fallback.clone();
-                }
+                child.compacting.store(compacting, Ordering::SeqCst);
             }
-            if is_switch && result.is_err() {
-                gate.unknown_binding = true;
+            if let Some(level) = lock_poisoned(&child.configured_thinking).as_ref() {
+                data["configuredThinkingLevel"] = json!(level);
+            }
+            if let Some(fallback) = lock_poisoned(&child.model_fallback).as_ref() {
+                data["modelFallback"] = fallback.clone();
+            }
+            // INVARIANT: the registry key is the file omp writes. Whatever
+            // moved the child, nothing more may be sent under this key
+            // until the settler has asked again.
+            if gate.phase == ChildPhase::Active
+                && !child.unrouted_work.load(Ordering::SeqCst)
+                && settle::other_file(data, lock_poisoned(&child.session).as_str()).is_some()
+            {
+                gate.lose_binding(Lost::Unexplained);
+                child.gate_changed();
             }
         }
         let pending = gate.complete_rpc(id);
-        if pending.is_some() {
+        // Making the worktree for a `/wt` can outlast everyone who waited for
+        // it. Its answer still says that the chat has moved.
+        let late_command = pending.is_none() && id.starts_with(COMMAND_ID_PREFIX);
+        gate.maintenance_pending |= late_command;
+        if pending.is_some() || late_command {
             busy::start_maintenance_probe(child, &mut gate);
+        }
+        if pending.as_ref().is_some_and(PendingRpc::overdue) {
+            child.gate_changed();
         }
         pending
     };
@@ -1092,6 +1148,10 @@ mod tests {
             &mut rx,
             json!({"type":"subagent_lifecycle","payload":{"id":"a","status":"started"}}),
         );
+        observe(
+            &mut rx,
+            json!({"type":"agent_end","isTerminal":false,"yielded":true}),
+        );
         let idle = observe(
             &mut rx,
             json!({"type":"prompt_result","sessionSettled":false}),
@@ -1339,6 +1399,26 @@ mod tests {
         finish_test_child(&events, &child);
     }
 
+    /// omp had announced that the agent goes on, dropped the plan and waited for
+    /// a dev server without a word: a phone was told nothing for hours.
+    #[tokio::test]
+    async fn a_wait_that_omp_leaves_out_is_published_as_its_own() {
+        let child = stand_in_child();
+        let (tx, mut events) = broadcast::channel(16);
+        let found = json!({
+            "type": "extension_ui_request", "id": "1", "method": "setStatus",
+            "statusKey": "omp-pulse-waiting", "statusText": "true"
+        });
+        dispatch_value(&tx, &child, &found);
+        let Ok(ChildEvent::Event { event, .. }) = events.try_recv() else {
+            panic!("nothing was published");
+        };
+        assert_eq!(event["type"], "agent_end");
+        assert_eq!(event["isTerminal"], false);
+        assert_eq!(event["awaitingAsyncWork"], true);
+        assert!(events.try_recv().is_err(), "the marker itself is private");
+    }
+
     #[tokio::test]
     async fn owner_thinking_receipts_keep_auto_distinct_in_state_readback() {
         let child = stand_in_child();
@@ -1536,7 +1616,9 @@ mod tests {
             .unwrap()
         };
         assert!(matches!(
-            manager.answer_ui_response(&session, &answer("1")).await,
+            manager
+                .answer_ui_response(&Chat::row(&session), &answer("1"))
+                .await,
             Err(ChildAnswerError::Invalid(_))
         ));
         assert_eq!(
@@ -1544,7 +1626,7 @@ mod tests {
             std::slice::from_ref(&session)
         );
         manager
-            .answer_ui_response(&session, &answer("3"))
+            .answer_ui_response(&Chat::row(&session), &answer("3"))
             .await
             .unwrap();
         let line = tokio::time::timeout(Duration::from_secs(2), wire.next_line())
@@ -1578,7 +1660,7 @@ mod tests {
         dispatch_value(&tx, &child, &request("f2"));
         let dismissal = json!({"type":"extension_ui_response", "id":"f2", "cancelled":true});
         manager
-            .answer_ui_response(&session, &dismissal)
+            .answer_ui_response(&Chat::row(&session), &dismissal)
             .await
             .unwrap();
         let line = tokio::time::timeout(Duration::from_secs(2), wire.next_line())
@@ -1686,6 +1768,50 @@ mod tests {
             lock_poisoned(&child.pending_ui).contains_key("broken-write"),
             "an uncertain handoff preserves the question"
         );
+    }
+
+    /// A message taken back from omp's queue is told of as an aborted prompt
+    /// while the turn goes on, and so can the last run's prompt be once the
+    /// next run has begun.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_outcome_of_another_prompt_does_not_end_the_running_turn() {
+        let child = stand_in_child();
+        let (tx, mut rx) = broadcast::channel(16);
+        let outcome = |id: &str, status: &str| json!({"type": "prompt_result", "id": id, "agentInvoked": true, "status": status, "sessionSettled": false});
+        dispatch_value(&tx, &child, &json!({"type": "agent_start"}));
+        dispatch_value(
+            &tx,
+            &child,
+            &json!({"type": "extension_ui_request", "method": "confirm", "id": "q1"}),
+        );
+        while rx.try_recv().is_ok() {}
+        for (id, status) in [
+            ("pulse-prompt:back", "aborted"),
+            ("pulse-prompt:before", "completed"),
+        ] {
+            dispatch_value(&tx, &child, &outcome(id, status));
+            assert!(child.streaming.load(Ordering::SeqCst), "{status}");
+            assert!(
+                lock_poisoned(&child.pending_ui).contains_key("q1"),
+                "{status}"
+            );
+            let ChildEvent::Event { event, .. } = rx.try_recv().unwrap() else {
+                panic!("an event")
+            };
+            assert_eq!(event["type"], "prompt_settled");
+            assert_eq!(event["status"], status);
+            assert_eq!(event["commandId"], id.trim_start_matches("pulse-prompt:"));
+        }
+        // Its own prompt, once the run has yielded to a background job.
+        dispatch_value(
+            &tx,
+            &child,
+            &json!({"type": "agent_end", "isTerminal": false, "yielded": true}),
+        );
+        dispatch_value(&tx, &child, &outcome("pulse-prompt:own", "completed"));
+        assert!(!child.streaming.load(Ordering::SeqCst));
+        assert!(lock_poisoned(&child.pending_ui).is_empty());
     }
 
     /// Background work omp reports after the turn (`prompt_result` with

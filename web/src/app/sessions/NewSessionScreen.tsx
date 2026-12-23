@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
-import { readPairingToken, readBrowserPreference as readStorage, writeBrowserPreference as writeStorage } from "../../platform/browser-storage";
+import { DIRP_HOME_KEY, DIRP_LAST_KEY, readPairingToken, readBrowserPreference as readStorage, writeBrowserPreference as writeStorage } from "../../platform/browser-storage";
 import { haptic } from "../../platform/haptic";
 import { projectName, recentProjects, type RecentProject } from "../../domain/recent-projects";
 import type { OmpSessionSummary } from "../../domain/protocol";
@@ -68,11 +68,6 @@ import { BottomSheet, SheetSearch } from "../ui/Sheet";
 import { ModelPicker, modelKey, rememberRecentModel, useModelCatalogue } from "./ModelPicker";
 import { HeaderModelButton } from "../composer/ComposerChips";
 import { levelAfterModelSwitch } from "./thinking-levels";
-
-/** The folder the browser last showed (and the one last chosen from it). */
-const DIRP_LAST_KEY = "omp-dirp-last";
-/** The computer's home folder, learnt from the browse answer that has no parent. */
-const DIRP_HOME_KEY = "omp-dirp-home";
 
 
 /** Windows daemons answer with backslash paths; everything else uses `/`. */
@@ -441,14 +436,6 @@ export function NewSessionScreen({
   const store = controller.getStore();
   const needsYouHint = useId();
   const sessions = useStoreValue(store, (state) => state.sessions);
-  // Home is a long-lived screen now: keep "Continue" on the newest chat (one
-  // started on the computer, or a listing that was empty at a cold start).
-  useEffect(() => {
-    const refresh = () => { if (document.visibilityState !== "hidden") void controller.loadSessions().catch(() => undefined); };
-    const timer = window.setInterval(refresh, 15_000);
-    document.addEventListener("visibilitychange", refresh);
-    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", refresh); };
-  }, [controller]);
   const continueChat = useMemo(
     () => sessions.reduce<OmpSessionSummary | null>((latest, session) => (latest === null || activeTime(session) > activeTime(latest) ? session : latest), null),
     [sessions],

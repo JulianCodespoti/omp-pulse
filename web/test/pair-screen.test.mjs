@@ -15,8 +15,10 @@ DaemonApi.prototype.fetchJson=(path,init)=>new Promise((resolve,reject)=>pairs.p
 window.lib={pairingCodeFrom,defaultDeviceName,AuthError};
 window.fixture={act,pairs,connected,mount(initialCode='',beforePair,autoConnect=false,repair=false){const r=createRoot(document.getElementById('root'));r.render(h(PairScreen,{initialCode,beforePair,autoConnect,repair,onConnected:t=>connected.push(t)}));return{unmount:()=>r.unmount()}}};
 `);
-async function fixture(t,{initialCode='',camera=false,beforePair,autoConnect=false,native=null,repair=false}={}){
+async function fixture(t,{initialCode='',camera=false,beforePair,autoConnect=false,native=null,repair=false,ios=null,https=true}={}){
   const dom=createDomFixture(code),w=dom.window,{act,pairs,connected}=w.fixture;
+  Object.defineProperty(w,'isSecureContext',{configurable:true,value:https});
+  if(ios){Object.defineProperty(w.navigator,'userAgent',{configurable:true,value:'Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 Version/26.1 Mobile/15E148 Safari/604.1'});Object.defineProperty(w.navigator,'standalone',{configurable:true,value:ios==='home-screen'})}
   if(native)w.OmpLocal=native;
   if(camera)Object.defineProperty(w.navigator,'mediaDevices',{configurable:true,value:{getUserMedia:()=>new Promise(()=>{})}});
   let mounted,unmounted=false;await act(async()=>{mounted=w.fixture.mount(initialCode,beforePair,autoConnect,repair)});
@@ -223,4 +225,27 @@ test('an ordinary Android pairing link keeps its code and waits for Connect, eve
 test('a code the app scanned itself is redeemed on arrival in the Android app too',async t=>{
   const native=shell(),f=await fixture(t,{native,initialCode:'SCANNED-2',autoConnect:true});
   assert.equal(f.pairs.length,1);assert.equal(f.pairs[0].body.code,'SCANNED-2');
+});
+
+// A code works once and a Home Screen app has its own storage, so pairing in
+// the Safari tab spent the code on the one place notifications cannot work.
+test('an iPhone browser tab is told to add Pulse to the Home Screen before it uses the code',async t=>{
+  const tab=await fixture(t,{initialCode:'UNSPENT',ios:'tab'});
+  assert.ok(tab.w.document.querySelector('[data-testid="pair-home-screen"]'));
+  assert.equal(tab.pairs.length,0);
+  await tab.submit();
+  assert.equal(tab.pairs.length,1,'pairing the tab stays possible');
+  const installed=await fixture(t,{ios:'home-screen'});
+  assert.equal(installed.w.document.querySelector('[data-testid="pair-home-screen"]'),null);
+  const android=await fixture(t);
+  assert.equal(android.w.document.querySelector('[data-testid="pair-home-screen"]'),null);
+  const repair=await fixture(t,{ios:'tab',repair:true});
+  assert.equal(repair.w.document.querySelector('[data-testid="pair-home-screen"]'),null);
+});
+
+test('an iPhone tab over plain http pairs where it is: the Home Screen app could do no more there',async t=>{
+  const tab=await fixture(t,{initialCode:'UNSPENT',ios:'tab',https:false});
+  assert.equal(Boolean(tab.w.document.querySelector('[data-testid="pair-home-screen"]')),false);
+  await tab.submit();
+  assert.equal(tab.pairs.length,1);
 });

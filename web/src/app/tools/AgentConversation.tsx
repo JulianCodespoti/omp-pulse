@@ -301,7 +301,7 @@ export function AgentConversation({ sessionPath, selection, readerRef, contextTo
   return (
     <section ref={contentRef} data-testid="agent-transcript" aria-label="Agent conversation" className="min-w-0 py-2">
       <RunInfo info={info} />
-      {snapshot.limited ? <p data-testid="agent-history-limit" title="Limited to the most recent 200 messages and 8 MiB" className="mb-4 text-meta text-muted-foreground">Recent messages only. Earlier history isn’t shown.</p> : null}
+      {snapshot.limited ? <p data-testid="agent-history-limit" title="Up to 200 of the most recent messages are shown" className="mb-4 text-meta text-muted-foreground">Recent messages only. Earlier history isn’t shown.</p> : null}
       {snapshot.loading && !snapshot.messages.length ? <SheetLoading label="Loading messages…" /> : null}
       {snapshot.error ? <Notice tone="danger" action={recovery} details={<p className="whitespace-pre-wrap">{snapshot.error}</p>}>
         {snapshot.retryable ? "Couldn’t load this conversation." : "This conversation is unavailable."}

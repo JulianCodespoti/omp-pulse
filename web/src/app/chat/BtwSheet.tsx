@@ -120,7 +120,7 @@ export function BtwSheet({
   /** Each new object opens a fresh visit; a non-empty question is asked at once. */
   seed: { question: string } | null;
   sessionPath: string | null;
-  // The controller, not its store: ChatScreen evaluates these props on every
+  // The controller, not its store: `side-sheets.tsx` evaluates these props on every
   // render even while the sheet is unmounted, so the store is resolved only
   // once the sheet actually mounts.
   controller: { getBtwStore(): BtwStore };

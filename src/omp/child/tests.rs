@@ -2,6 +2,38 @@ use super::*;
 #[cfg(unix)]
 use std::process::Stdio;
 
+#[cfg(unix)]
+pub(super) mod played;
+/// A stand-in omp that is really started, for what happens around a boot.
+#[cfg(unix)]
+pub(super) mod scripted;
+#[cfg(unix)]
+mod takeover;
+
+/// Open a chat as for a message, and say which file its agent writes.
+pub(super) async fn open(manager: &ChildManager, session: &str) -> Result<String, String> {
+    manager.open(&Chat::act(manager, session).await).await
+}
+
+#[cfg(unix)]
+pub(super) async fn stop(manager: &ChildManager, session: &str) -> Result<Option<Value>, String> {
+    manager
+        .abort(&Chat::act(manager, session).await, false)
+        .await
+}
+
+#[cfg(unix)]
+pub(super) async fn send(
+    manager: &ChildManager,
+    session: &str,
+    id: &str,
+) -> Result<Sent, DispatchError> {
+    let chat = Chat::act(manager, session).await;
+    manager
+        .prompt(&chat, id, "hello", &[], PromptDelivery::Steer, |_| Ok(()))
+        .await
+}
+
 // These lifecycle regressions use only in-memory records and oneshot
 // channels. No process, runtime, socket, session file or signal is created.
 
@@ -118,16 +150,18 @@ pub(super) fn stand_in_child_process(mut proc: TokioChild) -> Arc<Child> {
     let pid = proc.id().map(|p| p as i32).unwrap_or(0);
     Arc::new(Child {
         session: Mutex::new("/synthetic/turn.jsonl".to_string()),
+        came_from: Mutex::new(Vec::new()),
         pid,
         source_id: 1,
         binding_epoch: AtomicU64::new(1),
         source_sequence: AtomicU64::new(0),
         process_start: 0,
         cwd: "/synthetic".to_string(),
+        changed_folder: AtomicBool::new(false),
         model_inputs_at_spawn: None,
         proc: Mutex::new(Some(proc)),
         physical: None,
-        stdin: AsyncMutex::new(stdin),
+        stdin: Arc::new(AsyncMutex::new(stdin)),
         alive: AtomicBool::new(true),
         unrouted_work: AtomicBool::new(false),
         streaming: AtomicBool::new(false),
@@ -159,6 +193,8 @@ pub(super) fn stand_in_child_process(mut proc: TokioChild) -> Arc<Child> {
         extension_ready: AtomicBool::new(false),
         chunks: Mutex::new(HashMap::new()),
         busy_wake: Arc::new(Notify::new()),
+        doubt: Notify::new(),
+        settled: Notify::new(),
     })
 }
 
@@ -195,7 +231,7 @@ fn background_work_counts_until_settled_or_stale() {
     assert!(background_pending(9_000, 1_000));
 }
 
-pub(super) fn fixture_manager() -> ChildManager {
+pub(crate) fn fixture_manager() -> ChildManager {
     // Admission and routing fixtures never start maintenance or real omp.
     let root = std::env::temp_dir().join(format!("pulse-child-test-{}", std::process::id()));
     let config = crate::types::Config {
@@ -237,6 +273,8 @@ pub(super) fn fixture_manager() -> ChildManager {
         physical: Arc::new(registered::Registry::new()),
         admission: Mutex::new(()),
         retarget_lock: AsyncMutex::new(()),
+        fresh: Mutex::new(Vec::new()),
+        held: Mutex::new(HashMap::new()),
         next_id: AtomicU64::new(0),
         next_source_id: AtomicU64::new(1),
         shutting_down: AtomicBool::new(false),

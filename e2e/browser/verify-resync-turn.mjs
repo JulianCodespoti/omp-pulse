@@ -14,14 +14,15 @@
 // Deterministic by construction: a WebSocket shim installed before the app
 // loads does to the conversation socket exactly what ws.rs does to a stalled
 // client (drop the turn-end frames, then deliver one resync order). The rest is
-// real: vite client, test daemon, phone-driven omp child, real model calls.
+// real: vite client, test daemon, phone-driven omp child, scripted model.
 // Checked against the old client: Stop stayed up 8 s after stopping and
 // through the next turn.
 //
-// Runs under e2e/with-test-daemon.sh; two short model calls. Run it alone.
+// Runs under e2e/with-test-daemon.sh.
 
 import { mkdirSync, writeFileSync, mkdtempSync } from "fs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
+import { showSessionsList } from "../lib/chat-nav.mjs";
 import { loadPuppeteer, chromium, startWebApp, testModel } from "../lib/env.mjs";
 
 const puppeteer = await loadPuppeteer();
@@ -79,7 +80,7 @@ try {
   // world, unlike a window global — see AGENTS.md).
   await page.evaluateOnNewDocument(() => {
     const Real = window.WebSocket;
-    const END = /"type":"(agent_end|turn_end|sessions)"|"type":"activity"[^]*"now":null/;
+    const END = /"type":"(agent_end|turn_end|sessions|listing)"|"type":"activity"[^]*"now":null/;
     window.WebSocket = class extends Real {
       constructor(...args) {
         super(...args);
@@ -111,6 +112,7 @@ try {
 
   await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
   await page.reload({ waitUntil: "networkidle0" });
+  await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
   await page.evaluate((t) => {
     const row = Array.from(document.querySelectorAll("[data-testid='session-row']")).find((r) => (r.textContent || "").includes(t));
@@ -134,7 +136,7 @@ try {
       const newest = footers[footers.length - 1] ?? null;
       const turn = newest?.getAttribute("data-state") ?? null;
       return {
-        stop: document.querySelector('button[aria-label="Stop"]') !== null,
+        stop: document.querySelector('[data-testid="composer-stop-btn"]') !== null,
         turn,
         step: turn === "running" ? (newest.textContent || "").trim() : "",
         disconnected: document.querySelector('[data-testid="chat-offline-hint"]') !== null,
@@ -148,7 +150,7 @@ try {
     await box.click();
     await page.keyboard.type(text);
     await wait(300);
-    await page.keyboard.press("Enter");
+    await page.click("[data-testid='composer-send-btn']");
   };
   // Resolves the settled sample (no Stop, newest footer not running) or null.
   const settles = async (secs) => {
@@ -173,7 +175,7 @@ try {
   check("a phone turn starts (Stop shows, newest turn footer is running)", started !== null, JSON.stringify(await state()));
   await wait(2000);
   await page.evaluate(() => {
-    const b = document.querySelector('button[aria-label="Stop"]');
+    const b = document.querySelector('[data-testid="composer-stop-btn"]');
     if (b instanceof HTMLElement) b.click();
   });
   const stopped = await settles(6);

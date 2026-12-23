@@ -14,11 +14,13 @@
 //! `sandbox:` references are the one kind a Markdown *link* also grants, as the
 //! phone opens a linked sandbox image as the picture itself (see [`sandbox`]).
 //!
-//! [`file_mentions_text`] reuses the same bounded reader for page previews: an
-//! HTML file outside the project folder opens only when a message names it.
+//! [`file_names_paths`] reuses the same bounded reader for files outside the
+//! project folder: a page preview and a file read open one only when the chat
+//! names it.
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use serde_json::Value;
+use std::cell::Cell;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -66,27 +68,50 @@ pub(super) fn file_embeds_remote_image(session: &Path, url: &str) -> io::Result<
     scan_file(session, |embed| remote_matches(embed, url))
 }
 
-/// True when the displayed text of a user or assistant message (the texts
-/// [`displayed_texts`] yields) contains `needle` verbatim. Page previews use it
-/// for an HTML file outside the project folder: the phone may open a page the
-/// conversation names, as it would tap a link, and nothing else out there.
-pub(in crate::server::http) fn file_mentions_text(
+/// For each of `wanted`, whether the chat names that path: the displayed text
+/// of a user or assistant message (the texts [`displayed_texts`] yields) holds
+/// it whole, or the agent wrote it with its `write` tool. The phone may open a
+/// file outside the project folder that the chat names, as it would follow a
+/// link, and nothing else out there. Paths are compared as written, never
+/// resolved.
+///
+/// One scan for all of them, which ends once the last is found.
+pub(in crate::server::http) fn file_names_paths(
     session: &Path,
-    needle: &str,
-) -> io::Result<bool> {
+    wanted: &[&str],
+) -> io::Result<Vec<bool>> {
     // The file name rarely needs JSON escaping; a whole Windows path does
     // (`C:\\x`), so the cheap byte filter looks for the last segment only.
-    let probe = needle
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(needle)
-        .as_bytes();
-    if probe.is_empty() {
-        return Ok(false);
+    let probes: Vec<&[u8]> = wanted
+        .iter()
+        .map(|path| path.rsplit(['/', '\\']).next().unwrap_or(path).as_bytes())
+        .collect();
+    let named = vec![Cell::new(false); wanted.len()];
+    // A path ending in a separator names no file.
+    let open = |i: &usize| !named[*i].get() && !probes[*i].is_empty();
+    let left = || (0..wanted.len()).filter(open);
+    if left().next().is_some() {
+        any_entry(
+            session,
+            |line| {
+                // Tool output is most of a transcript and grants nothing, so it
+                // is passed over before looking for any name in it.
+                let head = &line[..line.len().min(ENTRY_HEAD_BYTES)];
+                !contains(head, br#""role":"toolResult""#)
+                    && left().any(|i| contains(line, probes[i]))
+            },
+            &mut |entry| {
+                for i in left() {
+                    named[i].set(
+                        wrote_file(entry, wanted[i])
+                            || displayed_texts(entry, &mut |text| names_path(text, wanted[i])),
+                    );
+                }
+                left().next().is_none()
+            },
+        )?;
     }
-    any_entry(session, |line| contains(line, probe), &mut |entry| {
-        displayed_texts(entry, &mut |text| text.contains(needle))
-    })
+    Ok(named.into_iter().map(Cell::into_inner).collect())
 }
 
 /// Whether any embed in the displayed text of any transcript entry satisfies
@@ -132,6 +157,49 @@ fn any_entry(
         }
     }
     Ok(false)
+}
+
+/// How far into an entry its `role` is looked for before parsing it.
+const ENTRY_HEAD_BYTES: usize = 512;
+
+/// The assistant message `entry` calls the `write` tool on exactly `path`.
+fn wrote_file(entry: &Value, path: &str) -> bool {
+    let message = &entry["message"];
+    message["role"] == "assistant"
+        && message["content"].as_array().is_some_and(|blocks| {
+            blocks.iter().any(|block| {
+                block["type"] == "toolCall"
+                    && block["name"]
+                        .as_str()
+                        .and_then(|name| name.rsplit(['.', ':', '/']).next())
+                        == Some("write")
+                    && block["arguments"]["path"] == path
+            })
+        })
+}
+
+/// `text` holds `path` as a whole path, not as part of a longer one: naming
+/// `/home/me/notes.md.bak` or `/srv/home/me/notes.md` must not open
+/// `/home/me/notes.md`. A sentence's own punctuation may follow it, and
+/// `file://` may precede it.
+fn names_path(text: &str, path: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(path).any(|(at, _)| {
+        let (before, after) = (&text[..at], &text[at + path.len()..]);
+        let starts = before.ends_with("file://")
+            || (drive_path(path) && before.ends_with("file:///"))
+            || !before
+                .chars()
+                .next_back()
+                .is_some_and(|c| word(c) || matches!(c, '/' | '\\' | '.' | '-' | '~'));
+        let mut rest = after.chars();
+        let ends = match rest.next() {
+            Some('.') => !rest.next().is_some_and(word),
+            Some(c) => !word(c) && !matches!(c, '-' | '/' | '\\'),
+            None => true,
+        };
+        starts && ends
+    })
 }
 
 /// The start of the first line at or after `from` and before `end`. None when

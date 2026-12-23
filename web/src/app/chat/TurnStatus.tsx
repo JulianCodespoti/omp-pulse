@@ -6,7 +6,7 @@ import { startVisibleInterval } from "@/runtime/visible-interval";
 import { useStoreValue } from "@/app/store-hooks";
 import { runningStepTitle } from "../parts/run-summary";
 import { createLastUserMessageAtSelector } from "./turn-status-selectors";
-import { humanizeProviderError, retryLabel } from "@/domain/run-status";
+import { canCancelRetry, humanizeProviderError, retryLabel } from "@/domain/run-status";
 import { showToast } from "../Notices";
 
 /** What the newest turn's footer shows while that turn is live. */
@@ -96,9 +96,8 @@ export function useLiveTurn(controller: OmpSessionController): LiveTurn | null {
   const retryLine = retry ? retryLabel(retry, Math.max(now, Date.now())) : null;
   if (retry && retryLine) {
     const detail = humanizeProviderError(retry.error);
-    // Only a daemon child can be cancelled from here; a desktop owner refuses
-    // abort_retry at the ownership gate and its Stop already cancels the retry.
-    const canCancel = !authority || authority.owner.kind === "child";
+    // Both daemon children and linked desktop bridges support `abort_retry`.
+    const canCancel = canCancelRetry(authority?.owner.kind);
     const cancel = async (): Promise<void> => {
       if (cancelling) return;
       setCancelling(true);

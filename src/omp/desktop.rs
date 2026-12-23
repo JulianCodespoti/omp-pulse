@@ -61,11 +61,13 @@ mod stream;
 
 pub use agents::{Chunk, MAX_SAFE_CURSOR, TranscriptError, read_chunk, valid_request};
 pub use endpoint::{clear_endpoint, serve};
-pub(crate) use install::{CONTROL_HELPERS, read_file_bounded, write_private_atomic};
 pub use install::{
     EXTENSION_SOURCE, MANAGED_MARKER, extension_status, install_extension, refresh_extension,
 };
+pub(crate) use install::{SHARED_MODULES, read_file_bounded, write_private_atomic};
 pub use rpc::call;
+#[cfg(test)]
+pub(crate) use rpc::method_capability;
 pub(crate) use rpc::{CallError, send_prompt};
 
 /// The link protocol this daemon speaks. The extension states its own in the
@@ -94,6 +96,10 @@ pub(crate) struct Hello {
     is_streaming: bool,
     #[serde(default)]
     awaiting_async_work: bool,
+    /// What the owner could not say while there was no link: its agent's last
+    /// message, and how the run stopped.
+    #[serde(default)]
+    missed: Vec<Value>,
     /// What this owner can do beyond streaming events; a method it does not
     /// name is refused with the command that updates the extension.
     #[serde(default)]
@@ -105,6 +111,13 @@ pub(crate) struct Hello {
     /// The owner's subagents, as `live_agents` rows.
     #[serde(default)]
     agents: Value,
+    /// Which build of the extension this omp loaded, and which omp it is. An
+    /// omp keeps the extension it started with, so after an update the phone
+    /// can be talking to old code; owners from before these fields say nothing.
+    #[serde(default)]
+    extension: Option<String>,
+    #[serde(default)]
+    omp: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -119,7 +132,8 @@ impl RunState {
         matches!(self, Self::Streaming)
     }
 
-    /// A hello can restore display state, but never completes a conversation.
+    /// A hello can restore display state, but never completes a conversation:
+    /// an end that the daemon was not there to hear comes with it, in `missed`.
     fn hello_event(self, reconnecting: bool) -> Option<Value> {
         match self {
             Self::Streaming => Some(json!({"type": "agent_start", "bridgeResumed": true})),
@@ -135,6 +149,17 @@ impl RunState {
     }
 }
 
+/// What a new link has to say about its owner's run.
+fn run_events(run: RunState, reconnecting: bool, missed: Vec<Value>) -> Vec<Value> {
+    let ended = missed.iter().any(|event| event["type"] == "agent_end");
+    let stands = if ended {
+        None
+    } else {
+        run.hello_event(reconnecting)
+    };
+    stands.into_iter().chain(missed).collect()
+}
+
 struct Link {
     session: String,
     run: RunState,
@@ -147,6 +172,8 @@ struct Link {
     /// Whether the owner was last told that a phone watches this session. It
     /// starts true because a fresh hello makes the owner assume so.
     watching: bool,
+    /// It runs another build of the extension than this daemon installs.
+    outdated: bool,
     owner: rpc::Owner,
 }
 
@@ -262,6 +289,13 @@ pub fn is_streaming(session: &str) -> bool {
         || in_grace(&reg, session).is_some_and(|lost| lost.ended.streaming)
 }
 
+/// Whether the linked desktop has stopped, and work in the background may wake
+/// it.
+pub fn awaits_work(session: &str) -> bool {
+    let reg = registry();
+    current_link(&reg, session).is_some_and(|(_, link)| matches!(link.run, RunState::AwaitingWork))
+}
+
 /// True only when a known owner is idle; absence is not evidence of idle.
 pub(crate) fn is_idle(session: &str) -> bool {
     let reg = registry();
@@ -316,6 +350,18 @@ pub fn link_state_summary() -> &'static str {
     } else {
         "none"
     }
+}
+
+/// Sessions whose omp still runs the extension it started with, from before an
+/// update. Nothing else on the phone shows it: fixes made in the extension stay
+/// absent from that chat until omp restarts, which has taken weeks.
+pub fn outdated_sessions() -> std::collections::HashSet<String> {
+    registry()
+        .links
+        .values()
+        .filter(|link| link.outdated)
+        .map(|link| link.session.clone())
+        .collect()
 }
 
 /// One omp process linked to a session, and what it said it can do.
@@ -548,7 +594,6 @@ pub fn agent_roster(session: &str) -> Result<Value, TranscriptError> {
         "ok": true,
         "agents": link.agents.rows(),
         "connectionId": connection_id(link),
-        "runningCount": link.agents.running(),
     }))
 }
 
@@ -591,14 +636,15 @@ pub async fn agent_transcript(
         .await
         .map_err(|_| TranscriptError::Host)?;
     match read {
-        Ok((text, next_byte, reset)) => Ok(Chunk {
+        Ok(records) => Ok(Chunk {
             ok: true,
             agent_id: agent_id.to_owned(),
             connection_id: connection,
-            from_byte,
-            next_byte,
-            text,
-            reset,
+            from_byte: records.from,
+            next_byte: records.next,
+            text: records.text,
+            reset: records.reset,
+            settings: records.settings,
         }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             Err(TranscriptError::Unavailable)
@@ -844,6 +890,18 @@ pub(crate) fn bind(
         .ok()
         .and_then(|p| p.to_str().map(str::to_owned))
         .unwrap_or(hello.session_path);
+    // An owner from before the field existed says nothing, and is old for it.
+    let outdated = install::extension_id(&state.cfg.state_dir)
+        .is_some_and(|current| hello.extension.as_ref() != Some(&current));
+    crate::telemetry::record("link.hello", || {
+        json!({
+            "chat": crate::telemetry::chat_id(&session),
+            "pid": pid,
+            "omp": hello.omp,
+            "extension": hello.extension,
+            "current": !outdated,
+        })
+    });
     let run = if hello.awaiting_async_work {
         RunState::AwaitingWork
     } else if hello.is_streaming {
@@ -882,6 +940,7 @@ pub(crate) fn bind(
             session: session.clone(),
             run,
             watching: true,
+            outdated,
             identity,
             sequence: 0,
             feedback,
@@ -935,7 +994,7 @@ pub(crate) fn bind(
         // Publish under the binding lock: no answer or later generation can
         // overtake the initial roster, lifecycle, and pending-set reconciliation.
         link.send_event(&tx, roster_event);
-        if let Some(event) = run.hello_event(was_streaming.is_some()) {
+        for event in run_events(run, was_streaming.is_some(), hello.missed) {
             link.send_event(&tx, event);
         }
         link.send_event(&tx, snapshot);
@@ -950,7 +1009,10 @@ pub(crate) fn bind(
     }
     match was_streaming {
         Some(_) => tracing::debug!(pid, %session, streaming, "desktop link reconnected"),
-        None => tracing::info!(pid, %session, streaming, "desktop link connected"),
+        None => {
+            tracing::info!(pid, %session, streaming, "desktop link connected");
+            crate::authority::lease::warn_if_apart(pid);
+        }
     }
     BOUND.notify_waiters();
 
@@ -1241,6 +1303,24 @@ fn forward_event(
         .and_then(|fields| fields.remove("linkSeq"))
         .and_then(|seq| seq.as_u64());
     let etype = event.get("type").and_then(Value::as_str).unwrap_or("");
+    if etype == "bash_output" {
+        if let (Some(id), Some(text)) = (
+            event.get("id").and_then(Value::as_str),
+            event.get("text").and_then(Value::as_str),
+        ) {
+            let Some(source) = next_source_stamp(binding) else {
+                return false;
+            };
+            let _ = tx.send(ChildEvent::BashOutput {
+                session: binding.session.clone(),
+                id: id.to_owned(),
+                text: text.to_owned(),
+                source: Some(source),
+            });
+            return true;
+        }
+        return registry_is_current(binding);
+    }
     if etype == "live_agents" {
         let mut reg = registry();
         if !is_current(&reg, binding) {
@@ -1410,4 +1490,4 @@ fn registry_is_current(binding: &Binding) -> bool {
     is_current(&registry(), binding)
 }
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

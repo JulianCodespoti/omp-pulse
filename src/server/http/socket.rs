@@ -125,6 +125,8 @@ fn bundle_frame(
         "sessionState": turn.authority,
         // A turn the last shutdown (or a dead agent) cut off; null otherwise.
         "interrupted": turn.interrupted,
+        // So a phone starts or stops recording as soon as it opens a chat.
+        "telemetry": crate::telemetry::on(),
     })
     .to_string()
 }
@@ -203,7 +205,7 @@ pub(super) async fn ws_handler(
         let Ok(session) = session_str(&path) else {
             return err_status(StatusCode::NOT_FOUND, "session file not found");
         };
-        if !is_recent_new(&session) {
+        if !state.children.is_fresh(&session) {
             return err_status(StatusCode::NOT_FOUND, "session file not found");
         }
     }
@@ -267,6 +269,8 @@ async fn handle_sessions_ws(
 ) {
     const CHANNEL: &str = "__sessions__";
     let (client_id, mut hub_rx) = state.hub.attach(CHANNEL.into(), caps);
+    // Before the etag below, so a change right after it is still told.
+    let mut listing = crate::sessions::index::ListingFeed::default();
     // Changes recorded while no listing socket was attached were only flagged
     // (discovery coalesces them for a second then); scan now so the etag that
     // follows is current, not whenever the client next polls.
@@ -295,10 +299,16 @@ async fn handle_sessions_ws(
         }
     }
     // Notification inbox invalidation rides this socket: the web client
-    // refetches `/api/notifications` on every frame. Subscribed before the
-    // loop so a change during setup is not missed; a lagged receiver still
-    // owes one frame, because the refetch reads the whole inbox anyway.
+    // refetches `/api/notifications` when a frame names a cursor it does not
+    // hold. Subscribed before the first frame so a change during setup is not
+    // missed, and that frame covers what changed while the phone had no
+    // socket; a lagged receiver still owes one frame, because the refetch
+    // reads the whole inbox anyway.
     let mut inbox_changes = state.push.inbox().subscribe_changes();
+    if !send_frame(&mut sink, caps, &state.cfg, inbox_frame(&state)).await {
+        state.hub.detach(client_id);
+        return;
+    }
     let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     heartbeat.tick().await;
@@ -315,21 +325,23 @@ async fn handle_sessions_ws(
                 if !send_bounded(&mut sink, Message::Text(frame), Duration::from_secs(5)).await {
                     break;
                 }
+                crate::sessions::index::refresh_if_stale(&state);
+            }
+            () = listing.changed() => {
+                if context.device_id().is_some_and(|id| state.devices.is_revoked(id)) {
+                    break;
+                }
+                if let Some(frame) = listing.take_change()
+                    && !send_frame(&mut sink, caps, &state.cfg, frame.into()).await {
+                    break;
+                }
             }
             changed = inbox_changes.recv() => {
                 if matches!(changed, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
                     break;
                 }
-                let inbox = state.push.inbox();
-                let frame: Arc<str> = json!({
-                    "type": "notification_inbox_changed",
-                    "daemonId": inbox.daemon_id(),
-                    "cursor": inbox.cursor(),
-                })
-                .to_string()
-                .into();
                 if context.device_id().is_some_and(|id| state.devices.is_revoked(id))
-                    || !send_frame(&mut sink, caps, &state.cfg, frame).await {
+                    || !send_frame(&mut sink, caps, &state.cfg, inbox_frame(&state)).await {
                     break;
                 }
             }
@@ -346,6 +358,22 @@ async fn handle_sessions_ws(
             }
             msg = stream.next() => {
                 match msg {
+                    Some(Ok(Message::Text(text))) => {
+                        let Ok(frame) = serde_json::from_str::<Value>(&text) else { continue };
+                        if frame["type"] != "listing" {
+                            continue;
+                        }
+                        let owed = listing.hold(frame);
+                        // Growth waited longer while no list was on screen.
+                        crate::sessions::index::refresh_on_attach(&state);
+                        if context.device_id().is_some_and(|id| state.devices.is_revoked(id)) {
+                            break;
+                        }
+                        if let Some(owed) = owed
+                            && !send_frame(&mut sink, caps, &state.cfg, owed.into()).await {
+                            break;
+                        }
+                    }
                     Some(Ok(Message::Close(_))) => break,
                     Some(Ok(_)) => {}
                     Some(Err(_)) | None => break,
@@ -354,6 +382,18 @@ async fn handle_sessions_ws(
         }
     }
     state.hub.detach(client_id);
+}
+
+/// Which inbox this is and how far it has got.
+fn inbox_frame(state: &AppState) -> Arc<str> {
+    let inbox = state.push.inbox();
+    json!({
+        "type": "notification_inbox_changed",
+        "daemonId": inbox.daemon_id(),
+        "cursor": inbox.cursor(),
+    })
+    .to_string()
+    .into()
 }
 
 /// Serializes a session viewer's hub attach against the last viewer's
@@ -393,6 +433,53 @@ fn detach_viewer(state: &AppState, client_id: crate::server::ws::ClientId, sessi
     }
 }
 
+/// One `/ws` connection as the recording sees it: written once, when the
+/// socket is let go, whichever of the exits below that is.
+struct SocketLife {
+    session: String,
+    device: String,
+    opened: std::time::Instant,
+    frames: u64,
+    chars: usize,
+    why: &'static str,
+}
+
+impl SocketLife {
+    fn new(session: &str, context: &AuthContext, caps: ClientCaps) -> Self {
+        let life = Self {
+            session: session.to_string(),
+            device: context.device_id().unwrap_or("owner").to_string(),
+            opened: std::time::Instant::now(),
+            frames: 0,
+            chars: 0,
+            why: "never opened",
+        };
+        crate::telemetry::record("socket.open", || {
+            json!({
+                "chat": crate::telemetry::chat_id(&life.session),
+                "dev": life.device,
+                "lean": caps.lean,
+            })
+        });
+        life
+    }
+}
+
+impl Drop for SocketLife {
+    fn drop(&mut self) {
+        crate::telemetry::record("socket.close", || {
+            json!({
+                "chat": crate::telemetry::chat_id(&self.session),
+                "dev": self.device,
+                "ms": self.opened.elapsed().as_millis() as u64,
+                "frames": self.frames,
+                "chars": self.chars,
+                "why": self.why,
+            })
+        });
+    }
+}
+
 async fn handle_ws(
     socket: WebSocket,
     state: Arc<AppState>,
@@ -401,6 +488,7 @@ async fn handle_ws(
     context: AuthContext,
     history_limit: usize,
 ) {
+    let mut life = SocketLife::new(&session, &context, caps);
     let (client_id, mut hub_rx, snapshot) = attach_viewer(&state, &session, caps);
     // Capture before the first await: subsequent live frames queue behind this
     // authoritative replay rather than a slow history bundle's newer snapshot.
@@ -411,19 +499,8 @@ async fn handle_ws(
     // child (measured F1/F8 in docs/internals/performance.md). The phone signals intent
     // explicitly via POST /api/prewarm on composer focus instead. Set
     // OMP_REMOTE_PREWARM_ON_ATTACH=1 to restore the old eager behavior.
-    // Same exemptions as /api/open: a linked desktop session needs no child of
-    // ours, and a session a terminal owns must not get a second writer.
-    if state.cfg.prewarm_on_attach
-        && crate::omp::desktop::live_pid(&session).is_none()
-        && !state.children.has_child(&session)
-    {
-        let children = Arc::clone(&state.children);
-        let warm = session.clone();
-        tokio::spawn(async move {
-            if children.open(&warm).await.is_err() {
-                tracing::debug!(session = %warm, "ws pre-warm skipped");
-            }
-        });
+    if state.cfg.prewarm_on_attach {
+        prompt::warm_up(&state, &session);
     }
     let (mut sink, mut stream) = socket.split();
     // First-screen bundle BEFORE the pump loop starts: the hub's receiver
@@ -502,14 +579,14 @@ async fn handle_ws(
     let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     heartbeat.tick().await; // first tick fires immediately — discard it
-    loop {
+    life.why = loop {
         tokio::select! {
             _ = heartbeat.tick() => {
                 if context
                     .device_id()
                     .is_some_and(|id| state.devices.is_revoked(id))
                 {
-                    break;
+                    break "revoked";
                 }
                 // The fingerprint lets a long-lived PWA notice it is running
                 // stale code and offer a reload (same value as /api/version:
@@ -519,7 +596,7 @@ async fn handle_ws(
                 // The 20s heartbeat is the liveness probe. Bound the send so
                 // half-closed TCP sockets do not leak the hub slot forever.
                 if !send_bounded(&mut sink, Message::Text(frame), Duration::from_secs(5)).await {
-                    break;
+                    break "heartbeat not accepted";
                 }
             }
             // Router task → this client: hub receiver → socket. The hub has
@@ -528,12 +605,22 @@ async fn handle_ws(
             incoming = hub_rx.recv() => {
                 match incoming {
                     Some(text) => {
+                        life.frames += 1;
+                        life.chars += text.len();
                         if context.device_id().is_some_and(|id| state.devices.is_revoked(id))
                             || !send_frame(&mut sink, caps, &state.cfg, text).await {
-                            break;
+                            break "frame not accepted";
+                        }
+                        if caps.bundle && hub_rx.take_owed_live()
+                            && let Some(live) = state.hub.live_frame(&session, caps.lean) {
+                            life.frames += 1;
+                            life.chars += live.len();
+                            if !send_frame(&mut sink, caps, &state.cfg, live).await {
+                                break "frame not accepted";
+                            }
                         }
                     }
-                    None => break,
+                    None => break "hub closed",
                 }
             }
             // Client → daemon.
@@ -544,7 +631,7 @@ async fn handle_ws(
                             .device_id()
                             .is_some_and(|id| state.devices.is_revoked(id))
                         {
-                            break;
+                            break "revoked";
                         }
                         let frame: Value = match serde_json::from_str(&text) {
                             Ok(v) => v,
@@ -553,11 +640,16 @@ async fn handle_ws(
                                 continue;
                             }
                         };
+                        // Both are for whoever works on the chat now, which this
+                        // phone may not have been taken to yet.
+                        let mut chat = None;
                         if matches!(
                             frame.get("type").and_then(Value::as_str),
                             Some("extension_ui_response" | "agent-cmd")
                         ) {
-                            let refusal = if session_authority(&state, &session).owner.kind == "ambiguous" {
+                            let meant = Chat::act(&state.children, &session).await;
+                            let working = state.children.working_file(&meant);
+                            let refusal = if session_authority(&state, &working).owner.kind == "ambiguous" {
                                 Some("Conflicting session owners; the answer was not sent")
                             } else if !context.can_control() {
                                 Some("This connection is read-only; the answer was not sent")
@@ -568,9 +660,10 @@ async fn handle_ws(
                                 tracing::debug!(%session, error, "refused websocket control");
                                 continue;
                             }
+                            chat = Some((meant, working));
                         }
-                        match frame.get("type").and_then(|t| t.as_str()) {
-                            Some("extension_ui_response") if context.can_control() => {
+                        match (frame.get("type").and_then(|t| t.as_str()), chat) {
+                            (Some("extension_ui_response"), Some((chat, session))) => {
                                 // Only a reply to a dialog still pending on this
                                 // session, in the shape its method reads — route
                                 // to whichever live owner (desktop link or child)
@@ -591,24 +684,23 @@ async fn handle_ws(
                                 } else {
                                     let pending = state.children.pending_ui_requests(&session);
                                     match crate::omp::ui_dialog::socket_reply(&pending, &frame) {
-                                        Ok(reply) => state.children.forward_ui_response(&session, &reply),
+                                        Ok(reply) => state.children.forward_ui_response(&chat, &reply),
                                         Err(e) => tracing::debug!(%session, error = %e, "dropped a dialog reply"),
                                     }
                                 }
                             }
-                            Some("agent-cmd") if context.can_control() => {
+                            (Some("agent-cmd"), Some((_, session))) => {
                                 let cmd = frame.get("cmd").and_then(Value::as_str).unwrap_or("").to_owned();
                                 let agent_id = frame.get("agentId").and_then(Value::as_str).unwrap_or("").to_owned();
                                 let text = frame.get("text").and_then(Value::as_str).map(str::to_owned);
                                 // The owner answers in its own time; the socket keeps reading.
-                                let session = session.clone();
                                 tokio::spawn(async move {
                                     if let Err(e) = crate::omp::desktop::agent_command(&session, &cmd, &agent_id, text.as_deref()).await {
                                         tracing::warn!(%session, error = %e, "agent-cmd failed");
                                     }
                                 });
                             }
-                            Some("visibility") => {
+                            (Some("visibility"), _) => {
                                 // Reaping only: a hidden page keeps its socket,
                                 // its stream and its notifications, but no
                                 // longer keeps an idle omp child alive.
@@ -616,41 +708,38 @@ async fn handle_ws(
                                     state.hub.set_visible(client_id, visible);
                                 }
                             }
-                            other => {
+                            (other, _) => {
                                 tracing::debug!(%session, ?other, "ignoring ws frame type");
                             }
                         }
                     }
-                    Some(Ok(Message::Close(_))) => break,
+                    Some(Ok(Message::Close(_))) => break "client closed",
                     // Ping/Pong/Binary are handled internally (axum
                     // auto-responds to pings) or are irrelevant — ignore.
                     Some(Ok(_)) => {}
                     Some(Err(e)) => {
                         tracing::debug!(%session, error = %e, "ws read error");
-                        break;
+                        break "read error";
                     }
-                    None => break,
+                    None => break "connection ended",
                 }
             }
         }
-    }
+    };
     detach_viewer(&state, client_id, &session);
 }
 
 fn heartbeat_frame() -> axum::extract::ws::Utf8Bytes {
-    static FRAME: std::sync::LazyLock<axum::extract::ws::Utf8Bytes> =
-        std::sync::LazyLock::new(|| {
-            json!({
-                "type": "hb",
-                "v": assets::build_id(),
-                "releaseId": assets::build_id(),
-                "protocolVersion": assets::PROTOCOL_VERSION,
-                "minClientProtocolVersion": assets::MIN_CLIENT_PROTOCOL_VERSION,
-            })
-            .to_string()
-            .into()
-        });
-    FRAME.clone()
+    json!({
+        "type": "hb",
+        "v": assets::build_id(),
+        "releaseId": assets::build_id(),
+        "protocolVersion": assets::PROTOCOL_VERSION,
+        "minClientProtocolVersion": assets::MIN_CLIENT_PROTOCOL_VERSION,
+        "telemetry": crate::telemetry::on(),
+    })
+    .to_string()
+    .into()
 }
 
 /// Retired `/r/{*room}` Collab relay tombstone.

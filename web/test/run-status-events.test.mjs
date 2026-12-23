@@ -17,24 +17,27 @@ import { useLiveTurn } from ${JSON.stringify(resolve(root, 'web/src/app/chat/Tur
 import { RetryNotice } from ${JSON.stringify(resolve(root, 'web/src/app/parts/TurnNotices.tsx'))};
 import { retryCaption } from ${JSON.stringify(resolve(root, 'web/src/domain/turn-errors.ts'))};
 import { createOmpStore } from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
+import {tellChat} from ${JSON.stringify(resolve(root, 'web/test/support/transcript.mjs'))};
 import { OmpSessionController } from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-session-controller.ts'))};
-import { getOfflineQueueNamespace } from ${JSON.stringify(resolve(root, 'web/src/runtime/offline-queue.ts'))};
 import { canCancelRetry, parseRetryStart, retryCountdown, retryLabel, humanizeProviderError, parseThinkingLevelChanged } from ${JSON.stringify(resolve(root, 'web/src/domain/run-status.ts'))};
 import { buildTimeline, addTimelineMarkers, clearTimelineMarkers } from ${JSON.stringify(resolve(root, 'web/src/domain/timeline.ts'))};
 import { shortModel } from ${JSON.stringify(resolve(root, 'web/src/app/session-format.ts'))};
 import { thinkingLabel } from ${JSON.stringify(resolve(root, 'web/src/app/chat/ModelPill.tsx'))};
 function controller(store) {
-  const c = Object.create(OmpSessionController.prototype);
+  const c = new OmpSessionController(store, '', 'http://synthetic.invalid');
+  c.upkeep.stopOfflineTicker();
   const seeds = [], rpcs = [];
-  Object.assign(c, { store, generation: 0, activeSession: '/synthetic/a', disposed: false,
-    queueNamespace: getOfflineQueueNamespace(),
-    runningAgentCount: { invalidate() {} }, noteLocalActivity() {}, catchUp: async () => {},
-    reconcileSessionState() {}, commitStreamingMessage() {}, setWorking() {}, reconcileReceipts: async () => {},
-    seedQueuedMessages: async (generation, path) => { seeds.push(path + '@' + generation); },
-    execRpc: async (command) => { rpcs.push(command); return c.rpcResult; }, rpcResult: { ok: true } });
+  c.chat.path = '/synthetic/a';
+  c.events.noteLocalActivity = () => {};
+  c.recovery.catchUp = async () => {};
+  Object.assign(c.state, { reconcileSessionState() {}, setWorking() {} });
+  c.live.commitStreamingMessage = () => {};
+  c.sends.reconcileReceipts = async () => {};
+  c.owner.seedQueuedMessages = async (generation, path) => { seeds.push(path + '@' + generation); };
+  Object.assign(c, { execRpc: async (command) => { rpcs.push(command); return c.rpcResult; }, rpcResult: { ok: true } });
   return { c, seeds, rpcs,
-    event(type, fields = {}, generation = 0, path = '/synthetic/a') { c.handleFrame({ type: 'event', event: { type, ...fields } }, generation, path); },
-    resync() { c.handleFrame({ type: 'resync' }, 0, '/synthetic/a'); } };
+    event(type, fields = {}, generation = 0, path = '/synthetic/a') { c.frames.handleFrame({ type: 'event', event: { type, ...fields } }, generation, path); },
+    resync() { c.frames.handleFrame({ type: 'resync' }, 0, '/synthetic/a'); } };
 }
 // What the newest turn's footer is fed, rendered plainly so the hook is the
 // unit under test; the footer's presentation belongs to parts/TurnFooter.
@@ -46,7 +49,7 @@ function LiveTurnProbe({ controller }) {
     h('span', { 'data-testid': 'live-turn-step' }, live.currentStep),
     live.action ? h('button', { type: 'button', 'data-testid': 'live-turn-action', onClick: live.action.onClick }, live.action.label) : null);
 }
-window.fixture = { act, createOmpStore, controller, canCancelRetry, parseRetryStart, retryCountdown, retryLabel, retryCaption, humanizeProviderError, parseThinkingLevelChanged,
+window.fixture = { tellChat, act, createOmpStore, controller, canCancelRetry, parseRetryStart, retryCountdown, retryLabel, retryCaption, humanizeProviderError, parseThinkingLevelChanged,
   buildTimeline, addTimelineMarkers, clearTimelineMarkers, names: { model: shortModel, thinking: thinkingLabel },
   mount(store, ctl) {
     const r = createRoot(document.getElementById('root'));
@@ -59,7 +62,7 @@ window.fixture = { act, createOmpStore, controller, canCancelRetry, parseRetrySt
     render(props);
     return { render, unmount: () => r.unmount() };
   } };
-`, [{ name: 'controller-fixture-meta', transform(code, id) { if (id.endsWith('/omp-session-controller.ts')) return code.replaceAll('import.meta', JSON.stringify({ env: { VITE_PROTOCOL_VERSION: 1, VITE_RELEASE_ID: 'unit' } })); } }]);
+`, [{ name: 'controller-fixture-meta', transform(code, id) { if (id.endsWith('/server-version.ts')) return code.replaceAll('import.meta', JSON.stringify({ env: { VITE_PROTOCOL_VERSION: 1, VITE_RELEASE_ID: 'unit' } })); } }]);
 
 function domFixture(t, teardown = true) {
   const dom = createDomFixture(code);
@@ -282,13 +285,19 @@ test('live turn: the provider error rides on the retry step and Cancel calls abo
   assert.equal(s.step(), 'Retrying in 2s · attempt 1 of 3', 'no error, no suffix');
 });
 
-test('live turn: desktop-owned sessions get no Cancel', async t => {
-  const authority = { daemonInstanceId: 'd', revision: 1, bindingEpoch: 1, owner: { kind: 'bridge', pid: 1 }, confidence: 'confirmed',
+test('live turn: linked desktop sessions get Cancel; unlinked desktop sessions do not', async t => {
+  const bridge = { daemonInstanceId: 'd', revision: 1, bindingEpoch: 1, owner: { kind: 'bridge', pid: 1 }, confidence: 'confirmed',
     connection: 'connected', turn: 'running', observedAt: 1, activity: null, capabilities: { read: true } };
-  const s = await statusFixture(t, { sessionAuthorities: { '/synthetic/a': authority } });
+  const s = await statusFixture(t, { sessionAuthorities: { '/synthetic/a': bridge } });
   await s.retry();
   assert.equal(s.q('[data-testid="live-turn"]').getAttribute('data-state'), 'retrying');
-  assert.equal(s.q('[data-testid="live-turn-action"]') === null, true);
+  assert.equal(s.q('[data-testid="live-turn-action"]').textContent, 'Cancel');
+  await s.click('[data-testid="live-turn-action"]');
+  assert.equal(s.cancels.join(), '/synthetic/a');
+
+  const foreign = { ...bridge, owner: { kind: 'foreign', pid: 2 } };
+  await s.set({ sessionAuthorities: { '/synthetic/a': foreign } });
+  assert.equal(s.q('[data-testid="live-turn-action"]') === null, true, 'unlinked foreign owners cannot abort retries');
 });
 
 test('live turn: a lost link never reports the turn as working', async t => {
@@ -364,21 +373,21 @@ test('retry row: error is one tap deep and Cancel ends the wait', async t => {
   await s.advance(2000);
 });
 
-test('retry row: no Cancel unless the daemon child runs the session', async t => {
+test('retry row: Cancel works on daemon children and linked desktop bridges', async t => {
   const s = await noticeFixture(t, { cancellable: false });
   await s.retry();
   assert.ok(s.text().startsWith('Provider error · retrying in 8s'));
   assert.equal(s.q('[data-testid="retry-cancel"]') === null, true);
   await s.advance(8000);
   const { f } = domFixture(t);
-  assert.deepEqual(['child', 'bridge', 'host', undefined].map(f.canCancelRetry), [true, false, false, true]);
+  assert.deepEqual(['child', 'bridge', 'host', undefined].map(f.canCancelRetry), [true, true, false, true]);
 });
 
 test('auto_retry_start folds the failed attempt into the retry row at once', t => {
   const { f } = domFixture(t);
   const store = f.createOmpStore();
   store.setState({ sessionPath: '/synthetic/a' });
-  store.getState().mergeMessages([{ id: 'u1', role: 'user', text: 'go', parts: [{ kind: 'text', text: 'go' }] },
+  f.tellChat(store).save([{ id: 'u1', role: 'user', text: 'go', parts: [{ kind: 'text', text: 'go' }] },
     { id: 'a1', role: 'assistant', text: '', parts: [], stopReason: 'error', errorMessage: retryStart.errorMessage }]);
   f.controller(store).event('auto_retry_start', retryStart);
   const failed = store.getState().messages.find(m => m.id === 'a1');
@@ -405,20 +414,17 @@ test('auto_retry_end success=false leaves a warning marker; success=true leaves 
   f.clearTimelineMarkers();
 });
 
-test('subagent_lifecycle settles or unsettles the agent and refreshes the running count', t => {
+test('subagent_lifecycle settles or unsettles the agent', t => {
   const { f } = domFixture(t);
   const store = f.createOmpStore();
   store.setState({ sessionPath: '/synthetic/a' });
   const ctl = f.controller(store);
-  let invalidated = 0;
-  ctl.c.runningAgentCount = { invalidate() { invalidated++; } };
   ctl.event('subagent_lifecycle', { payload: { id: 'a1', status: 'completed' } });
   assert.equal(store.getState().settledAgents.a1, 'completed');
   ctl.event('subagent_lifecycle', { id: 'a2', status: 'failed' });
   assert.equal(store.getState().settledAgents.a2, 'failed');
   ctl.event('subagent_lifecycle', { payload: { id: 'a1', status: 'running' } });
   assert.equal('a1' in store.getState().settledAgents, false);
-  assert.equal(invalidated, 3);
 });
 
 test('prompt_result error and prompt_response failure surface the provider reason instead of stopping silently', t => {
@@ -427,8 +433,8 @@ test('prompt_result error and prompt_response failure surface the provider reaso
   store.setState({ sessionPath: '/synthetic/a', agentWorking: true });
   const ctl = f.controller(store);
   const working = [];
-  ctl.c.setWorking = v => working.push(v);
-  ctl.c.catchUp = async () => true;
+  ctl.c.state.setWorking = v => working.push(v);
+  ctl.c.recovery.catchUp = async () => true;
   ctl.event('prompt_result', { id: 'pulse-command:c1', agentInvoked: false, status: 'error', error: { message: 'ignored' } });
   assert.equal(store.getState().error, null, 'non-agent command results do not clobber chat errors');
   ctl.event('prompt_result', { commandId: 'remote-1', agentInvoked: true, status: 'error', error: { message: 'Quota exhausted' } });

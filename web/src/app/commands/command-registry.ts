@@ -117,7 +117,7 @@ export const GOAL_COMMAND: OmpCommand = {
 
 // `/plan` is TUI-only in omp as well. The daemon's helper turns plan mode on
 // and off over its own RPC, so the row toggles it rather than sending the
-// literal text to the model. ChatScreen swaps the description for the live
+// literal text to the model. The catalogue swaps the description for the live
 // state (PLAN_COMMAND_LEAVE_DESCRIPTION while it is on).
 export const PLAN_COMMAND: OmpCommand = {
   name: "plan",

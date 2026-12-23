@@ -6,6 +6,7 @@ use crate::omp::admin::{
     self, AdminError, Cli, Scope, agents as definitions,
     cache::{self, CachedPayload, ResourceKind},
     config as settings, jobs as units, mcp as servers, plugins as installed, skills as discovered,
+    usage as quotas,
 };
 use axum::{
     Json,
@@ -546,6 +547,12 @@ pub(super) async fn delete_skill(
 pub(super) struct JobsQuery {
     cwd: Option<PathBuf>,
     all: Option<String>,
+}
+
+/// `GET /api/omp/usage`: the plan limits of every signed-in account.
+pub(super) async fn usage(State(state): State<Arc<AppState>>) -> Reply {
+    let plans = quotas::plans(&Cli::new(&state.cfg.omp_bin), &state.cfg.home).await?;
+    Ok(ok(json!({"ok": true, "plans": plans})))
 }
 
 pub(super) async fn jobs(

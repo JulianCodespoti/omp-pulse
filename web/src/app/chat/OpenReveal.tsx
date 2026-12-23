@@ -1,7 +1,13 @@
-import { useEffect, useLayoutEffect, useRef, useState, type JSX } from "react";
+import { createContext, useEffect, useLayoutEffect, useRef, useState, type JSX } from "react";
 
 import { useTranscriptViewport } from "@/components/ai-elements/transcript-viewport";
 import { isMarkdownLoaded, markdownReady } from "@/components/markdown";
+
+/**
+ * The opening curtain changes once per visit. Lifting it used to synchronously render the composer, header, all the timeline
+ * wrappers and the drawers again before the browser could paint. Only consumers of the reveal state need to update.
+ */
+export const Opening = createContext({ revealed: false, fade: false, onReveal: (_options?: { fade: boolean }) => { } });
 
 /** The longest a chat stays hidden behind its opening: a slow open shows what it has. */
 export const REVEAL_MAX_MS = 800;
@@ -39,7 +45,7 @@ export function OpenReveal({
   restoring?: boolean;
   /** Number of single text rows on a settled visit. Zero for mixed content. */
   plainRows?: number;
-  /** Older pages exist on disk (`historyCursor !== null || evictedTop !== null`). */
+  /** Older pages can be read, and are, until the screen is full. */
   hasEarlier?: boolean;
   revealed: boolean;
   onReveal: (options?: { fade: boolean }) => void;
@@ -53,12 +59,11 @@ export function OpenReveal({
     // Only the paragraph fast path has no asynchronous content to settle.
     // Validate the actual DOM: a text part could contain Markdown, a diagram
     // or an image, and a folded turn may have no visible body at all.
+    // Nothing has to be pinned here: a following viewport is at the end before this commit is painted.
     if (revealed || !plainRows || !rowsReady || restoring || skeletonShownRef.current || !viewport.isFollowing()) return;
     const el = viewport.scrollRef.current;
     if (!el || !el.clientHeight || el.scrollHeight <= el.clientHeight + 4) return;
-    if (el.querySelectorAll("[data-static-paragraph]").length !== plainRows) return;
-    void viewport.follow("instant");
-    if (viewport.distanceFromBottom() <= PINNED_PX) onReveal({ fade: false });
+    if (el.querySelectorAll("[data-static-paragraph]").length === plainRows) onReveal({ fade: false });
   }, [revealed, plainRows, rowsReady, restoring, viewport, onReveal]);
 
   useEffect(() => {

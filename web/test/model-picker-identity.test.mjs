@@ -10,6 +10,7 @@ const code = await bundleDomFixture(`
   import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
   import {ModelPicker} from ${JSON.stringify(resolve(root, 'web/src/app/sessions/ModelPicker.tsx'))};
   import {DaemonApi} from ${JSON.stringify(resolve(root, 'web/src/runtime/rpc-client.ts'))};
+  import {resourceKeys,seedResource} from ${JSON.stringify(resolve(root, 'web/src/runtime/resource-cache.ts'))};
   const models=[
     {provider:'provider-a',id:'claude-sonnet-20260101',name:'Sonnet'},
     {provider:'provider-a',id:'claude-sonnet-20260601',name:'Sonnet'},
@@ -25,8 +26,10 @@ const code = await bundleDomFixture(`
   const calls={catalogue:0,selected:[],changed:[],draft:[],levels:[],native:[]};
   let state={};
   let native = false;
+  let gate;
   DaemonApi.prototype.rpc=async(path,command,params)=>{
     if(command==='get_model_picker'){
+      if(gate)await gate.promise;
       if(!native)throw Object.assign(new Error('Owner has no native picker'),{code:'unsupported_rpc'});
       if(params.query==='@')return {rows:[
         {provider:'provider-a',id:models[0].id,name:'Sonnet',role:'default'},
@@ -73,6 +76,21 @@ const code = await bundleDomFixture(`
       const r=createRoot(document.getElementById('root'));
       r.render(createElement(ModelPicker,{open:true,onOpenChange(){},sessionPath:'/synthetic/session'}));return r;
     },
+    // omp has not answered yet: only what the app already knew can be painted.
+    mountWarm:(lastAnswer)=>{
+      native=true;gate=Promise.withResolvers();
+      state={model:models[0],thinkingLevel:'off',configuredThinkingLevel:'off',thinkingLevels:[]};
+      const token='synthetic-fixture';
+      seedResource(token,resourceKeys.models(),nativeCatalogue);
+      seedResource(token,resourceKeys.recentModels(),[2,1].map(i=>models[i].provider+'/'+models[i].id));
+      if(lastAnswer)seedResource(token,resourceKeys.modelPicker(),{
+        rows:nativeCatalogue.map((model,index)=>({model:{provider:model.provider,id:model.id,name:model.name},overContext:index===0,
+          current:model===models[3],...(index===0?{roles:[{role:'smol',label:'Small',auto:true}]}:{})})),recent:2,total:nativeCatalogue.length});
+      window.fixture.answer=()=>gate.resolve();
+      const r=createRoot(document.getElementById('root'));
+      r.render(createElement(ModelPicker,{open:true,onOpenChange(){},sessionPath:'/synthetic/session',
+        sessionModelHint:{provider:'provider-a',model:'claude-sonnet-20260101'}}));return r;
+    },
     mountDraft:()=>{
       const r=createRoot(document.getElementById('root'));
       const render=value=>r.render(createElement(ModelPicker,{open:true,onOpenChange(){},draft:{
@@ -96,10 +114,10 @@ export * from ${JSON.stringify(resolve(root, 'web/src/app/ui/Sheet.tsx'))};
 export const BottomSheet=({open,subHeader,children,footer})=>open?h('section',{},subHeader,children,footer):null;`: null
 }]);
 
-async function fixture(t, mode = 'mount') {
+async function fixture(t, mode = 'mount', arg) {
   const dom = createDomFixture(code), w = dom.window, { act, calls } = w.fixture;
   w.localStorage.setItem('omp-remote-token', 'synthetic-fixture');
-  let mounted; await act(async () => { mounted = w.fixture[mode]() });
+  let mounted; await act(async () => { mounted = w.fixture[mode](arg) });
   t.after(async () => { try { await act(async () => mounted.unmount()); assert.deepEqual(dom.blocked, []) } finally { dom.close() } });
   const rows = () => Array.from(w.document.querySelectorAll('[data-testid="model-item"]'));
   const input = () => w.document.querySelector('[data-testid="model-search"]');
@@ -227,6 +245,26 @@ test('the live picker pins Current, keeps native Recent and sorts provider rows 
   ]);
   assert.deepEqual(f.groups(), ['Current', 'Recent', 'OpenCode Go', 'Provider A']);
   assert.match(f.rows()[1].textContent, /Small \(auto\).*Context exceeds/);
+});
+
+for (const [name, lastAnswer] of [['the last answer', true], ['only the catalogue', false]]) {
+  test(`with ${name} cached, omp's answer moves no row a finger may be heading for`, async t => {
+    const f = await fixture(t, 'mountWarm', lastAnswer);
+    const layout = () => ({ groups: f.groups(), rows: f.rows().map(row => row.dataset.model) });
+    const painted = layout();
+    assert.deepEqual(painted.groups, ['Current', 'Recent', 'OpenCode Go', 'Provider A']);
+    assert.equal(painted.rows[0], 'provider-a/claude-sonnet-20260101', 'this chat’s model, not the last chat’s');
+    await f.act(async () => f.w.fixture.answer());
+    assert.deepEqual(layout(), painted);
+  });
+}
+
+test('a search typed before omp answers filters at once and survives the answer', async t => {
+  const f = await fixture(t, 'mountWarm', true);
+  await f.type('muse');
+  assert.deepEqual(f.rows().map(row => row.dataset.model), ['opencode-go/muse-spark-1.3-contributor']);
+  await f.act(async () => f.w.fixture.answer());
+  assert.equal(f.input().value, 'muse');
 });
 
 test('the live picker applies a native role and displays its reported Auto setting', async t => {

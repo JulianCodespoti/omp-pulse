@@ -25,7 +25,7 @@ export const Conversation = ({ className, ...props }: ConversationProps) => (
     // content growing afterwards (lazy images, async Shiki replacing code
     // markup) re-stuck and yanked the view back, undoing the reader's first Up
     // presses (verify-nav-paging walked 119, 118, 119, 118). Navigation now
-    // calls `release("program")` before it moves, so an instant opening cannot
+    // leaves the end before it moves (`hold`), so an instant opening cannot
     // be undone. "smooth" is also what painted the page 5,546 px above the
     // newest message and travelled 730-790 ms through ~45 visible positions,
     // flashing the Down button on the way.

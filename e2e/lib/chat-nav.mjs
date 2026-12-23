@@ -17,7 +17,9 @@ export async function backToSessions(page) {
     return true;
   });
   if (!opened) return false;
-  await page.waitForSelector(OPEN_DRAWER, { timeout: 10000 });
+  // At rest too: its rows can be there before it has slid in, and a tap on
+  // what is still beside the screen hits nothing.
+  await page.waitForFunction((open) => document.querySelector(open)?.getBoundingClientRect().left === 0, { timeout: 10000, polling: 50 }, OPEN_DRAWER);
   return true;
 }
 

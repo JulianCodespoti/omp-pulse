@@ -79,7 +79,7 @@ const chatCode=await bundleDomFixture(`
  const calls={sent:[],dismissed:[]};
 const emptyInbox={phase:'ready',daemonId:null,items:[],pending:new Map(),canMutate:false};
  const controller={noteUserActivity(){},notificationInbox:{subscribe:()=>()=>{},getSnapshot:()=>emptyInbox,view:()=>({visible:[],unread:0}),start(){},stop(){},invalidate(){},noteTap(){}},getReceiptScope:()=>'',getStore:()=>store,loadCommands:async()=>[],setAtBottom(){},setViewportMetrics(){},loadSessions:async()=>{},
-  startSessionsPolling(){},stopSessionsPolling(){},prewarm(){},
+  peekSessionState:async()=>({}),prewarm(){},
   sendPrompt:async(text,images,target)=>{calls.sent.push([text,target]);return {state:'forwarded'}},
   dismissInterruption:async(target)=>{calls.dismissed.push(target)}};
  window.fixture={act,calls,mount:(running)=>{

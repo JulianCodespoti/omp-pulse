@@ -7,8 +7,8 @@
 //! Session paths are canonicalized and must resolve under `cfg.sessions_root`.
 
 use crate::{
-    authority::command_ledger::CommandLedger,
-    omp::child::ChildManager,
+    authority::{command_ledger::CommandLedger, guard::owned_by_terminal},
+    omp::child::{Chat, ChildManager},
     server::assets,
     server::push::Push,
     server::ws::WsHub,
@@ -62,6 +62,7 @@ mod saved_image;
 mod search;
 mod socket;
 mod status;
+mod telemetry;
 
 use auth::*;
 use control::*;
@@ -82,9 +83,11 @@ use saved_image::*;
 use search::*;
 use socket::*;
 use status::*;
+use telemetry::*;
 
 pub use bootstrap::spawn_admin_warmup;
 pub use export::spawn_export_sweeper;
+pub use telemetry::spawn_telemetry_sampler;
 
 const MAX_PROMPT_IMAGES: usize = 8;
 const MAX_IMAGE_BASE64_CHARS: usize = 5 * 1024 * 1024;
@@ -160,13 +163,6 @@ pub struct AppState {
 // serves stale-while-revalidate, and answers If-None-Match / ?since= with
 // 304 — see `index.rs` for the design and the measured numbers behind it.
 
-/// Sessions just created by `/api/new`. A brand-new session's `.jsonl` is
-/// materialized lazily by omp on first write, so `/api/open` and `/ws` would
-/// 404 a fresh session — these paths are tolerated as empty sessions until the
-/// file appears (bounded; pruned after 15 minutes).
-static RECENT_NEW: std::sync::LazyLock<Mutex<HashMap<String, Instant>>> =
-    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
-
 // Content fingerprint of the served app: the embedded app's digest from
 // `assets::build_id()` — the single source of truth for the stale-client
 // heartbeat, shared with `/api/version` (see `assets.rs`).
@@ -179,14 +175,16 @@ static RECENT_NEW: std::sync::LazyLock<Mutex<HashMap<String, Instant>>> =
 // fixes were meant to remove. The fingerprint rides the WS heartbeat so a
 // stale client can notice and offer a reload.
 
-fn is_recent_new(path: &str) -> bool {
-    let mut g = match RECENT_NEW.lock() {
-        Ok(g) => g,
-        Err(p) => p.into_inner(),
-    };
-    let now = Instant::now();
-    g.retain(|_, t| now.duration_since(*t) < Duration::from_secs(900));
-    g.contains_key(path)
+/// Tell what is kept per session file that a chat goes on in another one, before
+/// any phone asks for it there.
+pub fn chat_goes_on(state: &AppState, from: &str, to: &str) {
+    let kept = state
+        .commands
+        .follow(from, to)
+        .and_then(|()| queue_recovery::follow(&state.cfg.state_dir, from, to));
+    if let Err(error) = kept {
+        tracing::warn!(%from, %to, %error, "could not take a chat's records along");
+    }
 }
 
 // --- Query/body extractor shapes -------------------------------------------
@@ -220,6 +218,8 @@ struct HistoryQuery {
     session: Option<String>,
     after: Option<String>,
     before: Option<String>,
+    /// Entry id of the line `after` or `before` was read at, so a rewrite of the file since then is noticed.
+    id: Option<String>,
     limit: Option<String>,
     feedback: Option<bool>,
 }
@@ -235,6 +235,12 @@ struct TurnsQuery {
 struct ToolOutputQuery {
     session: Option<String>,
     call_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct TurnWorkQuery {
+    session: Option<String>,
+    reply: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -285,7 +291,16 @@ struct BrowseQuery {
 // --- Response helpers -------------------------------------------------------
 
 fn json_response(status: StatusCode, v: Value) -> Response {
-    (status, Json(v)).into_response()
+    // The recording sees the status alone, which is 200 for most refusals and
+    // never says why: Plan limits failed eleven times with a bare 503.
+    let refused = (v["ok"] == false)
+        .then(|| v["error"].as_str().map(|error| Refused(error.to_string())))
+        .flatten();
+    let mut response = (status, Json(v)).into_response();
+    if let Some(refused) = refused {
+        response.extensions_mut().insert(refused);
+    }
+    response
 }
 
 fn ok(v: Value) -> Response {
@@ -313,13 +328,6 @@ fn child_error(error: &str) -> Response {
         ),
         None => err(error),
     }
-}
-
-/// True when a child-manager error is a session-file guard refusal: the file
-/// is held open by a foreign omp terminal process, so spawning a writer was
-/// refused. Surfaced to clients with a stable `code` alongside the error text.
-fn owned_by_terminal(err: &str) -> bool {
-    err.starts_with("session_owned_by_terminal")
 }
 
 /// Where a write for a session must be routed.
@@ -408,15 +416,6 @@ fn session_str(path: &FsPath) -> Result<String, Box<Response>> {
     path.to_str()
         .map(|s| s.to_string())
         .ok_or_else(|| Box::new(err("invalid session path")))
-}
-
-/// Terminal adoption's cwd hint: a usable header directory, otherwise HOME.
-fn session_cwd(cfg: &Config, session_path: &FsPath) -> PathBuf {
-    let header = jsonl::parse_header(session_path);
-    match header.cwd {
-        Some(cwd) if FsPath::new(&cwd).is_dir() => PathBuf::from(cwd),
-        _ => cfg.home.clone(),
-    }
 }
 
 fn body_value(body: Option<Json<Value>>) -> Value {
@@ -680,6 +679,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/history", get(history))
         .route("/tool-output", get(tool_output))
         .route("/turns", get(turns))
+        .route("/turn-work", get(turn_work))
         .route("/agents", get(agents))
         .route("/agents/transcript", get(agent_transcript))
         .route("/agents/roster", get(agent_roster))
@@ -695,6 +695,16 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(file)
                 .post(post_file)
                 .layer(DefaultBodyLimit::max(files::MAX_FILE_SAVE_BODY)),
+        )
+        .route(
+            "/file-info",
+            // Up to 64 paths: a few KiB in practice.
+            post(file_info).layer(DefaultBodyLimit::max(512 * 1024)),
+        )
+        .route(
+            "/changed-files",
+            // Up to 200 call ids of a few dozen bytes.
+            post(changed_files).layer(DefaultBodyLimit::max(64 * 1024)),
         )
         .route(
             "/attachment",
@@ -767,6 +777,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/omp/skills/content", get(omp_admin::skill_content))
         .route("/omp/jobs", get(omp_admin::jobs).post(omp_admin::write_job))
         .route("/omp/jobs/logs", get(omp_admin::job_logs))
+        .route("/omp/usage", get(omp_admin::usage))
         .route("/omp/mcp", get(omp_admin::mcp).post(omp_admin::write_mcp))
         .route("/providers", get(providers::providers_list))
         .route(
@@ -791,8 +802,20 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/preview/ports", get(preview::preview_ports))
         .route("/preview/session", post(preview::preview_create_session))
         .route("/preview/file", post(preview::preview_create_file_session))
+        .route(
+            "/telemetry",
+            get(get_telemetry)
+                .post(set_telemetry)
+                .delete(delete_telemetry),
+        )
+        .route(
+            "/telemetry/rows",
+            post(upload_telemetry).layer(DefaultBodyLimit::max(MAX_BATCH_BODY)),
+        )
         .route("/blob/{hash}", get(blob))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth))
+        // Outside authentication, so a refused device is recorded too.
+        .route_layer(middleware::from_fn(observe_request))
         // Compress every /api/* response (measured: session listing 0.128x,
         // history page 0.0151x — docs/internals/performance.md F3). The layer sits on the api
         // router only, so the WS upgrade routes below never see it — a

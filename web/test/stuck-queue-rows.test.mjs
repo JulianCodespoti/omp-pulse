@@ -17,10 +17,11 @@ import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
 import {QueuedMessagesBar} from ${source('app/chat/QueuedMessagesBar.tsx')};
 import {projectPendingIntents} from ${source('runtime/browser-pending-presentation.ts')};
 import {createOmpStore} from ${source('runtime/omp-store.ts')};
+import {withLocalSendOwner} from ${source('domain/local-send-provenance.ts')};
 const path='/synthetic/stuck';
 const store=createOmpStore();store.setState({sessionPath:path});
 const controller={getStore:()=>store};
-window.fixture={act,projectPendingIntents,
+window.fixture={act,projectPendingIntents,withLocalSendOwner,
  mount(pending){const r=createRoot(document.getElementById('root'));
   const render=next=>r.render(h(QueuedMessagesBar,{controller,pending:next}));render(pending);return {render,unmount:()=>r.unmount()};}};
 `);
@@ -35,7 +36,7 @@ const row = (id, text, at) => ({
   id: `row-${id}`, sourceEntryId: `row-${id}`, role: 'user', text, parts: [{ kind: 'text', text }], createdAt: new Date(at),
 });
 const project = (w, messages, entries, clockShift) =>
-  w.fixture.projectPendingIntents(messages, entries, path, 'scope', {}, 'native', undefined, clockShift);
+  w.fixture.projectPendingIntents(messages, entries, path, 'scope', {}, { clockShift });
 const pendingIds = (w, ...args) => Array.from(project(w, ...args).pending, e => e.commandId).join(',');
 
 test('a transcript row stamped by a slow computer clock still confirms the delivered message', t => {
@@ -51,6 +52,25 @@ test('a transcript row stamped by a slow computer clock still confirms the deliv
   // else's, and must not claim the newer send.
   const genuinelyOlder = row('0', 'Continue', NOW - 5 * 60_000 - 10 * 60_000);
   assert.equal(pendingIds(w, [genuinelyOlder], [sent], 5 * 60_000), 'c1');
+});
+
+test('a send whose answer was lost is settled by its id, not by another message with the same words', t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const lost = entry('lost', 'uncertain', { text: 'Continue' }), twin = row('1', 'Continue', NOW + 5_000);
+  const waiting = neverArrived => Array.from(dom.window.fixture.projectPendingIntents(
+    [twin], [lost], path, 'scope', {}, { neverArrived: new Set(neverArrived) }).pending, e => e.commandId).join(',');
+  assert.equal(waiting([]), '', 'not asked yet: the row is most likely this message, and its words are on screen');
+  assert.equal(waiting(['lost']), 'lost', 'the computer never had it: it is still here to send');
+});
+
+test('a send the computer never had does not hide behind the same words in the queue', t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const lost = entry('lost', 'uncertain', { text: 'continue' });
+  const waiting = [{ ...row('lost', 'continue', NOW), id: 'local:lost', sourceEntryId: undefined }];
+  const ids = neverArrived => Array.from(dom.window.fixture.projectPendingIntents([], [lost], path, 'scope', {},
+    { waiting, busy: true, neverArrived, queued: { steering: ['continue'], followUp: [], liveSteered: 0 } }).pending, e => e.commandId).join(',');
+  assert.equal(ids(new Set()), '', 'until the computer has been asked, the chip may be the message');
+  assert.equal(ids(new Set(['lost'])), 'lost');
 });
 
 test('a repeated prompt: the newer send is not confirmed by the older twin, even on a skewed clock', t => {
@@ -76,7 +96,7 @@ test('a delivered message the transcript window has scrolled past stops waiting 
   ];
   const loaded = [row('w', 'Something the agent said later', NOW + 10 * 60_000)];
   const queue = { steering: [], followUp: [], liveSteered: null };
-  const ids = (messages, queued) => Array.from(w.fixture.projectPendingIntents(messages, sent, path, 'scope', {}, 'native', queued, 0).pending, e => e.commandId).join(',');
+  const ids = (messages, queued) => Array.from(w.fixture.projectPendingIntents(messages, sent, path, 'scope', {}, { queued }).pending, e => e.commandId).join(',');
   assert.equal(ids(loaded, queue), 'c', 'the two sent before the window began are consumed; the one sent after it is still waiting for its row');
   assert.equal(ids(loaded, undefined), 'a,b,c', 'without a queue snapshot nothing is assumed');
   assert.equal(ids([], queue), 'a,b,c', 'with nothing loaded there is nothing to judge by');
@@ -85,15 +105,96 @@ test('a delivered message the transcript window has scrolled past stops waiting 
   assert.equal(ids(loaded, held), 'c', 'a message omp is holding stays out of the outbox rows too');
 });
 
+test('a message that went on in a copy of the chat no longer waits in the original', t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const sent = [entry('a', 'accepted'), entry('b', 'received'), entry('c', 'running'), entry('d', 'completed'),
+    entry('e', 'failed', { receipt: { code: 'agent_aborted' } }), entry('f', 'failed', { error: 'No model' }), entry('g', 'uncertain')];
+  const ids = movedOn => Array.from(dom.window.fixture.projectPendingIntents(
+    [], sent, path, 'scope', {}, { movedOn }).pending, e => e.commandId).join(',');
+  assert.equal(ids(false), 'a,b,c,e,f,g');
+  assert.equal(ids(true), 'a,f,g', 'what omp has not taken yet, and what never reached it, still stands here');
+});
+
+test('a message omp is at work on does not wait in the bar while its row is below the window', t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const sent = [entry('a', 'accepted'), entry('b', 'running'), entry('c', 'uncertain')];
+  const ids = (hasLater, entries = sent, steering) => Array.from(dom.window.fixture.projectPendingIntents(
+    [row('w', 'Something from an hour ago', NOW - 3_600_000)], entries, path, 'scope', {},
+    { hasLater, queued: steering && { steering, followUp: [], liveSteered: 0 } }).pending, e => e.commandId).join(',');
+  assert.equal(ids(false), 'a,b,c');
+  assert.equal(ids(true), 'a,c');
+  // One that omp takes on the way stays `received` until the turn ends; its queue says when it was taken.
+  const steered = [entry('d', 'received'), entry('e', 'received')];
+  assert.equal(ids(true, steered), 'd,e', 'with no word of the queue it may still be in it');
+  assert.equal(ids(true, steered, ['message e']), '', 'd has its row further down, and e its chip');
+});
+
 test('a taken follow-up does not consume the only receipt for an unconfirmed send', t => {
   const dom = createDomFixture(code); t.after(() => dom.close());
   const sent = entry('own', 'running', { text: 'Continue' });
   const queue = { steering: [], followUp: ['Continue'], liveSteered: 0, followUpIds: ['taken-older'] };
   const ids = queued => Array.from(dom.window.fixture.projectPendingIntents(
-    [], [sent], path, 'scope', {}, 'native', queued, 0,
+    [], [sent], path, 'scope', {}, { queued },
   ).pending, e => e.commandId).join(',');
   assert.equal(ids(queue), 'own');
   assert.equal(ids({ ...queue, followUpIds: ['held-current'] }), '');
+});
+
+for (const [how, state, reason] of [['its agent died', 'completed', 'agent_interrupted'], ['the daemon was started again', 'forwarded', 'agent_accepted_outcome_untracked']])
+  test(`a message that waited in omp’s queue as ${how} goes back to the bar`, t => {
+    const dom = createDomFixture(code); t.after(() => dom.close());
+    const { projectPendingIntents, withLocalSendOwner } = dom.window.fixture, controller = {};
+    const sent = entry('c1', state, { receipt: { code: reason, createdAt: NOW, updatedAt: NOW + 5_000 } });
+    const echo = withLocalSendOwner({ ...row('c1', sent.text, NOW), id: 'local:c1', sourceEntryId: undefined }, sent, 'scope', controller, () => true);
+    const shown = (saved, view = {}) => {
+      const { messages, pending } = projectPendingIntents([...saved, ...view.waiting ?? []], [sent], path, 'scope', controller, view);
+      return [...messages.map(message => message.id), ...pending.map(waits => `bar:${waits.commandId}`)].join(',');
+    };
+    const before = row('1', 'Before', NOW - 60_000), after = row('9', 'Said to the next agent', NOW + 60_000);
+    assert.equal(shown([before], { waiting: [echo] }), 'row-1,bar:c1', 'not among the chat’s messages, as it is none');
+    assert.equal(shown([before]), 'row-1,bar:c1', 'nor lost when the app was started again');
+    assert.equal(shown([before, { ...row('2', sent.text, NOW + 1_000), startedAt: NOW }]), 'row-1,row-2', 'the agent had got to it');
+    assert.equal(shown([before], { isStale: true }), 'row-1', 'an old copy of the chat, or rows that end further up, cannot say');
+    assert.equal(shown([before, after], { isStale: true }), 'row-1,row-9,bar:c1', 'unless they go on past it');
+    assert.equal(shown([before], { hasLater: true }), 'row-1,bar:c1', 'the reader is further up, and the rest has been read');
+    const hidden = [{ ...row('2', sent.text, NOW + 1_000), startedAt: NOW }];
+    assert.equal(shown([before], { left: hidden }), 'row-1', 'the agent had got to it, in a turn the chat has gone back from, or further down');
+  });
+
+for (const [state, reason] of [['completed', 'agent_interrupted'], ['forwarded', 'agent_accepted_outcome_untracked']])
+  test(`a command that an agent was slow to start on is not said to be interrupted: ${reason}`, t => {
+    const dom = createDomFixture(code); t.after(() => dom.close());
+    const receipt = { code: reason, createdAt: NOW, updatedAt: NOW + 9_000 };
+    const sent = [entry('c1', state, { text: '/note', receipt }), entry('c2', state, { text: '/todo', createdAt: NOW + 1, receipt })];
+    const pending = (...saved) => Array.from(dom.window.fixture.projectPendingIntents(
+      [row('1', 'Before', NOW - 60_000), ...saved], sent, path, 'scope', {}).pending, waits => waits.commandId).join(',');
+    const first = row('2', 'Written out', NOW + 6_000), second = row('3', 'The other', NOW + 8_000);
+    assert.equal(pending(first, second), '', 'sent again, they would run twice');
+    assert.equal(pending(first), 'c1', 'one message is one command');
+    assert.equal(pending(row('4', 'Said to the next agent', NOW + 60_000)), 'c1,c2');
+  });
+
+test('a command held for want of a free agent is known by its row once omp has it', t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const { projectPendingIntents, withLocalSendOwner } = dom.window.fixture, controller = {};
+  const shown = (sent, ...saved) => {
+    const waiting = [withLocalSendOwner({ id: 'local:c1', role: 'user', text: '/note', parts: [], createdAt: new Date(NOW) }, sent, 'scope', controller, () => true)];
+    const { messages, pending } = projectPendingIntents([...saved, ...waiting], [sent], path, 'scope', controller, { waiting, busy: true });
+    return [...messages.map(message => message.id), ...pending.map(waits => `bar:${waits.commandId}`)].join(',');
+  };
+  const typed = row('1', 'Typed there', NOW + 45_000), written = row('2', 'Written out', NOW + 89_000);
+  const held = entry('c1', 'accepted', { text: '/note', receipt: { code: 'agents_busy', createdAt: NOW, updatedAt: NOW + 10 } });
+  assert.equal(shown(held, typed), 'row-1,bar:c1');
+  assert.equal(shown(entry('c1', 'running', { text: '/note', receipt: { createdAt: NOW, updatedAt: NOW + 90_000 } }), typed, written), 'row-1,row-2');
+});
+
+test('a message handed to a desktop waits in the bar while a turn runs', t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const { projectPendingIntents, withLocalSendOwner } = dom.window.fixture, controller = {}, sent = entry('c1', 'forwarded', { receipt: { createdAt: NOW, updatedAt: NOW } });
+  const waiting = [withLocalSendOwner({ ...row('c1', sent.text, NOW), id: 'local:c1', sourceEntryId: undefined }, sent, 'scope', controller, () => true)];
+  const pending = busy => projectPendingIntents(waiting, [sent], path, 'scope', controller, { waiting, busy }).pending.length;
+  assert.equal(pending(true), 1, 'not under the reply that is being written');
+  assert.equal(pending(false), 0);
 });
 
 async function mountBar(t, entries) {
@@ -119,6 +220,7 @@ test('a message the computer already has never says Sending…', async t => {
     ['accepted', {}, 'Queued'],
     ['received', {}, 'Queued'],
     ['running', {}, 'Delivered'],
+    ['forwarded', {}, 'Queued'],
     ['accepted', busy, 'Waiting for a free agent'],
     ['dispatching', { createdAt: Date.now() }, 'Sending…'],
   ]) {
@@ -146,10 +248,60 @@ test('delivered messages without a transcript row collapse to one expandable lin
   assert.equal(f.rows().length, 1);
 });
 
+test('a message the agent never got to can be edited or discarded', async t => {
+  const lost = entry('c1', 'completed', { receipt: { code: 'agent_interrupted', createdAt: NOW, updatedAt: NOW } });
+  const f = await mountBar(t, [lost]);
+  assert.deepEqual(f.labels(), ['Interrupted']);
+  const buttons = [...f.rows()[0].querySelectorAll('button')].map(button => button.getAttribute('aria-label') ?? button.textContent);
+  for (const name of [/^Edit/, /^Discard/]) assert.ok(buttons.some(label => name.test(label)), `${name} in ${buttons}`);
+  assert.ok(!buttons.some(label => /^(Try again|Send now)/.test(label)), 'its command is spent');
+});
+
 test('a held send keeps its own row beside the delivered summary', async t => {
   const held = entry('h1', 'accepted', { createdAt: NOW + 5, receipt: { code: 'agents_busy', error: 'Waiting' } });
   const delivered = [entry('d0', 'running'), entry('d1', 'received', { createdAt: NOW + 1 })];
   const f = await mountBar(t, [...delivered, held]);
   assert.equal(f.summary().textContent, '2 messages delivered');
   assert.deepEqual(f.labels(), ['Waiting for a free agent']);
+});
+
+test('a message goes from the bar only on word of the queue that is newer than the message', t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const sent = entry('c1', 'received'), later = row('9', 'Said later', NOW + 60_000), queued = { steering: [], followUp: [], liveSteered: 0 };
+  const pending = queueHeardAt => Array.from(dom.window.fixture.projectPendingIntents(
+    [later], [sent], path, 'scope', {}, { queued, queueHeardAt, hasEarlier: true }).pending, e => e.commandId).join(',');
+  assert.equal(pending(NOW - 1), 'c1', 'the queue was empty before the message got there');
+  assert.equal(pending(NOW + 1), '');
+});
+
+test('a message sent before every row held goes once nothing runs, whatever is known of the queue', t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const { projectPendingIntents, withLocalSendOwner } = dom.window.fixture, controller = {};
+  const sent = entry('c1', 'forwarded'), later = row('9', 'Said later', NOW + 60_000);
+  const waiting = [withLocalSendOwner({ ...row('c1', sent.text, NOW), id: 'local:c1', sourceEntryId: undefined }, sent, 'scope', controller, () => true)];
+  const shown = view => projectPendingIntents([later, ...waiting], [sent], path, 'scope', controller, { waiting, ...view }).messages.map(message => message.id).join(',');
+  assert.equal(shown({}), 'row-9,local:c1', 'a turn may run, and it can wait in the queue');
+  assert.equal(shown({ isIdle: true }), 'row-9', 'its row is further up, with its answer');
+  assert.equal(shown({ isIdle: true, hasEarlier: false }), 'row-9,local:c1', 'nothing is further up: it is still to come');
+});
+
+test('a command handed to a desktop goes once it has run, whatever it left in the chat', t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const sent = entry('c1', 'forwarded', { text: '/note', receipt: { createdAt: NOW, updatedAt: NOW } }), later = { ...row('9', 'Said later', NOW + 60_000), role: 'assistant' };
+  const { projectPendingIntents, withLocalSendOwner } = dom.window.fixture, controller = {};
+  const waiting = [withLocalSendOwner({ id: 'local:c1', role: 'user', text: '/note', parts: [], createdAt: new Date(NOW) }, sent, 'scope', controller, () => true)];
+  const shown = (busy, last = later, view) => {
+    const { messages, pending } = projectPendingIntents([last, ...waiting], [sent], path, 'scope', controller, { waiting, busy, ...view });
+    return [...messages.map(message => message.id), ...pending.map(waits => `bar:${waits.commandId}`)].join(',');
+  };
+  assert.equal(shown(true), 'row-9,bar:c1', 'a turn runs, and nothing says that omp is past it');
+  assert.equal(shown(true, row('9', 'Written out', NOW + 1)), 'row-9', 'in other words, made as omp got the command');
+  assert.equal(shown(true, row('9', 'Typed there', NOW + 60_000)), 'row-9,bar:c1', 'somebody else’s');
+  const queued = { steering: ['Written out'], followUp: [], liveSteered: 0 };
+  assert.equal(shown(true, later, { queued, queueHeardAt: NOW + 1 }), 'row-9', 'omp’s queue holds it, written out');
+  assert.equal(shown(false), 'row-9,local:c1', 'nothing runs, and it can be about to');
+  const without = { queued: { steering: [], followUp: [], liveSteered: 0 }, queueHeardAt: NOW + 1, hasEarlier: false };
+  assert.equal(shown(false, later, without), 'row-9', 'omp’s queue is without it');
+  assert.equal(shown(false, later, { ...without, isStale: true }), 'row-9,local:c1', 'what it left may be among what has not been read');
+  assert.equal(shown(false, { ...later, createdAt: new Date(NOW - 1) }, without), 'row-9,local:c1', 'the chat has gained nothing since omp had it');
 });

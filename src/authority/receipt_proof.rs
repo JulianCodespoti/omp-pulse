@@ -11,7 +11,7 @@
 //! `forwarded` (`ACCEPTED_OUTCOME_UNTRACKED`): delivered, outcome unrecorded.
 //! Nothing is resent, and an entry proves at most one command.
 //!
-//! Matching, per session, in order of command creation:
+//! Matching, per session file, in order of command creation:
 //! 1. The full fingerprint (session, text, images) equals the entry's. Text
 //!    prompts match this way; photos do not, because omp stores them
 //!    re-encoded behind `blob:` references.
@@ -70,34 +70,45 @@ pub async fn run(ledger: Arc<CommandLedger>) {
 
 struct UserEntry {
     at: u64,
-    fingerprints: Vec<String>,
-    witnesses: Vec<String>,
-    images: usize,
+    /// The message as one text, in each way omp may have joined its parts.
+    texts: Vec<String>,
+    images: Vec<Value>,
 }
 
-/// The user entries of each session with uncertain receipts, read once and
-/// then only from where the last pass stopped: a pass a minute used to reread
-/// the whole transcript of a running session.
+impl UserEntry {
+    /// Whether this is the prompt of `row`. A prompt is recognised by the
+    /// session it was sent for, which is not always the one it is in.
+    fn is(&self, row: &ProofRow) -> bool {
+        let sent_for = &row.session_path;
+        self.texts.iter().any(|text| {
+            CommandLedger::fingerprint(sent_for, text, &self.images) == row.fingerprint
+                || row.witness.as_ref().is_some_and(|witness| {
+                    CommandLedger::transcript_witness(sent_for, text, self.images.len()) == *witness
+                })
+        })
+    }
+}
+
+/// The user entries of each file with uncertain receipts, read once and then
+/// only from where the last pass stopped: a pass a minute used to reread the
+/// whole transcript of a running session.
 type Transcripts = HashMap<String, Fold<Vec<UserEntry>>>;
 
-/// One pass over every session that has uncertain receipts. Returns the
+/// One pass over every session file that has uncertain receipts. Returns the
 /// number settled.
 fn reconcile(ledger: &CommandLedger, seen: &mut Transcripts) -> usize {
     let rows = ledger.proof_rows();
-    let mut by_session: HashMap<&str, Vec<&ProofRow>> = HashMap::new();
+    let mut by_file: HashMap<&str, Vec<&ProofRow>> = HashMap::new();
     for row in &rows {
-        by_session
-            .entry(row.session_path.as_str())
-            .or_default()
-            .push(row);
+        by_file.entry(row.file.as_str()).or_default().push(row);
     }
-    by_session.retain(|_, rows| rows.iter().any(|r| r.uncertain));
-    seen.retain(|session, _| by_session.contains_key(session.as_str()));
+    by_file.retain(|_, rows| rows.iter().any(|r| r.uncertain));
+    seen.retain(|file, _| by_file.contains_key(file.as_str()));
     let mut settle = Vec::new();
-    for (session, mut rows) in by_session {
-        let fold = seen.entry(session.to_owned()).or_default();
-        let read = fold.advance(Path::new(session), |entries, line, _| {
-            entries.extend(user_entry(session, line));
+    for (file, mut rows) in by_file {
+        let fold = seen.entry(file.to_owned()).or_default();
+        let read = fold.advance(Path::new(file), |entries, line, _| {
+            entries.extend(user_entry(line));
         });
         if read.is_err() {
             continue;
@@ -124,7 +135,7 @@ fn reconcile(ledger: &CommandLedger, seen: &mut Transcripts) -> usize {
     }
 }
 
-/// Command ids among `rows` (one session, sorted by `created_at`) that are
+/// Command ids among `rows` (one file, sorted by `created_at`) that are
 /// uncertain and proven delivered by `entries`.
 fn matches(rows: &[&ProofRow], entries: &[UserEntry]) -> Vec<String> {
     let mut claimed = vec![false; entries.len()];
@@ -132,15 +143,10 @@ fn matches(rows: &[&ProofRow], entries: &[UserEntry]) -> Vec<String> {
     let mut out = Vec::new();
     let after = |row: &ProofRow, e: &UserEntry| e.at + CLOCK_SLACK_MS >= row.created_at;
     for (i, row) in rows.iter().enumerate() {
-        let hit = entries.iter().enumerate().position(|(j, e)| {
-            !claimed[j]
-                && after(row, e)
-                && (e.fingerprints.contains(&row.fingerprint)
-                    || row
-                        .witness
-                        .as_ref()
-                        .is_some_and(|w| e.witnesses.contains(w)))
-        });
+        let hit = entries
+            .iter()
+            .enumerate()
+            .position(|(j, e)| !claimed[j] && after(row, e) && e.is(row));
         if let Some(j) = hit {
             claimed[j] = true;
             matched[i] = true;
@@ -155,7 +161,7 @@ fn matches(rows: &[&ProofRow], entries: &[UserEntry]) -> Vec<String> {
         }
         let hit = entries.iter().enumerate().position(|(j, e)| {
             !claimed[j]
-                && e.images > 0
+                && !e.images.is_empty()
                 && after(row, e)
                 && e.at <= row.created_at + LEGACY_PHOTO_WINDOW_MS
         });
@@ -175,7 +181,7 @@ fn matches(rows: &[&ProofRow], entries: &[UserEntry]) -> Vec<String> {
     out
 }
 
-fn user_entry(session: &str, line: &[u8]) -> Option<UserEntry> {
+fn user_entry(line: &[u8]) -> Option<UserEntry> {
     let line = std::str::from_utf8(line).ok()?;
     // Cheap prefilter: most lines are assistant output and tool results.
     if !line.contains("\"user\"") {
@@ -205,21 +211,14 @@ fn user_entry(session: &str, line: &[u8]) -> Option<UserEntry> {
         _ => return None,
     };
     // A prompt is one text part in practice; several are joined either way.
-    let mut variants = vec![texts.concat()];
+    let mut joined = vec![texts.concat()];
     if texts.len() > 1 {
-        variants.push(texts.join("\n"));
+        joined.push(texts.join("\n"));
     }
     Some(UserEntry {
         at,
-        fingerprints: variants
-            .iter()
-            .map(|t| CommandLedger::fingerprint(session, t, &images))
-            .collect(),
-        witnesses: variants
-            .iter()
-            .map(|t| CommandLedger::transcript_witness(session, t, images.len()))
-            .collect(),
-        images: images.len(),
+        texts: joined,
+        images,
     })
 }
 
@@ -332,6 +331,53 @@ mod tests {
         std::fs::write(&session, grown).unwrap();
         assert_eq!(reconcile(&ledger, &mut seen), 1);
         assert!(matches!(state("twice-b"), ReceiptState::Forwarded));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// omp put the message in a copy of the chat it was sent for, and the phone
+    /// only ever asks about the chat it knows.
+    #[test]
+    fn a_message_is_proven_by_the_file_it_was_written_to() {
+        let dir = std::env::temp_dir().join(format!("omp-pulse-proof-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+        let (original, copy, moved) = (path("a.jsonl"), path("b.jsonl"), path("moved.jsonl"));
+        let submit = |ledger: &CommandLedger, id: &str, session: &str| {
+            let fingerprint = CommandLedger::fingerprint(session, "Continue", &[]);
+            ledger.submit(id, session, &fingerprint).unwrap();
+        };
+        let ledger = CommandLedger::open(&dir.join("state")).unwrap();
+        submit(&ledger, "from-the-original", &original);
+        ledger.written_in("from-the-original", &copy).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        submit(&ledger, "from-the-copy", &copy);
+        // The daemon restarts before omp has answered either.
+        drop(ledger);
+        let ledger = CommandLedger::open(&dir.join("state")).unwrap();
+        std::fs::write(&original, line("hello", 0, 1) + "\n").unwrap();
+        let t = created(&ledger, "from-the-copy");
+        std::fs::write(&copy, line("Continue", 0, t + 100) + "\n").unwrap();
+        let state = |id: &str| ledger.get(id).unwrap().unwrap().state;
+        let mut seen = HashMap::new();
+        assert_eq!(reconcile(&ledger, &mut seen), 1);
+        assert!(matches!(
+            state("from-the-original"),
+            ReceiptState::Forwarded
+        ));
+        assert!(
+            matches!(state("from-the-copy"), ReceiptState::Uncertain),
+            "one entry, one command"
+        );
+        assert_eq!(ledger.for_session(&original).len(), 1, "the phone finds it");
+
+        // The chat moves to another folder, with what it holds.
+        ledger.follow(&copy, &moved).unwrap();
+        let grown = std::fs::read_to_string(&copy).unwrap() + &line("Continue", 0, t + 200) + "\n";
+        std::fs::remove_file(&copy).unwrap();
+        std::fs::write(&moved, grown).unwrap();
+        assert_eq!(reconcile(&ledger, &mut seen), 1);
+        assert!(matches!(state("from-the-copy"), ReceiptState::Forwarded));
         let _ = std::fs::remove_dir_all(dir);
     }
 

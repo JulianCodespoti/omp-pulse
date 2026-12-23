@@ -1,10 +1,75 @@
 # Web client internals
 
 This page covers behaviour of the React client in `web/` (and the daemon endpoints
-that exist for it): read state and session status, the session listing, usage
-meters, workspace tabs, images, file saves, drafts handed between views, the offline
-history cache and why HTTPS matters. Command delivery and outboxes are in
-[delivery.md](delivery.md). The overview is in [architecture.md](architecture.md).
+that exist for it): which module owns what, read state and session status, the session
+listing, usage meters, workspace tabs, images, file saves, drafts handed between
+views, the offline history cache and why HTTPS matters. Command delivery and outboxes
+are in [delivery.md](delivery.md). The overview is in
+[architecture.md](architecture.md).
+
+## The session controller and its units
+
+`OmpSessionController` (`web/src/runtime/omp-session-controller.ts`) is the one object
+the screens call. It opens and closes a chat and runs the commands a person gives. The
+rest is kept by one unit per module in `web/src/runtime/`, each with its own state. The
+constructor builds them and hands each unit the others it needs.
+
+| Module | What it owns |
+| --- | --- |
+| `open-chat.ts` | which chat is open, and which opening of it; the check every late answer has to pass |
+| `daemon-requests.ts` | HTTP with this pairing's credential, and what a refusal of it means |
+| `server-version.ts` | the computer's release and protocol, and the update banner |
+| `state-ingress.ts` | owner, turn and activity of every chat in the order they happened, and the computer's clock |
+| `owner-state.ts` | model, plan mode, queue, goal, loop and to-do list of the open chat |
+| `durable-sends.ts` | messages sent from here: the outbox, receipts, and text that omp gives back |
+| `live-reply.ts` | the reply being written, and its tools |
+| `history-window.ts` | the stretch of the session file held here: pages, jumps, and what is let go |
+| `history-opening.ts` | the first page of a chat: saved copy, socket or HTTP, whichever is first |
+| `history-recovery.ts` | reading what the socket missed, and moves to another branch |
+| `session-markers.ts` | the lines between messages, such as a change of model |
+| `extension-surfaces.ts` | questions, notices and prepared text from omp's extensions |
+| `chat-socket.ts` | `/ws`: dialling, backoff, noticing a dead socket, the order of frames |
+| `chat-frames.ts`, `chat-events.ts` | what each frame, and each omp event inside one, does |
+| `session-listing.ts` | the list of chats: pages, scope, cache, the drawer's searches |
+| `listing-socket.ts` | `/ws/sessions`, and the poll that stands in for it |
+| `connection-upkeep.ts` | hidden and shown, offline and online, and the one-second ticker |
+
+**INVARIANT: an answer about the open chat changes nothing until `OpenChat.isCurrent`
+has passed for the generation and path it was asked for in.** A chat can be left, or
+left and opened again, while a request is on its way. A unit that awaits checks again
+after the await.
+
+## The chat screen and its parts
+
+`web/src/app/ChatScreen.tsx` puts the chat together: it calls the parts in order, gives each what
+it needs from the others, and lays out the screen. What a part does is in its own file under
+`web/src/app/chat/`. A part that has a sheet returns it, so a sheet's state stays with the job that
+opens it.
+
+| To change | Read |
+| --- | --- |
+| what every part knows of the open chat, and which store changes redraw the screen | `open-chat.ts` |
+| rows, headings, folds, footers, the live end of the transcript | `transcript-rows.tsx`, `LiveRows.tsx`, `chat-timeline.ts` |
+| unsent and unconfirmed messages | `pending-sends.ts` |
+| the rows above the composer that ask for attention | `attention-dock.tsx` |
+| the error at the top, a spending cap, a dead agent process | `chat-errors.tsx` |
+| Stop, and what a screen reader hears when a turn ends | `turn-stop.ts` |
+| Continue, omp's queue, an interrupted turn | `run-controls.tsx` |
+| Retry of a failed turn; Try again, with this or another model | `turn-retry.ts`; `turn-redo.tsx` |
+| questions, and the sheet they are answered in | `questions.tsx` |
+| where a message goes when it is sent | `composer-send.ts` |
+| commands: the list, running one, the text it needs, its result | `command-catalogue.ts`, `agent-commands.ts`, `command-input.tsx`, `command-results.tsx` |
+| plan mode; goal, loop and side questions; compaction; forking | `plan-mode.tsx`; `side-sheets.tsx`; `compact-action.tsx`; `stop-and-fork.tsx` |
+| moving the chat to the computer and back | `laptop-handoff.tsx` |
+| what is different in Director's chat | `director-room.tsx` |
+| which end the reader is at, as the controller hears it | `viewport-report.ts` |
+
+- **The order of the calls is the order of their effects**, and so of the requests a chat makes as
+  it opens. Moving a call moves its request.
+- **The object of `useOpenChat` is new on every render.** A part takes fields out of it and never
+  names the object in a dependency list.
+- **`useTranscriptRows` is a hook so that an unchanged list of rows is the same array to React**,
+  which then passes over it. A component would look at every row whenever the screen changes.
 
 ## Prompt keywords and model mentions
 
@@ -12,7 +77,10 @@ The composer and sent user messages share the owning session's effective magic
 keyword configuration. Matching follows OMP's case-sensitive boundaries and
 code/XML exclusions; unavailable or disabled configuration never guesses a
 highlight. The textarea's paint layer changes no submitted text, selection or
-native editing behaviour.
+native editing behaviour. omp has no event for the keywords, so
+`runtime/prompt-config.ts` reads them once and again when something they depend on
+has changed: omp's settings (`omp:config` on `/ws/sessions`), the model, the command
+or tool set, plan mode, the owner, the end of a turn, or a return to the app.
 
 Typing `^` offers the owner's scoped model selectors. Arrow keys, Enter, Tab and
 touch insert only the selector at the caret, preserving surrounding text. This
@@ -120,13 +188,43 @@ remain discoverable under an untitled label.
 **INVARIANT: the open, visible chat owns read state** (`web/src/app/read-state.ts`).
 Every way into a chat (list row, notification or deep link, Recent, new chat,
 branch) ends at the store's `sessionPath`; App marks it seen whenever its listing
-revision or its newest shown entries change. The listing is not polled while a chat
-is open, so the marker also keeps the newest shown entry ids
+revision or its newest shown entries change. The listing row trails an open chat by
+seconds, so the marker also keeps the newest shown entry ids
 (`r:<revision>;e:<id>,…`): a later listing whose `latestEntryId` is among them was
 read in the chat. A hidden app marks nothing. On the daemon, `trigger_refresh`
 records every change even with no listing socket attached, and the next listing poll
 waits (at most 2 s) for the refresh instead of answering with the old payload, so
 Back from a chat shows the new preview at once.
+
+## One listing for the whole app
+
+App holds one `/ws/sessions` while it is on screen, whatever screen that is, and
+closes it when it is hidden. The controller reads the first page over HTTP once, names
+it to the daemon (its scope and ETag), and is then sent the rows that differ from it
+(`src/sessions/index/feed.rs`, `web/src/runtime/listing-change.ts`). Rows a change
+leaves out stay the same objects, so an open chat does not redraw for another one.
+
+- **What is held is what the daemon thinks is held.** A change names the page it starts
+  from. One that does not fit, or arrives during a read, is not applied: the page is
+  read, and the end of every read names the page again, which the daemon answers when
+  it is no longer the current one.
+- **There is nothing to poll for while the socket is well.** The daemon looks for what
+  has no event (a desktop omp that opened a file) with each 20 s heartbeat. The page
+  polls only while the socket is down or a read has failed: every 3 s under a list,
+  every 9 s beside a chat. Its one other wake-up is the moment a socket that has gone
+  silent would show it (45 s).
+- **A list says so.** `browseSessions` tells the daemon that a list, or a question asked
+  on the computer, is on screen; previews then follow each message. Otherwise a file
+  that only grew is listed at most every two seconds. A turn, a question or an owner
+  that changes never waits for that.
+- **An old chat on screen** (opened from search, or watched) is asked for by name in the
+  same page, so it stays in the listing while it is shown (`keepRow`).
+
+`verify-quiet-phone.mjs` counts what a phone asks for with a chat open.
+
+"Reply ready" compares two states of the listing. The end of a turn arrives as an
+activity frame before the row that says how it ended, so a row older than the state it
+shows (`listedRevision`) counts as undecided until the next one.
 
 ## Independent conversation switcher
 
@@ -174,51 +272,95 @@ background work is pending and may resume the conversation, without disabling
 the composer. Disconnected or stale authority makes that status unconfirmed;
 missing evidence never claims that the work finished.
 
-## Single-item Responses identity recovery
+## One ordered record per conversation
 
-The browser preserves raw `openai-responses` text-item metadata before display
-coalescing. A strict JSON v1 `textSignature` supplies the provider's output-message
-item ID, scoped by the exact nonempty API/provider/model. This is producer identity
-metadata, not a cryptographic signature or a universal response identifier.
+What a chat shows comes from one record per session
+(`web/src/runtime/transcript-record.ts`). Everything the phone hears is one change to it:
+a page of the session file, the lines the file grew by, the reply being written, a call's
+progress, a message sent from here, omp taking a message, a message that came back. The
+store's `apply` is the only way in; `messages` and `streamingMessage` are worked out from
+the record and never set by anything else.
 
-`ResponseItemRecovery` (`web/src/domain/response-item-provenance.ts`) owns one
-observed assistant `message_start` lifecycle. A single signed live provisional with
-no response ID may join exactly one persisted canonical response with a response ID.
-The live witness survives an idle commit; it cannot cross a later start, session
-reopen or switch, accepted daemon/binding/owner change, or cache reconstruction. Raw
-descriptors and origin/alias proofs use private, identity-bound symbols and both
-cache boundaries explicitly remove them. History-only input never mints live
-ownership. Duplicate raw entry IDs veto the entire normalized batch before known-ID
-filters can discard repeated claims. A late delivered full final constrains the
-later canonical response ID; it does not make the live snapshot a persisted
-canonical row.
+The record holds an unbroken run of the file's lines, abandoned branches included. Rows
+follow the file. After them come the messages omp took and the replies that are not in the
+file yet, then the reply being written, then the messages omp has not taken.
 
-Recovery preflights retained and incoming claims, keeps canonical ID/text and Copy
-content authoritative, and preserves current live tool/thinking/image/error details.
-It does not alter delta chain IDs, raw text coordinates, authority acceptance,
-terminal delta handling or daemon ownership. Different known response IDs,
-conflicting namespaces or phases, independent starts, ambiguous claims, unsigned,
-legacy or malformed signatures and multi-text-item messages fail closed. The original
-unsigned duplicate-output route and broad canonical-history deduplication remain
-unresolved. Bookkeeping is limited to the current lifecycle and the immediately
-previous item, plus metadata attached only to currently held messages.
+- **A page speaks only for its own range.** It is laid over the lines it shares with the
+  run, or joined to the end it touches. Rows outside it stay.
+- **A page that touches nothing is not shown.** The record notes how far the file goes, and
+  a catch-up reads what lies between. When that is too far (more than one page of 200 lines
+  if the newest page is there already, otherwise five), a reader at the end gets the newest
+  page alone. One who is elsewhere, or starts to scroll while it is on its way, keeps his
+  rows, and the jump button leads to the end. The view says which he is (`awaitsNewest`), not
+  the last scroll event: a chat that fits on the screen has none, and counts as its end until
+  he pulls it down by hand.
+- **A byte offset is a hint.** omp can rewrite the file, for example to drop a failed turn.
+  The phone names the line its offset belongs to (`/api/history?before=…&id=…`, or
+  `after`). The daemon answers from where that line is now (`from`), or says that it is gone
+  (`lost`), and the phone reads the tail again. After a `resync` or `poll` no offset is
+  trusted until a page joins the run.
+- **The branch is worked out over the whole run each time** (`branch-view.ts`), so a tree
+  move takes effect wherever the moved turns were read.
+- **A reply is one row from its first word to its saved line** (`reply-identity.ts`). Two
+  copies are the same reply when the provider's response ids agree, or, until both have one,
+  when API, provider, model and start time all do. No two replies of one file share all four
+  in 227,000 saved ones. A copy missing any of them is never matched, and a start time on
+  its own proves nothing.
+- **The saved line is omp's last word.** It replaces the live copy and keeps what only this
+  phone saw, such as a call's progress. Later news of the same reply changes nothing.
+- **A reply omp did not save goes.** omp keeps a failed attempt out of the file when it
+  retries. Its row leaves when the retry starts or the file goes on past it, and stays as the
+  turn's outcome when the turn ends there.
+- **The window sheds whole pages and never what is on the screen.** Scrolling back reads
+  them again.
+- **A saved copy is shown as it is.** The chat opens on the rows this phone kept
+  (`awaitsComputer`), and nothing further back is asked for until the computer has answered.
+  `OpenReveal` would otherwise keep a copy shorter than the screen hidden while older pages
+  fill it. A copy from a release that did not note where its rows stand in the file ends at
+  offset 0: it is shown, never saved again, and the first page read takes its place. A copy
+  brings the lines between its messages along (`TailPlace.markers`), such as a change of
+  model: that stretch of the file is not read again.
+- **A call's result outlives a cut.** The run is cut at the start of a page, which can fall
+  between a call and its result. The first line held then keeps the results of the calls
+  above it (`results`), for when their page is read again.
 
-The recovery also fences duplicate raw entry IDs hidden by role filtering or distinct
-normalized IDs, and retains fresh details from late known-ID finals without letting
-provisional prose replace canonical text. Six regressions cover these cases. In an
-isolated real-browser replay the code before this recovery showed two reply rows;
-with it, one canonical row, and Copy returned its complete text, with no daemon
-traffic. This synthetic replay is not a physical handset observation.
+A message omp has not taken yet is in exactly one place
+(`projectPendingIntents` in `browser-pending-presentation.ts`): omp's own queue shows it when
+it holds it; the queue bar while a turn that answers something else runs; otherwise the
+transcript, as what the next reply answers. omp can take a command in other words than it was
+sent in. A skill's row notes how it was asked for (`typedText`). For any other words the time
+says it: omp makes a message as it gets the prompt, whatever the message waits for then, so a
+row made just after the computer had the command is that command's (`madeBetween`). Both times
+are the computer's. They also tell two messages with the same words apart. After a restart the
+outbox is all there is until
+the file has the message, and the bar shows it. A delivered message leaves the bar when its
+row arrives, or when its row cannot be among those held: it was sent before everything the
+chat still shows and omp's queue no longer holds it, or omp is idle; omp is at work on it
+while the reader is too far up for the newest rows to be held; or omp went on with it in a
+copy of the chat.
 
-Contract sources: [official output-message schema](https://raw.githubusercontent.com/openai/openai-python/main/src/openai/types/responses/response_output_message.py)
-(checked 2026-10-09), pinned oh-my-pi [signature encoding](https://github.com/can1357/oh-my-pi/blob/579da1d661c5cb8d43bc2ddd429ab72e67165ad8/packages/ai/src/providers/openai-shared.ts#L1450-L1474),
-[item-start identity](https://github.com/can1357/oh-my-pi/blob/579da1d661c5cb8d43bc2ddd429ab72e67165ad8/packages/ai/src/providers/openai-shared.ts#L3401-L3425),
-[item-end identity](https://github.com/can1357/oh-my-pi/blob/579da1d661c5cb8d43bc2ddd429ab72e67165ad8/packages/ai/src/providers/openai-shared.ts#L3621-L3638)
-and [later response-ID promotion](https://github.com/can1357/oh-my-pi/blob/579da1d661c5cb8d43bc2ddd429ab72e67165ad8/packages/ai/src/providers/openai-shared.ts#L3729-L3739).
-The frozen synthetic producer-shaped replay in `web/test/signed-response-alias.test.mjs`
-proves this bounded client recovery through the real controller, store, render and
-Copy harness. It does not establish a real reported incident, installed producer
-version, production frequency, browser paint, geometry or native acceptance.
+omp's queue lives in its process. A message still in it when the agent dies, or when the daemon
+that runs the agent is started again, is nowhere on the computer. The bar then shows it as
+Interrupted, with Edit and Discard, once the rows held go past the moment without it. What was
+sent in turns that a tree move left behind, or in rows let go while the reader is far up, is
+remembered for that (`left`). It stays until it is edited or discarded, where other settled
+messages leave the outbox after a day; the outbox keeps the newest 50. A command is not shown so
+while a message nobody else sent was written before the agent died, as that can be the command
+in other words. Nobody reports the same of an omp in a terminal that exits.
+
+Nor does anybody report that a command handed to such an omp has run when it leaves no message
+(`/note`). It waits in the bar as Queued until omp's queue is heard to be without it, for which
+the phone asks as the turn ends.
+
+One state is known to be wrong for a moment. When frames are lost in the middle of a turn,
+the news that omp took a message can be among them. The message then stands below the reply
+that answers it until the phone has read the file again, which it starts to do at once. A
+message that is still on its way while omp answers something else looks the same and is more
+common, so the phone does not guess.
+
+`web/test/transcript-replay.test.mjs` checks these rules over whole conversations and bad
+links; see [testing.md](../contributing/testing.md#web-unit-tests). What it is known to find
+still is listed at the top of `web/test/support/replay/replay.mjs`, by what a reader sees.
 
 ## The session listing
 
@@ -274,8 +416,8 @@ ownership are unchanged. See the synthetic
 Session-page authority ingestion batches only contiguous passive rows in the same
 raw daemon namespace. The first row of each namespace run and both controller/store
 active paths keep their single-row notification boundaries. This preserves active
-idle stream commits and running-agent-count source cancellation and replacement
-while collapsing passive notifications. Single and batch routes share the same
+idle stream commits and what store subscribers see of its owner while collapsing
+passive notifications. Single and batch routes share the same
 ordered revision/binding/retired-daemon/legacy reducer. Batch records and retained
 rows use copy-on-write; the temporary path index keeps the first duplicate
 occurrence. Evidence normalization is yielded immediately before each reducer step
@@ -379,8 +521,8 @@ across the journal, carries only retained targets and repairs parent links aroun
 discarded label receipts; the source file remains untouched.
 
 Agents and Tasks act on the open chat (jump to an entry, open a branch, draft an
-agent reference). ChatScreen publishes those through `useProvideWorkspaceHost`
-(`web/src/app/tools/workspace-host.ts`); with no chat the tabs degrade instead of
+agent reference). The chat publishes those (`web/src/app/chat/workspace-actions.ts`) through
+`useProvideWorkspaceHost` (`web/src/app/tools/workspace-host.ts`); with no chat the tabs degrade instead of
 failing. Jumps call `closePanels()` then `host.jumpTo`, which owns the scroll and
 its late-jump fencing. The tabs replaced per-feature sheets, and with them their
 lazy-chunk boundaries and opener/focus-return latches: a panel tab has no opener to
@@ -548,7 +690,146 @@ at once. A 400/404/410 shows "Image is no longer available"; anything else shows
 (`web/src/runtime/daemon-reachability.ts`), which also retries missing images in case
 a restarted daemon has them. Manual Retry stays. `/api/blob` answers a full 64-hex
 hash with `Cache-Control: private, max-age=31536000, immutable`; a shorter prefix is
-not cached.
+not cached. No size travels with a picture, so the first time it holds a 4:3 tile and
+glides to its own height once it has loaded, usually before it is on the screen.
+`image-sizes.ts` remembers the size of the last 500: from then on tile and picture have
+the final box from the first frame, and nothing under them moves.
+
+## Files an agent made
+
+An agent's results are files: a report, a spreadsheet, a chart, a model. The
+phone reads them itself instead of sending the reader back to the computer.
+
+**What opens.** `web/src/domain/file-kind.ts` maps a name to how it is read.
+`FileViewer` draws a picture, PDF, Word document, workbook, STL model or video
+from its bytes (`RichFileView`, `GET /api/raw`), and Markdown, SVG and CSV from
+their text with a **Preview | Source** switch. Anything else is text, or a
+binary file with Share/Download as the way out. Each reader under
+`web/src/app/tools/viewers/` is its own chunk, loaded by the first file that
+needs it: pdf.js alone is larger than the chat screen.
+
+**A document is untrusted.** It is drawn on the page that holds the pairing
+token, so no reader turns a document's text into HTML. The Word and Excel
+parsers return data that React draws, a link survives only when it is http(s)
+or mailto, a picture is an `<img>` over a blob URL, and pdf.js runs in its own
+worker without scripting. Declared sizes are checked before a zip is unpacked.
+
+**What is left out, on purpose.** A Word document is reflowed to the phone's
+width: page layout, headers and footers are dropped. A sheet is its first 2,000
+rows and 100 columns, and a formula saved without a result (which is how
+openpyxl writes them) shows as the formula. PowerPoint and the old `.doc`/`.xls`
+formats are not drawn. Every reader keeps Share, so the original is one tap away.
+
+**Paths that open.** A path in prose or in backticks, a Markdown link to a
+local file and a tool's path all open the same viewer. Inline code has to be one
+file path and nothing else (`isFileCode` in `markdown.tsx`); links are told
+from web addresses by `filePathFromHref`. Inside a Markdown document, links and
+pictures resolve from the document's own folder (`DocumentFolder`).
+
+**Files outside the project folder** open read-only when the conversation names
+them: the exact path in a user or assistant message, or the target of the
+agent's own `write` call (`src/server/http/files/readable.rs`). Tool output,
+thinking and a longer path that contains this one grant nothing, and a link
+inside the project that leads out of it is refused even when named. Saving is
+always confined to the project folder.
+
+**The list under a reply** (`web/src/app/chat/MadeFiles.tsx`) offers what that
+turn produced. The reply's named result files are candidates, and
+`POST /api/file-info` says which exist and when they changed: only a file
+changed since the turn began is offered, so a mention is not mistaken for a
+result. Files the agent created with `write` count without being named. Source
+code stays in "Edited N files".
+
+A file that a script made is found by its time. `POST /api/changed-files` names
+the result files in the chat's folder that changed while one of the turn's own
+commands ran, by the transcript's times and not the phone's. That is a guess
+unless a command names the file, so its row says "Changed while a command ran",
+and when another chat of the same folder was at work in those minutes only named
+files are reported. The phone asks once for each reply, when it has been near the
+screen for a moment, and only when a command could have made something
+(`mayMakeFiles` in `web/src/domain/checks.ts`). The answer is kept, so later
+visits only ask whether those files are still there.
+
+## What a turn checked
+
+The line above a finished reply's footer (`web/src/app/chat/TurnProof.tsx`) says
+which checks the turn ran and how they ended. `web/src/domain/checks.ts` reads
+them from the turn's tool calls and never from the reply: an agent's "all tests
+pass" is the claim, not the proof. It takes each command apart as a shell does
+(`web/src/domain/shell.ts`), so a check is found behind `cd web &&`, variables
+and pipes.
+
+- **How it ended** is omp's own record: the exit status of the call, and for a
+  script the status of each command in it, which the daemon keeps from omp's
+  trace as `details.commands`. Without that, `cargo test | tail` ends like
+  `tail`, and its result is unknown rather than passed.
+- **The last run counts.** The same command in the same folder is the same
+  check, so a failure that a later run put right is gone.
+- **Out of date** is a check from before the turn's last change to a source file.
+  It is not counted as passed. After a command that changes files in ways it does
+  not show (`cargo fmt`, `git checkout`), files "may have changed".
+- **In the background** a check runs until omp's `job_result` entry, whose status
+  and output replace the "now in the background" the call returned with.
+- **Agents it started** keep their own transcripts, and their checks are not
+  counted. A turn that edited code and only started agents says "No checks ran in
+  this chat".
+- **A turn cut by a page** proves nothing by the part on the phone. The rest
+  comes from `GET /api/turn-work`: the turn's calls and results without what they
+  printed. A turn too long for that shows no line.
+
+**Nothing moves when these arrive.** `UnderReply.tsx` keeps room for an answer
+from the moment it is awaited, and an answer never changes the height of what is
+on screen (`useHeld` in `under-reply.ts`). Too many files for the room become
+"Show 5 files", too few leave it blank. The list takes its own height once it is
+out of sight, where the transcript viewport holds what is read, or when the reader
+opens it. The files stand below the footer so that a room left blank reads as the
+space before the next message.
+
+## Commenting on a result
+
+A viewer can point at one place in what it shows and put a line about it in the
+message being written: a spot or a box on a picture or a PDF page, a cell, or a
+paragraph or table row of a Word or Markdown document. There is no second way to send. The
+composer publishes its draft to the viewers (`web/src/app/comments/comment-host.ts`)
+while a message can be sent from that chat by that device, and a viewer asks for
+the draft of the conversation its file was opened from. A chat that is held by a
+terminal, a read-only device or an agent's own transcript therefore shows no
+Comment action. Neither does a picture shown straight from another website, whose
+pixels cannot be read back.
+
+**In the draft** a comment is a reference like a quote: ordinary text, held as a row
+while the page lives (`use-result-comments.ts`, `CommentRows.tsx`). `commentText` in
+`web/src/domain/result-comment.ts` writes it: a number, the path as the agent knows
+it, the page, cell or paragraph, and where the spot is. The number is unique in the
+draft and is also what the mark on the picture says, so the text never depends on
+the order of the attachments. It is read from the draft's own text, which still
+counts after a reload has turned the rows into paragraphs. The rows themselves
+survive opening another chat and coming back.
+
+**The marked picture** goes through the ordinary photo intake: the same size limit,
+eight-photo limit, tray and outbox. Comments on one picture share one copy, drawn
+again from the unmarked original whenever one is added, moved or removed
+(`AttachmentDraft.redrawImage`); Send waits for that, or the message would carry a
+mark whose comment is gone. A spot is kept as fractions of the picture, so a mark is
+in the same place whatever the zoom, and whatever size a PDF page is drawn at.
+
+**Gestures.** `ImageViewer` keeps tap, double-tap, pan and swipe for looking. While
+commenting, one finger only ever means a place (a tap is a spot, a drag is a box) and
+two fingers zoom and move. A tap is taken from the click, not from the finger's
+release: the words open where the finger was, and the click that follows a release
+pressed whatever of theirs was then under it. Back closes the words, then
+commenting, then the picture. A viewer opened from a file's own Comment button
+closes with Done, since it was never opened to look.
+
+## Watching a chat
+
+**Watch** (the chat's ⋯ menu, a row's menu) keeps one chat on screen in a corner
+of the others: its current step and time, its last words, and Done, Stopped
+early or the question it is waiting on. `WatchCard` opens no connection of its
+own; everything on it arrives with [the listing](#one-listing-for-the-whole-app). A
+drag moves it to another corner, a tap opens the chat, and it survives a reload
+(`watched-chat.ts`). While it is up, that chat's "Reply ready" toast stays quiet:
+the card already changed.
 
 ## Page links: localhost and HTML files
 
@@ -564,16 +845,16 @@ first loaded the phone's own localhost and the second nothing.
 - inline code that is wholly one of those (bare text needs a folder, so
   `index.html` alone stays code).
 
-Any other path chip still opens the file viewer, and outside a transcript the
-links stay ordinary anchors. The session menu's **Preview localhost…** opens
+A path to any other file opens the file viewer ([above](#files-an-agent-made)),
+and outside a transcript the links stay ordinary anchors. The session menu's **Preview localhost…** opens
 the same sheet with no target, as a port picker: one route for both.
 
 The sheet asks the daemon for a capability path (`src/server/http/preview.rs`):
 `POST /api/preview/session {port}` for a dev server, `POST /api/preview/file
 {session, path}` for a file. A file inside the project folder is granted with
 the project folder as its root, so `../assets/app.css` still loads; a file
-outside it opens only when a user or assistant message names it verbatim, and
-its own folder becomes the root. A folder grant serves web file types only,
+outside it opens only when the conversation names it, by the same rule as any
+other file, and its own folder becomes the root. A folder grant serves web file types only,
 never a hidden name or a symlink out of the root, and refuses data files
 (JSON, CSV, text) when the root is the filesystem root or the home folder.
 Every `/p/` response carries `Content-Security-Policy: sandbox`, so a page is
@@ -724,8 +1005,9 @@ revision-aware setter, retaining text bytes, attachments and selection. Newly
 generated reference suffixes appear as compact named rows while the exact
 ordinary-text draft remains authoritative. Empty drafts show a reference row and an
 empty editable field at caret zero. Details exposes the exact block; Edit full draft
-and restored or remounted drafts reveal full text. No prompt or agent command is
-emitted. Send remains the deliberate delivery boundary.
+and restored or remounted drafts reveal full text; comments on a result keep their
+rows until the page is reloaded. No prompt or agent command is emitted. Send remains
+the deliberate delivery boundary.
 
 The tap rechecks current session, roster identity and ownership/source facts before
 changing any draft. Desktop references require the roster connection binding,
@@ -775,13 +1057,13 @@ woke once per period for work nobody could see. Clocks pass `tickOnShow` so a la
 is right as soon as the page shows; polls that already refresh on
 `visibilitychange` do not, so a show costs one fetch, not two.
 
-- The conversation controller's offline ticker (1 s), stale-socket watchdog (15 s)
-  and liveness probe (30 s) run only while visible. The probe used to reopen a stale
+- The conversation controller's offline ticker (1 s; how rarely it goes to the network:
+  [delivery](delivery.md#when-the-phone-asks-how-a-message-stands)), stale-socket watchdog
+  (15 s) and liveness probe (30 s) run only while visible. The probe used to reopen a stale
   socket from the background; a hidden page now reconnects nothing, and the visible
   resume revalidates and reconnects.
-- The session-list poll is not rescheduled while hidden. While `/ws/sessions` is open
-  and heard from it runs every 30 s, waking no later than the 45 s staleness bound;
-  the 3 s cadence applies only while that socket is down or stale.
+- `/ws/sessions` is closed on hide, and nothing polls for the list. Showing the page
+  reads the list once and dials again.
 - The visibility frame goes out on every hide and show, and on every socket (re)open
   while hidden (the daemon counts a new socket as visible).
   The daemon stops tailing a session file when only hidden viewers remain and sends
@@ -796,8 +1078,7 @@ is right as soon as the page shows; polls that already refresh on
   animation; reduced motion already ends them after one pass.
 
 Not converted: dictation's elapsed clock and the QR camera scan, both
-user-started activities, and the running-agent count, which already resets while
-hidden.
+user-started activities.
 
 ## HTTPS is a feature, not a detail
 
@@ -815,49 +1096,118 @@ things that HAPPEN. Setting up HTTPS is covered in
 ## The transcript viewport has one owner
 
 `web/src/components/ai-elements/transcript-viewport.tsx` owns every write to the
-transcript's scroll position. Consumers use `useTranscriptViewport()` rather
-than writing `scrollTop` or running their own settle loops. Before this, seven
-writers fought: opening a 150-turn chat painted 5,546 px above the newest message
-and travelled for 730-790 ms; a history page landing while the reader scrolled
-yanked the view 236-964 px back down.
+transcript's scroll position, and one method in it, `settle`, does the writing.
+Consumers use `useTranscriptViewport()`; nothing else may set `scrollTop` or call
+`scrollIntoView` on the transcript.
 
-- **Lock.** Upward wheel input, a touch drag of at least 12 px towards older
-  messages, PageUp, ArrowUp, Home, Shift+Space or mouse text selection releases
-  following. Input fields and nested scrollers keep their own gestures. The
-  reader's downward scroll re-locks within 24 px of the end; `follow()` also
-  re-locks. A content shrink re-locks within 2 px only after a reader release.
-  `release("program")`, used before navigation and sending, survives a shrink.
-  The separate 70 px `nearBottom` threshold controls UI, never the lock.
-- **Open.** The first content measurement pins to the end synchronously in
-  ResizeObserver, before paint. Growth follows instantly for 500 ms or until
-  the first reader gesture, then uses the follow spring. Navigation releases
-  following before moving, so later growth cannot undo a jump to an older row.
-- **Holds.** One target and offset can be held at a time. A new hold or
-  `follow()` ends the previous hold. After one synchronous correction, the hold
-  corrects drift of at least 0.5 px; while a finger is down or another scroll
-  moves the view, it adopts the new offset without writing. A later reader
-  gesture, cancellation or a disconnected target ends it. Non-persistent holds
-  also end after eight stable frames or their deadline (600 ms by default).
-  Expanding a row uses a hold; it must never fight the finger.
-- **Place.** A free reader's place is kept by `placeTick`, not by the browser
-  (`overflow-anchor: none`) and not by whoever caused the change. Each frame
-  that the view moves or the layout changes, one transcript row is measured; its
-  offset changes by the layout shift minus the change in `scrollTop`, so the
-  reader's own scrolling is never touched and only the remainder is written
-  back. This is why a history page lands under the finger however the row count
-  moves (once the 400-message window is full a page arrives together with a
-  bottom trim, and a count-based check moved the reader a whole page, 15,400 px,
-  on every page from the ninth) and why rows above the view re-measuring
-  against their `content-visibility` estimate no longer push the reader down.
-  `LoadEarlier` only decides when to fetch, preloading 2,400 px ahead.
-- **Send room.** `SendAnchor` releases following and holds the new user turn
-  with a persistent hold. The room remains when a short reply ends, or when a
-  turn never starts. It leaves only when natural content fills it, removing it
-  cannot move the reader, or the next send replaces it.
-- **Resize.** A scroller resize (keyboard, composer or attachment strip) honours
-  an active hold first. Otherwise a following view, or one within 48 px of the
-  end before resize, stays pinned. A free view keeps its visible bottom edge:
-  the height change is subtracted from `scrollTop`, clamped to the new bounds.
+The view either follows the newest message or the reader is reading. Both are
+expressed as an anchor: one block of the transcript, and where on the screen its
+top edge was last painted. The anchor is the paragraph (not the message) at the
+reading line, two fifths of the way down, or the thing the reader asked for last:
+a fold they tapped, a message they sent or jumped to, the place they left the chat
+at. `scroll-anchor.ts` finds that block, finds it again after its row was drawn
+afresh, and turns it into an address that survives a visit to another chat.
+
+`settle` runs once in each frame in which something moved, inside a
+ResizeObserver callback: after layout, before paint. Whatever changed the scroll
+position since the last frame was the reader. Whatever moved the anchor besides
+that was layout, and that much is written back in the frame it happened in. Then
+a following view goes on to the end.
+
+`LoadEarlier` and `LoadLater` only decide when to fetch, 1,200 px and 2,400 px ahead.
+What a page does to the position is nobody's business but `settle`'s.
+
+- **Nothing moves under a finger.** Not the follow, not the keyboard, not a jump
+  the app was asked for a moment earlier. What arrived meanwhile is caught up with
+  when the last finger that came down on the transcript lifts. One on the composer
+  holds nothing.
+- **Following** ends with an upward scroll, wheel, drag or key, a mouse
+  selection, a tapped fold, a jump or a send. It returns when the reader's own
+  scroll ends within 24 px of the end, or through `follow()`. The separate 70 px
+  `nearBottom` controls UI, never following.
+- **The scroll area has a floor.** The browser clamps the scroll position by
+  itself when content gets shorter, in the middle of a layout, and the event for
+  it looks like the reader's hand. A one-pixel element after the content (`reach`)
+  stands at the old end until `settle` has decided where the view belongs. The area
+  only grows when the view is being moved there. A phone's scroll position is a
+  fraction of a pixel, and an area rounded up from it had room for a fling to carry
+  the view along, a little further every frame.
+- **Keyboard and composer.** They keep the bottom edge of what is on screen, after
+  covering whatever blank room there is. A sent message or a jumped-to row keeps
+  its distance from the top instead. A turned phone keeps the reader the same share
+  of the way down their paragraph.
+- **`hold(target, offset)`** rests an element at an offset until the reader
+  scrolls. `SendAnchor` uses it with `room` (blank space below a message whose
+  reply is still short) and `thenFollow` (follow once the reply has outgrown it).
+- **`resume(place, onFound)`** is a standing request to return to a saved place.
+  It is fulfilled when the row is on the page and there is enough above it, and
+  dropped as soon as the reader moves. A row found at the very top of the page waits
+  behind the opening curtain for the older one that brings it down to where it was.
+  That is measured with every layout until the chat is shown: the computer's page
+  replaces the saved copy meanwhile, and rows that were only guessed at get their height.
+- **`content-visibility`.** A row that was never drawn has a guessed height, and
+  asking where something inside it is lays it out. The anchor is therefore always
+  a drawn row, and a row the view is about to jump to is drawn before the jump.
+  Where nothing on the screen is drawn yet, it is the topmost row.
+  Rows that arrived as the newest stay laid out: giving them
+  `content-visibility: auto` later blanked the one being read for a frame.
+- **Dates and footers are never the anchor.** They come and go with the rows
+  around them: an older page moves a date to an earlier message, and a view held by
+  it went along.
+- **What is in view is not folded away.** A turn of more than six narrated steps
+  keeps its newest three and puts the others behind one line (`step-folds.ts`). A
+  step stays as it was drawn until the agent goes on, and for a reader further up
+  or with a finger on the screen even then. An older page only folds steps that were
+  never on the page. The
+  viewport cannot make up for rows that are gone: planned afresh for every page,
+  the line took a screen of steps from under the reader each time one landed. Which
+  steps were in view is saved with the reading place.
+- **A tap is for what the finger came down on** (`redirectTap`, `web/src/lib/press.ts`).
+  The browser clicks what is there when the finger lifts, and a step that opened by itself
+  in between had put another one under it. As long as nothing has moved, the click stays
+  the browser's: a finger that comes down up to 9 px beside a button gets the button, and
+  what is exactly under it is only the text beside that. The sheet with the agent's
+  questions uses the same `Press` to refuse an answer whose tap began anywhere else.
+
+With recording on ([telemetry.md](telemetry.md)), a `scroll.seen` row says that the
+text being read was painted somewhere other than where the reader had scrolled it to
+since the last frame, or that everything on the screen had gone (`gone`). It does not
+go by where `settle` put the text, because that can be the mistake. There should be
+none. `scroll.fix` counts corrections, which nobody sees, and the browser's
+own layout-shift entries count those as well. To measure it from outside, look in the
+frame, after the app's own observers. A message posted from an animation frame can
+find a page that React has changed since and nobody has seen.
+
+Known cases, all of which leave the line being read in its place unless it says so:
+
+- **A picture that has never been drawn before and loads while it is on the screen.** It
+  holds a 4:3 tile until then, so what is on one side of it moves, once: 251 px for a
+  phone's screenshot, 86 px when a strip of a run's pictures takes another line. Those
+  were 2 of the 3 frames that moved backwards in 13,519 of flinging through chats nobody
+  had opened on that phone; the third, by 28 px, has no known cause. The cure is a size
+  that comes from the computer with the picture.
+- **A picture above that grows in the frame in which a fling covers more than a screen.**
+  The text ends up as much as the picture grew (414 px) from where the fling would have
+  put it. In 2 of 14 replays of seed 15441, on a phone four times slower.
+- **A place far up a long chat takes time.** All pages between it and the end are read
+  and drawn behind the opening curtain first: about a second, up to 2.5 s for one
+  30,000 px up. Drawing them once, at the end, would take most of that away.
+
+- **A reply that starts in the third of a second after tapping Down**, in a chat with more
+  rows than are held. Its first rows can be outside the held window when the view arrives,
+  and `reachLatest` calls that a failure: it says "Couldn't reach the latest messages" and
+  does not follow the reply. A second tap does. Once in 800 schedules, seed 16493.
+
+The rules a reader would state, and what each one tolerates, are written down in
+`e2e/lib/scroll-replay/invariants.mjs`. `e2e/browser/verify-reading-position.mjs`
+replays generated chats against them in Chromium, with real touches, pictures that
+load late, folds, paging, streaming, the keyboard and rotation, and judges every
+painted frame. Three phones take turns, one of them with 3.5 pixels to a pixel at
+120 Hz. Run its longer search after changing anything here:
+
+```bash
+OMP_PULSE_SCROLL_SEEDS=1500 node e2e/browser/verify-reading-position.mjs   # 40 minutes, no daemon
+```
 
 ### Opening reveal
 
@@ -901,12 +1251,10 @@ still group work. In a chat a layout shrink does not grant permission to follow
 again. While reading, **Catch up** jumps to the first new held message when
 there is more than one. The down arrow still jumps to the latest message.
 
-Outside the Responses API, an observed assistant start and matching final can
-retire that lifecycle's provisional object after idle. The provider, API, model
-and start time must agree. A single matching file echo may arrive first. The
-store keeps it immediately, but the screen gives the final up to 750 ms to
-arrive before showing both. Expiry can only reveal content. Equal text never
-removes an entry, and a restart or a new message start ends the witness.
+A phone that reads too slowly has its queue emptied and gets a `resync` (or `poll`)
+instead. What the file has, it reads from the file. The reply being written is not there, so
+once the queue has drained the daemon sends the same snapshot again in a `live` frame
+(`WsHub::live_frame`).
 
 ## One connection verdict
 
@@ -981,7 +1329,7 @@ Reply-ready batches share the `reply-ready` group and a 10 s duration. One
 reply shows its conversation title and preview; several say "N replies ready".
 Open goes to the newest reply. Android and Web Push still alert for the visible
 chat, then clear its completed-reply notification after 4 s; questions remain.
-The always-notify invariant in `src/bin/omp-pulse/main.rs` is unchanged.
+The always-notify invariant in `src/server/push/policy.rs` is unchanged.
 
 ## Director conversation
 
@@ -1026,7 +1374,7 @@ textarea keeps focus.
 
 Stop remains available throughout a running turn when permitted. With an empty
 draft it occupies the action slot; with a draft it becomes a compact control
-beside Send. Previously typing one character hid Stop. ChatScreen owns the
+beside Send. Previously typing one character hid Stop. `web/src/app/chat/turn-stop.ts` owns the
 `stopping` state: Stop becomes a disabled, busy spinner until the turn ends or
 the request fails. Failure offers a "Try again" toast. The action owner emits
 one haptic, including for the retained long-press "Stop and send" action.

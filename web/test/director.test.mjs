@@ -67,12 +67,20 @@ const code = await bundleDomFixture(`
       return { unmount: () => view.unmount() };
     },
     renderTabBar(props) {
+      // Two chats with finished work, one of them approved.
+      const finished = (n, toCheck) => ({ notificationId: 'd-' + n, kind: 'agent_end', sessionPath: '/' + n, title: '', body: '', at: n, arrivedAt: n, read: false, dismissed: false, toCheck });
+      const inbox = { phase: 'ready', daemonId: 'd', items: [finished(1, true), finished(2, false)], pending: new Map(), canMutate: true };
+      const store = { sessions: [] };
+      const tabBarController = {
+        notificationInbox: { subscribe: () => () => {}, getSnapshot: () => inbox, view: () => ({ visible: [], unread: 0 }) },
+        getStore: () => ({ subscribe: () => () => {}, getState: () => store, getInitialState: () => store }),
+      };
       const view = createRoot(document.getElementById('root'));
       view.render(
         h(
           DirectorScope,
           { onEnterDirector: props.onEnterDirector },
-          h(MainTabBar, props),
+          h(MainTabBar, { controller: tabBarController, ...props }),
         ),
       );
       return { unmount: () => view.unmount() };
@@ -211,11 +219,12 @@ test('DirectorScope bootstraps persistent session, hands off quoted reply contex
   assert.equal(w.director.pendingContext.origin.title, 'Payments API');
   assert.equal(w.director.pendingContext.source.text, 'Timeout retry bug in checkout');
 
-  let consumed;
-  await act(async () => {
-    consumed = w.director.consumePendingContext();
-  });
-  assert.equal(consumed.source.text, 'Timeout retry bug in checkout');
+  // A send that is saved uses up its own quote, never one attached meanwhile.
+  const sent = w.director.pendingContext;
+  await act(async () => w.director.open({ ...source, text: 'A newer question' }));
+  await act(async () => w.director.clearPendingContext(sent));
+  assert.equal(w.director.pendingContext.source.text, 'A newer question');
+  await act(async () => w.director.clearPendingContext(w.director.pendingContext));
   assert.equal(w.director.pendingContext, null);
 
   // Reset creates a fresh Director session and navigates to it.
@@ -279,7 +288,7 @@ test('DotActionCard renders cross-chat actions and jumps directly to the target 
   await act(async () => view.unmount());
 });
 
-test('MainTabBar renders Chats and Director orb, and hides when keyboard is open', async (t) => {
+test('MainTabBar renders Chats, the count to check and the Director orb, and hides when keyboard is open', async (t) => {
   const { w, f, act } = await createEnv(t);
   mockFetch(w, () => ({ body: { ok: true, sessionPath: null, exists: false, running: false, model: '', fleet: { total: 0, running: 0, awaiting: 0 } } }));
 
@@ -298,7 +307,7 @@ test('MainTabBar renders Chats and Director orb, and hides when keyboard is open
   assert.ok(w.document.querySelector('[data-testid="main-tab-bar"]'));
   assert.equal(w.document.querySelector('[data-testid="tab-director"]').getAttribute('aria-current'), 'page');
   assert.ok(w.document.querySelector('[data-testid="tab-director"] [data-testid="dot-orb"]'));
-  assert.equal(w.document.querySelector('[data-testid="tab-inbox"]'), null);
+  assert.equal(w.document.querySelector('[data-testid="tab-to-check"]').getAttribute('aria-label'), 'To check, 1 finished');
 
   await act(async () => w.document.querySelector('[data-testid="tab-chats"]').click());
   await act(async () => w.document.querySelector('[data-testid="tab-director"]').click());

@@ -252,7 +252,7 @@ function isTailnetHost(hostname: string): boolean {
  * network to check Tailscale sent them to an app they do not use.
  */
 export function linkAdvice(hostname: string, onPhone = false): string {
-  if (onPhone) return "Open Settings › Computer to restart it.";
+  if (onPhone) return "Open Settings › Run on to restart it.";
   return isTailnetHost(hostname)
     ? "Check that Tailscale is on and that the computer is awake."
     : "Check that the computer is awake and on the same network.";
@@ -302,6 +302,8 @@ export function matchesQuery(
 // ---------------------------------------------------------------------------
 const PIN_KEY = "omp-pins";
 const SEEN_PREFIX = "omp-seen:";
+/** When the reader last opened a chat's brief (chat/Narration.tsx). */
+export const BRIEF_SEEN_PREFIX = "narration-seen:";
 
 export function getPinnedPaths(): string[] {
   try {
@@ -362,6 +364,16 @@ export function subscribeLocalState(listener: () => void): () => void {
 /** Snapshot for `useSyncExternalStore`; bumps whenever pins or seen change. */
 export function getLocalStateVersion(): number {
   return localStateVersion;
+}
+
+/** This phone is no longer paired with the computer these chats are on. */
+export function forgetPinsAndSeen(): void {
+  try {
+    for (const key of Object.keys(localStorage)) if (key === PIN_KEY || key.startsWith(SEEN_PREFIX) || key.startsWith(BRIEF_SEEN_PREFIX)) localStorage.removeItem(key);
+  } catch {
+    // No storage, nothing kept.
+  }
+  notifyLocalState();
 }
 
 function notifyLocalState(): void {
