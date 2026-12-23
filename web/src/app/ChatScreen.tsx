@@ -150,7 +150,7 @@ import { SendAnchor } from "./chat/SendAnchor";
 import { NotificationNudge } from "./chat/NotificationNudge";
 import { InterruptedBanner } from "./chat/InterruptedBanner";
 import { turnTokenRate } from "../domain/token-rate";
-import { DaemonApi, isOwnershipError, type RunControls } from "../runtime/rpc-client";
+import { DaemonApi, isOwnershipError, parseRunControls, type RunControls } from "../runtime/rpc-client";
 import { haptic } from "../platform/haptic"
 import { copyText } from "../platform/clipboard";
 import { isPhoneMode } from "../platform/local-mode";
@@ -1338,20 +1338,15 @@ export const ChatScreen = memo(function ChatScreen({
   const [runState, setRunState] = useState<{ visit: typeof runVisit; controls: RunControls | null }>();
   const runControls = runState?.visit === runVisit ? runState.controls : null;
   useEffect(() => {
-    const { sessionPath, owner, token } = runVisit;
+    const { sessionPath, owner } = runVisit;
     if (!sessionPath || !owner) return;
-    const request = new AbortController();
-    void new DaemonApi(token).getRunControls(sessionPath, owner, request.signal).then(
-      (controls) => {
-        if (!request.signal.aborted) setRunState({ visit: runVisit, controls });
-      },
-      () => {
-        if (!request.signal.aborted) setRunState({ visit: runVisit, controls: null });
-      },
-    );
+    let cancelled = false;
+    void controller.peekSessionState(sessionPath).then((state) => parseRunControls(state, owner), () => null).then((controls) => {
+      if (!cancelled) setRunState({ visit: runVisit, controls });
+    });
     // Whether there is anything to resume can change when the first turn ends.
-    return () => request.abort();
-  }, [runVisit, turn]);
+    return () => { cancelled = true; };
+  }, [controller, runVisit, turn]);
   const compacting = compaction.phase?.kind === "running" || compaction.phase?.kind === "uncertain";
   // Child RPC reports a message count, not resumability. An injected-only
   // transcript can have a count without a conversation for omp to continue.

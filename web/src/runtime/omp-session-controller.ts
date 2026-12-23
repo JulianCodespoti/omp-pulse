@@ -56,6 +56,7 @@ import {
   type OmpFrame,
   type OmpHistoryPage,
   type OmpMessage,
+  type OmpSessionAuthority,
   type OmpSessionSummary,
   type OmpSessionListingPage,
   onPhoneClock,
@@ -2901,10 +2902,14 @@ export class OmpSessionController {
     if (this.store.getState().ownerTodos !== undefined) this.store.setState({ ownerTodos: undefined });
   }
 
-  private peekFlight?: { path: string; generation: number; auth: number; askedAt: number; promise: Promise<JsonObject> };
+  private peekFlight?: {
+    path: string; generation: number; auth: number; askedAt: number; promise: Promise<JsonObject>;
+    writer: OmpSessionAuthority | null; isAnswered: boolean;
+  };
 
   /** Overlapping passive reads are shared, never a cached reply. An explicit
-   * owner update must take a fresh measurement. */
+   * owner update must take a fresh measurement. The one exception is the open
+   * itself: what was read since the socket opened serves its bundle too. */
   peekSessionState(path: string, fresh = false): Promise<JsonObject> {
     const generation = this.generation;
     const auth = this.authenticationGeneration;
@@ -2915,9 +2920,14 @@ export class OmpSessionController {
       body: JSON.stringify({ sessionPath: path, command: "get_state", params: {}, peek: true }),
       signal: readRequestSignal(),
     }).then(data => isJsonObject(data.data) ? data.data : data).finally(() => {
-      if (this.peekFlight?.promise === promise) this.peekFlight = undefined;
+      if (this.peekFlight?.promise !== promise) return;
+      if (this.seedOwed) this.peekFlight.isAnswered = true;
+      else this.peekFlight = undefined;
     });
-    this.peekFlight = { path, generation, auth, askedAt: Date.now(), promise };
+    this.peekFlight = {
+      path, generation, auth, askedAt: Date.now(), promise,
+      writer: selectSessionAuthority(this.store.getState(), path), isAnswered: false,
+    };
     return promise;
   }
 
@@ -4176,6 +4186,7 @@ export class OmpSessionController {
       void this.reconcileReceipts(path);
       void this.flushQueue();
       this.seedOwed = true;
+      this.peekFlight = undefined;
       void this.recoverWithdrawnQueue(path);
       const opening = this.openingHistory;
       if (
@@ -4313,7 +4324,9 @@ export class OmpSessionController {
     }
     if (frame.type === "bundle" && this.seedOwed) {
       this.seedOwed = false;
-      void this.seedQueuedMessages(generation, path, false);
+      const hasNewWriter = !sameSessionBinding(this.peekFlight?.writer ?? null, selectSessionAuthority(this.store.getState(), path));
+      void this.seedQueuedMessages(generation, path, hasNewWriter);
+      if (this.peekFlight?.isAnswered) this.peekFlight = undefined;
     }
     switch (frame.type) {
       case "bundle": {

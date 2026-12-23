@@ -112,6 +112,20 @@ export type ConversationControls = {
   prewalk?: { target: string } | null;
   cacheWarming?: CacheWarmingMode;
 };
+/** What an attached owner's `get_state` answer says it can do; null when it is no owner's or does not say. */
+export function parseRunControls(state: unknown, owner: "child" | "bridge"): RunControls | null {
+  if (!isJsonObject(state) || state.source === "file") return null;
+  if (owner === "bridge") {
+    const controls = state.runControls;
+    if (!isJsonObject(controls)) return null;
+    return { resume: controls.resume === true, deliverQueue: controls.deliverQueue === true };
+  }
+  // Native get_state has no capability object. thinkingLevels arrived in
+  // the same 19.1 wire revision as resume and abort_and_deliver_queue.
+  if (!reportedThinkingLevels(state)) return null;
+  return { resume: typeof state.messageCount === "number" && state.messageCount > 0, deliverQueue: true };
+}
+
 export type PrewalkChange = { enabled: false } | { enabled: true; target?: string };
 export type CompactionControls = {
   desktop: boolean;
@@ -840,21 +854,6 @@ export class DaemonApi {
     const reply = await this.runCommand(sessionPath, target ? `/prewalk ${target}` : "/prewalk");
     if (reply.agentInvoked || !/^Prewalk (?:on|off|already off)\b/.test(reply.output))
       throw new Error(reply.output || "The agent did not confirm prewalk.");
-  }
-
-  /** Probe only an attached owner; never start a child to find out whether a button can be shown. */
-  async getRunControls(sessionPath: string, owner: "child" | "bridge", signal: AbortSignal): Promise<RunControls | null> {
-    const state = await this.rpc<unknown>(sessionPath, "get_state", {}, { peek: true }, signal);
-    if (!isJsonObject(state) || state.source === "file") return null;
-    if (owner === "bridge") {
-      const controls = state.runControls;
-      if (!isJsonObject(controls)) return null;
-      return { resume: controls.resume === true, deliverQueue: controls.deliverQueue === true };
-    }
-    // Native get_state has no capability object. thinkingLevels arrived in
-    // the same 19.1 wire revision as resume and abort_and_deliver_queue.
-    if (!reportedThinkingLevels(state)) return null;
-    return { resume: typeof state.messageCount === "number" && state.messageCount > 0, deliverQueue: true };
   }
 
   async resume(sessionPath: string): Promise<void> {
