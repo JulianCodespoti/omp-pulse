@@ -73,6 +73,10 @@ if [[ ${1:-} == --isolated-agent || ${1:-} == --scripted-model ]]; then
       *_API_KEY | *_API_TOKEN | *_AUTH_TOKEN | *_OAUTH_TOKEN | GH_TOKEN | GITHUB_TOKEN | COPILOT_GITHUB_TOKEN | HF_TOKEN | AWS_* | AZURE_* | GOOGLE_*) unset "$name" ;;
     esac
   done < <(compgen -e)
+  # Nor from the machine: another cloud's virtual machine answers at the address
+  # AWS keeps credentials at, and on hosted CI a suite now and then picked a
+  # Bedrock model it could not use.
+  export AWS_EC2_METADATA_DISABLED=true
   # The smoke suite's websockets may be installed for the user, under the real home.
   export PYTHONUSERBASE="${PYTHONUSERBASE:-$HOME/.local}"
   export HOME="$TMP/home" XDG_CONFIG_HOME="$TMP/config" XDG_CACHE_HOME="$TMP/cache" XDG_STATE_HOME="$TMP/state"
