@@ -73,6 +73,8 @@ if [[ ${1:-} == --isolated-agent || ${1:-} == --scripted-model ]]; then
       *_API_KEY | *_API_TOKEN | *_AUTH_TOKEN | *_OAUTH_TOKEN | GH_TOKEN | GITHUB_TOKEN | COPILOT_GITHUB_TOKEN | HF_TOKEN | AWS_* | AZURE_* | GOOGLE_*) unset "$name" ;;
     esac
   done < <(compgen -e)
+  # The smoke suite's websockets may be installed for the user, under the real home.
+  export PYTHONUSERBASE="${PYTHONUSERBASE:-$HOME/.local}"
   export HOME="$TMP/home" XDG_CONFIG_HOME="$TMP/config" XDG_CACHE_HOME="$TMP/cache" XDG_STATE_HOME="$TMP/state"
   export PI_CODING_AGENT_DIR="$TMP/agent"
   mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$PI_CODING_AGENT_DIR"
