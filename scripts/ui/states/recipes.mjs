@@ -61,6 +61,23 @@ async function selectReply(ui) {
   await ui.el("[data-testid='quote-selection']");
 }
 
+/** Point at a spot on the picture that is open for comments, and write about it. */
+async function commentOnSpot(ui, x, y, words) {
+  await ui.el("[data-testid='image-viewer-stage'][data-commenting]");
+  await ui.page.waitForFunction(() => document.querySelector("[data-testid='image-viewer-stage'] img")?.naturalWidth > 0);
+  await ui.quiet();
+  const box = await ui.page.$eval("[data-testid='image-viewer-stage'] img", (img) => { const { x, y, width, height } = img.getBoundingClientRect(); return { x, y, width, height }; });
+  await ui.page.mouse.click(box.x + box.width * x, box.y + box.height * y);
+  await ui.el("[data-testid='comment-note']");
+  await ui.page.keyboard.type(words);
+}
+async function openMadePicture(ui) {
+  await ui.chat();
+  await ui.click("[data-testid='made-files-all']");
+  await ui.click("[data-testid='made-file'][aria-label='Open screen.png']");
+  await ui.click("[data-testid='comment-start']");
+}
+
 async function reviewEdits(ui) {
   await ui.chat();
   await ui.click("[data-testid='edit-summary-review']");
@@ -2300,11 +2317,61 @@ export const RECIPES = [
   },
   {
     id: "file-viewer-markdown", group: "Session sheets", title: "File viewer: Markdown, formatted", setup: (env) => ({ hash: env.chatHash(MADE), stubs: [MADE_STUB] }),
-    run: async (ui) => { await ui.chat(); await ui.click("[data-testid='made-file'][aria-label='Open summary.md']"); await ui.el("[data-testid='file-markdown'] table"); }
+    run: async (ui) => { await ui.chat(); await ui.click("[data-testid='made-file'][aria-label='Open summary.md']"); await ui.el("[data-testid='file-markdown'] [data-testid='table-chart']"); }
   },
   {
     id: "file-viewer-table", group: "Session sheets", title: "File viewer: a CSV as a table, one cell picked", setup: (env) => ({ hash: env.chatHash(MADE), stubs: [MADE_STUB] }),
     run: async (ui) => { await ui.chat(); await ui.click("[data-testid='made-file'][aria-label='Open retries.csv']"); await ui.el("[data-testid='sheet-grid']"); await ui.page.evaluate(() => document.querySelectorAll("[data-testid='sheet-grid'] td")[4].click()); }
+  },
+  {
+    id: "comment-picture", group: "Session sheets", title: "Commenting on a picture: the spot, and its words", setup: (env) => ({ hash: env.chatHash(MADE), stubs: [MADE_STUB] }),
+    run: async (ui) => {
+      await openMadePicture(ui);
+      await commentOnSpot(ui, 0.3, 0.3, "This corner is too dark.");
+      await ui.click("[data-testid='comment-save']");
+      await ui.text("1 comment here");
+      await commentOnSpot(ui, 0.7, 0.6, "Move this up, level with the title.");
+    }
+  },
+  {
+    id: "comment-picture-start", group: "Session sheets", title: "Commenting on a picture: before the first tap", setup: (env) => ({ hash: env.chatHash(MADE), stubs: [MADE_STUB] }),
+    run: async (ui) => { await openMadePicture(ui); await ui.el("[data-testid='comment-hint']"); }
+  },
+  {
+    id: "comment-cell", group: "Session sheets", title: "Commenting on a cell", setup: (env) => ({ hash: env.chatHash(MADE), stubs: [MADE_STUB] }),
+    run: async (ui) => {
+      await ui.chat(); await ui.click("[data-testid='made-file'][aria-label='Open retries.csv']"); await ui.el("[data-testid='sheet-grid']");
+      await ui.page.evaluate(() => document.querySelectorAll("[data-testid='sheet-grid'] td")[4].click());
+      await ui.click("[data-testid='comment-start']"); await ui.type("[data-testid='comment-note']", "This should match the invoice.");
+    }
+  },
+  {
+    id: "comment-paragraph", group: "Session sheets", title: "Commenting on a paragraph of a document", setup: (env) => ({ hash: env.chatHash(MADE), stubs: [MADE_STUB] }),
+    run: async (ui) => {
+      await ui.chat(); await ui.click("[data-testid='made-file'][aria-label='Open summary.md']"); await ui.el("[data-testid='file-markdown'] [data-testid='table-chart']");
+      await ui.click("[data-testid='comment-start']"); await ui.click("[data-testid='file-markdown'] p"); await ui.type("[data-testid='comment-note']", "Say by how many.");
+    }
+  },
+  {
+    id: "composer-comments", group: "Composer", title: "A draft holding comments on two files", setup: (env) => ({ hash: env.chatHash(MADE), stubs: [MADE_STUB] }),
+    run: async (ui) => {
+      await openMadePicture(ui);
+      for (const [x, y, words] of [[0.3, 0.3, "This corner is too dark."], [0.7, 0.6, "Move this up, level with the title."]]) {
+        await commentOnSpot(ui, x, y, words);
+        await ui.click("[data-testid='comment-save']");
+        await ui.page.waitForSelector("[data-testid='comment-editor']", { hidden: true });
+      }
+      await ui.click("[data-testid='comment-done']");
+      await ui.page.waitForSelector("[data-testid='image-viewer-stage']", { hidden: true });
+      await ui.click("[data-testid='sheet-close']");
+      await ui.page.waitForSelector("[data-testid='file-image']", { hidden: true });
+      await ui.click("[data-testid='made-file'][aria-label='Open retries.csv']"); await ui.el("[data-testid='sheet-grid']");
+      await ui.page.evaluate(() => document.querySelectorAll("[data-testid='sheet-grid'] td")[4].click());
+      await ui.click("[data-testid='comment-start']"); await ui.type("[data-testid='comment-note']", "This should match the invoice."); await ui.click("[data-testid='comment-save']");
+      await ui.page.waitForSelector("[data-testid='comment-editor']", { hidden: true });
+      await ui.click("[data-testid='sheet-close']");
+      await ui.page.waitForFunction(() => document.querySelectorAll("[data-testid='comment-row']").length === 3 && !document.querySelector("[data-testid='sheet-grid']"));
+    }
   },
   {
     id: "watch-working", group: "Conversation", title: "Watching another chat: working",

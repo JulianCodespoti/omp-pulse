@@ -71,7 +71,10 @@ export interface DraftAttachment {
   mimeType: string;
   previewUrl: string;
   name: string;
-  /** Stable outbox transfer identity, retained across reservation retries. */
+  /**
+   * Names this photo to whatever else in the draft speaks of it: an outbox
+   * transfer (retained across reservation retries) or the comments marked on it.
+   */
   recoveryId?: string;
   width?: number;
   height?: number;

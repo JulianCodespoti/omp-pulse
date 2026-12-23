@@ -2,8 +2,10 @@ import { getDocument, PDFWorker, type PDFDocumentLoadingTask, type PDFDocumentPr
 import PdfWorkerThread from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?worker";
 import jbig2Url from "pdfjs-dist/wasm/jbig2.wasm?url";
 import openjpegUrl from "pdfjs-dist/wasm/openjpeg.wasm?url";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 
+import { CommentPill } from "@/app/comments/CommentPill";
+import { FileSubject } from "@/app/comments/comment-host";
 import { ImageViewer } from "@/app/parts/ImageViewer";
 import { SheetLoading } from "@/app/ui/Sheet";
 import { UnreadableFile } from "./office-zip";
@@ -95,6 +97,9 @@ function PdfPage({ document, number, shape }: { document: PDFDocumentProxy; numb
   const [state, setState] = useState<"waiting" | "drawn" | "failed">("waiting");
   const [large, setLarge] = useState<Blob | null>(null);
   const [opening, setOpening] = useState(false);
+  const [commenting, setCommenting] = useState(false);
+  const file = useContext(FileSubject);
+  const subject = file && { ...file, key: `${file.key}#${number}`, page: number };
   const largeUrl = useBlobUrl(large);
   useEffect(() => {
     const element = box.current;
@@ -127,9 +132,10 @@ function PdfPage({ document, number, shape }: { document: PDFDocumentProxy; numb
       setState("waiting");
     };
   }, [near, document, number]);
-  const enlarge = async () => {
+  const enlarge = async (toComment: boolean) => {
     if (opening) return;
     setOpening(true);
+    setCommenting(toComment);
     try {
       const page = await document.getPage(number);
       const { width, height } = page.getViewport({ scale: 1 });
@@ -144,7 +150,7 @@ function PdfPage({ document, number, shape }: { document: PDFDocumentProxy; numb
     }
   };
   return (
-    <>
+    <div className="relative">
       <button
         ref={box}
         type="button"
@@ -152,13 +158,14 @@ function PdfPage({ document, number, shape }: { document: PDFDocumentProxy; numb
         aria-busy={opening}
         data-testid="pdf-page"
         data-state={state}
-        onClick={() => void enlarge()}
+        onClick={() => void enlarge(false)}
         style={{ aspectRatio: `1 / ${ratio}` }}
         className="block w-full overflow-hidden rounded-md border border-hairline bg-white outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {state === "failed" ? <span className="block p-4 text-meta text-neutral-600">Page {number} couldn’t be drawn.</span> : null}
       </button>
-      {largeUrl ? <ImageViewer src={largeUrl} alt={`Page ${number}`} open onOpenChange={(next) => { if (!next) setLarge(null); }} /> : null}
-    </>
+      {state === "drawn" ? <CommentPill subject={subject} onClick={() => void enlarge(true)} /> : null}
+      {largeUrl ? <ImageViewer src={largeUrl} alt={`Page ${number}`} subject={subject} startCommenting={commenting} open onOpenChange={(next) => { if (!next) setLarge(null); }} /> : null}
+    </div>
   );
 }

@@ -1,12 +1,15 @@
 "use client";
 
-import { CheckIcon, DownloadIcon, MicIcon, Share2Icon, XIcon } from "lucide-react";
+import { CheckIcon, DownloadIcon, MessageSquarePlusIcon, MicIcon, Share2Icon, XIcon } from "lucide-react";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
+import { usePictureComments } from "../comments/PictureComments";
 import { Microphone } from "../composer/DictationScope";
 import type { DictationCapture } from "../../runtime/dictation-capture";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { showToast } from "@/app/Notices";
+import { cn } from "@/lib/utils";
+import type { CommentSubject } from "@/domain/result-comment";
 import { prefersReducedMotion } from "@/platform/appearance";
 import { isNativeShell } from "@/platform/native-shell";
 
@@ -23,6 +26,10 @@ import { isNativeShell } from "@/platform/native-shell";
 // `translate(tx, ty) scale(s)` with origin at its centre. A screen point f
 // (relative to the container centre) maps to image-local q = (f - t) / s, so
 // zooming about f to s' keeps q fixed with t' = f - (f - t) * s' / s.
+//
+// While the person is commenting (`usePictureComments`), one finger means a
+// place: a tap points at a spot, a drag draws a box, and neither zooms, closes
+// nor moves the picture. Two fingers still zoom and move it.
 
 const MIN_SCALE = 1;
 const MAX_SCALE = 8;
@@ -58,12 +65,18 @@ export function ImageViewer({
   mimeType = "image/png",
   open,
   onOpenChange,
+  subject,
+  startCommenting = false,
 }: {
   src: string;
   alt?: string;
   mimeType?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** What a comment on this picture is about; without it, none can be made. */
+  subject?: CommentSubject | null;
+  /** Opened to comment, not to look: the first tap points at a spot, and Done closes the viewer. */
+  startCommenting?: boolean;
 }) {
   const capture = useContext(Microphone);
   const fileName = `image.${mimeType.split("/")[1]?.split("+")[0] || "png"}`;
@@ -131,6 +144,10 @@ export function ImageViewer({
   const stageRef = useRef<HTMLDivElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
+  const marksRef = useRef<HTMLDivElement | null>(null);
+  const comments = usePictureComments({ subject, open, startCommenting, image: imgRef, onDone: () => changeOpen(false) });
+  const commenting = comments.active;
+  const focusRef = useRef(comments.focus);
   // Mutable view state: gestures write the transform straight to the DOM
   // instead of re-rendering React on every pointermove.
   const view = useRef({ s: 1, tx: 0, ty: 0 });
@@ -138,6 +155,8 @@ export function ImageViewer({
   const gesture = useRef<{
     start: Point;
     moved: boolean;
+    /** Two fingers were down since the last tap or drag began: the one left over goes on moving the picture. */
+    pinched: boolean;
     pinchDist: number;
     pinchMid: Point;
     lastTap: number;
@@ -149,6 +168,7 @@ export function ImageViewer({
   }>({
     start: { x: 0, y: 0 },
     moved: false,
+    pinched: false,
     pinchDist: 0,
     pinchMid: { x: 0, y: 0 },
     lastTap: 0,
@@ -164,6 +184,14 @@ export function ImageViewer({
     const { s, tx, ty } = view.current;
     img.style.transition = animate ? "transform 180ms ease-out" : "none";
     img.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`;
+    const marks = marksRef.current;
+    if (marks) {
+      marks.style.width = `${img.offsetWidth}px`;
+      marks.style.height = `${img.offsetHeight}px`;
+      marks.style.transition = img.style.transition;
+      marks.style.transform = `translate(-50%, -50%) ${img.style.transform}`;
+      marks.style.setProperty("--zoom", String(s));
+    }
     if (stageRef.current) {
       stageRef.current.style.cursor = s > 1 ? "grab" : "zoom-in";
     }
@@ -206,6 +234,27 @@ export function ImageViewer({
     if (open) reset();
   }, [open, reset]);
 
+  // The stage changed size: the words about a spot opened, the keyboard came
+  // up, the phone was turned. What is being written about stays in sight.
+  const settle = useCallback(() => {
+    const img = imgRef.current;
+    const focus = focusRef.current;
+    if (img && focus) {
+      const v = view.current;
+      v.tx = -(focus.x + focus.width / 2 - 0.5) * img.offsetWidth * v.s;
+      v.ty = -(focus.y + focus.height / 2 - 0.5) * img.offsetHeight * v.s;
+    }
+    clamp();
+    apply(false);
+  }, [clamp, apply]);
+  useLayoutEffect(() => {
+    focusRef.current = comments.focus;
+  }, [comments.focus]);
+  const bindMarks = useCallback((marks: HTMLDivElement | null) => {
+    marksRef.current = marks;
+    apply(false);
+  }, [apply]);
+
   // The dismiss drag fades the dialog's own black; null once the popup unmounts.
   const setBackdrop = useCallback((alpha: number, animate: boolean) => {
     const popup = popupRef.current;
@@ -231,9 +280,14 @@ export function ImageViewer({
         apply(false);
       };
       stage.addEventListener("wheel", onWheel, { passive: false });
-      return () => stage.removeEventListener("wheel", onWheel);
+      const resized = new ResizeObserver(settle);
+      resized.observe(stage);
+      return () => {
+        stage.removeEventListener("wheel", onWheel);
+        resized.disconnect();
+      };
     },
-    [zoomAbout, local, clamp, apply],
+    [zoomAbout, local, clamp, apply, settle],
   );
 
   const pinchState = () => {
@@ -251,6 +305,7 @@ export function ImageViewer({
     if (pointers.current.size === 1) {
       g.start = { x: e.clientX, y: e.clientY };
       g.moved = false;
+      g.pinched = false;
       g.dismissing = false;
       g.vy = 0;
       g.lastMoveAt = e.timeStamp;
@@ -266,6 +321,8 @@ export function ImageViewer({
       g.pinchDist = p.dist;
       g.pinchMid = p.mid;
       g.moved = true;
+      g.pinched = true;
+      if (commenting) comments.draw(g.start);
     }
   };
 
@@ -286,6 +343,10 @@ export function ImageViewer({
       g.pinchMid = p.mid;
     } else {
       if (Math.hypot(cur.x - g.start.x, cur.y - g.start.y) > TAP_SLOP_PX) g.moved = true;
+      if (commenting && !g.pinched) {
+        if (g.moved) comments.draw(g.start, cur);
+        return;
+      }
       const dt = e.timeStamp - g.lastMoveAt;
       // Smoothed so one jittery last sample cannot decide a flick.
       if (dt > 0) g.vy = 0.5 * g.vy + 0.5 * ((cur.y - prev.y) / dt);
@@ -293,7 +354,7 @@ export function ImageViewer({
       if (v.s > 1) {
         v.tx += cur.x - prev.x;
         v.ty += cur.y - prev.y;
-      } else if (!g.dismissing && g.moved && cur.y - g.start.y > 0 && cur.y - g.start.y > Math.abs(cur.x - g.start.x)) {
+      } else if (!commenting && !g.dismissing && g.moved && cur.y - g.start.y > 0 && cur.y - g.start.y > Math.abs(cur.x - g.start.x)) {
         // At scale 1 there is nothing to pan, so a mostly-downward drag is the dismiss gesture.
         g.dismissing = true;
       }
@@ -336,6 +397,13 @@ export function ImageViewer({
       g.start = rest;
       return;
     }
+    if (commenting) {
+      // A tap is taken from the click that follows it (`onClick`).
+      if (!g.moved || g.pinched) return;
+      if (e.type === "pointercancel") comments.draw(g.start);
+      else comments.drop(g.start, { x: e.clientX, y: e.clientY });
+      return;
+    }
     if (pointers.current.size > 0 || g.moved || e.type === "pointercancel") return;
     const now = e.timeStamp;
     const at = { x: e.clientX, y: e.clientY };
@@ -363,7 +431,14 @@ export function ImageViewer({
   };
 
   return (
-    <Dialog open={open} onOpenChange={changeOpen}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        // Back and Escape leave commenting first, and the picture after it.
+        if (!next && commenting) comments.leave();
+        else changeOpen(next);
+      }}
+    >
       <DialogContent
         ref={popupRef}
         showCloseButton={false}
@@ -373,19 +448,30 @@ export function ImageViewer({
         // Full-bleed black, like the platform photo viewer: no translucent
         // chat showing through, no frame around the picture. The drag-down
         // dismiss fades this background inline.
-        className="h-dvh w-screen max-w-none rounded-none bg-black p-0 ring-0 shadow-none sm:max-w-none"
+        className="flex h-dvh w-screen max-w-none flex-col gap-0 rounded-none bg-black p-0 ring-0 shadow-none sm:max-w-none"
       >
         <DialogTitle className="sr-only">{alt || "Image"}</DialogTitle>
         <div
           ref={bindStage}
           data-testid="image-viewer-stage"
           tabIndex={-1}
-          className="relative flex h-full w-full touch-none items-center justify-center overflow-hidden outline-none select-none"
-          style={{ cursor: "zoom-in" }}
+          data-commenting={commenting || undefined}
+          className={cn(
+            "relative flex min-h-0 w-full flex-1 touch-none items-center justify-center overflow-hidden outline-none select-none",
+            commenting ? "!cursor-crosshair" : "cursor-zoom-in",
+          )}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerUp}
+          // Keeps the keyboard up when the spot is moved while its words are being written.
+          onMouseDown={commenting ? (event) => event.preventDefault() : undefined}
+          // Not on the release of the finger: the words open where the finger
+          // was, and the click that comes after the release pressed whatever
+          // of theirs was now under it.
+          onClick={commenting ? (event) => {
+            if (!gesture.current.moved) comments.tap({ x: event.clientX, y: event.clientY });
+          } : undefined}
         >
           <img
             ref={imgRef}
@@ -393,13 +479,21 @@ export function ImageViewer({
             alt={alt ?? ""}
             draggable={false}
             onLoad={() => apply(false)}
-            className="max-h-full max-w-full object-contain will-change-transform"
+            // An SVG is drawn for paper: its black lines vanish on this black.
+            className={cn("max-h-full max-w-full object-contain will-change-transform", mimeType === "image/svg+xml" && "bg-white")}
           />
+          {commenting ? (
+            <div ref={bindMarks} aria-hidden className="pointer-events-none absolute left-1/2 top-1/2">{comments.marks}</div>
+          ) : null}
         </div>
+        {commenting ? comments.panel : null}
         {/* One top bar on a soft scrim: Close leads (the Android back/close
             position), Share/Download trail. Bare white glyphs, no circle boxes;
             each keeps a 44px target. */}
-        <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between bg-linear-to-b from-black/60 to-transparent px-1 pb-6 pt-[max(0.25rem,env(safe-area-inset-top))]">
+        <div className={cn(
+          "pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between bg-linear-to-b from-black/60 to-transparent px-1 pb-6 pt-[max(0.25rem,env(safe-area-inset-top))]",
+          commenting && "hidden",
+        )}>
           <button
             type="button"
             aria-label="Close image"
@@ -410,6 +504,18 @@ export function ImageViewer({
           </button>
           {open && capture ? <ImageRecording capture={capture} /> : null}
           <div className="pointer-events-auto flex">
+            {comments.start ? (
+              <button
+                type="button"
+                aria-label={comments.count ? `Comment on this picture, ${comments.count} so far` : "Comment on this picture"}
+                data-testid="picture-comment"
+                onClick={comments.start}
+                className="pressable flex h-11 min-w-11 items-center justify-center gap-1 rounded-full px-2 text-ui text-white tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+              >
+                <MessageSquarePlusIcon aria-hidden className="size-5" />
+                {comments.count || null}
+              </button>
+            ) : null}
             {canShareFiles ? (
               <button
                 type="button"

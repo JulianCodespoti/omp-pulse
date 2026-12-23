@@ -34,6 +34,7 @@ import {
   type DraftReference,
   removeAgentDraftReference,
   replaceAgentDraftPrefix,
+  replaceAgentDraftReference,
   validAgentDraftProjection,
   type AgentDraftProjection,
 } from "../../domain/agent-draft-projection";
@@ -81,6 +82,8 @@ import type { ExtensionEditorDraft } from "../../runtime/extension-feedback";
 
 import { AttachmentStrip } from "./AttachmentStrip";
 import { AgentReferenceRows } from "./AgentReferenceRows";
+import { CommentRows } from "./CommentRows";
+import { keepComments, keptComments, useResultComments } from "./use-result-comments";
 import { DictationBar } from "./DictationBar";
 import { DictationNotice } from "./DictationNotice";
 import { isPdfFile, isTextAttachableFile, pdfProblem, readTextFiles, UNSUPPORTED_FILE_COPY } from "./file-intake";
@@ -212,6 +215,8 @@ export interface ComposerProps {
   stopping?: boolean;
   /** Why this chat cannot be sent to from here, or null. */
   sendBlockedReason?: string | null;
+  /** This device may only watch the computer it is paired with. */
+  readOnlyDevice?: boolean;
 }
 
 // A screen can be replaced while the microphone stays open. Only a mounted
@@ -255,6 +260,7 @@ export function Composer({
   pendingSends = [],
   stopping = false,
   sendBlockedReason = null,
+  readOnlyDevice = false,
 }: ComposerProps): JSX.Element {
   // `sessionPath` is the draft identity throughout; `apiPath` is the session
   // the daemon calls (files, history, models) are made against. They differ
@@ -271,30 +277,33 @@ export function Composer({
     ++draftRevision.current;
   }, [sessionPath]);
   const textRef = useRef(text);
-  const projectionRef = useRef<AgentDraftProjection | null>(null);
+  const [keptProjection] = useState(() => keptComments(persistenceNamespaceRef.current, sessionPath));
+  const projectionRef = useRef<AgentDraftProjection | null>(keptProjection);
   const [projectionVersion, refreshProjection] = useState(0);
   const projection = validAgentDraftProjection(
     projectionRef.current, text, getDraftNamespace(), sessionPath,
   );
   const visibleText = projection?.prefix ?? text;
+  const endProjection = useCallback(() => {
+    projectionRef.current = null;
+    keepComments(persistenceNamespaceRef.current, sessionPathRef.current, null);
+  }, []);
   useLayoutEffect(() => {
     textRef.current = text;
     // A foreign update/clear or new session ends this presentation permanently.
     // Never rediscover it later just because the raw bytes happen to match.
-    if (!validAgentDraftProjection(projectionRef.current, text, getDraftNamespace(), sessionPath)) {
-      projectionRef.current = null;
-    }
+    if (projectionRef.current && !validAgentDraftProjection(projectionRef.current, text, getDraftNamespace(), sessionPath)) endProjection();
   });
   const currentProjection = useCallback(() => {
     const current = validAgentDraftProjection(
       projectionRef.current, textRef.current, getDraftNamespace(), sessionPathRef.current,
     );
     if (!current && projectionRef.current) {
-      projectionRef.current = null;
+      endProjection();
       refreshProjection((version) => version + 1);
     }
     return current;
-  }, []);
+  }, [endProjection]);
   const getAttachmentOwner = useCallback(
     () => getAttachmentDraft(persistenceNamespaceRef.current, sessionPath),
     [sessionPath],
@@ -343,6 +352,7 @@ export function Composer({
     (value: string, nextProjection: AgentDraftProjection | null = null) => {
       ++draftRevision.current;
       projectionRef.current = nextProjection;
+      keepComments(persistenceNamespaceRef.current, sessionPathRef.current, nextProjection);
       refreshProjection((version) => version + 1);
       getAttachmentOwner().noteTextEdit();
       textRef.current = value;
@@ -411,23 +421,42 @@ export function Composer({
   const editFullDraft = useCallback(() => {
     if (!currentProjection()) return;
     preserveSelection(textRef.current);
-    projectionRef.current = null;
+    endProjection();
     // Expansion changes only the view, not the send-cleanup text revision.
     refreshProjection((version) => version + 1);
     if (getAttachmentOwner().getSnapshot().error === COMPACT_COMMAND_ERROR) setInlineError(null);
-  }, [currentProjection, getAttachmentOwner, preserveSelection, setInlineError]);
+  }, [currentProjection, endProjection, getAttachmentOwner, preserveSelection, setInlineError]);
+  const referenceProblem = useCallback((target: string | null) => {
+    if (!target || target !== sessionPathRef.current || getDraftNamespace() !== persistenceNamespaceRef.current) return "The conversation changed. Open it again and try again.";
+    // Appending a reference to `!` could turn the next line into a shell command.
+    if (leadsWithCommand(textRef.current)) return "Your draft starts with a command. Finish or clear it before adding a reference.";
+    return null;
+  }, []);
   const addReference = useCallback((target: string, context: DraftReference) => {
-    if (!target || target !== sessionPathRef.current || getDraftNamespace() !== persistenceNamespaceRef.current || !context.text || !context.identity) return "The conversation changed. Open it again and try again.";
+    const problem = context.text && context.identity ? referenceProblem(target) : "The conversation changed. Open it again and try again.";
+    if (problem) return problem;
     const current = textRef.current;
     const active = currentProjection();
-    // Appending a reference to `!` could turn the next line into a shell command.
-    if (leadsWithCommand(current)) return "Your draft starts with a command. Finish or clear it before adding a reference.";
-    if (context.excerpt ? active?.references.some(item => item.identity === context.identity) : current.includes(context.identity)) return null;
-    const next = appendAgentDraftReference(active, current, getDraftNamespace(), target, context);
+    const held = active?.references.some(item => item.identity === context.identity);
+    // A comment written again replaces its first words; anything else is only ever added once.
+    if (context.excerpt !== "comment" && (context.excerpt ? held : current.includes(context.identity))) return null;
+    const next = active && held ? replaceAgentDraftReference(active, context)
+      : appendAgentDraftReference(active, current, getDraftNamespace(), target, context);
     preserveSelection(next.text);
     setDraftText(next.text, next);
     return null;
-  }, [currentProjection, preserveSelection, setDraftText]);
+  }, [currentProjection, preserveSelection, referenceProblem, setDraftText]);
+  const resultComments = useResultComments({
+    session: sessionPathProp,
+    allowed: !agent && sendAllowed && !readOnlyDevice,
+    references: projection?.references,
+    getOwner: getAttachmentOwner,
+    readText: useCallback(() => textRef.current, []),
+    put: useCallback((reference?: DraftReference) => (
+      reference && sessionPath ? addReference(sessionPath, reference) : referenceProblem(sessionPath)
+    ), [addReference, referenceProblem, sessionPath]),
+    drop: removeReference,
+  });
   useLayoutEffect(() => {
     const capture = () => {
       if (sessionPathRef.current !== sessionPath || getDraftNamespace() !== persistenceNamespaceRef.current) return;
@@ -442,17 +471,18 @@ export function Composer({
         return;
       }
       capture();
-      projectionRef.current = null;
+      endProjection();
       getAttachmentOwner().noteTextEdit();
       textRef.current = restoreText(payload, recoveryId, textRef.current, references);
       refreshProjection(version => version + 1);
     }, capture, (imageIds, removedId) => {
-      projectionRef.current = null;
+      // The rows stay while the text they stand for does: a photo nothing
+      // refers to can go without spelling every reference out in the draft.
       getAttachmentOwner().noteTextEdit();
       textRef.current = remapReferences(imageIds, removedId);
       refreshProjection(version => version + 1);
     });
-  }, [getAttachmentOwner, getEditor, remapReferences, restoreText, sessionPath, setVisibleDraftText]);
+  }, [endProjection, getAttachmentOwner, getEditor, remapReferences, restoreText, sessionPath, setVisibleDraftText]);
   useLayoutEffect(() => {
     const selection = preparedSelection.current;
     preparedSelection.current = null;
@@ -1343,6 +1373,10 @@ export function Composer({
 
 
   const hasExcerpt = projection?.references.some(item => item.excerpt);
+  // Marked pictures belong to the comments on them, and come and go with those.
+  const commentPictures = useMemo(() => new Set(resultComments.comments.map((comment) => comment.picture)), [resultComments.comments]);
+  const otherReferences = useMemo(() => (projection?.references ?? []).filter((item) => item.excerpt !== "comment"), [projection?.references]);
+  const looseImages = images.filter((image) => !image.recoveryId || !commentPictures.has(image.recoveryId));
   const hasContent = text.trim().length > 0 || images.length > 0;
   // An agent only ever receives a message: `!cmd` and `/btw` are the main chat's routes.
   const action = agent
@@ -1688,25 +1722,27 @@ export function Composer({
           className={inCall ? "hidden" : COMPOSER_CARD_CLASS}
         >
           {device.chip}
-          {images.length > 0 || pendingFiles.length > 0 ? (
+          {looseImages.length > 0 || pendingFiles.length > 0 ? (
             <div className="px-3 pt-3" data-testid="composer-attachments">
               <AttachmentStrip
-                images={images}
+                images={looseImages}
+                attached={images.length}
                 pendingFiles={pendingFiles}
-                onAnnotate={agent ? undefined : (idx) => setAnnotatingIndex(idx)}
+                onAnnotate={agent ? undefined : (idx) => setAnnotatingIndex(images.indexOf(looseImages[idx]!))}
                 onCancelPending={(id) => {
                   const upload = pendingFiles.find((item) => item.id === id)?.upload;
                   if (upload) upload.abort();
                   else cancelledTileIds.current.add(id);
                   setPendingFiles((pending) => pending.filter((item) => item.id !== id));
                 }}
-                onRemove={handleRemoveImage}
+                onRemove={(idx) => handleRemoveImage(images.indexOf(looseImages[idx]!))}
               />
             </div>
           ) : null}
+          <CommentRows comments={resultComments.comments} images={images} onSave={resultComments.save} onRemove={resultComments.remove} />
           <AgentReferenceRows
             key={`${persistenceNamespaceRef.current}:${sessionPath ?? ""}`}
-            references={projection?.references ?? []}
+            references={otherReferences}
             onRemove={removeReference}
             onEditFullDraft={editFullDraft}
             getEditor={getReferenceEditor}
@@ -1828,9 +1864,11 @@ export function Composer({
                             ? "Message omp (sent when online)"
                             : busy && canQueue && sendMode === "queue"
                               ? "Queue a message"
-                              : hasExcerpt
-                                ? "Ask about this"
-                                : "Message omp"
+                              : resultComments.comments.length
+                                ? "Add anything else"
+                                : hasExcerpt
+                                  ? "Ask about this"
+                                  : "Message omp"
                 }
                 rows={1}
                 value={editorText}

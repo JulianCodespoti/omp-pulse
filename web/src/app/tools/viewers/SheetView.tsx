@@ -1,5 +1,8 @@
-import { useMemo, useState } from "react";
+import { MessageSquarePlusIcon } from "lucide-react";
+import { useContext, useMemo, useState } from "react";
 
+import { CommentEditor } from "@/app/comments/CommentEditor";
+import { FileSubject, useCommentHost } from "@/app/comments/comment-host";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { columnName, MAX_COLUMNS, MAX_ROWS, type SheetCell, type SheetData } from "./sheet-data";
@@ -13,25 +16,62 @@ const HEAD = "bg-surface-2 text-micro font-medium text-muted-foreground tabular-
 /**
  * One grid. Scrolls sideways in its own box, with the row numbers held in
  * place; a tapped cell is written out whole above it, since a cell here is
- * clipped to a readable column width.
+ * clipped to a readable column width. That is also where it is commented on.
  */
-export function SheetGrid({ data }: { data: SheetData }) {
+export function SheetGrid({ data, sheet }: { data: SheetData; sheet?: string }) {
   const [limit, setLimit] = useState(ROWS_STEP);
   const [picked, setPicked] = useState<{ row: number; column: number } | null>(null);
   const columns = useMemo(() => Array.from({ length: data.columns }, (_, index) => index), [data.columns]);
   const shown = Math.min(limit, data.rows.length);
   const cell = picked ? data.rows[picked.row]?.[picked.column] : null;
+  const subject = useContext(FileSubject);
+  const host = useCommentHost(subject?.session);
+  const [writing, setWriting] = useState(false);
+  const commented = useMemo(() => new Map(host && subject ? host.comments.flatMap(({ number, note, subject: { key }, place }) => (
+    key === subject.key && place.kind === "cell" && place.sheet === sheet ? [[place.cell, { number, note }] as const] : []
+  )) : []), [host, subject, sheet]);
+  const pickedName = picked ? `${columnName(picked.column)}${picked.row + 1}` : "";
+  const comment = commented.get(pickedName);
   const hasFormulas = useMemo(() => data.rows.some((row) => row.some((each) => each?.formula)), [data.rows]);
   if (!data.columns) return <p className="py-6 text-center text-ui text-muted-foreground">This sheet is empty.</p>;
   return (
     <div className="space-y-3">
-      <div className="flex min-h-11 items-start gap-2 rounded-md bg-surface-2 px-3 py-2.5 text-meta" aria-live="polite" data-testid="sheet-cell">
-        {picked ? (
-          <>
-            <span className="shrink-0 font-medium text-muted-foreground tabular-nums">{columnName(picked.column)}{picked.row + 1}</span>
-            <span className="min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{cell?.text || "Empty"}</span>
-          </>
-        ) : <span className="text-muted-foreground">Tap a cell to read all of it.</span>}
+      <div className="rounded-md bg-surface-2">
+        <div className="flex min-h-11 items-center gap-1">
+          <div className="flex min-w-0 flex-1 items-start gap-2 px-3 py-2.5 text-meta" aria-live="polite" data-testid="sheet-cell">
+            {picked ? (
+              <>
+                <span className="shrink-0 font-medium text-muted-foreground tabular-nums">{pickedName}</span>
+                <span className="min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{cell?.text || "Empty"}</span>
+              </>
+            ) : <span className="text-muted-foreground">Tap a cell to read all of it.</span>}
+          </div>
+          {picked && host && !writing ? (
+            <Button variant="ghost" className="mr-0.5 self-start text-primary-text" data-testid="comment-start" onClick={() => setWriting(true)}>
+              <MessageSquarePlusIcon aria-hidden />
+              {comment ? "Change comment" : "Comment"}
+            </Button>
+          ) : null}
+        </div>
+        {picked && host && subject && writing ? (
+          <div className="px-3 pb-3">
+            <CommentEditor
+              // Another cell takes the words along, unless it has some of its own.
+              key={comment?.number ?? "new"}
+              note={comment?.note}
+              onCancel={() => setWriting(false)}
+              onRemove={comment && (() => { host.remove(comment.number); setWriting(false); })}
+              onSave={async (note) => {
+                const problem = await host.save({
+                  number: comment?.number, subject, note,
+                  place: { kind: "cell", sheet, cell: pickedName, value: cell?.text ?? "", formula: cell?.formula },
+                });
+                if (!problem) setWriting(false);
+                return problem;
+              }}
+            />
+          </div>
+        ) : null}
       </div>
       <div
         className="-mx-4 max-h-[max(12rem,calc(88dvh-18.5rem))] overflow-auto border-y border-hairline [overscroll-behavior-x:contain]"
@@ -69,6 +109,9 @@ export function SheetGrid({ data }: { data: SheetData }) {
                       onClick={() => setPicked({ row: rowIndex, column })}
                       className={cn(
                         "h-9 max-w-60 truncate border-b border-r border-hairline px-2 align-middle",
+                        // The corner a spreadsheet marks a commented cell with.
+                        commented.size > 0 && commented.has(`${columnName(column)}${rowIndex + 1}`)
+                          && "bg-[linear-gradient(225deg,var(--color-red-500)_0.4rem,transparent_0.4rem)]",
                         value?.end && "text-end tabular-nums",
                         value?.bold && "font-medium",
                         value?.formula && "font-mono text-muted-foreground",
@@ -125,7 +168,7 @@ export function WorkbookView({ workbook }: { workbook: Workbook }) {
           ))}
         </div>
       ) : null}
-      <SheetGrid key={at} data={data} />
+      <SheetGrid key={at} data={data} sheet={workbook.sheets[at]!.name} />
     </div>
   );
 }

@@ -56,7 +56,10 @@ function base64Of(dataUrl: string): string {
   return comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
 }
 
-async function downscaleFile(file: File): Promise<ProcessedImage> {
+/** Draws over a picture at the size it is sent, before it is encoded: drawn first, it would shrink with the picture. */
+export type PaintOver = (context: CanvasRenderingContext2D, width: number, height: number) => void;
+
+async function downscaleFile(file: File, paint?: PaintOver): Promise<ProcessedImage> {
   const objectUrl = URL.createObjectURL(file);
   try {
     const img = await loadImage(objectUrl).catch(() => {
@@ -68,7 +71,9 @@ async function downscaleFile(file: File): Promise<ProcessedImage> {
 
     const longEdge = Math.max(w, h);
     const needsDownscale = longEdge > MAX_LONG_EDGE;
-    const scale = needsDownscale ? MAX_LONG_EDGE / longEdge : 1;
+    // A drawing has no pixels of its own; at its nominal size its labels came out unreadable.
+    const vector = file.type === "image/svg+xml";
+    const scale = needsDownscale || vector ? MAX_LONG_EDGE / longEdge : 1;
     const outW = Math.round(w * scale);
     const outH = Math.round(h * scale);
 
@@ -77,7 +82,13 @@ async function downscaleFile(file: File): Promise<ProcessedImage> {
     canvas.height = outH;
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("canvas unavailable");
+    if (vector) {
+      // JPEG has no clear parts, and would make a drawing's paper black.
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, outW, outH);
+    }
     ctx.drawImage(img, 0, 0, outW, outH);
+    paint?.(ctx, outW, outH);
 
     const keepPng = file.type === "image/png" && !needsDownscale;
     let mimeType = keepPng ? "image/png" : "image/jpeg";
@@ -107,7 +118,7 @@ async function downscaleFile(file: File): Promise<ProcessedImage> {
   }
 }
 
-export async function intakeFiles(files: FileList | File[], currentCount: number): Promise<IntakeResult> {
+export async function intakeFiles(files: FileList | File[], currentCount: number, paint?: PaintOver): Promise<IntakeResult> {
   const incoming = [...files].filter((f) => f.type.startsWith("image/"));
   if (incoming.length === 0) {
     return { images: [], error: "No images found. Choose an image file to attach." };
@@ -127,7 +138,7 @@ export async function intakeFiles(files: FileList | File[], currentCount: number
 
   for (const file of capped) {
     try {
-      const img = await downscaleFile(file);
+      const img = await downscaleFile(file, paint);
       processed.push(img);
     } catch (e) {
       failures++;
@@ -156,6 +167,7 @@ export async function intakeFiles(files: FileList | File[], currentCount: number
   return { images: processed };
 }
 
-export async function processImageFile(file: File): Promise<ProcessedImage> {
-  return downscaleFile(file);
+/** One file, for a picture that already has its place in the draft. Throws what the person should read. */
+export async function processImageFile(file: File, paint?: PaintOver): Promise<ProcessedImage> {
+  return downscaleFile(file, paint);
 }
