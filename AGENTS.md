@@ -126,8 +126,12 @@ than running ad-hoc build sequences.
 - Spawn tasks through `crate::task`, not `tokio::spawn`: its header says what the
   difference costs every build.
 - Everything a daemon needs is in place before `scripts/deploy/pulse-restart.sh`
-  puts it live. Do not bypass that script with a bare `systemctl restart` unless the
-  person running the daemon asks: a restart kills every turn the daemon hosts.
+  puts it live. That changes the running daemon's program and keeps its agents, so
+  deploy at any time, also from a chat it hosts. A bare `systemctl restart` ends
+  every turn the daemon hosts: only when the person running it asks.
+- What the daemon learns once about a running agent, or starts for a person, must
+  survive that change or be waited for:
+  [docs/internals/updates-in-place.md](docs/internals/updates-in-place.md#rules).
 - `--rollback` goes back to what the last deploy replaced.
 
 Details: [docs/contributing/deploying.md](docs/contributing/deploying.md).

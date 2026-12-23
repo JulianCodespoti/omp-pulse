@@ -36,12 +36,12 @@ See [docs/contributing/deploying.md](../docs/contributing/deploying.md).
   `--phone`.
 - `pulse-apk.sh`: builds the Android app for your own daemon and offers it there;
   `pulse-deploy.sh` runs it in the background.
-- `pulse-restart.sh`: waits until no daemon-hosted turn is running, then
-  installs the binary, restarts and verifies the release ID; `--status`,
-  `--cancel`, `--force`.
+- `pulse-restart.sh`: installs a binary and has the running daemon change to it,
+  with every agent left running, then checks which build answers; `--status`,
+  `--force`.
 - `pulse-target.sh`: sourced helper that finds the running service and its
   HTTPS endpoint.
-- `pulse-deploy.test.sh`, `deploy-parts.test.sh`: sandboxed tests of the scripts
+- `pulse-restart.test.sh`, `deploy-parts.test.sh`: sandboxed tests of the scripts
   above (in the gate).
 - `verify-as-user.mjs`, `verify-perf.mjs`, `verify-herdr-alignment.py`:
   read-only checks against a deployed daemon (not in the gate).

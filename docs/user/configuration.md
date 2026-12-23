@@ -290,8 +290,13 @@ omp-pulse service restart
 
 The first command keeps the service's address and anything you added to the
 service yourself, and it never stops a running Pulse. The change waits for the
-second. A restart ends any turn that is running, so it refuses while an agent is
-working.
+second.
+
+While an agent is working, `service restart` changes Pulse to the version that is
+installed now and leaves the agent running; the phone notices nothing. Changed
+variables or a changed address wait for a restart while no agent is working. On
+Windows it refuses while an agent is working. `--force` restarts anyway and ends
+running turns.
 
 The service also keeps the state folder it already has, so your phones stay
 paired when a new `XDG_STATE_HOME` points somewhere else. Only one Pulse can use

@@ -46,6 +46,7 @@ Directory guides:
 - [Web client](internals/web-client.md): read state, session listing, usage meters, workspace tabs, images, offline cache.
 - [I/O bounds](internals/io-bounds.md): file-I/O admission, session-index memos, watcher boundaries, socket queue accounting.
 - [Notifications](internals/notifications.md): Web Push and the Android native stream.
+- [Updates in place](internals/updates-in-place.md): how a new daemon takes over from the running one with every agent at work.
 - [Dictation](internals/dictation.md): local speech-to-text.
 - [Voice calls](internals/voice-calls.md): talking with omp, and who ends a call.
 - [Performance](internals/performance.md): measured baseline and findings F1 to F13.

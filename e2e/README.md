@@ -201,6 +201,7 @@ failures.
 | `verify-private-surfaces.py` | omp | every undocumented omp surface Pulse uses, each proved by its effect in a real desktop omp and a real worker; a failure names the surface, what Pulse loses and the omp version | own |
 | `verify-laptop-handoff.mjs` | omp | "Open on laptop" moves a conversation into a herdr tab, starting herdr when safe; busy refusals | yes |
 | `verify-notify-e2e.mjs` | omp | a finished turn reaches a subscribed phone | scripted |
+| `verify-swap.mjs` | omp | the daemon changes to another build while three agents work: same processes, whole reply, open question answered, everything told once; a build that does not work changes nothing | scripted |
 | `verify-stop.mjs` | omp | Stop interrupts a turn promptly | scripted |
 | `verify-a11y.mjs` | browser | contrast, touch-target size and clipped text across the main surfaces | no |
 | `verify-ask-compat.mjs` | browser | real omp asks via structured questions, separate HTML fields or one native form; the pending question survives reload, rejected values can be corrected, and the answers reach the running turn | own |
@@ -209,6 +210,7 @@ failures.
 | `verify-branch.mjs` | browser | rewinding from the Tasks tab's timeline creates and opens the new session | no |
 | `verify-chrome.mjs` | browser | app chrome does not bury or crowd the transcript | no |
 | `verify-command-shapes.mjs` | browser | each slash command keeps its laptop shape: pickers open their tab, builtins print into a sheet, drills reveal their subcommands | scripted |
+| `verify-swap.mjs` | browser | the same change with a chat open and a message half typed: no frame without the reply, no notice about the connection | scripted |
 | `verify-client-update.mjs` | browser | a web client published while the daemon runs: the open page keeps its chunks, hears of the new one and takes it; new pages get it; another daemon's does not count | no |
 | `verify-commands.mjs` | browser | slash commands keep their laptop shapes on the phone | no |
 | `verify-compact.mjs` | browser | `/compact` opens the style sheet; confirming Auto compacts the conversation or shows omp's reason why it cannot | scripted |

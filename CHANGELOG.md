@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `omp-pulse setup` does the whole job on your computer. It asks once, then starts Pulse in the background, gives it a private HTTPS address through Tailscale and prints a QR code your phone can use. If Tailscale is missing, signed out or has HTTPS turned off, setup says which and what to do. Run it again at any time: it only does what is still missing. `--yes`, `--no-service` and `--no-tailscale` skip the question or a step.
 - Pairing a phone ends with an offer to turn on notifications.
-- `omp-pulse service restart` restarts the background service, for example after an update. It refuses while an agent is working.
+- `omp-pulse service restart` puts an update to work. On Linux and macOS agents that are working go on through it, and an open chat on your phone notices nothing. On Windows it refuses while an agent is working.
 - On an iPhone, the pairing page says to add Pulse to the Home Screen before you use the code. Pairing in the Safari tab used up the code and left the Home Screen app unpaired.
 - A reply lists the files its turn made, ready to open. Pictures, PDFs, Word and Excel files, CSV tables, STL models, videos and formatted Markdown now show on the phone. They used to say "Binary file, not shown", or appear as raw text.
 - **To check**, beside Chats, lists the chats whose agent has finished: what it says it did and the files it made. Approve it, or send it back with what is wrong, without opening the chat. The list is the same on every device paired with your computer.
@@ -35,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- If you run Pulse from its source, `scripts/deploy/pulse-deploy.sh` builds only what changed: a new web page is live in about 3 seconds without a restart, a new daemon in under 10. `--rollback` undoes the last deploy.
+- If you run Pulse from its source, `scripts/deploy/pulse-deploy.sh` builds only what changed: a new web page is live in about 3 seconds without a restart, a new daemon in under 10, while your chats go on working. `--rollback` undoes the last deploy.
 - Phone mode installs omp 19.8.9. It needs about 600 MB of free storage.
 - File paths in backticks and Markdown links to files on your computer open in Pulse. A file outside the chat's folder opens too, read-only, when the chat names it.
 - Director now fetches one compact chat overview per prompt, outside the system prompt, and skips repeating unchanged snapshots in recent context.

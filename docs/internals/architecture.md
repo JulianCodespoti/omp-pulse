@@ -82,7 +82,7 @@ are handlers). Every file starts with a `//!` header stating its job;
   `skill.rs` installs the `/pulse-plugin` skill.
 - **Top level:** `cli.rs` (the command line), `types.rs` (configuration and the
   shared vocabulary), `paths.rs`, `metrics.rs`, `service.rs` (login service
-  install) and `doctor.rs` (self-test).
+  install), `swap.rs` (changing to another build in place) and `doctor.rs` (self-test).
 - **`src/bin/omp-pulse/`: the binary.** `main.rs` dispatches the CLI, wires
   `serve` and runs the router task; `native_publish.rs` is the synchronous Android
   archive publisher.
@@ -278,6 +278,8 @@ error elsewhere. The cross-check catches platform drift across all of them.
   session-index memos, watcher boundaries, socket queue accounting.
 - [notifications.md](notifications.md): Web Push and the Android native stream: one
   payload, two transports.
+- [updates-in-place.md](updates-in-place.md): how a new build takes over from the
+  running daemon with every agent at work.
 - [dictation.md](dictation.md): local speech-to-text.
 - [voice-calls.md](voice-calls.md): voice calls over WebRTC, and who ends them.
 - [phone-mode.md](phone-mode.md): the phone-mode runtime (proot, Alpine guest,

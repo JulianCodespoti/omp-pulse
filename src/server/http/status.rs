@@ -273,10 +273,9 @@ fn status_json(state: &Arc<AppState>) -> Value {
             "streaming": !busy_children.is_empty(),
         },
         // What a restart of THIS process would kill: sessions whose daemon
-        // child is mid-turn or on a voice call. `scripts/deploy/pulse-restart.sh` waits on this. The old
-        // listing-based check also counted desktop-bridged turns, which run in
-        // their own process and survive a restart, so a long laptop turn held
-        // every deploy hostage until it timed out.
+        // child is mid-turn or on a voice call. `omp-pulse service restart`
+        // looks here. Not desktop-bridged turns, which run in their own
+        // process and survive one.
         "busyChildren": busy_children,
         // Any daemon child with work the CPU must stay awake for: a turn, an
         // accepted prompt, background jobs or subagents, a side question, a

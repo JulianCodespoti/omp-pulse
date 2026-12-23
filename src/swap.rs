@@ -184,7 +184,8 @@ pub fn arrived() {
 }
 
 /// Put the last program back in place, if this one has not [`arrived`]. Returns
-/// only when there is none, or when it cannot be started either.
+/// only when there is none, or when it cannot be started either: macOS cannot
+/// start a program from an open file, so there the check before is all there is.
 pub fn go_back(why: &str) {
     // Held until this process is another program: a panic and the clock can both
     // come here.
@@ -510,5 +511,5 @@ fn write(state_dir: &Path, baggage: &Value) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests;

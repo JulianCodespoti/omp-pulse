@@ -17,7 +17,7 @@ Improve this script rather than running ad-hoc build sequences. It finds the
 running service through `scripts/deploy/pulse-target.sh`, asks it what it runs,
 builds only the parts whose sources differ, and says at the end what went live
 and how long each took. A changed line costs, on a 10-core laptop, from command
-to live and without the daemon's own swap:
+to live:
 
 | Changed | Seconds |
 |---|---|
@@ -42,7 +42,7 @@ fingerprint of the files that part is made from and of nothing else.
 - **Daemon.** Cargo builds it with the profile `live` (in `Cargo.toml`) and without
   the `embedded-client` feature: optimised like a release, compiled in pieces, no
   client in it. It is kept as `~/.local/opt/omp-pulse/omp-pulse-<daemon id>`, and
-  `scripts/deploy/pulse-restart.sh` gets that path as `OMP_PULSE_NEW_BINARY`. Its
+  `scripts/deploy/pulse-restart.sh` gets that path. Its
   client is named before it starts; without one it refuses to start.
 - **Android app.** `scripts/deploy/pulse-apk.sh` builds it in the background, as the
   user unit `omp-pulse-apk`, and logs to `<state>/logs/apk.log`. The daemon offers
@@ -86,33 +86,36 @@ default JDK fails in jlink); set `OMP_PULSE_JDK` if it is not at
 `/usr/lib/jvm/java-21-openjdk`. Sources that failed to build are not tried again by
 the next deploy, only by `--apk`.
 
-## The restart: `scripts/deploy/pulse-restart.sh`
+## Changing the daemon: `scripts/deploy/pulse-restart.sh`
 
 ```sh
-scripts/deploy/pulse-restart.sh            # hand the restart to a detached waiter (default)
-scripts/deploy/pulse-restart.sh --status   # is a restart pending, what is it waiting on, is the build live?
-scripts/deploy/pulse-restart.sh --cancel   # drop a pending restart
-scripts/deploy/pulse-restart.sh --force    # restart now, killing daemon-hosted turns
+scripts/deploy/pulse-restart.sh <binary>   # install it and run it; pulse-deploy.sh ends with this
+scripts/deploy/pulse-restart.sh            # run the installed one again, for a changed config.toml
+scripts/deploy/pulse-restart.sh --status   # what runs, and is a change pending?
+scripts/deploy/pulse-restart.sh --force    # restart the service instead, ending every turn it hosts
 ```
 
-`pulse-deploy.sh` ends by calling it when the daemon changed. A restart kills every omp child the daemon hosts, so it waits until
-`/api/status.busyChildren` reports none mid-turn or on a voice call. Desktop-bridged and terminal
-turns run in their own omp processes and survive, so they are not waited on.
-The wait runs as a transient user unit outside the daemon's process tree, with
-no deadline: an agent deploying from a phone-hosted conversation is itself a
-live turn, and an inline wait once waited on itself, while a 5-minute deadline
-once left a build looking deployed but never live. A new run replaces a pending
-one, so rerunning is always safe.
+Nothing waits for chats to finish. The daemon changes its own program and keeps its
+agents ([updates in place](../internals/updates-in-place.md)), so a deploy is safe
+at any time, also from a chat that this daemon hosts. It takes about 0.15 seconds.
+Only something that would be cut off is waited for: a shell command a person started
+from the phone, dictation, or an install.
 
-Once idle it installs the built binary at the service's executable path,
-restarts the service and checks that the built and live release IDs match. A
-200 on `/app/` alone does not prove the new release is live.
+The script puts the binary where the service starts it from, asks the daemon to
+change, and checks that this build answers here and at the phone's address. A build
+that does not start leaves the old daemon running, and the old file is put back, so
+that a reboot does not start the broken one.
 
-Do not bypass the wait with `--force` or a bare `systemctl restart` unless the person running the daemon asks: a restart ends
-every turn the daemon hosts.
+Use `--force`, or `systemctl restart`, only when the person running the daemon asks:
+it ends every turn the daemon hosts. It is needed after a change to the service
+definition, and once for a daemon from before updates in place.
 
-`scripts/deploy/pulse-deploy.test.sh` (in the gate) covers target selection,
-idle waiting and binary cutover against sandboxed commands;
+The service should start a file of its own, such as
+`~/.local/opt/omp-pulse/omp-pulse`, not a checkout's `target/release/omp-pulse`,
+which every `cargo build --release` there replaces.
+
+`scripts/deploy/pulse-restart.test.sh` (in the gate) covers finding the service and
+keeping its file and the running daemon in step, against a scripted daemon;
 `scripts/deploy/deploy-parts.test.sh` covers which parts are built, put live,
 rolled back and kept.
 

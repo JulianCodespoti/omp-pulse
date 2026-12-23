@@ -26,7 +26,7 @@ fn depart_with(pipe: RawFd, extra: Value) -> std::io::Error {
         .unwrap()
         .extend(extra.as_object().unwrap().clone());
     let baggage = write(&std::env::temp_dir(), &baggage).unwrap();
-    let program = std::fs::File::open("/proc/self/exe").unwrap();
+    let program = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
     for file in [pipe, baggage.as_raw_fd(), program.as_raw_fd()] {
         inherit(file, true).unwrap();
     }
@@ -34,11 +34,14 @@ fn depart_with(pipe: RawFd, extra: Value) -> std::io::Error {
     exec(&std::env::current_exe().unwrap(), &[(BAGGAGE, passed)])
 }
 
+#[cfg(target_os = "linux")]
 fn is_inherited(file: RawFd) -> bool {
     // SAFETY: fcntl(2) with F_GETFD takes plain integers and touches no memory.
     unsafe { libc::fcntl(file, libc::F_GETFD) & libc::FD_CLOEXEC == 0 }
 }
 
+// Only Linux can start a program from an open file.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_build_that_does_not_start_puts_the_last_one_back_with_everything_it_had() {
     let Some(part) = part() else {
