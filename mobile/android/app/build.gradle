@@ -279,9 +279,8 @@ android {
     }
 
     // INVARIANT: Do not embed a copy of the downloadable APK inside itself.
-    // `public/app-debug.apk` (or app-release.apk) being present under assets
-    // doubled the APK from ~5MB to >9MB. pulse-deploy.sh deletes it, but the
-    // build must also ignore it if it sneaks back via `cap copy`.
+    // One that got under assets by way of `cap copy` doubled the APK from ~5MB
+    // to >9MB, so the build ignores any.
     aaptOptions {
         // `!*.apk` guards the historical self-embed (the downloadable APK once
         // got copied into assets and doubled the size). `!*.map` matters just

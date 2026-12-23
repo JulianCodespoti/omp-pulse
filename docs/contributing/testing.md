@@ -29,12 +29,13 @@ scripts/ci.sh --full       # also the musl build, the Android JVM tests and ever
 | web typecheck | `npm --prefix web run typecheck` | default |
 | web unit tests | `node --test` over `web/test/**/*.test.mjs`, at least three files at a time, with `NODE_COMPILE_CACHE` | default |
 | extension and tooling tests | `node --test "extensions/test/*.test.mjs" "scripts/**/*.test.mjs"` | default |
-| deploy scripts | `scripts/deploy/pulse-deploy.test.sh` | default |
+| deploy scripts | `scripts/deploy/pulse-deploy.test.sh` and `scripts/deploy/deploy-parts.test.sh` | default |
 | Android host-JVM tests | every `mobile/android/host-tests/*/run.py` | default |
 | phone harness tests | `python3 -m unittest discover -s phone-harness/tests` | default |
 | e2e helper tests | `python3 -m unittest discover -s e2e/daemon -p 'test_*.py'` | default |
 | cargo fmt --check | | default |
 | cargo clippy -D warnings | `cargo clippy --locked --release --all-targets -- -D warnings` | default |
+| cargo clippy, no embedded client | the same with `--no-default-features`: what a deploy to your own daemon builds | default |
 | cargo build --release | `cargo build --locked --release` | default |
 | cargo test --release | `cargo test --locked --release` | default |
 | windows cross-check | `cargo check --locked --target x86_64-pc-windows-gnu --all-targets` | default |
@@ -113,7 +114,9 @@ It stops at the first failure and prints the seed with the shortest schedule tha
 ## Deploy-script test
 
 `scripts/deploy/pulse-deploy.test.sh` checks target selection, idle waiting and
-binary cutover of the deploy scripts against sandboxed commands. Extend it when
+binary cutover of the deploy scripts against sandboxed commands.
+`scripts/deploy/deploy-parts.test.sh` runs `pulse-deploy.sh` on a small source tree
+and checks which parts it builds, puts live, rolls back and keeps. Extend them when
 you change `scripts/deploy/`.
 
 ## Android host-JDK harnesses

@@ -590,7 +590,7 @@ async fn handle_ws(
                 }
                 // The fingerprint lets a long-lived PWA notice it is running
                 // stale code and offer a reload (same value as /api/version:
-                // `assets::build_id`). Tiny frame — always text, never worth
+                // `assets::client_id`). Tiny frame — always text, never worth
                 // deflating.
                 let frame = heartbeat_frame();
                 // The 20s heartbeat is the liveness probe. Bound the send so
@@ -730,10 +730,11 @@ async fn handle_ws(
 }
 
 fn heartbeat_frame() -> axum::extract::ws::Utf8Bytes {
+    let client_id = assets::client_id();
     json!({
         "type": "hb",
-        "v": assets::build_id(),
-        "releaseId": assets::build_id(),
+        "v": client_id,
+        "releaseId": client_id,
         "protocolVersion": assets::PROTOCOL_VERSION,
         "minClientProtocolVersion": assets::MIN_CLIENT_PROTOCOL_VERSION,
         "telemetry": crate::telemetry::on(),

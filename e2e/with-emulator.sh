@@ -76,7 +76,8 @@ case "$TEST_SESSIONS/" in
 esac
 
 if [ -z "${OMP_PULSE_RELEASE_ID:-}" ]; then
-  export OMP_PULSE_RELEASE_ID="$(cat "$ROOT/target/release/omp-pulse.release-id")"
+  OMP_PULSE_RELEASE_ID="$("$ROOT/scripts/release/release-id.sh" apk)"
+  export OMP_PULSE_RELEASE_ID
 fi
 
 for tool in "$ADB" "$EMULATOR"; do
@@ -135,7 +136,7 @@ echo "→ copying React UI and building debug shell against $OMP_PULSE_SERVER_UR
 # library is good enough and saves a cross-build per run.
 [ -f "$ROOT/mobile/android/app/build/generated/runtime-jni/arm64-v8a/libomppulse.so" ] ||
   "$ROOT/scripts/android/build-runtime.sh" >/dev/null
-# JDK 21, matching scripts/deploy/pulse-deploy.sh. A newer system default fails this
+# JDK 21, matching scripts/deploy/pulse-apk.sh. A newer system default fails this
 # build in jlink.
 (cd "$ROOT/mobile/android" && JAVA_HOME="${OMP_PULSE_JDK:-/usr/lib/jvm/java-21-openjdk}" ./gradlew --quiet assembleDebug >/dev/null)
 APK="$ROOT/mobile/android/app/build/outputs/apk/debug/app-debug.apk"

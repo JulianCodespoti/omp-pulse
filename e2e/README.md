@@ -209,6 +209,7 @@ failures.
 | `verify-branch.mjs` | browser | rewinding from the Tasks tab's timeline creates and opens the new session | no |
 | `verify-chrome.mjs` | browser | app chrome does not bury or crowd the transcript | no |
 | `verify-command-shapes.mjs` | browser | each slash command keeps its laptop shape: pickers open their tab, builtins print into a sheet, drills reveal their subcommands | scripted |
+| `verify-client-update.mjs` | browser | a web client published while the daemon runs: the open page keeps its chunks, hears of the new one and takes it; new pages get it; another daemon's does not count | no |
 | `verify-commands.mjs` | browser | slash commands keep their laptop shapes on the phone | no |
 | `verify-compact.mjs` | browser | `/compact` opens the style sheet; confirming Auto compacts the conversation or shows omp's reason why it cannot | scripted |
 | `verify-composer-busy-enter.mjs` | browser | Enter steers a busy turn. Stop keeps the draft without sending it (no daemon traffic). | no |

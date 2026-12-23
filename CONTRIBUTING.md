@@ -30,8 +30,9 @@ npm test                # unit tests
 npm run typecheck       # tsc --noEmit
 ```
 
-Rebuild the Rust binary after a web change: the client is embedded at compile
-time. Never edit `public/app` by hand; it is generated. `npm run build` writes
+Rebuild the Rust binary after a web change: a release embeds the client at compile
+time. (On your own daemon, [`scripts/deploy/pulse-deploy.sh`](docs/contributing/deploying.md)
+shows a web change in seconds, without Rust.) Never edit `public/app` by hand; it is generated. `npm run build` writes
 `web/dist`, which nothing uses. Boundaries inside the client are in
 [web/AGENTS.md](web/AGENTS.md).
 
@@ -72,9 +73,9 @@ scripts/ci.sh --full       # also the musl build, the Android JVM tests and ever
 The default tier runs, in order: web client (public/app), docs match the code,
 web typecheck, web unit tests, extension and tooling tests, deploy scripts,
 Android host-JVM tests, phone harness tests, e2e helper tests, cargo fmt
---check, cargo clippy -D warnings, cargo build --release, cargo test --release,
-windows cross-check, windows zero warnings, e2e: daemon, fresh-machine
-acceptance. `--full` adds musl static build, Android unit tests, e2e: omp,
+--check, cargo clippy -D warnings, cargo clippy, no embedded client, cargo build
+--release, cargo test --release, windows cross-check, windows zero warnings, e2e:
+daemon, fresh-machine acceptance. `--full` adds musl static build, Android unit tests, e2e: omp,
 e2e: browser and e2e: android. What each step runs is in
 [docs/contributing/testing.md](docs/contributing/testing.md#the-gate).
 
@@ -123,7 +124,7 @@ why.
 | `brand/` | the brand tokens (`tokens.json`): colours, radii, fonts and the product name every surface reads; change them as the [brand guide](docs/contributing/brand.md) describes |
 | `scripts/` | maintainer tooling by purpose: `ci.sh`, `android/`, `brand/`, `deploy/`, `docs/`, `release/`, `ui/` ([README](scripts/README.md)) |
 | `docs/` | documentation by reader: `user/`, `contributing/`, `internals/`, plus `media/` ([index](docs/README.md)) |
-| `public/` | generated: the built web client (`public/app`) and published APK, embedded into the binary at compile time |
+| `public/` | generated: the built web client (`public/app`), embedded into a release binary at compile time |
 
 ## Where new things go
 

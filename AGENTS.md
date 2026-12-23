@@ -79,7 +79,7 @@ A UI change should cost the edit plus a few minutes of checks. In order:
    embedded client.
 4. **On the phone**: `scripts/android/install-phone.sh` builds the signed APK
    in stage order, installs it over adb and checks the phone serves the new
-   release ID.
+   web client.
 
 An agent harness that formats on write (omp's `lsp.formatOnWrite`) reflows all
 of `web/src/styles.css` on any edit: blank lines everywhere and `a > b`
@@ -90,38 +90,47 @@ If an edit's diff balloons, restore the file and reapply only your lines.
 computer, switching machines, pairing), delete the old one in the same change:
 its UI, its bridge method on both sides (`web/src/platform/local-mode.ts` and
 `mobile/.../bridge/*.java`), its stubs and its tests. Do not keep "older shell"
-fallbacks or `typeof bridge.x === "function"` checks: the APK and the web client
-it shows are built and shipped together (`scripts/android/install-phone.sh`,
-`scripts/deploy/pulse-deploy.sh`). Every entry point to a job (a settings row,
+fallbacks or `typeof bridge.x === "function"` checks: a changed bridge method
+changes the app's own sources, so the deploy that ships the web side builds the
+APK as well (`scripts/deploy/pulse-deploy.sh`). Every entry point to a job (a settings row,
 the pair screen, a scanner) calls the same function; a second implementation
 is how a scan ended up on a route that only half-worked.
 
-## `public/` is a compile-time input
+## `public/app` is a compile-time input of a release
 
-`include_dir!` bakes `public/` into the binary when cargo compiles, and cargo
-cannot see that on its own. `build.rs` emits `cargo:rerun-if-changed` for the
-whole tree and refuses to build when `public/app/index.html` is missing (a binary
-without it 404s `/app/` while looking healthy). A `public/` or `web/` change
-therefore needs a rebuild of the Rust binary. Any new directory embedded at
-compile time MUST be declared in `build.rs`. The web build command is in
+`include_dir!` bakes `public/app` into the binary when cargo compiles, and cargo
+cannot see that on its own. `build.rs` declares it and refuses to build when
+`public/app/index.html` is missing (a binary without it 404s `/app/` while looking
+healthy). `cargo build --release`, and every suite that serves the embedded client,
+therefore needs `public/app` built first. Any new directory embedded at compile time
+MUST be declared in `build.rs`. The web build command is in
 [CONTRIBUTING.md](CONTRIBUTING.md#web-client-reactvite); `npm run build` writes
 `web/dist`, which nothing embeds.
 
-## Deploy order is load-bearing
+A deploy to your own daemon embeds nothing: see the next section.
 
-`scripts/deploy/pulse-deploy.sh` is the pipeline for shipping a change to your
-own daemon: web → Capacitor → `scripts/android/build-runtime.sh` → Gradle →
-cargo → `scripts/deploy/pulse-restart.sh`. Improve it rather than running ad-hoc
-build sequences. Everything that writes into `public/` must finish before cargo
-embeds it; building cargo before Gradle once made every binary serve the
-previous release's APK.
+## A deploy builds and ships by part
 
-The restart waits until no daemon-hosted turn is running, then checks that the
-built and live release IDs match (a 200 on `/app/` proves nothing).
-`scripts/deploy/pulse-restart.sh --status` reports what it is waiting on. Do not
-bypass the wait with `--force`/`--force-restart` or a bare `systemctl restart`
-unless the person running the daemon asks: a restart kills every turn the
-daemon hosts. Details: [docs/contributing/deploying.md](docs/contributing/deploying.md).
+`scripts/deploy/pulse-deploy.sh` puts a change live on your own daemon. The web
+client, the daemon and the Android app each have an identity, a fingerprint of their
+own sources (`scripts/release/release-id.sh client|daemon|apk`), and only a part
+that differs from what is live is built. A web change is published beside the running
+daemon in seconds, without Rust and without a restart; a Rust change embeds no
+client; the APK is built in the background. Keep it that way: an input that one part
+takes from another makes every change cost all three again. Improve the script rather
+than running ad-hoc build sequences.
+
+- What `build.rs` hashes for the daemon and what `release-id.sh daemon` hashes must
+  be the same files. A new `include_str!` from outside `src/` and `extensions/`
+  belongs in both lists.
+- Spawn tasks through `crate::task`, not `tokio::spawn`: its header says what the
+  difference costs every build.
+- Everything a daemon needs is in place before `scripts/deploy/pulse-restart.sh`
+  puts it live. Do not bypass that script with a bare `systemctl restart` unless the
+  person running the daemon asks: a restart kills every turn the daemon hosts.
+- `--rollback` goes back to what the last deploy replaced.
+
+Details: [docs/contributing/deploying.md](docs/contributing/deploying.md).
 
 **One `main`.** Local `main` and GitHub's drift apart when work lands on only one
 of them: 209 commits once waited here while 12 others waited there, touching the

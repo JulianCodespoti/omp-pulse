@@ -13,7 +13,7 @@ producers:
   the tag, builds the daemon for every target in `scripts/release/targets.json`:
   static musl Linux (x86_64, aarch64; runs on any distribution), macOS (x86_64,
   aarch64) and Windows x86_64 (msvc). One web build feeds all of them, so they
-  share one release ID.
+  serve the same client.
 - **`scripts/release/release.sh`**, on your machine, builds the signed public
   APK and the proot/talloc sources the GPL and LGPL require. The signing key
   never leaves your machine, which is why this half is not in the workflow.
@@ -30,7 +30,7 @@ scripts/release/release.sh --publish       # attach it, then publish
 ```
 
 `--draft` and `--publish` refuse unless HEAD is the tag and the tree is clean:
-the APK's release ID must match the one the workflow embedded in the daemons.
+the APK must carry the web client and the daemon that the workflow released.
 `--publish` also refuses while `SHA256SUMS` lacks any daemon archive or the APK,
 because a public release missing one is an installer 404. To rebuild the
 archives of an existing tag, run the workflow by hand (Actions → Release → Run
@@ -41,7 +41,7 @@ offers "Run on this phone" or "Connect a laptop" instead of baking one
 developer's server. It is signed with the same stable release key as a
 self-hosted deployment APK (Gradle refuses a debug fallback), so sideloaded
 installs update in place. A deployment APK with a baked URL is built only by
-`scripts/deploy/pulse-deploy.sh`, and the release keeps it out of every public
+`scripts/deploy/pulse-apk.sh`, and the release keeps it out of every public
 artifact.
 
 Requirements for `release.sh`: a Linux host with Rust and an aarch64 musl
@@ -61,25 +61,32 @@ Add an entry to `scripts/release/targets.json` (`target` triple, hosted
 and the licence notices (`third-party-licenses.mjs`) all read it; the
 installers need the matching detection.
 
-## Release identity: `scripts/release/release-id.sh`
+## Identities: `scripts/release/release-id.sh`
 
-Prints the immutable release ID of the source tree. Vite, Gradle and `build.rs`
-all consume the same value (the web build writes it to `public/app/release-id`,
-and `build.rs` refuses to build without it), so the daemon, the web client and
-the APK can tell whether they come from the same build. The phone's stale-client
-check and `pulse-restart.sh`'s "is the build live" check both compare it.
+`release-id.sh client|daemon|apk` prints the identity of one part of the source
+tree: a fingerprint of the contents of that part's own inputs. Neither the commit
+nor another part counts, so the same files always have the same identity.
 
-Generated outputs (web, APK, daemon) are excluded from the fingerprint, which
-would otherwise be circular. Source edits, staged edits and untracked source
-files are included, and so is the selected phone endpoint, so an APK aimed at
-another host never shares a release ID.
+- `client`: Vite gets it as `VITE_RELEASE_ID`, puts it in the page and writes it to
+  `public/app/release-id`, which `build.rs` refuses to build without. The daemon
+  reports the client it serves as `releaseId`; a phone compares that with its own
+  and offers the update. A client built without one is `dev`.
+- `daemon`: `build.rs` works it out itself, and `/api/version` reports it as
+  `daemonId`. A deploy passes the one it expects as `OMP_PULSE_DAEMON_ID`, and the
+  build stops when they differ.
+- `apk`: Gradle gets it as `OMP_PULSE_RELEASE_ID` and puts it in the app's manifest.
+  The address baked into the app is one of its inputs.
+
+Generated outputs are excluded, which would otherwise be circular. Uncommitted edits
+and untracked source files are included.
 
 ## Licences: `scripts/release/third-party-licenses.mjs`
 
 Writes the licence notices of every third-party Rust crate and production npm
 package compiled into omp-pulse into `<outDir>/licenses/` (`rust-crates.txt`,
 `npm-packages.txt`). `web/vite.config.ts` runs it after every `vite build`, so
-the notices land in `public/app`, which the daemon embeds and the APK bundles.
+the notices land in every client, wherever it is embedded, published or bundled.
+They are kept in `web/node_modules/.cache` until a lock file changes.
 By hand:
 
 ```sh

@@ -69,7 +69,7 @@ echo "=== fresh HOME: $FAKE"
 
 # 1. version works with no config at all
 if run "$BIN" version >"$FAKE/version.txt" 2>&1; then ok "version runs on a pristine machine"; else no "version runs on a pristine machine" "$(tail -2 "$FAKE/version.txt")"; fi
-grep -qi "build" "$FAKE/version.txt" && ok "version reports an app build id" || no "version reports an app build id"
+grep -qi "build" "$FAKE/version.txt" && ok "version reports a build id" || no "version reports a build id"
 
 # 2. setup creates state from nothing
 if run "$BIN" setup --port "$PORT" >"$FAKE/setup.txt" 2>&1; then ok "setup completes with no prior state"; else no "setup completes with no prior state" "$(tail -3 "$FAKE/setup.txt")"; fi

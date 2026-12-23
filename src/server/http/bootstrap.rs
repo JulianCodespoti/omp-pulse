@@ -162,10 +162,7 @@ pub(super) async fn bootstrap(
 
     let mut body = Map::new();
     body.insert("ok".into(), Value::Bool(true));
-    body.insert(
-        "releaseId".into(),
-        Value::String(assets::build_id().to_owned()),
-    );
+    body.insert("releaseId".into(), json!(assets::client_id()));
     body.insert("protocolVersion".into(), json!(assets::PROTOCOL_VERSION));
     body.insert(
         "minClientProtocolVersion".into(),
