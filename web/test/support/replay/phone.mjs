@@ -57,7 +57,7 @@ export class Phone {
   #timeline = [];
   /** The view goes along with what comes (`isFollowing`), whether or not the chat holds its newest rows. */
   #follows = true;
-  /** The reader last moved up by hand (ChatScreen.tsx). */
+  /** The reader last moved up by hand (chat/viewport-report.ts). */
   #wentUp = false;
   /** The message sent from here that stood last when the screen was drawn. */
   #echo = null;
@@ -156,7 +156,7 @@ export class Phone {
     return (message.responseKey && this.#byKey.get(message.responseKey)) || null;
   }
 
-  /** The transcript as ChatScreen.tsx projects it: the held rows, then the reply being written. */
+  /** The transcript as the chat projects it: the held rows, then the reply being written. */
   shown() {
     const app = this.#app;
     const state = this.store.getState();
@@ -289,7 +289,7 @@ export class Phone {
     if (!place) return;
     this.#anchor = { uids: place.uids, key: place.box.item.key, offset: top - place.box.top };
   }
-  /** ChatScreen.tsx's scroll listener. */
+  /** The scroll listener of chat/viewport-report.ts. */
   #report(layout, top) {
     const overflows = layout.total > SCREEN + 48;
     this.controller.setAtBottom(

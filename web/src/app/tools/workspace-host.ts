@@ -8,7 +8,7 @@ import type { OmpSessionController } from "@/runtime/omp-session-controller";
  * What the workspace tabs need from the open chat. The tabs are mounted by the
  * workspace panel in App.tsx, outside ChatScreen, but jumping to a transcript
  * entry, opening a branch and drafting an agent reference all act on the chat.
- * ChatScreen publishes these while it is mounted; with no chat open the tabs
+ * The open chat publishes these (`chat/workspace-actions.ts`); with no chat open the tabs
  * degrade (no jump targets, no draft action) instead of failing.
  */
 export interface WorkspaceHost {
@@ -48,7 +48,7 @@ export function useWorkspaceHost(): WorkspaceHost | null {
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
-/** ChatScreen calls this once; pass a stable (memoised) host. */
+/** The open chat calls this once (`chat/workspace-actions.ts`); pass a stable (memoised) host. */
 export function useProvideWorkspaceHost(host: WorkspaceHost): void {
   useLayoutEffect(() => {
     publish(host);
