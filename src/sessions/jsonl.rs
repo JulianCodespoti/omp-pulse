@@ -34,8 +34,8 @@ pub use refile::{
     RefileReport, RefileSkip, project_session_dir, refile_root_sessions, stranded_root_sessions,
 };
 pub use tail::{
-    AskQuestion, PendingAsk, TurnEnd, last_model, last_snippet, last_user_message_ms, pending_ask,
-    session_metadata, turn_end,
+    AskQuestion, PendingAsk, TurnEnd, last_model, last_snippet, last_user_message_ms,
+    newest_turn_made_something, pending_ask, session_metadata, turn_end,
 };
 pub(crate) use tree::ActiveLeafSelection;
 pub use tree::{TreeRow, TurnStats, read_tree};

@@ -59,6 +59,15 @@ no need to copy the URL. If you use Pulse in a browser on a different device
 and the localhost page does not load, paste the full redirect URL into the
 still-open provider setup.
 
+### Checking finished work
+
+**To check**, beside Chats, lists the chats whose agent has finished: what it says
+it did and the files it made. **Approve** takes a chat off the list, with a few
+seconds to undo it. **Send back** tells the agent what is wrong, and the chat
+returns to the list once it has answered. A chat also leaves the list when you
+send it another message, and when you read an answer that made nothing. The list
+is the same on every device paired with that computer.
+
 ### Director
 
 Open **Director** to ask about your other chats or give another agent an

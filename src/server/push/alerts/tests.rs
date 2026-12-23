@@ -190,6 +190,83 @@ async fn a_turn_in_a_terminal_is_told_unless_its_owner_is_still_there() {
     assert!(push.alerts().records.is_empty(), "nothing is kept for good");
 }
 
+/// A finished turn is there to check until somebody says it is right, sends the
+/// agent on, or was at the computer to see it. Reading the reply is not enough,
+/// unless the reply is all there is.
+#[tokio::test(start_paused = true)]
+async fn a_finished_turn_stays_to_check_until_it_is_checked() {
+    let (push, touch) = at_the_computer();
+    let inbox = push.inbox();
+    let daemon = inbox.daemon_id();
+    let folder = std::env::temp_dir().join(format!("omp-pulse-to-check-{}", rand::random::<u64>()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let chat = |name: &str, tool: &str| {
+        let path = folder.join(name);
+        let call = json!([{"type": "toolCall", "id": "1", "name": tool, "arguments": {}}]);
+        let lines = [
+            json!({"type": "message", "message": {"role": "user", "content": "go"}}),
+            json!({"type": "message", "message": {"role": "assistant", "content": call}}),
+        ];
+        std::fs::write(&path, lines.map(|line| format!("{line}\n")).concat()).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let (edited, answered) = (chat("edited", "edit"), chat("answered", "read"));
+    let turn = |session: &str, kind| {
+        for event in [
+            json!({"type": "agent_start"}),
+            message("stop", "Done."),
+            json!({"type": "agent_end", "isTerminal": true}),
+        ] {
+            push.observe(session, &owner(kind), &event, Vec::new);
+        }
+    };
+    let settle = || tokio::time::sleep(SECOND);
+    let left = || {
+        [
+            inbox.to_check(&edited).len(),
+            inbox.to_check(&answered).len(),
+        ]
+    };
+
+    turn(&edited, SourceKind::Child);
+    turn(&answered, SourceKind::Child);
+    settle().await;
+    assert_eq!(left(), [1, 1]);
+
+    let unread = inbox.unread(KIND_AGENT_END);
+    let read = inbox.acknowledge(&daemon, &unread, AckState::Read);
+    push.read_through(&read.await.unwrap().updated);
+    // The transcripts are read on another thread, which does not wait for the
+    // paused clock.
+    for _ in 0..200 {
+        if left() == [1, 0] {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        settle().await;
+    }
+    assert_eq!(left(), [1, 0], "an answer that was read is done");
+
+    push.observe(&edited, &child(), &json!({"type": "agent_start"}), Vec::new);
+    settle().await;
+    assert_eq!(left(), [0, 0], "sent on, so it has been seen");
+
+    touch();
+    turn(&edited, SourceKind::Desktop);
+    settle().await;
+    touch();
+    tokio::time::sleep(3600 * SECOND).await;
+    assert_eq!(left(), [0, 0], "seen at the computer");
+
+    turn(&edited, SourceKind::Child);
+    settle().await;
+    let ids = inbox.to_check(&edited);
+    let done = inbox.acknowledge(&daemon, &ids, AckState::Checked);
+    assert_eq!(done.await.unwrap().updated[0]["toCheck"], false);
+    assert_eq!(left(), [0, 0]);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 /// A display server that hangs must not keep an alert waiting for its answer.
 /// Nor may it be asked again meanwhile: each look left a thread and a process
 /// behind, until the daemon could neither save nor send anything.

@@ -15,6 +15,7 @@ import { CATALOGUE_READ_TIMEOUT_MS, fetchWithDeadline, readJsonResponse, readReq
 import { startVisibleInterval } from "./visible-interval";
 import { parsePlanModeReply, type PlanModeState } from "./plan-state";
 import type { FileInfo } from "../domain/made-files";
+import type { InboxAckState } from "../domain/notification-inbox";
 import { isJsonObject } from "../domain/protocol";
 import { isModelSpeed, readModelSpeedChoices } from "./api-types";
 /**
@@ -51,7 +52,7 @@ import type {
 } from "./api-types";
 import { readPairingToken } from "../platform/browser-storage";
 import type { PromptDelivery } from "../domain/send-mode";
-import type { OmpSessionSummary } from "../domain/protocol";
+import type { OmpEntry, OmpSessionSummary } from "../domain/protocol";
 import {
   UndispatchedError,
   enqueue,
@@ -584,6 +585,14 @@ export class DaemonApi {
     const params = new URLSearchParams({ q, limit: String(limit), live: "false" });
     const data = await this.fetchJson<{ sessions?: unknown }>(`/api/sessions?${params}`, { signal });
     return Array.isArray(data.sessions) ? data.sessions as OmpSessionSummary[] : [];
+  }
+
+  /** One page of a chat's entries, the newest or the ones before `before` (GET /api/history). `before` in the answer: null at the start of the chat. */
+  async historyPage(sessionPath: string, before?: number, signal?: AbortSignal): Promise<{ entries: OmpEntry[]; before: number | null }> {
+    const params = new URLSearchParams({ session: sessionPath, limit: "200" });
+    if (before !== undefined) params.set("before", String(before));
+    const page = await this.fetchJson<{ entries?: OmpEntry[]; nextBefore?: unknown }>(`/api/history?${params}`, { signal });
+    return { entries: page.entries ?? [], before: typeof page.nextBefore === "number" ? page.nextBefore : null };
   }
 
   /**
@@ -1645,6 +1654,11 @@ export class DaemonApi {
     return { result: rec as never, ok: true };
   }
 
+  /** Plan limits of every signed-in account (GET /api/omp/usage). */
+  async planLimits(): Promise<Plan[]> {
+    return (await this.fetchJson<{ plans: Plan[] }>("/api/omp/usage")).plans;
+  }
+
   // ── Slash command (prints text; never a chat message) ─────────────────
   // POST /api/command  src/server/http.rs `command`. Runs the builtin locally in omp
   // and returns what it printed. Nothing is queued, so no user bubble and no
@@ -1654,11 +1668,6 @@ export class DaemonApi {
       method: "POST",
       body: JSON.stringify({ sessionPath, text }),
     });
-  /** Plan limits of every signed-in account (GET /api/omp/usage). */
-  async planLimits(): Promise<Plan[]> {
-    return (await this.fetchJson<{ plans: Plan[] }>("/api/omp/usage")).plans;
-  }
-
     const compaction = parseCompactionCompletion(data.compaction);
     return {
       output: typeof data.output === "string" ? data.output : "",
@@ -1929,7 +1938,7 @@ export class DaemonApi {
   }
 
   // POST /api/notifications/ack: exact ids, idempotent; control or admin only.
-  async ackNotifications(body: { daemonId: string; ids: string[]; state: "read" | "dismissed" }): Promise<void> {
+  async ackNotifications(body: { daemonId: string; ids: string[]; state: InboxAckState }): Promise<void> {
     await this.fetchJson("/api/notifications/ack", { method: "POST", body: JSON.stringify(body) });
   }
 

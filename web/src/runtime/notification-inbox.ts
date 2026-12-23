@@ -82,7 +82,7 @@ export function browserInboxStorage(namespace: string): InboxStorage {
         if (!raw || typeof raw.daemonId !== "string" || !Array.isArray(raw.pending)) return null;
         const pending = raw.pending.filter(
           (entry): entry is [string, InboxAckState] =>
-            Array.isArray(entry) && typeof entry[0] === "string" && (entry[1] === "read" || entry[1] === "dismissed"),
+            Array.isArray(entry) && typeof entry[0] === "string" && (entry[1] === "read" || entry[1] === "dismissed" || entry[1] === "checked"),
         );
         return { daemonId: raw.daemonId, pending: pending.slice(0, PENDING_LIMIT) };
       } catch {
@@ -292,6 +292,11 @@ export class NotificationInbox {
     return this.acknowledge(ids, "dismissed");
   }
 
+  /** The work these exact ids tell of is approved, on every device. */
+  check(ids: readonly string[]): boolean {
+    return this.acknowledge(ids, "checked");
+  }
+
   /**
    * The user tapped this notification. It is read on its own, once its row is
    * known here, and nothing else is: a tap never speaks for the session.
@@ -308,8 +313,9 @@ export class NotificationInbox {
       const item = this.state.items.find((candidate) => candidate.notificationId === id);
       if (!item) continue;
       const owed = pending.get(id);
-      if (owed === "dismissed" || (owed === "read" && state === "read")) continue;
-      if (state === "read" ? item.read : item.dismissed) continue;
+      // Both of the others also mean read.
+      if (owed === state || (owed !== undefined && state === "read")) continue;
+      if (withAckState(item, state) === item) continue;
       if (pending.size >= PENDING_LIMIT) break;
       pending.set(id, state);
     }
@@ -338,7 +344,8 @@ export class NotificationInbox {
   private async sendNext(): Promise<boolean> {
     const { daemonId, canMutate, pending } = this.state;
     if (canMutate !== true || daemonId === null || pending.size === 0 || this.state.phase === "unauthorized") return false;
-    const state: InboxAckState = [...pending.values()].includes("dismissed") ? "dismissed" : "read";
+    const owed = new Set(pending.values());
+    const state: InboxAckState = owed.has("dismissed") ? "dismissed" : owed.has("checked") ? "checked" : "read";
     const ids = [...pending].filter(([, value]) => value === state).map(([id]) => id).slice(0, INBOX_ACK_BATCH);
     try {
       await this.api.ack({ daemonId, ids, state });

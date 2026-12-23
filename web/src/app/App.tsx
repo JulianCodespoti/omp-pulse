@@ -76,6 +76,7 @@ import {
   closePluginPage,
   closeProjects,
   closeSettings,
+  closeToCheck,
   openPluginPage,
   openSettingsPage,
   isSwitcherOpen,
@@ -101,6 +102,9 @@ const ChatScreen = lazy(() =>
 
 const PairScreen = lazy(() =>
   import("./PairScreen").then((module) => ({ default: module.PairScreen })),
+);
+const ToCheckScreen = lazy(() =>
+  import("./check/ToCheckScreen").then((module) => ({ default: module.ToCheckScreen })),
 );
 const ProjectsScreen = lazy(() =>
   import("./nav/ProjectsScreen").then((module) => ({ default: module.ProjectsScreen })),
@@ -1054,13 +1058,14 @@ export function App() {
     <>
       {hideTabs ? null : <CallReturnBar store={store} openPath={callElsewhere} onReturn={handleSwitch} />}
       <MainTabBar
+        controller={controller}
         activeTab={inDirector ? "director" : "chats"}
         hidden={hideTabs}
         onSelectChats={handleSelectChatsTab}
         onSelectDirector={() => handleEnterDirector(directorSessionPath.current)}
       />
     </>
-  ), [store, callElsewhere, handleSwitch, inDirector, hideTabs, handleSelectChatsTab, handleEnterDirector]);
+  ), [store, controller, callElsewhere, handleSwitch, inDirector, hideTabs, handleSelectChatsTab, handleEnterDirector]);
 
   // Let the old chat come back into focus with the closing glass. Replacing
   // its DOM mid-spring stalls the animation on long chats. The drawer (not a
@@ -1233,7 +1238,7 @@ export function App() {
   const inChat = screen === "chat";
   // A pushed screen covers everything beneath it; the screen under it keeps
   // its state (scroll, draft) but must not take focus or announce itself.
-  const covered = panels.settings || panels.projects || panels.pluginPage !== null;
+  const covered = panels.settings || panels.projects || panels.toCheck || panels.pluginPage !== null;
   // SidePanel portals above the screen; mark the pushed screen inert while a
   // drawer is out so hidden/scaled controls never take focus or pointer hits.
   const chatInert = covered || panels.switcher || panels.workspace !== null;
@@ -1252,6 +1257,9 @@ export function App() {
         testId="projects-layer"
       >
         <ProjectsScreen controller={controller} onOpen={openSwitcherProject} onClose={closeProjects} />
+      </PushedScreen>
+      <PushedScreen open={panels.toCheck} covered={panels.settings || panels.pluginPage !== null} onClose={closeToCheck} title="To check" testId="to-check-layer">
+        <ToCheckScreen controller={controller} onOpen={(path) => { resetPanels(); handleSwitch(path); }} onClose={closeToCheck} />
       </PushedScreen>
       <PushedScreen open={panels.settings} covered={panels.pluginPage !== null} onClose={closeSettings} title="Settings" testId="settings-layer">
         <SettingsScreen

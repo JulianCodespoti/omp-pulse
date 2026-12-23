@@ -2,7 +2,7 @@
 //! decides.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, MutexGuard};
 use std::time::Duration;
 
@@ -74,6 +74,11 @@ impl Push {
         let event = reading(event);
         if still_open.is_none() && event.is_none() {
             return;
+        }
+        if matches!(event, Some(Event::Started)) {
+            // Whoever sent the agent on has seen what it did, and the end of
+            // this turn is what there is to check next.
+            self.checked(session);
         }
         self.decide(|policy, now| {
             let events = still_open.into_iter().chain(event);
@@ -222,6 +227,62 @@ impl Push {
         sends.spawn(push);
     }
 
+    /// Nothing the agent has finished in `session` so far needs checking.
+    fn checked(self: &Arc<Self>, session: &str) {
+        let push = Arc::clone(self);
+        let session = session.to_owned();
+        // After what was decided before: the record may still be on its way.
+        self.alerts().then(async move {
+            let ids = push.inbox.to_check(&session);
+            if !ids.is_empty() {
+                push.settle(ids).await;
+            }
+        });
+    }
+
+    async fn settle(&self, ids: Vec<String>) {
+        let daemon = self.inbox.daemon_id();
+        let done = self
+            .inbox
+            .acknowledge(&daemon, &ids, AckState::Settled)
+            .await;
+        if let Err(error) = done {
+            warn!(?error, "a finished turn stays on the list to check");
+        }
+    }
+
+    /// `views` have been read. A turn that only answered is then checked too:
+    /// the reply was all of it.
+    pub fn read_through(self: &Arc<Self>, views: &[Value]) {
+        let read: Vec<(String, PathBuf)> = views
+            .iter()
+            .filter(|view| view["toCheck"] == true)
+            .filter_map(|view| {
+                let session = PathBuf::from(view["sessionPath"].as_str()?);
+                Some((record_id(view)?.to_owned(), session))
+            })
+            .collect();
+        if read.is_empty() {
+            return;
+        }
+        let push = Arc::clone(self);
+        tokio::spawn(async move {
+            let answers = tokio::task::spawn_blocking(move || {
+                let only_answered = |(id, session): (String, PathBuf)| {
+                    (!jsonl::newest_turn_made_something(&session)).then_some(id)
+                };
+                read.into_iter()
+                    .filter_map(only_answered)
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default();
+            if !answers.is_empty() {
+                push.settle(answers).await;
+            }
+        });
+    }
+
     fn send_alert(self: &Arc<Self>, notification: Value) {
         let push = Arc::clone(self);
         self.send(async move { push.deliver_alert(&notification).await });
@@ -265,6 +326,9 @@ impl Push {
                 reason,
             } => {
                 silent(ticket, &session, reason);
+                if reason == Reason::AtComputer {
+                    self.checked(&session);
+                }
                 let listed = self.alerts().records.remove(&ticket);
                 if let Some(listed) = listed
                     && let Err(error) = self.inbox.keep_quiet(&listed).await

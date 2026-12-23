@@ -205,9 +205,18 @@ marked read. Native streams only carry recorded notifications.
   recomputes what it is owed instead of skipping the gap. Without `inbox=1` the
   stream keeps the older contract: numeric ids and only unread `notify` events.
 - **Acknowledgement.** `POST /api/notifications/ack` needs the control role.
-  `read` sets read; `dismissed` sets both flags. Unknown ids and repeats are
+  `read` sets read; `dismissed` sets both flags; `checked` sets read and clears
+  `toCheck` (below). Unknown ids and repeats are
   no-ops that create no revision, and a change that cannot be saved is rolled back
   and reported.
+- **To check.** A finished turn (`agent_end`) is recorded with `toCheck: true`, which
+  is what the app's **To check** list shows. Reading the reply does not clear it: the
+  reply says what was done, and the work may still be wrong. It clears when the user
+  approves it (`checked`), when the agent is sent on (the next `Started`), when the
+  user was at the computer the turn ran on, and when a turn that saved no file and
+  changed nothing is read, since its reply was all of it
+  (`jsonl::newest_turn_made_something`). Only the latest turn of a chat is marked, and
+  notifications that are only history are forgotten before one that is.
 - **Other channels.** Every change sends `{"type":"notification_inbox_changed",
   daemonId, cursor}` on `/ws/sessions`; the web client refetches. A Web Push
   subscription that sent an `inboxVersion` with its subscribe request, which is what its
