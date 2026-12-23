@@ -39,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - File paths in backticks and Markdown links to files on your computer open in Pulse. A file outside the chat's folder opens too, read-only, when the chat names it.
 - Director now fetches one compact chat overview per prompt, outside the system prompt, and skips repeating unchanged snapshots in recent context.
 - Open **Activity** from the chat menu for notifications, extension updates and context suggestions. The composer prioritizes one action at a time, and a lost connection shows Retry in the header instead of covering the conversation.
-- Your computer sends the phone what changed in the chat list, instead of the phone asking every two seconds while another chat works. That saves battery and data, and news from other chats arrives sooner.
+- An open chat no longer keeps asking your computer for news. The chat list, notifications and agent counts reach the phone as they change, which saves battery and data. "Reply ready" for another chat appears as soon as its turn ends, and the context gauge follows each reply during a long turn.
 - Pulse skips redundant state requests and connection checks. It distinguishes rejected messages from missing acknowledgements and keeps recovery actions and Undo ahead of routine confirmations.
 - Director shows running and waiting chats instead of describing a page of recent results as watched chats.
 - The agent of the chat you left last stays ready for 15 minutes instead of 3 when memory permits, so coming back to it needs no start-up.
@@ -53,6 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Plan limits open at once and work while agents are busy. They needed a free agent slot, so with every slot in use they failed, and otherwise took up to 17 seconds. They also show a limit reset you have saved.
+- A chat running in a terminal shows as finished as soon as its reply is written, instead of up to 45 seconds later.
 - The list of files under a reply no longer moves the text you are reading when it appears.
 - Send stays in its place for a moment after a message goes out. The call button took its place at once, so tapping twice started a voice call.
 - A chat no longer moves by itself while you read. Pictures that load, older messages arriving above, old ones being dropped, folds opening, the keyboard and turning the phone all leave the line you are on where it is.
