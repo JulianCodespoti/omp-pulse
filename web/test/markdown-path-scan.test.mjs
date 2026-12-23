@@ -30,7 +30,7 @@ window.fixture={act,paths,mount(mode,text){window.richMode=mode;const r=createRo
 }]);
 
 async function fixture(t, mode, text = 'Warmup') {
-  const dom = createDomFixture(code), w = dom.window, { act, paths } = w.fixture;
+  const dom = createDomFixture(code, { standstill: true }), w = dom.window, { act, paths } = w.fixture;
   let mounted;
   await act(async () => { mounted = w.fixture.mount(mode, text); });
   t.after(async () => {

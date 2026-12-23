@@ -4,15 +4,13 @@ Start with the interrupted conversation. It catches problems that a photograph
 of a quiet chat misses. Use the camera to inspect the result, or record the
 whole run if the problem only appears during motion.
 
-All of them need what the browser suites need: a release build with the web
-client embedded, `npm ci` in `web/`, and a Chromium (`OMP_PULSE_CHROMIUM`; see
-[e2e/README.md](../../e2e/README.md#overrides)). They photograph the build
-embedded in `target/release/omp-pulse` unless told otherwise, so rebuild first
-or you are looking at the previous UI.
+All of them need what the browser suites need: `npm ci` in `web/` and a Chromium
+(`OMP_PULSE_CHROMIUM`; see [e2e/README.md](../../e2e/README.md#overrides)). They
+photograph the web client of this source tree, and build it first if it changed.
 
 ## The interrupted conversation
 
-Run `bash scripts/ui/quality.sh` after rebuilding the embedded client. The
+Run `bash scripts/ui/quality.sh`. The
 script runs each browser journey alone under a throwaway daemon. The full CI
 gate also runs it, skipping the ordinary journeys the browser tier just ran.
 Keep compilers and other browser suites idle during the measurements.

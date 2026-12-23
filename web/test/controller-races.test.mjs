@@ -27,6 +27,7 @@
 
 import { deflateRawSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
+import { virtualClock } from "./support/virtual-clock.mjs";
 
 const WEB = fileURLToPath(new URL("../", import.meta.url));
 const { createServer } = await import(
@@ -39,7 +40,6 @@ const check = (name, ok, detail = "") => {
   if (!ok) failures += 1;
 };
 const nextTask = () => new Promise((resolve) => setImmediate(resolve));
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const deferred = () => {
   let resolve;
   const promise = new Promise((r) => (resolve = r));
@@ -74,8 +74,6 @@ globalThis.window = Object.assign(globalThis, listeners(), {
   location: { origin: "http://daemon.test" },
 });
 globalThis.document = { visibilityState: "visible", ...listeners() };
-globalThis.requestAnimationFrame = (cb) => setTimeout(() => cb(performance.now()), 16);
-globalThis.cancelAnimationFrame = (handle) => clearTimeout(handle);
 
 class FakeWebSocket {
   static CONNECTING = 0;
@@ -108,6 +106,17 @@ class FakeWebSocket {
   }
 }
 globalThis.WebSocket = FakeWebSocket;
+
+// A binary frame is decompressed on another thread, which a clock that stands still cannot see: `sleep` waits for it.
+const decoding = [];
+const Decompression = globalThis.DecompressionStream;
+globalThis.DecompressionStream = class {
+  constructor(format) {
+    const { readable, writable } = new Decompression(format), { promise, resolve } = deferred();
+    decoding.push(promise);
+    return { writable, readable: readable.pipeThrough(new TransformStream({ flush: resolve })) };
+  }
+};
 
 // The daemon's truth, read when a request is SERVED; `hold` delays delivery.
 const daemon = { running: false, now: null, endOffset: 100, historyCalls: [], hold: null, pages: null };
@@ -163,6 +172,13 @@ try {
   const { OmpSessionController } = await vite.ssrLoadModule("/src/runtime/omp-session-controller.ts");
   const { createOmpStore, selectActivity, selectSessionCapability } = await vite.ssrLoadModule("/src/runtime/omp-store.ts");
   const { isOnLaptop } = await vite.ssrLoadModule("/src/app/session-format.ts");
+
+  // From here on time passes in `sleep` only. Vite keeps the timers it has set.
+  const clock = virtualClock(globalThis);
+  const sleep = async (ms) => {
+    await Promise.all(decoding.splice(0));
+    await clock.pass(ms);
+  };
 
   let sessionSeq = 0;
   const writing = () => ({ state: "writing", since: Date.now() - 2_000, turnStartedAt: Date.now() - 9_000, tools: 1 });
@@ -845,6 +861,7 @@ try {
   {
     daemon.sessionState = authority(8, "running");
     const chat = await openChat({ running: true, deliverBundle: false });
+    await sleep(1_500); // Without a bundle the page is asked for after this long.
     await chat.opened;
     check("HTTP-first open installs canonical turn before socket bundle", chat.state().agentWorking && chat.state().sessionAuthorities[chat.path]?.revision === 8);
     chat.ws.text({ ...bundle(chat.path, false), sessionState: authority(7, "idle") });

@@ -4,8 +4,8 @@
 #         locally, split into its two groups as parallel jobs: web (docs, web,
 #         extensions, Android host-JVM, phone harness) and rust (fmt, clippy -D
 #         warnings, build, test, Windows cross-check, e2e daemon, fresh-machine
-#         acceptance). One gate, two places: change ci.sh, not this file, to
-#         add a check.
+#         acceptance). One gate, two places: to add a check, change its list
+#         of steps (scripts/test/gate.mjs), not this file.
 # browser: every screen and gesture in headless Chromium, against a real omp
 #         (the version phone mode pins) and a scripted local model, so it needs
 #         no account and no pull request can be blocked by an omp release.

@@ -91,11 +91,10 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Build the embedded client and daemon
+      - name: Build the web client and the daemon
         run: |
-          npm ci --prefix web --no-audit --no-fund
-          (cd web && npx vite build --base=./ --outDir ../public/app --emptyOutDir --sourcemap false)
-          cargo build --release --locked
+          scripts/release/build-part.sh client
+          scripts/release/build-part.sh daemon
       - name: Download and verify published omp binaries
         env:
           GH_TOKEN: ${{ github.token }}

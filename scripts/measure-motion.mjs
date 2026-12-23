@@ -138,7 +138,7 @@ if (GATE && !SESSIONS) {
 
 // --dev serves the app through vite instead of the embedded bundle: the same
 // code, unminified, so --profile names real functions instead of `fl` and `ac`.
-const devApp = process.argv.includes("--dev") ? await startWebApp({ base: BASE }) : null;
+const devApp = process.argv.includes("--dev") ? await startWebApp({ base: BASE, vite: true }) : null;
 const APP_URL = devApp ? devApp.url : `${BASE}/app/`;
 
 const puppeteer = await loadPuppeteer();

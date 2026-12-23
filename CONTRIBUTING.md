@@ -64,17 +64,19 @@ macOS and Windows (`.github/workflows/ci.yml`); running it locally first saves
 a round trip.
 
 ```sh
+scripts/ci.sh --quick      # while you work, about 25 s: the tests that say the most about your edit
+scripts/ci.sh --changed    # before a commit: every check that it can reach, browser suites included
 scripts/ci.sh              # default tier
 scripts/ci.sh --group web  # only the non-cargo steps (or --group rust: only the cargo ones)
 scripts/ci.sh --group browser   # every browser suite; needs omp and Chromium, no model account
 scripts/ci.sh --full       # also the musl build, the Android JVM tests and every e2e tier
 ```
 
-The default tier runs, in order: web client (public/app), docs match the code,
+The default tier runs: web client (public/app), docs match the code,
 web typecheck, web unit tests, extension and tooling tests, deploy scripts,
 Android host-JVM tests, phone harness tests, e2e helper tests, cargo fmt
 --check, cargo clippy -D warnings, cargo clippy, no embedded client, cargo build
---release, cargo test --release, windows cross-check, windows zero warnings, e2e:
+--release, daemon, cargo test, windows cross-check, windows zero warnings, e2e:
 daemon, fresh-machine acceptance. `--full` adds musl static build, Android unit tests, e2e: omp,
 e2e: browser and e2e: android. What each step runs is in
 [docs/contributing/testing.md](docs/contributing/testing.md#the-gate).
@@ -103,8 +105,8 @@ Zero warnings on both the host and `x86_64-pc-windows-gnu` is part of the gate:
 Windows-only warnings are invisible from a host build.
 
 The end-to-end suites spawn real omp children.
-Run them only through `e2e/run.sh` (or `e2e/with-test-daemon.sh`), one at a
-time, and never against your own daemon; [e2e/README.md](e2e/README.md) explains
+Run them only through `e2e/run.sh` (or `e2e/with-test-daemon.sh`), and never
+against your own daemon; [e2e/README.md](e2e/README.md) explains
 why.
 
 ## Where things live
@@ -122,7 +124,7 @@ why.
 | `e2e/` | end-to-end suites in tiers by what they need ([README](e2e/README.md)) |
 | `bench/` | benchmarks against an isolated daemon |
 | `brand/` | the brand tokens (`tokens.json`): colours, radii, fonts and the product name every surface reads; change them as the [brand guide](docs/contributing/brand.md) describes |
-| `scripts/` | maintainer tooling by purpose: `ci.sh`, `android/`, `brand/`, `deploy/`, `docs/`, `release/`, `ui/` ([README](scripts/README.md)) |
+| `scripts/` | maintainer tooling by purpose: `ci.sh`, `android/`, `brand/`, `deploy/`, `docs/`, `release/`, `test/`, `ui/` ([README](scripts/README.md)) |
 | `docs/` | documentation by reader: `user/`, `contributing/`, `internals/`, plus `media/` ([index](docs/README.md)) |
 | `public/` | generated: the built web client (`public/app`), embedded into a release binary at compile time |
 

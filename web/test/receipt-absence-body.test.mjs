@@ -372,23 +372,26 @@ test('native fetchWithDeadline preserves a real caller abort while the 404 body 
   } finally { await server.close(); }
 });
 
-test('native fetchWithDeadline keeps its genuine 20-second request-start deadline over a stalled 404 body', { timeout: 35_000 }, async t => {
+test('native fetchWithDeadline keeps its genuine 20-second request-start deadline over a stalled 404 body', { timeout: 10_000 }, async t => {
   const server = await stalledServer();
-  const started = performance.now();
-  try {
-    const response = await fetchWithDeadline(server.url, { cache: 'no-store' });
-    assert.equal(response.status, 404);
-    const pending = observe(consumeReceiptAbsenceBody(response));
-    await nextTurn();
-    assert.equal(pending.settled, false);
-    const result = await pending.result;
-    const elapsed = performance.now() - started;
-    assert.ok(result.error instanceof Error, 'deadline rejects instead of successful absence');
-    assert.match(result.error.name, /AbortError|TimeoutError/);
-    assert.ok(elapsed >= 19_500, `production deadline shortened: ${elapsed} ms`);
-    assert.ok(elapsed < 30_000, `production deadline did not bound the body: ${elapsed} ms`);
-    assert.equal(response.body.locked, false);
-    assert.deepEqual(server.requests, [{ method: 'GET', url: '/synthetic-receipt' }]);
-    t.diagnostic(`Native loopback fetch rejected in ${elapsed.toFixed(1)} ms using the unmodified production 20,000 ms deadline.`);
-  } finally { await server.close(); }
+  t.after(() => server.close()); // Also when nothing ends the read and the test times out.
+  // The runtime counts the 20 seconds. Ours are to ask for that long, from the start, and to end the read when they
+  // are over: the signal it returns here is aborted by hand, with the reason a real one gives.
+  const deadline = new AbortController(), asked = [];
+  t.mock.method(AbortSignal, 'timeout', ms => { asked.push(ms); return deadline.signal; });
+  const requested = fetchWithDeadline(server.url, { cache: 'no-store' });
+  assert.deepEqual(asked, [20_000], 'one deadline, set as the request starts');
+  const response = await requested;
+  assert.equal(response.status, 404);
+  const pending = observe(consumeReceiptAbsenceBody(response));
+  await nextTurn();
+  assert.equal(pending.settled, false);
+  deadline.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+  const result = await pending.result;
+  assert.ok(result.error instanceof Error, 'deadline rejects instead of successful absence');
+  assert.match(result.error.name, /AbortError|TimeoutError/);
+  assert.equal(response.body.locked, false);
+  assert.deepEqual(asked, [20_000], 'the answer did not extend it');
+  assert.deepEqual(server.requests, [{ method: 'GET', url: '/synthetic-receipt' }]);
+  t.diagnostic('Native loopback fetch; only the 20,000 ms are not waited for.');
 });

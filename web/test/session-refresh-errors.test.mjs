@@ -73,7 +73,7 @@ window.fixture={act,requests,answers,nativeAnswers,controllers,openSwitcher,moun
 }]);
 
 async function fixture(t, options = {}) {
-  const dom = createDomFixture(code), w = dom.window, f = w.fixture;
+  const dom = createDomFixture(code, { standstill: true }), w = dom.window, f = w.fixture;
   // The new-chat home (the screen under the page) keeps drafts in IndexedDB.
   const memory = memoryIndexedDb();
   Object.assign(w, {Headers, Response, Request, TextEncoder, TextDecoder, indexedDB: memory.indexedDB, IDBKeyRange: {bound: (lower, upper, lowerOpen = false, upperOpen = false) => ({lower, upper, lowerOpen, upperOpen})}});
@@ -100,7 +100,7 @@ async function fixture(t, options = {}) {
   await f.act(async () => { mounted = f.mount(options); });
   const act = async fn => {
     await f.act(async () => { await fn?.(); });
-    await f.act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    await f.act(() => dom.clock.pass(20));
   };
   const unmount = async () => { if (!unmounted) {unmounted = true; await act(() => mounted.unmount());} };
   t.after(async () => {
@@ -125,7 +125,7 @@ async function fixture(t, options = {}) {
     f.requests.splice(0);
     await act(() => f.openSwitcher());
   }
-  return {w,f,get,act,click,reply,unmount,poll,controller:()=>f.controllers.at(-1),text:()=>w.document.body.textContent};
+  return {w,f,clock:dom.clock,get,act,click,reply,unmount,poll,controller:()=>f.controllers.at(-1),text:()=>w.document.body.textContent};
 }
 
 const RETRY = 'retry-button';
@@ -163,7 +163,7 @@ for (const mode of ['navigation', 'unmount', 'newer-query']) test(`pending faile
       Object.getOwnPropertyDescriptor(f.w.HTMLInputElement.prototype,'value').set.call(input,'newer');
       input.dispatchEvent(new f.w.Event('input',{bubbles:true}));
     });
-    await f.act(()=>new Promise(resolve=>setTimeout(resolve,300)));
+    await f.act(()=>f.clock.pass(300));
     const searchIdx=f.f.requests.findLastIndex(r=>r.url.includes('q=newer'));
     assert.ok(searchIdx>=0);
     await f.reply(searchIdx,200,{sessions:[{path:'/synthetic/newer',title:'Newer search result'}],nextCursor:null});

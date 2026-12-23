@@ -38,7 +38,7 @@ const rows = (from, to, parts = [100, 100]) => Array.from({ length: to - from },
 /** Ten messages of two paragraphs each, 2000 px of chat on a 600 px screen, opened at the end. */
 async function open(t, { rows: held = rows(0, 10), view, pixels, recording = false, ...state } = {}) {
   // Whether Pulse records how it behaves is read as the module loads.
-  const dom = createDomFixture(recording ? `localStorage.setItem('omp-telemetry','1');${code}` : code), w = dom.window;
+  const dom = createDomFixture(recording ? `localStorage.setItem('omp-telemetry','1');${code}` : code, { standstill: true }), w = dom.window;
   const listeners = [];
   const add = w.EventTarget.prototype.addEventListener;
   w.EventTarget.prototype.addEventListener = function(type, listener, options) {

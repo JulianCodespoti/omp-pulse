@@ -31,7 +31,7 @@ const browserCode = await bundleDomFixture(`
 `, sheetShell);
 const listing = (path, parent = '/', dirs = [{ name: 'alpha', path: '/alpha' }, { name: 'beta', path: '/beta' }]) => ({ path, parent, dirs });
 async function browser(t, { stored, home, projects, selected } = {}) {
- const dom = createDomFixture(browserCode), w = dom.window, { act, requests, render } = w.fixture;
+ const dom = createDomFixture(browserCode, { standstill: true }), w = dom.window, { act, requests, render } = w.fixture;
  if (stored) w.localStorage.setItem('omp-dirp-last', stored);
  if (home) w.localStorage.setItem('omp-dirp-home', home);
  let mounted; await act(async () => { mounted = w.fixture.mount({ projects: projects ?? [], selected: selected ?? null }) });
@@ -240,7 +240,7 @@ async function screen(t, { microphone = false, saved = null, token = 'synthetic-
    window.idb.control.beforeGet=null;
   };
   ${failHydration ? "window.idb.control.beforeTransaction=(name)=>{if(name==='draft-attachments-v3')throw Error('Photo storage unavailable')};" : ''}`;
- const dom = createDomFixture(seed + screenCode);
+ const dom = createDomFixture(screenCode, { standstill: true, before: seed });
  const w = dom.window, { act } = w.fixture;
  w.HTMLElement.prototype.scrollIntoView = () => { };
  w.Element.prototype.getAnimations = () => [];
@@ -272,7 +272,7 @@ async function screen(t, { microphone = false, saved = null, token = 'synthetic-
   };
  }
  let mounted; await act(async () => { mounted = w.fixture.mount(catalogueError, fresh) });
- for (let i = 0; i < 5; i++)await act(async () => new Promise(r => w.setTimeout(r, 0)));
+ for (let i = 0; i < 5; i++)await act(() => dom.clock.pass(0));
  t.after(async () => { try { await act(async () => mounted?.unmount()); assert.deepEqual(dom.blocked, []) } finally { dom.close() } });
  const q = s => w.document.querySelector(s);
  const routes = () => Array.from(w.fixture.calls, c => c.path === '/api/rpc' ? 'rpc:' + c.body.command : c.path).filter(p => p !== 'catalogue');
@@ -286,9 +286,9 @@ async function screen(t, { microphone = false, saved = null, token = 'synthetic-
   finishImage: () => act(async () => imageLoads.shift().onload()),
   type: value => act(async () => { const input = q('[data-testid="new-session-input"]'); Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, 'value').set.call(input, value); input.dispatchEvent(new w.Event('input', { bubbles: true })) }),
   // Starting crosses the durable queue (IndexedDB) and timers: let them run.
-  tap: async el => { await act(async () => el.click()); for (let i = 0; i < 20; i++)await act(async () => new Promise(r => w.setTimeout(r, 5))) },
-  release: async () => { await act(async () => w.fixture.releaseNew()); for (let i = 0; i < 20; i++)await act(async () => new Promise(r => w.setTimeout(r, 5))) },
-  reopen: async () => { await act(async () => { mounted?.unmount(); mounted = null }); await act(async () => { mounted = w.fixture.mount() }); for (let i = 0; i < 5; i++)await act(async () => new Promise(r => w.setTimeout(r, 0))) },
+  tap: async el => { await act(async () => el.click()); for (let i = 0; i < 20; i++)await act(() => dom.clock.pass(5)) },
+  release: async () => { await act(async () => w.fixture.releaseNew()); for (let i = 0; i < 20; i++)await act(() => dom.clock.pass(5)) },
+  reopen: async () => { await act(async () => { mounted?.unmount(); mounted = null }); await act(async () => { mounted = w.fixture.mount() }); for (let i = 0; i < 5; i++)await act(() => dom.clock.pass(0)) },
   save: () => ({ storage: Array.from({ length: w.localStorage.length }, (_, i) => { const key = w.localStorage.key(i); return [key, w.localStorage.getItem(key)] }), photos: w.idb.rows('draft-attachments-v3') }),
   unmount: () => act(async () => { mounted.unmount(); mounted = null })
  };
