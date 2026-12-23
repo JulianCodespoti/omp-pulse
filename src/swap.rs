@@ -18,6 +18,7 @@ use crate::server::http::AppState;
 use crate::types::ChildEvent;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::ffi::{CString, OsString};
 use std::io::{Read as _, Seek as _, Write as _};
 use std::os::fd::{AsRawFd as _, BorrowedFd, FromRawFd as _, OwnedFd, RawFd};
@@ -25,7 +26,7 @@ use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 use tracing::{info, warn};
 
@@ -41,9 +42,8 @@ const CHECK_WITHIN: Duration = Duration::from_secs(15);
 /// except a shell command that a person started.
 const QUIET_WITHIN: Duration = Duration::from_secs(15 * 60);
 const LOOK_AGAIN: Duration = Duration::from_millis(25);
-/// How long an update waits for requests that change something. Not for as long
-/// as they take: a message can wait here until some agent is done, and the phone
-/// sends it again to the next daemon, which knows it by its id.
+/// How long an update waits for requests that change something. One that takes
+/// longer waits for something else, which has a reason of its own below.
 const CHANGES_WITHIN: Duration = Duration::from_secs(10);
 
 /// What one daemon leaves the next. Only the listener and the agents matter to
@@ -57,9 +57,21 @@ pub struct Baggage {
     pub streams: Value,
     pub activity: Value,
     pub alerts: Value,
+    /// Messages that wait for a free agent.
+    pub sends: Value,
+    /// Chats that open on the computer once their turn is over.
+    pub handoffs: Vec<String>,
 }
 
 impl Baggage {
+    /// The ids of the messages that wait for a free agent.
+    pub fn held_commands(&self) -> HashSet<String> {
+        let sends = self.sends.as_array().into_iter().flatten();
+        sends
+            .filter_map(|send| send["commandId"].as_str().map(str::to_owned))
+            .collect()
+    }
+
     fn files(&self) -> impl Iterator<Item = RawFd> {
         self.listener.into_iter().chain(self.agents.files())
     }
@@ -70,12 +82,14 @@ impl Baggage {
             .listener
             .take()
             .ok_or("the last daemon left no listener")?;
-        // SAFETY: that daemon left it open for this one, and is gone.
-        let listener = std::net::TcpListener::from(unsafe { OwnedFd::from_raw_fd(file) });
-        listener
-            .set_nonblocking(true)
-            .map_err(|e| format!("the port that was handed over does not work: {e}"))?;
-        Ok(listener)
+        // SAFETY: open until this program has [`arrived`], and used before that.
+        let port = unsafe { BorrowedFd::borrow_raw(file) };
+        // Another handle on it: a start that fails closes its own, and the last
+        // program needs one to come back to.
+        port.try_clone_to_owned()
+            .map(std::net::TcpListener::from)
+            .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
+            .map_err(|e| format!("the port that was handed over does not work: {e}"))
     }
 }
 
@@ -85,6 +99,8 @@ struct Underway {
     /// The program that was here before.
     program: OwnedFd,
     files: Vec<RawFd>,
+    /// One of these, which nobody else closes.
+    _port: Option<OwnedFd>,
     /// This is that program, back again. There is nothing to go back to.
     back: bool,
 }
@@ -125,10 +141,13 @@ pub fn receive() -> Option<Baggage> {
     for file in &files {
         let _ = inherit(*file, false);
     }
+    let port = read.as_ref().ok().and_then(|baggage| baggage.listener);
     *underway() = Some(Underway {
         baggage,
         program,
         files,
+        // SAFETY: left open for this program by the last one, which is gone.
+        _port: port.map(|file| unsafe { OwnedFd::from_raw_fd(file) }),
         back: failure.is_some(),
     });
     if let Some(failure) = failure {
@@ -298,8 +317,8 @@ pub struct Desk {
 enum Progress {
     #[default]
     None,
-    /// For this to be over.
-    Waiting(String),
+    /// For this to be over, since then.
+    Waiting(String, Instant),
     Failed(String),
 }
 
@@ -322,13 +341,15 @@ impl Desk {
         if waited < CHANGES_WITHIN && self.changes.load(Ordering::SeqCst) > 0 {
             return Some("a request that changes something".to_string());
         }
-        state.children.in_transit().or_else(|| {
-            // These run in processes of their own, which this one reads from.
-            let other = state.children.other_work()
-                || crate::omp::admin::working()
-                || crate::plugins::action_running();
-            other.then(|| "dictation, an install or a plugin".to_string())
-        })
+        on_its_way(state)
+            .or_else(|| state.children.in_transit())
+            .or_else(|| {
+                // These run in processes of their own, which this one reads from.
+                let other = state.children.other_work()
+                    || crate::omp::admin::working()
+                    || crate::plugins::action_running();
+                other.then(|| "dictation, an install or a plugin".to_string())
+            })
     }
 
     fn progress(&self) -> std::sync::MutexGuard<'_, Progress> {
@@ -337,7 +358,7 @@ impl Desk {
 
     pub fn status(&self) -> Value {
         match &*self.progress() {
-            Progress::Waiting(reason) => json!({ "state": "waiting", "for": reason }),
+            Progress::Waiting(reason, _) => json!({ "state": "waiting", "for": reason }),
             Progress::Failed(error) => json!({ "state": "failed", "error": error }),
             Progress::None => match LAST_FAILURE.get() {
                 Some(error) => json!({ "state": "failed", "error": error }),
@@ -347,7 +368,16 @@ impl Desk {
     }
 
     pub fn ask(&self) {
-        *self.progress() = Progress::Waiting("its turn".to_string());
+        *self.progress() = Progress::Waiting("its turn".to_string(), Instant::now());
+        self.asked.notify_one();
+    }
+
+    /// Something began at the last moment: wait for that as well.
+    pub fn ask_again(&self, reason: String) {
+        info!(reason, "not yet");
+        if let Progress::Waiting(what, _) = &mut *self.progress() {
+            *what = reason;
+        }
         self.asked.notify_one();
     }
 
@@ -361,20 +391,31 @@ impl Desk {
     pub async fn quiet(&self, state: &AppState) {
         loop {
             self.asked.notified().await;
-            let asked = tokio::time::Instant::now();
             loop {
-                let Some(reason) = self.busy(state, asked.elapsed()) else {
+                let Progress::Waiting(_, since) = *self.progress() else {
+                    break;
+                };
+                let Some(reason) = self.busy(state, since.elapsed()) else {
                     return;
                 };
-                if asked.elapsed() > QUIET_WITHIN {
+                if since.elapsed() > QUIET_WITHIN {
                     self.failed(format!("still waiting for {reason}"));
                     break;
                 }
-                *self.progress() = Progress::Waiting(reason);
+                *self.progress() = Progress::Waiting(reason, since);
                 tokio::time::sleep(LOOK_AGAIN).await;
             }
         }
     }
+}
+
+/// What was begun for a person and is between two places.
+fn on_its_way(state: &AppState) -> Option<String> {
+    if crate::server::http::sends_under_way() {
+        return Some("a message that is being sent".to_string());
+    }
+    let opening = state.desktop_handoffs.opening();
+    opening.then(|| "a chat that is opening on the computer".to_string())
 }
 
 /// Whether the build that is installed where this one was can take over.
@@ -422,21 +463,43 @@ pub async fn check(state: &AppState) -> Result<(), String> {
 
 /// Hand everything to the build that is installed where this one was, and become
 /// it. Requests must have ended by now.
+/// `stopping` says whether this daemon was told to stop in the meantime, which the
+/// next one would not hear of.
 ///
-/// # Errors
-///
-/// Why this program is still here, listening to its agents as before.
-pub async fn leave(state: &AppState, listener: BorrowedFd<'_>) -> String {
+/// Returns why this program is still here, listening to its agents as before.
+pub async fn leave(
+    state: &AppState,
+    listener: BorrowedFd<'_>,
+    stopping: impl Fn() -> bool,
+) -> Stayed {
     let handed = match state.children.hand_over().await {
         Ok(handed) => handed,
-        Err(error) => return error,
+        Err(reason) => return Stayed::Busy(reason),
     };
-    match depart(state, listener, &handed.agents).await {
+    let why = match depart(state, listener, &handed.agents, stopping).await {
         Ok(never) => match never {},
-        Err(error) => {
-            state.children.keep(handed);
-            error
-        }
+        Err(why) => why,
+    };
+    state.children.keep(handed);
+    why
+}
+
+/// Why this program did not leave.
+pub enum Stayed {
+    /// Something began at the last moment, and is over in a moment too.
+    Busy(String),
+    Failed(String),
+}
+
+impl From<String> for Stayed {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<&str> for Stayed {
+    fn from(error: &str) -> Self {
+        Self::Failed(error.to_owned())
     }
 }
 
@@ -444,7 +507,8 @@ async fn depart(
     state: &AppState,
     listener: BorrowedFd<'_>,
     agents: &Agents,
-) -> Result<std::convert::Infallible, String> {
+    stopping: impl Fn() -> bool,
+) -> Result<std::convert::Infallible, Stayed> {
     let program = PROGRAM.get().ok_or("this program's file is not known")?;
     // What the agents said last is still on its way to the phones, the alerts
     // and the journal.
@@ -458,6 +522,13 @@ async fn depart(
         .map_err(|_| "what the agents said last was not dealt with".to_string())?;
     state.push.closed().await;
 
+    // In this order: one that stops waiting after the first line is sent by the
+    // next daemon, as no agent takes it from this one any more.
+    let sends = crate::server::http::held_sends();
+    let handoffs = state.desktop_handoffs.waiting();
+    if let Some(reason) = on_its_way(state) {
+        return Err(Stayed::Busy(reason));
+    }
     let sessions = agents.sessions();
     let section = |value: Result<Value, serde_json::Error>| value.unwrap_or_default();
     let baggage = json!({
@@ -467,6 +538,8 @@ async fn depart(
         "streams": state.hub.carry_streams(&sessions),
         "activity": crate::authority::activity::carry(&sessions),
         "alerts": state.push.carry(),
+        "sends": sends,
+        "handoffs": handoffs,
     });
     let baggage = write(&state.cfg.state_dir, &baggage)
         .map_err(|e| format!("cannot write down what this daemon knows: {e}"))?;
@@ -485,12 +558,15 @@ async fn depart(
         inherit(*file, true).map_err(|e| format!("cannot pass on an open file: {e}"))?;
     }
     let passed = format!("{},{}", baggage.as_raw_fd(), current.as_raw_fd());
+    if stopping() {
+        return Err("this daemon was told to stop".into());
+    }
     info!(program = %program.display(), agents = sessions.len(), "making way for another build");
     let error = exec(program, &[(BAGGAGE, passed)]);
     for file in files {
         let _ = inherit(file, false);
     }
-    Err(format!("cannot start {}: {error}", program.display()))
+    Err(format!("cannot start {}: {error}", program.display()).into())
 }
 
 /// A file without a name: it holds questions from chats, and must not be found by

@@ -188,7 +188,7 @@ struct CachedOrigin {
 fn resolved_https_origin(state: &Arc<AppState>) -> Option<String> {
     use std::sync::{LazyLock, Mutex};
     static CACHE: LazyLock<Mutex<Option<CachedOrigin>>> = LazyLock::new(|| Mutex::new(None));
-    if let Some(ref origin) = state.https_origin {
+    if let Some(origin) = state.https_origin.get() {
         return Some(origin.clone());
     }
     let mut guard = CACHE.lock().unwrap_or_else(|p| p.into_inner());
@@ -220,7 +220,7 @@ fn resolved_https_origin(state: &Arc<AppState>) -> Option<String> {
 
 #[cfg(test)]
 fn resolved_https_origin(state: &Arc<AppState>) -> Option<String> {
-    state.https_origin.clone()
+    state.https_origin.get().cloned()
 }
 
 /// The full `/api/status` body. Shared verbatim by `GET /api/diagnostics`

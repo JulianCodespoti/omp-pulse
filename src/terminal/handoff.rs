@@ -41,6 +41,8 @@ pub(crate) mod queue;
 mod tern;
 
 pub use queue::DesktopHandoffs;
+#[cfg(unix)]
+pub use queue::wait_again;
 
 /// Label of the first handoff workspace; the next ones append ` 2`, ` 3`, ….
 pub const WORKSPACE_LABEL: &str = "Pulse mobile";

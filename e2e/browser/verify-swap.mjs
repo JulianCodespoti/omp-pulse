@@ -2,24 +2,26 @@
 // An update of the daemon while a chat is open and its agent is replying: the
 // reader sees nothing of it. The reply keeps growing, what is being typed stays,
 // and no notice says that the connection was lost. Watched on every frame, as a
-// flicker of a few frames is what this is about.
+// flicker of a few frames is what this is about. Once for a chat whose agent the
+// daemon runs, and once for one in a terminal, whose omp has to dial again too.
 //
 // Real daemon, real omp child, scripted model. Exit code = number of failures.
 
 import { mkdirSync, mkdtempSync } from "fs";
 import { join } from "path";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
-import { chromium, loadPuppeteer, startWebApp } from "../lib/env.mjs";
+import { startDesktopOmp } from "../lib/desktop-omp.mjs";
+import { chromium, loadPuppeteer, startWebApp, testModel } from "../lib/env.mjs";
 
 const puppeteer = await loadPuppeteer();
-const { OMP_PULSE_TEST_BASE: BASE, OMP_PULSE_TEST_TOKEN: TOKEN, OMP_PULSE_TEST_TMP: SCRATCH } = process.env;
-if (!BASE || !TOKEN || !SCRATCH || BASE.includes("7682")) {
+const { OMP_PULSE_TEST_BASE: BASE, OMP_PULSE_TEST_TOKEN: TOKEN, OMP_PULSE_TEST_TMP: SCRATCH, OMP_PULSE_TEST_SESSIONS: SESSIONS, OMP_PULSE_TEST_STATE_DIR: STATE } = process.env;
+if (!BASE || !TOKEN || !SCRATCH || !SESSIONS || !STATE || BASE.includes("7682")) {
   console.error("run through e2e/with-test-daemon.sh");
   process.exit(2);
 }
 
 let failures = 0;
-const check = (name, ok, detail = "") => {
+const checked = (name, ok, detail = "") => {
   console.log(ok ? `ok    ${name}` : `FAIL  ${name}${detail ? ` — ${detail}` : ""}`);
   if (!ok) failures++;
 };
@@ -32,15 +34,15 @@ const post = async (path, body) => {
   return response.json();
 };
 
-const CWD = join(mkdtempSync(`${SCRATCH}/swap-`), "project");
-mkdirSync(CWD);
-const { sessionPath } = await post("new", { cwd: CWD });
 const LINES = 300;
-await post("prompt", { commandId: crypto.randomUUID(), sessionPath, text: `Count from 1 to ${LINES}, one number per line. Nothing else.` });
-
+const COUNT = `Count from 1 to ${LINES}, one number per line. Nothing else.`;
 const web = await startWebApp({ base: BASE, port: 5418 });
 const browser = await puppeteer.launch({ executablePath: chromium(), headless: "new", args: ["--no-sandbox"] });
-try {
+let desktop;
+
+/** Two updates while `sessionPath` replies on screen. */
+async function readThroughUpdates(chat, sessionPath) {
+  const check = (name, ...rest) => checked(`${chat}: ${name}`, ...rest);
   const page = await browser.newPage();
   await page.setViewport({ width: 393, height: 852, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
   const errors = [];
@@ -58,12 +60,15 @@ try {
   });
   await openPairedPage(page, `${web.url}#s=${encodeURIComponent(sessionPath)}`, TOKEN);
   const reply = '.chat-scroll:not(.opacity-0) .is-assistant [data-testid="reply-text"]';
-  await page.waitForFunction((selector) => (document.querySelector(selector)?.textContent.length ?? 0) > 40, { timeout: 30_000 }, reply);
+  // The last one: in a terminal another turn went before.
+  await page.evaluate((selector) => { window.__reply = () => [...document.querySelectorAll(selector)].at(-1)?.textContent ?? ""; }, reply);
+  await page.waitForFunction(() => window.__reply().length > 40, { timeout: 30_000 });
+  const replies = (await page.$$(reply)).length;
 
-  await page.evaluate((selector) => {
+  await page.evaluate(() => {
     const seen = (window.__seen = { shorter: 0, longest: 0, frames: 0, notices: [], idle: 0, draftLost: 0, typed: "" });
     const look = () => {
-      const length = document.querySelector(selector)?.textContent.length ?? 0;
+      const { length } = window.__reply();
       seen.frames++;
       if (length < seen.longest) seen.shorter++;
       seen.longest = Math.max(seen.longest, length);
@@ -77,7 +82,7 @@ try {
     };
     look();
     window.__closed.length = 0;
-  }, reply);
+  });
 
   await page.type('[data-testid="composer-input"]', "and then ");
   await page.evaluate(() => { window.__seen.typed = "and then "; });
@@ -98,14 +103,32 @@ try {
   check("the message being typed stayed", seen.draftLost === 0 && await page.$eval('[data-testid="composer-input"]', (input) => input.value) === "and then 1 2 ");
 
   const whole = Array.from({ length: LINES }, (_, i) => i + 1).join("");
-  const done = await page.waitForFunction((selector, text) => document.querySelector(selector)?.textContent.replace(/\s/g, "").includes(text),
-    { timeout: 30_000 }, reply, whole).then(() => true, () => false);
-  check("the reply is whole", done, await page.$eval(reply, (element) => element.textContent.slice(-200)));
+  const done = await page.waitForFunction((text) => window.__reply().replace(/\s/g, "").includes(text),
+    { timeout: 30_000 }, whole).then(() => true, () => false);
+  check("the reply is whole", done, await page.evaluate(() => window.__reply().slice(-200)));
   await page.waitForFunction(() => !document.querySelector('[data-testid="header-working-edge"]'), { timeout: 10_000 });
   await sleep(500);
-  check("it is there once", (await page.$$(reply)).length === 1);
+  check("it is there once", (await page.$$(reply)).length === replies);
   check("no page errors", errors.length === 0, errors.join(" | "));
+  await page.close();
+}
+
+try {
+  const cwd = join(mkdtempSync(`${SCRATCH}/swap-`), "project");
+  mkdirSync(cwd);
+  const { sessionPath } = await post("new", { cwd });
+  await post("prompt", { commandId: crypto.randomUUID(), sessionPath, text: COUNT });
+  await readThroughUpdates("a chat Pulse runs", sessionPath);
+
+  desktop = await startDesktopOmp({ tmp: SCRATCH, stateDir: STATE, sessionDir: `${SESSIONS}/-terminal`, model: await testModel() });
+  // A new one has no file to open until its first turn is over.
+  await desktop.type("Reply with exactly: ready");
+  while (desktop.ends() < 1) await sleep(100);
+  await sleep(500);
+  await desktop.type(COUNT);
+  await readThroughUpdates("a chat in a terminal", desktop.sessionPath);
 } finally {
+  desktop?.stop();
   await browser.close();
   web.stop();
 }

@@ -557,18 +557,19 @@ fn is_listening(cfg: &Config) -> Result<(), String> {
 /// Agents are at work, so only the program changes. `busy` is why not to restart.
 #[cfg(unix)]
 fn change_under_way(daemon: &RuntimeInfo, token: &str, busy: String) -> Result<(), String> {
-    let waits = |reason: &str| println!("Waiting for {reason}.");
-    match cli::change_in_place(daemon, token, waits) {
-        Ok(true) => {
-            println!(
-                "Pulse now runs the installed version, and the agents go on working. A change to \
-                 the service's settings applies at a restart while none of them is."
-            );
-            Ok(())
+    let when = match cli::change_in_place(daemon, token) {
+        Ok(cli::Change::Done) => "Pulse now runs the installed version".to_string(),
+        Ok(cli::Change::Soon(reason)) => {
+            format!("Pulse changes to the installed version as soon as this is over: {reason}")
         }
-        Ok(false) => Err(busy),
-        Err(why) => Err(format!("Pulse goes on as it was: {why}")),
-    }
+        Ok(cli::Change::Unable) => return Err(busy),
+        Err(why) => return Err(format!("Pulse goes on as it was: {why}")),
+    };
+    println!(
+        "{when}. The agents go on working. A change to the service's settings applies at a \
+         restart while none of them is."
+    );
+    Ok(())
 }
 
 /// A program cannot be replaced under its agents here.

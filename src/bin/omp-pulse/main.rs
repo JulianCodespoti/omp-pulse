@@ -18,10 +18,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::Parser;
+use futures_util::FutureExt as _;
 use tokio::sync::broadcast;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
+use omp_pulse::authority::command_ledger::GoingOn;
 use omp_pulse::authority::interrupted::{self, Cause, Lost};
 use omp_pulse::authority::session_state::{SessionState, SourceIdentity, SourceKind, Turn};
 use omp_pulse::cli::{self, Cli, Command, ServeArgs, ServiceCommand};
@@ -563,11 +565,20 @@ async fn cmd_serve(
     // dictation goes quiet.
     let asr = omp_pulse::server::asr::Asr::new(cfg.clone(), Some(Arc::clone(&children)));
     asr.start_reaper();
+    #[cfg(unix)]
+    let going_on = GoingOn {
+        agents: agents.clone(),
+        held: baggage
+            .as_ref()
+            .map_or_else(HashSet::new, |baggage| baggage.held_commands()),
+    };
+    #[cfg(not(unix))]
+    let going_on = GoingOn::default();
     // Security and command persistence are startup-critical. Corrupt or
     // unwritable state must stop the daemon rather than silently dropping
     // receipts or device revocations.
     let commands = Arc::new(
-        omp_pulse::authority::command_ledger::CommandLedger::open(&cfg.state_dir)
+        omp_pulse::authority::command_ledger::CommandLedger::open_after(&cfg.state_dir, &going_on)
             .map_err(|e| format!("command ledger startup failed: {e}"))?,
     );
     // Uncertain sends whose prompt is in the transcript were delivered: settle
@@ -597,17 +608,24 @@ async fn cmd_serve(
         watcher: Arc::clone(&watcher),
         push: Arc::clone(&push),
         asr: Arc::clone(&asr),
-        // Resolved here, at startup, because detection shells out to
-        // `tailscale serve status --json` and `/api/status` is polled. A daemon
-        // that gains a front door later is one restart from advertising it —
-        // the same lifetime as the bind address it is published beside.
-        https_origin: tailscale::front_door(&cfg.host, cfg.port),
+        https_origin: Arc::default(),
         #[cfg(unix)]
         swap: Arc::default(),
         saved_images: omp_pulse::server::saved_images::SavedImages::new(
             &cfg.state_dir,
             cfg.saved_images.clone(),
         ),
+    });
+    // Detection asks `tailscale serve status --json`, which can take as long as
+    // it likes: nobody is served, and an update does not succeed, until the start
+    // is over.
+    omp_pulse::task::spawn_blocking({
+        let (origin, cfg) = (Arc::clone(&state.https_origin), cfg.clone());
+        move || {
+            if let Some(found) = tailscale::front_door(&cfg.host, cfg.port) {
+                let _ = origin.set(found);
+            }
+        }
     });
     omp_pulse::sessions::index::start_session_discovery(&state);
     let app = omp_pulse::server::http::router(Arc::clone(&state));
@@ -659,9 +677,12 @@ async fn cmd_serve(
         );
         hub.take_streams(baggage.streams, session_states.daemon_instance_id());
         omp_pulse::authority::activity::take(baggage.activity);
+        let unfinished = omp_pulse::server::http::Unfinished::listen(&state, baggage.sends);
         swap::arrived();
         omp_pulse::omp::child::reap_strays(&baggage.agents.pids());
         children.take(baggage.agents);
+        unfinished.go_on(&state);
+        omp_pulse::terminal::handoff::wait_again(&state, baggage.handoffs);
     }
     // Loopback verdict from the ACTUAL bound address, never the configured
     // string, so the log cannot diverge from what the listener accepted.
@@ -706,8 +727,7 @@ async fn cmd_serve(
             tracing::debug!(error = %e, "could not set TCP_NODELAY on a connection");
         }
     };
-    let stop = shutdown_signal();
-    tokio::pin!(stop);
+    let stop = shutdown_signal().shared();
     #[cfg(unix)]
     loop {
         // Its own handle on the port: serving closes the one it is given, and
@@ -731,7 +751,7 @@ async fn cmd_serve(
                 }
                 break;
             }
-            () = &mut stop => {
+            () = stop.clone() => {
                 stop_everything(&children, &push, &asr).await;
                 break;
             }
@@ -743,10 +763,14 @@ async fn cmd_serve(
         let over = async { tokio::join!(&mut serve, hub.deserted()) };
         let _ = tokio::time::timeout(FINISH_REQUESTS, over).await;
         asr.shutdown().await;
-        let error = swap::leave(&state, std::os::fd::AsFd::as_fd(&port)).await;
+        let stopping = || stop.clone().now_or_never().is_some();
+        let stayed = swap::leave(&state, std::os::fd::AsFd::as_fd(&port), stopping).await;
         // Still here, so go on as before.
         hub.leave(false);
-        state.swap.failed(error);
+        match stayed {
+            swap::Stayed::Busy(reason) => state.swap.ask_again(reason),
+            swap::Stayed::Failed(error) => state.swap.failed(error),
+        }
         listener = std::net::TcpListener::from(port)
             .try_into()
             .map_err(|e| format!("cannot listen again: {e}"))?;
@@ -758,7 +782,7 @@ async fn cmd_serve(
                 error!(error = %e, "server error");
             }
         }
-        () = &mut stop => stop_everything(&children, &push, &asr).await,
+        () = stop => stop_everything(&children, &push, &asr).await,
     }
     omp_pulse::omp::desktop::clear_endpoint(&cfg.state_dir);
     paths::clear_runtime(&cfg.paths);

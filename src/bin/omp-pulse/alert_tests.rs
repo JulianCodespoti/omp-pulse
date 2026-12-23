@@ -106,7 +106,7 @@ impl Daemon {
             ),
             push,
             asr: omp_pulse::server::asr::Asr::new(cfg.clone(), None),
-            https_origin: None,
+            https_origin: Default::default(),
             #[cfg(unix)]
             swap: Default::default(),
             saved_images: omp_pulse::server::saved_images::SavedImages::new(

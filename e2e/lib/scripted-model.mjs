@@ -120,9 +120,12 @@ const THINKING_MS = 800;
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function stream(res, model, reply) {
+  // One of its own, as every service gives: the app takes a second reply under the
+  // same id for the first, and did not show it being written.
+  const id = `chatcmpl-${crypto.randomUUID()}`;
   const frame = (delta, finish_reason = null) =>
     res.write(`data: ${JSON.stringify({
-      id: "chatcmpl-scripted", object: "chat.completion.chunk", created: 1, model,
+      id, object: "chat.completion.chunk", created: 1, model,
       choices: [{ index: 0, delta, finish_reason }],
     })}\n\n`);
   res.writeHead(200, { "Content-Type": "text/event-stream" });

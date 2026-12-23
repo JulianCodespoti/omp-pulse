@@ -87,6 +87,10 @@ use telemetry::*;
 
 pub use bootstrap::spawn_admin_warmup;
 pub use export::spawn_export_sweeper;
+#[cfg(unix)]
+pub use prompt::Unfinished;
+#[cfg(unix)]
+pub(crate) use prompt::{held_sends, sends_under_way};
 pub use telemetry::spawn_telemetry_sampler;
 
 const MAX_PROMPT_IMAGES: usize = 8;
@@ -147,13 +151,13 @@ pub struct AppState {
     /// a reason instead of a 404.
     pub asr: Arc<crate::server::asr::Asr>,
     /// The HTTPS origin a phone should use, when a tailscale serve front door
-    /// proxies this daemon. Resolved ONCE at startup, not per request: detection
+    /// proxies this daemon. Resolved ONCE, beside the startup, not per request: detection
     /// shells out to `tailscale serve status --json` (~50ms) and `/api/status` is
     /// polled on every session open. A plain-HTTP origin is not a secure context,
     /// so dictation, the service worker and Web Push are all dead there — the phone
     /// needs the real address to offer, and the app used to carry a HARDCODED
     /// tailnet URL that was wrong on every other machine.
-    pub https_origin: Option<String>,
+    pub https_origin: Arc<std::sync::OnceLock<String>>,
     /// Where an update of the running daemon is asked for (src/swap.rs).
     #[cfg(unix)]
     pub swap: Arc<crate::swap::Desk>,

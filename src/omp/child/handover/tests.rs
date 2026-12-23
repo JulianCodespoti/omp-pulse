@@ -152,6 +152,26 @@ async fn a_call_under_way_holds_the_handover_back_and_changes_nothing() {
     assert!(manager.try_reserve().await.is_some(), "others may start");
 }
 
+/// omp does not always read: a large photo then waits in its pipe, and whoever
+/// sent it has given up. Nobody may wait for that once the agents are silenced.
+#[tokio::test]
+async fn an_agent_that_does_not_read_its_message_is_not_handed_over_yet() {
+    let (manager, child, _) = agent("photo", "sleep 1; cat >/dev/null").await;
+    let writing = tokio::spawn({
+        let child = Arc::clone(&child);
+        async move { write_ui_line(&child, format!("{}\n", "x".repeat(1 << 20))).await }
+    });
+    while child.stdin.try_lock().is_ok() {
+        tokio::task::yield_now().await;
+    }
+    assert!(manager.in_transit().is_some());
+    let refused = tokio::time::timeout(Duration::from_millis(500), manager.hand_over()).await;
+    assert!(refused.expect("nobody waits").is_err());
+    writing.await.unwrap().unwrap();
+    let handed = manager.hand_over().await.expect("it has read it");
+    manager.keep(handed);
+}
+
 #[tokio::test]
 async fn an_agent_that_stays_after_all_is_heard_again() {
     let (manager, child, session) =

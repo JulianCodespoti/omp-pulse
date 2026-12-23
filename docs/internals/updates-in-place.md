@@ -17,9 +17,8 @@ and systemd or launchd sees the same process.
 
 1. The new build is asked whether it understands what it would be given
    (`omp-pulse can-take-over`). A broken one is refused here.
-2. The daemon waits for calls in transit: an RPC without its answer, a request that
-   changes something, a command a person started, dictation, an install. Not for
-   turns.
+2. The daemon waits for calls in transit: an RPC without its answer, a message being
+   sent, a command a person started, dictation, an install. Not for turns.
 3. Sockets close with code 1012, on which the app redials at once and shows nothing
    (`DAEMON_SWAP` in `web/src/runtime/link-state.ts`).
 4. The agents are handed over (`src/omp/child/handover.rs`). Listening to each
@@ -32,12 +31,17 @@ and systemd or launchd sees the same process.
 omp says once that a turn started or that it has a question, so the next daemon
 cannot find out by asking. The file carries, per agent, its gate, open dialogs,
 prompt, subagents and call; and for all, the session states, the reply being
-written, turn clocks and the alerts told or held back. Only the port and the agents
-are required: without another section the phone catches up at the next event.
+written, turn clocks, the alerts told or held back, messages that wait for a free
+agent and chats that wait to open on the computer. Only the port and the agents are
+required: without another section the phone catches up at the next event.
 
 Two builds write and read this file, and a rollback goes the other way. So fields
 are only added, and each has a default. A test in
 `src/omp/child/handover/tests.rs` holds this.
+
+Receipts stay where they are, on disk. Those of an agent that came along are not
+marked as cut off, and are watched again (`Unfinished` in
+`src/server/http/prompt/sending.rs`).
 
 Desktop sessions are linked over a socket to their own omp, which dials the new
 daemon by itself, as after a restart.
@@ -49,7 +53,8 @@ error, panics or takes longer than 20 seconds before that, it becomes the old
 program again, which it holds open, with the same file. `GET /api/swap` of the old
 one then says why. macOS cannot start a program from an open file, so there step 1
 is the only safeguard. If exec itself fails, the old daemon never left: it listens to
-its agents again and serves on.
+its agents again and serves on. Something that begins at the last moment is no
+failure: the change waits for that too, and tries again.
 
 ## Rules
 
@@ -62,4 +67,5 @@ its agents again and serves on.
 
 Tests: `src/omp/child/handover/tests.rs` and `src/swap/tests.rs`,
 `e2e/omp/verify-swap.mjs` (three working agents, two updates, a build that does not
-work) and `e2e/browser/verify-swap.mjs` (what a reader sees, frame by frame).
+work) and `e2e/browser/verify-swap.mjs` (what a reader sees, frame by frame, of a
+chat Pulse runs and of one in a terminal).

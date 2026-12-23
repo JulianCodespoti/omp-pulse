@@ -173,6 +173,9 @@ fn pack(child: &Child, gate: &ChildGate) -> Agent {
 /// turn, is over in a moment.
 fn in_transit(child: &Child, gate: &ChildGate) -> bool {
     gate.in_transit()
+        // Somebody gave up on a message that omp is still taking in: a large
+        // photo, for an omp that does not read just now.
+        || child.stdin.try_lock().is_err()
         || child.unrouted_work.load(Ordering::SeqCst)
         || !lock_poisoned(&child.extension_replies).is_empty()
         || !lock_poisoned(&child.chunks).is_empty()
@@ -238,7 +241,7 @@ impl ChildManager {
                 if in_transit(child, &gate) {
                     drop(gate);
                     release(&held);
-                    return Err(format!("the agent of {session} is being talked to"));
+                    return Err(format!("the agent of {session}"));
                 }
                 gate.phase = ChildPhase::HandingOver;
                 held.push(Arc::clone(child));
@@ -259,15 +262,20 @@ impl ChildManager {
         }
         let mut agents = Vec::with_capacity(handed.quiet.len());
         for (child, output) in &handed.quiet {
-            let stdin = child.stdin.lock().await.as_raw_fd();
+            // INVARIANT: never waited for here. Nobody listens to the agents now,
+            // and one that nobody listens to may never read what is written to it.
+            let stdin = child.stdin.try_lock().map(|stdin| stdin.as_raw_fd());
             let gate = lock_poisoned(&child.gate);
-            // Its plan extension closed the gate in the meantime.
-            if gate.phase != ChildPhase::HandingOver || in_transit_while_held(child, &gate) {
+            // Its plan extension closed the gate in the meantime, or it was cut
+            // off within a long message.
+            let ready =
+                gate.phase == ChildPhase::HandingOver && !in_transit_while_held(child, &gate);
+            let (Ok(stdin), true) = (stdin, ready) else {
                 drop(gate);
                 let session = lock_poisoned(&child.session).clone();
                 self.keep(handed);
-                return Err(format!("the agent of {session} is changing chats"));
-            }
+                return Err(format!("the agent of {session}"));
+            };
             let (stdout, stderr) = output.files();
             let mut agent = pack(child, &gate);
             agent.pipes = Some(Pipes {
@@ -422,6 +430,8 @@ fn release(held: &[Arc<Child>]) {
         let mut gate = lock_poisoned(&child.gate);
         if gate.phase == ChildPhase::HandingOver {
             gate.phase = ChildPhase::Active;
+            // One that looked in the meantime has ended.
+            busy::start_maintenance_probe(child, &mut gate);
         }
         // Whoever came meanwhile is waiting for this.
         child.gate_changed();

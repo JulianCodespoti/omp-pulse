@@ -529,19 +529,24 @@ fn url(daemon: &RuntimeInfo, path: &str) -> String {
     )
 }
 
+/// What became of [`change_in_place`].
+#[cfg(unix)]
+pub enum Change {
+    Done,
+    /// The daemon changes once this is over. It can be the very command that asks.
+    Soon(String),
+    /// This daemon is from before it could.
+    Unable,
+}
+
 /// Have a running daemon change to the build that is installed where it was
-/// started from, with every agent left running (src/swap.rs). `waits` hears what
-/// it is waiting for. `Ok(false)` from one that cannot: it is older than that.
+/// started from, with every agent left running (src/swap.rs).
 ///
 /// # Errors
 ///
 /// Why the old build goes on.
 #[cfg(unix)]
-pub fn change_in_place(
-    daemon: &RuntimeInfo,
-    owner_token: &str,
-    waits: impl Fn(&str),
-) -> Result<bool, String> {
+pub fn change_in_place(daemon: &RuntimeInfo, owner_token: &str) -> Result<Change, String> {
     // Asking takes as long as the new build takes to start.
     let agent = agent(Duration::from_secs(20));
     let url = url(daemon, "/api/swap");
@@ -552,7 +557,7 @@ pub fn change_in_place(
         answer.get("daemonInstanceId").is_some().then_some(answer)
     };
     let Some(before) = ask() else {
-        return Ok(false);
+        return Ok(Change::Unable);
     };
     let response = agent
         .post(&url)
@@ -564,25 +569,20 @@ pub fn change_in_place(
     if !accepted {
         return Err(answer["error"].as_str().unwrap_or("Pulse refused").into());
     }
-    let mut said = String::new();
-    let mut silent = 0;
-    // A shell command somebody runs is waited for, for as long as the daemon says
-    // so. One that says nothing for a minute did not come up.
-    while silent < 600 {
+    let mut waits = 0;
+    for _ in 0..600 {
         std::thread::sleep(Duration::from_millis(100));
-        silent += 1;
         let Some(now) = ask() else { continue };
         if let Some(error) = now["swap"]["error"].as_str() {
             return Err(error.into());
         }
         if now["daemonInstanceId"] != before["daemonInstanceId"] {
-            return Ok(true);
+            return Ok(Change::Done);
         }
         if let Some(reason) = now["swap"]["for"].as_str() {
-            silent = 0;
-            if reason != said {
-                waits(reason);
-                said = reason.into();
+            waits += 1;
+            if waits > 50 {
+                return Ok(Change::Soon(reason.into()));
             }
         }
     }

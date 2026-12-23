@@ -16,7 +16,8 @@ set -euo pipefail
 # hours, and this script was a detached waiter around that. Now the daemon itself
 # changes its program and keeps its agents (src/swap.rs): it takes a fraction of a
 # second, it is safe from a chat that the daemon hosts, and a build that does not
-# come up is replaced by the one that was there.
+# come up is replaced by the one that was there. What a person started from the
+# phone and a change would cut off, such as a shell command, is waited for.
 #
 # A changed service definition (another ExecStart or environment) is systemd's to
 # apply and still needs --force.
@@ -34,6 +35,14 @@ fail() {
 FORCE=0
 STATUS=0
 NEW=
+BEFORE=
+# Set in the run of this script that sees a change through for an earlier one:
+# --follow <instance that was> <file to put back> <binary>
+FOLLOWING=0
+if [ "${1:-}" = --follow ]; then
+  FOLLOWING=1 was="$2" BEFORE="$3" NEW="$4"
+  set --
+fi
 for arg in "$@"; do
   case "$arg" in
   --force) FORCE=1 ;;
@@ -82,8 +91,7 @@ fi
 # ── install ──────────────────────────────────────────────────────────────────
 # The file the service starts is the one the daemon changes to, so that a reboot
 # comes back to the same build.
-BEFORE=
-if [ -n "$NEW" ] && ! cmp -s -- "$NEW" "$PULSE_EXE"; then
+if [ "$FOLLOWING" -eq 0 ] && [ -n "$NEW" ] && ! cmp -s -- "$NEW" "$PULSE_EXE"; then
   if [ ! -f "$NEW" ] || [ ! -x "$NEW" ]; then fail "not an executable file: $NEW"; fi
   # Another checkout's cargo output is not ours to replace: a deploy once put main
   # over a feature branch that the service was pointed at, and its features were
@@ -109,11 +117,29 @@ put_back() {
   fail "$*"
 }
 
+# What the daemon waits for can be the very command that runs this script. So
+# that is left to a unit of its own, which says in the log how it went.
+hand_on() {
+  local log="$STATE/logs/restart.log" name
+  local -a environment=()
+  for name in PATH HOME OMP_PULSE_STATE_DIR OMP_PULSE_SERVER_URL; do
+    [ -z "${!name:-}" ] || environment+=(--setenv="$name=${!name}")
+  done
+  mkdir -p "$(dirname "$log")"
+  systemd-run --user --quiet --collect --unit=omp-pulse-change "${environment[@]}" \
+    bash -c 'exec "$0" --follow "$1" "$2" "$3" >"$4" 2>&1' \
+    "$ROOT/scripts/deploy/pulse-restart.sh" "$was" "$BEFORE" "$NEW" "$log"
+  echo "the daemon changes as soon as that is over; see --status, or $log"
+  exit 0
+}
+
 # ── change ───────────────────────────────────────────────────────────────────
 began=${EPOCHREALTIME/[.,]/}
 read_live || [ "$FORCE" -eq 1 ] || put_back "the daemon does not answer at $PULSE_LOCAL; --force restarts it"
-was="$INSTANCE"
-if [ "$FORCE" -eq 1 ]; then
+[ "$FOLLOWING" -eq 1 ] || was="$INSTANCE"
+if [ "$FOLLOWING" -eq 1 ]; then
+  :
+elif [ "$FORCE" -eq 1 ]; then
   if [ "$PULSE_SCOPE" = system ]; then
     sudo -n systemctl --system restart "$PULSE_UNIT"
   else
@@ -127,6 +153,7 @@ fi
 
 said=
 tries=0
+waits=0
 while :; do
   if read_live; then
     [ -z "$INSTANCE" ] || [ "$INSTANCE" = "$was" ] || break
@@ -138,6 +165,7 @@ while :; do
       for="$(field .swap.for "$SWAP")"
       [ "$for" = "$said" ] || [ "$for" = "its turn" ] || echo "waiting for $for"
       said="$for"
+      [ "$FOLLOWING" -eq 1 ] || [ $((waits += 1)) -le 50 ] || hand_on
       ;;
     esac
   fi

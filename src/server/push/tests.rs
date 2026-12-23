@@ -442,6 +442,8 @@ async fn a_push_service_that_is_out_holds_up_no_other_browser() {
     };
     both_chats(asks("Which port?"));
     well.has_received(2).await;
+    // The next daemon after a restart, which has none of these agents.
+    push.resume(json!({ "policy": policy::Policy::default(), "records": [] }));
     push.take_over();
     well.has_received(4).await;
 

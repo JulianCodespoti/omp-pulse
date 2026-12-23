@@ -145,7 +145,12 @@ impl Push {
         let mut held_back = self.inbox.held_back();
         held_back.retain(|(record, _)| !kept.contains(record));
         let mut unsent = self.inbox.unsent(STILL_NEWS);
-        unsent.retain(|alert| alert["kind"] != KIND_NEEDS_INPUT);
+        let is_kept = |alert: &Value| {
+            alert["notificationId"]
+                .as_str()
+                .is_some_and(|id| kept.contains(id))
+        };
+        unsent.retain(|alert| alert["kind"] != KIND_NEEDS_INPUT || is_kept(alert));
         let push = Arc::clone(self);
         self.then(async move {
             if !old.is_empty() {

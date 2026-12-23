@@ -168,7 +168,8 @@ fn background_pending(since: u64, now: u64) -> bool {
 /// on Enter while the agent works and queues as the alternative; pulse used
 /// to hard-code follow-up, so a phone could never redirect a turn in flight.
 /// An idle session ignores the mode: every delivery simply starts a turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum PromptDelivery {
     Steer,
     Queue,
@@ -792,6 +793,16 @@ impl ChildManager {
             })
             .map(|(path, _)| path.clone())
             .collect()
+    }
+
+    /// Who the agent of this session is, for what it says to be told from what
+    /// another one says.
+    #[cfg(unix)]
+    pub(crate) fn identity(
+        &self,
+        session_path: &str,
+    ) -> Option<crate::authority::session_state::SourceIdentity> {
+        self.child(session_path).map(|child| child_identity(&child))
     }
 
     pub fn has_child(&self, session_path: &str) -> bool {

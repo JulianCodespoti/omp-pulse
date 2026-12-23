@@ -36,7 +36,7 @@ case "$url $*" in
 */api/swap*'-X POST'*)
   if [ -e refuse ]; then printf '{"error":"the new build cannot take over: it is broken"}\n409'; exit; fi
   echo asked >>ran
-  if [ -e waits ]; then rm waits; echo '{"state":"waiting","for":"dictation"}' >swap
+  if [ -e waits ] || [ -e waits-on-us ]; then rm -f waits; echo '{"state":"waiting","for":"dictation"}' >swap
   elif [ -e breaks ]; then echo 2 >instance; echo '{"state":"failed","error":"no port"}' >swap
   elif [ -e stays ]; then echo '{"state":"failed","error":"cannot start it"}' >swap
   else cat "${started:-$PULSE_TEST_EXE}" >daemon; echo 2 >instance; fi
@@ -44,7 +44,7 @@ case "$url $*" in
 */api/swap*)
   [ ! -e before-swaps ] || { printf 'not found\n404'; exit; }
   printf '{"swap":%s,"daemonInstanceId":"%s"}\n200' "$(cat swap)" "$(cat instance)"
-  if grep -q waiting swap; then cat "$PULSE_TEST_EXE" >daemon; echo 2 >instance; echo '{"state":"none"}' >swap; fi ;;
+  if [ ! -e waits-on-us ] && grep -q waiting swap; then cat "$PULSE_TEST_EXE" >daemon; echo 2 >instance; echo '{"state":"none"}' >swap; fi ;;
 */api/version*) printf '{"daemonId":"%s"}\n200' "$(cat daemon)" ;;
 *) echo "unexpected request: $url" >&2; exit 1 ;;
 esac
@@ -70,6 +70,13 @@ stand_in "$fixture/bin/sudo" <<'SH'
 [ "$*" = '-n systemctl --system restart omp-pulse.service' ] || exit 1
 exec "$PULSE_TEST/bin/systemctl" --system restart omp-pulse.service
 SH
+# The command that waited for the daemon ends as this unit starts.
+stand_in "$fixture/bin/systemd-run" <<'SH'
+#!/usr/bin/env bash
+rm "$PULSE_TEST/waits-on-us"
+while [[ $1 == --* ]]; do shift; done
+exec "$@"
+SH
 stand_in "$fixture/bin/tailscale" <<'SH'
 #!/usr/bin/env bash
 case "$*" in
@@ -87,7 +94,7 @@ die() {
 new="$fixture/built/omp-pulse-new"
 stand_in "$new" <<<new
 fresh() {
-  (cd "$fixture" && rm -f ran down refuse waits breaks stays before-swaps phone-stale out)
+  (cd "$fixture" && rm -f ran down refuse waits waits-on-us breaks stays before-swaps phone-stale out)
   : >"$fixture/ran"
   printf '%s\n' old >"$fixture/daemon"
   echo 1 >"$fixture/instance"
@@ -131,6 +138,18 @@ touch "$fixture/waits"
 restart "$new" || die "did not wait"
 says 'waiting for dictation'
 installs new && runs new && tidy
+
+# It can be waiting for the command this very script runs in.
+fresh
+touch "$fixture/waits-on-us"
+restart "$new" || die "waited for itself"
+says 'as soon as that is over'
+says "$state/logs/restart.log"
+installs new && runs new && tidy
+grep -q 'daemon new is live' "$state/logs/restart.log" || die "nobody saw it through"
+fresh
+touch "$fixture/waits-on-us" "$fixture/breaks"
+restart "$new" || die "waited for itself"
 
 # ── what does not work leaves both as they were ──────────────────────────────
 for case in refuse:'it is broken' stays:'still on daemon old: cannot start it' breaks:'the old one goes on: no port' down:'does not answer' before-swaps:'before updates in place'; do

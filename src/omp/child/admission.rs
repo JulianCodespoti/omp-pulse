@@ -68,7 +68,7 @@ impl ChildManager {
         }
         let reserved = {
             let _admission = lock_poisoned(&self.admission);
-            try_reserve_slot(&self.occupied, cap)
+            !self.handing_over.load(Ordering::SeqCst) && try_reserve_slot(&self.occupied, cap)
         };
         if reserved {
             metrics::inc("child_cap_blocked");

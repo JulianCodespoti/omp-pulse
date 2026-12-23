@@ -18,16 +18,16 @@ fn part() -> Option<String> {
     std::env::var(PART).ok()
 }
 
-/// Leave as `depart` does, with a pipe in place of an agent.
-fn depart_with(pipe: RawFd, extra: Value) -> std::io::Error {
-    let mut baggage = json!({ "listener": pipe });
+/// Leave as `depart` does.
+fn depart_with(port: RawFd, extra: Value) -> std::io::Error {
+    let mut baggage = json!({ "listener": port });
     baggage
         .as_object_mut()
         .unwrap()
         .extend(extra.as_object().unwrap().clone());
     let baggage = write(&std::env::temp_dir(), &baggage).unwrap();
     let program = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
-    for file in [pipe, baggage.as_raw_fd(), program.as_raw_fd()] {
+    for file in [port, baggage.as_raw_fd(), program.as_raw_fd()] {
         inherit(file, true).unwrap();
     }
     let passed = format!("{},{}", baggage.as_raw_fd(), program.as_raw_fd());
@@ -49,9 +49,9 @@ fn a_build_that_does_not_start_puts_the_last_one_back_with_everything_it_had() {
             "swap::tests::a_build_that_does_not_start_puts_the_last_one_back_with_everything_it_had",
             "start",
         );
-        assert!(said.contains("the next build has the pipe"), "{said}");
+        assert!(said.contains("the next build has the port"), "{said}");
         assert!(
-            said.contains("back in the same process, with the pipe"),
+            said.contains("back in the same process, with the port"),
             "{said}"
         );
         assert!(said.contains("told why: it is broken"), "{said}");
@@ -62,34 +62,37 @@ fn a_build_that_does_not_start_puts_the_last_one_back_with_everything_it_had() {
     let mut baggage = match receive() {
         // The one that leaves.
         None => {
-            let mut pipe = [0; 2];
-            // SAFETY: pipe2(2) writes two integers to the array it is given.
-            assert_eq!(
-                unsafe { libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC) },
-                0
+            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            // A phone that dials while nobody answers.
+            let mut phone = std::net::TcpStream::connect(port.local_addr().unwrap()).unwrap();
+            phone.write_all(own.to_string().as_bytes()).unwrap();
+            drop(phone);
+            panic!(
+                "{}",
+                depart_with(port.as_raw_fd(), json!({ "activity": "kept" }))
             );
-            // SAFETY: just made, and owned by nothing else.
-            let mut write_end = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(pipe[1]) });
-            write_end.write_all(own.to_string().as_bytes()).unwrap();
-            panic!("{}", depart_with(pipe[0], json!({ "activity": "kept" })));
         }
         Some(baggage) => baggage,
     };
-    let pipe = baggage.listener.take().unwrap();
-    assert!(!is_inherited(pipe), "nothing this program starts gets it");
+    assert!(
+        !is_inherited(baggage.listener.unwrap()),
+        "nothing this program starts gets it"
+    );
     assert!(std::env::var_os(BAGGAGE).is_none());
     assert_eq!(baggage.activity, "kept");
+    let port = baggage.listener().unwrap();
     if LAST_FAILURE.get().is_none() {
-        println!("the next build has the pipe");
+        println!("the next build has the port");
+        // As a start that fails does, on its way out of `cmd_serve`.
+        drop(port);
         go_back("it is broken");
         panic!("there was a way back");
     }
-    // SAFETY: left open for this program by the last one.
-    let mut pipe = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(pipe) });
-    let mut written_by = String::new();
-    pipe.read_to_string(&mut written_by).unwrap();
-    assert_eq!(written_by, own.to_string());
-    println!("back in the same process, with the pipe");
+    port.set_nonblocking(false).unwrap();
+    let mut said = String::new();
+    port.accept().unwrap().0.read_to_string(&mut said).unwrap();
+    assert_eq!(said, own.to_string());
+    println!("back in the same process, with the port");
     println!("told why: {}", LAST_FAILURE.get().unwrap());
     // It is the last there is, so it must not go round in circles.
     go_back("again");

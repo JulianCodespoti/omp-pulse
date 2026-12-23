@@ -121,7 +121,9 @@ pub(super) fn try_retire_child(
         child.last_active.load(Ordering::SeqCst),
         child.last_viewed.load(Ordering::SeqCst),
     );
-    let outdated = !busy && child.helper != extension::version();
+    // Memory pressure and the RSS limit may still end a held loop.
+    let held = background_pending(child.loop_held_since.load(Ordering::SeqCst), now);
+    let outdated = !busy && !held && child.helper != extension::version();
     let reason = match policy {
         RetirementPolicy::Maintenance { .. } if outdated => Some(Reap::Outdated),
         RetirementPolicy::Capacity { min_lifetime_ms } => (!busy
@@ -147,8 +149,6 @@ pub(super) fn try_retire_child(
                 watched,
                 ..view
             };
-            // Memory pressure and the RSS limit may still end a held loop.
-            let held = background_pending(child.loop_held_since.load(Ordering::SeqCst), now);
             let idle = if held { 0 } else { idle };
             let effective_unwatched = if director || held { 0 } else { unwatched };
             maintenance_decision(rules, view, idle, effective_unwatched, pressure)
