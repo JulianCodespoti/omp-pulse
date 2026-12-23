@@ -1169,6 +1169,7 @@ mod tests {
             pid: ours,
             version: "0.1.0".into(),
             build: "abc".into(),
+            daemon_id: "def".into(),
         };
         write_runtime(&paths, &mine);
         assert_eq!(read_runtime(&paths).map(|r| r.port), Some(7681));
@@ -1184,6 +1185,7 @@ mod tests {
             pid: u32::MAX,
             version: "0.1.0".into(),
             build: "abc".into(),
+            daemon_id: "def".into(),
         };
         write_runtime(&paths, &theirs);
         assert_eq!(
@@ -1316,7 +1318,12 @@ pub struct RuntimeInfo {
     pub port: u16,
     pub pid: u32,
     pub version: String,
+    /// The web client being served.
     pub build: String,
+    /// The daemon itself (`assets::DAEMON_ID`). A daemon from before it had an
+    /// identity of its own may still be running, and `pair` has to find it.
+    #[serde(default)]
+    pub daemon_id: String,
 }
 
 /// Publish the runtime descriptor. Best effort: a daemon that cannot write it

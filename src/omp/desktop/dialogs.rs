@@ -23,12 +23,15 @@ use crate::omp::ui_dialog::{self, PendingDialog};
 /// terminal only.
 const MAX_PENDING: usize = 64;
 
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Dialogs {
     /// Oldest first: omp shows one dialog at a time, in this order.
     pending: Vec<Dialog>,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Dialog {
     request: PendingDialog,
     /// Only stored when it differs from the phone's id.

@@ -791,6 +791,8 @@ pub struct WsHub {
     inner: Mutex<Inner>,
     next_id: AtomicU64,
     counters: Arc<HubCounters>,
+    /// Whether the next daemon is about to take the sockets' place.
+    leaving: tokio::sync::watch::Sender<bool>,
     audience_wake: WakeHook,
     queue_cap: usize,
     queue_bytes: usize,
@@ -810,6 +812,7 @@ impl WsHub {
             }),
             next_id: AtomicU64::new(1),
             counters: Arc::new(HubCounters::default()),
+            leaving: tokio::sync::watch::channel(false).0,
             audience_wake: Arc::new(OnceLock::new()),
             // A 0 cap would turn every push into a resync; treat it as a
             // misconfiguration and floor it at 1.
@@ -861,6 +864,48 @@ impl WsHub {
             .unwrap_or_else(|p| p.into_inner())
             .live
             .clear(session);
+    }
+
+    /// The replies being written in `sessions`, for the next daemon.
+    pub fn carry_streams(&self, sessions: &HashSet<String>) -> serde_json::Value {
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        serde_json::to_value(inner.live.carry(sessions)).unwrap_or_default()
+    }
+
+    /// Go on with the replies the daemon before this one was passing on. A phone
+    /// that reconnects in the middle of one is shown all of it so far.
+    pub fn take_streams(&self, carried: serde_json::Value, daemon: &str) {
+        match serde_json::from_value(carried) {
+            Ok(carried) => {
+                let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                inner.live.take(carried, daemon);
+            }
+            Err(error) => tracing::warn!(%error, "replies being written show from their next word"),
+        }
+    }
+
+    /// Ask every socket to close: the next daemon is about to answer in place of
+    /// this one. `false` when it stays after all.
+    pub fn leave(&self, leaving: bool) {
+        self.leaving.send_replace(leaving);
+    }
+
+    /// Resolves once the sockets should close.
+    pub async fn left(&self) {
+        let mut leaving = self.leaving.subscribe();
+        let _ = leaving.wait_for(|leaving| *leaving).await;
+    }
+
+    /// Resolves once every socket has been told and is gone.
+    pub async fn deserted(&self) {
+        while !self.nobody_is_here() {
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    }
+
+    fn nobody_is_here(&self) -> bool {
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        inner.clients.is_empty()
     }
 
     /// The reply being written and the tools running, for a client that already

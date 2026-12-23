@@ -173,6 +173,10 @@ fn required_role(path: &str, method: &axum::http::Method) -> RequiredRole {
             RequiredRole::Control
         };
     }
+    // It changes which program answers from here on.
+    if path == "/api/swap" {
+        return RequiredRole::Admin;
+    }
     if path == "/api/devices/pairing-codes" || (path == "/api/devices" && read_method) {
         return RequiredRole::Admin;
     }

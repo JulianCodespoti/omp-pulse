@@ -653,7 +653,7 @@ where
         );
         let state_dir = state_dir.to_path_buf();
         let disk_bytes = Arc::clone(&payload.bytes);
-        let _ = tokio::task::spawn_blocking(move || {
+        let _ = crate::task::spawn_blocking(move || {
             write_disk(
                 &state_dir,
                 &key,

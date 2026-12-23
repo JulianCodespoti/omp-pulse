@@ -93,6 +93,16 @@ const FILE_POLL: Duration = Duration::from_millis(50);
 static COPIES: std::sync::LazyLock<Mutex<HashSet<String>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashSet::new()));
 
+#[cfg(unix)]
+pub(super) fn copies() -> Vec<String> {
+    lock_poisoned(&COPIES).iter().cloned().collect()
+}
+
+#[cfg(unix)]
+pub(super) fn note_copies(copies: Vec<String>) {
+    lock_poisoned(&COPIES).extend(copies);
+}
+
 /// What the registry calls a session file. omp names it by the path it was
 /// given, which can lead through a symlink, and requests come with the resolved
 /// one. The file need not be there yet.

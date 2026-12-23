@@ -49,7 +49,7 @@ pub(super) async fn start(
     // unanswered connect. The call then ends when nobody renews it.
     let children = Arc::clone(&state.children);
     let started =
-        tokio::spawn(async move { children.start_call(&chat, &body.sdp_offer).await }).await;
+        crate::task::spawn(async move { children.start_call(&chat, &body.sdp_offer).await }).await;
     match started.unwrap_or_else(|_| Err("The call couldn’t start.".to_string())) {
         Ok(mut call) => {
             call["ok"] = json!(true);

@@ -50,14 +50,14 @@ fn sweep_exports(dir: &FsPath) {
 /// disk for as long as nobody exported again.
 pub fn spawn_export_sweeper(state_dir: &FsPath) {
     let dir = state_dir.join(EXPORT_DIR);
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         let mut tick = tokio::time::interval(EXPORT_MAX_AGE);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             // The first tick completes immediately: the startup sweep.
             tick.tick().await;
             let dir = dir.clone();
-            let _ = tokio::task::spawn_blocking(move || sweep_exports(&dir)).await;
+            let _ = crate::task::spawn_blocking(move || sweep_exports(&dir)).await;
         }
     });
 }
@@ -273,7 +273,7 @@ mod tests {
         let path = dir.join("cancelled.html");
         std::fs::write(&path, "transcript").unwrap();
         let target = ExportTarget(path.clone());
-        let handler = tokio::spawn(async move {
+        let handler = crate::task::spawn(async move {
             let _target = target;
             std::future::pending::<()>().await;
         });

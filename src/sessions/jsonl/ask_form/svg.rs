@@ -27,7 +27,7 @@ const MAX_LABEL_CHARS: usize = 200;
 
 /// A typed SVG image block: the SVG document text and a literal label for it.
 /// The label is plain text to show beside the picture or instead of it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SvgBlock {
     pub svg: String,
     pub label: String,

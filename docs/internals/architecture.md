@@ -52,8 +52,8 @@ are handlers). Every file starts with a `//!` header stating its job;
   `http/` parts hold the handlers by area (auth and pairing, history, prompt,
   control, files, sockets, receipts, rpc, search, notifications, status); `ws.rs`
   is the bounded per-client fan-out hub and `delta.rs` its streaming-text
-  encoding; `assets.rs` serves the embedded web app; `device_auth.rs` enrols
-  devices; `push.rs` (with `push/` for turn bookkeeping, alerts and the RFC 8291
+  encoding; `assets.rs` serves the web app, compiled in or published on disk;
+  `device_auth.rs` enrols devices; `push.rs` (with `push/` for turn bookkeeping, alerts and the RFC 8291
   Web Push code) builds notifications for Web Push and the Android stream;
   `asr.rs` and its `asr-server.py` sidecar do dictation; `git_changes.rs` backs
   the Changes tab.
@@ -82,12 +82,12 @@ are handlers). Every file starts with a `//!` header stating its job;
   `skill.rs` installs the `/pulse-plugin` skill.
 - **Top level:** `cli.rs` (the command line), `types.rs` (configuration and the
   shared vocabulary), `paths.rs`, `metrics.rs`, `service.rs` (login service
-  install) and `doctor.rs` (self-test).
+  install), `swap.rs` (changing to another build in place) and `doctor.rs` (self-test).
 - **`src/bin/omp-pulse/`: the binary.** `main.rs` dispatches the CLI, wires
   `serve` and runs the router task; `native_publish.rs` is the synchronous Android
   archive publisher.
 
-Outside `src/`: `web/` is the React client the binary embeds, `mobile/` the Android
+Outside `src/`: `web/` is the React client a release binary embeds, `mobile/` the Android
 app, `extensions/` the two omp extensions the daemon ships, and `phone-harness/` the
 phone agent's tooling seed.
 
@@ -140,10 +140,11 @@ such as the user's own prompt. The phone knows a saved line it has already heard
 - There is no OpenSSL in the dependency tree, on any target, deliberately (see
   the dependency rules in `AGENTS.md`). Web Push encryption and VAPID signing are
   implemented in `src/server/push.rs` for that reason.
-- There is no runtime read of `public/` outside `src/server/assets.rs`: the web app
-  is compiled in. `--public-dir` overrides it for development only, and `assets.rs`
-  is the single place that consults the override.
-- Process-wide mutable state is NOT absent: there are 107 statics across 24 modules
+- There is no runtime read of the web app outside `src/server/assets.rs`. A release has
+  it compiled in; one published for exactly this daemon under `<state_dir>/client/`
+  goes before it (`assets/published.rs`), and `--public-dir` before both, for
+  development only. What is published is listed once per change, never per request.
+- Process-wide mutable state is NOT absent: there are 111 statics across 25 modules
   (counted over every file of a module, tests included), and pretending otherwise
   would mislead. They fall into six categories, and a new one should fit an existing
   category or justify itself:
@@ -152,7 +153,7 @@ such as the user's own prompt. The phone knows a saved line it has already heard
      activity, pending-approval and per-file usage memos behind the cost and context meters),
      `jsonl.rs` (the session tree keyed by path+len+mtime, so scrolling a 44 MB
      file back does not re-parse it: measured 105 ms cold against 17 µs cached, and
-     a header memo), `assets.rs` (the embedded tree and the development override),
+     a header memo), `assets.rs` (the embedded client, and what is served now),
      `child.rs` (command catalogues keyed by cwd, mirrored on disk, plus the
      per-key gate that makes concurrent misses share one fetch),
      `child/extension.rs` (the content-hashed extension file name), `omp/admin`
@@ -277,6 +278,8 @@ error elsewhere. The cross-check catches platform drift across all of them.
   session-index memos, watcher boundaries, socket queue accounting.
 - [notifications.md](notifications.md): Web Push and the Android native stream: one
   payload, two transports.
+- [updates-in-place.md](updates-in-place.md): how a new build takes over from the
+  running daemon with every agent at work.
 - [dictation.md](dictation.md): local speech-to-text.
 - [voice-calls.md](voice-calls.md): voice calls over WebRTC, and who ends them.
 - [phone-mode.md](phone-mode.md): the phone-mode runtime (proot, Alpine guest,

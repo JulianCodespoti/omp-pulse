@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader, Chain};
 use tokio::process::{ChildStderr, ChildStdout};
 use tokio::sync::broadcast;
 use tracing::{debug, warn};
@@ -223,29 +223,153 @@ fn capture_stderr_line(tail: &mut VecDeque<String>, raw: &[u8]) {
     tail.push_back(message);
 }
 
+/// What a child says, and what has been read of it and not dealt with yet.
+pub(super) struct Output {
+    /// What the last daemon had read and not dealt with comes first.
+    out: BufReader<Chain<std::io::Cursor<Vec<u8>>, ChildStdout>>,
+    err: BufReader<ChildStderr>,
+    /// The start of the line that is being read.
+    line: Vec<u8>,
+    discard_line: bool,
+    err_line: Vec<u8>,
+    /// The last stderr lines, attached to the exit failure. WHY: an omp that
+    /// refuses to start ("No default model selected", on a fresh phone with no
+    /// provider signed in) said so only on stderr, and the phone showed "The
+    /// agent stopped unexpectedly" with nothing to act on.
+    err_tail: VecDeque<String>,
+}
+
+/// [`Output`] without its pipes, on its way to the next daemon.
+#[cfg_attr(not(unix), allow(dead_code))]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(super) struct Heard {
+    /// Base64: a pipe can be left in the middle of a character.
+    unread: String,
+    discard_line: bool,
+    err_line: String,
+    err_tail: VecDeque<String>,
+}
+
+#[cfg(all(test, unix))]
+impl Heard {
+    pub(super) fn contains(&self, text: &str) -> bool {
+        let unread = STANDARD.decode(&self.unread).unwrap_or_default();
+        String::from_utf8_lossy(&unread).contains(text)
+    }
+}
+
+impl Output {
+    pub(super) fn new(stdout: ChildStdout, stderr: ChildStderr) -> Self {
+        Self {
+            out: BufReader::new(std::io::Cursor::new(Vec::new()).chain(stdout)),
+            err: BufReader::new(stderr),
+            line: Vec::new(),
+            discard_line: false,
+            err_line: Vec::new(),
+            err_tail: VecDeque::new(),
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Output {
+    pub(super) fn files(&self) -> (std::os::fd::RawFd, std::os::fd::RawFd) {
+        use std::os::fd::AsRawFd as _;
+        (
+            self.out.get_ref().get_ref().1.as_raw_fd(),
+            self.err.get_ref().as_raw_fd(),
+        )
+    }
+
+    pub(super) fn heard(&self) -> Heard {
+        let (before, _) = self.out.get_ref().get_ref();
+        let left = &before.get_ref()[before.position() as usize..];
+        let mut err_line = self.err_line.clone();
+        err_line.extend_from_slice(self.err.buffer());
+        Heard {
+            unread: STANDARD.encode([&self.line, self.out.buffer(), left].concat()),
+            discard_line: self.discard_line,
+            err_line: STANDARD.encode(err_line),
+            err_tail: self.err_tail.clone(),
+        }
+    }
+
+    pub(super) fn resume(
+        stdout: std::os::fd::OwnedFd,
+        stderr: std::os::fd::OwnedFd,
+        heard: Heard,
+    ) -> std::io::Result<Self> {
+        let decode = |text: &str| STANDARD.decode(text).map_err(std::io::Error::other);
+        let stdout = ChildStdout::from_std(stdout.into())?;
+        let before = std::io::Cursor::new(decode(&heard.unread)?);
+        Ok(Self {
+            out: BufReader::new(before.chain(stdout)),
+            err: BufReader::new(ChildStderr::from_std(stderr.into())?),
+            line: Vec::new(),
+            discard_line: heard.discard_line,
+            err_line: decode(&heard.err_line)?,
+            err_tail: heard.err_tail,
+        })
+    }
+}
+
+/// Have the monitor of `child` stop where it is and give up its output. `None`
+/// when the child has just exited.
+#[cfg(unix)]
+pub(super) async fn fall_silent(child: &Child) -> Option<Output> {
+    let (give, output) = tokio::sync::oneshot::channel();
+    *lock_poisoned(&child.silence) = Some(give);
+    if !child.alive.load(Ordering::SeqCst) {
+        lock_poisoned(&child.silence).take();
+    }
+    child.hush.notify_one();
+    output.await.ok()
+}
+
+/// Why nobody listens to a child any more.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum End {
+    Exited,
+    /// Its output went to whoever called [`fall_silent`].
+    Silenced,
+}
+
 pub(super) async fn monitor_loop(
     tx: broadcast::Sender<ChildEvent>,
     children: Arc<Mutex<HashMap<String, Arc<Child>>>>,
     child: Arc<Child>,
-    stdout: ChildStdout,
-    stderr: ChildStderr,
+    output: Output,
     ephemeral: Option<&dyn ephemeral::Lifecycle>,
-) {
-    let mut out = BufReader::new(stdout);
-    let mut err = BufReader::new(stderr);
+) -> End {
     // Caller-owned buffers keep partial lines across select iterations.
-    let mut out_buf: Vec<u8> = Vec::new();
-    let mut discard_line = false;
-    let mut err_buf: Vec<u8> = Vec::new();
+    let Output {
+        mut out,
+        mut err,
+        line: mut out_buf,
+        mut discard_line,
+        err_line: mut err_buf,
+        mut err_tail,
+    } = output;
     let mut out_open = true;
     let mut err_open = true;
-    // The last stderr lines, attached to the exit failure. WHY: an omp that
-    // refuses to start ("No default model selected", on a fresh phone with no
-    // provider signed in) said so only on stderr, and the phone showed "The
-    // agent stopped unexpectedly" with nothing to act on.
-    let mut err_tail: VecDeque<String> = VecDeque::new();
     while out_open || err_open {
         tokio::select! {
+            () = child.hush.notified() => {
+                let wanted = lock_poisoned(&child.silence).take();
+                if let Some(wanted) = wanted {
+                    let output = Output {
+                        out,
+                        err,
+                        line: out_buf,
+                        discard_line,
+                        err_line: err_buf,
+                        err_tail,
+                    };
+                    let _ = wanted.send(output);
+                    return End::Silenced;
+                }
+            }
             r = out.fill_buf(), if out_open => {
                 match r {
                     Ok(bytes) => {
@@ -311,9 +435,11 @@ pub(super) async fn monitor_loop(
         }
     };
     finish_child(&tx, &children, &child, &why, Exit::Unexpected);
+    // Only now: whoever asks for its output later sees that it is not alive.
+    lock_poisoned(&child.silence).take();
     if child.physical.is_some() {
         // The registered monitor adapter waits through durable ownership.
-        return;
+        return End::Exited;
     }
     // Reap the ephemeral zombie through its unchanged ownership lane.
     let proc = {
@@ -331,6 +457,7 @@ pub(super) async fn monitor_loop(
             Err(e) => warn!("child wait() failed: {e}"),
         }
     }
+    End::Exited
 }
 
 /// One stdout line: dispatch as response, rpc_chunk, ready, or session event.
@@ -1046,6 +1173,7 @@ mod tests {
     use super::*;
     use crate::omp::child::tests::stand_in_child;
     use std::process::Stdio;
+    use tokio::sync::oneshot;
 
     #[tokio::test]
     async fn explicit_rejection_is_not_a_transport_timeout() {
@@ -2303,7 +2431,7 @@ mod tests {
         let stderr = proc.stderr.take().expect("piped stderr");
         let child = stand_in_child();
         *lock_poisoned(&child.proc) = Some(proc);
-        monitor_loop(tx, children, child, stdout, stderr, None).await;
+        monitor_loop(tx, children, child, Output::new(stdout, stderr), None).await;
         let mut last = None;
         while let Ok(event) = rx.try_recv() {
             if let ChildEvent::Exited { message, .. } = event {
@@ -2341,8 +2469,7 @@ mod tests {
             manager.event_sender(),
             Arc::clone(&manager.children),
             Arc::clone(&child),
-            stdout,
-            stderr,
+            Output::new(stdout, stderr),
             None,
         )
         .await;
@@ -2389,14 +2516,13 @@ mod tests {
         tokio::pin!(rpc);
         // Admit the RPC before the monitor can finish the child.
         assert!(futures_util::poll!(&mut rpc).is_pending());
-        let (result, ()) = tokio::join!(
+        let (result, _) = tokio::join!(
             rpc,
             monitor_loop(
                 manager.event_sender(),
                 Arc::clone(&manager.children),
                 Arc::clone(&child),
-                stdout,
-                stderr,
+                Output::new(stdout, stderr),
                 None,
             )
         );

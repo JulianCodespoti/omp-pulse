@@ -37,19 +37,13 @@ website/dist/
 # must be installed, not committed (the registry copy is used unpatched).
 /mobile/node_modules/
 
-# Generated web client. `include_dir!` embeds public/ at COMPILE time, so this
-# directory must EXIST to build — but it is derived from web/src and every
-# deploy rewrites ~5 MB of content-hashed assets, which does not belong in
-# history. build.rs fails with the exact command to run when it is missing, so
-# a fresh clone gets an error rather than a daemon that silently 404s /app/.
+# Generated web client. `include_dir!` embeds public/app at COMPILE time, so it
+# must EXIST to build a release — but it is derived from web/src and every build
+# rewrites ~5 MB of content-hashed assets, which does not belong in history.
+# build.rs fails with the exact command to run when it is missing, so a fresh
+# clone gets an error rather than a daemon that silently 404s /app/.
 # No trailing slash: a worktree may link it to another checkout's build.
-/public/app
-
-# Downloadable APK + its manifest: rebuilt by scripts/deploy/pulse-deploy.sh on every
-# deploy and embedded from public/ at compile time. Same reasoning as
-# /public/app/ — derived, ~2.5 MB, does not belong in history.
-/public/app-release.apk
-/public/app-release.json
+/public
 
 # Agent and tooling scratch, not project source.
 /.tmp/

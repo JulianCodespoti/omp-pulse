@@ -26,6 +26,12 @@ const ARG_MAX_CHARS: usize = 256;
 /// bookkeeping and never across an `.await`.
 static RUNNING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
+/// Whether a plugin's action is running.
+#[cfg(unix)]
+pub(crate) fn action_running() -> bool {
+    !RUNNING.lock().unwrap_or_else(|p| p.into_inner()).is_empty()
+}
+
 /// The claim on "this plugin is running an action", released on drop so a
 /// cancelled request (client gone) frees it too.
 struct ActionSlot(String);

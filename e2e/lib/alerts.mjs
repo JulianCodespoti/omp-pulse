@@ -16,7 +16,7 @@ assert(token && tmp, 'run through e2e/with-test-daemon.sh');
 /** Everything of this daemon, apart from the harness's one. */
 export const home = path.join(tmp, 'alerts');
 export const at = (...parts) => path.join(home, ...parts);
-const binary = path.resolve(import.meta.dirname, '../../target/release/omp-pulse');
+export const binary = path.resolve(import.meta.dirname, '../../target/release/omp-pulse');
 export const headers = { Authorization: `Bearer ${token}` };
 const running = new Set();
 
@@ -47,11 +47,16 @@ async function freePort() {
 }
 
 export class Daemon {
+  /** @param {string} [program] a copy of the daemon to run, for a suite that replaces it */
+  constructor(program = binary) {
+    this.program = program;
+  }
+
   async start() {
     await mkdir(at('sessions'), { recursive: true });
     this.port ??= await freePort();
     this.base = `http://127.0.0.1:${this.port}`;
-    this.child = start(binary, [], {
+    this.child = start(this.program, [], {
       stdio: 'ignore',
       env: {
         ...process.env,

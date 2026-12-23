@@ -60,7 +60,7 @@ pub(in crate::server::http) async fn preview_create_file_session(
     let (Some(session), Some(path)) = (session, path) else {
         return err_status(StatusCode::BAD_REQUEST, "session and path required");
     };
-    let result = tokio::task::spawn_blocking(move || {
+    let result = crate::task::spawn_blocking(move || {
         let session = resolve_session_path(&state.cfg, &session)
             .ok_or((StatusCode::BAD_REQUEST, "invalid session path".to_string()))?;
         resolve_page(&session, &path)
@@ -268,7 +268,7 @@ pub(super) async fn serve(grant: FolderGrant, token: &str, rest: String, req: Re
         }
     };
     let prefix = format!("/p/{token}");
-    let result = tokio::task::spawn_blocking(move || read_file(&grant, &rest)).await;
+    let result = crate::task::spawn_blocking(move || read_file(&grant, &rest)).await;
     let (mime, body) = match result {
         Ok(Ok(found)) => found,
         Ok(Err((status, message))) => return err_status(status, &message),

@@ -87,6 +87,10 @@ use telemetry::*;
 
 pub use bootstrap::spawn_admin_warmup;
 pub use export::spawn_export_sweeper;
+#[cfg(unix)]
+pub use prompt::Unfinished;
+#[cfg(unix)]
+pub(crate) use prompt::{held_sends, sends_under_way};
 pub use telemetry::spawn_telemetry_sampler;
 
 const MAX_PROMPT_IMAGES: usize = 8;
@@ -147,13 +151,16 @@ pub struct AppState {
     /// a reason instead of a 404.
     pub asr: Arc<crate::server::asr::Asr>,
     /// The HTTPS origin a phone should use, when a tailscale serve front door
-    /// proxies this daemon. Resolved ONCE at startup, not per request: detection
+    /// proxies this daemon. Resolved ONCE, beside the startup, not per request: detection
     /// shells out to `tailscale serve status --json` (~50ms) and `/api/status` is
     /// polled on every session open. A plain-HTTP origin is not a secure context,
     /// so dictation, the service worker and Web Push are all dead there — the phone
     /// needs the real address to offer, and the app used to carry a HARDCODED
     /// tailnet URL that was wrong on every other machine.
-    pub https_origin: Option<String>,
+    pub https_origin: Arc<std::sync::OnceLock<String>>,
+    /// Where an update of the running daemon is asked for (src/swap.rs).
+    #[cfg(unix)]
+    pub swap: Arc<crate::swap::Desk>,
     /// Operator-approved, explicitly saved copies of remote conversation images.
     pub saved_images: Arc<crate::server::saved_images::SavedImages>,
 }
@@ -163,9 +170,8 @@ pub struct AppState {
 // serves stale-while-revalidate, and answers If-None-Match / ?since= with
 // 304 — see `index.rs` for the design and the measured numbers behind it.
 
-// Content fingerprint of the served app: the embedded app's digest from
-// `assets::build_id()` — the single source of truth for the stale-client
-// heartbeat, shared with `/api/version` (see `assets.rs`).
+// Content fingerprint of the served app: `assets::client_id()`, the single
+// source of truth for the stale-client heartbeat, shared with `/api/version`.
 //
 // WHY: the phone runs the app as a PWA, and a PWA page never re-executes until
 // it is closed and reopened — so a client can stay on hours-old JavaScript
@@ -174,6 +180,23 @@ pub struct AppState {
 // disk and invisible on the phone, which produced exactly the symptoms the
 // fixes were meant to remove. The fingerprint rides the WS heartbeat so a
 // stale client can notice and offer a reload.
+
+/// An update of the daemon waits for requests that change something.
+async fn note_change(
+    axum::extract::State(state): axum::extract::State<Arc<AppState>>,
+    request: axum::extract::Request,
+    next: middleware::Next,
+) -> Response {
+    #[cfg(unix)]
+    let _change = {
+        // Not for the request that asks for it.
+        let asks = request.uri().path().ends_with("/swap");
+        (!request.method().is_safe() && !asks).then(|| state.swap.change())
+    };
+    #[cfg(not(unix))]
+    let _ = state;
+    next.run(request).await
+}
 
 /// Tell what is kept per session file that a chat goes on in another one, before
 /// any phone asks for it there.
@@ -435,7 +458,7 @@ fn session_path_from_body(body: &Value) -> Option<&str> {
 /// which every socket and request scheduled on that worker waited. `None`
 /// only when the read panicked.
 async fn off_runtime<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-    tokio::task::spawn_blocking(read).await.ok()
+    crate::task::spawn_blocking(read).await.ok()
 }
 
 // --- Session authority -------------------------------------------------------
@@ -576,19 +599,15 @@ fn merge_turn(page: &mut Value, turn: TurnState) {
 
 // --- Static files ------------------------------------------------------------
 
-/// Serve a web-app resource from the embedded assets (or the developer's
-/// override directory when one is configured — see `assets::set_override_dir`).
+/// Serve a web-app resource. `assets::find` decides where it comes from, guards
+/// against traversal, and types it. Content-type is deliberately NOT decided
+/// here: only `assets` knows which file a request actually landed on, because
+/// "/app/" has no extension yet serves the page. Deriving the type from the
+/// request path labelled that `application/octet-stream`, which makes a browser
+/// download the page instead of rendering it.
 ///
-/// `assets::read` owns the override-vs-embedded decision, the traversal guard,
-/// and the content-type of whatever it resolved to. Content-type is
-/// deliberately NOT decided here: only `assets` knows which file a request
-/// actually landed on, because "/app/" has no extension yet serves
-/// `app/index.html`. Deriving the type from the request path labelled that
-/// `application/octet-stream`, which makes a browser download the page
-/// instead of rendering it.
-///
-/// This function keeps the cache policy. Shell entries (`/`, `/index.html`,
-/// `/sw.js`, `/manifest.webmanifest`) are `no-cache` — the PWA shell must
+/// This function keeps the cache policy. Shell entries (`/app/`, `/app/sw.js`,
+/// `/app/manifest.webmanifest`) are `no-cache` — the PWA shell must
 /// revalidate every load, and a cached service worker is exactly how stale
 /// UIs stay stale. Vite's `name-HASH.ext` assets (structurally detected via
 /// `assets::is_hashed_asset`) are `public, max-age=31536000, immutable`;
@@ -601,7 +620,7 @@ fn merge_turn(page: &mut Value, turn: TurnState) {
 /// The route's `CompressionLayer` leaves a response that already has
 /// `Content-Encoding` alone, so this replaces runtime gzip-6 (~85 ms of phone
 /// CPU per cold remote load) instead of stacking on it.
-fn serve_static(request_path: &str, accept_encoding: &str) -> Response {
+async fn serve_static(request_path: &str, accept_encoding: &str) -> Response {
     // A directory must be reached with its trailing slash, or the shell's
     // relative asset URLs resolve one level too high — see
     // `assets::needs_trailing_slash`. 308 keeps the method and is cacheable.
@@ -612,24 +631,22 @@ fn serve_static(request_path: &str, accept_encoding: &str) -> Response {
             .body(Body::empty())
             .unwrap_or_else(|_| not_found());
     }
-    if let Some((body, ctype, encoding)) = assets::read_precompressed(request_path, accept_encoding)
-    {
-        return Response::builder()
-            .status(StatusCode::OK)
-            .header("content-type", ctype)
-            .header("content-encoding", encoding.token())
-            .header("vary", "accept-encoding")
-            .header("cache-control", assets::cache_control(request_path))
-            .body(Body::from(body))
-            .unwrap_or_else(|_| not_found());
-    }
-    let Some((body, ctype)) = assets::read(request_path) else {
+    let Some(asset) = assets::find(request_path, accept_encoding) else {
         return not_found();
     };
-    Response::builder()
+    let mut response = Response::builder()
         .status(StatusCode::OK)
-        .header("content-type", ctype)
-        .header("cache-control", assets::cache_control(request_path))
+        .header("content-type", asset.content_type)
+        .header("cache-control", assets::cache_control(request_path));
+    if let Some(encoding) = asset.encoding {
+        response = response
+            .header("content-encoding", encoding.token())
+            .header("vary", "accept-encoding");
+    }
+    let Some(body) = asset.bytes().await else {
+        return not_found();
+    };
+    response
         .body(Body::from(body))
         .unwrap_or_else(|_| not_found())
 }
@@ -648,7 +665,7 @@ async fn static_file(headers: HeaderMap, Path(rel): Path<String>) -> Response {
         .get(header::ACCEPT_ENCODING)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    serve_static(&format!("/{rel}"), accept_encoding)
+    serve_static(&format!("/{rel}"), accept_encoding).await
 }
 
 // --- Router ------------------------------------------------------------------
@@ -658,7 +675,10 @@ async fn static_file(headers: HeaderMap, Path(rel): Path<String>) -> Response {
 /// The state is baked in at construction, so the returned router is
 /// `Router` with state applied (serve it directly with `axum::serve`).
 pub fn router(state: Arc<AppState>) -> Router {
-    let api = Router::new()
+    let api = Router::new();
+    #[cfg(unix)]
+    let api = api.route("/swap", get(swap_status).post(swap));
+    let api = api
         .route("/sessions", get(sessions))
         .route("/awaiting", get(awaiting))
         .route("/version", get(version))
@@ -816,6 +836,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth))
         // Outside authentication, so a refused device is recorded too.
         .route_layer(middleware::from_fn(observe_request))
+        .route_layer(middleware::from_fn_with_state(state.clone(), note_change))
         // Compress every /api/* response (measured: session listing 0.128x,
         // history page 0.0151x — docs/internals/performance.md F3). The layer sits on the api
         // router only, so the WS upgrade routes below never see it — a

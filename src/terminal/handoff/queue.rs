@@ -48,10 +48,37 @@ fn status_of(entry: &watch::Receiver<Progress>) -> Option<Progress> {
 }
 
 impl DesktopHandoffs {
+    /// The chats that open once their turn is over.
+    #[cfg(unix)]
+    pub(crate) fn waiting(&self) -> Vec<String> {
+        let requests = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let waiting = requests.iter().filter(|(_, entry)| pending(entry));
+        waiting.map(|(session, _)| session.clone()).collect()
+    }
+
+    /// Whether a chat is being opened on the computer, or closed there.
+    #[cfg(unix)]
+    pub(crate) fn opening(&self) -> bool {
+        super::SERIAL.try_lock().is_err()
+    }
+
     /// Report an in-flight or recently completed open without starting anything.
     pub(crate) fn status(&self, session: &str) -> Option<Progress> {
         let requests = self.0.lock().unwrap_or_else(|p| p.into_inner());
         status_of(requests.get(session)?)
+    }
+}
+
+/// Go on waiting for the chats that the last daemon was waiting for.
+#[cfg(unix)]
+pub fn wait_again(state: &Arc<AppState>, sessions: Vec<String>) {
+    for session in sessions {
+        if let Err(refusal) = enqueue(state, session) {
+            tracing::warn!(
+                reason = refusal.message,
+                "a chat will not open on the computer"
+            );
+        }
     }
 }
 
@@ -109,7 +136,7 @@ fn enqueue(state: &Arc<AppState>, session: String) -> Result<watch::Receiver<Pro
     requests.insert(session.clone(), rx.clone());
     drop(requests);
     let state = Arc::clone(state);
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         let result = move_when_idle(&state, &session, &tx).await;
         tx.send_replace(Progress::Finished(Instant::now(), result));
     });

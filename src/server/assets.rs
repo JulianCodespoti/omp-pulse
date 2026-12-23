@@ -1,119 +1,238 @@
-//! Embedded web app assets. `public/` is compiled into the
-//! binary with `include_dir!`, because the old build read it from the
-//! author's source checkout, which does not exist on anyone else's machine.
-//! A developer can override the embedded copy with a live directory (see
-//! [`set_override_dir`]) so UI iteration needs no rebuild.
+//! The web client and the Android app, as the daemon serves them.
+//!
+//! A release binary carries its client: `public/app` is compiled in, because the
+//! old build read it from the author's source checkout, which does not exist on
+//! anyone else's machine. A client published for exactly this daemon
+//! ([`published`]) is served from disk instead, so that a changed page costs its
+//! owner neither a compile nor a restart. A developer can put a live directory
+//! (`public_dir`) before both.
+
+mod published;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use axum::body::Bytes;
-use include_dir::{Dir, include_dir};
+use published::Published;
 
-/// The compiled-in web app (`public/` in the crate root).
-static PUBLIC: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/public");
+/// The client compiled into this binary.
+#[cfg(feature = "embedded-client")]
+mod embedded {
+    use include_dir::{Dir, include_dir};
 
-/// Developer override: serve from this directory instead of the embedded
-/// copy. `OnceLock` so the first write from any thread initialises it;
-/// `Mutex` so `read()` (any thread) and `set_override_dir` (startup) cannot
-/// race on the Option.
-static OVERRIDE: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+    static CLIENT: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/public/app");
+    pub const ID: Option<&str> = Some(env!("OMP_PULSE_CLIENT_ID"));
 
-fn override_dir() -> Option<PathBuf> {
-    OVERRIDE
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone()
-}
-
-/// Serve from this directory instead of the embedded copy (developer
-/// override). `None` restores the embedded copy. The daemon calls this once
-/// at startup with `cfg.public_dir`; http.rs never touches `public_dir`
-/// directly, it reads through [`read`].
-pub fn set_override_dir(dir: Option<PathBuf>) {
-    *OVERRIDE
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-        .unwrap_or_else(|p| p.into_inner()) = dir;
-}
-
-/// Candidate relative paths for a request, in precedence order: the path
-/// itself, then `index.html` inside it.
-///
-/// The second candidate is what lets a nested single-page app live in a
-/// subdirectory of the tree: `/app/` and `/app` both resolve to
-/// `app/index.html`. Without it the React client could only be served by a
-/// separate static server, and the one we had was an unsupervised Node process
-/// that was found dead while the APK pointed straight at it.
-fn candidates(rel: &str) -> [String; 2] {
-    let nested = format!("{}/index.html", rel.trim_end_matches('/'));
-    [rel.to_string(), nested]
-}
-
-/// Whether `request_path` names a directory that must be redirected to its
-/// trailing-slash form before it can be served.
-///
-/// This is not cosmetic. The embedded client is built with a RELATIVE base so
-/// one build works both at `https://…/app/` and at `file:///android_asset/…`.
-/// Relative URLs resolve against the document path, so at `/app` the shell
-/// asks for `/assets/index-HASH.js` — the ROOT tree, where the legacy client
-/// lives — and the page loads a shell whose bundle 404s. At `/app/` the same
-/// reference correctly resolves to `/app/assets/…`.
-pub fn needs_trailing_slash(request_path: &str) -> bool {
-    if request_path.ends_with('/') {
-        return false;
+    pub fn file(name: &str) -> Option<&'static [u8]> {
+        CLIENT.get_file(name).map(|file| file.contents())
     }
-    let Some(rel) = normalize(request_path) else {
-        return false;
+}
+#[cfg(not(feature = "embedded-client"))]
+mod embedded {
+    pub const ID: Option<&str> = None;
+
+    pub fn file(_name: &str) -> Option<&'static [u8]> {
+        None
+    }
+}
+
+/// Where this daemon's answers come from at the moment.
+struct Served {
+    /// Identity of the client, for phones to compare theirs with.
+    client_id: Arc<str>,
+    override_dir: Option<PathBuf>,
+    published: Published,
+}
+
+/// `None` until [`start`]: a command that serves nothing, or a test.
+static SERVED: RwLock<Option<Arc<Served>>> = RwLock::new(None);
+
+/// Keeps the watch on the published clients alive.
+static WATCH: Mutex<Option<notify::RecommendedWatcher>> = Mutex::new(None);
+
+fn served() -> Arc<Served> {
+    let current = SERVED.read().unwrap_or_else(|p| p.into_inner()).clone();
+    current.unwrap_or_else(|| Arc::new(Served::new(None, Published::default())))
+}
+
+/// Serve what is published under `state_dir`, now and whenever that changes;
+/// `changed` runs after each change. `override_dir` is the developer override.
+///
+/// Refuses when there is no client at all: such a daemon starts, looks healthy
+/// and answers 404 on the only page a phone opens.
+pub fn start(
+    state_dir: &Path,
+    override_dir: Option<PathBuf>,
+    changed: impl Fn() + Send + 'static,
+) -> Result<(), String> {
+    let root = published::root(state_dir);
+    std::fs::create_dir_all(&root).map_err(|e| format!("cannot create {}: {e}", root.display()))?;
+    let reload = {
+        let (root, override_dir) = (root.clone(), override_dir.clone());
+        move || {
+            // Held while reading (a few directory listings, once per publish), so
+            // that two changes at once cannot end with the older one.
+            let mut current = SERVED.write().unwrap_or_else(|p| p.into_inner());
+            let now = Served::new(override_dir.clone(), Published::load(&root, DAEMON_ID));
+            let id = Arc::clone(&now.client_id);
+            *current = Some(Arc::new(now));
+            id
+        }
     };
-    // Only redirect when the bare path is NOT itself a file: a real file must
-    // always win, or "/sw.js" would bounce to "/sw.js/".
-    PUBLIC.get_file(&rel).is_none() && PUBLIC.get_file(format!("{rel}/index.html")).is_some()
+    // Watched before the first look, so that nothing published in between is missed.
+    let watcher = published::watch(&root, DAEMON_ID, {
+        let reload = reload.clone();
+        move || {
+            let client = reload();
+            tracing::info!(%client, "the published web client or Android app changed");
+            changed();
+        }
+    });
+    match watcher {
+        Ok(watcher) => *WATCH.lock().unwrap_or_else(|p| p.into_inner()) = Some(watcher),
+        Err(error) => tracing::warn!(
+            %error, path = %root.display(),
+            "cannot watch for published web clients; one published now is served after a restart"
+        ),
+    }
+    reload();
+    let found = served();
+    if embedded::ID.is_none() && found.published.client.is_none() && override_dir.is_none() {
+        return Err(format!(
+            "this build carries no web client, and none is published for it: {} does not name \
+             one. Deploy with scripts/deploy/pulse-deploy.sh, which publishes it, or build with \
+             `cargo build --release`, which embeds it.",
+            published::pointer(&root, DAEMON_ID).display()
+        ));
+    }
+    Ok(())
 }
 
-/// Bytes and content-type for an embedded web-app path ("/app/",
-/// "/app/sw.js", "/app/assets/index-HASH.js"). Leading slashes are optional.
-/// A directory ("/app/") maps to the `index.html` within it. There is no
-/// root client anymore: "/" has no file and returns `None` (the daemon
-/// redirects it to `/app/` at the router). Returns `None` for missing files
-/// and anything that would escape the tree (`..` components).
-pub fn lookup(request_path: &str) -> Option<(&'static [u8], &'static str)> {
-    let rel = normalize(request_path)?;
-    for candidate in candidates(&rel) {
-        if let Some(file) = PUBLIC.get_file(&candidate) {
-            return Some((file.contents(), content_type(&candidate)));
+/// The bytes of an [`Asset`]: in the binary, or in a file.
+#[derive(Debug, PartialEq)]
+enum Source {
+    Embedded(&'static [u8]),
+    File(PathBuf),
+}
+
+/// What answers a request for a path.
+#[derive(Debug, PartialEq)]
+pub struct Asset {
+    pub content_type: &'static str,
+    /// The coding `source` is stored in, `None` for the file as it is.
+    pub encoding: Option<Encoding>,
+    source: Source,
+}
+
+impl Asset {
+    /// `None` when the file has gone since it was found.
+    pub async fn bytes(self) -> Option<Bytes> {
+        match self.source {
+            Source::Embedded(bytes) => Some(Bytes::from_static(bytes)),
+            Source::File(path) => tokio::fs::read(path).await.ok().map(Bytes::from),
         }
     }
-    None
 }
 
-/// Read through the override when one is set; otherwise the embedded bytes.
-/// A file missing from the override falls back to the embedded copy, so a
-/// developer can iterate on a single file without copying the whole app.
-pub fn read(request_path: &str) -> Option<(Bytes, &'static str)> {
-    let rel = normalize(request_path)?;
-    let dir = override_dir();
-    // Resolve each candidate fully (override, then embedded) before trying the
-    // next, so an exact file always wins over a directory's index.
-    for candidate in candidates(&rel) {
-        if let Some(dir) = dir.as_ref()
-            && let Some(bytes) = read_from_dir(dir, &candidate)
+/// The asset for a web path (`/app/`, `/app/sw.js`, `/app/assets/index-HASH.js`,
+/// `/app-release.apk`), in the best stored coding that `accept_encoding` admits.
+/// `None` for a missing file and for anything that would escape the tree. There
+/// is no root client: `/` has no file (the router redirects it to `/app/`).
+pub fn find(request_path: &str, accept_encoding: &str) -> Option<Asset> {
+    served().find(request_path, accept_encoding)
+}
+
+impl Served {
+    fn new(override_dir: Option<PathBuf>, published: Published) -> Self {
+        let client_id = match &published.client {
+            Some(client) => client.id.as_str(),
+            // What an unstamped build calls itself, and so does a page from one.
+            None => embedded::ID.unwrap_or("dev"),
+        };
+        Self {
+            client_id: client_id.into(),
+            override_dir,
+            published,
+        }
+    }
+
+    fn find(&self, request_path: &str, accept_encoding: &str) -> Option<Asset> {
+        let rel = match normalize(request_path)? {
+            "app" | "app/" => "app/index.html",
+            rel => rel,
+        };
+        // Live files, which no stored coding describes. One that the override
+        // does not have comes from the client, so that a developer can iterate
+        // on a single file without copying the whole app.
+        if let Some(dir) = &self.override_dir
+            && let Some(file) = file_in_dir(dir, rel)
         {
-            return Some((Bytes::from(bytes), content_type(&candidate)));
+            return Some(Asset {
+                content_type: content_type(rel),
+                encoding: None,
+                source: Source::File(file),
+            });
         }
-        if let Some(file) = PUBLIC.get_file(&candidate) {
-            return Some((
-                Bytes::from_static(file.contents()),
-                content_type(&candidate),
-            ));
-        }
+        let Some(name) = rel.strip_prefix("app/") else {
+            return pick(rel, "", |file| self.published.apk_file(file));
+        };
+        let embedded = |file: &str| embedded::file(file).map(Source::Embedded);
+        let current = match &self.published.client {
+            Some(client) => pick(name, accept_encoding, |file| client.file(file)),
+            None => pick(name, accept_encoding, embedded),
+        };
+        // A page keeps loading its lazy chunks for as long as it stays open, and
+        // those names went with the client that replaced it. A service worker has
+        // them all stored; a page without one (plain http, private browsing, a
+        // cache Android cleared) lost every screen it had not opened yet.
+        current.or_else(|| {
+            is_hashed_asset(name).then_some(())?;
+            pick(name, accept_encoding, |file| {
+                self.published.retired_file(file).or_else(|| embedded(file))
+            })
+        })
     }
-    None
+}
+
+/// `name` from one place, preferring a coding the web build stored beside it.
+fn pick(
+    name: &str,
+    accept_encoding: &str,
+    place: impl Fn(&str) -> Option<Source>,
+) -> Option<Asset> {
+    let plain = place(name)?;
+    let stored = accepted_codings(accept_encoding)
+        .into_iter()
+        .flatten()
+        .find_map(|encoding| {
+            let file = place(&format!("{name}.{}", encoding.suffix()))?;
+            Some((file, encoding))
+        });
+    let (source, encoding) = match stored {
+        Some((source, encoding)) => (source, Some(encoding)),
+        None => (plain, None),
+    };
+    Some(Asset {
+        content_type: content_type(name),
+        encoding,
+        source,
+    })
+}
+
+/// Whether `request_path` is the client's page without its trailing slash, which
+/// must be redirected before it can be served.
+///
+/// This is not cosmetic. The client is built with a RELATIVE base so one build
+/// works both at `https://…/app/` and at `file:///android_asset/…`. Relative URLs
+/// resolve against the document path, so at `/app` the shell asks for
+/// `/assets/index-HASH.js`, which does not exist, and the page stays empty.
+pub fn needs_trailing_slash(request_path: &str) -> bool {
+    normalize(request_path) == Some("app")
 }
 
 /// A content coding the web build stored beside each text asset
-/// (`web/vite.config.ts` `precompressOutput`: `<file>.br`, `<file>.gz`).
+/// (`web/build/precompress.ts`: `<file>.br`, `<file>.gz`). Brotli is ~16% smaller
+/// than gzip here, and browsers only offer it over HTTPS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Encoding {
     Br,
@@ -135,35 +254,6 @@ impl Encoding {
             Encoding::Gzip => "gz",
         }
     }
-}
-
-/// Precompressed bytes, content-type and coding for an embedded path, when
-/// the request's `Accept-Encoding` admits a stored sidecar. Brotli first
-/// (~16% smaller than gzip-9 here; browsers only offer it over HTTPS), then
-/// gzip. `None` means "serve [`read`]'s identity bytes": no acceptable coding,
-/// no sidecar (small or binary files), or a developer override directory,
-/// whose live files the embedded sidecars no longer describe.
-pub fn read_precompressed(
-    request_path: &str,
-    accept_encoding: &str,
-) -> Option<(Bytes, &'static str, Encoding)> {
-    if override_dir().is_some() {
-        return None;
-    }
-    let accepted = accepted_codings(accept_encoding);
-    let rel = normalize(request_path)?;
-    // Same precedence as `read`: the first candidate that exists decides.
-    let candidate = candidates(&rel)
-        .into_iter()
-        .find(|c| PUBLIC.get_file(c).is_some())?;
-    accepted.into_iter().flatten().find_map(|encoding| {
-        let file = PUBLIC.get_file(format!("{candidate}.{}", encoding.suffix()))?;
-        Some((
-            Bytes::from_static(file.contents()),
-            content_type(&candidate),
-            encoding,
-        ))
-    })
 }
 
 /// The stored codings an `Accept-Encoding` value admits, in preference order.
@@ -193,7 +283,7 @@ fn accepted_codings(header: &str) -> [Option<Encoding>; 2] {
     [br.then_some(Encoding::Br), gzip.then_some(Encoding::Gzip)]
 }
 
-/// MIME type for an embedded asset, by extension.
+/// MIME type for an asset, by extension.
 fn content_type(rel: &str) -> &'static str {
     let ext = Path::new(rel)
         .extension()
@@ -216,8 +306,9 @@ fn content_type(rel: &str) -> &'static str {
     }
 }
 
-/// Release identity and compatibility metadata stamped by the canonical build.
-pub const RELEASE_ID: &str = env!("OMP_PULSE_RELEASE_ID");
+/// Identity of the daemon itself: a fingerprint of what it is compiled from
+/// (`build.rs`). It says nothing about the client, which has its own.
+pub const DAEMON_ID: &str = env!("OMP_PULSE_DAEMON_ID");
 /// Protocol metadata read from the repository-root `protocol-version.json` by
 /// `build.rs`. Compile-time `u32` constants, one source, no runtime parsing.
 pub const PROTOCOL_VERSION: u32 = protocol_value(env!("OMP_PULSE_PROTOCOL_VERSION"));
@@ -235,9 +326,18 @@ pub const CAPABILITIES: &[&str] = &[
     "explicitUpdates",
 ];
 
-/// Immutable release identity shared by the web client, daemon, and native shell.
-pub fn build_id() -> &'static str {
-    RELEASE_ID
+/// Identity of the web client being served, which is what a phone compares its
+/// own with. It changes while the daemon runs, when another client is published.
+pub fn client_id() -> Arc<str> {
+    Arc::clone(&served().client_id)
+}
+
+/// The client this daemon would serve with this state directory, for a command
+/// that does not serve: `None` when it carries none and none is published for it.
+pub fn client_for(state_dir: &Path) -> Option<String> {
+    let published = Published::load(&published::root(state_dir), DAEMON_ID);
+    let published = published.client.map(|client| client.id);
+    published.or_else(|| embedded::ID.map(str::to_owned))
 }
 
 /// Read one validated protocol number injected by `build.rs`. The value is a
@@ -257,25 +357,13 @@ const fn protocol_value(value: &str) -> u32 {
     number
 }
 
-/// Normalize a request path to a relative path inside the tree: strip
-/// leading slashes, default "/" to "index.html", reject traversal.
-/// `None` on reject. Splits on both separators so a Windows-style backslash
-/// cannot smuggle `..` past the guard.
-fn normalize(request_path: &str) -> Option<String> {
-    let trimmed = request_path
-        .trim_start_matches('/')
-        .trim_start_matches('\\');
-    let rel = if trimmed.is_empty() {
-        "index.html"
-    } else {
-        trimmed
-    };
-    for comp in rel.split(['/', '\\']) {
-        if comp == ".." {
-            return None;
-        }
-    }
-    Some(rel.to_string())
+/// The request path without its leading slashes; `None` for one that climbs out
+/// of the tree. Splits on both separators so a Windows-style backslash cannot
+/// smuggle `..` past the guard.
+fn normalize(request_path: &str) -> Option<&str> {
+    let rel = request_path.trim_start_matches(['/', '\\']);
+    let climbs = rel.split(['/', '\\']).any(|part| part == "..");
+    (!rel.is_empty() && !climbs).then_some(rel)
 }
 
 /// Whether `request_path` is a Vite content-hashed asset (`name-HASH.ext`).
@@ -288,40 +376,21 @@ fn normalize(request_path: &str) -> Option<String> {
 /// Anything that does not positively match is NOT hashed, so it gets `no-cache`
 /// — erring toward `no-cache` prevents a stale shell from sticking.
 pub fn is_hashed_asset(request_path: &str) -> bool {
-    // basename after last slash — "/assets/index-TkH_5bb3.js" -> "index-TkH_5bb3.js"
     let name = request_path.rsplit('/').next().unwrap_or("");
-    if name.is_empty() {
+    let name = name.strip_suffix(".map").unwrap_or(name);
+    let Some((stem, _extension)) = name.rsplit_once('.') else {
         return false;
-    }
-    // Strip outer `.map` for `*.js.map` / `*.css.map` — the hash is before `.js`,
-    // e.g. "abap-BF8NL95m.js.map" -> "abap-BF8NL95m.js".
-    let effective = name.strip_suffix(".map").unwrap_or(name);
-    let dot = match effective.rfind('.') {
-        Some(p) => p,
-        None => return false,
     };
-    let stem = &effective[..dot];
-    if stem.len() < 9 {
+    // As bytes: the path can be anything a client asked for, and slicing a
+    // string inside a multi-byte character panics.
+    let Some((name, hash)) = stem.as_bytes().split_last_chunk::<8>() else {
         return false;
-    }
-    let hash = &stem[stem.len() - 8..];
-    let sep = &stem[stem.len() - 9..stem.len() - 8];
-    if sep != "-" {
-        return false;
-    }
-    // Every hash char must be base64url.
-    if !hash
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        return false;
-    }
-    // Require a name before the separator — `stem.len() >= 9` already guarantees
-    // at least one char, but be explicit that "-HASH" alone is not an asset.
-    !stem[..stem.len() - 9].is_empty()
+    };
+    let base64url = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');
+    name.len() > 1 && name.ends_with(b"-") && hash.iter().all(base64url)
 }
 
-/// Cache-Control for an embedded UI path (web-path form: "/", "/sw.js",
+/// Cache-Control for a client path (web-path form: "/", "/sw.js",
 /// "/assets/index-TkH_5bb3.js"). Shell entries that must revalidate every load
 /// are `no-cache` so a deploy is picked up; content-hashed Vite assets are
 /// `public, max-age=31536000, immutable`. Anything unrecognised is `no-cache`
@@ -329,7 +398,7 @@ pub fn is_hashed_asset(request_path: &str) -> bool {
 /// toward `no-cache`.
 pub fn cache_control(request_path: &str) -> &'static str {
     // Shell — must revalidate. Be tolerant of missing leading slash because
-    // `lookup`/`read` accept both forms.
+    // `find` accepts both forms.
     match request_path {
         "/app/"
         | "app/"
@@ -348,148 +417,14 @@ pub fn cache_control(request_path: &str) -> &'static str {
     }
 }
 
-/// Read a file from the override directory, refusing anything that would
-/// escape it. Symlink-safe: both sides are canonicalized and the target must
-/// stay under the base.
-fn read_from_dir(dir: &Path, rel: &str) -> Option<Vec<u8>> {
+/// A file of the override directory, refusing anything that would escape it.
+/// Symlink-safe: both sides are canonicalized and the target must stay under the
+/// base.
+fn file_in_dir(dir: &Path, rel: &str) -> Option<PathBuf> {
     let base = dir.canonicalize().ok()?;
-    let target = base.join(rel);
-    let real = target.canonicalize().ok()?;
-    if real != base && !real.starts_with(&base) {
-        return None;
-    }
-    std::fs::read(&real).ok()
+    let real = base.join(rel).canonicalize().ok()?;
+    (real.starts_with(&base) && real.is_file()).then_some(real)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::{Mutex, MutexGuard};
-
-    static OVERRIDE_LOCK: Mutex<()> = Mutex::new(());
-    fn lock_override() -> MutexGuard<'static, ()> {
-        OVERRIDE_LOCK.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    #[test]
-    fn capabilities_advertise_complete_receipt_session_binding_v1() {
-        assert!(CAPABILITIES.contains(&"commandReceipts"));
-        assert!(CAPABILITIES.contains(&"receipt-session-binding-v1"));
-        assert_eq!(
-            CAPABILITIES
-                .iter()
-                .filter(|value| **value == "receipt-session-binding-v1")
-                .count(),
-            1
-        );
-    }
-
-    #[test]
-    fn lookup_serves_index_and_known_types() {
-        // The React client is the only shell: root paths ("/", "/sw.js",
-        // "/vendor/…") resolve to nothing — "/" redirects to "/app/" at the
-        // router.
-        assert!(lookup("/").is_none());
-        assert!(lookup("").is_none());
-        let (bytes, ctype) = lookup("/app/").unwrap();
-        assert_eq!(ctype, "text/html");
-        let text = String::from_utf8_lossy(bytes);
-        assert!(text.contains("<html"), "app shell must embed the real app");
-        assert!(bytes.len() > 1000);
-        assert_eq!(lookup("/app/sw.js").unwrap().1, "text/javascript");
-        // No leading slash is fine (the axum wildcard passes rel without it).
-        assert_eq!(lookup("app/sw.js").unwrap().1, "text/javascript");
-        assert_eq!(
-            lookup("/app/manifest.webmanifest").unwrap().1,
-            "application/manifest+json"
-        );
-        assert_eq!(lookup("/app/icon-192.png").unwrap().1, "image/png");
-        assert_eq!(lookup("/app/icon.svg").unwrap().1, "image/svg+xml");
-    }
-
-    #[test]
-    fn lookup_resolves_a_directory_to_its_index() {
-        // The React client is embedded at `public/app/`, and the daemon serves
-        // it so the phone has a URL that is up whenever the daemon is. Before
-        // this, a nested app needed a separate static server; the one we had
-        // was an unsupervised Node process, and it was found dead while the
-        // Android APK pointed straight at it.
-        for path in ["/app/", "/app"] {
-            let (bytes, ctype) = lookup(path).unwrap_or_else(|| panic!("{path} must resolve"));
-            assert_eq!(ctype, "text/html", "{path} must be typed as HTML");
-            let text = String::from_utf8_lossy(bytes);
-            assert!(text.contains("<html"), "{path} must serve the app shell");
-        }
-        // An exact file still wins over the directory-index fallback.
-        assert_eq!(lookup("/app/sw.js").unwrap().1, "text/javascript");
-    }
-
-    #[test]
-    fn lookup_rejects_traversal_and_missing() {
-        assert!(lookup("/../etc/passwd").is_none());
-        assert!(lookup("..").is_none());
-        assert!(lookup("../../etc/passwd").is_none());
-        assert!(lookup("/nope.js").is_none());
-        // "" and "/" mean the (removed) root index: both miss now.
-        assert!(lookup("").is_none());
-        assert!(lookup("/").is_none());
-    }
-
-    #[test]
-    fn override_dir_takes_precedence_and_falls_back() {
-        let _g = lock_override();
-        let dir =
-            std::env::temp_dir().join(format!("omp-pulse-assets-override-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        // The override mirrors the tree: app shell files live under `app/`.
-        std::fs::create_dir_all(dir.join("app")).unwrap();
-        std::fs::write(dir.join("app").join("sw.js"), b"console.log('dev');").unwrap();
-
-        set_override_dir(Some(dir.clone()));
-        let (bytes, ctype) = read("/app/sw.js").unwrap();
-        assert_eq!(bytes.as_ref(), &b"console.log('dev');"[..]);
-        assert_eq!(ctype, "text/javascript");
-        // Missing in the override -> embedded fallback.
-        let (bytes, _) = read("/app/icon.svg").unwrap();
-        assert!(!bytes.is_empty());
-        // Traversal is refused at normalize() before the override is touched.
-        assert!(read("/../etc/passwd").is_none());
-
-        set_override_dir(None);
-        let (bytes, _) = read("/app/sw.js").unwrap();
-        assert_ne!(bytes.as_ref(), &b"console.log('dev');"[..]);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn accept_encoding_prefers_brotli_and_honours_refusals() {
-        use Encoding::{Br, Gzip};
-        // Chrome over HTTPS, and over plain http (no br).
-        assert_eq!(
-            accepted_codings("gzip, deflate, br, zstd"),
-            [Some(Br), Some(Gzip)]
-        );
-        assert_eq!(accepted_codings("gzip, deflate"), [None, Some(Gzip)]);
-        assert_eq!(accepted_codings("BR;q=0.5"), [Some(Br), None]);
-        assert_eq!(accepted_codings("br;q=0, gzip"), [None, Some(Gzip)]);
-        assert_eq!(accepted_codings("gzip; q=0.0"), [None, None]);
-        // Loopback requests reach the handler with the header stripped.
-        assert_eq!(accepted_codings(""), [None, None]);
-        assert_eq!(accepted_codings("identity, *"), [None, None]);
-    }
-
-    #[test]
-    fn an_override_dir_is_always_served_identity() {
-        let _g = lock_override();
-        let dir =
-            std::env::temp_dir().join(format!("omp-pulse-assets-precomp-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        set_override_dir(Some(dir.clone()));
-        // The embedded sidecars describe the embedded file, not the live one.
-        assert!(read_precompressed("/app/", "br, gzip").is_none());
-        set_override_dir(None);
-        assert!(read_precompressed("/nope.js", "br, gzip").is_none());
-        assert!(read_precompressed("/../etc/passwd", "gzip").is_none());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+mod tests;

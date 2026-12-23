@@ -243,6 +243,12 @@ impl ChildManager {
         any_busy(&self.work_children, now_ms()) || self.extra_work.load(Ordering::SeqCst) > 0
     }
 
+    /// Dictation, which runs in a process of its own.
+    #[cfg(unix)]
+    pub fn other_work(&self) -> bool {
+        self.extra_work.load(Ordering::SeqCst) > 0
+    }
+
     /// Keep CPU work outside an OMP child (ASR) awake until its scope ends.
     pub fn track_work(&self) -> BusyWork {
         BusyWork::new(Arc::clone(&self.extra_work), Arc::clone(&self.busy_wake))

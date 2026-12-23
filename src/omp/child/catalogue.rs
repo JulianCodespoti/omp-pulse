@@ -665,13 +665,14 @@ mod tests {
             next_id: AtomicU64::new(0),
             next_source_id: AtomicU64::new(1),
             shutting_down: AtomicBool::new(false),
+            handing_over: AtomicBool::new(false),
             viewers: std::sync::OnceLock::new(),
             work_children: Arc::new(Mutex::new(Vec::new())),
             extra_work: Arc::new(AtomicUsize::new(0)),
             busy_wake: Arc::new(Notify::new()),
             busy_rx: tokio::sync::watch::channel(BusyState::default()).1,
             child_added: Notify::new(),
-            director_token: String::new(),
+            director_token: Mutex::default(),
             director_loopback: std::sync::OnceLock::new(),
         };
         let child = super::super::tests::stand_in_child();

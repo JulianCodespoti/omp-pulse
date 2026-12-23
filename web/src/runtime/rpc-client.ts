@@ -1904,8 +1904,7 @@ export class DaemonApi {
   }
 
   // ── Version ──────────────────────────────────────────────────────────
-  // GET /api/version  src/server/http.rs:2760 .route("/version", get(version))
-  //               handler src/server/http.rs:2352 ok(json!({ "ok": true, "version": assets::build_id() }))
+  // GET /api/version  src/server/http/status.rs `version`
   // Exposed for completeness; not in the minimal contract but harmless.
 
   // ── VAPID / Push ─────────────────────────────────────────────────────

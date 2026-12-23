@@ -13,17 +13,43 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
-/// Compare the loaded client with the same release identity served on both
-/// socket heartbeats. Git labels alone cannot distinguish dirty builds.
+/// `releaseId` is the web client being served: a phone compares the one it runs
+/// with it, here and on both socket heartbeats. `daemonId` is this program.
 pub(super) async fn version() -> Response {
+    let client_id = assets::client_id();
     ok(json!({
         "ok": true,
-        "version": assets::build_id(),
-        "releaseId": assets::build_id(),
-        "build": assets::build_id(),
+        "version": client_id,
+        "releaseId": client_id,
+        "build": client_id,
+        "daemonId": assets::DAEMON_ID,
         "protocolVersion": assets::PROTOCOL_VERSION,
         "minClientProtocolVersion": assets::MIN_CLIENT_PROTOCOL_VERSION,
         "capabilities": assets::CAPABILITIES,
+    }))
+}
+
+/// Change over to the build that is installed where this one was, with every
+/// agent left running (src/swap.rs). Answers once that build has said that it can
+/// take over; `GET` says what the change is waiting for, or why it failed.
+#[cfg(unix)]
+pub(super) async fn swap(State(state): State<Arc<AppState>>) -> Response {
+    match crate::swap::check(&state).await {
+        Ok(()) => {
+            state.swap.ask();
+            json_response(StatusCode::ACCEPTED, json!({ "ok": true }))
+        }
+        Err(error) => err_status(StatusCode::CONFLICT, &error),
+    }
+}
+
+#[cfg(unix)]
+pub(super) async fn swap_status(State(state): State<Arc<AppState>>) -> Response {
+    ok(json!({
+        "ok": true,
+        "swap": state.swap.status(),
+        // Another one after every change, also to the same build.
+        "daemonInstanceId": state.session_states.daemon_instance_id(),
     }))
 }
 
@@ -87,7 +113,8 @@ pub(super) async fn health(
         "ok": true,
         "observedAt": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
             .map(|elapsed| elapsed.as_millis() as u64).unwrap_or(0),
-        "releaseId": assets::build_id(),
+        "releaseId": assets::client_id(),
+        "daemonId": assets::DAEMON_ID,
         "protocolVersion": assets::PROTOCOL_VERSION,
         "minClientProtocolVersion": assets::MIN_CLIENT_PROTOCOL_VERSION,
         "credentials": {
@@ -105,7 +132,7 @@ pub(super) async fn health(
 /// unreadable or schema-drifted database is intentionally indistinguishable
 /// from an empty history so opening the picker can never break the daemon.
 pub(super) async fn model_usage(State(state): State<Arc<AppState>>) -> Response {
-    let models = tokio::task::spawn_blocking(move || {
+    let models = crate::task::spawn_blocking(move || {
         crate::sessions::model_usage::recent_model_keys(
             &state.cfg.sessions_root,
             state.cfg.paths.omp_sessions_root.as_deref().ok(),
@@ -161,7 +188,7 @@ struct CachedOrigin {
 fn resolved_https_origin(state: &Arc<AppState>) -> Option<String> {
     use std::sync::{LazyLock, Mutex};
     static CACHE: LazyLock<Mutex<Option<CachedOrigin>>> = LazyLock::new(|| Mutex::new(None));
-    if let Some(ref origin) = state.https_origin {
+    if let Some(origin) = state.https_origin.get() {
         return Some(origin.clone());
     }
     let mut guard = CACHE.lock().unwrap_or_else(|p| p.into_inner());
@@ -193,7 +220,7 @@ fn resolved_https_origin(state: &Arc<AppState>) -> Option<String> {
 
 #[cfg(test)]
 fn resolved_https_origin(state: &Arc<AppState>) -> Option<String> {
-    state.https_origin.clone()
+    state.https_origin.get().cloned()
 }
 
 /// The full `/api/status` body. Shared verbatim by `GET /api/diagnostics`
@@ -204,8 +231,8 @@ fn status_json(state: &Arc<AppState>) -> Value {
     json!({
         "ok": true,
         "version": env!("CARGO_PKG_VERSION"),
-        "buildId": assets::build_id(),
-        "releaseId": assets::build_id(),
+        "releaseId": assets::client_id(),
+        "daemonId": assets::DAEMON_ID,
         "protocolVersion": assets::PROTOCOL_VERSION,
         "minClientProtocolVersion": assets::MIN_CLIENT_PROTOCOL_VERSION,
         "platform": {
@@ -246,10 +273,9 @@ fn status_json(state: &Arc<AppState>) -> Value {
             "streaming": !busy_children.is_empty(),
         },
         // What a restart of THIS process would kill: sessions whose daemon
-        // child is mid-turn or on a voice call. `scripts/deploy/pulse-restart.sh` waits on this. The old
-        // listing-based check also counted desktop-bridged turns, which run in
-        // their own process and survive a restart, so a long laptop turn held
-        // every deploy hostage until it timed out.
+        // child is mid-turn or on a voice call. `omp-pulse service restart`
+        // looks here. Not desktop-bridged turns, which run in their own
+        // process and survive one.
         "busyChildren": busy_children,
         // Any daemon child with work the CPU must stay awake for: a turn, an
         // accepted prompt, background jobs or subagents, a side question, a

@@ -506,16 +506,12 @@ async fn a_full_pool_holds_the_send_instead_of_failing_it() {
         let (children, ledger, session) =
             (Arc::clone(&children), Arc::clone(&ledger), session.clone());
         async move {
-            dispatch_child_prompt(
-                &children,
-                &ledger,
-                "held-id",
-                &Chat::row(&session),
-                "hi",
-                &[],
+            let sending = Sending::new(
+                [&session, &session, "held-id", "hi"],
+                Vec::new(),
                 crate::omp::child::PromptDelivery::Steer,
-            )
-            .await
+            );
+            dispatch_child_prompt(&children, &ledger, &Chat::row(&session), &sending).await
         }
     });
     let mut held = None;

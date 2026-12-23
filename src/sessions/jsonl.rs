@@ -164,7 +164,7 @@ pub struct SessionMetadata {
 }
 
 /// The pending approval a session file records, without its command or reason.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingToolApproval {
     pub tool_call_id: String,

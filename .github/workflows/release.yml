@@ -7,9 +7,8 @@
 # and `release.sh --publish` makes the release public once SHA256SUMS lists
 # every archive and the APK. See docs/contributing/releasing.md.
 #
-# One web build feeds every target: build.rs embeds public/app and asserts
-# that OMP_PULSE_RELEASE_ID matches the release-id file inside it, so all
-# archives (and the APK, built from the same clean tag) share one release ID.
+# One web build feeds every target: build.rs embeds public/app, so all archives
+# (and the APK, built from the same clean tag) serve the same web client.
 name: Release
 
 on:
@@ -37,7 +36,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
-      release-id: ${{ steps.id.outputs.release-id }}
       targets: ${{ steps.targets.outputs.targets }}
     steps:
       - uses: actions/checkout@v7
@@ -47,9 +45,6 @@ jobs:
         run: |
           version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
           [ "v$version" = "$TAG" ] || { echo "::error::tag $TAG but Cargo.toml says $version"; exit 1; }
-      # Before anything writes into the tree: the ID fingerprints its state.
-      - id: id
-        run: echo "release-id=$(scripts/release/release-id.sh)" >> "$GITHUB_OUTPUT"
       - id: targets
         run: echo "targets=$(jq -c . scripts/release/targets.json)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v7
@@ -60,10 +55,10 @@ jobs:
       # The web build writes the licence notices, which needs `cargo metadata`.
       - uses: dtolnay/rust-toolchain@stable
       - name: Build
-        env:
-          VITE_RELEASE_ID: ${{ steps.id.outputs.release-id }}
         run: |
           npm ci --prefix web --no-audit --no-fund
+          VITE_RELEASE_ID="$(scripts/release/release-id.sh client)"
+          export VITE_RELEASE_ID
           cd web && npx vite build --base=./ --outDir ../public/app --emptyOutDir --sourcemap false
       - uses: actions/upload-artifact@v7
         with:
@@ -111,8 +106,6 @@ jobs:
           triple="${TARGET//-/_}"
           echo "CARGO_TARGET_${triple^^}_RUSTFLAGS=-C target-feature=+crt-static" >> "$GITHUB_ENV"
       - name: Build
-        env:
-          OMP_PULSE_RELEASE_ID: ${{ needs.web.outputs.release-id }}
         run: cargo build --release --locked --target "$TARGET"
       # x86_64-apple-darwin is cross-built on Apple silicon; it is not run.
       - name: Smoke

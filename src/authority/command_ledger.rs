@@ -9,7 +9,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -159,6 +159,14 @@ struct StoredReceipt {
 }
 
 impl StoredReceipt {
+    /// An agent took it, and has not said how it ended.
+    fn under_way(&self) -> bool {
+        matches!(
+            self.receipt.state,
+            ReceiptState::Received | ReceiptState::Running
+        )
+    }
+
     fn file(&self) -> &str {
         self.written_in
             .as_deref()
@@ -231,11 +239,25 @@ impl std::fmt::Display for SubmitError {
     }
 }
 
+/// What did not end with the last daemon, because this one took over from it.
+#[derive(Default)]
+pub struct GoingOn {
+    /// The session files of its agents.
+    pub agents: HashSet<String>,
+    /// Commands that wait for a free agent.
+    pub held: HashSet<String>,
+}
+
 impl CommandLedger {
     /// Open the durable ledger below `state_dir`. Interrupted non-terminal
     /// work is marked uncertain before the constructor returns; it is never
     /// replayed automatically.
     pub fn open(state_dir: &Path) -> Result<Self, String> {
+        Self::open_after(state_dir, &GoingOn::default())
+    }
+
+    /// [`Self::open`], where some of the work was not interrupted.
+    pub fn open_after(state_dir: &Path, going_on: &GoingOn) -> Result<Self, String> {
         fs::create_dir_all(state_dir)
             .map_err(|e| format!("create command ledger directory: {e}"))?;
         let path = state_dir.join(FILE_NAME);
@@ -273,6 +295,11 @@ impl CommandLedger {
             {
                 continue;
             }
+            if going_on.held.contains(&item.receipt.command_id)
+                || (item.under_way() && going_on.agents.contains(item.file()))
+            {
+                continue;
+            }
             item.receipt.updated_at = now;
             // Held for a free agent (`accepted` + `agents_busy`, see
             // http.rs `dispatch_child_prompt`): it provably never reached an
@@ -288,10 +315,7 @@ impl CommandLedger {
             // The child acknowledged the prompt (`received`) or started its
             // turn (`running`): delivered, only the outcome was lost with the
             // daemon. Before that point the handoff itself is ambiguous.
-            if matches!(
-                item.receipt.state,
-                ReceiptState::Received | ReceiptState::Running
-            ) {
+            if item.under_way() {
                 item.receipt.state = ReceiptState::Forwarded;
                 item.receipt.code = Some(ACCEPTED_OUTCOME_UNTRACKED.into());
                 item.receipt.error = None;
@@ -318,6 +342,17 @@ impl CommandLedger {
             ledger.persist_locked().map_err(|e| e.to_string())?;
         }
         Ok(ledger)
+    }
+
+    /// The commands whose agent has not said how they ended, each with the
+    /// session file it is in.
+    pub fn under_way(&self) -> Vec<(String, String)> {
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let receipts = inner.receipts.iter();
+        receipts
+            .filter(|(_, stored)| stored.under_way())
+            .map(|(id, stored)| (id.clone(), stored.file().to_owned()))
+            .collect()
     }
 
     /// Archive and drop the oldest settled receipts until at most `keep`
@@ -794,6 +829,49 @@ fn note_receipt(receipt: &CommandReceipt) {
 mod tests {
     use super::*;
 
+    /// An update leaves the agents running and passes on what waits for one.
+    #[test]
+    fn what_goes_on_after_an_update_is_not_reported_as_cut_off() {
+        let dir = std::env::temp_dir().join(format!("omp-pulse-going-on-{}", now_ms()));
+        let ledger = CommandLedger::open(&dir).unwrap();
+        for (id, chat, state) in [
+            ("queued", "/kept", ReceiptState::Received),
+            ("answered", "/kept", ReceiptState::Running),
+            ("cut", "/kept", ReceiptState::Dispatching),
+            ("other", "/lost", ReceiptState::Received),
+            ("held", "/anywhere", ReceiptState::Accepted),
+            ("copied", "/original", ReceiptState::Received),
+        ] {
+            ledger.submit(id, chat, id).unwrap();
+            ledger.update(id, state, None, None).unwrap();
+        }
+        ledger.written_in("copied", "/kept").unwrap();
+        drop(ledger);
+
+        let going_on = GoingOn {
+            agents: HashSet::from(["/kept".to_owned()]),
+            held: HashSet::from(["held".to_owned()]),
+        };
+        let ledger = CommandLedger::open_after(&dir, &going_on).unwrap();
+        let state = |id: &str| ledger.get(id).unwrap().unwrap().state.as_str();
+        assert_eq!(
+            ["queued", "answered", "cut", "other", "held", "copied"].map(state),
+            [
+                "received",
+                "running",
+                "uncertain",
+                "forwarded",
+                "accepted",
+                "received"
+            ]
+        );
+        let mut under_way = ledger.under_way();
+        under_way.sort();
+        let kept = |id: &str| (id.to_owned(), "/kept".to_owned());
+        assert_eq!(under_way, ["answered", "copied", "queued"].map(kept));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn forwarded_delivery_survives_restart_without_replay_or_execution_claim() {
         let dir = std::env::temp_dir().join(format!(
@@ -1217,7 +1295,7 @@ mod tests {
         assert_eq!(stored.receipts["c1"].receipt.state.as_str(), "running");
         let ledger = std::sync::Arc::new(ledger);
         let off = std::sync::Arc::clone(&ledger);
-        tokio::task::spawn_blocking(move || {
+        crate::task::spawn_blocking(move || {
             off.update("c1", ReceiptState::Completed, None, None)
                 .unwrap();
         })

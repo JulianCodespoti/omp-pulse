@@ -7,9 +7,10 @@
 //   npm-packages.txt  packages reachable from web/package.json "dependencies"
 //
 // MIT, BSD, ISC and Apache-2.0 require their notices to travel with binary
-// copies. <outDir> is the vite output (public/app), which cargo embeds in the
-// daemon (include_dir!) and Capacitor bundles into the APK, so the notices
-// ship with both. web/vite.config.ts runs this after every `vite build`;
+// copies. <outDir> is the vite output, which a release daemon embeds
+// (include_dir!), a deploy publishes and Capacitor bundles into the APK, so the
+// notices ship with all three. web/build/finish.ts runs this for a `vite build`
+// whose dependencies changed since the last;
 // manually: node scripts/release/third-party-licenses.mjs public/app
 //
 // Licence texts are read from the crate sources cargo downloaded and from

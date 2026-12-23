@@ -136,7 +136,7 @@ pub(super) async fn lookup_enabled(
 ) -> Result<registry::PluginInfo, PluginError> {
     let dirs = dirs.clone();
     let id = id.to_owned();
-    tokio::task::spawn_blocking(move || registry::enabled(&dirs, &id))
+    crate::task::spawn_blocking(move || registry::enabled(&dirs, &id))
         .await
         .map_err(|e| PluginError::Io(format!("plugin lookup failed: {e}")))?
 }

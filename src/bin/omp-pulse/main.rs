@@ -11,17 +11,19 @@ mod native_publish;
 mod plugin;
 mod setup;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use clap::Parser;
+use futures_util::FutureExt as _;
 use tokio::sync::broadcast;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
+use omp_pulse::authority::command_ledger::GoingOn;
 use omp_pulse::authority::interrupted::{self, Cause, Lost};
 use omp_pulse::authority::session_state::{SessionState, SourceIdentity, SourceKind, Turn};
 use omp_pulse::cli::{self, Cli, Command, ServeArgs, ServiceCommand};
@@ -35,6 +37,8 @@ use omp_pulse::server::push::{self, Push, Run};
 use omp_pulse::server::ws::{Collapse, FrameText, WsHub};
 use omp_pulse::service;
 use omp_pulse::sessions::watcher::Watcher;
+#[cfg(unix)]
+use omp_pulse::swap;
 use omp_pulse::tailscale;
 use omp_pulse::types::{ChildEvent, CliOverrides, Config, SharedConfig, WatchEvent};
 
@@ -74,13 +78,23 @@ fn worker_threads_from(env: Option<&str>, cores: usize) -> usize {
 }
 
 fn main() {
+    // Before anything else: see there.
+    #[cfg(unix)]
+    let baggage = swap::receive();
     #[cfg(not(windows))]
-    let cli = Cli::parse();
+    let cli = Cli::try_parse().unwrap_or_else(|error| {
+        // A build that no longer has a flag the service passes.
+        #[cfg(unix)]
+        swap::go_back(&error.to_string());
+        error.exit()
+    });
     #[cfg(windows)]
     let cli = Cli::parse_from(omp_pulse::service::supervisor::arguments(
         std::env::args_os(),
     ));
     let without_runtime = match &cli.command {
+        #[cfg(unix)]
+        Some(Command::CanTakeOver) => Some(Config::from_env().and_then(|_| swap::can_take_over())),
         Some(Command::NativePublish) => Some(native_publish::run().map_err(str::to_owned)),
         Some(Command::Service(cli::ServiceArgs {
             command: ServiceCommand::Run(args),
@@ -108,7 +122,11 @@ fn main() {
         .enable_all()
         .build()
         .expect("build the tokio runtime");
-    runtime.block_on(run(cli));
+    runtime.block_on(run(
+        cli,
+        #[cfg(unix)]
+        baggage,
+    ));
     // Dropping it waits for whatever still blocks a thread. That is up to 20
     // seconds for a push service that does not answer, and for good when the
     // computer's display hangs: the daemon had stopped, and was not gone.
@@ -118,8 +136,11 @@ fn main() {
 /// Longest that a daemon which has stopped waits for its last writes.
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
-async fn run(cli: Cli) {
+async fn run(cli: Cli, #[cfg(unix)] baggage: Option<swap::Baggage>) {
     let result = match cli.command.unwrap_or(Command::Serve(ServeArgs::default())) {
+        #[cfg(unix)]
+        Command::Serve(args) => cmd_serve(args, baggage).await,
+        #[cfg(not(unix))]
         Command::Serve(args) => cmd_serve(args).await,
         Command::Setup(args) => setup::setup(args),
         Command::DesktopControl(args) => cmd_desktop_control(args),
@@ -127,6 +148,8 @@ async fn run(cli: Cli) {
         Command::Pair(args) => setup::pair(args),
         Command::Doctor => cmd_doctor().await,
         Command::MigrateOwnerToken => cmd_migrate_owner_token(),
+        #[cfg(unix)]
+        Command::CanTakeOver => unreachable!("can-take-over is dispatched before runtime startup"),
         Command::NativePublish => {
             unreachable!("native-publish is dispatched before runtime startup")
         }
@@ -150,6 +173,8 @@ async fn run(cli: Cli) {
         Command::Version => cmd_version().await,
     };
     if let Err(e) = result {
+        #[cfg(unix)]
+        swap::go_back(&e);
         eprintln!("omp-pulse error: {e}");
         std::process::exit(1);
     }
@@ -210,7 +235,11 @@ async fn cmd_push_test(args: cli::PushTestArgs) -> Result<(), String> {
 async fn cmd_version() -> Result<(), String> {
     let paths = paths::Paths::resolve()?;
     println!("omp-pulse {}", env!("CARGO_PKG_VERSION"));
-    println!("app build:   {}", assets::build_id());
+    println!("build:       {}", assets::DAEMON_ID);
+    println!(
+        "web client:  {}",
+        assets::client_for(&paths.state_dir).unwrap_or_else(|| "(none)".to_owned())
+    );
     println!("config file: {}", paths.config_file.display());
     println!("state dir:   {}", paths.state_dir.display());
     println!("sessions:    {}", paths.sessions_root.display());
@@ -354,10 +383,17 @@ fn cmd_migrate_owner_token() -> Result<(), String> {
     Ok(())
 }
 
-async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
+async fn cmd_serve(
+    args: ServeArgs,
+    #[cfg(unix)] mut baggage: Option<swap::Baggage>,
+) -> Result<(), String> {
     init_tracing();
+    #[cfg(unix)]
+    swap::watch_over_arrival();
     std::panic::set_hook(Box::new(|info| {
         eprintln!("panic: {info}");
+        #[cfg(unix)]
+        swap::go_back("it panicked");
         omp_pulse::telemetry::record(
             "panic",
             || serde_json::json!({ "at": info.location().map(ToString::to_string) }),
@@ -369,27 +405,46 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         Ok(cfg) => Arc::new(cfg),
         Err(e) => return Err(format!("config error: {e}")),
     };
-    let listener = claim(&cfg).await?;
+    #[cfg(unix)]
+    let (mut listener, agents) = match &mut baggage {
+        Some(baggage) => (
+            tokio::net::TcpListener::from_std(baggage.listener()?)
+                .map_err(|e| format!("the port that was handed over does not work: {e}"))?,
+            baggage.agents.sessions(),
+        ),
+        None => (claim(&cfg).await?, HashSet::new()),
+    };
+    #[cfg(not(unix))]
+    let (listener, agents) = (claim(&cfg).await?, HashSet::new());
     let addr = listener
         .local_addr()
         .map_err(|e| format!("local_addr: {e}"))?;
     // Publish where we actually are, so `omp-pulse doctor` and `omp-pulse pair`
     // work for a daemon started by a service unit with flags they cannot see.
-    paths::write_runtime(
-        &cfg.paths,
-        &RuntimeInfo {
-            bind: addr.ip().to_string(),
-            port: addr.port(),
-            pid: std::process::id(),
-            version: env!("CARGO_PKG_VERSION").to_string(),
-            build: assets::build_id().to_string(),
-        },
-    );
+    // Again whenever another web client is published, which changes `build`.
+    let publish_runtime = {
+        let cfg = Arc::clone(&cfg);
+        move || {
+            paths::write_runtime(
+                &cfg.paths,
+                &RuntimeInfo {
+                    bind: addr.ip().to_string(),
+                    port: addr.port(),
+                    pid: std::process::id(),
+                    version: env!("CARGO_PKG_VERSION").to_string(),
+                    build: assets::client_id().to_string(),
+                    daemon_id: assets::DAEMON_ID.to_string(),
+                },
+            );
+        }
+    };
+    assets::start(
+        &cfg.state_dir,
+        cfg.public_dir.clone(),
+        publish_runtime.clone(),
+    )?;
+    publish_runtime();
     omp_pulse::telemetry::init(&cfg.state_dir);
-    // Developer override: serve the web app from a live directory instead of
-    // the embedded copy (http.rs reads through `assets::read`, which consults
-    // this), so UI iteration needs no rebuild.
-    assets::set_override_dir(cfg.public_dir.clone());
     // An installed pulse-plugin skill describes the manifest this daemon
     // validates, so an upgrade refreshes it; one never installed stays absent.
     // Test daemons (e2e/with-test-daemon.sh, the bench) keep the developer's
@@ -399,7 +454,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         std::env::var_os("OMP_PULSE_SKIP_SKILL_REFRESH").is_some_and(|value| !value.is_empty());
     if !skip_skill_refresh {
         let home = cfg.home.clone();
-        tokio::task::spawn_blocking(move || {
+        omp_pulse::task::spawn_blocking(move || {
             match paths::omp_agent_dir(&home)
                 .and_then(|agent_dir| omp_pulse::plugins::skill::refresh_if_installed(&agent_dir))
             {
@@ -497,6 +552,10 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         }
     };
 
+    #[cfg(unix)]
+    if let Some(baggage) = &mut baggage {
+        push.resume(baggage.alerts.take());
+    }
     // Before the router starts, so that none it has yet to hear of can be taken
     // for an old one.
     push.take_over();
@@ -506,17 +565,26 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
     // dictation goes quiet.
     let asr = omp_pulse::server::asr::Asr::new(cfg.clone(), Some(Arc::clone(&children)));
     asr.start_reaper();
+    #[cfg(unix)]
+    let going_on = GoingOn {
+        agents: agents.clone(),
+        held: baggage
+            .as_ref()
+            .map_or_else(HashSet::new, |baggage| baggage.held_commands()),
+    };
+    #[cfg(not(unix))]
+    let going_on = GoingOn::default();
     // Security and command persistence are startup-critical. Corrupt or
     // unwritable state must stop the daemon rather than silently dropping
     // receipts or device revocations.
     let commands = Arc::new(
-        omp_pulse::authority::command_ledger::CommandLedger::open(&cfg.state_dir)
+        omp_pulse::authority::command_ledger::CommandLedger::open_after(&cfg.state_dir, &going_on)
             .map_err(|e| format!("command ledger startup failed: {e}"))?,
     );
     // Uncertain sends whose prompt is in the transcript were delivered: settle
     // them (startup catches restarts; a minute tick while any receipt is
     // uncertain, a child that went silent). Parked while nothing is uncertain.
-    tokio::spawn(omp_pulse::authority::receipt_proof::run(Arc::clone(
+    omp_pulse::task::spawn(omp_pulse::authority::receipt_proof::run(Arc::clone(
         &commands,
     )));
     let session_states =
@@ -525,7 +593,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
     // shown as interrupted until a new turn starts or the user dismisses it,
     // and announced once. So is background work that died with one that was
     // killed. Before the router starts, so no new turn can race it.
-    for (session, lost) in interrupted::init(&cfg.state_dir) {
+    for (session, lost) in interrupted::init(&cfg.state_dir, &agents) {
         info!(session = %session, ?lost, "cut off by the last shutdown");
         notify_interrupted(&push, &session, Cause::Restart, lost);
     }
@@ -540,15 +608,24 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         watcher: Arc::clone(&watcher),
         push: Arc::clone(&push),
         asr: Arc::clone(&asr),
-        // Resolved here, at startup, because detection shells out to
-        // `tailscale serve status --json` and `/api/status` is polled. A daemon
-        // that gains a front door later is one restart from advertising it —
-        // the same lifetime as the bind address it is published beside.
-        https_origin: tailscale::front_door(&cfg.host, cfg.port),
+        https_origin: Arc::default(),
+        #[cfg(unix)]
+        swap: Arc::default(),
         saved_images: omp_pulse::server::saved_images::SavedImages::new(
             &cfg.state_dir,
             cfg.saved_images.clone(),
         ),
+    });
+    // Detection asks `tailscale serve status --json`, which can take as long as
+    // it likes: nobody is served, and an update does not succeed, until the start
+    // is over.
+    omp_pulse::task::spawn_blocking({
+        let (origin, cfg) = (Arc::clone(&state.https_origin), cfg.clone());
+        move || {
+            if let Some(found) = tailscale::front_door(&cfg.host, cfg.port) {
+                let _ = origin.set(found);
+            }
+        }
     });
     omp_pulse::sessions::index::start_session_discovery(&state);
     let app = omp_pulse::server::http::router(Arc::clone(&state));
@@ -556,7 +633,10 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
     omp_pulse::server::http::spawn_admin_warmup(Arc::clone(&state));
     omp_pulse::server::http::spawn_telemetry_sampler(Arc::clone(&state));
 
-    tokio::spawn(supervise_router(
+    omp_pulse::task::spawn(supervise_router(
+        // From here on, not from when the task first runs: agents that were
+        // handed over are talking already.
+        children.subscribe(),
         Arc::clone(&children),
         watch_tx,
         Arc::clone(&hub),
@@ -567,6 +647,19 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
     // Live activity: what every agent is doing now, pushed to the listing
     // socket and the native notification stream.
     omp_pulse::authority::activity::init(Arc::clone(&hub), Arc::clone(&session_states));
+    // Everything the last daemon knew of its chats, before the first of them can
+    // say more.
+    #[cfg(unix)]
+    if let Some(baggage) = &mut baggage {
+        let states = serde_json::from_value(baggage.states.take());
+        session_states.take(states.unwrap_or_else(|error| {
+            warn!(%error, "running turns show from their next step");
+            HashMap::new()
+        }));
+        hub.take_streams(baggage.streams.take(), session_states.daemon_instance_id());
+        omp_pulse::authority::activity::take(baggage.activity.take());
+        omp_pulse::omp::desktop::handover::take(&state, std::mem::take(&mut baggage.links));
+    }
     // Desktop omp processes dial this loopback listener and stream their own
     // agent events over it; routed through the child pipeline above. Without
     // it desktop conversations are still readable from their files.
@@ -578,19 +671,31 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
     // `index::warm_default` for why this must never delay the bind.
     {
         let state = Arc::clone(&state);
-        tokio::spawn(async move {
+        omp_pulse::task::spawn(async move {
             if let Err(error) = omp_pulse::sessions::index::warm_default(&state).await {
                 warn!(error = ?error, "default session listing warm failed");
             }
         });
     }
     state.children.set_director_loopback(addr);
+    // Everything that can go wrong at a start is behind us, and everything the
+    // agents say now is heard.
+    #[cfg(unix)]
+    if let Some(baggage) = baggage {
+        let unfinished = omp_pulse::server::http::Unfinished::listen(&state, baggage.sends);
+        swap::arrived();
+        omp_pulse::omp::child::reap_strays(&baggage.agents.pids());
+        children.take(baggage.agents);
+        unfinished.go_on(&state);
+        omp_pulse::terminal::handoff::wait_again(&state, baggage.handoffs);
+    }
     // Loopback verdict from the ACTUAL bound address, never the configured
     // string, so the log cannot diverge from what the listener accepted.
     let loopback = addr.ip().is_loopback();
     info!(
         version = env!("CARGO_PKG_VERSION"),
-        app_build = assets::build_id(),
+        build = assets::DAEMON_ID,
+        web_client = %assets::client_id(),
         bind = %addr,
         loopback_only = loopback,
         state_dir = %cfg.paths.state_dir.display(),
@@ -627,30 +732,88 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
             tracing::debug!(error = %e, "could not set TCP_NODELAY on a connection");
         }
     };
-    let serve = axum::serve(axum::serve::ListenerExt::tap_io(listener, nodelay), app);
+    let stop = shutdown_signal().shared();
+    #[cfg(unix)]
+    loop {
+        // Its own handle on the port: serving closes the one it is given, and
+        // connections must go on queueing there while the program changes.
+        let port = std::os::fd::AsFd::as_fd(&listener)
+            .try_clone_to_owned()
+            .map_err(|e| format!("cannot keep the port: {e}"))?;
+        let ending = Arc::new(tokio::sync::Notify::new());
+        let ended = Arc::clone(&ending).notified_owned();
+        let serve = axum::serve(
+            axum::serve::ListenerExt::tap_io(listener, nodelay),
+            app.clone(),
+        )
+        .with_graceful_shutdown(ended)
+        .into_future();
+        tokio::pin!(serve);
+        tokio::select! {
+            res = &mut serve => {
+                if let Err(e) = res {
+                    error!(error = %e, "server error");
+                }
+                break;
+            }
+            () = stop.clone() => {
+                stop_everything(&children, &push, &asr).await;
+                break;
+            }
+            () = state.swap.quiet(&state) => {}
+        }
+        hub.leave(true);
+        ending.notify_waiters();
+        // Requests that go on for longer are cut off, and made again.
+        let over = async { tokio::join!(&mut serve, hub.deserted()) };
+        let _ = tokio::time::timeout(FINISH_REQUESTS, over).await;
+        asr.shutdown().await;
+        let stopping = || stop.clone().now_or_never().is_some();
+        let stayed = swap::leave(&state, std::os::fd::AsFd::as_fd(&port), stopping).await;
+        // Still here, so go on as before.
+        hub.leave(false);
+        match stayed {
+            swap::Stayed::Busy(reason) => state.swap.ask_again(reason),
+            swap::Stayed::Failed(error) => state.swap.failed(error),
+        }
+        listener = std::net::TcpListener::from(port)
+            .try_into()
+            .map_err(|e| format!("cannot listen again: {e}"))?;
+    }
+    #[cfg(not(unix))]
     tokio::select! {
-        res = serve => {
+        res = axum::serve(axum::serve::ListenerExt::tap_io(listener, nodelay), app) => {
             if let Err(e) = res {
                 error!(error = %e, "server error");
             }
         }
-        _ = shutdown_signal() => {
-            info!("shutdown signal received; killing children");
-            // Before the agents go, as it is not the user who ends their turns.
-            if let Some(journal) = interrupted::journal() {
-                journal.close();
-            }
-            push.close();
-            children.shutdown().await;
-            asr.shutdown().await;
-            push.closed().await;
-        }
+        () = stop => stop_everything(&children, &push, &asr).await,
     }
     omp_pulse::omp::desktop::clear_endpoint(&cfg.state_dir);
     paths::clear_runtime(&cfg.paths);
     info!("omp-pulse stopped");
     omp_pulse::telemetry::flush();
     Ok(())
+}
+
+/// How long requests may take to finish once the program is about to change.
+#[cfg(unix)]
+const FINISH_REQUESTS: Duration = Duration::from_millis(400);
+
+async fn stop_everything(
+    children: &ChildManager,
+    push: &Arc<Push>,
+    asr: &omp_pulse::server::asr::Asr,
+) {
+    info!("shutdown signal received; killing children");
+    // Before the agents go, as it is not the user who ends their turns.
+    if let Some(journal) = interrupted::journal() {
+        journal.close();
+    }
+    push.close();
+    children.shutdown().await;
+    asr.shutdown().await;
+    push.closed().await;
 }
 
 /// Take the port, and with it the state folder, before anything that another
@@ -704,7 +867,7 @@ fn notify_interrupted(push: &Arc<Push>, session: &str, cause: Cause, lost: Lost)
     let title = push::session_title(session);
     let body = interrupted::notice(cause, lost);
     let session = session.to_string();
-    tokio::spawn(async move {
+    omp_pulse::task::spawn(async move {
         push.notify(&session, &title, body, push::KIND_AGENT_END)
             .await;
     });
@@ -1199,6 +1362,7 @@ fn handle_child_event(
             }
             clear_journal(state, &session);
         }
+        ChildEvent::Reached(everything) => everything.notify_one(),
     }
 }
 
@@ -1396,7 +1560,7 @@ async fn router_task(
                     // What is left in the channel comes first: it may hold the
                     // end of a turn, and what the agent said in it.
                     let (push, state) = (Arc::clone(&push), Arc::clone(&state));
-                    tokio::spawn(async move {
+                    omp_pulse::task::spawn(async move {
                         tokio::time::sleep(CATCH_UP).await;
                         let runs = runs_now(&state, push.open_runs());
                         push.runs_are(&runs);
@@ -1433,6 +1597,7 @@ async fn router_task(
 /// Supervisor: keep the router task alive. If it returns or dies, recreate
 /// both receivers (fresh subscription from the same senders) and respawn.
 async fn supervise_router(
+    mut child_rx: broadcast::Receiver<ChildEvent>,
     children: Arc<ChildManager>,
     watch_tx: broadcast::Sender<WatchEvent>,
     hub: Arc<WsHub>,
@@ -1441,10 +1606,9 @@ async fn supervise_router(
     state: Arc<omp_pulse::server::http::AppState>,
 ) {
     loop {
-        let child_rx = children.subscribe();
         let watch_rx = watch_tx.subscribe();
-        let task = tokio::spawn(router_task(
-            child_rx,
+        let task = omp_pulse::task::spawn(router_task(
+            std::mem::replace(&mut child_rx, children.subscribe()),
             watch_rx,
             Arc::clone(&hub),
             Arc::clone(&delta),

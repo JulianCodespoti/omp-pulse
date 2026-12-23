@@ -8,6 +8,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::oneshot;
 
+#[cfg(unix)]
+mod carried;
+#[cfg(unix)]
+pub(super) use carried::CarriedGate;
+
 /// How long an accepted prompt with no `agent_start` yet keeps the child
 /// busy. omp acknowledges a prompt at admission, BEFORE its usage preflight,
 /// pending-message flush and pre-prompt compaction (18.8.6
@@ -18,7 +23,7 @@ use tokio::sync::oneshot;
 pub(super) const PROMPT_RESERVATION_MAX_MS: u64 = 15 * 60 * 1000;
 
 /// `since` is the unix ms of the latest reservation.
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(super) enum PromptLifecycle {
     #[default]
     Idle,
@@ -84,6 +89,9 @@ pub(super) enum ChildPhase {
     Retargeting(u64),
     Switching(u64),
     PlanTransition(u64),
+    /// Between two daemons (handover.rs): nothing is sent, and nobody listens.
+    #[cfg_attr(not(unix), expect(dead_code))]
+    HandingOver,
     Terminating,
     Finished,
 }
@@ -114,7 +122,7 @@ pub(super) fn writes(command: &str) -> bool {
     effect(command) != Effect::Nothing
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Call {
     Waiting,
     /// Its deadline passed. Only omp knows whether it still lands, so the
@@ -145,6 +153,7 @@ impl PendingRpc {
 
 /// A call that moves the child to another file has no known outcome, or omp
 /// named a file this child is not registered for.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct LostBinding {
     since: u64,
     by: Lost,
@@ -152,7 +161,7 @@ struct LostBinding {
 
 /// How the file a child is on came into question. Of two reasons at once the
 /// earlier one here says more about where the child is.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub(super) enum Lost {
     /// By a fork nobody heard the end of. The file it makes names its source in
     /// `parentSession`, as a copy by an older omp does, so without this the
@@ -338,9 +347,10 @@ impl ChildGate {
             RpcAccess::Retarget(token) => {
                 self.phase == ChildPhase::Retargeting(token) && !self.fenced()
             }
-            RpcAccess::Stop(..) => {
-                !matches!(self.phase, ChildPhase::Terminating | ChildPhase::Finished)
-            }
+            RpcAccess::Stop(..) => !matches!(
+                self.phase,
+                ChildPhase::HandingOver | ChildPhase::Terminating | ChildPhase::Finished
+            ),
             RpcAccess::Ask(..) => self.phase == ChildPhase::Active && command == "get_state",
         };
         if !allowed {

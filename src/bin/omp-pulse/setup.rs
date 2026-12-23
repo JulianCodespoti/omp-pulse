@@ -433,7 +433,9 @@ pub fn service(args: cli::ServiceArgs) -> Result<(), String> {
                 .ok_or("The background service isn't installed. `omp-pulse setup` installs it.")?;
             if !force && let Some(daemon) = &daemon {
                 let token = current_token(&cfg).unwrap_or_default();
-                nothing_is_running(cli::daemon_status(daemon, &token).as_ref())?;
+                if let Err(busy) = nothing_is_running(cli::daemon_status(daemon, &token).as_ref()) {
+                    return change_under_way(daemon, &token, busy);
+                }
             }
             let (host, port) = service::address((None, None), Some(&current), configured);
             // Ending a daemon for one that can't start would help nobody.
@@ -518,8 +520,7 @@ fn service_install(
         print_runs_in_background();
     } else {
         println!(
-            "The background service is updated. Pulse goes on as it was until it restarts, and a \
-             restart ends any turn that is running. When no agent is working, run:\n  \
+            "The background service is updated. Pulse goes on as it was until you run:\n  \
              omp-pulse service restart"
         );
     }
@@ -551,6 +552,30 @@ fn is_listening(cfg: &Config) -> Result<(), String> {
         "The background service was started, but Pulse isn't listening. Its log says why:\n  {}",
         service::log_place(&cfg.paths.log_dir)
     ))
+}
+
+/// Agents are at work, so only the program changes. `busy` is why not to restart.
+#[cfg(unix)]
+fn change_under_way(daemon: &RuntimeInfo, token: &str, busy: String) -> Result<(), String> {
+    let when = match cli::change_in_place(daemon, token) {
+        Ok(cli::Change::Done) => "Pulse now runs the installed version".to_string(),
+        Ok(cli::Change::Soon(reason)) => {
+            format!("Pulse changes to the installed version as soon as this is over: {reason}")
+        }
+        Ok(cli::Change::Unable) => return Err(busy),
+        Err(why) => return Err(format!("Pulse goes on as it was: {why}")),
+    };
+    println!(
+        "{when}. The agents go on working. A change to the service's settings applies at a \
+         restart while none of them is."
+    );
+    Ok(())
+}
+
+/// A program cannot be replaced under its agents here.
+#[cfg(not(unix))]
+fn change_under_way(_: &RuntimeInfo, _: &str, busy: String) -> Result<(), String> {
+    Err(busy)
 }
 
 /// Whether a restart would end anything, from the daemon's own status.

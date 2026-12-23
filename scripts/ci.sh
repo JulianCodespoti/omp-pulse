@@ -46,11 +46,9 @@
 #     header of e2e/with-emulator.sh).
 set -uo pipefail
 cd "$(dirname "$0")/.."
-# The gate builds the web client and the daemon under one identity of its
-# own. A release ID left exported by an earlier manual build (a shell that ran
-# a deploy-style `export OMP_PULSE_RELEASE_ID=...`) made build.rs refuse every
-# cargo step in 0 s with "identities differ", which reads like a regression.
-unset OMP_PULSE_RELEASE_ID VITE_RELEASE_ID
+# An identity left exported by an earlier manual build makes build.rs refuse
+# every cargo step in 0 s, which reads like a regression.
+unset OMP_PULSE_DAEMON_ID VITE_RELEASE_ID
 
 FULL=0
 GROUP=all
@@ -112,7 +110,7 @@ step() {
 
 # build.rs refuses to compile without public/app, the embedded web client. It
 # is generated (ignored by git), so a fresh clone has none: build it once.
-# An existing build is left alone; scripts/deploy/pulse-deploy.sh owns rebuilds.
+# An existing build is left alone.
 web_client() {
   (cd web && { [ -d node_modules ] || npm ci --no-audit --no-fund; }) || return 1
   [ -f public/app/index.html ] && [ -f public/app/release-id ] && return 0
@@ -177,7 +175,7 @@ if want web; then
   step "web unit tests" web_unit_tests
   step "website build and tests" sh -c 'node website/build.mjs && node --test website/site.test.mjs'
   step "extension and tooling tests" node --test "extensions/test/*.test.mjs" "scripts/**/*.test.mjs"
-  step "deploy scripts" scripts/deploy/pulse-deploy.test.sh
+  step "deploy scripts" sh -c 'scripts/deploy/pulse-restart.test.sh && scripts/deploy/deploy-parts.test.sh'
   step "Android host-JVM tests" android_host_tests
   step "Android transfer tooling" python3 -m unittest discover -s scripts/android/tests -p 'test_*.py'
   step "phone harness tests" python3 -m unittest discover -s phone-harness/tests
@@ -188,6 +186,8 @@ if want rust; then
   # --locked: a Cargo.lock that disagrees with Cargo.toml fails here instead of
   # being silently re-resolved.
   step "cargo clippy -D warnings" cargo clippy --locked --release --all-targets -- -D warnings
+  # What a deploy to one's own daemon builds (scripts/deploy/pulse-deploy.sh).
+  step "cargo clippy, no embedded client" cargo clippy --locked --release --all-targets --no-default-features -- -D warnings
   step "cargo build --release" cargo build --locked --release
   step "cargo test --release" cargo test --locked --release
   step "windows cross-check" cargo check --locked --target x86_64-pc-windows-gnu --all-targets

@@ -6,7 +6,7 @@
 #   scripts/android/build-on-phone.sh [debug|release] [gradle args...]
 #   scripts/android/build-on-phone.sh debug -PompPulseAppIdSuffix=.dev   # side-by-side install
 #
-# Stages, in the order the embedding rules require (see scripts/deploy/pulse-deploy.sh):
+# Stages, in the order the embedding rules require (see scripts/deploy/pulse-apk.sh):
 #   web (vite → public/app) → cap sync android → runtime lib (cargo) → gradle
 # OMP_PULSE_SERVER_URL is passed through untouched: unset builds the public APK
 # (first run asks "Run on this phone" / "Connect a laptop"), set bakes a laptop.
@@ -65,11 +65,10 @@ command -v gradle >/dev/null || die "system gradle not found (Alpine: apk add gr
 export ANDROID_HOME="$SDK"
 export JAVA_HOME="$JDK"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
-# One identity for the web client, the embedded daemon and the APK; build.rs
-# and Gradle both refuse mismatched values.
-RELEASE_ID="$(scripts/release/release-id.sh)"
-export RELEASE_ID OMP_PULSE_RELEASE_ID="$RELEASE_ID" VITE_RELEASE_ID="$RELEASE_ID"
-echo "→ release id: $RELEASE_ID; server url: ${OMP_PULSE_SERVER_URL:-<unset: public build>}"
+VITE_RELEASE_ID="$(scripts/release/release-id.sh client)"
+OMP_PULSE_RELEASE_ID="$(scripts/release/release-id.sh apk)"
+export VITE_RELEASE_ID OMP_PULSE_RELEASE_ID
+echo "→ app $OMP_PULSE_RELEASE_ID with web client $VITE_RELEASE_ID; server url: ${OMP_PULSE_SERVER_URL:-<unset: public build>}"
 
 echo "→ web build (vite → public/app)"
 (cd web && nice -n 19 npx vite build --base=./ --outDir ../public/app --emptyOutDir --sourcemap false)

@@ -312,8 +312,14 @@ async fn handle_sessions_ws(
     let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     heartbeat.tick().await;
+    let left = state.hub.left();
+    tokio::pin!(left);
     loop {
         tokio::select! {
+            () = &mut left => {
+                say_back_soon(&mut sink).await;
+                break;
+            }
             _ = heartbeat.tick() => {
                 if context
                     .device_id()
@@ -579,8 +585,14 @@ async fn handle_ws(
     let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     heartbeat.tick().await; // first tick fires immediately — discard it
+    let left = state.hub.left();
+    tokio::pin!(left);
     life.why = loop {
         tokio::select! {
+            () = &mut left => {
+                say_back_soon(&mut sink).await;
+                break "swap";
+            }
             _ = heartbeat.tick() => {
                 if context
                     .device_id()
@@ -590,7 +602,7 @@ async fn handle_ws(
                 }
                 // The fingerprint lets a long-lived PWA notice it is running
                 // stale code and offer a reload (same value as /api/version:
-                // `assets::build_id`). Tiny frame — always text, never worth
+                // `assets::client_id`). Tiny frame — always text, never worth
                 // deflating.
                 let frame = heartbeat_frame();
                 // The 20s heartbeat is the liveness probe. Bound the send so
@@ -673,7 +685,7 @@ async fn handle_ws(
                                     match crate::omp::ui_dialog::socket_reply(&desktop_pending, &frame) {
                                         Ok(reply) => {
                                             let session = session.clone();
-                                            tokio::spawn(async move {
+                                            crate::task::spawn(async move {
                                                 if let Err(e) = crate::omp::desktop::answer_dialog(&session, &reply).await {
                                                     tracing::debug!(%session, error = ?e, "desktop ws dialog reply failed");
                                                 }
@@ -694,7 +706,7 @@ async fn handle_ws(
                                 let agent_id = frame.get("agentId").and_then(Value::as_str).unwrap_or("").to_owned();
                                 let text = frame.get("text").and_then(Value::as_str).map(str::to_owned);
                                 // The owner answers in its own time; the socket keeps reading.
-                                tokio::spawn(async move {
+                                crate::task::spawn(async move {
                                     if let Err(e) = crate::omp::desktop::agent_command(&session, &cmd, &agent_id, text.as_deref()).await {
                                         tracing::warn!(%session, error = %e, "agent-cmd failed");
                                     }
@@ -729,11 +741,25 @@ async fn handle_ws(
     detach_viewer(&state, client_id, &session);
 }
 
+/// Close the socket with "service restart", on which a phone dials again at
+/// once: by then the next daemon answers (src/swap.rs).
+async fn say_back_soon<S>(sink: &mut S)
+where
+    S: futures_util::Sink<Message> + Unpin,
+{
+    let close = Message::Close(Some(axum::extract::ws::CloseFrame {
+        code: axum::extract::ws::close_code::RESTART,
+        reason: "updating".into(),
+    }));
+    send_bounded(sink, close, Duration::from_millis(200)).await;
+}
+
 fn heartbeat_frame() -> axum::extract::ws::Utf8Bytes {
+    let client_id = assets::client_id();
     json!({
         "type": "hb",
-        "v": assets::build_id(),
-        "releaseId": assets::build_id(),
+        "v": client_id,
+        "releaseId": client_id,
         "protocolVersion": assets::PROTOCOL_VERSION,
         "minClientProtocolVersion": assets::MIN_CLIENT_PROTOCOL_VERSION,
         "telemetry": crate::telemetry::on(),

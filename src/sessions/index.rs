@@ -462,7 +462,7 @@ async fn entry_for(
         Step::Serialize(rows) => {
             let projection_state = Arc::clone(state);
             let key_for_task = key.clone();
-            let entry = tokio::task::spawn_blocking(move || {
+            let entry = crate::task::spawn_blocking(move || {
                 make_entry(
                     serialize_listing(&projection_state, &rows, &key_for_task),
                     key_for_task.project.as_deref(),
@@ -494,7 +494,7 @@ async fn entry_for(
             let cfg = Arc::clone(&state.cfg);
             let key_for_task = key.clone();
             let projection_state = Arc::clone(state);
-            let (rows, entry) = tokio::task::spawn_blocking(move || {
+            let (rows, entry) = crate::task::spawn_blocking(move || {
                 let rows = Arc::new(scan(&children, &cfg));
                 let payload = serialize_listing(&projection_state, &rows, &key_for_task);
                 (rows, make_entry(payload, key_for_task.project.as_deref()))
@@ -623,9 +623,9 @@ fn spawn_refresh(state: &Arc<AppState>) {
     // retained for the later blocking serialization job.
     let bchildren = Arc::clone(&state.children);
     let bcfg = Arc::clone(&cfg);
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         let t0 = Instant::now();
-        let rows = match tokio::task::spawn_blocking(move || scan(&bchildren, &bcfg)).await {
+        let rows = match crate::task::spawn_blocking(move || scan(&bchildren, &bcfg)).await {
             Ok(rows) => Arc::new(rows),
             Err(e) => {
                 tracing::error!(error = ?e, "listing scan panicked; skipping refresh cycle");
@@ -648,7 +648,7 @@ fn spawn_refresh(state: &Arc<AppState>) {
                 .unwrap_or_default()
         };
         let rows_for_store = Arc::clone(&rows);
-        let fresh = match tokio::task::spawn_blocking(move || {
+        let fresh = match crate::task::spawn_blocking(move || {
             let mut fresh = Vec::with_capacity(keys.len());
             for cache_key in keys {
                 let key = listing_key_from_cache_key(&cache_key);

@@ -541,7 +541,7 @@ async fn run_rpc(state: Arc<AppState>, body: Value) -> Response {
         let state_dir = state.cfg.state_dir.clone();
         let working = state.children.working_file(&chat);
         let acknowledge = cmd == "acknowledge_queue_recovery";
-        return match tokio::task::spawn_blocking(move || {
+        return match crate::task::spawn_blocking(move || {
             if acknowledge {
                 let id = params.get("recoveryId").and_then(Value::as_str);
                 let id = id.unwrap_or("");
@@ -709,7 +709,7 @@ async fn run_rpc(state: Arc<AppState>, body: Value) -> Response {
         }
         if peek && !state.children.has_child(&session) {
             let file = path.clone();
-            let snapshot = tokio::task::spawn_blocking(move || {
+            let snapshot = crate::task::spawn_blocking(move || {
                 let header = jsonl::parse_header(&file);
                 let mut snapshot = json!({
                     "sessionFile": file.to_string_lossy(),
@@ -944,7 +944,7 @@ async fn run_rpc(state: Arc<AppState>, body: Value) -> Response {
 /// ask the moved child where it went.
 async fn branch_rpc(state: &Arc<AppState>, path: PathBuf, cmd: &str, params: &Value) -> Response {
     if cmd == "get_branch_messages" {
-        return match tokio::task::spawn_blocking(move || {
+        return match crate::task::spawn_blocking(move || {
             crate::sessions::branch::user_messages(&path)
         })
         .await
@@ -967,7 +967,7 @@ async fn branch_rpc(state: &Arc<AppState>, path: PathBuf, cmd: &str, params: &Va
     else {
         return err("entryId required");
     };
-    match tokio::task::spawn_blocking(move || {
+    match crate::task::spawn_blocking(move || {
         crate::sessions::branch::fork_before(&path, &entry_id)
     })
     .await
@@ -1011,14 +1011,14 @@ async fn fork_rpc(state: &Arc<AppState>, path: PathBuf, session: &str, params: &
             // must finish journalling even if the phone leaves mid-request.
             let state = Arc::clone(state);
             let source = session.to_owned();
-            tokio::spawn(async move {
+            crate::task::spawn(async move {
                 state
                     .children
                     .stop_and_fork_session(&source, |withdrawn| {
                         let dir = state.cfg.state_dir.clone();
                         let source = source.clone();
                         async move {
-                            tokio::task::spawn_blocking(move || {
+                            crate::task::spawn_blocking(move || {
                                 queue_recovery::retain(&dir, &source, "queue", None, withdrawn)
                                     .map(drop)
                             })
@@ -1065,7 +1065,7 @@ async fn fork_rpc(state: &Arc<AppState>, path: PathBuf, session: &str, params: &
             return err("Only a response controlled by Pulse can be stopped and forked.");
         }
     }
-    match tokio::task::spawn_blocking(move || crate::sessions::branch::fork_whole(&path)).await {
+    match crate::task::spawn_blocking(move || crate::sessions::branch::fork_whole(&path)).await {
         Ok(Ok(forked)) => {
             crate::sessions::index::trigger_refresh(state);
             tracing::info!(fork = %forked.display(), "session forked from file");
@@ -1093,7 +1093,7 @@ pub(super) async fn context_breakdown(
     let Some(path) = resolve_session_path(&state.cfg, raw) else {
         return err("invalid session path");
     };
-    let result = tokio::task::spawn_blocking(move || compute_context_breakdown(&path)).await;
+    let result = crate::task::spawn_blocking(move || compute_context_breakdown(&path)).await;
     match result {
         Ok(Ok(data)) => ok(json!({ "ok": true, "breakdown": data })),
         Ok(Err(msg)) => err(&msg),

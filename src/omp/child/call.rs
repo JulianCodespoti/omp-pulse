@@ -16,7 +16,7 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// the call may still be running, and nobody is on it.
 const MAX_STOPS: u32 = 12;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum CallEnd {
     /// Someone hung up, or omp ended it without an error.
     Ended,
@@ -40,6 +40,7 @@ impl CallEnd {
     }
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Call {
     id: String,
     phase: String,
@@ -52,7 +53,7 @@ struct Call {
 }
 
 /// A child's one voice line: the current call and how the previous one ended.
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct CallLine {
     active: Option<Call>,
     ended: Option<(String, CallEnd)>,
@@ -249,6 +250,15 @@ async fn hold_line(child: Arc<Child>, id: String) {
             stop_process(&child);
             return;
         }
+    }
+}
+
+/// Go on watching the call of an agent that was handed over.
+#[cfg(unix)]
+pub(super) fn resume(child: &Arc<Child>) {
+    let line = lock_poisoned(&child.call);
+    if let Some(call) = &line.active {
+        tokio::spawn(hold_line(Arc::clone(child), call.id.clone()));
     }
 }
 

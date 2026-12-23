@@ -14,7 +14,7 @@ own daemon end to end is in [deploying.md](deploying.md); release builds are in
   host, a configured `aarch64-unknown-linux-musl` linker, or `cargo-zigbuild` with
   zig (see [The phone-mode daemon](#the-phone-mode-daemon-libomppulseso)).
 - JDK 21. A newer default JDK fails in jlink; point `OMP_PULSE_JDK` (used by
-  `scripts/ci.sh` and `scripts/deploy/pulse-deploy.sh`) or `JAVA_HOME` at a JDK 21
+  `scripts/ci.sh` and `scripts/deploy/pulse-apk.sh`) or `JAVA_HOME` at a JDK 21
   if it is not the system default.
 - The Android SDK: `ANDROID_HOME`, or `sdk.dir=` in `mobile/android/local.properties`.
 
@@ -27,7 +27,7 @@ No baked daemon URL; the app shows onboarding on first run.
 ```sh
 (cd web && npm ci)
 (cd mobile && npm ci)
-export RELEASE_ID="$(scripts/release/release-id.sh)" OMP_PULSE_RELEASE_ID="$RELEASE_ID" VITE_RELEASE_ID="$RELEASE_ID"
+export OMP_PULSE_RELEASE_ID="$(scripts/release/release-id.sh apk)" VITE_RELEASE_ID="$(scripts/release/release-id.sh client)"
 (cd web && npx vite build --base=./ --outDir ../public/app --emptyOutDir --sourcemap false)
 (cd mobile && npx cap sync android)
 scripts/android/build-runtime.sh      # phone-mode daemon → libomppulse.so
@@ -36,10 +36,8 @@ scripts/android/build-runtime.sh      # phone-mode daemon → libomppulse.so
 ```
 
 The order is the embedding order: the web build lands in `public/app`, Capacitor
-copies it into the Android project, the runtime build embeds `public/` into the
-phone-mode daemon, and Gradle packages that daemon. Why the order is load-bearing
-for a full deploy (which also rebuilds the desktop binary) is in
-[deploying.md](deploying.md).
+copies it into the Android project, the runtime build embeds it into the phone-mode
+daemon, and Gradle packages that daemon.
 
 ## Public and laptop-paired builds
 
@@ -47,7 +45,7 @@ for a full deploy (which also rebuilds the desktop binary) is in
   deep-link filter, and first run shows onboarding (**Run on this phone** /
   **Connect a laptop**).
 - **`OMP_PULSE_SERVER_URL` set** bakes that laptop's daemon into the APK, with
-  default mode `laptop`. This is what `scripts/deploy/pulse-deploy.sh` builds for
+  default mode `laptop`. This is what `scripts/deploy/pulse-apk.sh` builds for
   your own daemon.
 
 `scripts/android/build-on-phone.sh` passes the variable through untouched.
@@ -149,13 +147,9 @@ a configured cross linker for `aarch64-unknown-linux-musl`, then `cargo zigbuild
 Otherwise it stops and says how to get one. It uses a cargo target directory of its
 own inside the checkout (override with `OMP_PULSE_RUNTIME_TARGET_DIR`).
 
-- **It embeds `public/` like the desktop daemon**, so run it after the web build.
-- **It never embeds `public/app-release.apk`.** That APK contains this library, so
-  embedding it would nest every previous release inside the next. The build parks
-  `public/app-release.apk` (and its `.json`) outside `public/` while compiling and
-  restores it afterwards.
-- **`gradle clean` deletes it**, because it lives under `app/build/`;
-  `scripts/deploy/pulse-deploy.sh --clean` therefore cleans before building it.
+- **It embeds `public/app` like every release**, so run it after the web build.
+- **`gradle clean` deletes it**, because it lives under `app/build/`: clean before
+  building it, never after.
 - **It must be aligned for 16 KB pages.** The script refuses a library whose
   `PT_LOAD` alignment is smaller.
 

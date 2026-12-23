@@ -782,6 +782,42 @@ async fn an_answer_waits_through_reconnect_and_uses_the_new_native_id() {
     unlink(pid, session);
 }
 
+/// An update of the daemon is a reconnect to the terminal, and must be one to the
+/// next daemon as well.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_next_daemon_takes_a_link_for_one_that_has_just_dropped() {
+    let session = "/tmp/link-handover.jsonl";
+    let pid = FAKE_PID + 210;
+    let (mut binding, _queue) = link(session, pid, 9_125_900, &[]);
+    let (tx, mut rx) = broadcast::channel(16);
+    let request = json!({
+        "type": "extension_ui_request", "id": "question", "method": "confirm",
+        "title": "Continue?",
+    });
+    assert!(forward_event(&tx, &mut binding, request.clone()));
+    let asked = next_event(&mut rx);
+    assert!(set_run(&binding, RunState::Streaming));
+
+    let links = handover::carry();
+    assert!(links.sessions().contains(session));
+    let mut carried = serde_json::to_value(&links).unwrap();
+    // The registry is this whole process's: take only what is this test's.
+    let all = carried["links"].as_array_mut().unwrap();
+    all.retain(|link| link["session"] == session);
+    unlink(pid, session);
+    assert_eq!(live_pid(session), None);
+
+    let next = carried["nextGeneration"].as_u64().unwrap();
+    let held = handover::hold(serde_json::from_value(carried).unwrap(), Instant::now());
+    assert_eq!(held, [(pid, session.to_owned(), 9_125_900)]);
+    assert_eq!(live_pid(session), Some(pid));
+    assert!(is_streaming(session), "its turn goes on");
+    assert_eq!(pending_dialogs(session), [request], "{asked}");
+    assert!(NEXT_GENERATION.load(Ordering::Relaxed) >= next);
+    unlink(pid, session);
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_unsent_answer_can_be_retried_but_a_missing_receipt_is_uncertain() {
     let session = "/tmp/link-dialog-retry.jsonl";

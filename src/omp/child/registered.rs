@@ -39,11 +39,6 @@ impl<P> Owner<P> {
         }
     }
 
-    /// Setup is synchronous, before any caller can observe this owner.
-    pub(super) fn setup<T>(&self, setup: impl FnOnce(&mut P) -> T) -> T {
-        setup(&mut self.lock().process)
-    }
-
     /// The caller already holds route registry -> child gate. `publish` must
     /// not acquire either again, signal, await or perform external effects.
     pub(super) fn publish<T>(&self, publish: impl FnOnce() -> T) -> Option<T> {

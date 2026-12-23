@@ -24,7 +24,14 @@ const MAX_STDERR: usize = 64 * 1024;
 const MAX_ERROR: usize = 4096;
 // Large concurrent settings and discovery reads must not boot an unbounded
 // number of omp processes on the phone.
-static PROCESSES: Semaphore = Semaphore::const_new(3);
+const MAX_PROCESSES: usize = 3;
+static PROCESSES: Semaphore = Semaphore::const_new(MAX_PROCESSES);
+
+/// Whether an omp of a settings request is running.
+#[cfg(unix)]
+pub(crate) fn working() -> bool {
+    PROCESSES.available_permits() < MAX_PROCESSES
+}
 
 pub(crate) trait Runner: Sync {
     fn run(&self, cwd: &Path, args: Vec<OsString>) -> impl Future<Output = Result<Vec<u8>>> + Send;

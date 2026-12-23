@@ -47,11 +47,11 @@ pub(super) async fn capture(
     item_id: Option<String>,
     withdrawal: impl Future<Output = Result<Option<Value>, String>> + Send + 'static,
 ) -> Result<Option<Value>, String> {
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         let Some(data) = withdrawal.await? else {
             return Ok(None);
         };
-        tokio::task::spawn_blocking(move || {
+        crate::task::spawn_blocking(move || {
             retain(&state_dir, &session, kind, item_id.as_deref(), data).map(Some)
         })
         .await
@@ -251,7 +251,7 @@ mod tests {
         let (release, released) = tokio::sync::oneshot::channel();
         let data = json!({"removed":true,"text":"desktop photo","images":[{"data":"photo","mimeType":"image/png"}]});
         let expected = data.clone();
-        let task = tokio::spawn(capture(
+        let task = crate::task::spawn(capture(
             root.clone(),
             "session".into(),
             "message",

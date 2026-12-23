@@ -103,7 +103,7 @@ pub async fn serve(state: Arc<AppState>) -> Result<(), String> {
             token_digest: digest(&token),
         }));
     tracing::info!(port, "desktop link listening on loopback");
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         if let Err(error) = axum::serve(listener, app).await {
             tracing::error!(%error, "desktop link listener stopped");
         }
@@ -182,7 +182,7 @@ async fn connection(state: Arc<AppState>, socket: WebSocket) {
     const LINK_PING_EVERY: Duration = Duration::from_secs(20);
     const LINK_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
-    let writer = tokio::spawn(async move {
+    let writer = crate::task::spawn(async move {
         let mut ping = tokio::time::interval(LINK_PING_EVERY);
         ping.tick().await;
         loop {

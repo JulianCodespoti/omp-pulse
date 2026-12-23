@@ -41,6 +41,8 @@ pub(crate) mod queue;
 mod tern;
 
 pub use queue::DesktopHandoffs;
+#[cfg(unix)]
+pub use queue::wait_again;
 
 /// Label of the first handoff workspace; the next ones append ` 2`, ` 3`, ….
 pub const WORKSPACE_LABEL: &str = "Pulse mobile";
@@ -366,7 +368,7 @@ async fn workspaces_or_start(bin: &Path) -> Result<Value, Refusal> {
     .await;
     // Herdr owns the transferred TUI, not Pulse. Never kill it on an HTTP
     // timeout or daemon shutdown; the detached process is reaped while we live.
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         let _ = server.wait().await;
     });
     result

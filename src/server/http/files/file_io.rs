@@ -41,7 +41,7 @@ async fn run_with_gate<T: Send + 'static>(
     // No await between acquiring admission and transferring it to the job.
     // The blocking pool may queue this one admitted job. Dropping the caller
     // cannot release its slot while it remains queued or executing.
-    tokio::task::spawn_blocking(move || {
+    crate::task::spawn_blocking(move || {
         let _permit = permit;
         operation()
     })

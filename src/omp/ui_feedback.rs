@@ -19,7 +19,7 @@ const MAX_BYTES: usize = 256 * 1024;
 const MAX_FRAME_BYTES: usize = 64 * 1024;
 const NOTICE_TTL_MS: u64 = 5 * 60 * 1000;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Entry {
     key: String,
     frame: Value,
@@ -28,7 +28,7 @@ struct Entry {
     notice: bool,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Feedback {
     entries: VecDeque<Entry>,
     bytes: usize,

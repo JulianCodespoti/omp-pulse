@@ -6,7 +6,7 @@ import { noteDaemonReachable } from "./daemon-reachability";
 import { errorMessage, type DaemonRequests } from "./daemon-requests";
 import { clearExtensionDialogs } from "./extension-dialogs";
 import { FIRST_HISTORY_PAGE } from "./history-opening";
-import { probeLink, reportChatSocket, reportLinkOk } from "./link-state";
+import { DAEMON_SWAP, probeLink, reportChatSocket, reportLinkOk } from "./link-state";
 import type { OmpStoreApi } from "./omp-store";
 import type { OpenChat } from "./open-chat";
 import { CLIENT_PROTOCOL_VERSION, LOADED_RELEASE_ID } from "./server-version";
@@ -299,6 +299,13 @@ export class ChatSocket {
         ms: Math.round(performance.now() - dialled), silentMs: Date.now() - this.lastFrameAt,
       });
       this.socket = null;
+      // Another build of the daemon is taking over, and answers already.
+      if (event?.code === DAEMON_SWAP) {
+        this.hooks.down(generation, path);
+        this.store.getState().setExtensionDialogs(clearExtensionDialogs);
+        this.connectSocket(generation, path);
+        return;
+      }
       reportChatSocket("down");
       void probeLink();
       this.hooks.down(generation, path);

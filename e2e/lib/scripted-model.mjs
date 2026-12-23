@@ -73,6 +73,15 @@ export function answer(messages, tools = []) {
     return call(tool("task"), { context: "Scripted fixture", tasks: [item] });
   }
 
+  const question = /use the ask tool to ask me: "([^"]+)"/i.exec(prompt);
+  if (question && tool("ask")) {
+    if (results > 0) return say("Thanks.");
+    const title = question[1];
+    return tool("ask").parameters.properties.html
+      ? call(tool("ask"), { html: `<form><fieldset><legend>${title}</legend><label><input type="radio" name="answer" value="yes"> Yes</label><label><input type="radio" name="answer" value="no"> No</label></fieldset></form>` })
+      : call(tool("ask"), { questions: [{ id: "answer", question: title, options: [{ label: "Yes" }, { label: "No" }] }] });
+  }
+
   // Plan mode: write the plan, propose it, and once it is approved (a new
   // prompt that names the plan file) run its one step.
   const plan = "print-date";
@@ -111,9 +120,12 @@ const THINKING_MS = 800;
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function stream(res, model, reply) {
+  // One of its own, as every service gives: the app takes a second reply under the
+  // same id for the first, and did not show it being written.
+  const id = `chatcmpl-${crypto.randomUUID()}`;
   const frame = (delta, finish_reason = null) =>
     res.write(`data: ${JSON.stringify({
-      id: "chatcmpl-scripted", object: "chat.completion.chunk", created: 1, model,
+      id, object: "chat.completion.chunk", created: 1, model,
       choices: [{ index: 0, delta, finish_reason }],
     })}\n\n`);
   res.writeHead(200, { "Content-Type": "text/event-stream" });

@@ -26,6 +26,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod sending;
+pub(super) use sending::Sending;
+#[cfg(unix)]
+pub use sending::Unfinished;
+#[cfg(unix)]
+pub(crate) use sending::{held_sends, sends_under_way};
+
 /// How long `/api/prompt` waits for the child to take the prompt before it
 /// answers with the in-flight receipt (dispatch continues in the background).
 const PROMPT_ACK_WAIT: Duration = Duration::from_secs(5);
@@ -130,7 +137,7 @@ pub(super) async fn open(
 pub(super) fn warm_up(state: &Arc<AppState>, session: &str) {
     let state = Arc::clone(state);
     let session = session.to_owned();
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         let chat = Chat::look(&state.children, &session).await;
         let file = chat.file();
         if crate::omp::desktop::live_pid(file).is_none()
@@ -243,6 +250,9 @@ pub(super) async fn prompt(
     };
     let fingerprint = CommandLedger::fingerprint(&session, text, &images);
     let witness = CommandLedger::transcript_witness(&session, text, images.len());
+    // Before the ledger knows of it: what it knows of and nobody is sending was
+    // cut off.
+    let sending = Sending::new([raw, &session, command_id, text], images, delivery).begin();
     // Single atomic persist (directly into `Dispatching`) offloaded from the
     // 2-thread tokio worker pool so double-fsync never stalls HTTP/WS frames.
     let submitted = {
@@ -251,7 +261,7 @@ pub(super) async fn prompt(
         let sess = session.clone();
         let fp = fingerprint;
         let wit = witness;
-        match tokio::task::spawn_blocking(move || {
+        match crate::task::spawn_blocking(move || {
             commands.submit_dispatching_witnessed(&cmd_id, &sess, &fp, Some(&wit))
         })
         .await
@@ -271,15 +281,7 @@ pub(super) async fn prompt(
     // until the next daemon restart, and every outbox retry of the same
     // commandId replayed that receipt: a send pending forever. A JoinHandle
     // dropped with the request leaves the task running to its final receipt.
-    let route = tokio::spawn(prompt_route(
-        Arc::clone(&state),
-        raw.to_owned(),
-        session,
-        command_id.to_owned(),
-        text.to_owned(),
-        images,
-        delivery,
-    ));
+    let route = crate::task::spawn(prompt_route(Arc::clone(&state), sending));
     match route.await {
         Ok(response) => response,
         Err(e) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
@@ -288,19 +290,12 @@ pub(super) async fn prompt(
 
 /// Route and dispatch an admitted prompt whose receipt is `dispatching`, and
 /// answer with its receipt. Spawned by [`prompt`]; see the comment there.
-async fn prompt_route(
-    state: Arc<AppState>,
-    raw: String,
-    session: String,
-    command_id: String,
-    text: String,
-    images: Vec<Value>,
-    delivery: crate::omp::child::PromptDelivery,
-) -> Response {
-    let (raw, command_id, text) = (raw.as_str(), command_id.as_str(), text.as_str());
+async fn prompt_route(state: Arc<AppState>, sending: Arc<Sending>) -> Response {
+    let (raw, session) = (sending.named.as_str(), sending.session.as_str());
+    let command_id = sending.command_id.as_str();
     // The receipt stays bound to the chat the phone sent it for. Everything else
     // is about the file its conversation goes on in, whoever has that one.
-    let chat = Chat::act(&state.children, &session).await;
+    let chat = Chat::act(&state.children, session).await;
     match write_path(&state, chat.file()).await {
         WritePath::Refused(reason) => {
             let receipt = state.commands.update(
@@ -310,24 +305,15 @@ async fn prompt_route(
                 Some(&reason),
             );
             return match receipt {
-                Ok(receipt) => bound_receipt_response(raw, &session, receipt),
+                Ok(receipt) => bound_receipt_response(raw, session, receipt),
                 Err(e) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e),
             };
         }
         WritePath::Desktop(pid) => {
-            let receipt = send_to_desktop(
-                &state.children,
-                &state.commands,
-                &chat,
-                pid,
-                command_id,
-                text,
-                &images,
-                delivery,
-            )
-            .await;
+            let receipt =
+                send_to_desktop(&state.children, &state.commands, &chat, pid, &sending).await;
             return match receipt {
-                Ok(receipt) => bound_receipt_response(raw, &session, receipt),
+                Ok(receipt) => bound_receipt_response(raw, session, receipt),
                 Err(e) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e),
             };
         }
@@ -336,7 +322,6 @@ async fn prompt_route(
 
     let children = Arc::clone(&state.children);
     let ledger = Arc::clone(&state.commands);
-    let text = text.to_string();
     // The child boot and prompt RPC acknowledgement run in a task the HTTP
     // request does not own. A slow link or a cold child (session switch, model
     // negotiation) used to hold this response past the Android client's 20 s
@@ -344,23 +329,14 @@ async fn prompt_route(
     // phone. The ledger already records `dispatching`; whichever way the task
     // ends it writes the final receipt, and the client's receipt reconciliation
     // picks it up. A fast child still answers inline with the final receipt.
-    let command_id = command_id.to_string();
     let source_states = Arc::clone(&state.session_states);
-    let mut dispatch = tokio::spawn({
+    let mut dispatch = crate::task::spawn({
         let ledger = Arc::clone(&ledger);
-        let command_id = command_id.clone();
+        let sending = Arc::clone(&sending);
         let title_state = Arc::clone(&state);
         async move {
-            let result = dispatch_child_prompt(
-                &children,
-                &ledger,
-                &command_id,
-                &chat,
-                &text,
-                &images,
-                delivery,
-            )
-            .await;
+            let command_id = sending.command_id.as_str();
+            let result = dispatch_child_prompt(&children, &ledger, &chat, &sending).await;
             // Its terminal linked before anything was sent, and can have it.
             let linked = match &result {
                 Err(DispatchError::Unsent(e)) if owned_by_terminal(e) => {
@@ -369,17 +345,7 @@ async fn prompt_route(
                 _ => None,
             };
             if let Some(pid) = linked {
-                return send_to_desktop(
-                    &children,
-                    &ledger,
-                    &chat,
-                    pid,
-                    &command_id,
-                    &text,
-                    &images,
-                    delivery,
-                )
-                .await;
+                return send_to_desktop(&children, &ledger, &chat, pid, &sending).await;
             }
             match result {
                 Ok(Sent {
@@ -387,13 +353,17 @@ async fn prompt_route(
                     source,
                     events,
                 }) => {
-                    tokio::spawn(title_untitled_session(title_state, session.clone(), text));
-                    let receipt = ledger.update(&command_id, ReceiptState::Received, None, None);
+                    crate::task::spawn(title_untitled_session(
+                        title_state,
+                        session.clone(),
+                        sending.text.clone(),
+                    ));
+                    let receipt = ledger.update(command_id, ReceiptState::Received, None, None);
                     if receipt.is_ok() {
-                        tokio::spawn(watch_child_receipt(
+                        crate::task::spawn(watch_child_receipt(
                             Arc::clone(&ledger),
                             events,
-                            command_id.clone(),
+                            command_id.to_owned(),
                             session,
                             source,
                             source_states,
@@ -406,7 +376,7 @@ async fn prompt_route(
                     if crate::omp::child::agents_busy_message(&e).is_some() =>
                 {
                     ledger.update(
-                        &command_id,
+                        command_id,
                         ReceiptState::Failed,
                         Some(crate::omp::child::AGENTS_BUSY),
                         crate::omp::child::agents_busy_message(&e),
@@ -429,18 +399,18 @@ async fn prompt_route(
                             reason,
                         ),
                     };
-                    ledger.update(&command_id, state, Some(code), Some(&e))
+                    ledger.update(command_id, state, Some(code), Some(&e))
                 }
             }
         }
     });
     match tokio::time::timeout(PROMPT_ACK_WAIT, &mut dispatch).await {
-        Ok(Ok(Ok(receipt))) => bound_receipt_response(raw, &session, receipt),
+        Ok(Ok(Ok(receipt))) => bound_receipt_response(raw, session, receipt),
         Ok(Ok(Err(e))) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e),
         Ok(Err(e)) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
         // Still dispatching: answer with the durable receipt as it stands.
-        Err(_) => match ledger.get(&command_id) {
-            Ok(Some(receipt)) => bound_receipt_response(raw, &session, receipt),
+        Err(_) => match ledger.get(command_id) {
+            Ok(Some(receipt)) => bound_receipt_response(raw, session, receipt),
             Ok(None) => err_status(StatusCode::INTERNAL_SERVER_ERROR, "command receipt missing"),
             Err(e) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e),
         },
@@ -449,26 +419,23 @@ async fn prompt_route(
 
 /// Hand a prompt to the desktop omp that has the session, and record what it
 /// said.
-#[allow(clippy::too_many_arguments)]
 async fn send_to_desktop(
     children: &ChildManager,
     commands: &CommandLedger,
     chat: &Chat,
     pid: i32,
-    command_id: &str,
-    text: &str,
-    images: &[Value],
-    delivery: crate::omp::child::PromptDelivery,
+    sending: &Sending,
 ) -> Result<CommandReceipt, String> {
     let session = chat.file();
+    let command_id = sending.command_id.as_str();
     commands.written_in(command_id, session)?;
     let supports_interrupt = crate::omp::desktop::owners(session)
         .iter()
         .any(|o| o.pid == pid && o.has("interrupt_prompt"));
     let params = json!({
-        "text": text,
-        "images": images,
-        "deliverAs": delivery.bridge_deliver_as_for(supports_interrupt),
+        "text": sending.text,
+        "images": sending.images,
+        "deliverAs": sending.delivery.bridge_deliver_as_for(supports_interrupt),
     });
     let outcome = crate::omp::desktop::send_prompt(session, pid, params).await;
     // The owner answers only after omp accepted the message into its
@@ -537,18 +504,17 @@ static PROMPT_ORDER: std::sync::LazyLock<Mutex<HashMap<String, Arc<tokio::sync::
 /// the user resend by hand. A held receipt is a known non-terminal state the
 /// outbox simply polls, the ledger entry is the single copy (no duplicate
 /// can be dispatched), and a daemon restart turns it into a definite "never
-/// sent" failure (see `CommandLedger::open`).
+/// sent" failure (see `CommandLedger::open`). An update passes it on to the
+/// next daemon (`sending.rs`).
 ///
 pub(super) async fn dispatch_child_prompt(
     children: &ChildManager,
     ledger: &CommandLedger,
-    command_id: &str,
     chat: &Chat,
-    text: &str,
-    images: &[Value],
-    delivery: crate::omp::child::PromptDelivery,
+    sending: &Sending,
 ) -> Result<Sent, DispatchError> {
     let session = chat.file();
+    let command_id = sending.command_id.as_str();
     let gate = Arc::clone(
         PROMPT_ORDER
             .lock()
@@ -556,11 +522,14 @@ pub(super) async fn dispatch_child_prompt(
             .entry(session.to_string())
             .or_default(),
     );
+    sending.is_held(true);
     let order = gate.lock().await;
+    sending.is_held(false);
     let started = Instant::now();
     let mut wake: Option<tokio::sync::broadcast::Receiver<crate::types::ChildEvent>> = None;
     let result = loop {
         if wake.is_none() || children.can_admit(session) {
+            sending.is_held(false);
             if wake.is_some()
                 && let Err(e) = ledger.update(command_id, ReceiptState::Dispatching, None, None)
             {
@@ -568,7 +537,14 @@ pub(super) async fn dispatch_child_prompt(
             }
             let into = |file: &str| ledger.written_in(command_id, file);
             match children
-                .prompt(chat, command_id, text, images, delivery, into)
+                .prompt(
+                    chat,
+                    command_id,
+                    &sending.text,
+                    &sending.images,
+                    sending.delivery,
+                    into,
+                )
                 .await
             {
                 Err(DispatchError::Unsent(e))
@@ -584,6 +560,7 @@ pub(super) async fn dispatch_child_prompt(
             ) {
                 break Err(DispatchError::Unsent(e));
             }
+            sending.is_held(true);
             if wake.is_none() {
                 tracing::info!(%session, %command_id, "every agent is busy; holding the send");
                 metrics::inc("prompt_held_agents_busy");
@@ -591,6 +568,7 @@ pub(super) async fn dispatch_child_prompt(
             }
         }
         if started.elapsed() >= AGENT_WAIT_MAX {
+            sending.is_held(false);
             break Err(DispatchError::Unsent(children.busy_error()));
         }
         if let Some(wake) = wake.as_mut() {

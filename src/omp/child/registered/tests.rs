@@ -77,12 +77,10 @@ fn registry_keeps_handle_and_charge_after_boot_caller_drop() {
 }
 
 #[test]
-fn setup_failure_retains_before_fallible_setup() {
+fn an_owner_that_failed_before_it_was_published_is_retained() {
     let slots = Arc::new(AtomicUsize::new(0));
     let registry = Registry::new();
     let owner = owner(&registry, &slots);
-    let result: Result<(), &str> = owner.setup(|_| Err("inert missing pipe"));
-    assert!(result.is_err());
     owner.finish(Vec::new());
     assert!(!owner.request_stop(|_| false));
     assert!(registry.pending_retirement());

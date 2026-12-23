@@ -1,7 +1,7 @@
 //! Feeds [`super::policy`] with what omp reports, and carries out what it
 //! decides.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, MutexGuard};
 use std::time::Duration;
@@ -136,11 +136,21 @@ impl Push {
     /// alerts lead nowhere. What it had not got through to every browser, and a
     /// finished turn that it was holding back when it was killed, is told while it
     /// is news.
+    ///
+    /// Alerts whose agents came along ([`Push::resume`]) are not among these.
     pub fn take_over(self: &Arc<Self>) {
-        let old = self.inbox.unread(KIND_NEEDS_INPUT);
-        let held_back = self.inbox.held_back();
+        let kept: HashSet<String> = self.alerts().records.values().cloned().collect();
+        let mut old = self.inbox.unread(KIND_NEEDS_INPUT);
+        old.retain(|record| !kept.contains(record));
+        let mut held_back = self.inbox.held_back();
+        held_back.retain(|(record, _)| !kept.contains(record));
         let mut unsent = self.inbox.unsent(STILL_NEWS);
-        unsent.retain(|alert| alert["kind"] != KIND_NEEDS_INPUT);
+        let is_kept = |alert: &Value| {
+            alert["notificationId"]
+                .as_str()
+                .is_some_and(|id| kept.contains(id))
+        };
+        unsent.retain(|alert| alert["kind"] != KIND_NEEDS_INPUT || is_kept(alert));
         let push = Arc::clone(self);
         self.then(async move {
             if !old.is_empty() {
@@ -166,6 +176,37 @@ impl Push {
                 }
             }
         });
+    }
+
+    /// What the next daemon needs to go on telling about the same agents.
+    pub fn carry(&self) -> Value {
+        let alerts = self.alerts();
+        let records: Vec<(&Ticket, &String)> = alerts.records.iter().collect();
+        serde_json::json!({ "policy": alerts.policy, "records": records })
+    }
+
+    /// Go on from what the last daemon knew. Before [`Push::take_over`].
+    pub fn resume(self: &Arc<Self>, carried: Value) {
+        #[derive(serde::Deserialize)]
+        struct Carried {
+            policy: Policy,
+            records: Vec<(Ticket, String)>,
+        }
+        match serde_json::from_value::<Carried>(carried) {
+            Ok(carried) => {
+                {
+                    let mut alerts = self.alerts();
+                    alerts.policy = carried.policy;
+                    alerts.policy.resume(Instant::now());
+                    let open: HashSet<Ticket> = alerts.policy.open_tickets().collect();
+                    let records = carried.records.into_iter();
+                    alerts.records = records.filter(|(at, _)| open.contains(at)).collect();
+                }
+                // Sets the alarm.
+                self.decide(|policy, now| policy.due(now));
+            }
+            Err(error) => warn!(%error, "open questions are asked again"),
+        }
     }
 
     /// The daemon is stopping: tell now what could not be told later.
@@ -249,7 +290,7 @@ impl Push {
         if sessions.is_empty() {
             return;
         }
-        let answers = tokio::task::spawn_blocking(move || {
+        let answers = crate::task::spawn_blocking(move || {
             let mut answers = sessions;
             answers.retain(|session| !jsonl::newest_turn_made_something(Path::new(session)));
             answers
@@ -267,7 +308,7 @@ impl Push {
 
     fn wake_at(self: &Arc<Self>, at: Instant) -> AbortHandle {
         let push = Arc::downgrade(self);
-        tokio::spawn(async move {
+        crate::task::spawn(async move {
             tokio::time::sleep_until(at).await;
             if let Some(push) = push.upgrade() {
                 push.decide(|policy, now| policy.due(now.max(at)));
@@ -323,7 +364,7 @@ impl Push {
             }
             Effect::Look(ticket) => {
                 let push = Arc::clone(self);
-                tokio::spawn(async move {
+                crate::task::spawn(async move {
                     let idle = push.idle_time().await;
                     push.decide(|policy, now| policy.looked(now, ticket, idle));
                 });
@@ -404,7 +445,7 @@ impl Push {
                 let _asking = asking;
                 (push.idle)()
             };
-            tokio::task::spawn_blocking(idle).await.ok()?
+            crate::task::spawn_blocking(idle).await.ok()?
         };
         tokio::time::timeout(IDLE_TIMEOUT, ask).await.ok()?
     }
@@ -414,7 +455,7 @@ impl Alerts {
     /// Do `work` after all that was decided before it.
     fn then(&mut self, work: impl Future<Output = ()> + Send + 'static) {
         let earlier = self.work.take();
-        self.work = Some(tokio::spawn(async move {
+        self.work = Some(crate::task::spawn(async move {
             if let Some(earlier) = earlier {
                 let _ = earlier.await;
             }

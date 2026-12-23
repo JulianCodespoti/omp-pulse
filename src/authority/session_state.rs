@@ -2,13 +2,13 @@
 //! Source bindings fence retired events before lifecycle effects; snapshot reads
 //! do not consume event sequence numbers or infer completion from disconnects.
 use crate::sessions::jsonl::PendingToolApproval;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SourceKind {
     Child,
     Desktop,
@@ -27,7 +27,7 @@ impl SourceKind {
 /// Daemon-observed source identity. `source_id` identifies one transport
 /// instance; `binding_epoch` identifies its session binding. Neither field
 /// establishes upstream event order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceIdentity {
     pub kind: SourceKind,
     pub source_id: u64,
@@ -62,7 +62,7 @@ pub struct SourceStamp {
     pub sequence: u64,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Owner {
     pub kind: String,
@@ -83,7 +83,7 @@ impl Owner {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Turn {
     Running,
@@ -91,14 +91,14 @@ pub enum Turn {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Confidence {
     Confirmed,
     Inferred,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Connection {
     Connected,
@@ -106,7 +106,7 @@ pub enum Connection {
     Unavailable,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Capabilities {
     pub read: bool,
@@ -142,7 +142,7 @@ impl Default for Capabilities {
     }
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionState {
     pub daemon_instance_id: String,
@@ -163,10 +163,10 @@ pub struct SessionState {
     /// wake the session) and has not yet sent `session_settled`. The phone
     /// shows a quiet "Background job running" line from this. Omitted when
     /// false so idle records stay byte-identical to before.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background_work: bool,
     /// Live subagents belong to the owner binding, not the current parent turn.
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub active_agents: u32,
     pub capabilities: Capabilities,
 }
@@ -288,6 +288,15 @@ impl From<&SourceIdentity> for SourceKey {
         }
     }
 }
+/// A session's record on its way to the next daemon.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CarriedState {
+    state: SessionState,
+    source: SourceIdentity,
+    sequence: u64,
+}
+
 /// In-memory per-daemon authority. Lock scope is limited to map/reducer work;
 /// adapters do file, process, and network operations before calling it.
 pub struct SessionStateRegistry {
@@ -313,6 +322,47 @@ impl SessionStateRegistry {
         self.sessions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// How things stand in `sessions`, whose agents live on under the next daemon.
+    pub fn carry(&self, sessions: &HashSet<String>) -> HashMap<String, CarriedState> {
+        let records = self.lock();
+        let carried = sessions.iter().filter_map(|session| {
+            let record = records.get(session).filter(|record| record.source_active)?;
+            let mut state = record.state.clone();
+            // Read from the file again, and fenced there by what was read.
+            state.pending_approval = None;
+            let carried = CarriedState {
+                state,
+                source: record.source.clone()?,
+                sequence: record.sequence.max(record.event_sequence),
+            };
+            Some((session.clone(), carried))
+        });
+        carried.collect()
+    }
+
+    /// Take over what the daemon before this one knew. Its agents go on, and
+    /// say only once that a turn started or what they left running. Revisions
+    /// compare within one daemon, so clients read these as new ones.
+    pub fn take(&self, carried: HashMap<String, CarriedState>) {
+        let records = carried.into_iter().map(|(session, carried)| {
+            let mut state = carried.state;
+            state
+                .daemon_instance_id
+                .clone_from(&self.daemon_instance_id);
+            let record = Record {
+                state,
+                source: Some(carried.source),
+                source_active: true,
+                sequence: carried.sequence,
+                event_sequence: carried.sequence,
+                retired_sources: HashSet::new(),
+                approval: ApprovalFence::default(),
+            };
+            (session, record)
+        });
+        self.lock().extend(records);
     }
 
     /// Project a single observation into the lifetime record. Repeated reads

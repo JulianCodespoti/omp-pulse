@@ -51,7 +51,7 @@ pub async fn run(ledger: Arc<CommandLedger>) {
     loop {
         let pass = Arc::clone(&ledger);
         // A panicked pass loses its cache; the next one rereads every file.
-        seen = tokio::task::spawn_blocking(move || {
+        seen = crate::task::spawn_blocking(move || {
             reconcile(&pass, &mut seen);
             seen
         })
@@ -444,7 +444,7 @@ mod tests {
         let t = created(&ledger, "late");
         std::fs::write(&session, line("hello", 0, t + 100) + "\n").unwrap();
         let state = |id: &str| ledger.get(id).unwrap().unwrap().state;
-        let task = tokio::spawn(run(Arc::clone(&ledger)));
+        let task = crate::task::spawn(run(Arc::clone(&ledger)));
         // Startup pass, then parked: nothing is uncertain.
         tokio::time::sleep(Duration::from_secs(3600)).await;
 

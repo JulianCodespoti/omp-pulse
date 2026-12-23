@@ -61,6 +61,11 @@ pub enum Command {
     /// Rotate the desktop-only owner credential after stopping the daemon.
     #[command(name = "migrate-owner-token")]
     MigrateOwnerToken,
+    /// (internal) Whether this build could go on with the agents of the running
+    /// daemon, which are described on stdin
+    #[cfg(unix)]
+    #[command(hide = true)]
+    CanTakeOver,
     /// (internal) Atomically publish staged conversation files without replacement
     #[command(hide = true)]
     NativePublish,
@@ -277,9 +282,9 @@ pub enum ServiceCommand {
         #[arg(long)]
         port: Option<u16>,
     },
-    /// Restart the background service so that changes apply; refuses while an agent is working
+    /// Restart the background service so that changes apply; agents that are working go on
     Restart {
-        /// Restart even if that ends a running turn
+        /// Stop and start it even if that ends running turns
         #[arg(long)]
         force: bool,
     },
@@ -498,20 +503,90 @@ pub fn local_authority(host: &str, port: u16) -> String {
 /// is alive. Asking whatever listened on the planned port gave a permanent
 /// admin credential to another user of the computer who got there first.
 pub fn daemon_status(daemon: &RuntimeInfo, owner_token: &str) -> Option<serde_json::Value> {
-    let address = local_authority(&daemon.bind, daemon.port);
     // Bounded like the push client so a dead address cannot pin `pair`
     // forever; the daemon answers in milliseconds when it is up.
-    let agent = ureq::Agent::config_builder()
-        .timeout_connect(Some(Duration::from_secs(3)))
-        .timeout_global(Some(Duration::from_secs(6)))
-        .build()
-        .new_agent();
-    let response = agent
-        .get(format!("http://{address}/api/status"))
+    let response = agent(Duration::from_secs(6))
+        .get(url(daemon, "/api/status"))
         .header("Authorization", format!("Bearer {owner_token}"))
         .call()
         .ok()?;
     response.into_body().read_json().ok()
+}
+
+fn agent(limit: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(3)))
+        .timeout_global(Some(limit))
+        .http_status_as_error(false)
+        .build()
+        .new_agent()
+}
+
+fn url(daemon: &RuntimeInfo, path: &str) -> String {
+    format!(
+        "http://{}{path}",
+        local_authority(&daemon.bind, daemon.port)
+    )
+}
+
+/// What became of [`change_in_place`].
+#[cfg(unix)]
+pub enum Change {
+    Done,
+    /// The daemon changes once this is over. It can be the very command that asks.
+    Soon(String),
+    /// This daemon is from before it could.
+    Unable,
+}
+
+/// Have a running daemon change to the build that is installed where it was
+/// started from, with every agent left running (src/swap.rs).
+///
+/// # Errors
+///
+/// Why the old build goes on.
+#[cfg(unix)]
+pub fn change_in_place(daemon: &RuntimeInfo, owner_token: &str) -> Result<Change, String> {
+    // Asking takes as long as the new build takes to start.
+    let agent = agent(Duration::from_secs(20));
+    let url = url(daemon, "/api/swap");
+    let bearer = format!("Bearer {owner_token}");
+    let ask = || -> Option<serde_json::Value> {
+        let response = agent.get(&url).header("Authorization", &bearer).call();
+        let answer: serde_json::Value = response.ok()?.into_body().read_json().ok()?;
+        answer.get("daemonInstanceId").is_some().then_some(answer)
+    };
+    let Some(before) = ask() else {
+        return Ok(Change::Unable);
+    };
+    let response = agent
+        .post(&url)
+        .header("Authorization", &bearer)
+        .send_empty()
+        .map_err(|e| format!("Pulse didn't answer: {e}"))?;
+    let accepted = response.status().is_success();
+    let answer: serde_json::Value = response.into_body().read_json().unwrap_or_default();
+    if !accepted {
+        return Err(answer["error"].as_str().unwrap_or("Pulse refused").into());
+    }
+    let mut waits = 0;
+    for _ in 0..600 {
+        std::thread::sleep(Duration::from_millis(100));
+        let Some(now) = ask() else { continue };
+        if let Some(error) = now["swap"]["error"].as_str() {
+            return Err(error.into());
+        }
+        if now["daemonInstanceId"] != before["daemonInstanceId"] {
+            return Ok(Change::Done);
+        }
+        if let Some(reason) = now["swap"]["for"].as_str() {
+            waits += 1;
+            if waits > 50 {
+                return Ok(Change::Soon(reason.into()));
+            }
+        }
+    }
+    Err("Pulse did not come back.".into())
 }
 
 /// Split a `"host:port"` string, tolerating a bracketed IPv6 host. `None` when

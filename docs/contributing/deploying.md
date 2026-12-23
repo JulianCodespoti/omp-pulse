@@ -1,109 +1,141 @@
 # Deploying to your own daemon
 
-How to put a change live on a daemon you run yourself (web client, APK and
-binary together), and how to check it afterwards. Releases for other people are
-in [releasing.md](releasing.md).
+How to put a change live on a daemon you run yourself, and how to check it
+afterwards. Releases for other people are in [releasing.md](releasing.md).
 
 ## The pipeline: `scripts/deploy/pulse-deploy.sh`
 
 ```sh
-scripts/deploy/pulse-deploy.sh                  # build everything, restart, verify
-scripts/deploy/pulse-deploy.sh --no-apk         # skip the Android build; keep the published APK
-scripts/deploy/pulse-deploy.sh --no-restart     # build only; nothing goes live
-scripts/deploy/pulse-deploy.sh --clean          # gradle clean first (after AGP/Gradle, signing, R8 or SDK changes)
-scripts/deploy/pulse-deploy.sh --force-restart  # restart without waiting for turns (see below)
-scripts/deploy/pulse-deploy.sh --phone          # build the phone daemon/UI and queue an idle-safe swap
+scripts/deploy/pulse-deploy.sh               # whatever differs from what is live
+scripts/deploy/pulse-deploy.sh --apk         # and the Android app, changed or not
+scripts/deploy/pulse-deploy.sh --build-only  # build it; nothing goes live
+scripts/deploy/pulse-deploy.sh --rollback    # go back to what the last deploy replaced
+scripts/deploy/pulse-deploy.sh --phone       # the daemon on this phone, from its own shell
 ```
 
 Improve this script rather than running ad-hoc build sequences. It finds the
-running service and its HTTPS endpoint through `scripts/deploy/pulse-target.sh`
-(Tailscale Serve discovery, which needs `tailscale` and `jq`), or takes the
-endpoint from `OMP_PULSE_SERVER_URL`; that URL is baked into the deployment
-APK. Gradle needs JDK 21 (a newer default JDK fails in jlink); set
-`OMP_PULSE_JDK` if it is not at `/usr/lib/jvm/java-21-openjdk`.
+running service through `scripts/deploy/pulse-target.sh`, asks it what it runs,
+builds only the parts whose sources differ, and says at the end what went live
+and how long each took. A changed line costs, on a 10-core laptop with nothing
+else to do, from command to live (with other builds beside it, about twice that):
 
-### Stage order is load-bearing
+| Changed | Seconds |
+|---|---|
+| nothing | 0.2 |
+| web client | 2.5 |
+| daemon | 6 to 8 |
+| Android app | 0.2, and 75 in the background |
 
-1. `vite build` writes the web client to `public/app`.
-2. Capacitor copies the same UI into the Android assets.
-3. `scripts/android/build-runtime.sh` builds the phone-mode daemon (which embeds
-   `public/` too) into the APK's jniLibs.
-4. `gradle assembleRelease` publishes `public/app-release.apk` and
-   `public/app-release.json`.
-5. `cargo build --release` embeds `public/`: the web client and the fresh APK.
-6. `scripts/deploy/pulse-restart.sh` puts the binary live.
+The first build of the daemon on a machine compiles its dependencies as well and
+takes a minute or two.
 
-`include_dir!` bakes `public/` into the binary at compile time, so everything
-that writes into `public/` must finish before cargo runs. The script once built
-cargo before Gradle, and every binary served the previous release's APK. The
-runtime library embeds `public/` as well, so it runs after vite and before
-Gradle, which packages it.
+### Three parts, three identities
 
-## The restart: `scripts/deploy/pulse-restart.sh`
+`scripts/release/release-id.sh client|daemon|apk` prints the identity of each: a
+fingerprint of the files that part is made from and of nothing else.
+
+- **Web client.** Vite builds it into `<state>/client/<client id>/`, which is never
+  written to again, compressed copies included. The file
+  `<state>/client/for-<daemon id>` names the client that daemon serves. It is
+  written last and renamed into place; the running daemon notices it, and open
+  phones hear of the new version as they do of a new release. Nothing restarts.
+- **Daemon.** Cargo builds it with the profile `live` (in `Cargo.toml`) and without
+  the `embedded-client` feature: optimised like a release, compiled in pieces, no
+  client in it. It is kept as `~/.local/opt/omp-pulse/omp-pulse-<daemon id>`, and
+  `scripts/deploy/pulse-restart.sh` gets that path. Its
+  client is named before it starts; without one it refuses to start.
+- **Android app.** `scripts/deploy/pulse-apk.sh` builds it in the background, as the
+  user unit `omp-pulse-apk`, and logs to `<state>/logs/apk.log`. The daemon offers
+  it from `<state>/client/apk-<version>/` once `<state>/client/apk` names that
+  directory. It is due when the app's own sources changed (`mobile/`,
+  `phone-harness/`, the runtime, the protocol numbers, the address baked into it),
+  not when the client or the daemon did: a phone that shows its computer's Pulse
+  needs neither from the app. For **phone mode**, which runs the daemon inside the
+  app, use `--apk`.
+
+A pointer belongs to one daemon, so a client never outlives the daemon it was
+published for, and an earlier daemon finds its own client again. A daemon nothing is
+published for serves the client it carries, which every release does.
+
+A page that is open while its client is replaced goes on loading the chunks it had
+not needed yet: the daemon answers for hashed assets of every client still kept. The
+last five clients and daemons are kept, and every client that a kept daemon names.
+
+`--rollback` undoes the last deploy, whichever parts it changed, and again the one
+before that. What was built before is not built again, so a deploy that returns to
+it takes no time.
+
+### Merged work
+
+The script refuses a branch that lacks commits of GitHub's `main`. It compares with
+what this clone saw last at once, asks GitHub beside the builds, and compares again
+before anything goes live.
+
+### The Android build
+
+`pulse-apk.sh` runs its stages in an order that is not free: Vite writes the client
+to `public/app`, Capacitor copies it into the app,
+`scripts/android/build-runtime.sh` compiles it into the phone's daemon, and Gradle
+packages both. By hand it does the same in the foreground. After an AGP or Gradle
+bump, or a change of signing, R8 rules or SDK, run
+`(cd mobile/android && ./gradlew clean)` first.
+
+It takes the HTTPS endpoint that is baked into the app from Tailscale Serve (needs
+`tailscale` and `jq`) or from `OMP_PULSE_SERVER_URL`. Gradle needs JDK 21 (a newer
+default JDK fails in jlink); set `OMP_PULSE_JDK` if it is not at
+`/usr/lib/jvm/java-21-openjdk`. Sources that failed to build are not tried again by
+the next deploy, only by `--apk`.
+
+## Changing the daemon: `scripts/deploy/pulse-restart.sh`
 
 ```sh
-scripts/deploy/pulse-restart.sh            # hand the restart to a detached waiter (default)
-scripts/deploy/pulse-restart.sh --status   # is a restart pending, what is it waiting on, is the build live?
-scripts/deploy/pulse-restart.sh --cancel   # drop a pending restart
-scripts/deploy/pulse-restart.sh --force    # restart now, killing daemon-hosted turns
+scripts/deploy/pulse-restart.sh <binary>   # install it and run it; pulse-deploy.sh ends with this
+scripts/deploy/pulse-restart.sh            # run the installed one again, for a changed config.toml
+scripts/deploy/pulse-restart.sh --status   # what runs, and is a change pending?
+scripts/deploy/pulse-restart.sh --force    # restart the service instead, ending every turn it hosts
 ```
 
-`pulse-deploy.sh` ends by calling it; run it on its own after a `--no-restart`
-build. A restart kills every omp child the daemon hosts, so it waits until
-`/api/status.busyChildren` reports none mid-turn or on a voice call. Desktop-bridged and terminal
-turns run in their own omp processes and survive, so they are not waited on.
-The wait runs as a transient user unit outside the daemon's process tree, with
-no deadline: an agent deploying from a phone-hosted conversation is itself a
-live turn, and an inline wait once waited on itself, while a 5-minute deadline
-once left a build looking deployed but never live. A new run replaces a pending
-one, so rerunning is always safe.
+Nothing waits for chats to finish. The daemon changes its own program and keeps its
+agents ([updates in place](../internals/updates-in-place.md)), so a deploy is safe
+at any time, also from a chat that this daemon hosts. It takes about 0.15 seconds.
+Only something that would be cut off is waited for: a shell command a person started
+from the phone, dictation, or an install.
 
-Once idle it installs the built binary at the service's executable path,
-restarts the service and checks that the built and live release IDs match. A
-200 on `/app/` alone does not prove the new release is live.
+The script puts the binary where the service starts it from, asks the daemon to
+change, and checks that this build answers here and at the phone's address. A build
+that does not start leaves the old daemon running, and the old file is put back, so
+that a reboot does not start the broken one.
 
-When the built release ID is already live it skips the restart, unless the
-built APK (`public/app-release.json` `buildTime`) differs from the one the
-daemon serves. The release ID covers the source tree only, so a full deploy
-after a `--no-apk` deploy of the same commit needs that second check to put
-the new APK live.
+Use `--force`, or `systemctl restart`, only when the person running the daemon asks:
+it ends every turn the daemon hosts. It is needed after a change to the service
+definition, and once for a daemon from before updates in place.
 
-Do not bypass the wait with `--force`, `--force-restart` or a bare
-`systemctl restart` unless the person running the daemon asks: a restart ends
-every turn the daemon hosts.
+The service should start a file of its own, such as
+`~/.local/opt/omp-pulse/omp-pulse`, not a checkout's `target/release/omp-pulse`,
+which every `cargo build --release` there replaces.
 
-`scripts/deploy/pulse-deploy.test.sh` (in the gate) covers target selection,
-idle waiting and binary cutover against sandboxed commands.
+`scripts/deploy/pulse-restart.test.sh` (in the gate) covers finding the service and
+keeping its file and the running daemon in step, against a scripted daemon;
+`scripts/deploy/deploy-parts.test.sh` covers which parts are built, put live,
+rolled back and kept.
 
 ## Phone-hosted daemon
 
-`--phone` uses `http://127.0.0.1:7681/app/` instead of discovering a desktop HTTPS
-endpoint. It implies `--no-apk`: the installed app's WebView loads the daemon's
-embedded client, so a web-only change needs a daemon rebuild, not a new APK.
-The web build still finishes before cargo embeds it, including the local offline
-fallback URL.
+`--phone` puts the parts live on the daemon at `127.0.0.1:7681`, from a checkout on
+the phone. The client works as on a computer. A new daemon goes to the phone
+harness's `pulse-swap` helper instead of `pulse-restart.sh`
+(`OMP_PULSE_PHONE_SWAP` can select its path), and the app itself is left alone:
+install one with `scripts/android/build-on-phone.sh`.
 
-For an isolated smoke check before scheduling the swap:
+The helper must provide its idle-safe waiter: it waits until all daemon-hosted
+turns finish before restarting. A deployment conversation hosted by that daemon
+cannot observe its own cutover before ending. Do not claim that the new daemon is
+live merely because the swap was queued; compare `/api/version`'s `daemonId` with
+the one the deploy printed after reconnecting. The helper falls back to the app's own
+daemon if the new binary fails during startup.
 
-```sh
-scripts/deploy/pulse-deploy.sh --phone --no-restart
-# Run release smoke checks through e2e/with-test-daemon.sh, never the live port.
-release_id=$(cat target/release/omp-pulse.release-id)
-binary="$HOME/.local/opt/omp-pulse/omp-pulse-$release_id"
-install -Dm755 target/release/omp-pulse "$binary"
-/root/projects/phone-harness/bin/pulse-swap "$binary"
-```
-
-Without `--no-restart`, the pipeline installs the same release-specific binary
-and invokes that helper automatically. `OMP_PULSE_PHONE_SWAP` can select its path.
-The phone harness must provide its idle-safe waiter: it waits until all
-daemon-hosted turns finish before restarting. A deployment conversation hosted by
-that daemon cannot observe its own cutover before ending. Do not claim the new
-release is live merely because the swap was queued; compare `/api/version`'s
-`releaseId` with the built ID after reconnecting. `--force-restart` is rejected in
-phone mode. The helper falls back to the APK daemon if the new binary fails during
-startup.
-
+For an isolated smoke check first, use `--build-only` and run the checks through
+`e2e/with-test-daemon.sh`, never against the live port.
 
 ## Checks against a deployed daemon
 
