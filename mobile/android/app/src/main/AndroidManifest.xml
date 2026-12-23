@@ -10,7 +10,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
     <!-- Phone mode: the on-device omp daemon runs in a specialUse foreground service. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-    <!-- Keep CPU briefly while processing notify ping -->
+    <!-- Voice calls: registered with Telecom, with the microphone kept while locked. -->
+    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- Keep the CPU on for a voice call, and briefly while processing a notify ping -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Restart after reboot -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
@@ -164,6 +168,20 @@
             android:name=".NotifyService"
             android:exported="false"
             android:foregroundServiceType="dataSync|remoteMessaging" />
+
+        <activity
+            android:name=".CallActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
+
+        <!-- Runs only during a voice call. phoneCall puts the call in front of
+             the system; microphone is what allows recording in the background. -->
+        <service
+            android:name=".CallService"
+            android:exported="false"
+            android:foregroundServiceType="phoneCall|microphone" />
 
         <!-- Phone mode: supervises the on-device omp daemon and the phone API.
              specialUse is the only type that fits a user-started local agent

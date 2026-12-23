@@ -729,20 +729,11 @@ impl CommandLedger {
 /// fsync. Callers are mostly async tasks (the prompt route and each receipt
 /// watcher, several transitions per prompt) and the daemon runs two runtime
 /// workers, so two fsyncs on proot storage would stall every socket scheduled
-/// on the caller's worker. `block_in_place` hands that worker's other tasks to
-/// another thread while this one blocks. Unlike `spawn_blocking` it keeps the
-/// call synchronous: the receipt is still durable before `submit`/`update`
+/// on the caller's worker. Unlike `spawn_blocking`, `blocking_in_place` keeps
+/// the call synchronous: the receipt is still durable before `submit`/`update`
 /// return, and writes stay serialized under the ledger mutex in call order.
-/// A current-thread runtime (unit tests) cannot hand work off; it blocks as
-/// before.
 fn atomic_write(path: &Path, value: &impl Serialize) -> Result<(), String> {
-    use tokio::runtime::{Handle, RuntimeFlavor};
-    match Handle::try_current() {
-        Ok(handle) if handle.runtime_flavor() == RuntimeFlavor::MultiThread => {
-            tokio::task::block_in_place(|| write_and_sync(path, value))
-        }
-        _ => write_and_sync(path, value),
-    }
+    crate::blocking_in_place(|| write_and_sync(path, value))
 }
 
 fn write_and_sync(path: &Path, value: &impl Serialize) -> Result<(), String> {

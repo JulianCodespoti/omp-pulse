@@ -50,7 +50,7 @@ scripts/deploy/pulse-restart.sh --force    # restart now, killing daemon-hosted 
 
 `pulse-deploy.sh` ends by calling it; run it on its own after a `--no-restart`
 build. A restart kills every omp child the daemon hosts, so it waits until
-`/api/status.busyChildren` reports none mid-turn. Desktop-bridged and terminal
+`/api/status.busyChildren` reports none mid-turn or on a voice call. Desktop-bridged and terminal
 turns run in their own omp processes and survive, so they are not waited on.
 The wait runs as a transient user unit outside the daemon's process tree, with
 no deadline: an agent deploying from a phone-hosted conversation is itself a

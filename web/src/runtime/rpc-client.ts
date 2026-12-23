@@ -1,3 +1,4 @@
+import type { CallStatusReply } from "./voice-call";
 import {
   parsePluginInfo,
   parsePluginSourceReading,
@@ -1717,7 +1718,10 @@ export class DaemonApi {
           fail(new Error("Could not confirm that this chat opened. Check your computer for the result."));
         }
       } catch (error) {
-        fail(error);
+        // The computer waits up to two hours for the chat to go idle; one lost
+        // read on a phone's connection says nothing about the result.
+        const lost = error instanceof TypeError || (error instanceof DOMException && error.name === "TimeoutError");
+        if (!lost || Date.now() >= expiresAt) fail(error);
       } finally {
         reading = false;
       }
@@ -1783,6 +1787,33 @@ export class DaemonApi {
     const params: Record<string, unknown> = {};
     if (customInstructions) params.customInstructions = customInstructions;
     return this.rpc(sessionPath, "compact", params);
+  }
+
+  /**
+   * Save a PDF with the conversation (POST /api/attachment) and return the
+   * line that names it in a message: omp's prompts carry text and images
+   * only, so the agent reads the file through `local://`.
+   */
+  async attachDocument(sessionPath: string, file: File, signal?: AbortSignal): Promise<{ name: string; text: string }> {
+    const query = new URLSearchParams({ session: sessionPath, name: file.name });
+    const { name } = await this.fetchJson<{ name: string }>(`/api/attachment?${query}`, {
+      method: "POST", body: file, headers: { "Content-Type": "application/pdf" }, signal,
+    });
+    return { name, text: `Attached file: [${name}](local://${encodeURIComponent(name)})` };
+  }
+
+  // ── Voice calls (src/server/http/call.rs) ──────────────────────────────
+  async startCall(sessionPath: string, sdpOffer: string): Promise<{ callId: string; sdpAnswer: string }> {
+    return this.fetchJson("/api/call/start", { method: "POST", body: JSON.stringify({ sessionPath, sdpOffer }) });
+  }
+
+  async renewCall(sessionPath: string, callId: string): Promise<CallStatusReply> {
+    return this.fetchJson("/api/call/renew", { method: "POST", body: JSON.stringify({ sessionPath, callId }) });
+  }
+
+  /** `keepalive`: hanging up is often the last thing a closing page does. */
+  async endCall(sessionPath: string, callId: string): Promise<void> {
+    await this.fetchJson("/api/call/end", { method: "POST", keepalive: true, body: JSON.stringify({ sessionPath, callId }) });
   }
 
   // ── Transcribe (voice dictation) ───────────────────────────────────────
@@ -2166,6 +2197,8 @@ export interface StartSessionOptions {
   /** First message; omit to only create (and configure) the session. */
   prompt?: string;
   attachments?: readonly { data: string; mimeType: string }[];
+  /** PDFs: saved with the new conversation, then named in its first message. */
+  documents?: readonly File[];
   token?: string;
   baseUrl?: string;
 }
@@ -2219,7 +2252,13 @@ export async function startSession(options: StartSessionOptions): Promise<StartS
   } catch (error) {
     throw new StartSessionError(sessionPath, "settings", error);
   }
-  const text = options.prompt ?? "";
+  let text = options.prompt ?? "";
+  try {
+    const saved = await Promise.all((options.documents ?? []).map((file) => api.attachDocument(sessionPath, file)));
+    text = [text, ...saved.map((document) => document.text)].filter(Boolean).join("\n\n");
+  } catch (error) {
+    throw new StartSessionError(sessionPath, "save", error);
+  }
   const attachments = options.attachments ?? [];
   if (!text && attachments.length === 0) return { sessionPath };
   let saved = false;

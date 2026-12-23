@@ -1,4 +1,4 @@
-import { BookOpenIcon, CameraIcon, HistoryIcon, ImageIcon, PlusIcon, SmartphoneIcon, SquareSlashIcon } from "lucide-react";
+import { BookOpenIcon, CameraIcon, FileTextIcon, HistoryIcon, ImageIcon, PlusIcon, SmartphoneIcon, SquareSlashIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -9,7 +9,7 @@ import { usePluginSlot } from "../plugins/use-plugin-host";
 
 /** Live and draft editors share these actions; extra rows must come from real session capabilities. */
 export function ComposerPlusMenu({ images, onHistory, onDeviceContext, onInsertSkill, onCommands, disabled, children }: {
-  images: { disabled: boolean; onAdd: () => void; onTake: () => void };
+  images: { disabled: boolean; onAdd: () => void; onTake: () => void; onAddFile: () => void };
   onHistory: () => void;
   onDeviceContext?: () => void;
   onInsertSkill?: () => void;
@@ -45,6 +45,9 @@ export function ComposerPlusMenu({ images, onHistory, onDeviceContext, onInsertS
           </DropdownMenuItem>
           <DropdownMenuItem data-testid="composer-take-photo" disabled={images.disabled} onClick={images.onTake}>
             <CameraIcon aria-hidden />Take photo
+          </DropdownMenuItem>
+          <DropdownMenuItem data-testid="composer-add-file" disabled={images.disabled} onClick={images.onAddFile}>
+            <FileTextIcon aria-hidden />Add file
           </DropdownMenuItem>
           {onDeviceContext ? (
             <DropdownMenuItem data-testid="composer-device-context" onClick={onDeviceContext}>

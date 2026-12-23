@@ -1,6 +1,16 @@
 use super::*;
 use serde_json::json;
 
+fn scan_transcript(
+    reader: impl BufRead,
+    mut accept: impl FnMut(Embed<'_>) -> bool,
+) -> io::Result<bool> {
+    let scan = scan_entries(reader, &mut 0, &mentions_embed, &mut |entry| {
+        displayed_texts(entry, &mut |text| scan_text(text, &mut accept))
+    })?;
+    Ok(matches!(scan, Scan::Found))
+}
+
 fn entry(role: &str, text: &str) -> Vec<u8> {
     json!({"type":"message","message":{"role":role,"content":[{"type":"text","text":text}]}})
         .to_string()
@@ -441,4 +451,48 @@ fn sandbox_links_grant_nothing_to_other_readers() {
         "https://example.test/a.png"
     ));
     assert!(local("![x](shots/a.png)", "shots/a.png"));
+}
+
+#[test]
+fn a_file_is_searched_to_its_first_line_across_windows() {
+    let path = std::env::temp_dir().join(format!("omp-pulse-embeds-{}", std::process::id()));
+    // One line longer than the first window sits between the two pictures.
+    let filler = entry("assistant", &"x".repeat(FIRST_WINDOW as usize * 3 / 2));
+    let lines = [
+        entry("assistant", "![x](oldest.png)"),
+        filler.clone(),
+        entry("assistant", "![x](middle.png)"),
+        filler,
+        entry("assistant", "![x](newest.png)"),
+    ];
+    for end in ["", "\n"] {
+        let mut bytes = lines.join(&b'\n');
+        bytes.extend(end.as_bytes());
+        std::fs::write(&path, &bytes).unwrap();
+        for name in ["oldest.png", "middle.png", "newest.png"] {
+            assert!(file_embeds_local_image(&path, name).unwrap(), "{name}");
+        }
+        assert!(!file_embeds_local_image(&path, "none.png").unwrap());
+        assert_eq!(
+            file_names_paths(&path, &["oldest.png", "none.png"]).unwrap(),
+            [true, false]
+        );
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn a_line_longer_than_every_window_is_passed_over() {
+    let path = std::env::temp_dir().join(format!("omp-pulse-embeds-long-{}", std::process::id()));
+    let mut bytes = entry("assistant", "![x](before.png)");
+    bytes.push(b'\n');
+    bytes.extend(entry("assistant", "![x](inside.png) "));
+    bytes.resize(bytes.len() + MAX_WINDOW as usize * 2, b'x');
+    for after in ["", "\n"] {
+        bytes.extend(after.as_bytes());
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(file_embeds_local_image(&path, "before.png").unwrap());
+        assert!(!file_embeds_local_image(&path, "inside.png").unwrap());
+    }
+    let _ = std::fs::remove_file(path);
 }

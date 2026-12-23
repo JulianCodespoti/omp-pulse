@@ -1,12 +1,13 @@
 //! The `/api/tree` branch shape: user turns, decisions and completed-answer
 //! resume targets with turn stats, in omp `/tree` order, cached by file stamp.
 
+use super::resume::FoldCache;
 use super::*;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::Arc;
 
 /// One user-turn row of the phone's branch tree (`/api/tree`), mirroring
 /// omp's `/tree` (tree-selector.ts `flattenTree`) on the wire:
@@ -137,31 +138,18 @@ impl TurnStats {
     }
 }
 
-/// Cache key for a computed tree: the file's (path, length, mtime). A session
-/// file only ever grows, so a matching triple means byte-identical input; the
-/// nanosecond `mtime_millis` (the listing's own mtime) plus the length also
-/// catch an in-place rewrite (TUI compaction rewrites the file wholesale from
-/// memory — see guard.rs) that a millisecond-rounded mtime alone could miss.
-type TreeCacheKey = (PathBuf, u64, f64);
+/// The folds behind the last few trees read, so scroll-up paging does not
+/// rebuild one and a message sent meanwhile costs only its own bytes. Reading
+/// a 343 MB session took 4.4 s and 351 MB on a Raspberry Pi, and every append
+/// used to pay it again.
+static TREES: FoldCache<TreeFold> = FoldCache::new(4);
 
-/// Tiny LRU of computed trees so scroll-up paging does not re-parse a 44 MB
-/// session on every page (measured: a line-by-line parse of that file costs
-/// ~0.13 s in Python; a Rust parse is faster but still a full file read).
-/// Four entries is plenty — the active session plus a couple of recently
-/// viewed ones — and the cap bounds memory to at most four full parses. The
-/// same mtime-memoization idiom as `index::SNIPPET_CACHE`, with an LRU cap on
-/// top so flipping between sessions cannot accumulate unbounded entries.
-/// The retained entries, newest at the back. Named because the bare nesting trips
-/// clippy's type-complexity lint, and a name is cheaper to read than four levels of
-/// generics at every use.
-type TreeCacheEntries = VecDeque<(TreeCacheKey, Arc<Vec<TreeRow>>)>;
-
-static TREE_CACHE: std::sync::LazyLock<Mutex<TreeCacheEntries>> =
-    std::sync::LazyLock::new(|| Mutex::new(VecDeque::new()));
-
-/// At most this many computed trees are retained; the oldest (front) is
-/// evicted first when the cap is exceeded.
-const TREE_CACHE_MAX: usize = 4;
+#[derive(Default)]
+struct TreeFold {
+    entries: TreeEntries,
+    /// The rows of `entries` as folded, until another line is.
+    rows: Option<Arc<Vec<TreeRow>>>,
+}
 
 /// Build the phone's branch tree for a session file: every user turn — a
 /// `message`/user entry or a `custom_message`/collab-prompt entry with
@@ -172,9 +160,8 @@ const TREE_CACHE_MAX: usize = 4;
 /// WHY A FULL FILE PASS: the raw parent chain is LINEAR (measured on the live
 /// 44 MB session: depth == entry count, 11,597 lines / 97 user turns / 5 fork
 /// points / widest 3), so indenting per entry is meaningless — the tree must
-/// be re-derived from `parentId` links, which needs the whole file. The
-/// `TREE_CACHE` above means that cost is paid once per file change, not once
-/// per scroll-up page.
+/// be re-derived from `parentId` links, which needs the whole file. `TREES`
+/// above keeps the pass, so later reads fold only what was appended.
 ///
 /// Robustness matches the rest of the module: unparseable lines are skipped,
 /// entries without an `id` cannot be rows or parent-chain targets, a missing
@@ -182,32 +169,96 @@ const TREE_CACHE_MAX: usize = 4;
 /// `parentId` cycle (malformed file) terminates and degrades to a root.
 /// Traversal is iterative only — a 91-deep chain must not recurse (a Python
 /// prototype hit the recursion limit on this exact data).
-pub fn read_tree(path: &Path) -> Vec<TreeRow> {
-    let (len, mtime) = match fs::metadata(path) {
-        Ok(m) => (m.len(), mtime_millis(&m)),
-        Err(_) => return Vec::new(),
-    };
-    let key = (path.to_path_buf(), len, mtime);
-    {
-        let mut cache = TREE_CACHE.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(pos) = cache.iter().position(|(k, _)| *k == key) {
-            // Hit: refresh LRU recency (move to the back) and return.
-            let rows = cache[pos].1.clone();
-            let _ = cache.remove(pos);
-            cache.push_back((key, rows.clone()));
-            return rows.as_ref().clone();
+pub fn read_tree(path: &Path) -> Arc<Vec<TreeRow>> {
+    TREES.with(path, |fold| {
+        let Ok(tail) = fold.advance(path, |tree, line, end_offset| {
+            tree.entries.observe(line, end_offset);
+            tree.rows = None;
+        }) else {
+            return Arc::default();
+        };
+        // A last line without its newline counts once it is whole JSON, but
+        // is folded only when it ends.
+        if let Some(tail) = tail
+            && serde_json::from_slice::<serde::de::IgnoredAny>(&tail).is_ok()
+        {
+            let mut entries = fold.state.entries.clone();
+            entries.observe(&tail, fold.offset() + tail.len() as u64);
+            return Arc::new(entries.rows());
         }
+        let tree = &mut fold.state;
+        Arc::clone(
+            tree.rows
+                .get_or_insert_with(|| Arc::new(tree.entries.rows())),
+        )
+    })
+}
+
+/// The envelope of an entry whose body the tree does not read. Tool results
+/// are most of a large session's bytes; the deserializer skips them.
+#[derive(serde::Deserialize)]
+struct Envelope<'a> {
+    #[serde(rename = "type", borrow)]
+    kind: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    message: Option<EnvelopeMessage<'a>>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EnvelopeMessage<'a> {
+    #[serde(borrow)]
+    role: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    tool_name: Option<Cow<'a, str>>,
+    timestamp: Option<Value>,
+}
+
+/// The parsed line, without the bodies [`Envelope`] names.
+fn parse_entry(line: &[u8]) -> Option<Value> {
+    #[derive(serde::Deserialize)]
+    struct Links {
+        id: Option<Value>,
+        #[serde(rename = "parentId")]
+        parent: Option<Value>,
+        timestamp: Option<Value>,
+        // Absent and null differ here: null selects no leaf.
+        #[serde(rename = "activeLeafId", default, deserialize_with = "present")]
+        leaf: Option<Value>,
     }
-    let rows = Arc::new(build_tree_rows(path));
-    let mut cache = TREE_CACHE.lock().unwrap_or_else(|p| p.into_inner());
-    cache.push_back((key, rows.clone()));
-    while cache.len() > TREE_CACHE_MAX {
-        cache.pop_front();
+    fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+        serde::Deserialize::deserialize(d).map(Some)
     }
-    rows.as_ref().clone()
+    if let Ok(Envelope {
+        kind: Some(kind),
+        message: Some(message),
+    }) = serde_json::from_slice::<Envelope<'_>>(line)
+        && kind == "message"
+        && message.role.as_deref() == Some("toolResult")
+        && message.tool_name.as_deref() != Some("ask")
+    {
+        let links: Links = serde_json::from_slice(line).ok()?;
+        let mut entry = serde_json::json!({
+            "type": "message",
+            "message": { "role": "toolResult", "timestamp": message.timestamp },
+        });
+        for (key, value) in [
+            ("id", links.id),
+            ("parentId", links.parent),
+            ("timestamp", links.timestamp),
+            ("activeLeafId", links.leaf),
+        ] {
+            if let Some(value) = value {
+                entry[key] = value;
+            }
+        }
+        return Some(entry);
+    }
+    serde_json::from_slice(line).ok()
 }
 
 /// One parsed session entry, reduced to the fields the tree needs.
+#[derive(Clone)]
 struct RawEntry {
     id: String,
     end_offset: u64,
@@ -220,6 +271,7 @@ struct RawEntry {
     ask: Option<AskDecision>,
 }
 
+#[derive(Clone)]
 struct AskDecision {
     tool_call_id: String,
     answer: String,
@@ -231,7 +283,7 @@ struct AskDecision {
 /// An off-branch entry (late usage or a routed background result) keeps its
 /// original parent but records the actual active leaf in `activeLeafId`.
 /// Keep null distinct from an absent or invalid marker.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct ActiveLeafSelection {
     selected: Option<String>,
     latest_self_selected: Option<String>,
@@ -297,40 +349,38 @@ struct Frame {
     gutters: Vec<usize>,
 }
 
-fn build_tree_rows(path: &Path) -> Vec<TreeRow> {
-    let bytes = match fs::read(path) {
-        Ok(b) => b,
-        Err(_) => return Vec::new(),
-    };
-    // Pass 1: every parseable line → (id, parentId, user-turn text).
-    let mut entries: Vec<RawEntry> = Vec::new();
-    let mut parents: HashMap<String, Option<String>> = HashMap::new();
-    let mut user_turns: HashMap<String, usize> = HashMap::new(); // id → entries index
-    // `label` entries carry `targetId` + `label` (absent or empty = cleared);
-    // the newest in file order wins, as in omp's own label index.
-    let mut labels: HashMap<String, Option<String>> = HashMap::new();
-    let mut leaf = ActiveLeafSelection::default();
-    // Each entry's owning user turn (itself for a turn), memoised in file
-    // order: an entry's parent precedes it, so one lookup per entry finds
-    // the nearest user-turn ancestor without walking the 11k-deep chain.
-    let mut owner: HashMap<String, String> = HashMap::new();
-    let mut stats: HashMap<String, TurnStats> = HashMap::new();
-    let mut resume_targets: HashMap<String, Vec<TreeResumeTarget>> = HashMap::new();
-    // Native ask recovery stops at the nearest assistant or user message.
-    // Key calls by their containing entry, never by a globally reused call id.
-    let mut ask_calls: HashMap<String, HashMap<String, String>> = HashMap::new();
-    let mut user_messages: HashSet<String> = HashSet::new();
-    // Count every byte, including malformed lines and CRLF. The final line
-    // may lack a newline, so adding one after a split would overshoot EOF.
-    let mut end_offset = 0_u64;
-    for line in bytes.split_inclusive(|&b| b == b'\n') {
-        end_offset += line.len() as u64;
-        let Ok(v) = serde_json::from_slice::<Value>(line) else {
-            continue; // unparseable (torn/garbage) lines are never fatal
+/// Every entry of the file folded so far, reduced to what the rows need.
+#[derive(Clone, Default)]
+struct TreeEntries {
+    entries: Vec<RawEntry>,
+    parents: HashMap<String, Option<String>>,
+    /// User turns: id → `entries` index.
+    user_turns: HashMap<String, usize>,
+    /// `label` entries carry `targetId` + `label` (absent or empty = cleared);
+    /// the newest in file order wins, as in omp's own label index.
+    labels: HashMap<String, Option<String>>,
+    leaf: ActiveLeafSelection,
+    /// Each entry's owning user turn (itself for a turn), memoised in file
+    /// order: an entry's parent precedes it, so one lookup per entry finds
+    /// the nearest user-turn ancestor without walking the 11k-deep chain.
+    owner: HashMap<String, String>,
+    stats: HashMap<String, TurnStats>,
+    resume_targets: HashMap<String, Vec<TreeResumeTarget>>,
+    /// Native ask recovery stops at the nearest assistant or user message.
+    /// Key calls by their containing entry, never by a globally reused call id.
+    ask_calls: HashMap<String, HashMap<String, String>>,
+    user_messages: HashSet<String>,
+}
+
+impl TreeEntries {
+    /// Fold one line ending at `end_offset`.
+    fn observe(&mut self, line: &[u8], end_offset: u64) {
+        let Some(v) = parse_entry(line) else {
+            return; // unparseable (torn/garbage) lines are never fatal
         };
-        let Some(obj) = v.as_object() else { continue };
+        let Some(obj) = v.as_object() else { return };
         let Some(id) = obj.get("id").and_then(|i| i.as_str()) else {
-            continue; // no id → cannot be a row or a chain target
+            return; // no id → cannot be a row or a chain target
         };
         let id = id.to_string();
         if obj.get("type").and_then(Value::as_str) == Some("label")
@@ -342,7 +392,7 @@ fn build_tree_rows(path: &Path) -> Vec<TreeRow> {
                 .map(str::trim)
                 .filter(|l| !l.is_empty())
                 .map(str::to_string);
-            labels.insert(target.to_string(), label);
+            self.labels.insert(target.to_string(), label);
         }
         let parent = obj
             .get("parentId")
@@ -354,7 +404,7 @@ fn build_tree_rows(path: &Path) -> Vec<TreeRow> {
             .filter(|_| v.get("type").and_then(Value::as_str) == Some("message"));
         let role = message.and_then(|m| m.get("role")).and_then(Value::as_str);
         if role == Some("user") {
-            user_messages.insert(id.clone());
+            self.user_messages.insert(id.clone());
         }
         if role == Some("assistant") {
             let mut calls = HashMap::new();
@@ -405,7 +455,7 @@ fn build_tree_rows(path: &Path) -> Vec<TreeRow> {
                     }
                 }
             }
-            ask_calls.insert(id.clone(), calls);
+            self.ask_calls.insert(id.clone(), calls);
         }
         let ask = message
             .filter(|m| {
@@ -458,12 +508,12 @@ fn build_tree_rows(path: &Path) -> Vec<TreeRow> {
                 })
             });
         if text.is_some() {
-            user_turns.insert(id.clone(), entries.len());
+            self.user_turns.insert(id.clone(), self.entries.len());
         }
         let owned_by = if text.is_some() {
             Some(id.clone())
         } else {
-            parent.as_ref().and_then(|p| owner.get(p)).cloned()
+            parent.as_ref().and_then(|p| self.owner.get(p)).cloned()
         };
         if let Some(turn) = owned_by {
             // Selecting a user entry rewinds past it in native navigateTree.
@@ -496,7 +546,7 @@ fn build_tree_rows(path: &Path) -> Vec<TreeRow> {
                         .find(|text| !text.trim().is_empty()),
                     _ => None,
                 };
-                resume_targets
+                self.resume_targets
                     .entry(turn.clone())
                     .or_default()
                     .push(TreeResumeTarget {
@@ -509,15 +559,15 @@ fn build_tree_rows(path: &Path) -> Vec<TreeRow> {
                         at: entry_time_ms(&v),
                     });
             }
-            let entry = stats.entry(turn.clone()).or_default();
+            let entry = self.stats.entry(turn.clone()).or_default();
             if text.is_some() {
                 entry.at = entry_time_ms(&v);
             }
             entry.observe(&v);
-            owner.insert(id.clone(), turn);
+            self.owner.insert(id.clone(), turn);
         }
-        parents.insert(id.clone(), parent.clone());
-        entries.push(RawEntry {
+        self.parents.insert(id.clone(), parent.clone());
+        self.entries.push(RawEntry {
             id: id.clone(),
             end_offset,
             parent,
@@ -525,219 +575,241 @@ fn build_tree_rows(path: &Path) -> Vec<TreeRow> {
             text,
             ask,
         });
-        leaf.observe(&id, &v);
-    }
-    // Historical ask results become rows only when the original call on that
-    // exact branch can be recovered. Costs remain assigned to the user turn.
-    for (index, entry) in entries.iter_mut().enumerate() {
-        let Some(ask) = &entry.ask else { continue };
-        let mut parent = entry.parent.as_deref();
-        let mut seen = HashSet::new();
-        while let Some(id) = parent {
-            if !seen.insert(id) || user_messages.contains(id) {
-                break;
-            }
-            if let Some(calls) = ask_calls.get(id) {
-                if let Some(text) = calls.get(&ask.tool_call_id) {
-                    // The call proves the decision is on this branch; a form's
-                    // recorded answers supply names from the actual dialog.
-                    entry.text = Some(ask.questions.clone().unwrap_or_else(|| text.clone()));
-                    user_turns.insert(entry.id.clone(), index);
-                }
-                break;
-            }
-            parent = parents.get(id).and_then(|p| p.as_deref());
-        }
-    }
-    // Pass 2: each user turn's parent is its NEAREST user-turn ancestor up
-    // the raw parentId chain — assistant/tool entries in between do not break
-    // attachment (the walk keeps stepping until it finds a user turn, a
-    // missing id, or the file's root). A cycle (malformed file) is cut by a
-    // step cap; the turn degrades to a root instead of looping forever.
-    let cap = parents.len().max(1);
-    let mut user_parent: HashMap<String, Option<String>> = HashMap::new();
-    for e in &entries {
-        if e.text.is_none() {
-            continue;
-        }
-        let mut cur = e.parent.clone();
-        let mut steps = 0usize;
-        let found = loop {
-            match cur {
-                Some(id) if user_turns.contains_key(&id) => break Some(id),
-                Some(id) => match parents.get(&id) {
-                    Some(p) => {
-                        cur = p.clone();
-                        steps += 1;
-                        if steps > cap {
-                            break None;
-                        }
-                    }
-                    None => break None,
-                },
-                None => break None,
-            }
-        };
-        user_parent.insert(e.id.clone(), found);
-    }
-    // Pass 3: node table in file order; children lists in file order.
-    let mut nodes: Vec<TurnNode> = Vec::new();
-    let mut node_idx: HashMap<String, usize> = HashMap::new();
-    for e in &entries {
-        if let Some(text) = &e.text {
-            node_idx.insert(e.id.clone(), nodes.len());
-            nodes.push(TurnNode {
-                id: e.id.clone(),
-                end_offset: e.end_offset,
-                text: text.clone(),
-                kind: if e.ask.is_some() { "ask" } else { "user" },
-                answer: e.ask.as_ref().map(|ask| ask.answer.clone()),
-                children: Vec::new(),
-            });
-        }
-    }
-    let mut roots: Vec<usize> = Vec::new();
-    for i in 0..nodes.len() {
-        match user_parent
-            .get(&nodes[i].id)
-            .and_then(|p| p.as_ref())
-            .and_then(|p| node_idx.get(p))
-        {
-            Some(&pi) => nodes[pi].children.push(i),
-            None => roots.push(i),
-        }
-    }
-    // Pass 4: the ACTIVE path follows the persisted selection, not a late
-    // usage record's initiating branch. Do not rewrite any parent links.
-    let mut active: HashSet<String> = HashSet::new();
-    let mut current_id: Option<String> = None;
-    let mut current_order: Option<usize> = None;
-    let mut cur = leaf.resolve(|id| {
-        // Match the existing parent map's last-write-wins duplicate policy;
-        // headers stay graph links but are not captured session-entry targets.
-        entries
-            .iter()
-            .rev()
-            .find(|e| e.id == id)
-            .is_some_and(|e| e.session_entry)
-    });
-    let mut steps = 0usize;
-    while let Some(id) = cur {
-        if let Some(&order) = user_turns.get(&id) {
-            active.insert(id.clone());
-            if current_order.map(|c| order > c).unwrap_or(true) {
-                current_order = Some(order);
-                current_id = Some(id.clone());
-            }
-        }
-        match parents.get(&id) {
-            Some(p) => cur = p.clone(),
-            None => break,
-        }
-        steps += 1;
-        if steps > cap {
-            break;
-        }
-    }
-    // Pass 5: pre-order DFS (iterative — a 91-deep chain must not recurse),
-    // mirroring tree-selector.ts `flattenTree`: roots are children of a
-    // virtual root (multiple roots ⇒ every root gets indent 1 and a
-    // connector), siblings are ordered with the active subtree FIRST, a fork
-    // point adds one indent level while a linear chain retains the parent's
-    // level, and every descendant of a fork child that still has a later
-    // sibling pending inherits a `│` at that ancestor's connector column.
-    let multiple_roots = roots.len() > 1;
-    let mut ordered_roots: Vec<usize> = roots
-        .iter()
-        .copied()
-        .filter(|&i| active.contains(&nodes[i].id))
-        .collect();
-    ordered_roots.extend(
-        roots
-            .iter()
-            .copied()
-            .filter(|&i| !active.contains(&nodes[i].id)),
-    );
-
-    let mut stack: Vec<Frame> = Vec::new();
-    for (pos, &ri) in ordered_roots.iter().enumerate().rev() {
-        let is_last = pos == ordered_roots.len() - 1;
-        stack.push(Frame {
-            node: ri,
-            indent: usize::from(multiple_roots),
-            connector: if multiple_roots {
-                Some(if is_last { "last" } else { "branch" })
-            } else {
-                None
-            },
-            is_last,
-            gutters: Vec::new(),
-        });
+        self.leaf.observe(&id, &v);
     }
 
-    let mut rows: Vec<TreeRow> = Vec::with_capacity(nodes.len());
-    while let Some(frame) = stack.pop() {
-        let node = &nodes[frame.node];
-        rows.push(TreeRow {
-            id: node.id.clone(),
-            end_offset: node.end_offset,
-            text: node.text.clone(),
-            kind: node.kind,
-            answer: node.answer.clone(),
-            resume_targets: resume_targets.remove(&node.id).unwrap_or_default(),
-            indent: frame.indent,
-            connector: frame.connector,
-            gutters: frame.gutters.clone(),
-            active: active.contains(&node.id),
-            current: current_id.as_deref() == Some(node.id.as_str()),
-            stats: stats.remove(&node.id).unwrap_or_default(),
-            label: labels.get(&node.id).cloned().flatten(),
-        });
-        // Children: the active subtree first, the rest in file order.
-        let mut ordered: Vec<usize> = node
-            .children
+    /// Derive the display rows.
+    fn rows(&self) -> Vec<TreeRow> {
+        let Self {
+            entries,
+            parents,
+            labels,
+            stats,
+            resume_targets,
+            ask_calls,
+            user_messages,
+            ..
+        } = self;
+        let mut user_turns: HashMap<&str, usize> = self
+            .user_turns
             .iter()
-            .copied()
-            .filter(|&c| active.contains(&nodes[c].id))
+            .map(|(id, &at)| (id.as_str(), at))
             .collect();
-        ordered.extend(
-            node.children
+        let mut ask_texts: HashMap<usize, String> = HashMap::new();
+        // Historical ask results become rows only when the original call on that
+        // exact branch can be recovered. Costs remain assigned to the user turn.
+        for (index, entry) in entries.iter().enumerate() {
+            let Some(ask) = &entry.ask else { continue };
+            let mut parent = entry.parent.as_deref();
+            let mut seen = HashSet::new();
+            while let Some(id) = parent {
+                if !seen.insert(id) || user_messages.contains(id) {
+                    break;
+                }
+                if let Some(calls) = ask_calls.get(id) {
+                    if let Some(text) = calls.get(&ask.tool_call_id) {
+                        // The call proves the decision is on this branch; a form's
+                        // recorded answers supply names from the actual dialog.
+                        ask_texts
+                            .insert(index, ask.questions.clone().unwrap_or_else(|| text.clone()));
+                        user_turns.insert(&entry.id, index);
+                    }
+                    break;
+                }
+                parent = parents.get(id).and_then(|p| p.as_deref());
+            }
+        }
+        // Pass 2: each user turn's parent is its NEAREST user-turn ancestor up
+        // the raw parentId chain — assistant/tool entries in between do not break
+        // attachment (the walk keeps stepping until it finds a user turn, a
+        // missing id, or the file's root). A cycle (malformed file) is cut by a
+        // step cap; the turn degrades to a root instead of looping forever.
+        let turn_text = |index: usize| ask_texts.get(&index).or(entries[index].text.as_ref());
+        let cap = parents.len().max(1);
+        let mut user_parent: HashMap<String, Option<String>> = HashMap::new();
+        for (index, e) in entries.iter().enumerate() {
+            if turn_text(index).is_none() {
+                continue;
+            }
+            let mut cur = e.parent.clone();
+            let mut steps = 0usize;
+            let found = loop {
+                match cur {
+                    Some(id) if user_turns.contains_key(id.as_str()) => break Some(id),
+                    Some(id) => match parents.get(&id) {
+                        Some(p) => {
+                            cur = p.clone();
+                            steps += 1;
+                            if steps > cap {
+                                break None;
+                            }
+                        }
+                        None => break None,
+                    },
+                    None => break None,
+                }
+            };
+            user_parent.insert(e.id.clone(), found);
+        }
+        // Pass 3: node table in file order; children lists in file order.
+        let mut nodes: Vec<TurnNode> = Vec::new();
+        let mut node_idx: HashMap<String, usize> = HashMap::new();
+        for (index, e) in entries.iter().enumerate() {
+            if let Some(text) = turn_text(index) {
+                node_idx.insert(e.id.clone(), nodes.len());
+                nodes.push(TurnNode {
+                    id: e.id.clone(),
+                    end_offset: e.end_offset,
+                    text: text.clone(),
+                    kind: if e.ask.is_some() { "ask" } else { "user" },
+                    answer: e.ask.as_ref().map(|ask| ask.answer.clone()),
+                    children: Vec::new(),
+                });
+            }
+        }
+        let mut roots: Vec<usize> = Vec::new();
+        for i in 0..nodes.len() {
+            match user_parent
+                .get(&nodes[i].id)
+                .and_then(|p| p.as_ref())
+                .and_then(|p| node_idx.get(p))
+            {
+                Some(&pi) => nodes[pi].children.push(i),
+                None => roots.push(i),
+            }
+        }
+        // Pass 4: the ACTIVE path follows the persisted selection, not a late
+        // usage record's initiating branch. Do not rewrite any parent links.
+        let mut active: HashSet<String> = HashSet::new();
+        let mut current_id: Option<String> = None;
+        let mut current_order: Option<usize> = None;
+        let mut cur = self.leaf.clone().resolve(|id| {
+            // Match the existing parent map's last-write-wins duplicate policy;
+            // headers stay graph links but are not captured session-entry targets.
+            entries
+                .iter()
+                .rev()
+                .find(|e| e.id == id)
+                .is_some_and(|e| e.session_entry)
+        });
+        let mut steps = 0usize;
+        while let Some(id) = cur {
+            if let Some(&order) = user_turns.get(id.as_str()) {
+                active.insert(id.clone());
+                if current_order.map(|c| order > c).unwrap_or(true) {
+                    current_order = Some(order);
+                    current_id = Some(id.clone());
+                }
+            }
+            match parents.get(&id) {
+                Some(p) => cur = p.clone(),
+                None => break,
+            }
+            steps += 1;
+            if steps > cap {
+                break;
+            }
+        }
+        // Pass 5: pre-order DFS (iterative — a 91-deep chain must not recurse),
+        // mirroring tree-selector.ts `flattenTree`: roots are children of a
+        // virtual root (multiple roots ⇒ every root gets indent 1 and a
+        // connector), siblings are ordered with the active subtree FIRST, a fork
+        // point adds one indent level while a linear chain retains the parent's
+        // level, and every descendant of a fork child that still has a later
+        // sibling pending inherits a `│` at that ancestor's connector column.
+        let multiple_roots = roots.len() > 1;
+        let mut ordered_roots: Vec<usize> = roots
+            .iter()
+            .copied()
+            .filter(|&i| active.contains(&nodes[i].id))
+            .collect();
+        ordered_roots.extend(
+            roots
                 .iter()
                 .copied()
-                .filter(|&c| !active.contains(&nodes[c].id)),
+                .filter(|&i| !active.contains(&nodes[i].id)),
         );
-        let child_count = ordered.len();
-        // A real fork adds one level; a linear chain stays aligned with its
-        // head (the omp rule — text must not drift right after every fork).
-        let child_indent = frame.indent + usize::from(child_count >= 2);
-        // This node's connector column is `indent - 1` (indent is ≥ 1 for any
-        // connector-bearing node: roots under multiple roots start at 1, fork
-        // children add 1). While this node still has a later sibling pending,
-        // every descendant keeps a `│` there; a node that shows no connector
-        // (a linear child) contributes nothing.
-        let child_gutters = if frame.connector.is_some() && !frame.is_last {
-            let mut g = frame.gutters.clone();
-            g.push(frame.indent - 1);
-            g
-        } else {
-            frame.gutters.clone()
-        };
-        for (pos, &ci) in ordered.iter().enumerate().rev() {
-            let is_last = pos == child_count - 1;
+
+        let mut stack: Vec<Frame> = Vec::new();
+        for (pos, &ri) in ordered_roots.iter().enumerate().rev() {
+            let is_last = pos == ordered_roots.len() - 1;
             stack.push(Frame {
-                node: ci,
-                indent: child_indent,
-                connector: if child_count >= 2 {
+                node: ri,
+                indent: usize::from(multiple_roots),
+                connector: if multiple_roots {
                     Some(if is_last { "last" } else { "branch" })
                 } else {
                     None
                 },
                 is_last,
-                gutters: child_gutters.clone(),
+                gutters: Vec::new(),
             });
         }
+
+        let mut rows: Vec<TreeRow> = Vec::with_capacity(nodes.len());
+        while let Some(frame) = stack.pop() {
+            let node = &nodes[frame.node];
+            rows.push(TreeRow {
+                id: node.id.clone(),
+                end_offset: node.end_offset,
+                text: node.text.clone(),
+                kind: node.kind,
+                answer: node.answer.clone(),
+                resume_targets: resume_targets.get(&node.id).cloned().unwrap_or_default(),
+                indent: frame.indent,
+                connector: frame.connector,
+                gutters: frame.gutters.clone(),
+                active: active.contains(&node.id),
+                current: current_id.as_deref() == Some(node.id.as_str()),
+                stats: stats.get(&node.id).cloned().unwrap_or_default(),
+                label: labels.get(&node.id).cloned().flatten(),
+            });
+            // Children: the active subtree first, the rest in file order.
+            let mut ordered: Vec<usize> = node
+                .children
+                .iter()
+                .copied()
+                .filter(|&c| active.contains(&nodes[c].id))
+                .collect();
+            ordered.extend(
+                node.children
+                    .iter()
+                    .copied()
+                    .filter(|&c| !active.contains(&nodes[c].id)),
+            );
+            let child_count = ordered.len();
+            // A real fork adds one level; a linear chain stays aligned with its
+            // head (the omp rule — text must not drift right after every fork).
+            let child_indent = frame.indent + usize::from(child_count >= 2);
+            // This node's connector column is `indent - 1` (indent is ≥ 1 for any
+            // connector-bearing node: roots under multiple roots start at 1, fork
+            // children add 1). While this node still has a later sibling pending,
+            // every descendant keeps a `│` there; a node that shows no connector
+            // (a linear child) contributes nothing.
+            let child_gutters = if frame.connector.is_some() && !frame.is_last {
+                let mut g = frame.gutters.clone();
+                g.push(frame.indent - 1);
+                g
+            } else {
+                frame.gutters.clone()
+            };
+            for (pos, &ci) in ordered.iter().enumerate().rev() {
+                let is_last = pos == child_count - 1;
+                stack.push(Frame {
+                    node: ci,
+                    indent: child_indent,
+                    connector: if child_count >= 2 {
+                        Some(if is_last { "last" } else { "branch" })
+                    } else {
+                        None
+                    },
+                    is_last,
+                    gutters: child_gutters.clone(),
+                });
+            }
+        }
+        rows
     }
-    rows
 }
 
 #[cfg(test)]
@@ -794,7 +866,7 @@ mod tests {
     /// Write a fixture session and return (path, rows); the scratch file is
     /// removed once the tree is read (the cache keys on path+len+mtime, so a
     /// removed path never collides with a later test).
-    fn tree_fixture(tag: &str, lines: &[&str]) -> (std::path::PathBuf, Vec<TreeRow>) {
+    fn tree_fixture(tag: &str, lines: &[&str]) -> (std::path::PathBuf, Arc<Vec<TreeRow>>) {
         let path = scratch(tag, &lines.join("\n"));
         let rows = read_tree(&path);
         let _ = std::fs::remove_file(&path);
@@ -1092,7 +1164,7 @@ mod tests {
         let path = scratch("tree-edit", &content);
         let rows = read_tree(&path);
         assert_eq!(rows.len(), 3);
-        for row in rows {
+        for row in rows.iter() {
             let read = read_backward(&path, Some(row.end_offset), 1);
             assert_eq!(read.entries.len(), 1);
             assert_eq!(read.entries[0]["id"], row.id);
@@ -1320,7 +1392,7 @@ mod tests {
         assert_eq!(ids, ["m1", "cm1", "m3"]);
         // The whitespace-only m2 was skipped, so m3's nearest user ancestor
         // is cm1 — the chain stays linear (indent 0, no connector).
-        for r in &rows {
+        for r in rows.iter() {
             assert_eq!(r.indent, 0);
             assert_eq!(r.connector, None);
             assert!(r.active);

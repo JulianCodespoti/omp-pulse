@@ -32,6 +32,7 @@ use crate::{
 mod admission;
 mod agents;
 mod busy;
+mod call;
 mod catalogue;
 mod ephemeral;
 mod extension;
@@ -301,6 +302,9 @@ struct Child {
     /// Same for a loop waiting for its prompt or paused. Nothing is running,
     /// so the child is not busy, but idle clocks alone must not end the loop.
     loop_held_since: AtomicU64,
+    /// The voice call on this child, if any. A call is busy even while
+    /// everyone is quiet: stopping the child would cut it off.
+    call: Mutex<call::CallLine>,
     /// Only an idle child's sole pending prompt can be correlated with an
     /// unlabelled agent lifecycle. Overlapping pre-start prompts invalidate
     /// that inference; queued follow-ups retain their RPC receipt only.
@@ -379,7 +383,7 @@ impl Child {
 /// Busy = stopping or retargeting this child abandons someone's work: a live
 /// turn, an accepted prompt whose turn has not started yet, background work
 /// omp said is still running after the turn, a side question being answered,
-/// a dialog awaiting a phone answer, an RPC in flight (a user `bash` has no
+/// a voice call, a dialog awaiting a phone answer, an RPC in flight (a user `bash` has no
 /// deadline), or a phone control the extension is still running (`!!` runs
 /// as long as a `bash`; its RPC is acknowledged before the command starts).
 /// Eviction, reaping, recycling and retargeting all skip a busy child.
@@ -404,6 +408,7 @@ fn child_working_locked(c: &Child, gate: &ChildGate, now: u64) -> bool {
         || background_pending(c.background_since.load(Ordering::SeqCst), now)
         || background_pending(c.btw_since.load(Ordering::SeqCst), now)
         || background_pending(c.loop_since.load(Ordering::SeqCst), now)
+        || lock_poisoned(&c.call).busy()
         || !lock_poisoned(&c.pending_ui).is_empty()
         || !lock_poisoned(&c.extension_replies).is_empty()
 }
@@ -758,14 +763,17 @@ impl ChildManager {
             .is_some_and(|c| c.background_since.load(Ordering::SeqCst) != 0)
     }
 
-    /// Sessions whose daemon child is mid-turn. These are exactly the turns a
-    /// daemon restart destroys (desktop-bridged and terminal turns run in
-    /// their own processes and survive it), so the deploy script waits on
-    /// this list rather than on every "streaming" row in the listing.
-    pub fn streaming_sessions(&self) -> Vec<String> {
+    /// Sessions whose daemon child is mid-turn or on a voice call. These are
+    /// exactly what a daemon restart cuts off (desktop-bridged and terminal
+    /// turns run in their own processes and survive it), so the deploy script
+    /// waits on this list rather than on every "streaming" row in the listing.
+    pub fn cut_off_by_restart(&self) -> Vec<String> {
         lock_poisoned(&self.children)
             .iter()
-            .filter(|(_, c)| c.alive.load(Ordering::SeqCst) && c.streaming.load(Ordering::SeqCst))
+            .filter(|(_, c)| {
+                c.alive.load(Ordering::SeqCst)
+                    && (c.streaming.load(Ordering::SeqCst) || lock_poisoned(&c.call).busy())
+            })
             .map(|(path, _)| path.clone())
             .collect()
     }

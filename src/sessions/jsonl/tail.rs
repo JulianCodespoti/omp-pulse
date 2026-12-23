@@ -77,7 +77,7 @@ pub fn last_snippet(path: &Path) -> Option<Snippet> {
     let raw = extract_message_text(msg.get("content"))?;
     Some(Snippet {
         role: role.to_string(),
-        text: truncate_snippet(&collapse_ws(&raw)),
+        text: truncate_snippet(&collapse_ws(&without_block_markers(&raw))),
         at: entry_time_ms(&hit),
     })
 }
@@ -215,7 +215,7 @@ fn is_visible_entry(entry: &serde_json::Map<String, Value>) -> bool {
     // Match entries the phone can actually render; bookkeeping events must
     // not make a conversation unread when its visible transcript is unchanged.
     entry.get("type").and_then(Value::as_str) == Some("custom_message")
-        && entry.get("customType").and_then(Value::as_str) == Some("collab-prompt")
+        && is_prompt_type(entry.get("customType"))
         || matches!(
             role(entry),
             Some("user" | "assistant" | "bashExecution" | "pythonExecution")

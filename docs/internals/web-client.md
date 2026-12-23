@@ -527,6 +527,35 @@ Traversal, foreign symlinks, missing files and unknown agent origins fail visibl
 instead of opening external applications or guessing the active conversation.
 Previews and downloads are bounded to 1 MiB; oversized downloads are refused.
 
+## Rich blocks and charts in replies
+
+omp offers its `:::` blocks only to its own terminal, so
+`extensions/omp-pulse-child.ts` appends the vocabulary to the main agent's system
+prompt (constant text, to keep the prompt cache). `web/src/domain/rich-blocks.ts`
+splits an assistant reply at its outermost blocks with omp's own closer rules and
+`components/rich-blocks.tsx` draws them; every Markdown run between them still goes
+through Streamdown. A reply without a block takes the single-document path it
+always did. While a reply arrives, a half-typed marker is withheld. Notifications
+and chat-list snippets drop the markers (`jsonl::without_block_markers`), and so does
+read-aloud.
+
+`web/src/domain/table-chart.ts` decides which tables also draw as bars: figures of
+one unit per column, or per row for a `Metric | Before | After` table. It parses
+numbers only to size the bars; every figure is shown as written. The chart opens
+first only when it holds every cell. The table stays mounted beneath it, because Copy
+reads its cells.
+
+## Attached files
+
+omp's prompt channel carries text and images only. A PDF therefore goes to
+`POST /api/attachment?session=&name=` (raw body, 32 MB, `src/server/http/attachment.rs`),
+which saves it in the conversation's own `local/` folder without ever replacing a
+file. The draft then holds `Attached file: [name](local://name)`, shown as a
+removable row, and the agent reads that address. A retry of the same bytes reuses
+the saved copy. A new conversation has no folder yet: its PDFs wait in memory and are
+saved between creating the conversation and sending the first message. Text files
+join the draft as fenced blocks.
+
 ## Run screenshots and daemon images
 
 A run shows only its newest tool screenshot in the chat flow, plus any the reply that

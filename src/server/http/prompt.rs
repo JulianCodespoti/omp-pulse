@@ -83,19 +83,11 @@ pub(super) async fn open(
         return err("invalid session path");
     };
     let header = jsonl::parse_header(&path);
+    // `messageCount` is only what a live child reported: counting the lines of
+    // a 343 MB transcript held this reply for 13 s on a Raspberry Pi.
     let (session_name, model, message_count) = match state.children.cached_state(&session) {
-        Some((name, model, mc, _)) => (name, model, mc),
-        None => {
-            let file = path.clone();
-            let lines = tokio::task::spawn_blocking(move || jsonl::line_count(&file))
-                .await
-                .unwrap_or(0);
-            (
-                header.title.unwrap_or_default(),
-                String::new(),
-                lines as u64,
-            )
-        }
+        Some((name, model, count, _)) => (name, model, Some(count)),
+        None => (header.title.unwrap_or_default(), String::new(), None),
     };
 
     // PRE-WARM — gated behind cfg.prewarm_on_attach (default false): merely

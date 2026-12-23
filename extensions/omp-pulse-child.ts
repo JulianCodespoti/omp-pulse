@@ -500,6 +500,16 @@ function capState(session: LiveSession, settings: Settings, warn: AnySetting | u
   return { spent, warnCost: warn.get(settings) ?? null, maxCost: max.get(settings) ?? null };
 }
 
+const RICH_REPLIES = `# Reply formatting
+The user reads this conversation on a phone that draws rich blocks: \`:::name Title\` on its own line, Markdown inside, \`:::\` on its own line to close. Start both at the margin, never inside a list. To nest, give the outer block more colons.
+- \`note\`, \`tip\`, \`important\`, \`warning\`, \`caution\`, \`insight\`: a callout for what the reader must not miss. At most one or two in a reply.
+- \`stats\`: a list, each item \`value · label\` or \`before → after · label\`. For a few headline measurements.
+- \`steps\`: a list, each item starting \`✓\`, \`✗\` or \`○\`. For what was done or checked.
+- \`details\`: folded evidence that would bury the answer.
+- \`tabs\` holding \`tab Label\`, \`cards\` holding \`card Title\`: alternatives, options.
+Tables of numbers draw as charts: one figure per cell with its unit, no remarks in the cell.
+Use blocks only where they make the answer quicker to read. Most replies need none.`;
+
 export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettingHandles, loadSpeed = loadModelSpeedApi): void {
   pi.on("retry_fallback_applied", (event, ctx) => {
     // Native OMP records the model switch but not the recovery explanation.
@@ -1449,6 +1459,13 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
         pi.sendUserMessage(`Plan approved at ${compact.path}. Execute it now.`);
       })().catch((error: unknown) => ctx.ui.notify(`Could not finalize plan approval: ${String(error)}`, "warning"));
     }, 0);
+  });
+  // omp offers its rich blocks only to its own terminal; Pulse draws them too
+  // (web/src/domain/rich-blocks.ts). Constant text, so the prompt cache holds.
+  pi.on("before_agent_start", (event, ctx) => {
+    if (ctx.agent && ctx.agent.kind !== "main") return;
+    const base = event.systemPrompt;
+    return { systemPrompt: (Array.isArray(base) ? [...base, RICH_REPLIES] : `${base}\n\n${RICH_REPLIES}`) as typeof base };
   });
   pi.on("session_start", reconcile);
   pi.on("session_switch", reconcile);

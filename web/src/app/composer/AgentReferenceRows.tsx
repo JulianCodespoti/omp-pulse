@@ -1,4 +1,4 @@
-import { ChevronRightIcon, MessageSquareQuoteIcon, XIcon } from "lucide-react";
+import { ChevronRightIcon, FileTextIcon, MessageSquareQuoteIcon, XIcon } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DraftReference } from "../../domain/agent-draft-projection";
 import { DiffView } from "../parts/DiffPart";
@@ -98,7 +98,7 @@ export function AgentReferenceRows({ references, onRemove, onEditFullDraft, getE
             }}
             type="button"
           >
-            {item.excerpt ? <MessageSquareQuoteIcon aria-hidden className="size-4 shrink-0 text-primary-text" /> : (
+            {item.excerpt === "file" ? <FileTextIcon aria-hidden className="size-4 shrink-0 text-primary-text" /> : item.excerpt ? <MessageSquareQuoteIcon aria-hidden className="size-4 shrink-0 text-primary-text" /> : (
               <span className="shrink-0 text-muted-foreground">About</span>
             )}
             <span className="min-w-0 flex-1 truncate">{item.name}</span>
@@ -123,7 +123,7 @@ export function AgentReferenceRows({ references, onRemove, onEditFullDraft, getE
       onOpenChange={(open) => { if (!open) closeDetails(); }}
       returnFocus={returnFocus}
       testId="compact-reference-sheet"
-      title={reference?.excerpt === "reply" ? "Quoted reply" : reference?.excerpt === "change" ? "Quoted change" : "Agent reference"}
+      title={reference?.excerpt === "reply" ? "Quoted reply" : reference?.excerpt === "change" ? "Quoted change" : reference?.excerpt === "file" ? "Attached file" : "Agent reference"}
       footer={<Button
         className="w-full"
         data-testid="compact-reference-edit-full-draft"
@@ -136,6 +136,10 @@ export function AgentReferenceRows({ references, onRemove, onEditFullDraft, getE
           <p className="mb-2 break-all font-mono text-meta text-muted-foreground">{changePath}</p>
           <DiffView path={changePath} patch={change.slice(change.indexOf("\n") + 1)} wrap />
         </div>
+      ) : reference?.excerpt === "file" ? (
+        <p className="mb-4 text-ui [overflow-wrap:anywhere]" data-testid="compact-reference-text">
+          {reference.name} is saved with this conversation on the computer. The agent opens it when it reads your message.
+        </p>
       ) : (
         <>
           {!reference?.excerpt ? <p className="mb-4 text-ui text-muted-foreground">Included with your message in main chat.</p> : null}

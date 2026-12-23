@@ -20,7 +20,10 @@ pub fn summarise_assistant(message: &serde_json::Value) -> Option<String> {
             }
         }
     }
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat = crate::sessions::jsonl::without_block_markers(&text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     let trimmed = flat.trim();
     if trimmed.is_empty() {
         return None;
@@ -233,6 +236,18 @@ mod tests {
         assert_eq!(
             push::summarise_assistant(&msg).as_deref(),
             Some("line one line two")
+        );
+    }
+
+    #[test]
+    fn summarise_assistant_reads_rich_blocks_as_plain_text() {
+        let msg = serde_json::json!({ "content":
+            "Faster now.\n\n:::stats\n- 240 → 61 ms · latency\n:::\n:::warning Before shipping\nRerun e2e.\n:::\n> [!NOTE] Slow disk\nUses std::env." });
+        assert_eq!(
+            push::summarise_assistant(&msg).as_deref(),
+            Some(
+                "Faster now. - 240 → 61 ms · latency Before shipping Rerun e2e. Slow disk Uses std::env."
+            )
         );
     }
 

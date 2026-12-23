@@ -36,8 +36,12 @@ pub(crate) use page::project_cached_authority;
 pub(crate) fn session_configuration(
     path: &str,
 ) -> Option<crate::sessions::jsonl::usage::SessionConfiguration> {
-    let mut budget = USAGE_FOLD_BUDGET;
-    usage_at(path, stamp(path), &mut budget).map(|tally| tally.configuration)
+    let mut budget = PAGE_FOLD_BUDGET;
+    let tally = usage_at(path, stamp(path), &mut budget);
+    if tally.is_none() {
+        fold_usage_in_background(path);
+    }
+    tally.map(|tally| tally.configuration)
 }
 
 use crate::{server::http::AppState, types::SessionInfo};

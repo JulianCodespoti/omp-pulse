@@ -24,8 +24,6 @@
 //! An entry must not predate its command by more than `CLOCK_SLACK_MS`.
 
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,6 +31,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::authority::command_ledger::{CommandLedger, ProofRow};
+use crate::sessions::jsonl::resume::Fold;
 
 const CLOCK_SLACK_MS: u64 = 5_000;
 const LEGACY_PHOTO_WINDOW_MS: u64 = 60_000;
@@ -66,10 +65,6 @@ pub async fn run(ledger: Arc<CommandLedger>) {
         } else {
             ledger.uncertain_added().await;
         }
-        // A receipt just went uncertain. Its prompt may already sit in a
-        // transcript whose length `seen` recorded for an earlier pass, which
-        // would skip the file as "nothing new to prove"; forget the lengths.
-        seen.clear();
     }
 }
 
@@ -94,30 +89,32 @@ impl UserEntry {
     }
 }
 
-/// One pass over every session file that has uncertain receipts. `seen` maps
-/// it to the length last examined: an unchanged file cannot prove anything
-/// new, so it is skipped. Returns the number settled.
-pub fn reconcile(ledger: &CommandLedger, seen: &mut HashMap<String, u64>) -> usize {
+/// The user entries of each file with uncertain receipts, read once and then
+/// only from where the last pass stopped: a pass a minute used to reread the
+/// whole transcript of a running session.
+type Transcripts = HashMap<String, Fold<Vec<UserEntry>>>;
+
+/// One pass over every session file that has uncertain receipts. Returns the
+/// number settled.
+fn reconcile(ledger: &CommandLedger, seen: &mut Transcripts) -> usize {
     let rows = ledger.proof_rows();
     let mut by_file: HashMap<&str, Vec<&ProofRow>> = HashMap::new();
     for row in &rows {
         by_file.entry(row.file.as_str()).or_default().push(row);
     }
+    by_file.retain(|_, rows| rows.iter().any(|r| r.uncertain));
+    seen.retain(|file, _| by_file.contains_key(file.as_str()));
     let mut settle = Vec::new();
     for (file, mut rows) in by_file {
-        if !rows.iter().any(|r| r.uncertain) {
+        let fold = seen.entry(file.to_owned()).or_default();
+        let read = fold.advance(Path::new(file), |entries, line, _| {
+            entries.extend(user_entry(line));
+        });
+        if read.is_err() {
             continue;
         }
-        let Ok(len) = std::fs::metadata(file).map(|m| m.len()) else {
-            continue;
-        };
-        if seen.get(file) == Some(&len) {
-            continue;
-        }
-        let entries = user_entries(Path::new(file));
         rows.sort_by_key(|r| r.created_at);
-        settle.extend(matches(&rows, &entries));
-        seen.insert(file.to_owned(), len);
+        settle.extend(matches(&rows, &fold.state));
     }
     if settle.is_empty() {
         return 0;
@@ -131,9 +128,8 @@ pub fn reconcile(ledger: &CommandLedger, seen: &mut HashMap<String, u64>) -> usi
             n
         }
         Err(error) => {
+            // The next pass looks again.
             tracing::warn!(%error, "could not settle delivered receipts");
-            // Look again next pass.
-            seen.clear();
             0
         }
     }
@@ -185,33 +181,18 @@ fn matches(rows: &[&ProofRow], entries: &[UserEntry]) -> Vec<String> {
     out
 }
 
-fn user_entries(path: &Path) -> Vec<UserEntry> {
-    let Ok(file) = File::open(path) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for line in BufReader::new(file).lines() {
-        let Ok(line) = line else { break };
-        // Cheap prefilter: most lines are assistant output and tool results.
-        if !line.contains("\"user\"") {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        if let Some(entry) = user_entry(&v) {
-            out.push(entry);
-        }
+fn user_entry(line: &[u8]) -> Option<UserEntry> {
+    let line = std::str::from_utf8(line).ok()?;
+    // Cheap prefilter: most lines are assistant output and tool results.
+    if !line.contains("\"user\"") {
+        return None;
     }
-    out
-}
-
-fn user_entry(v: &Value) -> Option<UserEntry> {
+    let v: Value = serde_json::from_str(line).ok()?;
     let message = v.get("message")?;
     if message.get("role").and_then(Value::as_str) != Some("user") {
         return None;
     }
-    let at = crate::sessions::jsonl::entry_time_ms(v)? as u64;
+    let at = crate::sessions::jsonl::entry_time_ms(&v)? as u64;
     let (texts, images): (Vec<&str>, Vec<Value>) = match message.get("content")? {
         Value::String(text) => (vec![text.as_str()], Vec::new()),
         Value::Array(parts) => {
@@ -344,7 +325,6 @@ mod tests {
             "one entry, one command"
         );
         assert!(matches!(state("lost"), ReceiptState::Uncertain));
-        // An unchanged file is not read again; a grown one is.
         assert_eq!(reconcile(&ledger, &mut seen), 0);
         let mut grown = std::fs::read_to_string(&session).unwrap();
         grown.push_str(&(line("Continue", 0, t + 500) + "\n"));

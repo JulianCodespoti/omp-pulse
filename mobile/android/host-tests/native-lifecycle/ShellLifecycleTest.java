@@ -23,7 +23,9 @@ final class ShellLifecycleTest {
         check(shells.hiddenTimerView() == null, "duplicate stop cannot underflow active membership");
         shells.stop(bubble);
         check(shells.hiddenTimerView() != null, "last stopped shell can pause process timers");
+        check(shells.hiddenViews().size() == 2, "a call that ends in the background pauses every page it kept awake");
         shells.start(main);
+        check(shells.hiddenViews().equals(List.of(bubbleView)), "a visible page is never paused by a call ending");
         shells.start(main);
         shells.stop(main);
         check(shells.hiddenTimerView() != null, "duplicate start cannot leak an active reference");

@@ -200,7 +200,7 @@ fn resolved_https_origin(state: &Arc<AppState>) -> Option<String> {
 /// (its `status` field must BE the status body, not a paraphrase), so the
 /// two endpoints can never drift apart.
 fn status_json(state: &Arc<AppState>) -> Value {
-    let busy_children = state.children.streaming_sessions();
+    let busy_children = state.children.cut_off_by_restart();
     json!({
         "ok": true,
         "version": env!("CARGO_PKG_VERSION"),
@@ -245,8 +245,8 @@ fn status_json(state: &Arc<AppState>) -> Value {
             "alive": state.children.live_count() > 0,
             "streaming": !busy_children.is_empty(),
         },
-        // The turns a restart of THIS process would kill: sessions whose daemon
-        // child is mid-turn. `scripts/deploy/pulse-restart.sh` waits on this. The old
+        // What a restart of THIS process would kill: sessions whose daemon
+        // child is mid-turn or on a voice call. `scripts/deploy/pulse-restart.sh` waits on this. The old
         // listing-based check also counted desktop-bridged turns, which run in
         // their own process and survive a restart, so a long laptop turn held
         // every deploy hostage until it timed out.

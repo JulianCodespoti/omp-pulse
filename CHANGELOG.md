@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On an iPhone, the pairing page says to add Pulse to the Home Screen before you use the code. Pairing in the Safari tab used up the code and left the Home Screen app unpaired.
 - A reply lists the files its turn made, ready to open. Pictures, PDFs, Word and Excel files, CSV tables, STL models, videos and formatted Markdown now show on the phone. They used to say "Binary file, not shown", or appear as raw text.
 - **Watch**, in a chat's menu, keeps that chat live in a corner while you read another: what its agent is doing, its last words, and when it is done or needs you. Drag it to another corner, or tap it to open the chat.
+- Talk with omp: with an empty message box, tap the call button, or send `/live`. omp works in the same chat and answers aloud. You can mute, look at other chats and come back. A call ends itself after 3 quiet minutes, and reconnects when the phone changes network. Needs a Codex (ChatGPT) or Stencil sign-in on the computer, and bills by the minute.
+- On Android 14 and later, a call with omp is a call to the phone too: a car or headset shows it, carries its sound and can hang it up, and it goes on with the screen locked. **Call omp** in the widget or the app icon's menu starts one with Director.
+- Replies can draw callouts, before-and-after figures, checklists, cards, tabs and folded details. Agents in Pulse-hosted chats are told the phone can show them; GitHub `> [!WARNING]` callouts draw too.
+- A table of figures also shows as a chart. It opens first when the chart holds everything in the table; otherwise tap **Chart**. Copy still copies the table.
+- **+ → Add file** attaches PDFs up to 32 MB, and text files. A PDF is saved with the conversation on the computer, where the agent opens it.
 - **+ → Device context** previews a one-time snapshot of local time, time zone, platform, battery (where supported) or location for a message. Location starts off and supports rounded or precise coordinates.
 - A chat that is looping shows **Loop** under its header with the repeats or time left. Tap it to pause or end the loop. Needs omp 19.8.7.
 - `/plan fix the login bug` turns plan mode on and sends the task. `/goal pause`, `resume`, `drop`, `show` and `budget` act on the current goal instead of naming a new one.
@@ -36,6 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Switching chats can reuse one recent worker when memory permits. Pulse shares concurrent model and Director lookups and defers building large WebSocket snapshots for receivers using deltas.
 - The model picker opens in its final layout. **Current** and **Recent** are there from the start, so rows no longer move under your finger as the list finishes loading. A search typed while it loads is kept.
 - New chat and the model picker reuse the model list until you sign in or out of a provider or change omp's configuration, instead of starting an omp process most times they open.
+
+- Long chats open and page faster: a page no longer waits for up to 16 MB of unrelated reading. The Timeline of a very large chat uses a fraction of the memory and, once open, keeps up with new messages without reading the chat again.
+- Pictures near the end of a long chat load without searching it from the start.
 
 ### Fixed
 
@@ -89,6 +97,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Stop works even when an earlier request, or an earlier Stop, got no answer.
 - Locking the phone while a request is on its way no longer blocks the next message in that chat.
 - An agent that ignores its shutdown is ended after 20 seconds instead of holding its place in the pool.
+- `/pause`, `/schedule`, `/status` and other commands that only work in omp's terminal no longer go to the agent as a message. Pulse says so and keeps your draft.
+- Rewinding or forking a very large chat could use several gigabytes of memory and take the whole service down. It now needs a few megabytes.
+- A moment without connection no longer ends the wait for a chat to open on the laptop.
+- A slow, older answer no longer replaces newer models, settings or provider details, or brings back data you just cleared.
+- On Android, going back to a chat no longer flashes "Bringing over your saved work…".
 - On omp 19.8.3 and later, reopening a chat in plan mode showed it as off, and reopening it again really ended it.
 - Output a background job was asked to report appears in the chat again.
 - Text widgets from desktop extensions reach the phone on omp 19.

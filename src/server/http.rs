@@ -35,8 +35,10 @@ use std::{
 };
 use tower_http::compression::CompressionLayer;
 
+mod attachment;
 mod auth;
 mod bootstrap;
+mod call;
 mod control;
 mod desktop;
 mod dialog;
@@ -692,6 +694,12 @@ pub fn router(state: Arc<AppState>) -> Router {
             // Up to 64 paths: a few KiB in practice.
             post(file_info).layer(DefaultBodyLimit::max(512 * 1024)),
         )
+        .route(
+            "/attachment",
+            post(attachment::save_attachment)
+                .route_layer(middleware::from_fn(attachment::size_limit))
+                .layer(DefaultBodyLimit::max(attachment::MAX_BYTES)),
+        )
         .route("/raw", get(raw))
         .route("/image", get(session_image))
         .route(
@@ -710,6 +718,9 @@ pub fn router(state: Arc<AppState>) -> Router {
                 .layer(DefaultBodyLimit::max(MAX_BASE64_JSON_BODY)),
         )
         .route("/transcribe/warm", post(transcribe_warm))
+        .route("/call/start", post(call::start))
+        .route("/call/renew", post(call::renew))
+        .route("/call/end", post(call::end))
         .route(
             "/director/session",
             get(director::get_session).post(director::ensure_session),

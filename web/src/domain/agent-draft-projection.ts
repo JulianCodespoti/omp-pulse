@@ -2,7 +2,7 @@ import type { AgentDiscussionReference } from "./agent-discussion";
 
 export type DraftReference = AgentDiscussionReference & (
   | { excerpt?: undefined; selection?: undefined }
-  | { excerpt: "reply" | "change"; selection: string }
+  | { excerpt: "reply" | "change" | "file"; selection: string }
 );
 
 // The stored draft is also the wire format. Even after a remount without

@@ -20,7 +20,10 @@
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use serde_json::Value;
-use std::io::{self, BufRead};
+use std::cell::Cell;
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::Path;
 
 mod html_img;
 pub(super) mod sandbox;
@@ -32,6 +35,9 @@ const MAX_ENTRY_BYTES: usize = 8 * 1024 * 1024;
 /// Total entry bytes parsed per scan, so a huge transcript costs a bounded
 /// amount of work however many entries mention an image.
 const MAX_PARSED_BYTES: usize = 128 * 1024 * 1024;
+/// Bytes of the first (newest) window a scan reads; each later one doubles.
+const FIRST_WINDOW: u64 = 1024 * 1024;
+const MAX_WINDOW: u64 = 64 * 1024 * 1024;
 
 /// One embedded reference, as the conversation wrote it after Markdown and
 /// HTML decoding.
@@ -50,18 +56,16 @@ enum Embed<'a> {
 /// already removed. An embedded `file://` prefix, percent-escapes and leading
 /// `./` segments on relative paths are tolerated.
 ///
-/// Streamed with bounded memory.
-pub(super) fn file_embeds_local_image(session: &std::path::Path, wanted: &str) -> io::Result<bool> {
-    scan_transcript(reader(session)?, |embed| local_matches(embed, wanted))
+/// Streamed newest first with bounded memory, as every scan here.
+pub(super) fn file_embeds_local_image(session: &Path, wanted: &str) -> io::Result<bool> {
+    scan_file(session, |embed| local_matches(embed, wanted))
 }
 
 /// True when the transcript embeds exactly this `http(s)` URL: byte for byte
 /// the string the conversation wrote after Markdown or HTML entity decoding.
 /// No percent-decoding, case folding or other canonicalisation is applied.
-///
-/// Streamed with bounded memory.
-pub(super) fn file_embeds_remote_image(session: &std::path::Path, url: &str) -> io::Result<bool> {
-    scan_transcript(reader(session)?, |embed| remote_matches(embed, url))
+pub(super) fn file_embeds_remote_image(session: &Path, url: &str) -> io::Result<bool> {
+    scan_file(session, |embed| remote_matches(embed, url))
 }
 
 /// For each of `wanted`, whether the chat names that path: the displayed text
@@ -71,56 +75,88 @@ pub(super) fn file_embeds_remote_image(session: &std::path::Path, url: &str) -> 
 /// link, and nothing else out there. Paths are compared as written, never
 /// resolved.
 ///
-/// Streamed once for all of them with bounded memory, like the image scans.
+/// One scan for all of them, which ends once the last is found.
 pub(in crate::server::http) fn file_names_paths(
-    session: &std::path::Path,
+    session: &Path,
     wanted: &[&str],
 ) -> io::Result<Vec<bool>> {
-    let mut named = vec![false; wanted.len()];
     // The file name rarely needs JSON escaping; a whole Windows path does
     // (`C:\\x`), so the cheap byte filter looks for the last segment only.
     let probes: Vec<&[u8]> = wanted
         .iter()
         .map(|path| path.rsplit(['/', '\\']).next().unwrap_or(path).as_bytes())
         .collect();
+    let named = vec![Cell::new(false); wanted.len()];
     // A path ending in a separator names no file.
-    let mut open = probes.iter().filter(|probe| !probe.is_empty()).count();
-    if open == 0 {
-        return Ok(named);
+    let open = |i: &usize| !named[*i].get() && !probes[*i].is_empty();
+    let left = || (0..wanted.len()).filter(open);
+    if left().next().is_some() {
+        any_entry(
+            session,
+            |line| {
+                // Tool output is most of a transcript and grants nothing, so it
+                // is passed over before looking for any name in it.
+                let head = &line[..line.len().min(ENTRY_HEAD_BYTES)];
+                !contains(head, br#""role":"toolResult""#)
+                    && left().any(|i| contains(line, probes[i]))
+            },
+            &mut |entry| {
+                for i in left() {
+                    named[i].set(
+                        wrote_file(entry, wanted[i])
+                            || displayed_texts(entry, &mut |text| names_path(text, wanted[i])),
+                    );
+                }
+                left().next().is_none()
+            },
+        )?;
     }
-    let mut reader = reader(session)?;
-    let mut line = Vec::new();
-    let mut parsed = 0usize;
-    while open > 0 && read_entry(&mut reader, &mut line)? {
-        // Tool output is most of a transcript and grants nothing, so it is
-        // passed over before looking for any name in it.
-        let head = &line[..line.len().min(ENTRY_HEAD_BYTES)];
-        if line.is_empty() || contains(head, br#""role":"toolResult""#) {
-            continue;
-        }
-        let candidates: Vec<usize> = (0..wanted.len())
-            .filter(|&i| !named[i] && !probes[i].is_empty() && contains(&line, probes[i]))
-            .collect();
-        if candidates.is_empty() {
-            continue;
-        }
-        parsed += line.len();
-        if parsed > MAX_PARSED_BYTES {
-            break;
-        }
-        let Ok(entry) = serde_json::from_slice::<Value>(&line) else {
+    Ok(named.into_iter().map(Cell::into_inner).collect())
+}
+
+/// Whether any embed in the displayed text of any transcript entry satisfies
+/// `accept`.
+fn scan_file(session: &Path, mut accept: impl FnMut(Embed<'_>) -> bool) -> io::Result<bool> {
+    any_entry(session, mentions_embed, &mut |entry| {
+        displayed_texts(entry, &mut |text| scan_text(text, &mut accept))
+    })
+}
+
+/// Whether `accept` takes any entry whose bytes pass the cheap `filter`.
+///
+/// Read newest first, in windows cut at line boundaries: the phone asks about
+/// what its newest pages show. A scan from the start read all of a 343 MB
+/// chat for each picture near its end, 19 s apiece on a Raspberry Pi.
+fn any_entry(
+    session: &Path,
+    filter: impl Fn(&[u8]) -> bool,
+    accept: &mut dyn FnMut(&Value) -> bool,
+) -> io::Result<bool> {
+    let mut file = File::open(session)?;
+    let mut end = file.metadata()?.len();
+    let mut window = FIRST_WINDOW;
+    let mut parsed = 0;
+    while end > 0 {
+        let from = end.saturating_sub(window);
+        let start = line_start(&mut file, from, end)?;
+        window = (window * 2).min(MAX_WINDOW);
+        let Some(start) = start else {
+            // Look further back for the line's start, unless it is already
+            // too long to be read: then only its own bytes are left behind.
+            if end - from > MAX_ENTRY_BYTES as u64 {
+                end = from;
+            }
             continue;
         };
-        for i in candidates {
-            if wrote_file(&entry, wanted[i])
-                || displayed_texts(&entry, &mut |text| names_path(text, wanted[i]))
-            {
-                named[i] = true;
-                open -= 1;
-            }
+        file.seek(SeekFrom::Start(start))?;
+        let entries = BufReader::with_capacity(64 * 1024, (&file).take(end - start));
+        match scan_entries(entries, &mut parsed, &filter, accept)? {
+            Scan::Found => return Ok(true),
+            Scan::Spent => return Ok(false),
+            Scan::Done => end = start,
         }
     }
-    Ok(named)
+    Ok(false)
 }
 
 /// How far into an entry its `role` is looked for before parsing it.
@@ -166,11 +202,29 @@ fn names_path(text: &str, path: &str) -> bool {
     })
 }
 
-fn reader(session: &std::path::Path) -> io::Result<io::BufReader<std::fs::File>> {
-    Ok(io::BufReader::with_capacity(
-        64 * 1024,
-        std::fs::File::open(session)?,
-    ))
+/// The start of the first line at or after `from` and before `end`. None when
+/// one line covers the whole window.
+fn line_start(file: &mut File, from: u64, end: u64) -> io::Result<Option<u64>> {
+    if from == 0 {
+        return Ok(Some(0));
+    }
+    // From the byte before, so a line starting exactly at `from` counts.
+    file.seek(SeekFrom::Start(from - 1))?;
+    let mut reader = BufReader::with_capacity(64 * 1024, file.take(end - from + 1));
+    let mut at = from - 1;
+    loop {
+        let chunk = reader.fill_buf()?;
+        if chunk.is_empty() {
+            return Ok(None);
+        }
+        if let Some(newline) = chunk.iter().position(|&b| b == b'\n') {
+            let start = at + newline as u64 + 1;
+            return Ok((start < end).then_some(start));
+        }
+        let read = chunk.len();
+        at += read as u64;
+        reader.consume(read);
+    }
 }
 
 /// True when the transcript embeds the sandbox image `wanted` as a Markdown
@@ -179,10 +233,10 @@ fn reader(session: &std::path::Path) -> io::Result<io::BufReader<std::fs::File>>
 ///
 /// Streamed with bounded memory.
 pub(super) fn file_references_sandbox_image(
-    session: &std::path::Path,
+    session: &Path,
     wanted: &sandbox::SandboxImage,
 ) -> io::Result<bool> {
-    scan_transcript(reader(session)?, |embed| sandbox_matches(embed, wanted))
+    scan_file(session, |embed| sandbox_matches(embed, wanted))
 }
 
 fn remote_matches(embed: Embed<'_>, url: &str) -> bool {
@@ -268,31 +322,37 @@ fn hex(byte: u8) -> Option<u8> {
     (byte as char).to_digit(16).map(|digit| digit as u8)
 }
 
-/// Whether any embed in the displayed text of any transcript entry satisfies
-/// `accept`.
-fn scan_transcript(
+enum Scan {
+    Found,
+    /// `MAX_PARSED_BYTES` reached.
+    Spent,
+    Done,
+}
+
+fn scan_entries(
     mut reader: impl BufRead,
-    mut accept: impl FnMut(Embed<'_>) -> bool,
-) -> io::Result<bool> {
+    parsed: &mut usize,
+    filter: &impl Fn(&[u8]) -> bool,
+    accept: &mut dyn FnMut(&Value) -> bool,
+) -> io::Result<Scan> {
     let mut line = Vec::new();
-    let mut parsed = 0usize;
     while read_entry(&mut reader, &mut line)? {
         // Cheap filter before paying for a JSON parse.
-        if line.is_empty() || !mentions_embed(&line) {
+        if line.is_empty() || !filter(&line) {
             continue;
         }
-        parsed += line.len();
-        if parsed > MAX_PARSED_BYTES {
-            break;
+        *parsed += line.len();
+        if *parsed > MAX_PARSED_BYTES {
+            return Ok(Scan::Spent);
         }
         let Ok(entry) = serde_json::from_slice::<Value>(&line) else {
             continue;
         };
-        if displayed_texts(&entry, &mut |text| scan_text(text, &mut accept)) {
-            return Ok(true);
+        if accept(&entry) {
+            return Ok(Scan::Found);
         }
     }
-    Ok(false)
+    Ok(Scan::Done)
 }
 
 /// The next newline-terminated entry into `line`; an entry over

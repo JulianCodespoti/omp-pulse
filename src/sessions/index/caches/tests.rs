@@ -56,3 +56,21 @@ fn usage_memo_resumes_appends_and_withholds_unfinished_folds() {
 
 mod resilience;
 mod retention;
+
+#[test]
+fn a_page_of_a_long_session_leaves_the_fold_to_the_background() {
+    let level = "{\"type\":\"thinking_level_change\",\"id\":\"t\",\"thinkingLevel\":\"high\"}\n";
+    let filler = format!(
+        "{{\"type\":\"custom\",\"data\":\"{}\"}}\n",
+        "x".repeat(4000)
+    );
+    let lines = PAGE_FOLD_BUDGET as usize / filler.len() + 10;
+    let path = scratch_session("page-fold", &format!("{level}{}", filler.repeat(lines)));
+    let path = path.to_str().unwrap();
+    assert!(crate::sessions::index::session_configuration(path).is_none());
+    let folded = (0..500).find_map(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        crate::sessions::index::session_configuration(path)
+    });
+    assert_eq!(folded.unwrap().thinking_level.as_deref(), Some("high"));
+}

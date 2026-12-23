@@ -21,6 +21,7 @@ labels and user shell commands as RPC `prompt` slash commands (`/pulse-plan`,
   through the active session. This replaces the interactive composer's
   prediction step in `rpc-ui`. Desktop sessions still make their own requests.
   Both record the offer in `model_usage`, so reconnecting only reads it.
+- `before_agent_start` tells the main agent which rich blocks the phone draws.
 - `/pulse-command-templates` exposes loaded project template metadata without
   copying template bodies. `/pulse-bash` uses the configured user shell for both
   context-including and context-excluding execution, with piped output.

@@ -36,6 +36,7 @@ import androidx.webkit.ScriptHandler;
 
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
+import com.getcapacitor.PluginHandle;
 import com.omppulse.app.bridge.LocalModeBridge;
 import com.omppulse.app.runtime.LocalRuntime;
 import com.omppulse.app.runtime.RuntimeStatus;
@@ -140,6 +141,7 @@ public class OmpShellActivity extends BridgeActivity {
         registerPlugin(NativeUpgradePlugin.class);
         registerPlugin(BackNavigationPlugin.class);
         registerPlugin(NativeSpeechPlugin.class);
+        registerPlugin(VoiceCallPlugin.class);
         if (savedInstanceState == null) {
             chooseRunOnIfAsked(getIntent());
             switchComputerForNotificationIntent(getIntent());
@@ -333,8 +335,20 @@ public class OmpShellActivity extends BridgeActivity {
         SHELLS.stop(this);
         unregisterNetworkReload();
         unregisterUnderlayNetworkWatcher();
+        // The page carries the call's audio and keeps it alive with timers.
+        if (inCall()) return;
         WebView view = webView();
         if (view != null && !rendererGone) view.onPause();
+        pauseHiddenTimers();
+    }
+
+    private static boolean inCall() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && TelecomCall.active();
+    }
+
+    /** Apply the pause that {@link #onStop()} left out for a call. */
+    static void callEnded() {
+        for (WebView view : SHELLS.hiddenViews()) view.onPause();
         pauseHiddenTimers();
     }
 
@@ -353,6 +367,9 @@ public class OmpShellActivity extends BridgeActivity {
         if (!ownsView(view)) return;
         Log.w(TAG, "WebView renderer reclaimed by the system; rebuilding the shell");
         rendererGone = true;
+        // Its call only: the bubble and the main window each have a page.
+        PluginHandle calls = getBridge() == null ? null : getBridge().getPlugin("OmpCall");
+        if (calls != null) ((VoiceCallPlugin) calls.getInstance()).pageGone();
         if (localModeBridge != null) {
             localModeBridge.destroy();
             localModeBridge = null;

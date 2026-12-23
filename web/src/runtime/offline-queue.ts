@@ -841,9 +841,11 @@ async function ensureHydrated(namespace = activeNamespace): Promise<void> {
   if (hydrated && hydrationNamespace === namespace) return;
   if (!hydration || hydrationNamespace !== namespace) {
     hydrationNamespace = namespace;
-    hydration = hydrateFromStorage(namespace).finally(() => {
-      hydration = null;
+    const job = hydrateFromStorage(namespace).finally(() => {
+      // A namespace switch may have started a newer one.
+      if (hydration === job) hydration = null;
     });
+    hydration = job;
   }
   return hydration;
 }

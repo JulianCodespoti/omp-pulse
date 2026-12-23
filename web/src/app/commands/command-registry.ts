@@ -23,7 +23,7 @@ export interface OmpCommand {
   source: string;
   shape: CommandShape;
   rpc?: string;
-  picker?: "model" | "agents" | "files" | "timeline" | "settings" | "todo" | "btw" | "next" | "goal" | "plan" | "export" | "new-session" | "recent";
+  picker?: "model" | "agents" | "files" | "timeline" | "settings" | "todo" | "btw" | "next" | "goal" | "plan" | "export" | "new-session" | "recent" | "call";
   /**
    * A row the phone adds because omp's command is TUI-only (no RPC-mode text
    * handler). Typed with or without arguments it runs the phone's own action;
@@ -129,6 +129,17 @@ export const PLAN_COMMAND: OmpCommand = {
 };
 export const PLAN_COMMAND_LEAVE_DESCRIPTION = "Leave plan mode";
 
+// `/live` is TUI-only in omp, where it uses the computer's own microphone.
+// Here it starts a call on the phone, like the composer's call button.
+export const LIVE_COMMAND: OmpCommand = {
+  name: "live",
+  description: "Start a voice call with omp",
+  source: "builtin",
+  shape: "pick",
+  picker: "call",
+  native: true,
+};
+
 // The rest of omp 18.8.6's TUI-only session commands. None is in the RPC
 // catalogue, so without these rows a typed `/tree` fuzzy-matched `/wt`
 // through its alias "worktree" and Enter opened that sheet, and `/fork` and
@@ -150,7 +161,7 @@ export const TUI_ONLY_COMMANDS: readonly OmpCommand[] = [
  * authoritative for every other command and alias.
  */
 export function buildComposerCommands(raw: readonly RpcAvailableSlashCommand[], planOn: boolean): OmpCommand[] {
-  const native = [SIDE_QUESTION_COMMAND, NEXT_COMMAND, GOAL_COMMAND, PLAN_COMMAND, ...TUI_ONLY_COMMANDS];
+  const native = [SIDE_QUESTION_COMMAND, NEXT_COMMAND, LIVE_COMMAND, GOAL_COMMAND, PLAN_COMMAND, ...TUI_ONLY_COMMANDS];
   const reserved = new Set([...native, ...raw.filter(command => command.source !== "prompt")]
     .flatMap(command => [command.name, ...(command.aliases ?? [])].map(token => token.replace(/^\/+/, "").toLowerCase())));
   const advertised = raw
@@ -168,6 +179,7 @@ export function buildComposerCommands(raw: readonly RpcAvailableSlashCommand[], 
     ...advertised,
     ...(has("btw") ? [] : [SIDE_QUESTION_COMMAND]),
     NEXT_COMMAND,
+    ...(has("live") ? [] : [LIVE_COMMAND]),
     ...(has("goal") ? [] : [GOAL_COMMAND]),
     planOn ? { ...PLAN_COMMAND, description: PLAN_COMMAND_LEAVE_DESCRIPTION } : PLAN_COMMAND,
     ...TUI_ONLY_COMMANDS.filter(command => !has(command.name)),

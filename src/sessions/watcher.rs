@@ -646,6 +646,14 @@ impl Watcher {
         if unchanged {
             return;
         }
+        // Up to `MAX_TAIL_CATCHUP` of reading and parsing.
+        crate::blocking_in_place(|| self.drain_changed(path, ps, &metadata));
+    }
+
+    /// Deliver what changed since the last drain; the caller holds the path.
+    fn drain_changed(&self, path: &str, ps: &mut PathState, metadata: &std::fs::Metadata) {
+        let size = metadata.len();
+        let mtime = metadata.modified().ok();
         // Same-length rewrite: mtime changed but size did not — the file
         // was rewritten in place and history before `offset` may be stale.
         // The safest recovery is a Poll so the client refetches over HTTP

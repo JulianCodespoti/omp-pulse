@@ -102,8 +102,9 @@ enum Effect {
 fn effect(command: &str) -> Effect {
     match command {
         "switch_session" | "fork" | "new_session" => Effect::Moves,
-        // A stop ends a turn. omp runs it before whatever is sent after it.
-        "abort" | "abort_and_restore_queue" | "abort_bash" => Effect::Nothing,
+        // A stop ends a turn or a voice call. omp runs it before whatever is
+        // sent after it.
+        "abort" | "abort_and_restore_queue" | "abort_bash" | "live_stop" => Effect::Nothing,
         read if read.starts_with("get_") => Effect::Nothing,
         _ => Effect::Writes,
     }
@@ -572,7 +573,7 @@ pub(super) enum RpcAccess<'a> {
     Boot,
     Bound(&'a str, u64),
     Retarget(u64),
-    /// Ends a turn. Admitted whatever else is unanswered, including an earlier
+    /// Ends a turn or a voice call. Admitted whatever else is unanswered, including an earlier
     /// Stop: refusing it left the person watching a turn they could not end.
     Stop(&'a str, u64),
     /// The settler's own state read, the only other call allowed past a fence.

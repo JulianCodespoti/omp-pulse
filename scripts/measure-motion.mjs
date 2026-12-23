@@ -106,7 +106,6 @@ if (SESSIONS) {
   const file = `${dir}/2026-08-20T12-10-00-000Z_019ff400-0000-7000-0000-0000000000e1.jsonl`;
   fixturePath = file;
   const entries = [
-    { type: "title", title: FIXTURE_TITLE },
     { type: "session", id: "019ff400-0000-7000-0000-0000000000e1", cwd: dir, title: FIXTURE_TITLE },
   ];
   for (let i = 1; i <= 120; i++) {

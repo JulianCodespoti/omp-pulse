@@ -302,6 +302,18 @@ test('/next needs an existing conversation and cannot become a first message', a
  assert.equal(s.q('[data-testid="new-session-send"]').disabled, false);
 });
 
+test('/live opens a new chat on a call, sending no message and leaving no draft', async t => {
+ const s = await screen(t);
+ await s.type('/live and fix it');
+ assert.equal(s.q('[data-testid="new-session-send"]').disabled, true);
+ assert.match(s.q('[data-testid="new-session-command-refused"]').textContent, /by itself/);
+ await s.type('/live'); await s.tap(s.q('[data-testid="new-session-send"]')); await s.release();
+ assert.ok(!s.routes().includes('/api/prompt'));
+ assert.deepEqual(Array.from(s.f.started), ['/s/new.jsonl']);
+ assert.equal(s.f.selections[0].command.picker, 'call');
+ assert.equal(s.f.draft().value.text, '');
+});
+
 test('defaults to the latest project and the last used model; send starts and opens the session', async t => {
  const s = await screen(t);
  assert.equal(s.q('[data-testid="new-session-project"]').textContent, 'alpha');
@@ -738,7 +750,7 @@ test('the draft plus opens without creating a chat and opens separate image and 
  await s.act(async () => s.q('[data-testid="composer-plus-btn"]').click());
  const menu = s.q('[data-testid="composer-plus-sheet"]');
  assert.deepEqual(Array.from(menu.querySelectorAll('[role="menuitem"]'), row => row.textContent), [
-  'Add image', 'Take photo', 'Device context', 'History', 'Insert skill', 'Commands',
+  'Add image', 'Take photo', 'Add file', 'Device context', 'History', 'Insert skill', 'Commands',
  ]);
  assert.deepEqual(s.routes(), []);
  await s.act(async () => s.f.back());

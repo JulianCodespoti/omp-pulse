@@ -255,6 +255,28 @@ export function hasShownWork(messages: readonly UiMessage[], thinking: Thinking)
 }
 
 /** Extract flattened chronological steps, totals, diff stats, and live/settled titles for one work stretch. */
+/** One step object per call: a streamed token replans the run, and rows for settled calls must not redraw. */
+const toolSteps = new WeakMap<ToolUiPart, WorkToolStep>();
+function toolStep(part: ToolUiPart, messageId: string): WorkToolStep {
+  const known = toolSteps.get(part);
+  if (known?.messageId === messageId) return known;
+  const step: WorkToolStep = {
+    kind: "tool",
+    key: part.callId,
+    part,
+    messageId,
+    category: workCategoryOf(part),
+    access: toolAccessOf(part),
+    diffStat: toolDiffStat(part),
+    tookMs:
+      part.startedAt !== undefined && part.endedAt !== undefined && part.endedAt > part.startedAt
+        ? part.endedAt - part.startedAt
+        : undefined,
+  };
+  toolSteps.set(part, step);
+  return step;
+}
+
 export function planWorkFold(
   messages: readonly UiMessage[],
   {
@@ -359,33 +381,19 @@ export function planWorkFold(
           lastRunningTool = part;
         }
 
-        const category = workCategoryOf(part);
+        const step = toolStep(part, message.id);
+        const { category, diffStat } = step;
         if (!seenCategories.has(category)) {
           seenCategories.add(category);
           if (categories.length < 4) categories.push(category);
         }
 
-        const diffStat = toolDiffStat(part);
         if (diffStat) {
           totalAdded += diffStat.added;
           totalRemoved += diffStat.removed;
         }
 
-        const tookMs =
-          part.startedAt !== undefined && part.endedAt !== undefined && part.endedAt > part.startedAt
-            ? part.endedAt - part.startedAt
-            : undefined;
-
-        steps.push({
-          kind: "tool",
-          key: part.callId,
-          part,
-          messageId: message.id,
-          category,
-          access: toolAccessOf(part),
-          diffStat,
-          tookMs,
-        });
+        steps.push(step);
       }
     }
   }

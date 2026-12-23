@@ -45,11 +45,17 @@ import { pluginPromptRefusal } from "../domain/composer-route";
 import { getNewSessionDraft } from "../runtime/new-session-draft";
 import { consumeNewChatLink, readDeepLink, readNewChatLink } from "./deep-link";
 import { DirectorScope, type DirectorScopeProps } from "./director/DirectorScope";
-import { isDirectorSessionPath } from "./director/director-state";
+import { nativeCallPlugin } from "../platform/native-call";
+import { voiceCall } from "../runtime/voice-call";
+import { ensureDirectorSession, isDirectorSessionPath } from "./director/director-state";
 import { DictationScope } from "./composer/DictationScope";
+import { CallReturnBar } from "./call/CallReturnBar";
+import { CallScope } from "./call/CallScope";
+import { startCall } from "./call/start-call";
 import { MainTabBar } from "./nav/MainTabBar";
 import { useKeyboardInset } from "./hooks/use-keyboard-inset";
 import { Notices, showToast } from "./Notices";
+import { humanizeDaemonError } from "./ui/OwnedBySession";
 import { updateClientNow } from "./update-client";
 import { importChatScreen, preloadChat } from "./chat-chunk";
 import { getPerformance } from "../platform/performance";
@@ -172,7 +178,9 @@ function PairingScope({
 }: DirectorScopeProps) {
   return (
     <DictationScope>
-      <DirectorScope {...directorProps}>{children}</DirectorScope>
+      <CallScope>
+        <DirectorScope {...directorProps}>{children}</DirectorScope>
+      </CallScope>
     </DictationScope>
   );
 }
@@ -994,7 +1002,6 @@ export function App() {
     }
     openSwitcher();
   }, [inDirector, handleOpen, popToHome]);
-
   const handleSwitch = useCallback(
     (path: string, entryId?: string) => {
       repairRestore.current = null;
@@ -1010,6 +1017,50 @@ export function App() {
     },
     [controller, handleOpen],
   );
+
+  // "Call omp" on the widget or the app icon. Director knows about every chat,
+  // so it is who you call without choosing one.
+  const callingDirector = useRef(false);
+  const callDirector = useCallback(async () => {
+    setLaunching(false);
+    const { sessionPath: inCall } = voiceCall.getSnapshot();
+    if (inCall) { handleSwitch(inCall); return; }
+    if (callingDirector.current) return;
+    callingDirector.current = true;
+    try {
+      const { sessionPath } = await ensureDirectorSession(token);
+      if (!sessionPath) throw new Error("Director couldn’t be opened.");
+      directorSessionPath.current = sessionPath;
+      handleEnterDirector(sessionPath);
+      const problem = startCall(sessionPath);
+      if (problem) showToast(problem, "warn");
+    } catch (error) {
+      showToast(humanizeDaemonError(error), "error");
+    } finally {
+      callingDirector.current = false;
+    }
+  }, [handleEnterDirector, handleSwitch, token]);
+  useEffect(() => {
+    const plugin = nativeCallPlugin();
+    if (!plugin || !nativeReady) return;
+    const listener = plugin.addListener("callRequested", () => void callDirector());
+    return () => { void listener.then((handle) => handle.remove()).catch(() => undefined); };
+  }, [callDirector, nativeReady]);
+
+  // Stable: a new element here redraws the whole chat (memo) on every App
+  // render, such as each step of the drawer or the keyboard opening.
+  const callElsewhere = screen === "chat" ? openPath : null;
+  const mainTabBar = useMemo(() => (
+    <>
+      {hideTabs ? null : <CallReturnBar store={store} openPath={callElsewhere} onReturn={handleSwitch} />}
+      <MainTabBar
+        activeTab={inDirector ? "director" : "chats"}
+        hidden={hideTabs}
+        onSelectChats={handleSelectChatsTab}
+        onSelectDirector={() => handleEnterDirector(directorSessionPath.current)}
+      />
+    </>
+  ), [store, callElsewhere, handleSwitch, inDirector, hideTabs, handleSelectChatsTab, handleEnterDirector]);
 
   // Let the old chat come back into focus with the closing glass. Replacing
   // its DOM mid-spring stalls the animation on long chats. The drawer (not a
@@ -1291,14 +1342,6 @@ export function App() {
     directorSessionPath.current = openPath;
   }
 
-  const mainTabBar = (
-    <MainTabBar
-      activeTab={inDirector ? "director" : "chats"}
-      hidden={hideTabs}
-      onSelectChats={handleSelectChatsTab}
-      onSelectDirector={() => handleEnterDirector(directorSessionPath.current)}
-    />
-  );
 
   if (inChat) {
     return (

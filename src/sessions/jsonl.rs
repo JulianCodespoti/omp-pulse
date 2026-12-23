@@ -15,18 +15,18 @@ mod continuation;
 mod listing;
 mod page;
 mod refile;
+pub(crate) mod resume;
 mod tail;
 mod tree;
 mod turns;
 
-use listing::*;
 use page::*;
 use tail::*;
 
 pub use continuation::{goes_on_from, link_copies, moved_to, newest_copy, session_id};
 pub use listing::{
     DIRECTOR_SESSION_DIR, director_session_dir, is_director_session, latest_director_session,
-    line_count, list_sessions,
+    list_sessions,
 };
 pub use page::{LineEdge, read_backward, read_forward, read_tool_result_output, resolve_offset};
 pub(crate) use page::{RecentLines, bytes_before, pending_tool_approval};
@@ -305,6 +305,7 @@ pub fn first_prompt_title(path: &Path) -> Option<String> {
         // most header-region lines are bookkeeping.
         if !line.windows(6).any(|w| w == b"\"user\"")
             && !line.windows(13).any(|w| w == b"collab-prompt")
+            && !line.windows(15).any(|w| w == b"live-delegation")
         {
             continue;
         }
@@ -416,10 +417,18 @@ fn concat_text_blocks(content: Option<&Value>) -> Option<String> {
     if out.is_empty() { None } else { Some(out) }
 }
 
+/// Custom messages that carry the user's own request to the agent.
+fn is_prompt_type(custom_type: Option<&Value>) -> bool {
+    matches!(
+        custom_type.and_then(Value::as_str),
+        Some("collab-prompt" | "live-delegation")
+    )
+}
+
 /// The text of a user turn, from either entry shape: a `type:"message"` entry
 /// whose `message.role` is "user", or a `type:"custom_message"` entry with
 /// `customType:"collab-prompt"` (what a DESKTOP-driven session writes for a
-/// prompt). None for every other entry, and for turns whose text is empty or
+/// prompt) or `"live-delegation"` (a request spoken in a voice call). None for every other entry, and for turns whose text is empty or
 /// whitespace-only — the scan skips those (the phone's `entryUserText` skips
 /// the same way).
 fn user_turn_text(v: &Value) -> Option<String> {
@@ -433,7 +442,7 @@ fn user_turn_text(v: &Value) -> Option<String> {
             m.get("content")
         }
         Some("custom_message") => {
-            if obj.get("customType").and_then(|t| t.as_str()) != Some("collab-prompt") {
+            if !is_prompt_type(obj.get("customType")) {
                 return None;
             }
             obj.get("content")
@@ -468,6 +477,41 @@ fn collapse_ws(s: &str) -> String {
         out.pop();
     }
     out
+}
+
+/// Drop the markers of rich blocks (`:::stats`, `:::warning Title`, `:::`,
+/// `> [!NOTE]`) for surfaces that show one plain line. Titles and content stay. Run
+/// it before whitespace is collapsed: a marker is only a marker on its own line.
+pub fn without_block_markers(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains(":::") && !text.contains("[!") {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        if let Some((_, title)) = line
+            .trim_start()
+            .strip_prefix('>')
+            .and_then(|quote| quote.trim_start().strip_prefix("[!"))
+            .and_then(|callout| callout.split_once(']'))
+        {
+            out.push_str(title.trim());
+            out.push('\n');
+            continue;
+        }
+        let marker = line.trim_start().trim_start_matches("- ");
+        let rest = marker.trim_start_matches(':');
+        if marker.len() - rest.len() < 3 {
+            out.push_str(line);
+        } else {
+            let rest = rest.trim_start();
+            let name = rest
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                .unwrap_or(rest.len());
+            out.push_str(rest[name..].trim());
+        }
+        out.push('\n');
+    }
+    out.into()
 }
 
 #[cfg(test)]

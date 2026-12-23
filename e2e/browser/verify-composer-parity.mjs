@@ -215,7 +215,8 @@ try {
   await setRootFont(100);
   await wait(300);
   const idle = await controls();
-  check("the empty composer shows the mic and a disabled send", idle.mic && idle.send && !idle.sendEnabled, JSON.stringify(idle));
+  const callOffered = await page.evaluate(() => !!document.querySelector("[data-testid='composer-call-btn']"));
+  check("the empty composer shows the mic and offers a call in place of send", idle.mic && callOffered && !idle.send, JSON.stringify({ ...idle, callOffered }));
   await focusInput();
   await page.keyboard.type("Draft words");
   await wait(400);

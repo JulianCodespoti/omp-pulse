@@ -130,6 +130,7 @@ function extractEventError(value: unknown): string {
   return "";
 }
 import { createBtwStore, reduceBtwFrame, type BtwStore } from "./btw";
+import { voiceCall } from "./voice-call";
 import { clearExtensionDialogs, closeExtensionDialog, markExtensionDialogDelivery, reduceExtensionDialogSnapshot, reduceExtensionUiRequest, type ExtensionDialogResponse } from "./extension-dialogs";
 import { clearExtensionDrafts, consumeExtensionDraft, prepareExtensionDraft, readExtensionDraft, recoverExtensionNotices, reduceExtensionFeedback } from "./extension-feedback";
 import { modelFallbackMarker, parseModelFallback, type ModelFallback } from "../domain/model-fallback";
@@ -4736,6 +4737,11 @@ export class OmpSessionController {
         if (follow?.refreshModel) void this.seedQueuedMessages(generation, path);
         return;
       }
+      case "live_phase":
+      case "live_transcript":
+      case "live_end":
+        if (this.isCurrent(generation, path)) voiceCall.receive(path, event as JsonObject);
+        return;
       // Side questions run beside the turn and never touch the transcript.
       case "btw_delta":
       case "btw_record":
@@ -4755,7 +4761,9 @@ export class OmpSessionController {
   ): void {
     if (this.responseChain !== frame.id) {
       this.cancelStreamFlush();
-      void this.reloadHistory();
+      // Every later delta of this response lands here too. A manual reload
+      // skips the cooldown, so each one started another history read.
+      void this.catchUp("resync");
       return;
     }
     const { live } = this.transcript;

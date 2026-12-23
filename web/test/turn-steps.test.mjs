@@ -7,7 +7,8 @@ const code = await bundleDomFixture(`
   import { foldTurnWork } from ${JSON.stringify(resolve(root, "web/src/app/chat/TranscriptRows.tsx"))};
   import { entriesToTranscript } from ${JSON.stringify(resolve(root, "web/src/domain/messages.ts"))};
   import { buildTimeline } from ${JSON.stringify(resolve(root, "web/src/domain/timeline.ts"))};
-  window.fixture = { foldTurnWork, entriesToTranscript, buildTimeline };
+  import { planWorkFold } from ${JSON.stringify(resolve(root, "web/src/app/parts/work-fold.ts"))};
+  window.fixture = { planWorkFold, foldTurnWork, entriesToTranscript, buildTimeline };
 `);
 const dom = createDomFixture(code);
 test.after(() => dom.close());
@@ -176,4 +177,14 @@ test("an image note becomes the picture's caption and leaves the output", () => 
   const tool = tr.messages[0].parts.find((p) => p.kind === "tool");
   assert.equal(tool.output, "ok\n");
   assert.deepEqual(tool.images.map((i) => i.caption), ["a.png", "lab screenshot"]);
+});
+
+test("a streamed thought leaves the settled calls' steps as they were, so their rows do not redraw", () => {
+  const { planWorkFold } = dom.window.fixture;
+  const call = { kind: "tool", callId: "c1", name: "bash", args: { command: "ls" }, state: "done", output: "a" };
+  const settled = { id: "a1", role: "assistant", text: "", parts: [call] };
+  const plan = (text) => planWorkFold([settled, { id: "a2", role: "assistant", text: "", parts: [{ kind: "thinking", text }] }], { live: true }).steps;
+  const [before, after] = [plan("Look"), plan("Looking at it")];
+  assert.equal(after[0], before[0]);
+  assert.equal(after[1].thought.text, "Looking at it");
 });

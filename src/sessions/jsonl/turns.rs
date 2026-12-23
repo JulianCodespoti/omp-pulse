@@ -1,6 +1,7 @@
 //! The user-turn index (a backward window within a byte budget) and the subagent
 //! list (a forward scan) read from a session file.
 
+use super::resume::FoldCache;
 use super::*;
 use serde_json::Value;
 use std::fs;
@@ -47,117 +48,117 @@ pub struct Subagent {
 ///
 /// A forward scan is right here, unlike the backward window `read_user_turns`
 /// uses, because subagents are spread through the whole file rather than
-/// clustered at the end. Lines are pre-filtered on a substring before any JSON
-/// parsing, so the common line costs a memchr rather than a parse.
-/// Unparseable lines are skipped; a missing file yields an empty list.
+/// clustered at the end. The scan is kept and resumed (`resume::Fold`), and
+/// lines are pre-filtered on a substring before any JSON parsing, so the
+/// common line costs a memchr rather than a parse. Unparseable lines are
+/// skipped; a missing file yields an empty list.
 pub fn read_subagents(path: &Path, limit: usize) -> Vec<Subagent> {
-    use std::io::{BufRead, BufReader};
+    static FOLDS: FoldCache<Vec<Subagent>> = FoldCache::new(4);
+    FOLDS.with(path, |fold| {
+        let Ok(tail) = fold.advance(path, |found, line, _| spawned(line, found)) else {
+            return Vec::new();
+        };
+        let mut out: Vec<Subagent> = fold.state.iter().take(limit).cloned().collect();
+        if let Some(tail) = tail {
+            spawned(&tail, &mut out);
+            out.truncate(limit);
+        }
+        out
+    })
+}
 
-    let mut out: Vec<Subagent> = Vec::new();
-    let Ok(file) = fs::File::open(path) else {
-        return out;
+/// Append the subagents one transcript line spawns.
+fn spawned(line: &[u8], out: &mut Vec<Subagent>) {
+    // Cheap gate: only lines mentioning the spawn tool are worth parsing.
+    let Ok(line) = std::str::from_utf8(line) else {
+        return;
     };
-    if limit == 0 {
-        return out;
+    if !line.contains("\"task\"") {
+        return;
     }
-    let reader = BufReader::new(file);
-    for line in reader.lines() {
-        let Ok(line) = line else { continue };
-        // Cheap gate: only lines mentioning the spawn tool are worth parsing.
-        if !line.contains("\"task\"") {
+    let Ok(entry) = serde_json::from_str::<Value>(line) else {
+        return;
+    };
+    let entry_id = entry.get("id").and_then(|v| v.as_str()).map(str::to_string);
+    let at = entry
+        .get("timestamp")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let Some(content) = entry
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .and_then(|c| c.as_array())
+    else {
+        return;
+    };
+    for part in content {
+        let kind = part.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if kind != "toolCall" && kind != "tool_use" {
             continue;
         }
-        let Ok(entry) = serde_json::from_str::<Value>(&line) else {
+        let tool = part.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        if !tool.eq_ignore_ascii_case("task") {
             continue;
-        };
-        let entry_id = entry.get("id").and_then(|v| v.as_str()).map(str::to_string);
-        let at = entry
-            .get("timestamp")
+        }
+        let call_id = part
+            .get("id")
+            .or_else(|| part.get("tool_use_id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let intent = part
+            .get("intent")
             .and_then(|v| v.as_str())
             .map(str::to_string);
-        let Some(content) = entry
-            .get("message")
-            .and_then(|m| m.get("content"))
-            .and_then(|c| c.as_array())
-        else {
-            continue;
-        };
-        for part in content {
-            let kind = part.get("type").and_then(|v| v.as_str()).unwrap_or("");
-            if kind != "toolCall" && kind != "tool_use" {
-                continue;
-            }
-            let tool = part.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            if !tool.eq_ignore_ascii_case("task") {
-                continue;
-            }
-            let call_id = part
-                .get("id")
-                .or_else(|| part.get("tool_use_id"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let intent = part
-                .get("intent")
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-            let args = part.get("arguments").or_else(|| part.get("input"));
-            // Batch calls carry a spec per subagent; a flat call carries its
-            // handle and agent kind directly. Falling back to intent alone
-            // made the flat agent impossible to recognise by its omp name.
-            let tasks = args.and_then(|a| a.get("tasks")).and_then(|t| t.as_array());
-            match tasks {
-                Some(list) if !list.is_empty() => {
-                    for (index, task) in list.iter().enumerate() {
-                        if out.len() >= limit {
-                            return out;
-                        }
-                        let name = task
-                            .get("name")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_string)
-                            .unwrap_or_else(|| format!("task {}", index + 1));
-                        out.push(Subagent {
-                            call_id: format!("{call_id}:{index}"),
-                            name,
-                            agent: task
-                                .get("agent")
-                                .and_then(|v| v.as_str())
-                                .map(str::to_string),
-                            intent: intent.clone(),
-                            entry_id: entry_id.clone(),
-                            at: at.clone(),
-                        });
-                    }
-                }
-                _ => {
-                    if out.len() >= limit {
-                        return out;
-                    }
-                    let name = args
-                        .and_then(|a| a.get("name"))
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|name| !name.is_empty())
-                        .or(intent.as_deref())
-                        .unwrap_or("task")
-                        .to_owned();
+        let args = part.get("arguments").or_else(|| part.get("input"));
+        // Batch calls carry a spec per subagent; a flat call carries its
+        // handle and agent kind directly. Falling back to intent alone
+        // made the flat agent impossible to recognise by its omp name.
+        let tasks = args.and_then(|a| a.get("tasks")).and_then(|t| t.as_array());
+        match tasks {
+            Some(list) if !list.is_empty() => {
+                for (index, task) in list.iter().enumerate() {
+                    let name = task
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("task {}", index + 1));
                     out.push(Subagent {
-                        call_id,
+                        call_id: format!("{call_id}:{index}"),
                         name,
-                        agent: args
-                            .and_then(|a| a.get("agent"))
-                            .and_then(Value::as_str)
-                            .map(str::to_owned),
-                        intent,
+                        agent: task
+                            .get("agent")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string),
+                        intent: intent.clone(),
                         entry_id: entry_id.clone(),
                         at: at.clone(),
                     });
                 }
             }
+            _ => {
+                let name = args
+                    .and_then(|a| a.get("name"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .or(intent.as_deref())
+                    .unwrap_or("task")
+                    .to_owned();
+                out.push(Subagent {
+                    call_id,
+                    name,
+                    agent: args
+                        .and_then(|a| a.get("agent"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    intent,
+                    entry_id: entry_id.clone(),
+                    at: at.clone(),
+                });
+            }
         }
     }
-    out
 }
 
 /// Backward scan for the phone's read-only timeline: reads at most the newest
@@ -318,9 +319,9 @@ mod tests {
 
     #[test]
     fn read_user_turns_both_entry_shapes_oldest_first() {
-        // A `message`/user entry and a `collab-prompt` custom entry (what a
-        // DESKTOP-driven session writes for a prompt) both count as user
-        // turns; assistant messages do not. Multi-block text joins with NO
+        // A `message`/user entry, a `collab-prompt` custom entry (what a
+        // DESKTOP-driven session writes for a prompt) and a `live-delegation`
+        // one (a request spoken in a voice call) all count as user turns; assistant messages do not. Multi-block text joins with NO
         // separator (the phone's concatText convention), so "third"+" part"
         // reads "third part" — not "third part" from a space-join.
         let path = scratch(
@@ -328,10 +329,11 @@ mod tests {
             "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"first\"}]}}\n\
              {\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"skip me\"}]}}\n\
              {\"type\":\"custom_message\",\"customType\":\"collab-prompt\",\"content\":[{\"type\":\"text\",\"text\":\"second\"}]}\n\
+             {\"type\":\"custom_message\",\"customType\":\"live-delegation\",\"content\":\"spoken\"}\n\
              {\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"third\"},{\"type\":\"text\",\"text\":\" part\"}]}}\n",
         );
         let ut = read_user_turns(&path, 25);
-        assert_eq!(ut.turns, vec!["first", "second", "third part"]);
+        assert_eq!(ut.turns, vec!["first", "second", "spoken", "third part"]);
         assert!(!ut.more);
         let _ = std::fs::remove_file(&path);
     }
