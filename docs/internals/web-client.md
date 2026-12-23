@@ -39,6 +39,38 @@ has passed for the generation and path it was asked for in.** A chat can be left
 left and opened again, while a request is on its way. A unit that awaits checks again
 after the await.
 
+## The chat screen and its parts
+
+`web/src/app/ChatScreen.tsx` puts the chat together: it calls the parts in order, gives each what
+it needs from the others, and lays out the screen. What a part does is in its own file under
+`web/src/app/chat/`. A part that has a sheet returns it, so a sheet's state stays with the job that
+opens it.
+
+| To change | Read |
+| --- | --- |
+| what every part knows of the open chat, and which store changes redraw the screen | `open-chat.ts` |
+| rows, headings, folds, footers, the live end of the transcript | `transcript-rows.tsx`, `LiveRows.tsx`, `chat-timeline.ts` |
+| unsent and unconfirmed messages | `pending-sends.ts` |
+| the rows above the composer that ask for attention | `attention-dock.tsx` |
+| the error at the top, a spending cap, a dead agent process | `chat-errors.tsx` |
+| Stop, and what a screen reader hears when a turn ends | `turn-stop.ts` |
+| Continue, omp's queue, an interrupted turn | `run-controls.tsx` |
+| Retry of a failed turn; Try again, with this or another model | `turn-retry.ts`; `turn-redo.tsx` |
+| questions, and the sheet they are answered in | `questions.tsx` |
+| where a message goes when it is sent | `composer-send.ts` |
+| commands: the list, running one, the text it needs, its result | `command-catalogue.ts`, `agent-commands.ts`, `command-input.tsx`, `command-results.tsx` |
+| plan mode; goal, loop and side questions; compaction; forking | `plan-mode.tsx`; `side-sheets.tsx`; `compact-action.tsx`; `stop-and-fork.tsx` |
+| moving the chat to the computer and back | `laptop-handoff.tsx` |
+| what is different in Director's chat | `director-room.tsx` |
+| which end the reader is at, as the controller hears it | `viewport-report.ts` |
+
+- **The order of the calls is the order of their effects**, and so of the requests a chat makes as
+  it opens. Moving a call moves its request.
+- **The object of `useOpenChat` is new on every render.** A part takes fields out of it and never
+  names the object in a dependency list.
+- **`useTranscriptRows` is a hook so that an unchanged list of rows is the same array to React**,
+  which then passes over it. A component would look at every row whenever the screen changes.
+
 ## Prompt keywords and model mentions
 
 The composer and sent user messages share the owning session's effective magic
@@ -489,8 +521,8 @@ across the journal, carries only retained targets and repairs parent links aroun
 discarded label receipts; the source file remains untouched.
 
 Agents and Tasks act on the open chat (jump to an entry, open a branch, draft an
-agent reference). ChatScreen publishes those through `useProvideWorkspaceHost`
-(`web/src/app/tools/workspace-host.ts`); with no chat the tabs degrade instead of
+agent reference). The chat publishes those (`web/src/app/chat/workspace-actions.ts`) through
+`useProvideWorkspaceHost` (`web/src/app/tools/workspace-host.ts`); with no chat the tabs degrade instead of
 failing. Jumps call `closePanels()` then `host.jumpTo`, which owns the scroll and
 its late-jump fencing. The tabs replaced per-feature sheets, and with them their
 lazy-chunk boundaries and opener/focus-return latches: a panel tab has no opener to
@@ -1342,7 +1374,7 @@ textarea keeps focus.
 
 Stop remains available throughout a running turn when permitted. With an empty
 draft it occupies the action slot; with a draft it becomes a compact control
-beside Send. Previously typing one character hid Stop. ChatScreen owns the
+beside Send. Previously typing one character hid Stop. `web/src/app/chat/turn-stop.ts` owns the
 `stopping` state: Stop becomes a disabled, busy spinner until the turn ends or
 the request fails. Failure offers a "Try again" toast. The action owner emits
 one haptic, including for the retained long-press "Stop and send" action.

@@ -37,6 +37,9 @@ type ImagePartProps = {
   thumbnail?: boolean;
 };
 
+/** The box `WorkFold` gives each. */
+const THUMBNAIL_BOX: CSSProperties = { width: "100%", height: "5rem", margin: 0, overflow: "hidden" };
+
 /** Waits before each automatic retry of an unreachable image; the last repeats. */
 const IMAGE_RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000, 60_000] as const;
 /** Start reading a screen and a half before the image scrolls in. */
@@ -139,7 +142,7 @@ function ImageResource({ src, alt, mimeType, width, thumbnail = false, session, 
   const probesSaved = remote !== null && readUrl !== "";
   const showsDirect = remote !== null && (!probesSaved || unsaved);
   const name = source.kind === "blob" ? source.hash : readUrl || remote?.url || "";
-  const box = settled || widthPx ? undefined : imageBox(name, thumbnail);
+  const box = settled || widthPx ? undefined : thumbnail ? THUMBNAIL_BOX : imageBox(name);
   useEffect(() => {
     if (!readUrl || !near) return;
     let cancelled = false;

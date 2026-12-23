@@ -44,22 +44,20 @@ export function forgetImageSizes(): void {
   writeBrowserPreference(KEY, null);
 }
 
-/** The box this picture will have, inside its hairline, if it has been seen before. A thumbnail is 80 px high (`WorkFold`). */
-export function imageBox(name: string, thumbnail: boolean): CSSProperties | undefined {
+/** The box this picture will have, inside its hairline, if it has been seen before. */
+export function imageBox(name: string): CSSProperties | undefined {
   const size = known().get(name);
   if (!size) return undefined;
   const [width, height] = size, ratio = width / height;
-  return thumbnail
-    ? { width: `clamp(44px, ${78 * ratio + 2}px, 160px)`, height: 80, overflow: "hidden" }
-    : {
-      boxSizing: "content-box",
-      border: "1px solid transparent",
-      width: `min(${width}px, 100% - 2px, (60dvh - 2px) * ${ratio})`,
-      maxWidth: "none",
-      aspectRatio: `${width} / ${height}`,
-      // However small the picture is, it can be tapped.
-      minHeight: 42,
-      // Without this the box would make room for its label.
-      overflow: "hidden",
-    };
+  return {
+    boxSizing: "content-box",
+    border: "1px solid transparent",
+    width: `min(${width}px, 100% - 2px, (60dvh - 2px) * ${ratio})`,
+    maxWidth: "none",
+    aspectRatio: `${width} / ${height}`,
+    // However small the picture is, it can be tapped.
+    minHeight: 42,
+    // Without this the box would make room for its label.
+    overflow: "hidden",
+  };
 }

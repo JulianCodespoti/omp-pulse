@@ -926,15 +926,16 @@ export const WorkFold = memo(function WorkFold({
   const onlyDirectorSteps =
     directorSteps.length > 0 && directorSteps.length === visibleSteps.length;
 
-  // Tern's run gallery: every picture the run looked at, as 80 px boxes over its head; the
-  // first PHOTO_CAP show and a "+N" box opens the rest. Each opens whole on tap.
+  // Tern's run gallery: every picture the run looked at, as boxes of one size over its head; the
+  // first PHOTO_CAP show and a "+N" box opens the rest. Each opens whole on tap. As wide as its
+  // picture, a box was narrow until that had loaded, then put its neighbours on another line.
   const shownPhotos = photosOpen ? inlinePhotos : inlinePhotos.slice(0, PHOTO_CAP);
   const photosStrip = inlinePhotos.length ? (
     <div className="mt-1.5 flex flex-wrap gap-1.5" data-testid="work-shots">
       {shownPhotos.map((photo) => (
         <figure
           key={photo.key}
-          className="m-0 h-20 max-w-40 overflow-hidden rounded-lg bg-surface-1 ring-1 ring-hairline [&_img]:h-20 [&_img]:min-w-10 [&_img]:max-w-40 [&_img]:object-cover"
+          className="m-0 h-20 w-24 overflow-hidden rounded-lg bg-surface-1 ring-1 ring-hairline [&_img]:h-20 [&_img]:w-24 [&_img]:object-cover"
           data-testid="run-photo"
           title={photo.caption || undefined}
         >

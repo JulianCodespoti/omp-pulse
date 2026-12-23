@@ -39,7 +39,7 @@ test('an unpaired phone keeps no name of a chat, a folder, a file or a picture o
   assert.deepEqual(naming(), []);
   assert.equal(storage.getItem('omp-appearance'), '{"theme":"dark"}', 'how the phone looks is its own');
   // Nor does what is still in memory put it back.
-  assert.deepEqual([f.getPinnedPaths().length, f.imageBox('/home/me/secret/screenshot.png', false), f.madeBefore(chat), f.watchedChat()], [0, undefined, undefined, null]);
+  assert.deepEqual([f.getPinnedPaths().length, f.imageBox('/home/me/secret/screenshot.png'), f.madeBefore(chat), f.watchedChat()], [0, undefined, undefined, null]);
   f.noteImageSize('other', 10, 10);
   f.noteMade('other', []);
   await Promise.resolve();
