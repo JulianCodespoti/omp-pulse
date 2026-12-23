@@ -77,8 +77,7 @@ try {
   page.on("pageerror", (e) => pageErrors.push(String(e)));
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
 
@@ -108,8 +107,10 @@ try {
     return true;
   }, TITLE);
   check("the long fixture is listed", clicked);
-  await page.waitForSelector("[data-testid='composer-input']", { timeout: 20000 });
-  await sleep(2500);
+  await page.waitForFunction(() => window.__open.length > 0, { timeout: 20000 });
+  // An opening is over after 1.2 s: only then is the page above read without a gesture (LoadEarlier's SETTLE_MS), and the
+  // curtain lifts after 0.8 s at the latest (OpenReveal's REVEAL_MAX_MS).
+  await sleep(1700);
   const samples = await page.evaluate(() => { window.__openRun = false; return window.__open; });
   const worst = samples.length ? Math.max(...samples) : -1;
   // The very first painted rows may be sampled before the viewport has pinned them (one frame);
@@ -131,15 +132,16 @@ try {
     return Math.round(el.scrollHeight - el.clientHeight - el.scrollTop);
   });
   check("the reader could leave the end", left !== null && left >= 1000, `${left} px from the newest message`);
-  let lowest = Infinity;
-  for (let i = 0; i < 12; i++) {
-    await sleep(250);
-    const d = await page.evaluate(() => {
+  // Every frame, until the viewport no longer takes the view for one that still coasts (COAST_MS, 1.5 s).
+  const lowest = await page.evaluate(async () => {
+    let least = Infinity;
+    for (const end = performance.now() + 2000; performance.now() < end;) {
+      await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
       const el = document.querySelector(".chat-scroll");
-      return el ? Math.round(el.scrollHeight - el.clientHeight - el.scrollTop) : -1;
-    });
-    lowest = Math.min(lowest, d);
-  }
+      least = Math.min(least, el ? Math.round(el.scrollHeight - el.clientHeight - el.scrollTop) : -1);
+    }
+    return least;
+  });
   check(
     "the reader is not pulled back towards the newest message",
     left !== null && lowest >= left - 24,

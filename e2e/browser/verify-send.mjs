@@ -14,6 +14,7 @@
 import { mkdirSync } from "fs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { launchBrowser, startWebApp, testModel } from "../lib/env.mjs";
+import { atRest, until } from "../lib/wait.mjs";
 
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
@@ -51,7 +52,8 @@ try {
     }
   });
   page.on("pageerror", (e) => pageErrors.push(String(e).slice(0, 140)));
-  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  /** Whether `condition` comes true in the page within `timeout` ms. */
+  const soon = (condition, timeout, ...args) => page.waitForFunction(condition, { timeout, polling: 50 }, ...args).then(() => true, () => false);
   const clickLabel = (needle) =>
     page.evaluate((n) => {
       const hit = Array.from(document.querySelectorAll("button,[role='button']")).find((e) =>
@@ -61,26 +63,24 @@ try {
       return false;
     }, needle);
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
-  await wait(2500);
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
 
   // 1. Create a session the way the owner would. The app opens on the new-chat
   // home when idle, else on the latest chat, whose header has a New chat button.
   await page.waitForSelector("[data-testid='new-session-screen'], [data-testid='session-new-chat']", { timeout: 30000 });
   check("new-session control is reachable", (await page.$("[data-testid='new-session-screen']")) !== null || (await clickLabel("new chat")));
-  await wait(1800);
-  const sheetOpen = await page.evaluate(() => document.querySelector("[data-testid='new-session-screen']") !== null);
+  const sheetOpen = await soon(() => document.querySelector("[data-testid='new-session-screen']") !== null, 10_000);
   check("the new-session screen opens", sheetOpen);
 
+  await page.waitForSelector("[data-testid='new-session-start-empty']:enabled", { timeout: 15_000 });
   const started = await clickLabel("start without a message");
   check("a session can be started", started);
-  await wait(9000);
 
-  const inChat = await page.evaluate(
-    () => document.querySelector("[data-testid='composer-input']") !== null,
-  );
+  const inChat = await soon(() => document.querySelector("[data-testid='composer-input']") !== null, 20_000);
   check("starting a session lands in the chat view", inChat);
+  await until("the new session's path", () => sessionPath);
+  // What still slides in would take the tap on the composer.
+  await atRest(page);
   if (sessionPath) {
     const want = await testModel({ base: BASE, token: TOKEN, sessionPath });
     const selected = await fetch(`${BASE}/api/rpc`, {
@@ -110,17 +110,16 @@ try {
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
   });
   if (box) await page.mouse.click(box.x, box.y);
-  await wait(500);
+  await soon(() => document.activeElement?.matches("[data-testid='composer-input']"), 5_000);
   const PROMPT = "Reply with exactly the word: pineapple";
   await page.keyboard.type(PROMPT);
-  await wait(600);
 
-  const sendable = await page.evaluate(() => {
+  const sendable = await soon(() => {
     const b = Array.from(document.querySelectorAll("button")).find((x) =>
       /^send$/i.test(x.getAttribute("aria-label") || ""),
     );
     return b ? !b.disabled : false;
-  });
+  }, 5_000);
   check("send becomes available once there is text", sendable);
 
   await page.evaluate(() => {
@@ -129,45 +128,43 @@ try {
     );
     if (b instanceof HTMLElement) b.click();
   });
-  await wait(1500);
 
   // 3. The user's own turn must appear immediately — an optimistic echo is what
   //    makes the app feel responsive instead of laggy.
-  const echoed = await page.evaluate(
-    (p) => (document.body.textContent || "").includes(p),
-    PROMPT,
-  );
+  const echoed = await soon((p) => [...document.querySelectorAll("[data-user-turn]")].some((turn) => turn.textContent.includes(p)), 1_500, PROMPT);
   check("the sent message appears in the transcript straight away", echoed);
 
   // ChatGPT's send: the message you sent rests at the top of the view (under the
   // header pills), where the reply will stream beneath it.
-  const sentTop = await page.evaluate(() => {
+  // "Rests": measured when it has not moved for ten frames.
+  const sentTop = await page.evaluate(async () => {
     const sc = document.querySelector(".chat-scroll");
     const turns = document.querySelectorAll("[data-user-turn]");
     const turn = turns[turns.length - 1];
     if (!(sc instanceof HTMLElement) || !turn) return null;
-    return Math.round(turn.getBoundingClientRect().top - sc.getBoundingClientRect().top);
+    const offset = () => Math.round(turn.getBoundingClientRect().top - sc.getBoundingClientRect().top);
+    let last = offset();
+    for (let still = 0, end = performance.now() + 1_500; still < 10 && performance.now() < end;) {
+      await new Promise(requestAnimationFrame);
+      still = offset() === last ? still + 1 : 0;
+      last = offset();
+    }
+    return last;
   });
   check("the sent message rests at the top of the view", sentTop !== null && sentTop >= 0 && sentTop <= 140, `offset from the scroller top = ${sentTop}px`);
 
-  const cleared = await page.evaluate(() => {
+  const cleared = await soon(() => {
     const el = document.querySelector("[data-testid='composer-input']");
     return el instanceof HTMLTextAreaElement ? el.value.trim() === "" : false;
-  });
+  }, 1_500);
   check("the composer clears after sending", cleared);
 
   // 4. The agent answers, and the answer renders.
-  let replied = null;
-  const deadline = Date.now() + 180_000;
-  while (Date.now() < deadline) {
-    replied = await page.evaluate(() => {
-      const txt = document.body.textContent || "";
-      if (document.querySelector("[data-testid='turn-error']")) return "provider-error";
-      return /pineapple/i.test(txt.replace(/Reply with exactly the word: pineapple/gi, "")) ? "found" : null;
-    });
-    if (replied) break;
-    await wait(2000);
-  }
+  const replied = await page.waitForFunction(() => {
+    const txt = document.body.textContent || "";
+    if (document.querySelector("[data-testid='turn-error']")) return "provider-error";
+    return /pineapple/i.test(txt.replace(/Reply with exactly the word: pineapple/gi, "")) ? "found" : null;
+  }, { timeout: 180_000, polling: 100 }).then((found) => found.jsonValue(), () => null);
   check("the agent's reply arrives and renders", replied === "found",
     replied === "provider-error" ? "provider rejected the turn; inspect the configured model/account" : "no reply within 180s");
 

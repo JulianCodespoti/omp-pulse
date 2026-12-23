@@ -28,6 +28,7 @@ import { JUMP_TO_LATEST } from "../lib/jump-latest.mjs";
 
 
 import { launchBrowser, startWebApp } from "../lib/env.mjs";
+import { atRest, until } from "../lib/wait.mjs";
 
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
@@ -110,12 +111,14 @@ try {
 
   // Count history fetches so a double-load is detectable.
   const historyCalls = [];
+  let historyWaiting = 0;
+  const isHistory = (r) => r.url().includes("/api/history");
   page.on("request", (r) => {
-    if (r.url().includes("/api/history")) historyCalls.push(r.url());
+    if (isHistory(r)) { historyCalls.push(r.url()); historyWaiting++; }
   });
+  for (const end of ["requestfinished", "requestfailed"]) page.on(end, (r) => { if (isHistory(r)) historyWaiting--; });
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
   await page.evaluate(() => {
@@ -124,7 +127,9 @@ try {
     if (t instanceof HTMLElement) t.click();
   });
   await page.waitForSelector("[data-testid='jump-next']", { timeout: 20000 });
-  await new Promise((r) => setTimeout(r, 1500));
+  await page.waitForFunction(() => document.querySelector(".chat-scroll:not(.opacity-0) [data-entry-id]")
+    && !document.querySelector("[data-testid='session-switcher'][data-open]"), { timeout: 20000 });
+  await atRest(page);
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const loadedRows = () =>
@@ -186,10 +191,11 @@ try {
         );
         return `${loading}|${document.querySelectorAll("[data-entry-id]").length}|${Math.round(el.scrollTop)}`;
       });
-      stable = s === last && s.startsWith("false|") ? stable + 1 : 0;
+      // A page on its way is not always shown, so what the browser is still asking for counts too.
+      stable = s === last && s.startsWith("false|") && historyWaiting === 0 ? stable + 1 : 0;
       last = s;
-      if (stable >= 3) break;
-      await sleep(150);
+      if (stable >= 6) break;
+      await sleep(30);
     }
     return Date.now() - t0;
   };
@@ -228,7 +234,6 @@ try {
       }
       return null;
     });
-    await sleep(300);
     await pageSettled();
     maxPage = Math.max(maxPage, Date.now() - t0);
     if (anchor) {
@@ -267,7 +272,8 @@ try {
     el.dispatchEvent(new WheelEvent("wheel", { deltaY: -600, bubbles: true }));
     el.scrollTop = 0;
   });
-  await sleep(1500);
+  // LoadEarlier asks in the wheel's own event, a tick later, or when the next frame shows its edge.
+  await sleep(400);
   check(
     "at the first message scrolling up requests nothing more",
     historyCalls.length === callsAtFirst,
@@ -295,11 +301,8 @@ try {
   const readerBefore = await topRow();
   appendFileSync(fixture, live.map((e) => JSON.stringify(e)).join("\n") + "\n");
   let counted = await latest();
-  for (let i = 0; i < 60 && counted.count !== `${live.length} new`; i++) {
-    await sleep(250);
-    counted = await latest();
-  }
-  await sleep(600);
+  await until("the rows to be counted", async () => (counted = await latest()).count === `${live.length} new`).catch(() => undefined);
+  await atRest(page);
   counted = await latest();
   const readerAfter = readerBefore ? await offsetOf(readerBefore.id) : null;
   check(
@@ -316,12 +319,9 @@ try {
   const tJump = Date.now();
   await page.evaluate(JUMP_TO_LATEST);
   let jumped = await latest();
-  for (let i = 0; i < 40 && (jumped.ariaBusy === "true" || jumped.gap > 8); i++) {
-    await sleep(150);
-    jumped = await latest();
-  }
+  await until("the jump to end", async () => (jumped = await latest()).ariaBusy !== "true" && jumped.gap <= 8, { timeout: 6000 }).catch(() => undefined);
   const jumpMs = Date.now() - tJump;
-  await sleep(800);
+  await atRest(page);
   jumped = await latest();
   check(
     "jump to latest returns to the live edge and shows the newest row",
@@ -345,7 +345,7 @@ try {
   // already had.
   await backToSessions(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
-  await sleep(600);
+  await atRest(page);
   const beforeReopen = historyCalls.length;
   await page.evaluate(() => {
     const rows = Array.from(document.querySelectorAll("[data-testid='session-row']"));
@@ -353,6 +353,7 @@ try {
     if (t instanceof HTMLElement) t.click();
   });
   await page.waitForSelector("[data-entry-id]", { timeout: 20000 });
+  // The chat falls back to its own request this long after it opens (BUNDLE_HISTORY_FALLBACK_MS).
   await sleep(1500);
   const reopened = await page.evaluate(() => ({
     rows: document.querySelectorAll("[data-entry-id]").length,

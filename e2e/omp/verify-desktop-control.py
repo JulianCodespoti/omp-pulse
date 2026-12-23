@@ -66,11 +66,11 @@ extension = AGENT / 'extensions/omp-pulse-control.ts'
 extension.parent.mkdir()
 unrelated_source = "const text = 'omp-pulse managed extension';\n"
 extension.write_text(unrelated_source)
-refused = subprocess.run([str(REPO / 'target/release/omp-pulse'), 'desktop-control', 'install'], env=install_env, capture_output=True, text=True)
+refused = subprocess.run([os.environ['OMP_PULSE_TEST_BIN'], 'desktop-control', 'install'], env=install_env, capture_output=True, text=True)
 assert refused.returncode != 0 and extension.read_text() == unrelated_source, 'Installer overwrote an unrelated extension'
 extension.unlink()
 print('ok installer preserves an unrelated extension', flush=True)
-installed = subprocess.run([str(REPO / 'target/release/omp-pulse'), 'desktop-control', 'install'], env=install_env, check=True, capture_output=True, text=True)
+installed = subprocess.run([os.environ['OMP_PULSE_TEST_BIN'], 'desktop-control', 'install'], env=install_env, check=True, capture_output=True, text=True)
 print(installed.stdout.strip(), flush=True)
 assert extension.is_file(), f'Installer did not create {extension}'
 env = dict(os.environ)

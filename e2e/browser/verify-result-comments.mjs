@@ -20,6 +20,7 @@ import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { launchBrowser, startWebApp } from "../lib/env.mjs";
 import { solidPng } from "../lib/png.mjs";
 import { currentFormat } from "../lib/session-file.mjs";
+import { atRest, until } from "../lib/wait.mjs";
 
 const { strToU8, zipSync } = createRequire(new URL("../../web/package.json", import.meta.url))("fflate");
 
@@ -102,10 +103,11 @@ try {
       if (!box?.width) return false;
       const point = { x: box.left + box.width / 2, y: box.top + Math.min(box.height, innerHeight - box.top) / 2 };
       const key = `${point.x},${point.y}`;
-      const still = element.dataset.at === key && element.contains(document.elementFromPoint(point.x, point.y));
+      const frames = element.dataset.at === key ? Number(element.dataset.still) + 1 : 0;
       element.dataset.at = key;
-      return still && point;
-    }, { timeout: 15_000, polling: 100 }, selector);
+      element.dataset.still = frames;
+      return frames >= 3 && element.contains(document.elementFromPoint(point.x, point.y)) && point;
+    }, { timeout: 15_000, polling: "raf" }, selector);
     const { x, y } = await spot.jsonValue();
     await page.touchscreen.tap(x, y);
   };
@@ -117,15 +119,25 @@ try {
       await touch("touchMove", from.map(([x, y], i) => [x + ((to[i][0] - x) * step) / 8, y + ((to[i][1] - y) * step) / 8]));
       await wait(16);
     }
+    // It rests before it lifts. Lifted while it moves it throws the page, and Chromium takes a tap soon after for the one
+    // that stops the page: the press arrived, the click never did.
+    await wait(100);
     await touch("touchEnd", []);
-    await wait(250);
   };
   const STAGE = "[data-testid='image-viewer-stage']";
-  /** Where the picture is on the glass, from the browser and not from the app's own arithmetic. */
+  let looked = 0;
+  /** Where the picture is on the glass once it rests there, from the browser and not from the app's own arithmetic. */
   const pictureBox = async () => {
-    await page.waitForFunction((s) => document.querySelector(`${s} img`)?.naturalWidth > 0, { timeout: 15_000 }, STAGE);
-    await wait(300);
-    return page.$eval(`${STAGE} img`, (img) => { const { x, y, width, height } = img.getBoundingClientRect(); return { x, y, width, height }; });
+    // The app moves it by writing its transform, which no animation tells of: it rests when it has not moved for eight frames.
+    const rests = await page.waitForFunction((s, look) => {
+      const img = document.querySelector(`${s} img`);
+      if (!img?.naturalWidth) return false;
+      const { x, y, width, height } = img.getBoundingClientRect(), key = [look, x, y, width, height].join();
+      const frames = window.pictureRests?.key === key ? window.pictureRests.frames + 1 : 0;
+      window.pictureRests = { key, frames };
+      return frames >= 8 && { x, y, width, height };
+    }, { timeout: 15_000, polling: "raf" }, STAGE, ++looked);
+    return rests.jsonValue();
   };
   const write = async (note) => {
     await page.waitForSelector("[data-testid='comment-note']", { visible: true, timeout: 8_000 });
@@ -142,15 +154,40 @@ try {
     await page.evaluate((n) => [...document.querySelectorAll("[data-testid='made-file']")].find((row) => row.getAttribute("aria-label") === `Open ${n}`).click(), name);
   };
   const closeFile = async () => {
-    for (let i = 0; i < 4 && await page.$("[role='dialog']"); i++) { await page.keyboard.press("Escape"); await wait(450); }
+    // The chat's own drawers are dialogs too, mounted and hidden: only one that is shown is there to close.
+    const shown = () => page.$$eval("[role='dialog']", (all) => all.filter((dialog) => !dialog.closest("[hidden]") && dialog.getClientRects().length).length);
+    for (let i = 0, open; i < 4 && (open = await shown()); i++) {
+      await page.keyboard.press("Escape");
+      await until("the dialog to close", async () => await shown() < open, { timeout: 3_000 }).catch(() => undefined);
+    }
   };
-  const back = async () => { const handled = await page.evaluate(() => window.__ompNativeBack("commit")); await wait(500); return handled; };
+  const back = async () => { const handled = await page.evaluate(() => window.__ompNativeBack("commit")); await atRest(page); return handled; };
   const draft = () => page.$eval("[data-testid='composer-input']", (input) => input.value);
   const rows = () => page.$$eval("[data-testid='comment-open']", (found) => found.map((row) => row.getAttribute("aria-label")));
 
-  await openPairedPage(page, `${webApp.url}#s=${encodeURIComponent(SESSION)}`, TOKEN, { waitUntil: "networkidle0" });
+  // ── a device that may only watch, in a window of its own while the other works ──
+  const watching = (async () => {
+    const context = await browser.createBrowserContext();
+    const watcher = await context.newPage();
+    await watcher.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
+    await watcher.setRequestInterception(true);
+    watcher.on("request", (request) => (new URL(request.url()).pathname === "/api/device"
+      ? request.respond({ contentType: "application/json", body: JSON.stringify({ ok: true, device: { id: "watcher", role: "read" } }) })
+      : request.continue()));
+    await openPairedPage(watcher, `${webApp.url}#s=${encodeURIComponent(SESSION)}`, TOKEN, { waitUntil: "domcontentloaded" });
+    await watcher.waitForSelector("[data-testid='made-file']", { timeout: 20_000 });
+    await watcher.evaluate(() => document.querySelector("[data-testid='made-file']").click());
+    await watcher.waitForSelector("[data-testid='file-image'] img", { visible: true, timeout: 15_000 });
+    await wait(500);
+    const offered = await watcher.$("[data-testid='comment-start']") !== null;
+    await context.close();
+    return offered;
+  })();
+  watching.catch(() => undefined); // It is waited for below, where it fails the suite.
+
+  await openPairedPage(page, `${webApp.url}#s=${encodeURIComponent(SESSION)}`, TOKEN, { waitUntil: "domcontentloaded" });
   await seen("[data-testid='made-files']", 30_000);
-  await wait(600);
+  await atRest(page);
   await page.locator("[data-testid='composer-input']").fill("Please fix these before Friday.");
 
   // ── a picture ─────────────────────────────────────────────────────────────
@@ -216,9 +253,9 @@ try {
   await gesture([[200, 300]], [[200, 640]]);
   check("where the same drag closes the picture again", await gone(STAGE) && await seen("[data-testid='file-image']"));
   await tap("[data-testid='file-image']");
-  await seen(STAGE);
+  const again = await seen(STAGE);
   await back();
-  check("and Back closes it, then the file", await gone(STAGE) && await back() && await gone("[data-testid='file-image']"));
+  check("and Back closes it, then the file", again && await gone(STAGE) && await back() && await gone("[data-testid='file-image']"));
 
   // ── a PDF page ────────────────────────────────────────────────────────────
   await openMade("report.pdf");
@@ -241,13 +278,16 @@ try {
   check("the workbook opens with its sheets", await seen("[data-testid='file-sheet'] [role='tab']", 30_000));
   await shot("cell-open");
   await page.evaluate(() => document.querySelectorAll("[data-testid='file-sheet'] [role='tab']")[1].click());
-  await wait(200);
+  await page.waitForFunction(() => document.querySelectorAll("[data-testid='sheet-grid'] td")[1]?.textContent.includes("1204"), { timeout: 8_000 });
   await page.evaluate(() => document.querySelectorAll("[data-testid='sheet-grid'] td")[1].click());
   await tap("[data-testid='comment-start']");
   await write("Should be 1240");
   await shot("cell");
   check("a cell takes a comment", await add() && /Change comment/.test(await text("[data-testid='comment-start']")));
   await closeFile();
+
+  // Before the browser's pages are counted.
+  check("a device that may only watch is offered no comment", !(await watching));
 
   // ── a file from another folder, by its words ──────────────────────────────
   await openMade("plan.md");
@@ -260,7 +300,7 @@ try {
   check("a paragraph takes a comment, and a tap on its link opens nothing", await add() && (await browser.pages()).length === 2);
   const cell = await page.evaluateHandle(() => [...document.querySelectorAll("[data-testid='file-markdown'] td")].find((td) => td.textContent.trim() === "No"));
   await cell.evaluate((td) => td.scrollIntoView({ block: "center" }));
-  await wait(200);
+  await atRest(page);
   const { x: cellX, y: cellY, width: cellWidth, height: cellHeight } = await cell.boundingBox();
   await page.touchscreen.tap(cellX + cellWidth / 2, cellY + cellHeight / 2);
   await write("Open since Monday");
@@ -275,12 +315,12 @@ try {
   await shot("draft");
   await page.evaluate(() => document.querySelectorAll("[data-testid='comment-open']")[4].click());
   await page.waitForSelector("[data-testid='comment-sheet'] [data-testid='comment-note']", { visible: true });
-  await wait(400);
+  await atRest(page);
   await page.locator("[data-testid='comment-sheet'] [data-testid='comment-note']").fill("Should be 1,240");
   await tap("[data-testid='comment-sheet'] [data-testid='comment-save']");
   await gone("[data-testid='comment-sheet']");
   await page.evaluate(() => document.querySelectorAll("[data-testid='comment-row-remove']")[2].click());
-  await wait(600);
+  await until("the comment to go", async () => (await rows()).length < 7, { timeout: 5_000 }).catch(() => undefined);
   check("one is changed and one removed", (await rows()).length === 6 && (await rows())[3] === "Comment 5 on figures.xlsx, Figures B1: Should be 1,240", (await rows()).join("|"));
   check("nothing has been sent", readFileSync(SESSION, "utf8").split("\n").filter((line) => line.includes('"role":"user"')).length === 1);
 
@@ -288,7 +328,7 @@ try {
   await page.waitForFunction(() => document.querySelector("[data-testid='composer-send-btn']")?.disabled === false, { timeout: 8_000 });
   await tap("[data-testid='composer-send-btn']");
   let sent = null;
-  for (const deadline = Date.now() + 90_000; !sent && Date.now() < deadline; await wait(300)) {
+  for (const deadline = Date.now() + 90_000; !sent && Date.now() < deadline; await wait(50)) {
     sent = readFileSync(SESSION, "utf8").split("\n").filter(Boolean).flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } })
       .filter((entry) => entry.message?.role === "user" && entry.id !== "u-1").map((entry) => entry.message.content).at(-1) ?? null;
   }
@@ -344,20 +384,6 @@ try {
     check("the box is around the same part of the page", boxed && near(boxed.right, area.x + area.width) && near(boxed.bottom, area.y + area.height), JSON.stringify(boxed));
   }
   check("the composer is empty again", await page.waitForFunction(() => document.querySelector("[data-testid='composer-input']")?.value === "" && !document.querySelector("[data-testid='comment-row']"), { timeout: 10_000 }).then(() => true, () => false));
-
-  // ── a device that may only watch ──────────────────────────────────────────
-  const watcher = await browser.newPage();
-  await watcher.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
-  await watcher.setRequestInterception(true);
-  watcher.on("request", (request) => (new URL(request.url()).pathname === "/api/device"
-    ? request.respond({ contentType: "application/json", body: JSON.stringify({ ok: true, device: { id: "watcher", role: "read" } }) })
-    : request.continue()));
-  await openPairedPage(watcher, `${webApp.url}#s=${encodeURIComponent(SESSION)}`, TOKEN, { waitUntil: "networkidle0" });
-  await watcher.waitForSelector("[data-testid='made-file']", { timeout: 20_000 });
-  await watcher.evaluate(() => document.querySelector("[data-testid='made-file']").click());
-  await watcher.waitForSelector("[data-testid='file-image'] img", { visible: true, timeout: 15_000 });
-  await wait(500);
-  check("a device that may only watch is offered no comment", await watcher.$("[data-testid='comment-start']") === null);
 
   check("no page errors", pageErrors.length === 0, pageErrors[0] ?? "");
   await browser.close();

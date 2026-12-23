@@ -16,6 +16,7 @@ const SHIFT_MS = BASE_MS - Date.parse("2026-08-20T12:00:01.000Z");
 const shiftTs = (iso) => new Date(Date.parse(iso) + SHIFT_MS).toISOString();
 
 import { launchBrowser, startWebApp } from "../lib/env.mjs";
+import { atRest, until } from "../lib/wait.mjs";
 
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
@@ -119,7 +120,6 @@ try {
 
   const pageErrors = [];
   page.on("pageerror", (e) => pageErrors.push(String(e)));
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const atBottom = () =>
     page.evaluate(() => {
       const el = document.querySelector(".chat-scroll");
@@ -127,11 +127,9 @@ try {
       return el.scrollTop + el.clientHeight >= el.scrollHeight - 48;
     });
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-switcher'][data-open] [data-testid='session-row']", { timeout: 20000 });
-  await sleep(800);
   const TITLES = ["Landing Alpha", "Landing Beta", "Landing Gamma"];
   // Titles in the order a container's session rows show them.
   const orderIn = (selector) =>
@@ -143,6 +141,8 @@ try {
       selector,
       TITLES,
     );
+  await until("the three chats", async () => (await orderIn("[data-testid='session-switcher']")).length === 3);
+  await atRest(page);
   const listOrder = await orderIn("[data-testid='session-switcher']");
 
   const waitForChat = title => page.waitForFunction(title => {
@@ -215,11 +215,7 @@ try {
   // Typing starts omp for this chat. Its first lines follow the reply that was the last one when it read the
   // file. Written after the row this test adds, they left that on a branch the chat rightly does not show.
   const inFile = () => readFileSync(`${SESSIONS}/${DIR}/${alpha}`, "utf8").trimEnd().split("\n").map((line) => JSON.parse(line));
-  let started = false;
-  for (let i = 0; i < 300 && !started; i++) {
-    started = inFile().some((entry) => entry.customType === "session_activation");
-    if (!started) await sleep(100);
-  }
+  const started = await until("omp", () => inFile().some((entry) => entry.customType === "session_activation"), { timeout: 30_000 }).catch(() => false);
   check("omp has started for the chat with the draft", started);
   // One page of collapsed tools can be shorter than one screen. A reader
   // keeps scrolling as pages arrive, not just setting scrollTop to zero once.
@@ -309,7 +305,7 @@ try {
   // order as the sessions list, not the order they were viewed in: Gamma,
   // never opened, comes before Beta. The open chat is only marked current.
   await openSwitcher();
-  await sleep(400);
+  await atRest(page);
   const switcherOrder = await orderIn("[data-testid='session-switcher']");
   const currentTitles = await page.evaluate(() =>
     Array.from(document.querySelectorAll("[data-testid='session-switcher'] [data-testid='session-row'][aria-current='true']"))
@@ -325,7 +321,8 @@ try {
 
   // Back order: Android Back closes the panel first and leaves the chat open.
   await page.evaluate(() => window.__ompNativeBack?.("commit"));
-  await sleep(600);
+  await until("the switcher to close", async () => !(await switcherOpen()), { timeout: 5000 }).catch(() => undefined);
+  await atRest(page);
   check(
     "Back closes the switcher before leaving the chat",
     (await switcherOpen()) === false && (await page.evaluate(() => document.querySelector(".chat-scroll") !== null)),

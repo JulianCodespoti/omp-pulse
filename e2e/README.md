@@ -1,7 +1,7 @@
 # End-to-end suites
 
 Every suite here runs against a throwaway daemon that its own run starts. They
-spawn real `omp` children (about 280 MiB each), so they are slow, load-sensitive and never part of `cargo test`. Where these
+spawn real `omp` children (about 280 MiB each) and are never part of `cargo test`. Where these
 suites sit among the project's other tests, and which ones the gate runs, is in
 [docs/contributing/testing.md](../docs/contributing/testing.md).
 
@@ -17,9 +17,9 @@ suites sit among the project's other tests, and which ones the gate runs, is in
 2. **Never touch real sessions.** Keep test writes out of the operator's session
    store, including `~/.omp/agent/sessions`, `~/.local/share/omp/sessions` and
    named profiles. omp rewrites whole session files; a second writer can destroy history.
-3. **Run them alone.** A concurrent `cargo build` or a second suite causes
-   failures that look exactly like regressions. `e2e/run.sh` runs suites one at
-   a time for this reason.
+3. **Let `e2e/run.sh` decide how many run at once.** It starts as many as the
+   machine has cores and memory for, counting the runs of everybody else on it, so
+   start as many runs as you like. A suite wrapped by hand is not counted.
 
 ## Tiers
 
@@ -28,17 +28,14 @@ needs everything the one above it needs.
 
 | Tier | Needs | In the gate |
 |---|---|---|
-| `daemon/` | a release build with the web client embedded, `curl`, `python3` (with `websockets` for the smoke suite), Node.js | default |
+| `daemon/` | what builds the daemon and the web client, `curl`, `python3` (with `websockets` for the smoke suite), Node.js | default |
 | `omp/` | also omp (`OMP_BIN` or `omp` on PATH). The two terminal handoff suites need a configured model provider; the rest use the scripted model below. Desktop control also needs Chromium and `npm ci` in `web/`; laptop handoff needs `herdr`; the Tern suite needs Linux, `tern`, `xvfb-run`, `Xvfb` and usable GL or software rendering | `--full` |
-| `browser/` | omp, Chromium and `npm ci` in `web/` (provides puppeteer-core and vite). No model account | `--group browser`: every pull request, and `--full` |
+| `browser/` | omp, Chromium and `npm ci` in `web/` (provides puppeteer-core and vite). No model account | `--changed`, and `--group browser`: every pull request, and `--full` |
 | `android/` | also the Android SDK, an AVD and JDK 21; see the header of `e2e/with-emulator.sh` | `--full` |
 
-Build first:
-
-```sh
-(cd web && npm ci && npx vite build --base=./ --outDir ../public/app --emptyOutDir --sourcemap false)
-cargo build --release
-```
+There is nothing to build first. `e2e/run.sh` builds the daemon and the web client
+if their sources changed, with `scripts/release/build-part.sh`: the files a deploy
+to your own daemon ships, so what was tested is what goes live.
 
 ## Running
 
@@ -46,16 +43,30 @@ cargo build --release
 e2e/run.sh daemon                         # every suite in e2e/daemon/
 e2e/run.sh omp browser android            # several tiers, in that order
 e2e/run.sh e2e/browser/verify-send.mjs    # one suite
+e2e/run.sh --changed browser              # the suites that what changed can reach
 e2e/run.sh --shard 2/4 browser            # the second of four parts, as CI runs them
+e2e/run.sh --jobs 1 --verbose e2e/browser/verify-send.mjs   # everything it said
 ```
 
 `e2e/run.sh` finds every `*.mjs` and `*.py` directly in a tier directory, runs
 it with `node` or `python3` under `e2e/with-test-daemon.sh` (android suites also
 under `e2e/with-emulator.sh`), prints one line per suite and the tail of the
-output of any that failed. A suite that runs longer than five minutes is stopped
-and fails (`OMP_PULSE_SUITE_LIMIT`, in seconds). With `OMP_PULSE_E2E_FAILURES`
-set to a folder, each failure leaves its whole output and screenshots there. Unit tests of the suites' own helpers
-(`*.test.mjs`, `test_*.py`) are skipped here; the gate runs them separately.
+output of any that failed. A suite that fails beside others is run again with the
+machine to itself, and that is its result: some measure how fast a key press is
+drawn. The summary names those that needed it, so that they get fixed. A suite that
+runs longer than five minutes is stopped and fails (`OMP_PULSE_SUITE_LIMIT`, in
+seconds). With `OMP_PULSE_E2E_FAILURES` set to a folder, each failure leaves its whole
+output and screenshots there. Unit tests of the suites' own helpers (`*.test.mjs`,
+`test_*.py`) are skipped here; the gate runs them separately.
+
+### Only what a change can reach
+
+With `--changed`, a suite is left out when nothing that it used the last time it
+passed on this machine has changed since. The browser itself says which functions of
+the web client a suite ran; the daemon, the styles, the packages, the suite with its
+helpers, omp and the browser count as a whole. What cannot be told counts as used, so
+a suite too many runs, never one too few. `e2e/lib/affected.mjs` says what counts, and
+hosted CI runs every suite on every pull request regardless.
 
 To run one suite by hand, wrap it the same way:
 
@@ -78,7 +89,7 @@ model with your own omp sign-in.
 
 ### Upstream omp compatibility
 
-After building as above, run against a published omp binary:
+Run against a published omp binary:
 
 ```sh
 OMP_BIN=/absolute/path/to/omp OMP_PULSE_CHROMIUM=/usr/bin/chromium \
@@ -107,7 +118,9 @@ Two further scripts are not suites:
 
 ## What the harness isolates
 
-`e2e/with-test-daemon.sh` starts `target/release/omp-pulse` with its own:
+`e2e/with-test-daemon.sh` starts the daemon that `e2e/run.sh` built
+(`OMP_PULSE_TEST_BIN`) with the web client beside it (`OMP_PULSE_TEST_CLIENT`), builds
+them itself when it is used by hand, and gives the daemon its own:
 
 - port, which the kernel picks (never 7682);
 - token, state directory and sessions root, all under a temporary directory
@@ -150,7 +163,6 @@ Machine-specific inputs are resolved in one place, the header of
 | `OMP_PULSE_PUPPETEER` | puppeteer module file | `web/node_modules` |
 | `OMP_PULSE_WS` | `ws` module file | `web/node_modules` |
 | `OMP_PULSE_OMP_MODULES` | an omp checkout's `node_modules` to borrow puppeteer-core and ws from | unset |
-| `OMP_PULSE_E2E_APP` | `embedded` (the daemon's `/app/`) or `vite` (a dev server over `web/src`) | `vite` when mise is on PATH, else `embedded` |
 | `OMP_PULSE_TEST_MODEL` | `provider/id` of a real model to use instead of the scripted one, with your own omp sign-in | unset: the scripted model |
 | `OMP_PULSE_SUITE_LIMIT` | seconds before a suite is stopped and fails | `300` |
 | `OMP_PULSE_E2E_FAILURES` | folder that keeps the whole output and screenshots of each failed suite | unset |
@@ -163,8 +175,12 @@ The emulator's overrides (`ANDROID_SDK_ROOT`, `OMP_PULSE_EMU_AVD`,
 
 ## Shared helpers (`e2e/lib/`)
 
-- `env.mjs`: the overrides above, `loadPuppeteer()`, `chromium()`,
-  `startWebApp()`, `testModel()`.
+- `env.mjs`: the overrides above, `launchBrowser()`, `startWebApp()`,
+  `testModel()`. `startWebApp()` is the client that the daemon serves;
+  `vite: true` is for a suite that opens single modules of `web/src`.
+- `wait.mjs`: `until()` something is so, and `atRest()` for what has stopped moving.
+  Use them instead of a pause of a guessed length.
+- `run.mjs`, `affected.mjs`, `coverage.mjs`: behind `e2e/run.sh`.
 - `browser-pairing.mjs`: `openPairedPage()` pairs a page by seeding the token
   into `localStorage` before the app boots, so the token never enters a URL.
 - `ui-probe.mjs`: contrast, tap-target, clipping and overflow probes, shared by
@@ -215,7 +231,7 @@ failures.
 | `verify-commands.mjs` | browser | slash commands keep their laptop shapes on the phone | no |
 | `verify-compact.mjs` | browser | `/compact` opens the style sheet; confirming Auto compacts the conversation or shows omp's reason why it cannot | scripted |
 | `verify-composer-busy-enter.mjs` | browser | Enter steers a busy turn. Stop keeps the draft without sending it (no daemon traffic). | no |
-| `verify-composer-input.mjs` | browser | every repeated key reaches the composer, with p95 key to next frame below 50 ms under 4x CPU throttling | no |
+| `verify-composer-input.mjs` | browser | every repeated key reaches the composer, p95 from key to next frame is below 50 ms under 4x CPU throttling, and so is the page's own processor time for a key on such a phone | no |
 | `verify-composer-keyboard.mjs` | browser | one steady input and no tabs while typing in a new chat, an existing chat or Director, with both keyboard resize modes | no |
 | `verify-composer-parity.mjs` | browser | composer parity with the omp TUI editor against a real child: two tiers, Send disabled when empty, `!cmd` in the Terminal tab | no |
 | `verify-composer.mjs` | browser | drafts survive quick session switches, and two related composer faults | no |
@@ -223,7 +239,8 @@ failures.
 | `verify-sandbox-images.mjs` | browser | a phone-sized chat paints the sandbox mockup's actual pixels; both labelled image links open the matching full-size picture | no |
 | `verify-double-send.mjs` | browser | a double tap sends once | no |
 | `verify-draft-race.mjs` | browser | Send inside the autosave window delivers one prompt to the HTTP boundary and leaves no stale draft | no |
-| `verify-edge-feel.mjs` | browser | visible opening frames stay pinned, delayed history never pulls back, and dead-link waiting and indicator identity remain clear (link checks require embedded mode) | no |
+| `verify-edge-feel.mjs` | browser | visible opening frames stay pinned and delayed history never pulls back | no |
+| `verify-edge-feel-link.mjs` | browser | a link that has gone dead: waiting for it, and the one indicator that says so, remain clear | no |
 | `verify-edit-message.mjs` | browser | Edit from a repeated prompt or a timeline sibling. Checks the real branch prefix, intercepted delivery, photos, cancellation and the original draft. | no |
 | `verify-quote-reply.mjs` | browser | selects a reply, opens a recorded multi-file change and checks the exact follow-up at the delivery boundary | no |
 | `verify-director.mjs` | browser | open Director from a chat and verify its private session, chat search and tool results through real omp | own |
@@ -247,8 +264,11 @@ failures.
 | `verify-plugin-slots.mjs` | browser | plugin slots and tap rules: review facts, options, row chips, conversation menus, composer actions, tool and message cards, host action refusals | no |
 | `verify-plugins.mjs` | browser | plugins: review and enable, drawer and page slots, sandbox isolation probes, runaway and changed plugins | no |
 | `verify-queue.mjs` | browser | queued follow-ups show as removable chips | scripted |
-| `verify-quiet-phone.mjs` | browser | what a phone asks for while a chat is only open: at most four requests a minute, idle or with another chat at work, in a chat of its own and in one a desktop omp holds; another chat's reply is still announced within two seconds, and after the listing socket was down | scripted |
+| `verify-quiet-phone-idle.mjs` | browser | what a phone asks for while a chat is only open, in one the daemon runs and in one a desktop omp holds: at most one request in 22 s | scripted |
+| `verify-quiet-phone-busy.mjs` | browser | the same beside another chat at work: at most two | scripted |
+| `verify-quiet-phone-news.mjs` | browser | what such a phone must still learn: another chat's reply is announced within two seconds, and after the listing socket was down | scripted |
 | `verify-reading-position.mjs` | browser | generated chats replayed with real touches while pictures load, folds open, history arrives and replies stream: no painted frame moves the text being read, and nothing moves under a finger. Needs no daemon | no |
+| `verify-reading-position-fractions.mjs`, `verify-reading-position-120hz.mjs` | browser | the same on a phone whose text stands between whole pixels and that drops frames, and on one that draws 120 times a second | no |
 | `verify-recording.mjs` | browser | the opt-in recording: off until asked, both sides arrive, no message text in it, the report reads it, off and delete work | no |
 | `verify-reliability-transitions.mjs` | browser | cross-layer reliability transitions | scripted |
 | `verify-resync-turn.mjs` | browser | a turn whose end frames were dropped still ends on screen | scripted |
@@ -301,8 +321,11 @@ None at present.
    and which model answers. Prefer the scripted one.
 4. Read `OMP_PULSE_TEST_BASE`, `OMP_PULSE_TEST_TOKEN` and friends from the
    environment; if they are missing, print `run through e2e/with-test-daemon.sh`
-   and exit non-zero. Pair browser pages with `openPairedPage()`. Exit with the
-   number of failed checks.
+   and exit non-zero. Start the browser with `launchBrowser()` and pair pages with
+   `openPairedPage()`. Exit with the number of failed checks.
 5. Put helpers shared by more than one suite in `e2e/lib/`. The gate runs the
    `test_*.py` files in `e2e/daemon/` as unit tests of the suites' own helpers
    (today `test_pulse_smoke.py`); nothing discovers tests elsewhere in `e2e/`.
+6. Wait for what you want to see, not for a time in which it should have happened.
+   A pause belongs only where the check is that nothing happens. Keep a suite under
+   40 seconds: the longest one is how long everybody waits.

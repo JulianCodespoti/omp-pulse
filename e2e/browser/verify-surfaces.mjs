@@ -17,6 +17,7 @@ import { mkdirSync, readFileSync, realpathSync, writeFileSync, utimesSync, mkdte
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
 import { launchBrowser, startWebApp } from "../lib/env.mjs";
+import { atRest, until } from "../lib/wait.mjs";
 
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
@@ -75,7 +76,8 @@ for (let i = 0; i < 6; i++) {
   });
   entries.push({
     id: `e-a-${i}`, type: "message", timestamp: ts,
-    message: { id: `m-a-${i}`, role: "assistant", content: [{ type: "text", text: `Turn ${i} answer.` }] },
+    // With the model it came from: the notice about a chat without one covers the terminal's Run button as the agent starts.
+    message: { id: `m-a-${i}`, role: "assistant", provider: "pulsefixture", model: "scripted", content: [{ type: "text", text: `Turn ${i} answer.` }] },
   });
 }
 writeFileSync(file, entries.map((e) => JSON.stringify(e)).join("\n") + "\n");
@@ -101,11 +103,11 @@ try {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const rowCount = () => page.evaluate(() => document.querySelectorAll("[data-testid='session-row']").length);
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
-  await wait(900);
+  await until("both chats", async () => await rowCount() >= 2);
+  await atRest(page);
 
   // ── search ────────────────────────────────────────────────────────────────
   const before = await rowCount();
@@ -114,7 +116,11 @@ try {
   await page.waitForFunction(selector => document.activeElement === document.querySelector(selector), {}, sessionSearch);
   {
     await page.keyboard.type(UNIQUE);
-    await wait(1400);
+    // A list that never gets there is for the check below to report.
+    const rowsReach = (condition) => until("the list", async () => condition(await rowCount()), { timeout: 10_000 }).catch(() => undefined);
+    await rowsReach((rows) => rows > 0 && rows < before);
+    await page.waitForFunction((u) => [...document.querySelectorAll("[data-testid='session-row']")].some((row) => row.textContent.includes(u)), { timeout: 5000 }, UNIQUE).catch(() => undefined);
+    await atRest(page);
     const after = await rowCount();
     const showsMatch = await page.evaluate((u) => (document.body.textContent || "").includes(u), UNIQUE);
     check("search narrows the list", after < before && after > 0, `${before} -> ${after} rows`);
@@ -148,11 +154,8 @@ try {
       if (b instanceof HTMLElement) b.click();
     });
     // The list re-queries and is ETag-revalidated, so poll rather than sleep.
-    let restored = after;
-    for (let i = 0; i < 15 && restored < before; i++) {
-      await wait(600);
-      restored = await rowCount();
-    }
+    await rowsReach((rows) => rows >= before);
+    const restored = await rowCount();
     check("clearing search restores the list", restored >= before, `${after} -> ${restored} rows (was ${before})`);
 
     // Refresh-while-filtered is a SECOND write site into the store, and it was
@@ -160,25 +163,24 @@ try {
     // dropping the controller's listing ETag, so the clear that followed got a
     // 304 and the list stayed filtered for good.
     await page.type(sessionSearch, UNIQUE);
-    await wait(1800);
+    await rowsReach((rows) => rows > 0 && rows < before);
     const filteredAgain = await rowCount();
     check("search narrows again", filteredAgain < before, `${filteredAgain} rows`);
-    await page.evaluate(() => {
+    const refreshing = await page.evaluate(() => {
       const b = Array.from(document.querySelectorAll("button")).find((x) =>
         /refresh/i.test(x.getAttribute("aria-label") || ""),
       );
       if (b instanceof HTMLElement) b.click();
+      return b !== undefined;
     });
-    await wait(2500);
+    // The drawer has no Refresh button at present, and then there is no answer to wait for.
+    if (refreshing) await wait(2500);
     await page.evaluate(() => {
       const b = document.querySelector("[data-testid='clear-search']");
       if (b instanceof HTMLElement) b.click();
     });
-    let afterRefreshClear = await rowCount();
-    for (let i = 0; i < 15 && afterRefreshClear < before; i++) {
-      await wait(600);
-      afterRefreshClear = await rowCount();
-    }
+    await rowsReach((rows) => rows >= before);
+    const afterRefreshClear = await rowCount();
     check(
       "clearing search still restores the list after a refresh while filtered",
       afterRefreshClear >= before,
@@ -192,14 +194,23 @@ try {
     const t = rows.find((r) => (r.textContent || "").includes(u)) || rows[0];
     if (t instanceof HTMLElement) t.click();
   }, UNIQUE);
-  await wait(3500);
+  await page.waitForFunction(() => /Turn 5 answer/.test(document.querySelector(".chat-scroll:not(.opacity-0)")?.textContent)
+    && !document.querySelector("[data-testid='session-switcher'][data-open]"), { timeout: 20000 });
+  await atRest(page);
 
   // Files and the timeline are pages of the chat's pinned tab row (Files, and
   // Tasks: the todo list, then one row per turn), NOT behind slash commands or
   // the header's "Session actions" sheet. /files is not a command at all and
   // /tree is not in the daemon's list, so reaching for the palette tested a
   // path that does not exist and reported the surfaces as broken.
-  const press = selector => page.locator(selector).setTimeout(10000).click();
+  // Not while a notice lies over it: the click would land on that.
+  const press = async selector => {
+    await page.waitForFunction(selector => {
+      const element = document.querySelector(selector), box = element?.getBoundingClientRect();
+      return !!box && (box.bottom > innerHeight || element.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)));
+    }, { timeout: 10000 }, selector).catch(() => undefined);
+    await page.locator(selector).setTimeout(10000).click();
+  };
   // A selected tab can still be sliding in. Wait for its page, not just
   // aria-selected: focusing a moving field interrupts the snap on Chromium.
   const openTab = async value => {

@@ -17,6 +17,7 @@ import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
+import { atRest, until } from "../lib/wait.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -70,8 +71,7 @@ utimesSync(file, when, when);
 
 // /usage needs a live omp child to run the builtin.
 const H = { Authorization: `Bearer ${TOKEN}`, "content-type": "application/json" };
-await fetch(`${BASE}/api/open`, { method: "POST", headers: H, body: JSON.stringify({ sessionPath: file }) });
-await wait(12_000);
+const childReady = fetch(`${BASE}/api/rpc`, { method: "POST", headers: H, body: JSON.stringify({ sessionPath: file, command: "get_state" }) });
 
 const webApp = await startWebApp({ base: BASE });
 
@@ -88,16 +88,15 @@ try {
     if (r.method() === "POST" && (u.pathname === "/api/command" || u.pathname === "/api/prompt")) sent.push(`${u.pathname} ${(r.postData() || "").replace(/"sessionPath":"[^"]*",?/, "").slice(0, 80)}`);
   });
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
-  await showSessionsList(page);
-  await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
-  await page.evaluate(() => {
-    const rows = Array.from(document.querySelectorAll("[data-testid='session-row']"));
-    const t = rows.find((r) => (r.textContent || "").includes("Omp surfaces")) || rows[0];
-    if (t instanceof HTMLElement) t.click();
-  });
-  await wait(4000);
+  await Promise.all([
+    childReady,
+    openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" }).then(() => showSessionsList(page)),
+  ]);
+  const chat = await page.waitForFunction(() =>
+    Array.from(document.querySelectorAll("[data-testid='session-row']")).find((r) => r.textContent.includes("Omp surfaces")), { timeout: 20_000 });
+  await chat.evaluate((row) => row.click());
+  await page.waitForSelector("[data-testid='chat-message']");
+  await atRest(page);
 
   // 2. A desktop `!cmd` run shows its command and output, and its failure.
   const text = await page.evaluate(() => document.body.innerText);
@@ -113,7 +112,7 @@ try {
     return label;
   });
   check("compaction marker is tappable and reads in plain words", !!toggled && /^Context compacted$/.test(toggled.trim()), String(toggled));
-  await wait(400);
+  await page.waitForSelector("[data-testid='marker-detail']").catch(() => undefined);
   const detail = await page.evaluate(() => document.querySelector("[data-testid='marker-detail']")?.textContent ?? null);
   check("tapping the compaction marker shows the summary", !!detail && detail.includes("SUMMARY-CARRIED-FORWARD"), String(detail));
 
@@ -124,7 +123,8 @@ try {
     // Finished work is folded: open every group, as a reader looking for a step does.
     for (const title of document.querySelectorAll("[data-testid='turn-work-title'][aria-expanded='false']")) title.click();
   });
-  await wait(400);
+  await page.waitForSelector("[data-testid='tool-row']").catch(() => undefined);
+  await atRest(page);
   const todoNote = await page.evaluate(async () => {
     const row = Array.from(document.querySelectorAll("[data-testid='tool-row']")).find((r) => /tasks/i.test(r.textContent ?? ""));
     if (!(row instanceof HTMLElement)) return null;
@@ -138,7 +138,7 @@ try {
   });
   check("a task's note is shown", todoNote?.includes("needs the header entry") === true, String(todoNote));
   await page.keyboard.press("Escape");
-  await wait(500);
+  await page.waitForSelector("[data-sheet-panel]", { hidden: true });
   // 1. The todo board: the Tasks tab's badge counts what is left of the
   // plan, and the tab shows the board.
   const trackTasks = await page.evaluate(() => {
@@ -149,7 +149,8 @@ try {
     return label;
   });
   check("the Tasks tab announces the todo progress", trackTasks === "Tasks, 1 of 3 done", String(trackTasks));
-  await wait(800);
+  await page.waitForSelector("[data-testid='workspace-tab-tasks'] [data-testid='todo-task']").catch(() => undefined);
+  await atRest(page);
   const board = await page.evaluate(() => Array.from(document.querySelectorAll("[data-testid='workspace-tab-tasks'] [data-testid='todo-task']")).map((el) => ({ text: el.textContent, status: el.getAttribute("data-status") })));
   check("the workspace Tasks tab lists every task with its status", board.length === 3 && board[0].status === "completed" && board[1].status === "in_progress" && board[2].status === "pending", JSON.stringify(board));
   const sheetText = await page.evaluate(() => document.querySelector("[data-testid='workspace-tab-tasks'] [data-testid='todo-list']")?.textContent ?? "");
@@ -158,7 +159,8 @@ try {
   // Tasks is a page of the workspace drawer, not a sheet: Escape closes the
   // whole drawer. Close it, back to the chat where the composer lives.
   await page.evaluate(() => document.querySelector("[data-testid='workspace-close']")?.click());
-  await wait(800);
+  await page.waitForSelector("[data-testid='workspace-drawer']:not([data-open])");
+  await atRest(page);
 
   const before = readFileSync(file, "utf8");
   // 4. /usage: session figures, then the provider quota omp prints.
@@ -167,32 +169,32 @@ try {
     if (input instanceof HTMLElement) input.focus();
   });
   await page.keyboard.type("/usage");
-  await wait(600);
-  const pickedUsage = await page.evaluate(() => {
+  const pickedUsage = await page.waitForFunction(() => {
     const row = Array.from(document.querySelectorAll("[data-testid='slash-palette'] button, [data-testid='slash-palette'] [role='option']")).find((el) => (el.textContent || "").trim().startsWith("/usage"));
     if (!(row instanceof HTMLElement)) return false;
     row.click();
     return true;
-  });
+  }, { timeout: 8000 }).then(() => true, () => false);
   check("/usage can be run from the composer", pickedUsage, await page.evaluate(() => JSON.stringify({ palette: (document.querySelector("[data-testid='slash-palette']")?.textContent ?? "none").slice(0, 160), input: document.querySelector("[data-testid='composer-input']")?.value ?? null, active: document.activeElement?.tagName })));
-  await wait(1000);
-  if (process.env.OMP_SURFACES_SHOTS) await page.screenshot({ path: `${process.env.OMP_SURFACES_SHOTS}/usage-sheet.png` });
-  // No button to press: the quota loads by itself under the session figures.
-  let limits = null;
-  for (let i = 0; i < 60 && !limits; i++) {
-    await wait(500);
-    limits = await page.evaluate(() => {
-      const el = document.querySelector("[data-testid='usage-limits'], [data-testid='usage-limits-error']");
-      // Each quota window is a `meter` row (CommandResultSheet LimitMeter) holding its bar.
-      return el ? { text: (el.textContent || "").slice(0, 200), bars: el.querySelectorAll("[role='meter']").length, error: el.getAttribute("data-testid") === "usage-limits-error" } : null;
-    });
+  if (process.env.OMP_SURFACES_SHOTS) {
+    await page.waitForSelector("[data-testid='command-result-sheet'][data-open]");
+    await atRest(page);
+    await page.screenshot({ path: `${process.env.OMP_SURFACES_SHOTS}/usage-sheet.png` });
   }
+  // No button to press: the quota loads by itself under the session figures.
+  await page.waitForSelector("[data-testid='usage-limits'], [data-testid='usage-limits-error']", { timeout: 30_000 }).catch(() => undefined);
+  const limits = await page.evaluate(() => {
+    const el = document.querySelector("[data-testid='usage-limits'], [data-testid='usage-limits-error']");
+    // Each quota window is a `meter` row (CommandResultSheet LimitMeter) holding its bar.
+    return el ? { text: (el.textContent || "").slice(0, 200), bars: el.querySelectorAll("[role='meter']").length, error: el.getAttribute("data-testid") === "usage-limits-error" } : null;
+  });
   check("omp's provider quota loads without a button", limits !== null && !limits.error, JSON.stringify(limits));
   if (process.env.OMP_SURFACES_SHOTS) await page.screenshot({ path: `${process.env.OMP_SURFACES_SHOTS}/usage-limits.png` });
   // The scripted model has no plan. A signed-in provider has limits, and those are bars.
   check("provider limits are bars, or a plain sentence when there are none", limits !== null && (limits.bars > 0 || /No plan limits reported/.test(limits.text)), JSON.stringify(limits));
+  await atRest(page);
   await page.keyboard.press("Escape");
-  await wait(1500);
+  await page.waitForSelector("[data-testid='command-result-sheet']", { hidden: true });
 
   // 5. Another printing builtin: its output opens in a sheet, and neither command
   // became a chat message or a transcript entry (the daemon ran them directly).
@@ -201,7 +203,7 @@ try {
     if (input instanceof HTMLElement) input.focus();
   });
   await page.keyboard.type("/tools");
-  await wait(900);
+  await page.waitForFunction(() => Array.from(document.querySelectorAll("[data-testid='slash-palette'] button")).some((el) => el.textContent.trim().startsWith("/tools")), { timeout: 8000 }).catch(() => undefined);
   const toolsRow = await page.evaluate(() => {
     const rows = Array.from(document.querySelectorAll("[data-testid='slash-palette'] button"));
     const row = rows.find((el) => (el.textContent || "").trim().startsWith("/tools"));
@@ -209,14 +211,13 @@ try {
     if (row instanceof HTMLElement) row.click();
     return { found: row instanceof HTMLElement, seen };
   });
-  let printed = null;
-  for (let i = 0; i < 30 && !printed; i++) {
-    await wait(500);
-    printed = await page.evaluate(() => document.querySelector("[data-testid='command-output']")?.textContent ?? null);
-  }
+  await page.waitForSelector("[data-testid='command-output']", { timeout: 15_000 }).catch(() => undefined);
+  const printed = await page.evaluate(() => document.querySelector("[data-testid='command-output']")?.textContent ?? null);
   check("a printing builtin opens its output in a sheet", printed !== null && printed.trim().length > 0, JSON.stringify({ printed, sent, toolsRow }));
+  await atRest(page);
   await page.keyboard.press("Escape");
-  await wait(600);
+  // Time for a message or an entry that should not be there to show itself.
+  await Promise.all([page.waitForSelector("[data-testid='command-result-sheet']", { hidden: true }), wait(600)]);
   const userBubbles = await page.evaluate(() => Array.from(document.querySelectorAll("[data-testid='chat-message'].is-user")).map((el) => (el.textContent || "").trim()));
   check("running commands sent no chat message", !userBubbles.some((t) => t.startsWith("/")) && !sent.some((s) => s.startsWith("/api/prompt")), JSON.stringify({ userBubbles, sent }));
   check("the command went to /api/command", sent.some((s) => s.startsWith("/api/command") && s.includes("/tools")), JSON.stringify(sent));

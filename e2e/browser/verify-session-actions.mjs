@@ -15,6 +15,7 @@ import { mkdirSync, writeFileSync, utimesSync, readdirSync, readFileSync } from 
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
 import { launchBrowser, startWebApp } from "../lib/env.mjs";
+import { atRest } from "../lib/wait.mjs";
 
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
@@ -96,11 +97,10 @@ try {
       return false;
     }, label);
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
-  await wait(800);
+  await atRest(page);
 
   check("long-press opens the session actions sheet", await openSheet(ORIGINAL_TITLE));
 
@@ -149,13 +149,15 @@ try {
   check("Open on computer requests only this conversation, once", opens.length === 1 && opens[0].sessionPath === file && opens[0].waitForIdle === true);
   check("Open on computer shows the refusal in the action sheet", refusal);
   await page.keyboard.press("Escape");
-  await wait(900);
+  await page.waitForSelector("[data-testid='action-sheet']", { hidden: true, timeout: 5000 });
+  await atRest(page);
 
   // Rename must actually change the title in the list.
   check("sheet reopens", await openSheet(ORIGINAL_TITLE));
   const renameTapped = await tapAction("rename");
   check("Rename opens an input", renameTapped);
-  await wait(1200);
+  await page.waitForSelector("[data-testid='rename-input']", { visible: true, timeout: 5000 }).catch(() => undefined);
+  await atRest(page);
   const NEW_TITLE = "Renamed by verify-session-actions";
   // Type for real through the field's own testid. Setting .value with the
   // prototype setter does not reliably drive a controlled Base UI input, so the
@@ -168,13 +170,13 @@ try {
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
   });
   if (field) await page.mouse.click(field.x, field.y);
-  await wait(300);
+  await page.waitForFunction(() => document.activeElement?.dataset.testid === "rename-input", { timeout: 5000 }).catch(() => undefined);
   await page.keyboard.down("Control");
   await page.keyboard.press("KeyA");
   await page.keyboard.up("Control");
   await page.keyboard.press("Backspace");
   await page.keyboard.type(NEW_TITLE);
-  await wait(400);
+  await atRest(page);
   const typed = await page.evaluate((t) => {
     const el = document.querySelector("[data-testid='rename-input']");
     return el instanceof HTMLInputElement ? el.value === t : false;
@@ -189,7 +191,7 @@ try {
     // an interval, so the row can lag the write by a second or two.
     let listed = false;
     let onDisk = false;
-    for (let i = 0; i < 20 && !(listed && onDisk); i++) {
+    for (let i = 0; i < 140 && !(listed && onDisk); i++) {
       if (!listed) {
         listed = await page.evaluate((t) => (document.body.textContent || "").includes(t), NEW_TITLE);
       }
@@ -202,7 +204,7 @@ try {
         });
       }
       if (listed && onDisk) break;
-      await wait(700);
+      await wait(100);
     }
     check("Rename updates the session list", listed, "new title not shown");
     check("Rename persists to the session file", onDisk, "title not written to disk");

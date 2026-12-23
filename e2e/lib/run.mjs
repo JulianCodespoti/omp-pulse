@@ -1,6 +1,6 @@
 // Run end-to-end suites, each against its own throwaway daemon.
 //
-//   e2e/run.sh [--shard i/n] [--jobs n] <tier|suite>...
+//   e2e/run.sh [--changed] [--within s] [--shard i/n] [--jobs n] [--verbose] <tier|suite>...
 //
 // A tier is a directory of suites grouped by what running them needs (see
 // e2e/README.md). A suite is any *.mjs or *.py file directly in it, except the
@@ -11,8 +11,13 @@
 // suite runs under e2e/with-test-daemon.sh (its own port, token, sessions root,
 // state and runtime directories); android suites also under e2e/with-emulator.sh.
 //
+// With --changed a suite is left out when nothing that it used the last time it
+// passed here has changed since (affected.mjs). With --within none is started
+// after that many seconds, and those that say the most about the change go first
+// (scripts/test/rank.mjs).
+//
 // Suites run side by side, as many as the machine has cores and memory for
-// (slots.mjs), the longest first. They are load-sensitive: some measure how fast
+// (scripts/test/slots.mjs), the longest first. They are load-sensitive: some measure how fast
 // a key press is drawn. One that fails beside others is run again with the
 // machine to itself, and that is the result, as it was when all of them ran
 // alone. It is reported, so that a suite which keeps needing it gets fixed.
@@ -22,22 +27,26 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { capacity, jobsThatFit, takeSlots } from "./slots.mjs";
+import { Affected } from "./affected.mjs";
+import { nextWithin, ranked } from "../../scripts/test/rank.mjs";
+import { capacity, takeSlots } from "../../scripts/test/slots.mjs";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 process.chdir(ROOT);
 const { env } = process;
 /** A suite waiting for something that never comes held the whole tier for 15 minutes. */
 const LIMIT = Number(env.OMP_PULSE_SUITE_LIMIT || 300);
-/** How long each suite took last time, to start the longest first. */
-const TIMES = "target/e2e/times.json";
+/** How long each suite took last time, to start the longest first, and how much memory at its fullest, to know what fits. */
+const NOTES = "target/e2e/notes.json";
+/** A suite nobody has seen yet: Chromium, a real omp or two and the daemon, that is 0.4 to 2.4 GB. */
+const UNSEEN = { seconds: 60, bytes: 1e9 };
 
 const usage = (message) => {
   console.error(`e2e/run.sh: ${message}`);
   process.exit(2);
 };
 
-let shard = [1, 1], jobs = 0;
+let shard = [1, 1], jobs = 0, within = Infinity, verbose = false, changed = false;
 const targets = [];
 for (const args = process.argv.slice(2); args.length;) {
   const arg = args.shift();
@@ -48,12 +57,17 @@ for (const args = process.argv.slice(2); args.length;) {
   } else if (arg === "--jobs") {
     jobs = Number(args.shift());
     if (!Number.isInteger(jobs) || jobs < 1) usage("--jobs needs a number");
-  } else if (arg.startsWith("-")) usage(`unknown option ${arg}`);
+  } else if (arg === "--within") {
+    within = Number(args.shift());
+    if (!(within > 0)) usage("--within needs a number of seconds");
+  } else if (arg === "--changed") changed = true;
+  else if (arg === "--verbose") verbose = true;
+  else if (arg.startsWith("-")) usage(`unknown option ${arg}`);
   else targets.push(arg);
 }
 if (!targets.length) usage("name a tier (daemon omp browser android) or a suite");
 
-const suites = targets.flatMap((target) => {
+const named = targets.flatMap((target) => {
   const dir = join("e2e", target);
   if (target !== "lib" && existsSync(dir) && statSync(dir).isDirectory()) {
     return readdirSync(dir).filter((file) => /\.(mjs|py)$/.test(file) && !/\.test\.mjs$|^test_/.test(file)).sort().map((file) => join(dir, file));
@@ -99,16 +113,23 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
   });
 }
 
-/** Run `suite` once. Its files go to a directory of its own that goes with it. */
-async function attempt(suite) {
+/** Run `suite` once, when there is room for it. Its files go to a directory of its own that goes with it. */
+async function attempt(suite, count = 1) {
+  const room = await takeSlots({ bytes: note(suite).bytes, count });
+  // The time for it may have gone by in the queue.
+  if (late()) {
+    room.leave();
+    return null;
+  }
   // Suites mkdtemp fixture trees (~130 MB each) and never deleted them; a few
   // tier runs filled the per-user /tmp quota, after which the daemon aborted on
   // start ("Disk quota exceeded") and 40 suites failed in 0 s like a regression.
   const scratch = mkdtempSync(join(tmpdir(), "e2e."));
   const began = Date.now();
   const [command, ...args] = how(suite).command;
-  const child = spawn(command, args, { env: { ...env, ...parts, TMPDIR: scratch }, stdio: ["ignore", "pipe", "pipe"], detached: true });
+  const child = spawn(command, args, { env: { ...env, ...parts, TMPDIR: scratch, OMP_PULSE_E2E_COVERAGE: join(scratch, "coverage") }, stdio: ["ignore", "pipe", "pipe"], detached: true });
   running.add(child);
+  room.pid = child.pid;
   let output = "";
   for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => { output += chunk; });
   // TERM first, so the harness still stops its daemon.
@@ -117,7 +138,8 @@ async function attempt(suite) {
   const code = await new Promise((resolve) => child.on("exit", resolve));
   clearTimeout(limit);
   running.delete(child);
-  return { ok: code === 0, output, scratch, seconds: (Date.now() - began) / 1000 };
+  room.leave();
+  return { ok: code === 0, output, scratch, seconds: (Date.now() - began) / 1000, bytes: room.fullest || UNSEEN.bytes };
 }
 
 /** Keep all of it for CI to attach: 25 lines are rarely enough to fix a failure on a machine nobody can open. */
@@ -140,50 +162,63 @@ const [OMP_PULSE_TEST_BIN, OMP_PULSE_TEST_CLIENT] = await Promise.all([build("da
 const parts = { OMP_PULSE_TEST_BIN, OMP_PULSE_TEST_CLIENT };
 const built = (Date.now() - began) / 1000;
 
-const times = existsSync(TIMES) ? JSON.parse(readFileSync(TIMES, "utf8")) : {};
+const affected = await Affected.of({ client: OMP_PULSE_TEST_CLIENT, daemon: OMP_PULSE_TEST_BIN, browser: named.some((suite) => suite.startsWith("e2e/browser/")) });
+const reasons = new Map(changed ? named.map((suite) => [suite, affected.reason(suite, how(suite).command)]) : []);
+const suites = named.filter((suite) => !changed || reasons.get(suite));
+if (suites.length < named.length) console.log(`  ${named.length - suites.length} of ${named.length} suites used nothing that changed since they passed`);
+
+const notes = existsSync(NOTES) ? JSON.parse(readFileSync(NOTES, "utf8")) : {};
+const note = (suite) => notes[suite] ?? UNSEEN;
 const failed = [], nervous = [];
-const say = (suite, result, detail = "") => console.log(`  ${suite.padEnd(52)}${result}${detail}`);
+const say = (suite, result, detail = "") => console.log(`  ${suite.padEnd(52)}${result}${detail}${reasons.get(suite) ? `  ${reasons.get(suite)}` : ""}`);
 const secs = (n) => `(${n < 10 ? n.toFixed(1) : Math.round(n)}s)`;
 
 async function settle(suite, result) {
-  if (result.ok) times[suite] = Math.round(result.seconds * 10) / 10;
-  else { failed.push(suite); keep(suite, result); }
+  if (result.ok) {
+    if (suite.startsWith("e2e/")) notes[suite] = { seconds: Math.round(result.seconds * 10) / 10, bytes: result.bytes };
+    affected.passed(suite, how(suite).command, join(result.scratch, "coverage"));
+  } else { failed.push(suite); keep(suite, result); }
   rmSync(result.scratch, { recursive: true, force: true, maxRetries: 3 });
 }
 
-const queue = suites.filter((suite) => !how(suite).alone).sort((a, b) => (times[b] ?? 60) - (times[a] ?? 60));
+const order = within === Infinity ? suites.toSorted((a, b) => note(b).seconds - note(a).seconds)
+  : ranked(affected.sources, suites.map((suite) => ({ name: suite, text: readFileSync(suite, "utf8"), seconds: note(suite).seconds, gone: affected.gone(suite) })), affected.known(named));
+const queue = order.filter((suite) => !how(suite).alone);
 const alone = suites.filter((suite) => how(suite).alone);
 const again = [];
-const width = Math.min(jobs || jobsThatFit(), queue.length);
+let started = 0;
+const late = () => started > 2 && Date.now() - began > within * 1000;
+const width = Math.min(jobs || capacity(), queue.length);
 await Promise.all(Array.from({ length: width }, async () => {
-  for (let suite; (suite = queue.shift());) {
-    const release = await takeSlots();
+  for (let suite; (suite = nextWithin(queue, { within, began, started: started++, seconds: (name) => note(name).seconds }));) {
     const result = await attempt(suite);
-    release();
+    if (!result) {
+      queue.unshift(suite);
+      return;
+    }
     if (!result.ok && width > 1) {
       again.push({ suite, first: result });
       rmSync(result.scratch, { recursive: true, force: true, maxRetries: 3 });
       continue;
     }
     say(suite, result.ok ? "ok " : "FAIL ", secs(result.seconds));
-    if (!result.ok) console.log(report(result.output));
+    if (verbose || !result.ok) console.log(verbose ? result.output : report(result.output));
     await settle(suite, result);
   }
 }));
 for (const { suite, first } of [...again, ...alone.map((suite) => ({ suite }))]) {
-  const release = await takeSlots(capacity());
-  const result = await attempt(suite);
-  release();
+  const result = await attempt(suite, capacity());
   say(suite, result.ok ? "ok " : "FAIL ", secs(result.seconds) + (first && result.ok ? ", after failing beside others:" : ""));
   if (first && result.ok) { nervous.push(suite); console.log(report(first.output).split("\n").filter((line) => /FAIL|Error/.test(line)).slice(0, 3).join("\n")); }
   if (!result.ok) console.log(report(result.output));
   await settle(suite, result);
 }
 mkdirSync("target/e2e", { recursive: true });
-writeFileSync(TIMES, JSON.stringify(times, null, 1));
+writeFileSync(NOTES, JSON.stringify(notes, null, 1));
 
-console.log(`e2e: ${suites.length - failed.length} passed, ${failed.length} failed in ${Math.round((Date.now() - began) / 1000)} s`
-  + `${built > 1 ? `, ${built.toFixed(1)} of them building` : ""}${width > 1 ? `, ${width} at a time` : ""}`);
+console.log(`e2e: ${suites.length - queue.length - failed.length} passed, ${failed.length} failed in ${Math.round((Date.now() - began) / 1000)} s`
+  + `${built > 1 ? `, ${built.toFixed(1)} of them building` : ""}${width > 1 ? `, up to ${width} at a time` : ""}`);
+if (queue.length) console.log(`${queue.length} more suites run what has changed, and were not started`);
 if (nervous.length) console.log(`passed only alone: ${nervous.join(" ")}`);
 if (failed.length) console.log(`failed: ${failed.join(" ")}`);
 process.exit(failed.length ? 1 : 0);

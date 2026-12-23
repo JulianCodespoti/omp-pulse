@@ -58,7 +58,7 @@ try {
     }) });
   });
   const url = `${app.url}#s=${encodeURIComponent(source)}`;
-  await openPairedPage(page, url, token, { waitUntil: 'networkidle0' });
+  await openPairedPage(page, url, token, { waitUntil: 'domcontentloaded' });
   const waitForOriginal = () => page.waitForFunction(target =>
     new URLSearchParams(location.hash.slice(1)).get('s') === target &&
     !document.querySelector('[data-testid=session-switcher][data-open]') &&

@@ -25,6 +25,7 @@ import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
+import { atRest } from "../lib/wait.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -177,6 +178,9 @@ try {
       const sockets = [];
       function Patched(...a) {
         const s = new Native(...a); sockets.push(s);
+        s.addEventListener("message", (e) => {
+          if (e.isTrusted && s.url.includes("/ws?session=")) sessionStorage.setItem("test:chat", "speaks");
+        });
         return s;
       }
       Patched.prototype = Native.prototype;
@@ -195,8 +199,7 @@ try {
     })();`,
   });
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
   await page.evaluate(() => {
@@ -204,7 +207,11 @@ try {
     const t = rows.find((r) => (r.textContent || "").includes("Live agents fixture")) || rows[0];
     if (t instanceof HTMLElement) t.click();
   });
-  await new Promise((r) => setTimeout(r, 3000));
+  // The chat's own socket has spoken, so what it says first cannot come after the frame below and undo it.
+  await page.waitForFunction(() => sessionStorage.getItem("test:chat") === "speaks"
+    && document.querySelector(".chat-scroll:not(.opacity-0)")?.textContent.includes("start the fan-out")
+    && !document.querySelector("[data-testid='session-switcher'][data-open]"), { timeout: 20000 });
+  await atRest(page);
 
   const nSockets = await page.evaluate(() => {
     window.dispatchEvent(new CustomEvent("test:countsockets"));
@@ -220,7 +227,8 @@ try {
     return Number(sessionStorage.getItem("test:delivered") || 0);
   }, {agents: fixtureAgents, sessionState: fixtureAuthority});
   check("the live_agents frame reached the client", delivered > 0, `sockets written: ${delivered}`);
-  await new Promise((r) => setTimeout(r, 1500));
+  await page.waitForSelector("[data-testid='tab-badge-agents']", { timeout: 5000 }).catch(() => null);
+  await atRest(page);
 
   // Agents are a page of the chat's tab row. While any agent works or waits
   // the Agents tab carries a count badge, and its accessible name says it.
@@ -240,7 +248,8 @@ try {
     if (tab instanceof HTMLElement) tab.click();
   });
   await page.waitForSelector("[data-testid='workspace-tab-agents'] [data-testid='agents-tab']", { timeout: 8000 }).catch(() => null);
-  await new Promise((r) => setTimeout(r, 2500));
+  await page.waitForFunction(() => document.querySelectorAll("[data-testid='workspace-tab-agents'] [data-desktop-agent]").length >= 3, { timeout: 8000 }).catch(() => null);
+  await atRest(page);
   check(
     "tapping the tab shows the Agents page",
     await page.evaluate(() => document.querySelector("[data-testid='workspace-tabs'] [data-value='agents']")?.getAttribute("aria-selected") === "true"),
@@ -325,6 +334,7 @@ try {
   const readsAtBack = transcriptReads.length;
   // Authority/connection changes create a new roster visit; they are not polling.
   const rosterReadsAtBack = rosterReads.length;
+  // An open conversation reads on every 3000 ms (AgentConversation.tsx), and so does a list that is polled (AgentsTab.tsx).
   await new Promise((resolve) => setTimeout(resolve, 3200));
   check("leaving the conversation stops its tail reads", transcriptReads.length === readsAtBack);
   check("the passive roster is not polled", rosterReads.length === rosterReadsAtBack, `reads: ${rosterReadsAtBack} -> ${rosterReads.length}`);

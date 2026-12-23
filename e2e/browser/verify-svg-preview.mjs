@@ -13,6 +13,7 @@ import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "fs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
 import { launchBrowser, startWebApp } from "../lib/env.mjs";
+import { atRest } from "../lib/wait.mjs";
 
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
@@ -95,14 +96,12 @@ try {
   page.on("pageerror", (e) => pageErrors.push(String(e).slice(0, 140)));
   const external = [];
   page.on("request", (request) => { if (request.url().includes("svg-external.invalid")) external.push(request.url()); });
-  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const drawn = (selector) => page.evaluate((s) => {
     const img = document.querySelector(s);
     return Boolean(img && img.complete && img.naturalWidth > 0);
   }, selector);
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
   await page.evaluate((needle) => {
@@ -145,7 +144,7 @@ try {
   const closeSheet = async () => {
     await page.keyboard.press("Escape");
     await page.waitForFunction(() => !document.querySelector("[data-testid='file-edit'], [data-testid='file-svg-toggle'], [data-testid='file-content']"), { timeout: 8000 }).catch(() => undefined);
-    await wait(400);
+    await atRest(page);
   };
   await openTab("files");
 

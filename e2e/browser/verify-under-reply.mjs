@@ -22,6 +22,7 @@ import { showSessionsList } from "../lib/chat-nav.mjs";
 import { launchBrowser, startWebApp, testModel } from "../lib/env.mjs";
 import { solidPng } from "../lib/png.mjs";
 import { currentFormat } from "../lib/session-file.mjs";
+import { atRest } from "../lib/wait.mjs";
 
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
@@ -174,14 +175,20 @@ try {
   const still = (name, { lines, frames, most }) => check(name, lines > 0 && frames > 10 && most <= 0.5, `${most} px over ${frames} frames, ${lines} lines`);
   const files = () => page.evaluate(() => [...document.querySelectorAll("[data-testid='made-file']")].map((row) => row.textContent));
   const checks = () => page.evaluate(() => [...document.querySelectorAll("[data-testid='turn-checks']")].map((line) => line.textContent));
+  /** The chat as it stays: all it asked for has been answered, but for the two answers that are held, and nothing moves. */
+  const settled = async () => {
+    await page.waitForSelector(".chat-scroll:not(.opacity-0)");
+    await page.waitForNetworkIdle({ idleTime: 300, concurrency: 2, timeout: 5_000 }).catch(() => undefined);
+    await atRest(page);
+  };
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
 
   // ── files nobody named, arriving under a reader at the end ────────────────
   holding = true;
   await openChat(MADE);
   await until("the last reply's files are asked for once it is on screen", () => held.has("e2"));
-  await wait(600);
+  await settled();
   check("nothing is claimed before the computer has said so", (await files()).length === 0);
   check("the reader is at the end", await page.evaluate(() => { const view = document.querySelector(".chat-scroll"); return view.scrollHeight - view.scrollTop - view.clientHeight < 2; }));
   await shot("waiting");
@@ -195,7 +202,7 @@ try {
   // ── the same for a reader further up, between two replies ─────────────────
   await until("the reply before it asks as well", () => held.has("e1"));
   await page.evaluate(() => document.querySelectorAll("[data-testid='turn-footer']")[0].scrollIntoView({ block: "center" }));
-  await wait(700);
+  await settled();
   still("nothing moves for a reader between two replies when a file arrives above", await movement(async () => {
     held.get("e1").continue();
     await until("the first reply lists its own file", async () => (await files()).length === 2);
@@ -206,7 +213,7 @@ try {
   // ── what was checked ──────────────────────────────────────────────────────
   check("a turn that changed no code and checked nothing says nothing, the other says what failed", (await checks()).join() === "1 of 3 checks failed", (await checks()).join());
   await page.evaluate(() => document.querySelector("[data-testid='turn-checks-toggle']").scrollIntoView({ block: "center" }));
-  await wait(300);
+  await atRest(page);
   await page.click("[data-testid='turn-checks-toggle']");
   await page.waitForSelector("[data-testid='turn-check']", { timeout: 5_000 });
   const rows = await page.evaluate(() => [...document.querySelectorAll("[data-testid='turn-check']")].map((row) => row.textContent));
@@ -224,12 +231,13 @@ try {
   check("a check above the page the chat opened on is found", await page.waitForFunction(() => document.querySelector("[data-testid='turn-checks']")?.textContent === "1 check failed", { timeout: 20_000 }).then(() => true, () => false), (await checks()).join());
   await openChat(MADE);
   await until("the files are there again", async () => (await files()).length > 0);
-  await wait(1_000);
+  // A reply asks once it has been near for DWELL_MS, 250 ms (under-reply.ts).
+  await wait(600);
   check("the folder is looked through once for each reply", asked.slice(before).every((one) => !one.startsWith(made.path)), asked.join(" "));
 
   // ── a real turn, whose end the reader watches ─────────────────────────────
   await openChat(LIVE);
-  await wait(1_500);
+  await settled();
   const rpc = (command, params) => fetch(`${BASE}/api/rpc`, { method: "POST", headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" }, body: JSON.stringify({ sessionPath: live.path, command, params }) }).then((r) => r.json());
   const model = await testModel({ base: BASE, token: TOKEN, sessionPath: live.path });
   await rpc("set_model", { provider: model.provider, modelId: model.id });
@@ -240,7 +248,13 @@ try {
   await page.click("[data-testid='composer-send-btn']");
   await until("the real turn ends and asks for its files", () => held.size > 0, 90_000);
   // The view glides to the end of the new reply first.
-  await wait(1_200);
+  await page.waitForFunction(() => {
+    const view = document.querySelector(".chat-scroll"), key = `${view.scrollTop} of ${view.scrollHeight}`;
+    const frames = window.glide?.key === key && view.scrollHeight - view.scrollTop - view.clientHeight < 2 ? window.glide.frames + 1 : 0;
+    window.glide = { key, frames };
+    return frames >= 15;
+  }, { timeout: 10_000, polling: "raf" });
+  await atRest(page);
   check("the real check behind a pipe is known", (await checks()).at(-1) === "1 check passed", (await checks()).join());
   still("nothing moves when the files of a turn that just ended arrive", await movement(async () => {
     for (const request of held.values()) request.continue();

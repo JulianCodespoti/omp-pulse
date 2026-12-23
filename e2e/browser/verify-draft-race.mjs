@@ -60,8 +60,7 @@ try {
     }) });
   });
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   // 1. Use the actual drawer and wait for its exit before tapping Home.
   await page.tap("[data-testid='switcher-new-chat']");

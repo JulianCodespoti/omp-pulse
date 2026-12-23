@@ -48,7 +48,7 @@ try {
       receiptBinding: { version: 1, requestedSessionPath: body.sessionPath, canonicalSessionPath: body.sessionPath },
     }) });
   });
-  await openPairedPage(page, `${app.url}#s=${encodeURIComponent(source)}`, token, { waitUntil: 'networkidle0' });
+  await openPairedPage(page, `${app.url}#s=${encodeURIComponent(source)}`, token, { waitUntil: 'domcontentloaded' });
   const field = '[data-testid=composer-input]';
   const select = async mixed => page.evaluate(({ mixed, excerpt }) => {
     const reply = document.querySelector('.is-assistant [data-testid=reply-text] p')?.firstChild;

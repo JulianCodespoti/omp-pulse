@@ -78,13 +78,13 @@ try {
     const end = Date.now() + ms;
     while (Date.now() < end) {
       if (await page.evaluate(fn).catch(() => false)) return true;
-      await sleep(250);
+      await sleep(50);
     }
     return false;
   };
   const rows = () => page.evaluate(() => document.querySelectorAll("[data-testid='session-switcher'] [data-testid='session-row']").length);
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await page.waitForSelector("[data-testid='new-session-menu']", { timeout: 20000 });
   await (await page.$("[data-testid='new-session-menu']")).click();
   await page.waitForSelector("[data-testid='session-switcher']", { timeout: 10000 });

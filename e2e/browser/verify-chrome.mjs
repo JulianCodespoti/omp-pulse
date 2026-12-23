@@ -24,6 +24,7 @@ import { launchBrowser, startWebApp } from "../lib/env.mjs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { backToSessions, showSessionsList } from "../lib/chat-nav.mjs";
 import { JUMP_TO_LATEST } from "../lib/jump-latest.mjs";
+import { atRest, until } from "../lib/wait.mjs";
 
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
@@ -81,8 +82,7 @@ try {
   const pageErrors = [];
   page.on("pageerror", (e) => pageErrors.push(String(e).slice(0, 140)));
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
   await page.evaluate(() => {
@@ -90,14 +90,26 @@ try {
     const t = rows.find((r) => (r.textContent || "").includes("Transcript chrome")) || rows[0];
     if (t instanceof HTMLElement) t.click();
   });
-  await new Promise((r) => setTimeout(r, 2000));
+  // The jump button once its state is `hidden` and its fade is over. A state that never comes is the checks' to report.
+  const jumpButton = async (hidden) => {
+    await page.waitForFunction((want) => {
+      const btn = document.querySelector("[data-testid='jump-next']");
+      return btn?.getAttribute("aria-hidden") === want && btn.getAttribute("aria-busy") !== "true";
+    }, { timeout: 5000 }, String(hidden)).catch(() => undefined);
+    await atRest(page);
+  };
+  const chatShown = () => page.waitForFunction(() => {
+    const scroller = document.querySelector(".chat-scroll:not(.opacity-0)");
+    return scroller?.textContent.includes("Final answer.") && !document.querySelector("[data-testid='session-switcher'][data-open]");
+  }, { timeout: 20000 });
+  await chatShown();
   // Opening a session scrolls to the live edge; pin to the bottom and let the
   // fade settle, or the assertion races the state it is measuring.
   await page.evaluate(() => {
     const sc = document.querySelector(".chat-scroll");
     if (sc instanceof HTMLElement) sc.scrollTop = sc.scrollHeight;
   });
-  await new Promise((r) => setTimeout(r, 3200));
+  await jumpButton(true);
 
   const markers = await page.evaluate(() =>
     Array.from(document.querySelectorAll("[data-testid='transcript-marker']"))
@@ -130,16 +142,16 @@ try {
         label: btn.getAttribute("aria-label"),
       };
     });
-  const atRest = await latestState();
+  const atEdge = await latestState();
   check(
     "at the live edge the jump-to-latest button is mounted but hidden",
-    atRest.missing !== true && atRest.ariaHidden === "true" && atRest.tabIndex === -1 && atRest.opacity < 0.05,
-    JSON.stringify(atRest),
+    atEdge.missing !== true && atEdge.ariaHidden === "true" && atEdge.tabIndex === -1 && atEdge.opacity < 0.05,
+    JSON.stringify(atEdge),
   );
   check(
     "at rest the jump-to-latest button does not intercept taps on the transcript",
-    atRest.missing !== true && atRest.pointerEvents === "none" && atRest.hitsButton === false,
-    `pointer-events=${atRest.pointerEvents} hit=${atRest.hitsButton}`,
+    atEdge.missing !== true && atEdge.pointerEvents === "none" && atEdge.hitsButton === false,
+    `pointer-events=${atEdge.pointerEvents} hit=${atEdge.hitsButton}`,
   );
 
   // Away from the live edge it must come back as a real control.
@@ -150,7 +162,7 @@ try {
       sc.scrollTop = 0;
     }
   });
-  await new Promise((r) => setTimeout(r, 1200));
+  await jumpButton(false);
   const away = await latestState();
   check(
     "scrolled away from the live edge the jump-to-latest button is shown and tappable",
@@ -159,7 +171,7 @@ try {
     JSON.stringify(away),
   );
   await page.evaluate(JUMP_TO_LATEST);
-  await new Promise((r) => setTimeout(r, 2500));
+  await jumpButton(true);
   const back = await page.evaluate(() => {
     const sc = document.querySelector(".chat-scroll");
     const btn = document.querySelector("[data-testid='jump-next']");
@@ -179,7 +191,8 @@ try {
   // panel under the six-row session-actions sheet — and contradicted the
   // component's own documented shape ("max-h-[85dvh]").
   await backToSessions(page);
-  await new Promise((r) => setTimeout(r, 2000));
+  await page.waitForSelector("[data-testid='session-switcher'][data-open] [data-testid='session-row']", { visible: true, timeout: 10000 });
+  await atRest(page);
   await page.evaluate(() => {
     const row = document.querySelector("[data-testid='session-row']");
     if (!(row instanceof HTMLElement)) return;
@@ -194,14 +207,16 @@ try {
       }),
     );
   });
-  await new Promise((r) => setTimeout(r, 1200));
+  await page.waitForSelector("[data-testid='drawer-actions']", { visible: true, timeout: 5000 });
   await page.evaluate(() => {
     const row = document.querySelector("[data-testid='session-row']");
     if (row instanceof HTMLElement) {
       row.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true }));
+      // A finger's release also clicks; the row swallows that click after a hold, or it would swallow the next tap.
+      row.click();
     }
   });
-  await new Promise((r) => setTimeout(r, 1500));
+  await atRest(page);
 
   const sheet = await page.evaluate(() => {
     // The drawers stay mounted (hidden) while closed: only a shown dialog is the sheet.
@@ -237,14 +252,20 @@ try {
   // Driven with synthetic PointerEvents rather than CDP touch: headless touch
   // never reaches these React handlers, which is exactly why the original bug
   // could not be reproduced from the desktop.
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("[data-testid='drawer-actions']", { hidden: true, timeout: 5000 });
   await backToSessions(page);
-  await new Promise((r) => setTimeout(r, 1800));
-  await page.evaluate(() => {
-    const rows = Array.from(document.querySelectorAll("[data-testid='session-row']"));
-    const t = rows.find((r) => (r.textContent || "").includes("Transcript chrome")) || rows[0];
-    if (t instanceof HTMLElement) t.click();
-  });
-  await new Promise((r) => setTimeout(r, 3000));
+  // For 800 ms after a hold the row takes any click for that hold's own release (use-long-press.ts), so tap until it opens.
+  await until("the chat to open", async () => {
+    await page.evaluate(() => {
+      const rows = Array.from(document.querySelectorAll("[data-testid='session-switcher'][data-open] [data-testid='session-row']"));
+      const t = rows.find((r) => (r.textContent || "").includes("Transcript chrome")) || rows[0];
+      if (t instanceof HTMLElement) t.click();
+    });
+    return !(await page.$("[data-testid='session-switcher'][data-open]"));
+  }, { every: 100 });
+  await chatShown();
+  await atRest(page);
 
   const press = await page.evaluate(async () => {
     const el = Array.from(document.querySelectorAll(".chat-scroll p")).find(
@@ -257,7 +278,13 @@ try {
     // The chat lands at its newest message, so the first long paragraph can be a screen or more above the
     // viewport; a press measured there (y=-1490) hit nothing and could never count as a press on text.
     el.scrollIntoView({ block: "center" });
-    await new Promise((x) => setTimeout(x, 400));
+    // Still for five frames: the chat can re-pin to the bottom after the scroll.
+    for (let still = 0, last = NaN; still < 5;) {
+      await new Promise((x) => requestAnimationFrame(x));
+      const { top } = el.getBoundingClientRect();
+      still = top === last ? still + 1 : 0;
+      last = top;
+    }
     // Aim at an actual glyph, measured from a Range over the first word — not
     // at the element box. `top + 8` lands in the line box ABOVE the text, so a
     // press there misses the caret hit-test entirely and the assertion passes
@@ -300,21 +327,25 @@ try {
     // drawers stand in for a menu that never opened.
     const dialogs = () => [...document.querySelectorAll("[role='dialog']")].filter((d) => !d.closest("[hidden]") && d.getClientRects().length > 0).length
       + (document.querySelector("[data-testid='message-menu']") ? 1 : 0);
-    // The short-sheet check above leaves its sheet open; start clean.
-    esc();
-    await sleep(700);
+    const closed = async () => {
+      esc();
+      for (const end = performance.now() + 3000; dialogs() > 0 && performance.now() < end;) await sleep(25);
+    };
+    // The short-sheet check above may leave its sheet open; start clean.
+    await closed();
+    // A message answers a hold after 700 ms (MessageActions.tsx). This page's own clock runs both timers, so once
+    // these have passed the menu would be there.
+    const HELD = 950;
 
     // 1. Press directly on a glyph: the platform owns this gesture, so the
     //    app's sheet must stay shut and let selection happen.
     window.getSelection()?.removeAllRanges();
     let opts = mk(onText());
     el.dispatchEvent(new PointerEvent("pointerdown", opts));
-    await sleep(1200);
+    await sleep(HELD);
     const onGlyph = dialogs();
     el.dispatchEvent(new PointerEvent("pointerup", opts));
-    await sleep(300);
-    esc();
-    await sleep(700);
+    await closed();
 
     // 2. Press on the row's own padding, clear of any glyph: the sheet is the
     //    only sensible interpretation there, so it must still open.
@@ -322,17 +353,15 @@ try {
     const padOpts = mk({ x: Math.round(r.right - 4), y: Math.round(r.bottom - 2) });
     window.getSelection()?.removeAllRanges();
     el.dispatchEvent(new PointerEvent("pointerdown", padOpts));
-    await sleep(1200);
+    for (const end = performance.now() + 3000; dialogs() === 0 && performance.now() < end;) await sleep(25);
     const plain = dialogs();
     el.dispatchEvent(new PointerEvent("pointerup", padOpts));
-    await sleep(300);
-    esc();
-    await sleep(700);
+    await closed();
 
     window.getSelection()?.removeAllRanges();
     opts = mk(onText());
     el.dispatchEvent(new PointerEvent("pointerdown", opts));
-    await sleep(300);
+    await sleep(150);
     const selNode = findNode();
     if (selNode && selNode.nodeType === 3) {
       const rg = document.createRange();
@@ -342,7 +371,7 @@ try {
       s.removeAllRanges();
       s.addRange(rg);
     }
-    await sleep(1200);
+    await sleep(HELD - 150);
     const selecting = dialogs();
     el.dispatchEvent(new PointerEvent("pointerup", opts));
     return { plain, selecting, onGlyph };

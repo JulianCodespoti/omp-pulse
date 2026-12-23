@@ -18,8 +18,8 @@
 // costs the reader his anchor — verify-nav-paging caught the old turn-by-turn
 // up-walk going 119, 118, 119, 118 when the transcript was written twice.
 //
-// /api/history is held back 4s here, which is the only way any of this is
-// observable on loopback where the daemon answers in ~28ms.
+// /api/history is held back here until the suite lets it go, which is the only
+// way any of this is observable on loopback where the daemon answers in ~28ms.
 //
 // NOT observable from here, by construction: when the page equals the painted
 // tail, skipping the write and doing it are identical in the DOM, and the
@@ -40,6 +40,7 @@ import { currentFormat } from "../lib/session-file.mjs";
 
 
 import { launchBrowser, startWebApp } from "../lib/env.mjs";
+import { atRest, until } from "../lib/wait.mjs";
 
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
@@ -137,21 +138,23 @@ try {
       }
     };
   });
-  // Every backward read is held while the delay is set: the opening tail page
+  // Every backward read is held once `hold` is called: the opening tail page
   // and the idle prefetch of the page above it (LoadEarlier, a `before=` read
-  // that follows the tail page at once). Holding the prefetch keeps the parked
-  // reader's measurements about the authoritative page alone.
-  let historyDelayMs = 0;
+  // that follows the tail page at once). Holding the prefetch for longer keeps
+  // the parked reader's measurements about the authoritative page alone.
+  const held = { tail: null, earlier: null };
+  const hold = () => { held.tail = []; held.earlier = []; };
+  const release = (kind) => {
+    for (const req of held[kind] ?? []) void req.continue().catch(() => {});
+    held[kind] = null;
+  };
   let tailResponses = 0;
   await page.setRequestInterception(true);
-  page.on("request", async (req) => {
-    const isTail = req.url().includes("/api/history") && !req.url().includes("after=");
-    if (isTail) {
-      if (historyDelayMs > 0) await sleep(historyDelayMs);
-    }
-    try {
-      await req.continue();
-    } catch {}
+  page.on("request", (req) => {
+    const url = req.url();
+    const queue = url.includes("/api/history") && !url.includes("after=") ? held[url.includes("before=") ? "earlier" : "tail"] : null;
+    if (queue) queue.push(req);
+    else void req.continue().catch(() => {});
   });
   // Only the opening tail page (no cursor) counts as "the page landed";
   // `before=` reads are the pages above it.
@@ -218,16 +221,21 @@ try {
     await page.waitForSelector(".chat-scroll", { hidden: true });
     await showSessionsList(page);
     await page.waitForSelector(drawer + " [data-testid='session-row']", { visible: true });
-    await sleep(400);
+    await atRest(page);
   };
+  // By the page's own clock, frame by frame: asked for from here every 25 ms, half of it on a busy machine was the asking.
   const timeToPaint = async (budgetMs) => {
-    const t0 = Date.now();
+    await page.evaluate(() => {
+      const from = performance.now();
+      window.__paintedAfter = null;
+      const look = () => setTimeout(() => {
+        if (document.querySelector(".chat-scroll:not(.opacity-0) [data-entry-id]")) window.__paintedAfter = Math.round(performance.now() - from);
+        else requestAnimationFrame(look);
+      }, 0);
+      requestAnimationFrame(look);
+    });
     await openRow();
-    for (let i = 0; i < budgetMs / 25; i++) {
-      if (await page.$(".chat-scroll:not(.opacity-0) [data-entry-id]")) return Date.now() - t0;
-      await sleep(25);
-    }
-    return Infinity;
+    return page.waitForFunction(() => window.__paintedAfter, { timeout: budgetMs }).then((found) => found.jsonValue(), () => Infinity);
   };
   // No version argument: open whatever version the app created (offline-cache.ts
   // DB_VERSION). Pinning 1 failed with VersionError once the schema moved on,
@@ -241,7 +249,7 @@ try {
             const all = rq.result.transaction("history", "readonly").objectStore("history").getAll();
             all.onsuccess = () => {
               const rec = all.result[0];
-              res(rec ? { count: rec.messages.length, lastId: rec.messages[rec.messages.length - 1]?.id } : null);
+              res(rec ? { count: rec.messages.length, lastId: rec.messages[rec.messages.length - 1]?.id, savedAt: rec.savedAt } : null);
             };
             all.onerror = () => res(null);
           };
@@ -280,20 +288,25 @@ try {
       probe,
     );
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  // The app reads the parts of a chat while it is idle. What is timed below is
+  // the chat, not those downloads.
+  const appStarted = () => page.waitForNetworkIdle({ idleTime: 300 });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
-  await sleep(500);
+  await appStarted();
 
   // No cached history exists on the first open. The page the socket brings must
   // be painted, without waiting for the HTTP fallback (1.5 s), and be persisted
   // for the following warm openings.
   const coldPaint = await timeToPaint(20000);
+  // A page that is read without being asked for comes at the latest when the
+  // opening counts as over, after 1.2 s (LoadEarlier's SETTLE_MS).
+  const settled = sleep(1500);
   await page.evaluate(() => localStorage.setItem("e2e-no-bundle", "1"));
   await page.waitForSelector("[data-testid='jump-next']", { timeout: 20000 });
-  for (let i = 0; i < 200 && earlierResponses === 0; i++) await sleep(100);
-  await sleep(1500); // let saveTail land
+  await until("the page read ahead", () => earlierResponses > 0, { timeout: 20_000 }).catch(() => undefined);
+  await settled;
   // The idle page should be ready to consume but not mounted above the reader.
   const authoritativeRows = await rendered();
   check(
@@ -301,7 +314,7 @@ try {
     authoritativeRows > 0 && coldPaint < 1500,
     `${authoritativeRows} rows in ${coldPaint}ms`,
   );
-  const cached = await readCache();
+  const cached = await until("the saved tail", readCache, { timeout: 5000 }).catch(() => null);
   check("prefetch reads the cursor without adding offscreen rows",
     // omp's own line about the visit can be among the page's 20.
     earlierResponses === 1 && authoritativeRows > 15 && authoritativeRows <= 20,
@@ -311,7 +324,7 @@ try {
   // --- warm open on a slow network. The cache now holds exactly what the page
   // will return, which is the case the content latch exists for.
   await backToList();
-  historyDelayMs = 4000;
+  hold();
   const resBefore = tailResponses;
   const warmPaint = await timeToPaint(20000);
   check(
@@ -325,10 +338,17 @@ try {
     const el = document.querySelector(".chat-scroll");
     if (el instanceof HTMLElement) el.scrollTop = Math.round(el.scrollHeight * 0.45);
   });
-  await sleep(1200);
+  // The page is asked for when the socket has not brought it in 1.5 s. Until then the layout settles.
+  await until("the read of the authoritative page", () => held.tail.length > 0);
+  await atRest(page);
   const parked = await viewState();
-  for (let i = 0; i < 300 && tailResponses === resBefore; i++) await sleep(50);
-  await sleep(1800);
+  const savedBefore = (await readCache())?.savedAt;
+  release("tail");
+  await until("the authoritative page", () => tailResponses > resBefore).catch(() => undefined);
+  // What it brought is saved as soon as it is on the screen. The view is put right for half a second after that
+  // (OPEN_SETTLE_MS in transcript-viewport.tsx).
+  await until("the authoritative page to be taken", async () => (await readCache())?.savedAt > savedBefore);
+  await sleep(700);
   check("the delayed authoritative page landed", tailResponses > resBefore);
   const after = await viewState();
   check(
@@ -349,18 +369,17 @@ try {
   // would silently die and catch-up would refetch from offset 0. Scrolling to
   // the top is the only paging gesture: the LoadEarlier sentinel fetches the
   // next page by cursor.
-  historyDelayMs = 0;
+  release("earlier");
   const beforePaging = await rendered();
-  for (let i = 0; i < 8; i++) {
+  await until("a page above", async () => {
     await page.evaluate(() => {
       const el = document.querySelector(".chat-scroll");
       if (!(el instanceof HTMLElement)) return;
       el.dispatchEvent(new WheelEvent("wheel", { deltaY: -400, bubbles: true }));
       el.scrollTop = 0;
     });
-    await sleep(500);
-  }
-  await sleep(1500);
+    return (await rendered()) > beforePaging;
+  }, { timeout: 6000, every: 200 }).catch(() => undefined);
   const afterPaging = await rendered();
   check(
     "the warm open still adopted the page cursors (scrolling to the top pages in)",
@@ -372,14 +391,23 @@ try {
   // then converge on the authoritative window: the latch skips a write, it
   // never suppresses one that is needed.
   await backToList();
+  // A tail is written every two seconds at most, and what waits for that when the page goes. It would undo this.
+  const tailOnDisk = async () => JSON.stringify(await readCache());
+  await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+  await until("the last tail to be written", async () => {
+    const before = await tailOnDisk();
+    await sleep(150);
+    return before === await tailOnDisk();
+  });
   const staleCount = await staleCache(PROBE);
   check("cache replaced with a mismatching tail", staleCount === 3, `${staleCount} cached messages`);
   // A page reload also drops this process's hot copy and its reading place.
   // Only the IndexedDB copy was changed by the fixture above.
-  await page.reload({ waitUntil: "networkidle0" });
+  await page.reload({ waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector(drawer + " [data-testid='session-row']", { visible: true });
-  historyDelayMs = 4000;
+  await appStarted();
+  hold();
   const resBeforeStale = tailResponses;
   const stalePaint = await timeToPaint(20000);
   const staleRows = await rendered();
@@ -389,16 +417,18 @@ try {
     stalePaint < 400 && staleRows === 3 && probeOnPaint,
     `paint=${stalePaint}ms with ${staleRows} rows, probe=${probeOnPaint}`,
   );
-  for (let i = 0; i < 300 && tailResponses === resBeforeStale; i++) await sleep(50);
+  await until("the read of the correcting page", () => held.tail.length > 0);
+  release("tail");
+  release("earlier");
+  await until("the correcting page", () => tailResponses > resBeforeStale).catch(() => undefined);
   check("the page correcting the stale tail landed", tailResponses > resBeforeStale);
-  historyDelayMs = 0;
   let staleAfterRows = 0;
   let probeAfter = true;
-  for (let i = 0; i < 50 && (probeAfter || staleAfterRows <= staleRows); i++) {
-    await sleep(200);
+  await until("the correction", async () => {
     staleAfterRows = await rendered();
     probeAfter = await hasProbe(PROBE);
-  }
+    return !probeAfter && staleAfterRows > staleRows;
+  }, { timeout: 10_000 }).catch(() => undefined);
   check(
     "a mismatching tail converges on the authoritative window",
     !probeAfter && staleAfterRows > staleRows && (await hasProbe(`WARM TURN ${TURNS}`)),
@@ -407,7 +437,6 @@ try {
 
   // --- offline open. The cached tail plus the offline state, promptly. This is
   // the 16.7-minute stall: under the old catch arm this screen stayed blank.
-  historyDelayMs = 0;
   await backToList();
   await page.setOfflineMode(true);
   const t0 = Date.now();

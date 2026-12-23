@@ -5,16 +5,18 @@
 //     session (get_state.todoPhases follows append/start/done);
 //   - slow mode round-trips through get_state (skipped when the model has none);
 //   - `/api/export` returns omp's HTML and leaves no file behind;
-//   - a background job (bash `async: true`) raises `backgroundWork` and the
-//     chat's "Background job running" line, refuses delete while it runs, and
-//     both clear when omp reports the session settled;
+//   - a background job raises `backgroundWork` and the chat's "Background job
+//     running" line, refuses delete while it runs, and both clear when omp
+//     reports the session settled;
 //   - delete removes the idle conversation.
 // Uses the scripted model. Runs under e2e/with-test-daemon.sh. Exit code = failures.
 
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "fs";
+import { randomUUID } from "crypto";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "fs";
 import { applyTodoEdit } from "../../web/src/app/tools/todo-edit.ts";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { launchBrowser } from "../lib/env.mjs";
+import { until } from "../lib/wait.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -35,7 +37,7 @@ const check = (name, ok, detail = "") => {
   if (!ok) failures++;
 };
 const skip = (name, why) => console.log(`skip  ${name} — ${why}`);
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const within = (what, condition, timeout) => until(what, condition, { timeout, every: 100 }).then(() => true, () => false);
 const H = { Authorization: `Bearer ${TOKEN}`, "content-type": "application/json" };
 const post = async (path, body) => {
   const res = await fetch(`${BASE}${path}`, { method: "POST", headers: H, body: JSON.stringify(body) });
@@ -105,32 +107,31 @@ const exportDir = `${STATE}/exports`;
 check("the export file is gone once served", !existsSync(exportDir) || readdirSync(exportDir).length === 0);
 
 // 5. Background job: projection, chat line, delete refusal, settle.
+// omp's bash has no `async` any more: a command goes to the background after a
+// minute, or as soon as the user says something more. And the job ends when it is
+// told to, not after a time that has to be longer than the checks: `sleep 120` was
+// two minutes of this suite.
+const STARTED = `${CWD}/job-started`, FINISH = `${CWD}/job-finish`;
+for (const mark of [STARTED, FINISH]) rmSync(mark, { force: true });
 const browser = await launchBrowser();
 try {
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
-  await post("/api/prompt", {
-    sessionPath: file,
-    commandId: `small-parity-${Date.now()}`,
-    text: "Call the bash tool exactly once with command `sleep 120` and async: true. Do not wait for it. Then reply with the single word started.",
-  });
-  let pending = false;
-  for (let i = 0; i < 90 && !pending; i++) {
-    await wait(1000);
-    pending = (await row())?.sessionState?.backgroundWork === true;
-  }
+  const prompt = (text, more) => post("/api/prompt", { sessionPath: file, commandId: `small-parity-${randomUUID()}`, text, ...more });
+  await prompt(`Call the bash tool exactly once with command \`touch ${STARTED}; while [ ! -e ${FINISH} ]; do sleep 0.2; done\` and async: true. Do not wait for it. Then reply with the single word started.`);
+  await until("the job to start", () => existsSync(STARTED), { timeout: 90_000 });
+  await prompt("Do not wait for it. Reply with exactly: started", { delivery: "steer" });
+  const pending = await within("backgroundWork", async () => (await row())?.sessionState?.backgroundWork === true, 90_000);
   check("an async job raises backgroundWork in the session state", pending);
   if (pending) {
     // The line is for the quiet stretch: the turn has yielded, the job runs.
-    let quiet = false;
-    for (let i = 0; i < 60 && !quiet; i++) {
+    const quiet = await within("the turn to yield", async () => {
       const r = await row();
-      quiet = r?.sessionState?.backgroundWork === true && r?.sessionState?.turn !== "running";
-      if (!quiet) await wait(1000);
-    }
+      return r?.sessionState?.backgroundWork === true && r?.sessionState?.turn !== "running";
+    }, 60_000);
     check("the turn yields while the job keeps running", quiet);
     // Opened once the conversation has messages, so the deep link lands on it.
-    await openPairedPage(page, `${BASE}/app/#s=${encodeURIComponent(file)}`, TOKEN, { waitUntil: "networkidle0" });
+    await openPairedPage(page, `${BASE}/app/#s=${encodeURIComponent(file)}`, TOKEN, { waitUntil: "domcontentloaded" });
     const line = await page.waitForSelector("[data-testid='background-work']", { timeout: 30000 }).then(() => true, () => false);
     check("the chat shows 'Background job running'", line, line ? "" : `${(await page.evaluate(() => document.querySelector("[data-testid='live-turn-status']")?.getAttribute("aria-label") ?? "no status line"))} | row backgroundWork=${(await row())?.sessionState?.backgroundWork} turn=${(await row())?.sessionState?.turn}`);
     if (line) {
@@ -150,12 +151,12 @@ try {
     }
     const refused = await post("/api/session/delete", { sessionPath: file });
     check("delete is refused while the job runs", refused.status === 409 && existsSync(file), `${refused.status} ${JSON.stringify(refused.body)}`);
-    let settled = false;
-    for (let i = 0; i < 300 && !settled; i++) {
-      await wait(1000);
+    const running = (await row())?.sessionState?.backgroundWork === true;
+    writeFileSync(FINISH, "");
+    const settled = running && await within("omp to settle", async () => {
       const r = await row();
-      settled = r?.sessionState?.backgroundWork !== true && r?.sessionState?.turn !== "running";
-    }
+      return r?.sessionState?.backgroundWork !== true && r?.sessionState?.turn !== "running";
+    }, 60_000);
     check("backgroundWork clears when omp settles", settled);
     const gone = await page.waitForSelector("[data-testid='background-work']", { hidden: true, timeout: 15000 }).then(() => true, () => false);
     check("the background line clears", gone);

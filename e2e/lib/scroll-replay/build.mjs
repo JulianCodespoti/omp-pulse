@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { recordBundle } from "../coverage.mjs";
 
 const HERE = fileURLToPath(new URL("./", import.meta.url));
 const WEB = fileURLToPath(new URL("../../../web/", import.meta.url));
@@ -36,7 +37,7 @@ export async function serveReplayPage({ src = join(WEB, "src") } = {}) {
     },
     // page.jsx lives outside web/: its packages are the app's.
     resolve: { alias: { "@": src }, dedupe: ["react", "react-dom", "shiki"] },
-    plugins: [react.default(), tailwind.default()],
+    plugins: [react.default(), tailwind.default(), recordBundle()],
     build: {
       outDir: out, emptyOutDir: true, minify: false, reportCompressedSize: false, copyPublicDir: false,
       rollupOptions: { input: join(HERE, "page.jsx"), output: { entryFileNames: "page.js", assetFileNames: "[name][extname]" } },

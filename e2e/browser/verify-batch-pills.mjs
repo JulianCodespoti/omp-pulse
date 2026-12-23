@@ -7,6 +7,7 @@ import { mkdirSync, writeFileSync, utimesSync } from "fs";
 import { launchBrowser, startWebApp } from "../lib/env.mjs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
+import { atRest, until } from "../lib/wait.mjs";
 
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
@@ -57,8 +58,7 @@ try {
     } else void req.continue();
   });
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
   await page.evaluate(() => {
@@ -67,18 +67,26 @@ try {
     if (t instanceof HTMLElement) t.click();
   });
   await page.waitForSelector("[data-testid='composer-input']", { timeout: 20000 });
-  await sleep(1500);
+  await page.waitForFunction(() => document.querySelector(".chat-scroll:not(.opacity-0)")?.textContent.includes("Hello."), { timeout: 20000 });
+  await atRest(page);
 
   const sendOnce = async (text) => {
+    const posted = promptCalls.length;
     await page.click("[data-testid='composer-input']");
     await page.type("[data-testid='composer-input']", text, { delay: 5 });
-    await sleep(300);
+    await page.waitForSelector("[data-testid='composer-send-btn']:not([disabled])", { timeout: 5000 });
     await page.evaluate(() => document.querySelector("[data-testid='composer-send-btn']")?.click());
-    await sleep(2000);
+    await until("the prompt to be posted", () => promptCalls.length > posted);
   };
   await sendOnce("batch probe");
+  await sleep(1300);
   await sendOnce("batch probe"); // past the 1200ms same-text backstop: a genuine second request
-  await sleep(2000);
+  // A card that is missing is the checks' to report.
+  await page.waitForFunction(() => {
+    const rows = [...document.querySelectorAll("[data-testid='chat-message']")].filter((el) => el.textContent.includes("batch probe"));
+    return rows.length === 2 && rows.every((el) => el.querySelector("[role='status']"));
+  }, { timeout: 5000 }).catch(() => undefined);
+  await atRest(page);
 
   const snap = await page.evaluate(() => {
     const rows = Array.from(document.querySelectorAll("[data-testid='chat-message']"))

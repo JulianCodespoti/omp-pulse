@@ -18,6 +18,7 @@ import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
+import { atRest } from "../lib/wait.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -111,8 +112,7 @@ try {
     if (m.type() === "error" && !NOISE.test(m.text())) consoleErrors.push(m.text());
   });
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
   await page.evaluate(() => {
@@ -126,7 +126,10 @@ try {
   await page
     .waitForFunction(() => document.querySelectorAll("pre").length > 0, { timeout: 15000 })
     .catch(() => {});
-  await new Promise((r) => setTimeout(r, 1200));
+  await page.waitForFunction(() => document.querySelector("[data-testid='chat-message'] pre span[style]"), { timeout: 10_000 }).catch(() => {});
+  // The other fence's grammar too, whose failure must be seen.
+  await page.waitForNetworkIdle({ idleTime: 300, timeout: 5000 }).catch(() => {});
+  await atRest(page);
 
   const r = await page.evaluate(() => {
     const row = Array.from(document.querySelectorAll("[data-testid='chat-message']")).find((e) =>

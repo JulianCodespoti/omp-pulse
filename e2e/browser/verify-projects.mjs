@@ -14,6 +14,7 @@ import { mkdirSync, writeFileSync, utimesSync } from "fs";
 import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
 import { openPairedPage } from "../lib/browser-pairing.mjs";
+import { atRest } from "../lib/wait.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -92,7 +93,11 @@ try {
 
   const pageErrors = [];
   page.on("pageerror", (e) => pageErrors.push(String(e)));
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  /** Until the drawer holds `count` chats. When it never does, the check that counts them says so. */
+  const rowsReach = async (count) => {
+    await page.waitForFunction((n) => document.querySelectorAll("[data-testid='session-switcher'] [data-testid='session-row']").length === n, { timeout: 10_000 }, count).catch(() => undefined);
+    await atRest(page);
+  };
   const rows = () => page.evaluate(() => document.querySelectorAll("[data-testid='session-switcher'] [data-testid='session-row']").length);
   const openDrawer = async () => {
     if (!(await page.$("[data-testid='session-switcher'][data-open]"))) {
@@ -101,10 +106,10 @@ try {
     }
     await page.waitForSelector("[data-testid='session-switcher'][data-open]", { timeout: 10000 });
     await page.waitForSelector("[data-testid='switcher-project']", { timeout: 15000 });
-    await sleep(500);
+    await atRest(page);
   };
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   // Home is the start; the drawer is where projects live.
   await page.waitForSelector("[data-testid='new-session-menu']", { timeout: 20000 });
   await openDrawer();
@@ -115,27 +120,27 @@ try {
 
   await page.click(`[data-testid='switcher-project'][data-cwd='${PROJECT}']`);
   await page.waitForSelector("[data-testid='project-new-chat']", { timeout: 15000 });
-  await sleep(900);
+  await rowsReach(2);
   const title = await page.evaluate(() => document.querySelector("[data-testid='session-switcher'] header h2")?.textContent ?? "");
   check("a project scopes the drawer header to its folder", title === PROJECT_NAME, title);
   check("the scoped drawer holds exactly that folder's chats", (await rows()) === 2, `rows=${await rows()}`);
 
   await page.click("[data-testid='project-new-chat']");
   await page.waitForSelector("[data-testid='new-session-project']", { timeout: 15000 });
-  await sleep(600);
+  await page.waitForFunction((name) => document.querySelector("[data-testid='new-session-project']")?.textContent.includes(name), { timeout: 5000 }, PROJECT_NAME).catch(() => undefined);
+  await atRest(page);
   const chip = await page.evaluate(() => document.querySelector("[data-testid='new-session-project']")?.textContent ?? "");
   check("New chat arrives home with that folder already chosen", chip.includes(PROJECT_NAME), chip);
   await openDrawer();
   await page.click("[data-testid='switcher-projects']");
   await page.waitForSelector(`[data-testid='project-row'][data-cwd='${SIBLING}']`, { timeout: 15000 });
-  await sleep(300);
+  await atRest(page);
   const listedAll = await page.$$eval("[data-testid='project-row']", (nodes) => nodes.map((node) => node.getAttribute("data-cwd")));
   check("All projects lists every folder", JSON.stringify([...listedAll].sort()) === JSON.stringify([PROJECT, SIBLING]), JSON.stringify(listedAll));
 
   await page.evaluate((cwd) => document.querySelector(`[data-testid='project-row'][data-cwd='${cwd}']`)?.click(), SIBLING);
-  await sleep(900);
   await page.waitForSelector("[data-testid='project-new-chat']", { timeout: 15000 });
-  await sleep(900);
+  await rowsReach(1);
   check("a folder from the list opens its own chats", (await rows()) === 1, `rows=${await rows()}`);
 
   check("no page errors while moving through projects", pageErrors.length === 0, pageErrors.slice(0, 3).join(" | "));

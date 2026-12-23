@@ -14,6 +14,7 @@ import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
+import { atRest, until } from "../lib/wait.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -64,7 +65,6 @@ try {
 
   const pageErrors = [];
   page.on("pageerror", (e) => pageErrors.push(String(e)));
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // Stub the send: count POSTs and return the real receipt envelope without a
   // model call. The request still has to carry a durable command id.
@@ -94,8 +94,7 @@ try {
     }
   });
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
   await page.evaluate(() => {
@@ -104,16 +103,12 @@ try {
     if (t instanceof HTMLElement) t.click();
   });
   await page.waitForSelector("[data-testid='composer-input']", { timeout: 20000 });
-  await sleep(1500);
+  await atRest(page);
   check("chat opens with a composer", true);
 
   await page.click("[data-testid='composer-input']");
   await page.type("[data-testid='composer-input']", "hello double", { delay: 10 });
-  await sleep(300);
-  const sendEnabled = await page.evaluate(() => {
-    const btn = document.querySelector("[data-testid='composer-send-btn']");
-    return btn instanceof HTMLButtonElement && !btn.disabled;
-  });
+  const sendEnabled = await page.waitForSelector("[data-testid='composer-send-btn']:enabled", { timeout: 5000 }).then(() => true, () => false);
   check("typed text enables send", sendEnabled);
 
   // Two taps, one task: only guards — never timing — decide the POST count.
@@ -124,17 +119,23 @@ try {
       btn.click();
     }
   });
-  await sleep(2500);
-  check(
-    "double tap sends exactly one POST with a command id",
-    promptCalls.length === 1 && typeof promptCalls[0]?.commandId === "string" && promptCalls[0].commandId.length > 0,
-    `posts=${promptCalls.length}`,
-  );
-
-  const cleared = await page.evaluate(() => {
+  const cleared = await page.waitForFunction(() => {
     const ta = document.querySelector('textarea[name="message"]');
     return ta instanceof HTMLTextAreaElement && ta.value === "";
-  });
+  }, { timeout: 5000 }).then(() => true, () => false);
+
+  // The outbox sends what it holds in the order it was made (`flush` in
+  // web/src/runtime/offline-queue.ts), so a second copy would leave before this.
+  await page.type("[data-testid='composer-input']", "the next one");
+  await page.click("[data-testid='composer-send-btn']:enabled");
+  await until("the next message to leave", () => promptCalls.some((call) => call.text === "the next one"));
+  const doubles = promptCalls.filter((call) => call.text !== "the next one");
+  check(
+    "double tap sends exactly one POST with a command id",
+    doubles.length === 1 && doubles[0].text === "hello double" && typeof doubles[0].commandId === "string" && doubles[0].commandId.length > 0,
+    `posts=${doubles.length}`,
+  );
+
   check("composer clears after send", cleared);
 
   check("no page errors during double send", pageErrors.length === 0, pageErrors.slice(0, 3).join(" | "));

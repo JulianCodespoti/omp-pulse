@@ -16,6 +16,7 @@ import { createRequire } from "module";
 import { join } from "path";
 import { fileURLToPath } from "url";
 import { spawn, execFileSync } from "child_process";
+import { recordCoverage, recordingArgs } from "./coverage.mjs";
 
 const env = process.env;
 const WEB = fileURLToPath(new URL("../../web/", import.meta.url));
@@ -86,7 +87,9 @@ export function headlessShell() {
  */
 export async function launchBrowser({ args = [], ...options } = {}) {
   const puppeteer = await loadPuppeteer();
-  return puppeteer.launch({ headless: true, executablePath: chromium(), ...options, args: ["--no-sandbox", "--disable-dev-shm-usage", ...args] });
+  return recordCoverage(await puppeteer.launch({
+    headless: true, executablePath: chromium(), ...options, args: ["--no-sandbox", "--disable-dev-shm-usage", ...recordingArgs, ...args],
+  }));
 }
 
 /**

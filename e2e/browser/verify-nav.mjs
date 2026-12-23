@@ -16,6 +16,7 @@ import { JUMP_TO_LATEST } from "../lib/jump-latest.mjs";
 
 
 import { launchBrowser, loadPuppeteer, startWebApp } from "../lib/env.mjs";
+import { atRest } from "../lib/wait.mjs";
 
 const puppeteer = await loadPuppeteer();
 
@@ -156,11 +157,10 @@ try {
     }
   });
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
-  await new Promise((r) => setTimeout(r, 600));
+  await atRest(page);
 
   // Open the nav fixture session — search by title
   await page.evaluate(() => {
@@ -168,11 +168,12 @@ try {
     const target = rows.find((r) => (r.textContent || "").includes("Nav regression")) || rows[0];
     if (target instanceof HTMLElement) target.click();
   });
-  await new Promise((r) => setTimeout(r, 400));
   await page.waitForSelector(".chat-scroll", { timeout: 15000 });
   await page.waitForSelector("[data-testid='jump-next']", { timeout: 15000 });
   await page.waitForSelector("[data-entry-id]", { timeout: 15000 });
-  await new Promise((r) => setTimeout(r, 800));
+  await page.waitForFunction(() => document.querySelector(".chat-scroll:not(.opacity-0)")
+    && !document.querySelector("[data-testid='session-switcher'][data-open]"), { timeout: 15000 });
+  await atRest(page);
 
   const userCount = await page.evaluate(() => {
     const rows = Array.from(document.querySelectorAll("[data-entry-id]"));
@@ -325,7 +326,7 @@ try {
   // 1. At the live edge the jump button is mounted but inert
   // -----------------------------------------------------------------------
   await scrollToBottom();
-  await new Promise((r) => setTimeout(r, 600));
+  await atRest(page);
   const atEdge = await latestState();
   check(
     "at the live edge the jump button is hidden and out of the tab order",
@@ -338,7 +339,7 @@ try {
   // Down only ever means the latest (message stepping was removed).
   // -----------------------------------------------------------------------
   await scrollNearTurn(9);
-  await new Promise((r) => setTimeout(r, 600));
+  await atRest(page);
   const away = await latestState();
   check(
     "scrolled away the jump button is shown, focusable and labelled without a count",
@@ -421,7 +422,7 @@ try {
     btn.dispatchEvent(new PointerEvent("pointerup", o));
   });
   await waitSettled(2500);
-  await new Promise((r) => setTimeout(r, 400));
+  await atRest(page);
   const cancelled = await latestState();
   check(
     "a wheel during the jump cancels it and leaves the reader where they are",

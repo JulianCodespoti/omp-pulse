@@ -14,6 +14,7 @@ import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { backToSessions, showSessionsList } from "../lib/chat-nav.mjs";
 import { launchBrowser, startWebApp } from "../lib/env.mjs";
 import { currentFormat } from "../lib/session-file.mjs";
+import { until } from "../lib/wait.mjs";
 
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
@@ -63,11 +64,9 @@ writeFileSync(LONG_FILE, currentFormat(lines).map((l) => JSON.stringify(l)).join
 const old = new Date(Date.now() - 120000);
 utimesSync(LONG_FILE, old, old);
 
-// Probe rather than hardcode: a fixed port silently attached this suite to an
-// unrelated dev server that happened to own 5188, and every run timed out
-// waiting for session rows that app could never render.
-// vite: the page imports web/src/runtime/omp-store.ts directly.
-const webApp = await startWebApp({ base: BASE, vite: true });
+// vite only for the module that the last check calls: compiling the whole app took
+// most of this suite.
+const [webApp, sources] = await Promise.all([startWebApp({ base: BASE }), startWebApp({ base: BASE, vite: true })]);
 
 try {
   const browser = await launchBrowser();
@@ -83,8 +82,7 @@ try {
     if (u.includes("/api/sessions")) sessionStatuses.push(res.status());
   });
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
 
@@ -96,9 +94,7 @@ try {
   await page.waitForFunction(() => document.querySelectorAll("[data-testid='chat-message']").length > 5, {
     timeout: 20000,
   });
-  for (let i = 0; i < 100 && !historyCalls.some((u) => u.includes("before=")); i++) {
-    await new Promise((r) => setTimeout(r, 100));
-  }
+  await until("the backward read", () => historyCalls.some((u) => u.includes("before=")), { timeout: 10_000 }).catch(() => undefined);
   await page.evaluate(async () => {
     const el = document.querySelector('.chat-scroll');
     let last = -1;
@@ -236,10 +232,13 @@ try {
   );
 
   // --- 5. optimistic echo reconciliation ------------------------------------
-  // Driven through the real store module (vite serves the TS directly): the
+  // Driven through the real store module (vite serves the TS directly, and a
+  // document at the address of a module is inert: no app, no pairing): the
   // send path is deliberately not exercised end to end because POST
   // /api/prompt spawns a real omp child.
-  const echo = await page.evaluate(async () => {
+  const module = await browser.newPage();
+  await module.goto(`${sources.url}src/runtime/omp-store.ts`);
+  const echo = await module.evaluate(async () => {
     const { createOmpStore } = await import("/src/runtime/omp-store.ts");
     const { tellChat } = await import("/test/support/transcript.mjs");
     const store = createOmpStore(), chat = tellChat(store);
@@ -261,7 +260,7 @@ try {
 
   await browser.close();
 } finally {
-  webApp.stop();
+  sources.stop();
 }
 
 console.log(`\n${failures === 0 ? "all checks passed" : `${failures} check(s) failed`}`);

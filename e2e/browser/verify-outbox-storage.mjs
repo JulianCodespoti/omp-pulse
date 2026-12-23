@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // Real Chromium locks and IndexedDB transactions; no daemon or model calls.
 // node e2e/browser/verify-outbox-storage.mjs
+//
+// Three of the scenarios wait for the outbox's own deadline of 10 s, so all run
+// at once: each has a browser context, and with it a storage, of its own.
 import assert from "node:assert/strict";
 import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
@@ -53,7 +56,9 @@ try {
     }
   });
 
-  await scenario("blocked upgrade rejects, late open cannot save, same-document retry persists once", async (page, peer) => {
+  const scenarios = [];
+  const add = (...args) => scenarios.push(scenario(...args));
+  add("blocked upgrade rejects, late open cannot save, same-document retry persists once", async (page, peer) => {
     await peer.evaluate(async () => {
       window.oldDb = await new Promise((resolve, reject) => {
         const request = indexedDB.open("omp-pulse-outbox", 2);
@@ -70,7 +75,7 @@ try {
     assert.deepEqual(await rawCommands(page), ["retry"]);
   });
 
-  await scenario("cross-document and local lock waiters cancel without late saves", async (page, peer) => {
+  add("cross-document and local lock waiters cancel without late saves", async (page, peer) => {
     await load(page);
     assert.equal(await attempt(page, "seed"), "saved");
     await peer.evaluate(() => new Promise((resolve) => {
@@ -89,7 +94,7 @@ try {
     assert.deepEqual(await page.evaluate(async () => (await navigator.locks.query()).pending), []);
   });
 
-  await scenario("blocked attachment write aborts and retries without losing prior photos", async (page, peer) => {
+  add("blocked attachment write aborts and retries without losing prior photos", async (page, peer) => {
     await load(page);
     await page.evaluate(async () => {
       window.photo = { data: "aGVsbG8=", mimeType: "image/png", previewUrl: "data:image/png;base64,aGVsbG8=", name: "kept.png", width: 1, height: 1 };
@@ -127,7 +132,7 @@ try {
       await page.evaluate(() => [window.photo]));
   });
 
-  await scenario("timed-out active transaction rolls back its writes before reporting failure", async (page) => {
+  add("timed-out active transaction rolls back its writes before reporting failure", async (page) => {
     await load(page);
     const result = await page.evaluate(async () => {
       const original = { data: "b2xk", mimeType: "image/png", previewUrl: "data:image/png;base64,b2xk", name: "old.png", width: 1, height: 1 };
@@ -157,7 +162,7 @@ try {
     assert.deepEqual(result.retry, [result.original]);
   });
 
-  await scenario("versionchange invalidates the cached closed handle for later saves", async (page, peer) => {
+  add("versionchange invalidates the cached closed handle for later saves", async (page, peer) => {
     await load(page);
     assert.equal(await attempt(page, "seed"), "saved");
     await peer.evaluate(() => new Promise((resolve, reject) => {
@@ -168,6 +173,7 @@ try {
     assert.equal(await attempt(page, "after-storage-clear"), "saved");
     assert.deepEqual(await rawCommands(page), ["after-storage-clear"]);
   });
+  await Promise.all(scenarios);
   console.log("All 5 storage recovery scenarios passed");
 } finally {
   await browser?.close();

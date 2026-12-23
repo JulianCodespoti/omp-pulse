@@ -80,7 +80,7 @@ page.on("pageerror", (error) => errors.push(String(error)));
 const card = (session) => `[data-testid="check-card"][data-session="${session}"]`;
 const shoot = async (name) => { if (SHOTS) { mkdirSync(SHOTS, { recursive: true }); await page.screenshot({ path: join(SHOTS, `${name}.png`) }); } };
 const text = (selector) => page.$eval(selector, (element) => element.textContent);
-const gone = (selector) => page.waitForFunction((s) => !document.querySelector(s), { timeout: 10_000 }, selector);
+const gone = (selector) => page.waitForFunction((s) => !document.querySelector(s), { timeout: 30_000 }, selector);
 /** Tap once it is under the finger: a notice stands over the top card for the seconds it lasts. */
 const tap = async (selector) => {
   await page.waitForFunction((s) => {
@@ -116,7 +116,7 @@ try {
   check("closing it returns to the list", await page.$(card(berths)) !== null);
 
   await page.$eval(card(long), (element) => element.scrollIntoView({ block: "start" }));
-  await page.waitForSelector(`${card(long)} [data-testid="check-reply-all"]`, { timeout: 10_000 });
+  await page.waitForSelector(`${card(long)} [data-testid="check-reply-all"]`, { timeout: 30_000 });
   const height = () => page.$eval(`${card(long)} [data-testid="check-reply"]`, (element) => element.clientHeight);
   const short = await height();
   await tap(`${card(long)} [data-testid="check-reply-all"]`);

@@ -7,7 +7,7 @@ import { mkdirSync, writeFileSync, utimesSync, mkdtempSync, rmSync } from "node:
 import { tmpdir } from "node:os";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
-import { launchBrowser, loadPuppeteer, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -27,11 +27,10 @@ writeFileSync(path, [
 const when = new Date(Date.now() - 120_000);
 utimesSync(directory, when, when);
 
-const puppeteer = await loadPuppeteer();
-const webApp = await startWebApp({ base: BASE, vite: true });
-let browser;
+const browser = await launchBrowser();
+let webApp;
 try {
-  browser = await launchBrowser();
+  webApp = await startWebApp({ base: BASE, vite: true });
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   let blockModule = true;
@@ -46,6 +45,7 @@ try {
     }
   });
   // Deep link: a cold start must land on the chat, not on the (lazy) home screen.
+  // Idle for the first page alone: vite may reload it once it knows what to prepare, and would take the draft along.
   await openPairedPage(page, `${webApp.url.replace(/#.*/, "")}#${new URLSearchParams({ s: path })}`, TOKEN, { waitUntil: "networkidle0" });
   const openFixtureFromList = async () => {
     await showSessionsList(page);
@@ -99,7 +99,7 @@ try {
   assert.equal(await page.$('[data-screen="home"] [role="alert"]') !== null, true, "failed recovery keeps the recovery alert visible");
   await page.evaluate(() => { Storage.prototype.setItem = window.originalSetItem; });
 
-  await Promise.all([page.waitForNavigation({ waitUntil: "networkidle0" }), clickReload()]);
+  await Promise.all([page.waitForNavigation({ waitUntil: "domcontentloaded" }), clickReload()]);
   await page.waitForSelector('[data-testid="session-row"], [data-testid="composer-input"], [data-testid="new-session-menu"]');
   await openFixtureFromList();
   await page.waitForSelector('[data-testid="composer-input"]');
@@ -109,7 +109,7 @@ try {
   assert.equal(await page.$eval('[data-testid="new-session-input"]', element => element.value), newDraft, "restored network loads the real screen and preserves its draft");
   console.log("ok  real failed ESM screen download recovers through draft-safe reload; persistence failure refuses reload and preserves drafts");
 } finally {
-  await browser?.close();
-  webApp.stop();
+  await browser.close();
+  webApp?.stop();
   rmSync(cwd, { recursive: true, force: true });
 }

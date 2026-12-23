@@ -9,6 +9,7 @@ import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
+import { atRest, until } from "../lib/wait.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -50,21 +51,21 @@ const check = (name, ok, detail = "") => {
   console.log(`${ok ? "ok  " : "FAIL"}  ${name}${detail ? ` — ${detail}` : ""}`);
   if (!ok) failures++;
 };
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 try {
   const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   const pageErrors = [];
   page.on("pageerror", (e) => pageErrors.push(String(e)));
+  let answers = 0;
+  page.on("response", (r) => { if (r.url().includes("/api/blob/")) answers++; });
   const badRequests = [];
   page.on("requestfailed", (r) => { if ((r.url() || "").startsWith("blob:")) badRequests.push(r.url()); });
   page.on("console", (m) => {
     if ((m.text() || "").includes("blob:sha256")) badRequests.push(`console:${m.text().slice(0, 80)}`);
   });
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
   await page.evaluate(() => {
@@ -73,7 +74,16 @@ try {
     if (t instanceof HTMLElement) t.click();
   });
   await page.waitForSelector("[data-testid='composer-input']", { timeout: 20000 });
-  await sleep(4000);
+  // The tool's own picture is folded away with its call: open both.
+  await until("the tool's picture", () => page.evaluate(() => {
+    document.querySelectorAll("[data-testid='turn-work-title'][aria-expanded='false'],[data-testid='tool-row'][aria-expanded='false']").forEach((fold) => fold.click());
+    return document.querySelector("[data-testid='work-step-detail']")?.textContent.includes("captured");
+  }), { every: 50 });
+  // The daemon has no such blob. It says so once (ImagePart.tsx asks again by itself only when the link failed), and what
+  // stands in for the picture is drawn then.
+  await until("the blob to be refused", () => answers > 0);
+  await page.waitForNetworkIdle({ idleTime: 300 });
+  await atRest(page);
   const snap = await page.evaluate(() => ({
     toolImgs: document.querySelectorAll("[data-testid='chat-message'] img").length,
     rawBlobImgs: Array.from(document.querySelectorAll("img")).filter((i) => (i.src || "").startsWith("blob:")).length,

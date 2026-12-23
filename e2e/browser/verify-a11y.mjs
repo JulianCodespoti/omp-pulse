@@ -20,6 +20,7 @@ import { launchBrowser, startWebApp } from "../lib/env.mjs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
 import { UI_PROBE } from "../lib/ui-probe.mjs";
+import { atRest } from "../lib/wait.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -64,11 +65,15 @@ try {
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  /** The screen as it stays: what it asked for is there, and nothing moves. What comes later the scans would not see. */
+  const settled = async () => {
+    await page.waitForNetworkIdle({ idleTime: 200, timeout: 5000 }).catch(() => undefined);
+    await atRest(page);
+  };
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
-  await wait(900);
+  await settled();
 
   const all = {};
   const scan = async (name) => { all[name] = await page.evaluate(UI_PROBE); };
@@ -81,8 +86,10 @@ try {
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-switcher'][data-open] [data-testid='switcher-settings']", { timeout: 5000 });
   await page.evaluate(() => document.querySelector("[data-testid='switcher-settings']")?.click());
-  await wait(1400); await scan("settings");
-  await page.keyboard.press("Escape"); await wait(900);
+  await page.waitForSelector("[data-testid='settings-screen']", { visible: true, timeout: 5000 });
+  await settled(); await scan("settings");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("[data-testid='settings-screen']", { hidden: true, timeout: 5000 });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
   await page.evaluate(() => {
@@ -90,7 +97,9 @@ try {
     const t = rows.find((r) => (r.textContent || "").includes("Accessibility audit")) || rows[0];
     if (t instanceof HTMLElement) t.click();
   });
-  await wait(3000); await scan("chat");
+  // Its code too, in the colours that come with the highlighter: contrast is measured on those.
+  await page.waitForFunction(() => document.querySelector(".chat-scroll:not(.opacity-0) pre span[style]"), { timeout: 15000 });
+  await settled(); await scan("chat");
 
   // The project below the title distinguishes two chats with the same name.
   const header = await page.evaluate(() => {
@@ -119,7 +128,7 @@ try {
   // control a panel, with exactly one selected.
   await page.click("[data-testid='open-workspace']");
   await page.waitForSelector("[data-testid='workspace-drawer'][data-open]", { timeout: 5000 }).catch(() => null);
-  await wait(600);
+  await atRest(page);
   const tabs = await page.evaluate(() => {
     const list = document.querySelector("[role='tablist'][aria-label='Workspace sections']");
     const all = [...(list?.querySelectorAll("[role='tab']") ?? [])];
@@ -131,12 +140,14 @@ try {
   });
   await page.click("[data-testid='workspace-close']");
   await page.waitForFunction(() => !document.querySelector("[data-testid='workspace-drawer'][data-open]"), { timeout: 5000 }).catch(() => null);
-  await wait(500);
+  await atRest(page);
   check("the workspace sections are one tablist, one selected, each tab controlling a panel", tabs.count === 5 && tabs.selected.length === 1 && tabs.panels, JSON.stringify(tabs));
   check("the more button announces a menu and the workspace button is named", header.actionsPopup === "menu" && !!header.workspace?.startsWith("Workspace"), JSON.stringify(header));
 
   // The ⋮ menu is a floating menu of menuitems, scanned like any other surface.
-  await page.click("[data-testid='session-actions']"); await wait(900);
+  await page.click("[data-testid='session-actions']");
+  await page.waitForSelector("[data-testid='session-actions-sheet']", { visible: true, timeout: 5000 }).catch(() => null);
+  await settled();
   const sheet = await page.evaluate(() => {
     const el = document.querySelector("[data-testid='session-actions-sheet']");
     const items = el ? Array.from(el.querySelectorAll("[role='menuitem']")).map((b) => (b.textContent || "").trim()) : [];
@@ -148,7 +159,7 @@ try {
     JSON.stringify(sheet),
   );
   await scan("chat-actions-sheet");
-  await page.keyboard.press("Escape"); await wait(900);
+  await page.keyboard.press("Escape"); await atRest(page);
 
   // Expand a tool card before scanning again. The scan only looks at VISIBLE
   // elements, so everything inside a collapsed card is invisible to it — which
@@ -160,7 +171,7 @@ try {
     );
     if (trig instanceof HTMLElement) trig.click();
   });
-  await wait(1800); await scan("chat-tool-expanded");
+  await settled(); await scan("chat-tool-expanded");
 
   const gather = (key) =>
     Object.entries(all).flatMap(([s, r]) => (r[key] || []).map((x) => ({ surface: s, ...x })));

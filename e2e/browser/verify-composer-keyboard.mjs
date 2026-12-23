@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { openPairedPage } from '../lib/browser-pairing.mjs';
 import { showSessionsList } from '../lib/chat-nav.mjs';
 import { launchBrowser } from '../lib/env.mjs';
+import { atRest } from '../lib/wait.mjs';
 
 const { OMP_PULSE_TEST_BASE: base, OMP_PULSE_TEST_TOKEN: token, OMP_PULSE_TEST_TMP: tmp, OMP_PULSE_TEST_SESSIONS: root } = process.env;
 assert(token && tmp && root === join(tmp, 'data', 'omp', 'sessions') && /^http:\/\/127\.0\.0\.1:\d+$/.test(base) && !base.endsWith(':7682'),
@@ -30,7 +31,8 @@ try {
   const page = await browser.newPage();
   page.setDefaultTimeout(10000);
   await page.setViewport(phone);
-  await openPairedPage(page, `${base}/app/#s=${encodeURIComponent(path)}`, token, { waitUntil: 'networkidle0' });
+  await openPairedPage(page, `${base}/app/#s=${encodeURIComponent(path)}`, token, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('[data-testid="chat-message"]');
 
   // A synchronous layout read sees the new dimensions before Chromium has
   // even dispatched resize. Give every simulated keyboard step a paint or
@@ -44,7 +46,7 @@ try {
   async function edit(selector) {
     await page.waitForSelector(tabs, { visible: true });
     await page.waitForSelector(selector, { visible: true });
-    await page.waitForFunction(() => !document.documentElement.dataset.nav);
+    await atRest(page);
     await page.tap(selector);
     await page.waitForSelector(`${selector}:focus`);
     await page.waitForSelector(tabs, { hidden: true });
@@ -62,6 +64,7 @@ try {
       assert.deepEqual(editor, { count: 1, focused: true, text: 'Draft', tabs: false });
       assert.ok(Math.abs(actual - bottom) < 2, `${selector} bottom at ${actual}, expected ${bottom}`);
     };
+    await atRest(page);
     const margin = phone.height - (await field.evaluate(node => node.getBoundingClientRect().bottom));
     assert.ok(margin >= 0 && margin < 50, `unexpected space below the input: ${margin}`);
     for (const height of [730, 602, 484, 516, 484]) {

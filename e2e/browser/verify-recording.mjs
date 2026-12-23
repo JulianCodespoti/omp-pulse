@@ -13,6 +13,7 @@ import { appendFileSync, mkdirSync, readdirSync, readFileSync, utimesSync, write
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { backToSessions, showSessionsList } from "../lib/chat-nav.mjs";
 import { launchBrowser, startWebApp } from "../lib/env.mjs";
+import { atRest, until } from "../lib/wait.mjs";
 
 const { OMP_PULSE_TEST_BASE: BASE, OMP_PULSE_TEST_TOKEN: TOKEN, OMP_PULSE_TEST_SESSIONS: SESSIONS, OMP_PULSE_TEST_TMP: TMP, OMP_PULSE_TEST_STATE_DIR: STATE } = process.env;
 if (!BASE || !TOKEN || !SESSIONS || !TMP || !STATE) {
@@ -35,10 +36,7 @@ const raw = () => {
   try { return readdirSync(RECORDED).map((name) => readFileSync(`${RECORDED}/${name}`, "utf8")).join(""); } catch { return ""; }
 };
 const rows = () => raw().split("\n").filter(Boolean).map((line) => JSON.parse(line));
-const until = async (test, ms) => {
-  for (const end = Date.now() + ms; Date.now() < end; await wait(250)) if (test()) return true;
-  return false;
-};
+const happens = (test, timeout) => until("it", test, { timeout, every: 100 }).then(() => true, () => false);
 
 const SECRET = "velvet-otter-paragraph";
 const CWD = `${TMP}/recording-${SECRET}`;
@@ -60,34 +58,46 @@ try {
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
   const errors = [];
   page.on("pageerror", (error) => errors.push(String(error).slice(0, 200)));
-  let uploads = 0;
-  page.on("request", (request) => { if (request.url().endsWith("/api/telemetry/rows")) uploads++; });
+  let uploads = 0, stated = false;
+  page.on("request", (request) => {
+    if (!request.url().endsWith("/api/telemetry/rows")) return;
+    uploads++;
+    stated ||= /^\{[^[]*"position":\{/.test(request.postData() ?? "");
+  });
+  // The recorder uploads every 15 s (UPLOAD_MS in telemetry-recorder.ts, its one timer that uploads), and most of this suite was
+  // waiting for that. Here its interval runs ten times as fast. So does the chat socket's watchdog, which goes by the clock.
+  await page.evaluateOnNewDocument(() => {
+    const real = window.setInterval;
+    window.setInterval = (run, ms, ...more) => real(run, ms === 15_000 ? 1_500 : ms, ...more);
+  });
 
   const openChat = async () => {
     await showSessionsList(page);
     await page.waitForSelector("[data-testid='session-row']");
     await page.click("[data-testid='session-row']");
     await page.waitForSelector("[data-testid='chat-message']");
-    await wait(800);
+    await atRest(page);
   };
 
   // Off, which is how everyone starts.
   await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await openChat();
-  await wait(1500);
-  check("nothing is recorded until someone asks", uploads === 0 && raw() === "", `${uploads} uploads, ${raw().length} bytes`);
+  // An upload is at most 1.5 s away, and the computer writes what it has every two seconds.
+  const silence = wait(2500);
 
   await backToSessions(page);
-  await wait(700); // the drawer slides in; a tap on the way lands beside the button
+  await atRest(page); // the drawer slides in; a tap on the way lands beside the button
   await page.click("[data-testid='switcher-settings']");
   await page.waitForSelector("[data-testid='settings-diagnostics']");
-  await wait(700); // the page slides in; a tap on the way lands beside the row
+  await atRest(page); // the page slides in; a tap on the way lands beside the row
   await page.click("[data-testid='settings-diagnostics']");
   await page.waitForSelector("[data-testid='recording-switch']", { timeout: 8000 }).catch(async (error) => {
     if (process.env.RECORDING_SHOT) await page.screenshot({ path: process.env.RECORDING_SHOT });
     throw error;
   });
-  await wait(600);
+  await atRest(page);
+  await silence;
+  check("nothing is recorded until someone asks", uploads === 0 && raw() === "", `${uploads} uploads, ${raw().length} bytes`);
   check("the switch starts off", await page.$eval("[data-testid='recording-switch']", (el) => el.getAttribute("aria-checked")) === "false");
   await page.click("[data-testid='recording-switch']");
   await page.waitForFunction(() => document.querySelector("[data-testid='recording-switch']")?.getAttribute("aria-checked") === "true", { timeout: 5000 });
@@ -103,17 +113,15 @@ try {
   await touch("touchStart", 250);
   for (let y = 270; y <= 700; y += 20) { await touch("touchMove", y); await wait(12); }
   await touch("touchEnd");
-  await wait(800);
+  await atRest(page);
   await page.click("[data-testid='composer-model']").catch(() => undefined);
   await page.waitForSelector("[data-testid='model-search'] input, input[data-testid='model-search']", { timeout: 8000 }).then(async (input) => {
     await input.type("no such model");
-    await wait(600);
     await page.keyboard.press("Escape");
   }, () => undefined);
-  await wait(500);
   const kinds = () => new Set(rows().map((row) => `${row.src} ${row.k}`));
   const wanted = ["phone app.start", "phone open", "phone open.ready", "phone tap", "phone scroll", "phone api", "phone socket", "phone chat", "daemon http", "daemon socket.open", "daemon tail"];
-  await until(() => wanted.every((kind) => kinds().has(kind)), 25_000);
+  await happens(() => wanted.every((kind) => kinds().has(kind)), 25_000);
   const missing = wanted.filter((kind) => !kinds().has(kind));
   check("the phone's and the computer's side both arrive", missing.length === 0, `missing ${missing.join(", ")}`);
 
@@ -128,7 +136,12 @@ try {
   const before = new Date(Date.now() - 60_000);
   utimesSync(FILE, before, before);
   await api("/api/telemetry/rows", { method: "POST", body: JSON.stringify({ run: "lagging", now: Date.now(), position: { session: FILE, end: 2000 }, rows: [] }) });
-  check("a phone that lacks messages is reported by the computer", await until(() => rows().some((row) => row.k === "bug.behind" && row.run === "lagging" && row.messages > 0), 6000));
+  check("a phone that lacks messages is reported by the computer", await happens(() => rows().some((row) => row.k === "bug.behind" && row.run === "lagging" && row.messages > 0), 6000));
+  // It says what it holds once a chat has been open for ten seconds. This check came before that, and proved nothing.
+  // An upload without rows is not sent, so there is a finger as well.
+  const use = () => page.touchscreen.tap(4, 400);
+  await until("the phone to say how much of the chat it holds", async () => { await use(); return stated; }, { timeout: 25_000, every: 300 });
+  await wait(2300); // the computer writes every two seconds
   check("the phone that is up to date is not", !rows().some((row) => row.k === "bug.behind" && row.run !== "lagging"));
 
   const text = raw();
@@ -137,12 +150,13 @@ try {
   check("the report reads it", report.coverage.launches >= 1 && report.problems.some((problem) => /less than the chat's file/.test(problem.title)) && report.latency["Opening a chat"].length > 0);
 
   await api("/api/telemetry", { method: "POST", body: JSON.stringify({ enabled: false }) });
-  await until(() => rows().some((row) => row.k === "record.off"), 5000);
-  // The next upload, at most 15 s away, is told.
-  await wait(17_000);
+  await happens(() => rows().some((row) => row.k === "record.off"), 5000);
+  // The next upload with something in it is told.
+  await until("the phone to stop recording", async () => { await use(); return page.evaluate(() => localStorage.getItem("omp-telemetry") === null); }, { every: 200 });
   uploads = 0;
   const size = raw().length;
-  await wait(17_000);
+  // Something to record on both sides, then an upload's interval and the two seconds after which the computer writes.
+  for (const end = Date.now() + 4000; Date.now() < end; await wait(500)) { await use(); await api("/api/sessions?limit=1"); }
   check("off stops both sides", uploads === 0 && raw().length === size, `${uploads} uploads, ${raw().length - size} bytes`);
   await api("/api/telemetry", { method: "DELETE" });
   check("deleting leaves nothing", raw() === "");

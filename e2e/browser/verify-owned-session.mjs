@@ -19,6 +19,7 @@ import { mkdirSync, writeFileSync, symlinkSync } from "fs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
 import { launchBrowser, startWebApp } from "../lib/env.mjs";
+import { atRest } from "../lib/wait.mjs";
 
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
@@ -141,8 +142,12 @@ try {
   const pageErrors = [];
   page.on("pageerror", (e) => pageErrors.push(String(e).slice(0, 200)));
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  /** What the screen asked for has been answered, and a refusal it would show is on it. */
+  const settled = async () => {
+    await page.waitForNetworkIdle({ idleTime: 200, timeout: 5000 }).catch(() => undefined);
+    await atRest(page);
+  };
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
 
@@ -154,7 +159,9 @@ try {
       hit.dispatchEvent(new MouseEvent("click", { bubbles: true }));
       return true;
     });
-    await new Promise((r) => setTimeout(r, 1800));
+    await page.waitForFunction(() => document.querySelector(".chat-scroll:not(.opacity-0)")?.textContent.includes("Spawning a reviewer")
+      && !document.querySelector("[data-testid='session-switcher'][data-open]"), { timeout: 15000 }).catch(() => undefined);
+    await settled();
     return ok;
   };
   check("terminal-owned session opens", await openOwned());
@@ -194,20 +201,20 @@ try {
       row.click();
       return true;
     }, testId);
-    await new Promise((r) => setTimeout(r, 1600));
+    await atRest(page);
     return clicked;
   };
 
   const closeSheets = async () => {
     await page.keyboard.press("Escape").catch(() => undefined);
-    await new Promise((r) => setTimeout(r, 400));
+    await atRest(page);
     await page.evaluate(() => {
       for (const el of document.querySelectorAll("[role='dialog']")) {
         const btn = el.querySelector("button[aria-label='Close'],button[aria-label='close']");
         if (btn instanceof HTMLElement) btn.click();
       }
     });
-    await new Promise((r) => setTimeout(r, 400));
+    await atRest(page);
   };
 
   // Agents are a page of the chat's tab row.
@@ -253,10 +260,12 @@ try {
     check("agents tab reachable from the tab row", false, "the Agents tab not found");
   }
   await page.evaluate(() => document.querySelector("[data-testid='workspace-close']")?.click());
-  await new Promise((r) => setTimeout(r, 600));
+  await page.waitForFunction(() => !document.querySelector("[data-testid='workspace-drawer'][data-open]"), { timeout: 5000 }).catch(() => undefined);
+  await atRest(page);
 
   if (await openSessionAction("session-settings")) {
     const opened = await page.waitForSelector("[data-testid='session-settings-sheet']", { timeout: 5000 }).catch(() => null);
+    await settled();
     check("⋯ → Session settings opens the session settings sheet", opened !== null);
     await scanForLeaks("session settings sheet");
   } else {
@@ -276,7 +285,7 @@ try {
     });
     await ta.click();
     await page.keyboard.type("/usage");
-    await new Promise((r) => setTimeout(r, 900));
+    await page.waitForFunction(() => [...document.querySelectorAll("[data-testid='slash-palette'] [data-testid='command-name']")].some((name) => name.textContent === "/usage"), { timeout: 10_000 }).catch(() => undefined);
     const picked = await page.evaluate(() => {
       const rows = Array.from(document.querySelectorAll("[cmdk-item],[data-slot='command-item'],li,button,[role='option']"));
       const hit = rows.find((el) => (el.textContent || "").toLowerCase().includes("usage"));
@@ -284,7 +293,8 @@ try {
       hit.dispatchEvent(new MouseEvent("click", { bubbles: true }));
       return true;
     });
-    await new Promise((r) => setTimeout(r, 1600));
+    await page.waitForFunction(() => /121|token/i.test(document.body.innerText), { timeout: 10_000 }).catch(() => undefined);
+    await settled();
     const usageText = await page.evaluate(() => document.body.innerText || "");
     check("/usage answers on a terminal-owned session", picked && /121|token/i.test(usageText), picked ? "rendered" : "palette row not found");
     await scanForLeaks("usage result");
@@ -312,7 +322,7 @@ try {
     const box = await input.boundingBox();
     if (box) {
       await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-      await new Promise((r) => setTimeout(r, 400));
+      await atRest(page);
     }
     await page.evaluate(() => {
       const el = document.querySelector("[data-testid='composer-input']");
@@ -321,7 +331,7 @@ try {
       el?.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await page.keyboard.type("can you continue this?");
-    await new Promise((r) => setTimeout(r, 500));
+    await page.waitForSelector("button[aria-label='Send']:not([disabled])", { timeout: 5000 }).catch(() => undefined);
     const tapped = await page.evaluate(() => {
       const b = Array.from(document.querySelectorAll("button")).find((x) =>
         /^send$/i.test(x.getAttribute("aria-label") || ""),
@@ -335,7 +345,7 @@ try {
     while (Date.now() < deadline) {
       refusal = await page.evaluate(() => document.body.innerText || "");
       if (REFUSAL.test(refusal)) break;
-      await new Promise((r) => setTimeout(r, 500));
+      await new Promise((r) => setTimeout(r, 50));
     }
         check(
       "send to a desktop-owned session is refused with the reason",

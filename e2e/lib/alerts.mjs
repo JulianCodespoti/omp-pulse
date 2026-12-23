@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -16,7 +16,7 @@ assert(token && tmp, 'run through e2e/with-test-daemon.sh');
 /** Everything of this daemon, apart from the harness's one. */
 export const home = path.join(tmp, 'alerts');
 export const at = (...parts) => path.join(home, ...parts);
-export const binary = path.resolve(import.meta.dirname, '../../target/release/omp-pulse');
+export const binary = process.env.OMP_PULSE_TEST_BIN;
 export const headers = { Authorization: `Bearer ${token}` };
 const running = new Set();
 
@@ -54,6 +54,12 @@ export class Daemon {
 
   async start() {
     await mkdir(at('sessions'), { recursive: true });
+    // As a deploy publishes it: this daemon has no web client in it.
+    const { OMP_PULSE_TEST_BIN, OMP_PULSE_TEST_CLIENT } = process.env;
+    const client = await readFile(path.join(OMP_PULSE_TEST_CLIENT, 'release-id'), 'utf8');
+    await mkdir(at('state', 'client'), { recursive: true });
+    await symlink(OMP_PULSE_TEST_CLIENT, at('state', 'client', client.trim())).catch((error) => assert.equal(error.code, 'EEXIST'));
+    await writeFile(at('state', 'client', `for-${path.basename(OMP_PULSE_TEST_BIN).replace('omp-pulse-', '')}`), client);
     this.port ??= await freePort();
     this.base = `http://127.0.0.1:${this.port}`;
     this.child = start(this.program, [], {

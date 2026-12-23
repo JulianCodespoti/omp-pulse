@@ -309,7 +309,7 @@ class Terminal(Chat):
 
     def __init__(self):
         super().__init__('desktop')
-        subprocess.run([str(REPO / 'target/release/omp-pulse'), 'desktop-control', 'install'], check=True, capture_output=True,
+        subprocess.run([os.environ['OMP_PULSE_TEST_BIN'], 'desktop-control', 'install'], check=True, capture_output=True,
                        env=dict(os.environ, OMP_PULSE_STATE_DIR=str(STATE)))
         # A plain terminal: from inside Tern, omp would speak Tern's surface
         # protocol to this pty, and an omp started by Pulse never links.

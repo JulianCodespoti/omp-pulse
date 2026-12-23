@@ -37,8 +37,7 @@ try {
   const pageErrors = [];
   page.on("pageerror", (e) => pageErrors.push(String(e).slice(0, 140)));
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   // New chat is the home screen. Reach it by the drawer's New chat action,
   // whether launch restored a recent conversation or was already on home.
   const switcherTrigger = "[data-testid='new-session-menu'], [data-testid='session-back']";
