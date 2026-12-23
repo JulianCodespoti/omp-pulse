@@ -9,14 +9,13 @@
 // there, the button must be inert at the live edge and real away from it, and
 // a wheel during the jump must hand control back. Exit code = number of failures.
 
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync } from "fs";
-import { tmpdir } from "os";
+import { mkdirSync, writeFileSync, utimesSync } from "fs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
 import { JUMP_TO_LATEST } from "../lib/jump-latest.mjs";
 
 
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, loadPuppeteer, startWebApp } from "../lib/env.mjs";
 
 const puppeteer = await loadPuppeteer();
 
@@ -138,14 +137,10 @@ writeSession(NAV_DIR, NAV_FILE, "Nav regression fixture", "/tmp/verify-nav", ent
 // ---------------------------------------------------------------------------
 // Vite + puppeteer
 // ---------------------------------------------------------------------------
-const webApp = await startWebApp({ base: BASE, port: 5188 });
+const webApp = await startWebApp({ base: BASE });
 
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-verify-nav-`)}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
 

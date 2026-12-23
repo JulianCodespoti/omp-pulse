@@ -7,7 +7,7 @@ import { mkdirSync, writeFileSync, utimesSync, mkdtempSync, rmSync } from "node:
 import { tmpdir } from "node:os";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, loadPuppeteer, startWebApp } from "../lib/env.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -28,15 +28,10 @@ const when = new Date(Date.now() - 120_000);
 utimesSync(directory, when, when);
 
 const puppeteer = await loadPuppeteer();
-const webApp = await startWebApp({ base: BASE, port: 5361, vite: true });
-const browserProfile = mkdtempSync(`${tmpdir()}/omp-lazy-recovery-browser-`);
+const webApp = await startWebApp({ base: BASE, vite: true });
 let browser;
 try {
-  browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${browserProfile}`],
-  });
+  browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   let blockModule = true;
@@ -116,6 +111,5 @@ try {
 } finally {
   await browser?.close();
   webApp.stop();
-  rmSync(browserProfile, { recursive: true, force: true });
   rmSync(cwd, { recursive: true, force: true });
 }

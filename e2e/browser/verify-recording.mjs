@@ -9,12 +9,11 @@
 // Runs under e2e/with-test-daemon.sh; no model calls.
 
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { backToSessions, showSessionsList } from "../lib/chat-nav.mjs";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 const { OMP_PULSE_TEST_BASE: BASE, OMP_PULSE_TEST_TOKEN: TOKEN, OMP_PULSE_TEST_SESSIONS: SESSIONS, OMP_PULSE_TEST_TMP: TMP, OMP_PULSE_TEST_STATE_DIR: STATE } = process.env;
 if (!BASE || !TOKEN || !SESSIONS || !TMP || !STATE) {
   console.error("run through e2e/with-test-daemon.sh");
@@ -54,12 +53,9 @@ const line = (n, role, text) => JSON.stringify({
 writeFileSync(FILE, JSON.stringify({ type: "session", version: 3, id: ID, timestamp: "2026-12-22T03:00:00.000Z", cwd: CWD, title: `Title ${SECRET}` }) + "\n"
   + Array.from({ length: 40 }, (_, n) => line(n, n % 2 ? "assistant" : "user", `${SECRET} number ${n}. `.repeat(12))).join(""));
 
-const webApp = await startWebApp({ base: BASE, port: 5262 });
+const webApp = await startWebApp({ base: BASE });
 try {
-  const browser = await puppeteer.launch({
-    headless: true, executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${TMP}/recording-ui-`)}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
   const errors = [];

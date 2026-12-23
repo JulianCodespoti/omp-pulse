@@ -2,26 +2,13 @@
 // Real Chromium locks and IndexedDB transactions; no daemon or model calls.
 // node e2e/browser/verify-outbox-storage.mjs
 import assert from "node:assert/strict";
-import { fileURLToPath } from "node:url";
-import { createServer } from "../../web/node_modules/vite/dist/node/index.js";
-import { loadPuppeteer, chromium } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
-
-const server = await createServer({
-  root: fileURLToPath(new URL("../../web/", import.meta.url)),
-  logLevel: "error",
-  server: { host: "127.0.0.1", port: 0 },
-});
+const web = await startWebApp({ base: "http://127.0.0.1:9", vite: true });
 let browser;
 try {
-  await server.listen();
-  const base = `http://127.0.0.1:${server.httpServer.address().port}`;
-  browser = await puppeteer.launch({
-    executablePath: chromium(),
-    headless: true,
-    args: ["--no-sandbox"],
-  });
+  const base = new URL(web.url).origin;
+  browser = await launchBrowser();
   async function scenario(name, run) {
     const context = await browser.createBrowserContext();
     const page = await context.newPage();
@@ -184,5 +171,5 @@ try {
   console.log("All 5 storage recovery scenarios passed");
 } finally {
   await browser?.close();
-  await server.close();
+  web.stop();
 }

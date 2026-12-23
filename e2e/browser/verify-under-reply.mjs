@@ -15,15 +15,14 @@
 // Runs under e2e/with-test-daemon.sh. Exit = failure count.
 // OMP_PULSE_SHOTS=<dir> also saves a picture of each state.
 
-import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "fs";
+import { mkdirSync, utimesSync, writeFileSync } from "fs";
 import { join } from "path";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
-import { chromium, loadPuppeteer, startWebApp, testModel } from "../lib/env.mjs";
+import { launchBrowser, startWebApp, testModel } from "../lib/env.mjs";
 import { solidPng } from "../lib/png.mjs";
 import { currentFormat } from "../lib/session-file.mjs";
 
-const puppeteer = await loadPuppeteer();
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -114,10 +113,10 @@ const live = chat(3, LIVE, [user("u1", "hi"), reply("e1", say("Hello."))]);
 writeFileSync(join(live.cwd, "sum.test.mjs"), 'import test from "node:test"; test("adds", () => {});\n');
 writeFileSync(join(live.cwd, "draw.mjs"), 'import { writeFileSync } from "node:fs"; writeFileSync("out/chart.svg", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><circle r="4" cx="4" cy="4"/></svg>`);\n');
 
-const webApp = await startWebApp({ base: BASE, port: 5427 });
+const webApp = await startWebApp({ base: BASE });
 let browser;
 try {
-  browser = await puppeteer.launch({ headless: true, executablePath: chromium(), args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${SCRATCH}/under-reply-ui-`)}`] });
+  browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: SHOTS ? 2 : 1, isMobile: true, hasTouch: true });
   const pageErrors = [];

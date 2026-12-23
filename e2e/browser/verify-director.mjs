@@ -7,7 +7,7 @@ import { once } from 'node:events';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
-import { chromium, loadPuppeteer } from '../lib/env.mjs';
+import { launchBrowser } from '../lib/env.mjs';
 import { openPairedPage } from '../lib/browser-pairing.mjs';
 
 const {
@@ -114,11 +114,7 @@ try {
   ].map((row) => JSON.stringify(row)).join('\n') + '\n';
   writeFileSync(session, transcript);
 
-  browser = await (await loadPuppeteer()).launch({
-    executablePath: chromium(),
-    headless: true,
-    args: ['--no-sandbox', '--disable-dev-shm-usage'],
-  });
+  browser = await launchBrowser();
   const page = await browser.newPage();
   page.setDefaultTimeout(20000);
   await page.setViewport({ width: 390, height: 844, isMobile: true });

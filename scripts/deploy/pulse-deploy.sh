@@ -75,17 +75,6 @@ await() {
     sleep 0.1
   done
 }
-# 75 (EX_TEMPFAIL) comes from a queue in front of cargo and npm on a shared
-# machine: no turn for this build yet.
-queued() {
-  local status
-  while :; do
-    status=0
-    "$@" || status=$?
-    [ "$status" -eq 75 ] || return "$status"
-    sleep 1
-  done
-}
 
 mkdir -p "$CLIENTS" "$BINARIES"
 # Two deploys at once would each take the other's client for the one to replace.
@@ -248,34 +237,31 @@ if [ "$PHONE" -eq 0 ] && [ "$BUILD_ONLY" -eq 0 ]; then
 fi
 
 # ── builds ───────────────────────────────────────────────────────────────────
-NODE=node
-if command -v mise >/dev/null 2>&1; then
-  # The binary itself: `mise exec` and npx each cost a start-up of their own.
-  NODE="$(mise where node@22.23.2)/bin/node"
-fi
-
+# scripts/release/build-part.sh keeps what it built, for the tests as well. A copy
+# goes live: target/ belongs to the next build.
 build_client() {
-  local new="$CLIENTS/.new"
-  [ web/node_modules/.package-lock.json -nt web/package-lock.json ] || (cd web && queued npm ci --no-audit --no-fund)
-  # Under a name of its own until it is whole.
-  rm -rf -- "$new"
-  (cd web && VITE_RELEASE_ID="$CLIENT_ID" "$NODE" node_modules/vite/bin/vite.js build \
-    --base=./ --outDir "$new" --emptyOutDir --sourcemap false)
-  [ "$(scripts/release/release-id.sh client)" = "$CLIENT_ID" ] || {
-    say "the web client's sources changed while it was being built; deploy again"
+  local built new="$CLIENTS/.new"
+  built="$(scripts/release/build-part.sh client)"
+  [ "${built##*/client-}" = "$CLIENT_ID" ] || {
+    say "the web client's sources changed since this began; deploy again"
     return 1
   }
+  # Under a name of its own until it is whole.
+  rm -rf -- "$new"
+  cp -R -- "$built" "$new"
   mv -T -- "$new" "$CLIENTS/$CLIENT_ID"
 }
 
 build_daemon() {
-  local built
-  built="$(binary_of "$DAEMON_ID")"
-  # The environment may switch incremental builds off, over the profile.
-  CARGO_INCREMENTAL=1 OMP_PULSE_DAEMON_ID="$DAEMON_ID" \
-    queued cargo build --locked --profile live --no-default-features --target-dir target
-  install -m755 target/live/omp-pulse "$built.new"
-  mv -f -- "$built.new" "$built"
+  local built kept
+  kept="$(binary_of "$DAEMON_ID")"
+  built="$(scripts/release/build-part.sh daemon)"
+  [ "${built##*/omp-pulse-}" = "$DAEMON_ID" ] || {
+    say "the daemon's sources changed since this began; deploy again"
+    return 1
+  }
+  install -m755 "$built" "$kept.new"
+  mv -f -- "$kept.new" "$kept"
 }
 
 # Run a build beside the others. Its output matters only when it fails.

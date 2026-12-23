@@ -6,11 +6,9 @@
 //
 // No model calls.
 
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync, rmSync } from "fs";
-import { tmpdir } from "os";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { mkdirSync, writeFileSync, utimesSync, rmSync } from "fs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
@@ -49,14 +47,9 @@ for (const [i, title] of ["Link Alpha", "Link Beta"].entries()) {
 const when = new Date(Date.now() - 2 * 60 * 1000);
 utimesSync(dir, when, when);
 
-const webApp = await startWebApp({ base: BASE, port: 5371 });
-const profile = mkdtempSync(`${tmpdir()}/omp-verify-link-state-`);
+const webApp = await startWebApp({ base: BASE });
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${profile}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   await page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "reduce" }]);
@@ -127,7 +120,6 @@ try {
   await browser.close();
 } finally {
   webApp.stop();
-  rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
   rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
 }
 

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join, relative, isAbsolute } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { chromium, loadPuppeteer } from "./env.mjs";
+import { launchBrowser } from "./env.mjs";
 import { openPairedPage } from "./browser-pairing.mjs";
 
 const { OMP_PULSE_TEST_BASE: base, OMP_PULSE_TEST_TOKEN: token, OMP_PULSE_TEST_TMP: tmp,
@@ -36,8 +36,7 @@ async function readReceipt(path) {
   throw new Error("The desktop command did not record its answers");
 }
 
-const puppeteer = await loadPuppeteer();
-const browser = await puppeteer.launch({ headless: true, executablePath: chromium(), args: ["--no-sandbox", "--disable-dev-shm-usage"] });
+const browser = await launchBrowser();
 try {
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });

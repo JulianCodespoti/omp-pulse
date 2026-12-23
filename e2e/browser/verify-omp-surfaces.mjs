@@ -12,11 +12,9 @@
 // No model calls: the fixture is a session file and the only live child answers
 // /usage locally. Runs under e2e/with-test-daemon.sh. Exit code = failures.
 
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync, readFileSync } from "fs";
-import { tmpdir } from "os";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { mkdirSync, writeFileSync, utimesSync, readFileSync } from "fs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
 
@@ -75,14 +73,10 @@ const H = { Authorization: `Bearer ${TOKEN}`, "content-type": "application/json"
 await fetch(`${BASE}/api/open`, { method: "POST", headers: H, body: JSON.stringify({ sessionPath: file }) });
 await wait(12_000);
 
-const webApp = await startWebApp({ base: BASE, port: 5206 });
+const webApp = await startWebApp({ base: BASE });
 
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-surfaces-`)}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   const pageErrors = [];

@@ -20,12 +20,11 @@
 //
 // Runs under e2e/with-test-daemon.sh.
 
-import { mkdirSync, writeFileSync, mkdtempSync } from "fs";
+import { mkdirSync, writeFileSync } from "fs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
-import { loadPuppeteer, chromium, startWebApp, testModel } from "../lib/env.mjs";
+import { launchBrowser, startWebApp, testModel } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -62,14 +61,10 @@ writeFileSync(
   ].map((e) => JSON.stringify(e)).join("\n") + "\n",
 );
 
-const webApp = await startWebApp({ base: BASE, port: 5256 });
+const webApp = await startWebApp({ base: BASE });
 
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${TMP}/resync-ui-`)}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   const pageErrors = [];

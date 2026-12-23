@@ -17,11 +17,8 @@
 //   OMP_PULSE_BASE=https://host OMP_PULSE_TOKEN=... node scripts/deploy/verify-as-user.mjs [N]
 // N = recent sessions to open (default 5). Exit code = number of failures.
 
-import { mkdtempSync } from "fs";
-import { tmpdir } from "os";
-import { loadPuppeteer, chromium } from "../../e2e/lib/env.mjs";
+import { launchBrowser } from "../../e2e/lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 import { openPairedPage } from "../../e2e/lib/browser-pairing.mjs";
 
 const BASE = process.env.OMP_PULSE_BASE;
@@ -50,11 +47,7 @@ const api = async (path) => {
   return r.json();
 };
 
-const b = await puppeteer.launch({
-  headless: true,
-  executablePath: chromium(),
-  args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-asuser-`)}`],
-});
+const b = await launchBrowser();
 const page = await b.newPage();
 await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
 

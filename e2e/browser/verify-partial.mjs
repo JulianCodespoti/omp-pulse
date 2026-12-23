@@ -17,9 +17,8 @@ import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
 
 
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -99,7 +98,7 @@ await new Promise((resolve, reject) => {
 const when = new Date(Date.now() - 2 * 60 * 1000);
 utimesSync(fixture, when, when);
 
-const webApp = await startWebApp({ base: BASE, port: 5226 });
+const webApp = await startWebApp({ base: BASE });
 
 try {
   // The daemon must really refuse its own writer, or the frames below are not
@@ -114,11 +113,7 @@ try {
     }).then((r) => r.json());
   }
   check("the fixture is owned by a terminal omp", probe?.code === "session_owned_by_terminal", JSON.stringify(probe).slice(0, 160));
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${scratch}/profile`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
 

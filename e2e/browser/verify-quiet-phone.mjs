@@ -17,13 +17,13 @@
 //
 // Runs under e2e/with-test-daemon.sh. Exit code = number of failures.
 
-import { mkdirSync, mkdtempSync, writeFileSync } from "fs";
+import { mkdirSync, writeFileSync } from "fs";
 import { randomUUID } from "crypto";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { startDesktopOmp } from "../lib/desktop-omp.mjs";
-import { chromium, loadPuppeteer, loadWs, startWebApp, testModel } from "../lib/env.mjs";
+import { launchBrowser, loadWs, startWebApp, testModel } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer(), NodeWebSocket = await loadWs();
+const NodeWebSocket = await loadWs();
 const { OMP_PULSE_TEST_BASE: BASE, OMP_PULSE_TEST_WS: WS, OMP_PULSE_TEST_TOKEN: TOKEN, OMP_PULSE_TEST_STATE_DIR: STATE,
   OMP_PULSE_TEST_SESSIONS: SESSIONS, OMP_PULSE_TEST_TMP: TMP } = process.env;
 if (!BASE || !WS || !TOKEN || !STATE || !SESSIONS || !TMP) {
@@ -91,10 +91,7 @@ watch.on("message", (raw) => {
 const phones = [];
 /** One phone, in a browser of its own: a tab behind another one counts as hidden. */
 async function phone(name, sessionPath, url) {
-  const browser = await puppeteer.launch({
-    headless: true, executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${TMP}/quiet-ui-`)}`],
-  });
+  const browser = await launchBrowser();
   phones.push(browser);
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
@@ -135,7 +132,7 @@ async function phone(name, sessionPath, url) {
   };
 }
 
-const webApp = await startWebApp({ base: BASE, port: 5426 });
+const webApp = await startWebApp({ base: BASE });
 let desktop;
 try {
   // Both chats have a live omp that has finished a turn, as a chat being read does.

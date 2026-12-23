@@ -8,12 +8,11 @@
 // Builds two real clients, so their chunk names differ as they do in a deploy.
 // No model calls.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
-import { chromium, loadPuppeteer } from "../lib/env.mjs";
+import { launchBrowser } from "../lib/env.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -60,12 +59,7 @@ publish("another-daemon", "client-b");
 publish(carried.daemonId, "client-a");
 check("the running daemon serves a published client", await until(async () => (await version()).releaseId === "client-a"));
 
-const browserProfile = mkdtempSync(`${tmpdir()}/omp-client-update-`);
-const browser = await (await loadPuppeteer()).launch({
-  headless: true,
-  executablePath: chromium(),
-  args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${browserProfile}`],
-});
+const browser = await launchBrowser();
 try {
   const page = await browser.newPage();
   await page.setBypassServiceWorker(true);
@@ -113,7 +107,6 @@ try {
   }
 } finally {
   await browser.close();
-  rmSync(browserProfile, { recursive: true, force: true });
 }
 console.log(failures ? `${failures} failed` : "all passed");
 process.exit(failures ? 1 : 0);

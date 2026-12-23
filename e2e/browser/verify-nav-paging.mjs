@@ -21,16 +21,14 @@
 // The verify-nav fixture has ~24 entries — under the 50-row page limit — so
 // it never paginates and never exercises any of this.
 
-import { mkdirSync, writeFileSync, appendFileSync, utimesSync, mkdtempSync } from "fs";
-import { tmpdir } from "os";
+import { mkdirSync, writeFileSync, appendFileSync, utimesSync } from "fs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { backToSessions, showSessionsList } from "../lib/chat-nav.mjs";
 import { JUMP_TO_LATEST } from "../lib/jump-latest.mjs";
 
 
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -100,14 +98,10 @@ writeFileSync(fixture, entries.map((e) => JSON.stringify(e)).join("\n") + "\n");
 const when = new Date(Date.now() - 2 * 60 * 1000);
 utimesSync(fixture, when, when);
 
-const webApp = await startWebApp({ base: BASE, port: 5206 });
+const webApp = await startWebApp({ base: BASE });
 
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-nav-paging-`)}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
 

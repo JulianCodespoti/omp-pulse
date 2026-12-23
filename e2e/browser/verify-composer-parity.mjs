@@ -23,13 +23,11 @@
 // The web app and browser come from e2e/lib/env.mjs (OMP_PULSE_E2E_APP,
 // OMP_PULSE_CHROMIUM, ...). Exit code = number of failures.
 
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync, readFileSync, rmSync } from "fs";
-import { tmpdir } from "os";
+import { mkdirSync, writeFileSync, utimesSync, readFileSync } from "fs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -96,19 +94,12 @@ for (let i = 0; i < 90 && !ready; i++) {
 }
 console.log(`omp child ${ready ? "ready" : "NOT ready"} after ${Date.now() - t0} ms`);
 
-const webApp = await startWebApp({ base: BASE, port: 5266 });
-// The browser profile (~125 MB once Chromium has cached the app) goes with
-// the run, passed or failed.
-const profile = mkdtempSync(`${tmpdir()}/omp-composer-parity-`);
+const webApp = await startWebApp({ base: BASE });
 
 const INPUT = "[data-testid='composer-input']";
 let browser;
 try {
-  browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${profile}`],
-  });
+  browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 360, height: 800, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }]);
@@ -364,7 +355,6 @@ try {
 } finally {
   await browser?.close().catch(() => {});
   webApp.stop();
-  rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`);

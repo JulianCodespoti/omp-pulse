@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { chromium, loadPuppeteer, startWebApp } from '../lib/env.mjs';
+import { launchBrowser, startWebApp } from '../lib/env.mjs';
 import { openPairedPage } from '../lib/browser-pairing.mjs';
 
 const { OMP_PULSE_TEST_BASE: base, OMP_PULSE_TEST_TOKEN: token, OMP_PULSE_TEST_SESSIONS: sessions } = process.env;
@@ -31,9 +31,8 @@ const sibling = { type:'message', id:'sibling', parentId:'entry-1', timestamp:en
 const physical = [...entries.slice(0, 3), sibling, ...entries.slice(3)];
 const original = physical.map(entry => JSON.stringify(entry)).join('\n') + '\n';
 writeFileSync(source, original);
-const puppeteer = await loadPuppeteer();
-const app = await startWebApp({ base, port: 5276 });
-const browser = await puppeteer.launch({ headless: true, executablePath: chromium(), args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+const app = await startWebApp({ base });
+const browser = await launchBrowser();
 try {
   const page = await browser.newPage();
   page.setDefaultTimeout(10000);

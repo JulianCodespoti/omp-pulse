@@ -109,7 +109,7 @@ Two further scripts are not suites:
 
 `e2e/with-test-daemon.sh` starts `target/release/omp-pulse` with its own:
 
-- port (`OMP_PULSE_TEST_PORT`, default 7699; 7682 is refused);
+- port, which the kernel picks (never 7682);
 - token, state directory and sessions root, all under a temporary directory
   deleted afterwards, so `/api/sessions` sees only sessions this run creates and
   the desktop link endpoint, push store and VAPID keys are throwaway;

@@ -9,7 +9,7 @@ import { mkdirSync, writeFileSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { openPairedPage } from '../lib/browser-pairing.mjs';
 import { showSessionsList } from '../lib/chat-nav.mjs';
-import { loadPuppeteer, chromium, startWebApp } from '../lib/env.mjs';
+import { launchBrowser, startWebApp } from '../lib/env.mjs';
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -45,12 +45,11 @@ function buildSession() {
   return title;
 }
 const title = buildSession();
-const puppeteer = await loadPuppeteer();
-const webApp = await startWebApp({ base: BASE, port: 5290 });
+const webApp = await startWebApp({ base: BASE });
 let browser;
 let stopped = false;
 try {
-  browser = await puppeteer.launch({ headless: true, executablePath: chromium(), args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   const cdp = await page.createCDPSession();

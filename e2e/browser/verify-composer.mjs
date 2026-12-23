@@ -18,11 +18,9 @@
 // No model calls: everything here is fixtures and local interaction.
 // Runs under e2e/with-test-daemon.sh. Exit code = number of failures.
 
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync } from "fs";
-import { tmpdir } from "os";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { mkdirSync, writeFileSync, utimesSync } from "fs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { backToSessions, showSessionsList } from "../lib/chat-nav.mjs";
 
@@ -75,15 +73,10 @@ const H = { Authorization: `Bearer ${TOKEN}`, "content-type": "application/json"
 await fetch(`${BASE}/api/open`, { method: "POST", headers: H, body: JSON.stringify({ sessionPath: sessionA }) });
 await new Promise((r) => setTimeout(r, 13_000));
 
-const webApp = await startWebApp({ base: BASE, port: 5300 });
+const webApp = await startWebApp({ base: BASE });
 
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    protocolTimeout: 30_000,
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-cp-`)}`],
-  });
+  const browser = await launchBrowser({ protocolTimeout: 30_000 });
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   const errors = [];
@@ -179,12 +172,7 @@ try {
   // The page CSP forbids unsafe-eval, so evaluateOnNewDocument with an eval'd
   // stub never installs. Use the CDP call directly, and only AFTER Page.enable
   // or it is a silent no-op.
-  const browser2 = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    protocolTimeout: 30_000,
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-cp2-`)}`],
-  });
+  const browser2 = await launchBrowser({ protocolTimeout: 30_000 });
   const page2 = await browser2.newPage();
   await page2.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   const cdp = await page2.createCDPSession();

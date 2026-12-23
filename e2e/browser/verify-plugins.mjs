@@ -30,12 +30,10 @@
 
 import { appendFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { execFileSync } from "child_process";
-import { tmpdir } from "os";
 import path from "path";
 import { fileURLToPath } from "url";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
@@ -149,14 +147,9 @@ const pollUntil = async (fn, timeoutMs = 15000, stepMs = 200) => {
 
 // ---- Browser ---------------------------------------------------------------
 
-const webApp = await startWebApp({ base: BASE, port: 5357 });
-const profile = mkdtempSync(`${tmpdir()}/omp-verify-plugins-`);
+const webApp = await startWebApp({ base: BASE });
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${profile}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   // Headless Chromium never advances the view transition's snapshot animations,
@@ -420,7 +413,6 @@ try {
   await browser.close();
 } finally {
   webApp.stop();
-  rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
   rmSync(scratch, { recursive: true, force: true, maxRetries: 3 });
 }
 

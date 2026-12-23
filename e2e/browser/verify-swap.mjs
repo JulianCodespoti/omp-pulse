@@ -11,9 +11,8 @@ import { mkdirSync, mkdtempSync } from "fs";
 import { join } from "path";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { startDesktopOmp } from "../lib/desktop-omp.mjs";
-import { chromium, loadPuppeteer, startWebApp, testModel } from "../lib/env.mjs";
+import { launchBrowser, startWebApp, testModel } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 const { OMP_PULSE_TEST_BASE: BASE, OMP_PULSE_TEST_TOKEN: TOKEN, OMP_PULSE_TEST_TMP: SCRATCH, OMP_PULSE_TEST_SESSIONS: SESSIONS, OMP_PULSE_TEST_STATE_DIR: STATE } = process.env;
 if (!BASE || !TOKEN || !SCRATCH || !SESSIONS || !STATE || BASE.includes("7682")) {
   console.error("run through e2e/with-test-daemon.sh");
@@ -36,8 +35,8 @@ const post = async (path, body) => {
 
 const LINES = 300;
 const COUNT = `Count from 1 to ${LINES}, one number per line. Nothing else.`;
-const web = await startWebApp({ base: BASE, port: 5418 });
-const browser = await puppeteer.launch({ executablePath: chromium(), headless: "new", args: ["--no-sandbox"] });
+const web = await startWebApp({ base: BASE });
+const browser = await launchBrowser();
 let desktop;
 
 /** Two updates while `sessionPath` replies on screen. */

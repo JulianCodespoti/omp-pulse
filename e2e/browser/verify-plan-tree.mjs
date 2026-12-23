@@ -20,14 +20,13 @@
 // the worktree's release binary, so build web + daemon first. Exit code =
 // number of failures.
 
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, utimesSync } from "fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync, utimesSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
-import { loadPuppeteer, chromium, testModel } from "../lib/env.mjs";
+import { launchBrowser, testModel } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -117,11 +116,7 @@ for (let i = 0; i < 40 && !catalogue?.ok; i++) {
 const names = (catalogue?.data?.commands ?? []).map((c) => String(c.name ?? c).replace(/^\/+/, ""));
 check("the child loaded the extension (its commands are in omp's catalogue)", names.includes("pulse-plan") && names.includes("pulse-goto"), JSON.stringify(names.filter((n) => n.startsWith("pulse")).slice(0, 6)));
 
-const browser = await puppeteer.launch({
-  headless: true,
-  executablePath: chromium(),
-  args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-plan-tree-`)}`],
-});
+const browser = await launchBrowser({ args: ["--disable-gpu"] });
 try {
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });

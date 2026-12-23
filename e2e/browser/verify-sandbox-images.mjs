@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { openPairedPage } from '../lib/browser-pairing.mjs';
-import { chromium, loadPuppeteer } from '../lib/env.mjs';
+import { launchBrowser } from '../lib/env.mjs';
 import { gradientPng } from '../../scripts/ui/states/fixtures.mjs';
 
 const { OMP_PULSE_TEST_BASE: base, OMP_PULSE_TEST_TOKEN: token, OMP_PULSE_TEST_SESSIONS: sessions,
@@ -32,7 +32,7 @@ writeFileSync(session, [
   { type: 'message', id: 'answer', parentId: 'question', timestamp, message: { role: 'assistant', content: [{ type: 'text', text: `Here is the revised overview.\n\n!${links[0]}\n\n${links[1]} · ${links[2]}` }] } },
 ].map(row => JSON.stringify(row)).join('\n') + '\n');
 
-const browser = await (await loadPuppeteer()).launch({ executablePath: chromium(), headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+const browser = await launchBrowser();
 try {
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, isMobile: true, deviceScaleFactor: 1 });

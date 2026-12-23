@@ -15,13 +15,11 @@
 //   1. no internal error code, pid or command line ever reaches the screen
 //   2. the surfaces that CAN work from the transcript still do
 import { spawn } from "child_process";
-import { mkdirSync, writeFileSync, mkdtempSync, symlinkSync } from "fs";
-import { tmpdir } from "os";
+import { mkdirSync, writeFileSync, symlinkSync } from "fs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -117,7 +115,7 @@ await new Promise((resolve, reject) => {
 
 // Probed, not fixed: a hardcoded port attaches the suite to whatever unrelated
 // dev server already owns it (verify-sync timed out that way on 5188).
-const webApp = await startWebApp({ base: BASE, port: 5195 });
+const webApp = await startWebApp({ base: BASE });
 
 try {
   // Confirm the daemon really does refuse — otherwise this suite proves nothing.
@@ -137,11 +135,7 @@ try {
     process.exit(1);
   }
 
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-owned-`)}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
   const pageErrors = [];

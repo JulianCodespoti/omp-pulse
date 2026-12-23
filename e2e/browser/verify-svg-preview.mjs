@@ -10,12 +10,10 @@
 // Runs under e2e/with-test-daemon.sh. No model call. Exit = failure count.
 
 import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "fs";
-import { tmpdir } from "os";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
-import { chromium, loadPuppeteer, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -88,13 +86,9 @@ const refused = await image(UNREFERENCED);
 check("an existing SVG the conversation never embeds is refused", refused.status === 403, `HTTP ${refused.status}`);
 check("an unauthenticated read is refused", (await image(EMBEDDED, "")).status === 401);
 
-const webApp = await startWebApp({ base: BASE, port: 5412 });
+const webApp = await startWebApp({ base: BASE });
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-svg-`)}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   const pageErrors = [];

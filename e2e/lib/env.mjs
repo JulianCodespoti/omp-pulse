@@ -9,12 +9,11 @@
 //   OMP_PULSE_OMP_MODULES  node_modules dir of an omp checkout to borrow puppeteer-core/ws from (optional)
 //   OMP_PULSE_CHROMIUM     browser executable         puppeteer default → /usr/bin/chromium
 //   OMP_PULSE_HEADLESS_SHELL  chrome-headless-shell   the one Playwright keeps beside that browser → none
-//   OMP_PULSE_E2E_APP      embedded | vite            vite when mise is on PATH, else embedded /app/
 //   OMP_PULSE_TEST_MODEL   provider/id                Muse Contributor when offered, else a cheap one
 
 import { existsSync, readdirSync } from "fs";
 import { createRequire } from "module";
-import { delimiter, join } from "path";
+import { join } from "path";
 import { fileURLToPath } from "url";
 import { spawn, execFileSync } from "child_process";
 
@@ -80,78 +79,45 @@ export function headlessShell() {
   return readdirSync(home).map((dir) => join(home, dir, "chrome-headless-shell")).find(existsSync) ?? null;
 }
 
-function onPath(command) {
-  return (env.PATH || "").split(delimiter).some((dir) => dir && existsSync(join(dir, command)));
-}
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function freePort(from) {
-  for (let port = from; port < from + 10; port++) {
-    try {
-      await Promise.any([fetch(`http://127.0.0.1:${port}/`), fetch(`http://[::1]:${port}/`)]);
-    } catch {
-      return port;
-    }
-  }
-  throw new Error(`no free port for vite in ${from}-${from + 9}`);
+/**
+ * A Chromium with a profile of its own, which goes when it is closed. `args` are added to the flags every suite needs.
+ *
+ * @param {import("puppeteer-core").LaunchOptions} [options]
+ */
+export async function launchBrowser({ args = [], ...options } = {}) {
+  const puppeteer = await loadPuppeteer();
+  return puppeteer.launch({ headless: true, executablePath: chromium(), ...options, args: ["--no-sandbox", "--disable-dev-shm-usage", ...args] });
 }
 
 /**
- * Serve the web app against the test daemon at `base`.
+ * The web app of the test daemon at `base`: the client that a deploy would ship, which the daemon serves
+ * (e2e/with-test-daemon.sh). With `vite: true` it is `web/src` through vite instead, for suites that import
+ * `/src/...` modules in the page. That compiles the app again for each page, so take it for nothing else.
  *
- * vite serves web/src (through mise when it is on PATH, web/node_modules otherwise)
- * with OMP_PULSE_WEB_TARGET proxying to `base`; embedded is the daemon's own
- * `/app/`, i.e. whatever web build the binary was compiled with. Suites that
- * import `/src/...` modules in the page pass `vite: true`.
- *
- * @param {{ base: string, port: number, vite?: boolean }} options
- *   `port` is the first port tried for vite; the next nine are fallbacks.
- * @returns {Promise<{ url: string, mode: "vite" | "embedded", stop: () => void }>}
+ * @param {{ base: string, vite?: boolean }} options
+ * @returns {Promise<{ url: string, stop: () => void }>}
  */
-export async function startWebApp({ base, port, vite: needsVite = false }) {
-  const forced = env.OMP_PULSE_E2E_APP;
-  if (forced && forced !== "vite" && forced !== "embedded") {
-    throw new Error(`OMP_PULSE_E2E_APP must be "vite" or "embedded", not ${JSON.stringify(forced)}`);
-  }
-  if (needsVite && forced === "embedded") {
-    throw new Error("this suite imports web/src modules through vite; OMP_PULSE_E2E_APP=embedded cannot serve them");
-  }
-  const mise = onPath("mise");
-  const mode = needsVite ? "vite" : forced ?? (mise ? "vite" : "embedded");
-
-  if (mode === "embedded") {
-    const url = new URL("/app/", base).href;
-    const r = await fetch(url);
-    if (!r.ok) throw new Error(`embedded app at ${url} answered ${r.status}`);
-    return { url, mode, stop() {} };
-  }
-
-  const vitePort = await freePort(port);
-  const viteArgs = ["--host", "127.0.0.1", "--port", String(vitePort)];
-  const child = mise
-    ? spawn("mise", ["exec", "node@22.23.2", "--", "npx", "vite", ...viteArgs], {
-        cwd: WEB,
-        env: { ...env, OMP_PULSE_WEB_TARGET: base },
-        stdio: "ignore",
-      })
-    : spawn(process.execPath, [join(WEB, "node_modules/vite/bin/vite.js"), ...viteArgs], {
-        cwd: WEB,
-        env: { ...env, OMP_PULSE_WEB_TARGET: base },
-        stdio: "ignore",
-      });
-  const url = `http://127.0.0.1:${vitePort}/`;
+export async function startWebApp({ base, vite = false }) {
+  if (!vite) return { url: new URL("/app/", base).href, stop() {} };
+  // The port is vite's own to pick. Suites used to look for a free one first and start vite on it: of two at a time
+  // both saw the same port free, and the one whose vite moved on tested the other's daemon.
+  const child = spawn(process.execPath, [join(WEB, "node_modules/vite/bin/vite.js"), "--host", "127.0.0.1", "--port", "0"], {
+    cwd: WEB,
+    env: { ...env, OMP_PULSE_WEB_TARGET: base, NO_COLOR: "1" },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
   const stop = () => child.kill("SIGTERM");
-  // 20 s matched the laptop; a cold vite on slower hosts needs longer.
-  for (let i = 0; i < 600; i++) {
-    if (child.exitCode !== null) break;
-    try {
-      if ((await fetch(url)).ok) return { url, mode, stop };
-    } catch {}
-    await sleep(100);
-  }
-  stop();
-  throw new Error(`vite did not come up on ${url}${child.exitCode !== null ? ` (exited ${child.exitCode})` : ""}`);
+  const url = await new Promise((resolve, reject) => {
+    let said = "";
+    // Read to the end: a full pipe would stop vite.
+    child.stdout.on("data", (chunk) => {
+      said += chunk;
+      const [found] = /http:\/\/127\.0\.0\.1:\d+\//.exec(said) ?? [];
+      if (found) resolve(found);
+    });
+    child.once("exit", () => reject(new Error(`vite did not come up:\n${said}`)));
+  });
+  return { url, stop };
 }
 
 /** The model the model-backed suites were written against. */

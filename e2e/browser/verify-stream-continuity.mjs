@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { chromium, loadPuppeteer } from "../lib/env.mjs";
+import { launchBrowser } from "../lib/env.mjs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 
 const { OMP_PULSE_TEST_BASE: base, OMP_PULSE_TEST_TOKEN: token, OMP_PULSE_TEST_TMP: tmp,
@@ -62,7 +62,6 @@ const provider = createServer(async (req, res) => {
   }
   res.end("data: [DONE]\n\n");
 });
-const puppeteer = await loadPuppeteer();
 await once(provider.listen(0, "127.0.0.1"), "listening");
 let browser;
 try {
@@ -98,7 +97,7 @@ try {
   await rpc("set_model", { provider: model.provider, modelId: model.id });
   await checkModel();
   writeFileSync(join(project, "report.txt"), "Test result: green.\n");
-  browser = await puppeteer.launch({ headless: true, executablePath: chromium(), args: ["--no-sandbox", "--disable-dev-shm-usage"] });
+  browser = await launchBrowser();
   const open = async () => {
     const page = await browser.newPage();
     page.setDefaultTimeout(10_000);

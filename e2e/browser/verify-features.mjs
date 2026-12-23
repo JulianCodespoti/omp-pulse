@@ -15,9 +15,9 @@
 //
 // Exit code is the number of failed checks.
 // Pair through localStorage before app boot; the token never enters the URL.
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync, rmSync } from "fs";
+import { mkdirSync, writeFileSync, utimesSync, rmSync } from "fs";
 import { tmpdir } from "os";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, loadPuppeteer, startWebApp } from "../lib/env.mjs";
 
 const puppeteer = await loadPuppeteer();
 import { openPairedPage } from "../lib/browser-pairing.mjs";
@@ -230,14 +230,10 @@ writeSession(
 // ---------------------------------------------------------------------------
 // Vite + puppeteer
 // ---------------------------------------------------------------------------
-const webApp = await startWebApp({ base: BASE, port: 5188 });
+const webApp = await startWebApp({ base: BASE });
 
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-verify-features-`)}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
 

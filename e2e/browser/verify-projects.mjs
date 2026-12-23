@@ -10,11 +10,9 @@
 // No model calls. The fixture spans two projects whose paths share a prefix,
 // so a prefix match would show up as an extra row.
 
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync, rmSync } from "fs";
-import { tmpdir } from "os";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { mkdirSync, writeFileSync, utimesSync } from "fs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
@@ -80,15 +78,10 @@ mkSession(
 const when = new Date(Date.now() - 2 * 60 * 1000);
 for (const cwd of [PROJECT, SIBLING]) utimesSync(dirOf(cwd), when, when);
 
-const webApp = await startWebApp({ base: BASE, port: 5356 });
+const webApp = await startWebApp({ base: BASE });
 
-const profile = mkdtempSync(`${tmpdir()}/omp-verify-projects-`);
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${profile}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   // This suite is about which chats a folder shows, not about the slide. With
@@ -149,7 +142,6 @@ try {
   await browser.close();
 } finally {
   webApp.stop();
-  rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
 }
 
 if (failures > 0) {

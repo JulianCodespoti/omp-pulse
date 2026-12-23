@@ -11,11 +11,10 @@
 //   - delete removes the idle conversation.
 // Uses the scripted model. Runs under e2e/with-test-daemon.sh. Exit code = failures.
 
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "fs";
-import { tmpdir } from "os";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "fs";
 import { applyTodoEdit } from "../../web/src/app/tools/todo-edit.ts";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
-import { loadPuppeteer, chromium } from "../lib/env.mjs";
+import { launchBrowser } from "../lib/env.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -29,7 +28,6 @@ if (BASE.includes("7682") || BASE.includes("7681")) {
   console.error("refusing to run against a live daemon");
   process.exit(2);
 }
-const puppeteer = await loadPuppeteer();
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -107,11 +105,7 @@ const exportDir = `${STATE}/exports`;
 check("the export file is gone once served", !existsSync(exportDir) || readdirSync(exportDir).length === 0);
 
 // 5. Background job: projection, chat line, delete refusal, settle.
-const browser = await puppeteer.launch({
-  headless: true,
-  executablePath: chromium(),
-  args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/small-parity-`)}`],
-});
+const browser = await launchBrowser();
 try {
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });

@@ -4,11 +4,9 @@
 // never hit the browser as literal URLs ("Not allowed to load local
 // resource"). The hash is unknown so /api/blob 404s; the UI must show its
 // placeholder/pulse with zero page errors and zero blob: requests.
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync } from "fs";
-import { tmpdir } from "os";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { mkdirSync, writeFileSync, utimesSync } from "fs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
 
@@ -45,7 +43,7 @@ writeFileSync(`${dir}/${FILE}`, entries.map((e) => JSON.stringify(e)).join("\n")
 const when = new Date(Date.now() - 2 * 60 * 1000);
 utimesSync(`${dir}/${FILE}`, when, when);
 
-const webApp = await startWebApp({ base: BASE, port: 5346 });
+const webApp = await startWebApp({ base: BASE });
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -54,8 +52,7 @@ const check = (name, ok, detail = "") => {
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 try {
-  const browser = await puppeteer.launch({ headless: true, executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-tool-images-`)}`] });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   const pageErrors = [];

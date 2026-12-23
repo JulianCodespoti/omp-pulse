@@ -11,7 +11,7 @@ clients="$state/client"
 binaries="$fixture/home/.local/opt/omp-pulse"
 mkdir -p "$tree/scripts/deploy" "$tree/scripts/release" "$fixture/bin" "$fixture/node/bin" "$state"
 cp "$root/scripts/deploy/pulse-deploy.sh" "$root/scripts/deploy/pulse-target.sh" "$tree/scripts/deploy/"
-cp "$root/scripts/release/release-id.sh" "$tree/scripts/release/"
+cp "$root/scripts/release/release-id.sh" "$root/scripts/release/build-part.sh" "$tree/scripts/release/"
 printf 'token\n' >"$state/token"
 unset OMP_PULSE_STATE_DIR OMP_PULSE_SERVER_URL OMP_PULSE_FUNNEL OMP_PULSE_PHONE_SWAP CARGO_TARGET_DIR
 export HOME="$fixture/home" PATH="$fixture/bin:$PATH" PULSE_TEST="$fixture"
@@ -51,7 +51,8 @@ set -euo pipefail
 echo web >>"$PULSE_TEST/ran"
 [ ! -e "$PULSE_TEST/broken-web" ] || { echo 'the page does not compile'; exit 1; }
 while [ "$1" != --outDir ]; do shift; done
-mkdir -p "$2"
+mkdir -p "$2/assets"
+touch "$2/assets/app.js.map"
 printf '%s\n' "$VITE_RELEASE_ID" >"$2/release-id"
 printf 'page\n' >"$2/index.html"
 SH
@@ -136,6 +137,7 @@ deploy || die 'web change'
 ran web
 [ "$(id daemon)" = "$first" ] && [ "$(live)" = "$two" ] || die 'the web client is not live'
 [ -f "$clients/$one/index.html" ] || die 'the previous client went at once'
+[ -z "$(find "$clients" -name '*.map')" ] || die 'source maps went live'
 
 # Tests end up in neither part.
 write src/tests.rs changed

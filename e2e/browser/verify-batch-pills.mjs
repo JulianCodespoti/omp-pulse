@@ -3,13 +3,11 @@
 // in flight must render one status card per row, not every card under every
 // same-text row. /api/prompt is stubbed accepted (no model call); what matters
 // is the pill-to-row assignment.
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync } from "fs";
-import { tmpdir } from "os";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { mkdirSync, writeFileSync, utimesSync } from "fs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
 
-const puppeteer = await loadPuppeteer();
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -34,12 +32,11 @@ writeFileSync(`${dir}/${FILE}`, entries.map((e) => JSON.stringify(e)).join("\n")
 const when = new Date(Date.now() - 2 * 60 * 1000);
 utimesSync(`${dir}/${FILE}`, when, when);
 
-const webApp = await startWebApp({ base: BASE, port: 5336 });
+const webApp = await startWebApp({ base: BASE });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const out = (o) => console.log(JSON.stringify(o));
 try {
-  const browser = await puppeteer.launch({ headless: true, executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-batch-dupe-`)}`] });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   const pageErrors = [];
   page.on("pageerror", (e) => pageErrors.push(String(e)));

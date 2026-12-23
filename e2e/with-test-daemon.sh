@@ -27,33 +27,11 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BIN="$ROOT/target/release/omp-pulse"
-PORT="${OMP_PULSE_TEST_PORT:-7699}"
-
-case "$PORT" in
-'' | *[!0-9]*)
-  echo "OMP_PULSE_TEST_PORT must be a numeric isolated port" >&2
-  exit 2
-  ;;
-esac
-PORT_NUMBER=$((10#$PORT))
-if ((PORT_NUMBER == 7682)); then
-  echo "refusing reserved live daemon port 7682; choose an isolated test port" >&2
-  exit 2
-fi
-if ((PORT_NUMBER < 1 || PORT_NUMBER > 65535)); then
-  echo "OMP_PULSE_TEST_PORT must be between 1 and 65535" >&2
-  exit 2
-fi
-PORT="$PORT_NUMBER"
-if [ ! -x "$BIN" ]; then
-  echo "build first: cargo build --release (missing $BIN)" >&2
-  exit 2
-fi
-if curl -sf -o /dev/null -m 1 "http://127.0.0.1:$PORT/" 2>/dev/null; then
-  echo "port $PORT is already serving something; set OMP_PULSE_TEST_PORT" >&2
-  exit 2
-fi
+# The daemon and the web client of this source tree, as a deploy ships them. A
+# suite can no longer run against a build from before the change it is to check.
+# e2e/run.sh has them built already.
+BIN="${OMP_PULSE_TEST_BIN:-$("$ROOT/scripts/release/build-part.sh" daemon)}"
+CLIENT="${OMP_PULSE_TEST_CLIENT:-$("$ROOT/scripts/release/build-part.sh" client)}"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/omp-pulse-test-XXXXXX")"
 # Compatibility suites supply their own models.yml. A named profile overrides
@@ -87,7 +65,9 @@ if [[ ${1:-} == --isolated-agent || ${1:-} == --scripted-model ]]; then
     >"$PI_CODING_AGENT_DIR/config.yml"
 fi
 TOKEN="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \\n')"
-mkdir -p "$TMP/data/omp/sessions" "$TMP/state" "$TMP/handoff-bin"
+mkdir -p "$TMP/data/omp/sessions" "$TMP/state/client" "$TMP/handoff-bin"
+ln -s "$CLIENT" "$TMP/state/client/$(cat "$CLIENT/release-id")"
+cat "$CLIENT/release-id" >"$TMP/state/client/for-${BIN##*/omp-pulse-}"
 export HERDR_CONFIG_PATH="$TMP/herdr.toml"
 export OMP_PULSE_STATE_DIR="$TMP/state"
 # A daemon without push subscriptions takes over the ones an old release left in
@@ -167,10 +147,10 @@ trap cleanup EXIT INT TERM
 if [ -n "$SCRIPTED_MODEL" ]; then
   node "$ROOT/e2e/lib/scripted-model.mjs" "$PI_CODING_AGENT_DIR" >"$TMP/scripted-model.log" 2>&1 &
   MODEL_PID=$!
-  for _ in $(seq 1 100); do
+  for _ in $(seq 1 500); do
     grep -qs '^ready$' "$TMP/scripted-model.log" && break
     kill -0 "$MODEL_PID" 2>/dev/null || break
-    sleep 0.1
+    sleep 0.02
   done
   if ! grep -qs '^ready$' "$TMP/scripted-model.log"; then
     echo "the scripted model did not start" >&2
@@ -179,7 +159,9 @@ if [ -n "$SCRIPTED_MODEL" ]; then
   fi
 fi
 
-OMP_PULSE_PORT="$PORT" \
+# Port 0: the kernel picks one that nobody has, so any number of runs go side by
+# side and none can meet a daemon that is not its own. A fixed port did both.
+OMP_PULSE_PORT=0 \
   OMP_PULSE_HOST="127.0.0.1" \
   OMP_PULSE_TOKEN="$TOKEN" \
   OMP_PULSE_SESSIONS_ROOT="$TMP/data/omp/sessions" \
@@ -187,17 +169,15 @@ OMP_PULSE_PORT="$PORT" \
   "$BIN" >"$TMP/daemon.log" 2>&1 &
 PID=$!
 
-ready=0
-for _ in $(seq 1 100); do
-  if curl -sf -o /dev/null -m 1 "http://127.0.0.1:$PORT/"; then
-    ready=1
-    break
-  fi
+PORT=
+for _ in $(seq 1 500); do
+  # Written once the socket accepts.
+  PORT="$(jq -r .port "$TMP/state/daemon.json" 2>/dev/null)" && [ -n "$PORT" ] && break
   kill -0 "$PID" 2>/dev/null || break
-  sleep 0.1
+  sleep 0.02
 done
-if [ "$ready" -ne 1 ]; then
-  echo "test daemon failed to start on $PORT" >&2
+if [ -z "$PORT" ] || [ "$PORT" = 7682 ]; then
+  echo "test daemon failed to start" >&2
   exit 1
 fi
 
@@ -209,5 +189,6 @@ export OMP_PULSE_TEST_SESSIONS="$TMP/data/omp/sessions"
 export OMP_PULSE_TEST_TMP="$TMP"
 export OMP_PULSE_TEST_HERDR_SESSION="$HERDR_SESSION"
 export OMP_PULSE_TEST_DAEMON_PID="$PID"
+export OMP_PULSE_TEST_BIN="$BIN" OMP_PULSE_TEST_CLIENT="$CLIENT"
 
 "$@"

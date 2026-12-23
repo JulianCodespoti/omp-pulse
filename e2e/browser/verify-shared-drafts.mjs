@@ -11,13 +11,11 @@
 // call: the send-cleanup contract is checked on the module the composer calls.
 // Run through e2e/with-test-daemon.sh like every other suite.
 
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync } from "fs";
-import { tmpdir } from "os";
+import { mkdirSync, writeFileSync, utimesSync } from "fs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -54,14 +52,10 @@ const when = new Date(Date.now() - 2 * 60 * 1000);
 utimesSync(`${SESSIONS}/${DIR}`, when, when);
 
 // vite: the page imports web/src/app/composer/use-draft.ts directly.
-const webApp = await startWebApp({ base: BASE, port: 5346, vite: true });
+const webApp = await startWebApp({ base: BASE, vite: true });
 
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-shared-drafts-`)}`],
-  });
+  const browser = await launchBrowser();
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const origin = webApp.url;
   const pageErrors = [];

@@ -6,12 +6,11 @@
 // Covers: attach in A, switch to B (tray swaps, nothing leaks across),
 // switch back to A (tray restored). No model calls (nothing is sent).
 
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync } from "fs";
+import { mkdirSync, writeFileSync, utimesSync } from "fs";
 import { tmpdir } from "os";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 import { solidPng } from "../lib/png.mjs";
 
-const puppeteer = await loadPuppeteer();
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
 
@@ -65,14 +64,10 @@ utimesSync(`${SESSIONS}/${DIR}`, when, when);
 const png = `${tmpdir()}/omp-stash-test.png`;
 writeFileSync(png, solidPng(800, 600, [200, 40, 40]));
 
-const webApp = await startWebApp({ base: BASE, port: 5336 });
+const webApp = await startWebApp({ base: BASE });
 
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-image-stash-`)}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   const pageErrors = [];

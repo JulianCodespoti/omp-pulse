@@ -6,12 +6,9 @@
 // Runs under e2e/with-test-daemon.sh. Spawns a real omp child, answered by the
 // scripted model. Exit code = number of failures.
 
-import { mkdtempSync } from "fs";
-import { tmpdir } from "os";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
-import { loadPuppeteer, chromium, startWebApp, testModel } from "../lib/env.mjs";
+import { launchBrowser, startWebApp, testModel } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -30,15 +27,11 @@ const check = (name, ok, detail = "") => {
   if (!ok) failures++;
 };
 
-const webApp = await startWebApp({ base: BASE, port: 5246 });
+const webApp = await startWebApp({ base: BASE });
 let browser;
 
 try {
-  browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-send-`)}`],
-  });
+  browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   const pageErrors = [];

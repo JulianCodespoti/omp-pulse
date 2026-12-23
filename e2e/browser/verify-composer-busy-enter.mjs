@@ -6,13 +6,10 @@
 // Exercises Enter and button sends while busy, the separate Stop action, and
 // draft/attachment durability across delayed saves and session changes.
 //   node e2e/browser/verify-composer-busy-enter.mjs
-import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { loadPuppeteer, chromium } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 
 let failures = 0;
 function check(name, ok, detail = "") {
@@ -23,38 +20,11 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const imageFixture = `${tmpdir()}/omp-composer-image-${process.pid}.png`;
 writeFileSync(imageFixture, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1QAAAABJRU5ErJggg==", "base64"));
 
-const probe = createServer();
-await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
-const port = probe.address().port;
-await new Promise((resolve) => probe.close(resolve));
-const vite = spawn(
-  process.execPath,
-  ["node_modules/vite/bin/vite.js", "--host", "127.0.0.1", "--port", String(port), "--strictPort"],
-  {
-    cwd: new URL("../../web/", import.meta.url),
-    env: { ...process.env, OMP_PULSE_WEB_TARGET: "http://127.0.0.1:9" },
-    stdio: "ignore",
-  },
-);
-const origin = `http://127.0.0.1:${port}`;
+const web = await startWebApp({ base: "http://127.0.0.1:9", vite: true });
+const origin = new URL(web.url).origin;
 let browser;
 try {
-  for (let i = 0; i < 200; i++) {
-    if (vite.exitCode !== null) throw new Error(`vite exited: ${vite.exitCode}`);
-    try {
-      if ((await fetch(`${origin}/`)).ok) break;
-    } catch {}
-    await sleep(100);
-  }
-  browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: [
-      "--no-sandbox",
-      "--disable-dev-shm-usage",
-      `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-busy-enter-`)}`,
-    ],
-  });
+  browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
   await page.setRequestInterception(true);
@@ -315,7 +285,7 @@ try {
 
 } finally {
   await browser?.close();
-  vite.kill("SIGTERM");
+  web.stop();
   rmSync(imageFixture, { force: true });
 }
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} check(s) failed`);

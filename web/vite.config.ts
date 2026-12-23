@@ -210,7 +210,7 @@ export default defineConfig({
           // original URLs and HTTP content decoding supplies the original bytes.
           const shell = readFileSync(join(output.dir, "index.html"));
           const shellHash = createHash("sha256").update(shell).digest("hex");
-          const assets = Object.keys(bundle).filter((name) => name.startsWith("assets/")).sort();
+          const assets = Object.keys(bundle).filter((name) => name.startsWith("assets/") && !name.endsWith(".map")).sort();
           const worker = readFileSync(new URL("./public/sw.js", import.meta.url), "utf8")
             .replaceAll("__OMP_PULSE_SHELL_HASH__", shellHash)
             .replace("/*__OMP_PULSE_RELEASE_ASSETS__*/ []", JSON.stringify(assets));

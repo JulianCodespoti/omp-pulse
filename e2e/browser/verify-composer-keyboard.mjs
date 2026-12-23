@@ -6,7 +6,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openPairedPage } from '../lib/browser-pairing.mjs';
 import { showSessionsList } from '../lib/chat-nav.mjs';
-import { chromium, loadPuppeteer } from '../lib/env.mjs';
+import { launchBrowser } from '../lib/env.mjs';
 
 const { OMP_PULSE_TEST_BASE: base, OMP_PULSE_TEST_TOKEN: token, OMP_PULSE_TEST_TMP: tmp, OMP_PULSE_TEST_SESSIONS: root } = process.env;
 assert(token && tmp && root === join(tmp, 'data', 'omp', 'sessions') && /^http:\/\/127\.0\.0\.1:\d+$/.test(base) && !base.endsWith(':7682'),
@@ -25,7 +25,7 @@ const phone = { width: 390, height: 844, isMobile: true, hasTouch: true };
 const tabs = '[data-testid="main-tab-bar"]';
 const chat = '[data-testid="composer-input"]';
 const home = '[data-testid="new-session-input"]';
-const browser = await (await loadPuppeteer()).launch({ executablePath: chromium(), headless: true, args: ['--no-sandbox'] });
+const browser = await launchBrowser();
 try {
   const page = await browser.newPage();
   page.setDefaultTimeout(10000);

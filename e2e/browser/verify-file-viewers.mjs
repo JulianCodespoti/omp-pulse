@@ -14,15 +14,13 @@
 
 import { mkdirSync, mkdtempSync, statSync, symlinkSync, utimesSync, writeFileSync } from "fs";
 import { createRequire } from "module";
-import { tmpdir } from "os";
 import { join } from "path";
 import { deflateSync } from "zlib";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
-import { chromium, loadPuppeteer, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
 const { strToU8, zipSync } = createRequire(new URL("../../web/package.json", import.meta.url))("fflate");
-const puppeteer = await loadPuppeteer();
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -157,14 +155,9 @@ check("a link inside the project to it is refused even though it is named", (awa
 check("a project file still opens for editing", (await read("docs/notes.md")).readOnly === false);
 check("a PDF is served as one, sandboxed", await raw("out/report.pdf").then((r) => r.headers.get("content-type") === "application/pdf" && /^sandbox/.test(r.headers.get("content-security-policy") ?? "")));
 
-const webApp = await startWebApp({ base: BASE, port: 5413 });
+const webApp = await startWebApp({ base: BASE });
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    // Software WebGL: a CI machine has no GPU, and the 3D view must still draw.
-    args: ["--no-sandbox", "--disable-dev-shm-usage", "--enable-unsafe-swiftshader", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-files-`)}`],
-  });
+  const browser = await launchBrowser({ args: ["--enable-unsafe-swiftshader"] });
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: SHOTS ? 2 : 1, isMobile: true, hasTouch: true });
   const pageErrors = [];

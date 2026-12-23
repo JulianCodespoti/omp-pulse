@@ -9,14 +9,12 @@
 //   4. an append to the open session arrives over the websocket
 //
 // Exit code is the number of failed checks.
-import { mkdirSync, writeFileSync, appendFileSync, utimesSync, mkdtempSync } from "fs";
-import { tmpdir } from "os";
+import { mkdirSync, writeFileSync, appendFileSync, utimesSync } from "fs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { backToSessions, showSessionsList } from "../lib/chat-nav.mjs";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 import { currentFormat } from "../lib/session-file.mjs";
 
-const puppeteer = await loadPuppeteer();
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -69,14 +67,10 @@ utimesSync(LONG_FILE, old, old);
 // unrelated dev server that happened to own 5188, and every run timed out
 // waiting for session rows that app could never render.
 // vite: the page imports web/src/runtime/omp-store.ts directly.
-const webApp = await startWebApp({ base: BASE, port: 5188, vite: true });
+const webApp = await startWebApp({ base: BASE, vite: true });
 
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-verify-`)}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
 

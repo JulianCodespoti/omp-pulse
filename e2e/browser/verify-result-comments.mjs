@@ -15,15 +15,13 @@
 
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "fs";
 import { createRequire } from "module";
-import { tmpdir } from "os";
 import { join } from "path";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
-import { chromium, loadPuppeteer, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 import { solidPng } from "../lib/png.mjs";
 import { currentFormat } from "../lib/session-file.mjs";
 
 const { strToU8, zipSync } = createRequire(new URL("../../web/package.json", import.meta.url))("fflate");
-const puppeteer = await loadPuppeteer();
 
 const { OMP_PULSE_TEST_BASE: BASE, OMP_PULSE_TEST_TOKEN: TOKEN, OMP_PULSE_TEST_SESSIONS: SESSIONS, OMP_PULSE_TEST_TMP: SCRATCH, OMP_PULSE_SHOTS: SHOTS } = process.env;
 if (!BASE || !TOKEN || !SESSIONS || !SCRATCH) {
@@ -83,13 +81,9 @@ writeFileSync(SESSION, `${currentFormat([
   { id: "a-1", type: "message", timestamp: at(1000), message: { id: "ma-1", role: "assistant", stopReason: "stop", content: [{ type: "text", text: `Done: \`out/shot.png\`, \`out/report.pdf\` and \`out/figures.xlsx\`. The plan is in \`${PLAN}\`.` }] } },
 ]).map((entry) => JSON.stringify(entry)).join("\n")}\n`);
 
-const webApp = await startWebApp({ base: BASE, port: 5423 });
+const webApp = await startWebApp({ base: BASE });
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-comments-`)}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: SHOTS ? 2 : 1, isMobile: true, hasTouch: true });
   const pageErrors = [];

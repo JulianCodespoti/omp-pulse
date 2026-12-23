@@ -30,9 +30,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { chromium, loadPuppeteer } from "../../e2e/lib/env.mjs";
+import { launchBrowser } from "../../e2e/lib/env.mjs";
 import { recipeApi } from "../ui/states/api.mjs";
-import { makeEnv, runningState } from "../ui/states/env.mjs";
+import { makeEnv } from "../ui/states/env.mjs";
 import { CLOCK } from "../ui/states/fixtures.mjs";
 import { FREEZE_CSS, pageShim } from "../ui/states/page-shim.mjs";
 import { scrollQuiet } from "../ui/states/stabilize.mjs";
@@ -879,13 +879,8 @@ async function main(argv) {
   const ready = (rows) => SESSIONS.every(([title]) => rows.some((r) => r.title === title));
   let env = makeEnv({ base, token, appUrl: `${base}/app/`, listing: await listing(base, token, ready) });
 
-  const puppeteer = await loadPuppeteer();
-  const profile = mkdtempSync(join(tmpdir(), "omp-readme-media-"));
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${profile}`, "--hide-scrollbars"],
-  });
+    const profile = mkdtempSync(join(tmpdir(), "omp-readme-media-"));
+  const browser = await launchBrowser({ args: ["--hide-scrollbars"] });
   try {
     // The GIF plays the main conversation's second half live, so it runs
     // while the file holds only the first half; the stills need all of it.

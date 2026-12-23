@@ -18,12 +18,10 @@
 //
 // Runs under e2e/with-test-daemon.sh. Exit code = number of failures.
 
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync, rmSync } from "fs";
-import { tmpdir } from "os";
+import { mkdirSync, writeFileSync, utimesSync } from "fs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
-const puppeteer = await loadPuppeteer();
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 const { OMP_PULSE_TEST_BASE:BASE, OMP_PULSE_TEST_TOKEN:TOKEN, OMP_PULSE_TEST_SESSIONS:S } = process.env;
 const SESSIONS = S;
 if (!BASE || !TOKEN || !SESSIONS) {
@@ -66,10 +64,9 @@ const w=new Date(Date.now()-60000); utimesSync(sp,w,w);
 const H={Authorization:`Bearer ${TOKEN}`,"content-type":"application/json"};
 await fetch(`${BASE}/api/open`,{method:"POST",headers:H,body:JSON.stringify({sessionPath:sp})});
 await new Promise(r=>setTimeout(r,13000));
-const webApp=await startWebApp({base:BASE,port:5291});
-const profile=mkdtempSync(`${tmpdir()}/ct-`);
+const webApp=await startWebApp({base:BASE });
 try{
- const b=await puppeteer.launch({headless:true,executablePath:chromium(),protocolTimeout:20000,args:["--no-sandbox",`--user-data-dir=${profile}`]});
+ const b=await launchBrowser({ protocolTimeout: 20000 });
  const p=await b.newPage(); await p.setViewport({width:390,height:844,isMobile:true,hasTouch:true});
  await openPairedPage(p, webApp.url, TOKEN, {waitUntil:"networkidle0"}); await p.reload({waitUntil:"networkidle0"});
  await showSessionsList(p);
@@ -100,7 +97,7 @@ try{
  check("a tool image is not dumped as base64 JSON", r.rawImageJson === false);
  check("a bashExecution turn appears in the transcript", r.bashExec);
  await b.close();
-} finally { webApp.stop(); rmSync(profile,{recursive:true,force:true,maxRetries:3}); }
+} finally { webApp.stop(); }
 
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);
 process.exit(failures);

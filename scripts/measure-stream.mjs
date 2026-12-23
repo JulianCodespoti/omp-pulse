@@ -33,12 +33,10 @@
 // daemon it can reach is a throwaway one. No prompt is sent and no omp child
 // is spawned; write paths are stubbed in the page (scripts/ui/states).
 import { execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { chromium, loadPuppeteer, startWebApp } from "../e2e/lib/env.mjs";
+import { launchBrowser, startWebApp } from "../e2e/lib/env.mjs";
 import { makeEnv } from "./ui/states/env.mjs";
 import { CLOCK, seedFixtures } from "./ui/states/fixtures.mjs";
 import { pageShim } from "./ui/states/page-shim.mjs";
@@ -176,15 +174,9 @@ function analyse(rec, totalChars) {
 }
 
 const listing = await seedFixtures({ base, token, sessionsRoot: process.env.OMP_PULSE_TEST_SESSIONS });
-const vite = VITE ? await startWebApp({ base, port: 5291, vite: true }) : null;
+const vite = VITE ? await startWebApp({ base, vite: true }) : null;
 const env = makeEnv({ base, token, appUrl: vite ? vite.url : `${base}/app/`, listing });
-const puppeteer = await loadPuppeteer();
-const browser = await puppeteer.launch({
-  headless: true,
-  executablePath: chromium(),
-  args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-stream-`)}`,
-    ...(WORST ? ["--disable-gpu", "--disable-gpu-compositing"] : [])],
-});
+const browser = await launchBrowser({ args: [...(WORST ? ["--disable-gpu", "--disable-gpu-compositing"] : [])] });
 
 const results = [];
 try {
