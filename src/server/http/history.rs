@@ -630,22 +630,6 @@ fn agent_file_path(agent_id: &str) -> Option<String> {
     .then(|| format!("{agent_id}.jsonl"))
 }
 
-#[cfg(test)]
-mod agent_file_tests {
-    use super::*;
-
-    #[test]
-    fn agent_ids_never_leave_the_session_directory() {
-        assert_eq!(
-            agent_file_path("FixDomain").as_deref(),
-            Some("FixDomain.jsonl")
-        );
-        for bad in ["", "../x", "a/b", "a\\b", ".hidden", "x\ny"] {
-            assert_eq!(agent_file_path(bad), None, "{bad:?}");
-        }
-    }
-}
-
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AgentRosterQuery {
@@ -784,4 +768,20 @@ fn truncate_tree_text(text: &str) -> String {
     let mut cut: String = text.chars().take(TREE_TEXT_MAX - 1).collect();
     cut.push('…');
     cut
+}
+
+#[cfg(test)]
+mod agent_file_tests {
+    use super::*;
+
+    #[test]
+    fn agent_ids_never_leave_the_session_directory() {
+        assert_eq!(
+            agent_file_path("FixDomain").as_deref(),
+            Some("FixDomain.jsonl")
+        );
+        for bad in ["", "../x", "a/b", "a\\b", ".hidden", "x\ny"] {
+            assert_eq!(agent_file_path(bad), None, "{bad:?}");
+        }
+    }
 }

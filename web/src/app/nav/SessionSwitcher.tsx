@@ -20,7 +20,7 @@ import { cn } from "@/lib/utils";
 import type { OmpSessionSummary } from "../../domain/protocol";
 import { projectName, recentProjects } from "../../domain/recent-projects";
 import { readPairingToken } from "../../platform/browser-storage";
-import { getOmpLocal, openChatOnComputer } from "../../platform/local-mode";
+import { getOmpLocal, isPhoneMode, openChatOnComputer, readLocalState } from "../../platform/local-mode";
 import { track } from "../../platform/telemetry";
 import { probeLink } from "../../runtime/link-state";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
@@ -30,6 +30,7 @@ import { useLinkState, useOnLinkRecovered } from "../link-hooks";
 import { showToast } from "../Notices";
 import {
   activeTime,
+  computerName,
   duplicateTitles,
   getLocalStateVersion,
   getPinnedSet,
@@ -59,10 +60,11 @@ import { DotOrb } from "../director/DotOrb";
 import { fleetSubtitle, getDotAccent } from "../director/director-state";
 import { DrawerRowActions, type RowActionsTarget } from "./DrawerRowActions";
 import { DrawerSessionRow, markMatches } from "./DrawerSessionRow";
+import { useListedAlone } from "./list-scope";
 import { chatsBeside, missingNote, statusOn, useKeptSeen, useOtherChats, useOtherComputers, type OtherComputer } from "./other-chats";
 import { warmTail } from "../../runtime/offline-cache";
 import { getSnapshot as readOutbox, subscribe as subscribeOutbox } from "../../runtime/offline-queue";
-import { openNewSession, openProjects, openSettings, openSwitcherProject, useSwitcherProject } from "./panels";
+import { closePanels, openNewSession, openProjects, openSettings, openSwitcherProject, useSwitcherProject } from "./panels";
 import { useMachineSwitch } from "../use-machine-switch";
 import { usePerformance } from "../../platform/performance";
 import { PluginSlot } from "../plugins/PluginSlot";
@@ -76,10 +78,26 @@ const LazyAnswerSheet = lazy(async () => {
 const RECENT_LIMIT = 12;
 const NO_SESSIONS: OmpSessionSummary[] = [];
 const NO_AWAITING: ReadonlySet<string> = new Set();
+const NO_COMPUTERS: readonly OtherComputer[] = [];
+/** The other computer's page is there sooner than this, unless it has yet to load. */
+const OPENING_NOTE_MS = 300;
 // Matches normalizeSessionListingScope({}) in session-listing.ts; empty
 // string is the IndexedDB cache hydration scope (omp-store.ts setSessions).
 const DEFAULT_UNSCOPED_SCOPE = '["",[],true,null]';
 const NOOP_SUBSCRIBE = () => () => {};
+
+const hostOf = (url: string): string => new URL(url).hostname;
+
+/** The host of the computer this phone has known longest. */
+function homeComputer(): string | null {
+  const bridge = getOmpLocal();
+  const oldest = (bridge && readLocalState(bridge)?.computers)?.at(-1);
+  try {
+    return oldest ? hostOf(oldest) : null;
+  } catch {
+    return null;
+  }
+}
 
 /** Two computers can have a chat at the same path. */
 const rowKey = (session: OmpSessionSummary, computer: OtherComputer | undefined): string =>
@@ -476,8 +494,10 @@ export const SessionSwitcher = memo(function SessionSwitcher({
   const pinnedVersion = useSyncExternalStore(subscribeLocalState, getLocalStateVersion, getLocalStateVersion);
   const pinnedSet = useMemo(() => getPinnedSet(), [pinnedVersion]);
 
-  // The chats of the other computers this phone is paired with stand among these.
-  const others = useOtherComputers(active, visible);
+  // The chats of the other computers this phone is paired with stand among these. They are read
+  // also while the list holds this one's alone: the app keeps the page of a computer that answers.
+  const paired = useOtherComputers(active, visible);
+  const others = useListedAlone() ? NO_COMPUTERS : paired;
   const elsewhere = useOtherChats(others);
   useKeptSeen(cachedUnscopedSessions);
 
@@ -487,8 +507,10 @@ export const SessionSwitcher = memo(function SessionSwitcher({
 
   const shown = useMemo(() => {
     // A path is a chat of this computer: another one can have a chat at the same path.
-    const isKept = (session: OmpSessionSummary) =>
-      !elsewhere.has(session) && (session.path === currentPath || pinnedSet.has(session.path));
+    const isKept = (session: OmpSessionSummary) => {
+      const computer = elsewhere.get(session);
+      return computer ? computer.pinned.has(session.path) : session.path === currentPath || pinnedSet.has(session.path);
+    };
     const statusOf = (session: OmpSessionSummary) => statusOn(session, elsewhere.get(session), awaiting);
     const beside = project === null ? chatsBeside(sessions, !searching && nextCursor !== null, elsewhere) : [];
     const base = [...sessions, ...beside]
@@ -523,7 +545,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
       const status = statusOn(session, computer, awaiting);
       if (status === "needs-you") needs.push(session);
       else if (status === "working") working.push(session);
-      else if (!computer && pinnedSet.has(session.path)) pinned.push(session);
+      else if ((computer?.pinned ?? pinnedSet).has(session.path)) pinned.push(session);
       else recent.push(session);
     }
     return [
@@ -590,17 +612,34 @@ export const SessionSwitcher = memo(function SessionSwitcher({
   openContextRef.current = { sessions, awaiting, onSwitch };
   // "url path" of the other computer's chat that the app is on its way to.
   const [opening, setOpening] = useState<string | null>(null);
+  const openingNote = useRef(0);
   const changeMachine = useMachineSwitch();
+  // Where chats of several computers are listed, those of the one the phone has known longest go
+  // without a name. It is the same one on every page.
+  const { home, here } = useMemo(() => ({ home: homeComputer(), here: computerName(window.location.hostname, isPhoneMode()) }), [others]);
+  const nameOf = (computer: OtherComputer | undefined): string | undefined => {
+    if (elsewhere.size === 0 || project !== null) return undefined;
+    const host = computer ? hostOf(computer.url) : window.location.hostname;
+    return host === home ? undefined : computer?.name ?? here;
+  };
   const handleOpenRow = useCallback((session: OmpSessionSummary, computer?: OtherComputer) => {
     const { sessions: list, awaiting: wait, onSwitch: open } = openContextRef.current;
     if (computer) {
       const bridge = getOmpLocal();
       if (!bridge) return;
       track("open.elsewhere");
-      setOpening(rowKey(session, computer));
-      changeMachine(() => openChatOnComputer(bridge, computer.url, session.path), (refusal) => {
+      openingNote.current = window.setTimeout(() => setOpening(rowKey(session, computer)), OPENING_NOTE_MS);
+      const over = () => {
+        window.clearTimeout(openingNote.current);
         setOpening(null);
+      };
+      changeMachine(() => openChatOnComputer(bridge, computer.url, session.path), (refusal) => {
+        over();
         showToast(refusal, "error");
+      }, () => {
+        // This page stays behind the other one, and is a chat again when somebody comes back.
+        over();
+        closePanels();
       });
       return;
     }
@@ -892,11 +931,12 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                             session={session}
                             awaiting={awaiting}
                             selected={!computer && session.path === currentPath}
-                            pinned={!computer && section.label !== "Pinned" && pinnedSet.has(session.path)}
+                            pinned={section.label !== "Pinned" && (computer?.pinned ?? pinnedSet).has(session.path)}
                             ambiguousTitle={!computer && dupTitles.has(sessionTitle(session))}
                             highlight={searching ? trimmedQuery : undefined}
                             raised={!computer && actionTarget?.session.path === session.path}
                             elsewhere={computer}
+                            computer={nameOf(computer)}
                             opening={computer !== undefined && opening === key}
                             onOpen={handleOpenRow}
                             onActions={openActions}

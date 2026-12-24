@@ -16,6 +16,8 @@
  */
 import { useSyncExternalStore } from "react";
 
+import { onReturn, readShared, share } from "./shared";
+
 export type TextSize = "small" | "default" | "large" | "larger";
 export type Density = "comfortable" | "compact";
 /** Hues clear of the status family (success 155, warning 75, danger 27, running 250). */
@@ -292,11 +294,16 @@ function readStorage(key: string): string | null {
 }
 
 let current: Appearance | null = null;
+/** What `current` was read from, in the app: the pages of all computers look the same. */
+let sharedWith = "";
 const listeners = new Set<() => void>();
 
 /** The current appearance. Safe outside React (haptics, navigation, main.tsx). */
 export function getAppearance(): Appearance {
-  current ??= parseAppearance(readStorage(APPEARANCE_KEY), readStorage(LEGACY_TEXT_SIZE_KEY));
+  if (current === null) {
+    sharedWith = readShared("appearance");
+    current = sharedWith ? parseAppearance(sharedWith, null) : parseAppearance(readStorage(APPEARANCE_KEY), readStorage(LEGACY_TEXT_SIZE_KEY));
+  }
   return current;
 }
 
@@ -460,8 +467,27 @@ export function setAppearance(patch: Partial<Appearance>): void {
   } catch {
     // Storage refused: the choice still applies for this launch.
   }
+  shareAppearance(next);
   applyAppearance(next);
   for (const listener of listeners) listener();
+}
+
+function shareAppearance(appearance: Appearance): void {
+  sharedWith = serializeAppearance(appearance) ?? "{}";
+  share("appearance", sharedWith);
+}
+
+/** In the app: look as the pages of the other computers do. The first page to load sets the look. */
+export function followSharedAppearance(): void {
+  const appearance = getAppearance();
+  if (!sharedWith) shareAppearance(appearance);
+  onReturn(() => {
+    const shared = readShared("appearance");
+    if (!shared || shared === sharedWith) return;
+    current = null;
+    applyAppearance();
+    for (const listener of listeners) listener();
+  });
 }
 
 export function resetAppearance(): void {

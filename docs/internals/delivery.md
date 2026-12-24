@@ -92,14 +92,26 @@ durable preflight and handoff phases remain explicitly deferred.
 
 ### When the phone asks how a message stands
 
-The visible one-second ticker (`startOfflineTicker`) asks every second only for messages
-the daemon may not have: `saved`, `dispatching`, and `uncertain` for its first minute. Any
-other unfinished one is asked for every 30 s, in case news of it was lost, and when there
+The visible one-second ticker (`startOfflineTicker`) asks only for messages the daemon may
+not have: `saved`, `dispatching`, and `uncertain` for its first minute. It does so every
+second for the first eight seconds and every five after that. Any other unfinished one is asked for every 30 s, in case news of it was lost, and when there
 is news: omp took a message, a turn ended, the daemon sent `resync`, or the socket opened.
 The daemon can write an outcome down up to 750 ms after `agent_end`, so the three ticks
-after a turn ask again. On Android the same rule decides when the page wakes the native
-sender. Until this rule every unfinished message was asked for every second, so a turn of
+after a turn ask again. Until this rule every unfinished message was asked for every second, so a turn of
 an hour cost 3,600 requests per message and as many scheduled Android jobs.
+
+On Android the same rule decides when the page wakes the native sender, and the `wake`
+names the messages it is about (`commandIds`). The sender then asks for those, for any whose
+last answer got lost, and for any whose own follow-up is due (`ReceiptLookups`); what is
+saved it sends on every wake. Before that every wake asked for every unfinished message of
+every chat, and the job that guards the wake against process death asked it all again:
+3,600 requests in a day. Whatever wakes the sender, one chat gets at most 28 answers in any
+minute, eight of them at once. A new message is never held back by that, and requests that
+get no answer do not count, so a dead link delays nothing.
+
+The daemon does not hold such a request open until the receipt changes. The sender works
+through its messages one after the other on one thread, so a new message would wait behind
+the one that is held, for up to the sender's 20 s read timeout in apps already installed.
 
 Invalid post-handoff acknowledgements retain the original uncertain intent without
 replay or a replacement ID. Failed, absent or invalid status responses preserve the

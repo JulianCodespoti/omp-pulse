@@ -4,12 +4,13 @@
  * thread: one message row, the Bubbles sender line, and the turn grouping the
  * footer follows.
  */
-import { memo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ChevronRightIcon, PhoneIcon } from "lucide-react";
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { cn } from "@/lib/utils";
 import { useAppearance } from "@/platform/appearance";
 import { hasReplyActions } from "@/domain/reply-actions";
+import { rowHeight } from "@/domain/row-height";
 import { messageStartMs, slotOf, type UiMessage } from "@/domain/messages";
 import { hasStreamed } from "@/domain/stream-pacing";
 import type { TimelineItem } from "@/domain/timeline";
@@ -437,33 +438,8 @@ export function FoldedSteps({ fold, onToggle }: { fold: StepFold; onToggle: (key
   );
 }
 
-// INVARIANT: helper for content-visibility intrinsic size.
-// `contain-intrinsic-size: auto <len>` uses <len> ONLY before the element has
-// ever been laid out; after layout `auto` remembers the real height. An
-// underestimate (80px vs 500px) makes scrollHeight report too small while rows
-// are off-screen, so prepending or jumping converges late and needs a
-// multi-frame settle loop (342px drift measured on a 50-row prepend). A
-// representative fallback keeps scrollHeight close to truth while still
-// benefits from `content-visibility:auto` skipping layout/paint.
-function intrinsicSizeForMessage(message: UiMessage): string {
-  const isUser = message.role === "user";
-  if (isUser) {
-    // User bubbles are short at 390px width; 100px covers a one-liner plus
-    // padding at the 16px body size.
-    const len = message.text.length;
-    if (len > 600) return "auto 240px";
-    if (len > 240) return "auto 170px";
-    return "auto 100px";
-  }
-  // Assistant turns are typically 420-850px (16px markdown, tool cards, code
-  // blocks, gap-6 rhythm) at this 390px viewport. Vary cheaply by part count /
-  // text length so a one-line ack does not pay a tool-heavy report's estimate.
-  const parts = message.parts.length;
-  const len = message.text.length;
-  if (parts > 5 || len > 1600) return "auto 760px";
-  if (parts > 3 || len > 900) return "auto 600px";
-  return "auto 440px";
-}
+/** The width of the text on a phone, or in the column a wider screen has for it. Asked of the screen, which lays nothing out. */
+const textWidth = (): number => Math.min(globalThis.screen?.width || 390, 760) - 32;
 
 /**
  * Owns the undo window of a user turn that carries delivery rows. Discarding
@@ -527,7 +503,6 @@ export const ChatMessageRow = memo(
     hideWork?: boolean;
   }) {
     const isUser = message.role === "user";
-    const intrinsic = intrinsicSizeForMessage(message);
     const appearance = useAppearance();
     const bubbles = appearance.messageStyle === "bubbles";
     // The saved copy of a reply that just streamed here replaces the live row in place: its text is
@@ -538,15 +513,21 @@ export const ChatMessageRow = memo(
     // message, and the browser decides then and there whether it is near the screen. When the window dropped rows at the top
     // in that commit, it was not, until the position was put right: the message being read was blank for a frame.
     const [laidOut] = useState(animate || nearTail === true);
+    const preview = appearance.longReplies === "preview" && !finalReply;
+    // Only used before the row has ever been laid out: `auto` remembers its real height from then on.
+    const height = useMemo(
+      () => (laidOut ? 0 : rowHeight(message, { hideWork: hideWork === true, preview, width: textWidth() })),
+      [laidOut, message, hideWork, preview],
+    );
     const info = useBubbleInfo();
     const turn = (undoable?: UndoableDiscard) => (
       <Message
         {...bindings}
-        style={{ containIntrinsicSize: intrinsic } as React.CSSProperties}
+        style={{ containIntrinsicSize: `auto ${height}px` } as React.CSSProperties}
         className={cn(
           // Message owns the bubble widths (user 85%, assistant full).
           // Not for a row that is arriving: `content-visibility: auto` starts an
-          // element skipped, standing in for it at `contain-intrinsic-size` (440px
+          // element skipped, standing in for it at `contain-intrinsic-size` (440px then
           // for a reply) until the next frame decides it is on screen. Every new
           // reply was a 440px block for a frame or two, the transcript below it
           // jumping down and back, and the follow scroll chasing both. A row that

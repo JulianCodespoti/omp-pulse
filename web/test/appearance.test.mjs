@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_APPEARANCE, PRESETS, customAccentTokens, matchingPreset, oklchToSrgb, parseAppearance, serializeAppearance } from '../src/platform/appearance.ts';
 import { clockTime, messageTime } from '../src/app/clock-time.ts';
+import { importBundled } from './support/bundle-module.mjs';
+
+const { DEFAULT_APPEARANCE, PRESETS, customAccentTokens, matchingPreset, oklchToSrgb, parseAppearance, serializeAppearance } = await importBundled('web/src/platform/appearance.ts');
 
 test('missing or corrupt storage reads as the pre-Appearance look', () => {
   assert.deepEqual(parseAppearance(null, null), DEFAULT_APPEARANCE);

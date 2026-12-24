@@ -22,11 +22,13 @@ import {
   getOfflineQueueNamespace,
   getQueued,
   getSnapshot as getOutboxSnapshot,
+  hasUnsent,
   maintainPendingSends,
   pending,
   pendingAll,
   queuedCount,
   sameQueuedIntent,
+  wakeNativeSender,
   type QueuedPrompt,
 } from "./offline-queue";
 import { selectSessionCapability, type OmpStoreApi } from "./omp-store";
@@ -40,16 +42,23 @@ import type { WaitingSends } from "./transcript-record";
 import { parseWithdrawnQueue } from "./withdrawn-queue";
 
 /**
- * The one-second ticker asks how sent messages stand: every second only for
+ * The one-second ticker asks how sent messages stand: at first every second for
  * those the computer may not have. The socket tells when there is news of the
  * rest, and a look every this many ticks is in case that got lost. Until then
  * each message was asked for every second until its turn ended, and on Android
  * scheduled a job each time.
  */
 const RECEIPT_CHECK_TICKS = 30;
+/**
+ * A lost answer is made up for within seconds. After this long the message is
+ * still being uploaded or never arrived, which asking every second does not
+ * change: then only every `UNSURE_CHECK_TICKS`. omp taking it is news at once.
+ */
+const UNSURE_FRESH_MS = 8_000;
+const UNSURE_CHECK_TICKS = 5;
 /** The computer writes an outcome down up to a second after it told of the end, so a few ticks ask again. */
 const OUTCOME_TICKS = 3;
-/** An unconfirmed message the computer still does not know after this long is no longer asked for every second. */
+/** An unconfirmed message the computer still does not know after this long waits for news like any other. */
 const UNCONFIRMED_ASK_MS = 60_000;
 
 function isNetworkError(error: unknown): boolean {
@@ -108,6 +117,8 @@ export class DurableSends {
   private hearing: string | null = null;
   private reconcilingReceipts = false;
   private outcomeTicks = 0;
+  /** The opening of a chat whose messages have been asked after. */
+  private askedGeneration = -1;
   private maintainingPendingSends = false;
 
   constructor(options: DurableSendsOptions) {
@@ -201,14 +212,21 @@ export class DurableSends {
     }
   }
 
-  /** Ask the computer how unfinished sends stand; `onlyUnsure`: those it may not have. */
-  async reconcileReceipts(sessionPath?: string, onlyUnsure = false): Promise<void> {
-    const open = pendingAll(this.namespace).filter((entry) => (!sessionPath || entry.sessionPath === sessionPath)
-      && (!onlyUnsure || entry.state === "saved" || entry.state === "dispatching"
-        || entry.state === "uncertain" && Date.now() - entry.updatedAt < UNCONFIRMED_ASK_MS));
+  /** Ask the computer how unfinished sends stand; `unsureAt`, a tick: those it may not have, as far as they are due. */
+  async reconcileReceipts(sessionPath?: string, unsureAt?: number): Promise<void> {
+    const onlyUnsure = unsureAt !== undefined;
+    const isDue = ({ state, updatedAt }: QueuedPrompt) => {
+      const age = Date.now() - updatedAt;
+      return (state === "saved" || state === "dispatching" || state === "uncertain" && age < UNCONFIRMED_ASK_MS)
+        && (age < UNSURE_FRESH_MS || unsureAt! % UNSURE_CHECK_TICKS === 0);
+    };
+    const open = pendingAll(this.namespace).filter((entry) => !entry.editToken
+      && (!sessionPath || entry.sessionPath === sessionPath) && (!onlyUnsure || isDue(entry)));
     if (open.length === 0) return;
+    if (sessionPath && sessionPath === this.chat.path) this.askedGeneration = this.chat.generation;
     if (usesNativeOutbox()) {
-      await this.flushQueue();
+      await wakeNativeSender(open.flatMap((entry) => entry.state === "saved" ? [] : [entry.commandId]), this.namespace);
+      this.syncQueuedCount();
       return;
     }
     if (this.reconcilingReceipts) {
@@ -241,6 +259,11 @@ export class DurableSends {
     } finally {
       this.reconcilingReceipts = false;
     }
+  }
+
+  /** The opened chat's first page is here. Its connection asks as it opens, and once will do. */
+  reconcileOpened(path: string): void {
+    if (this.askedGeneration !== this.chat.generation) void this.reconcileReceipts(path);
   }
 
   /** Stable local intent snapshot; presentation must not infer IDs from transcript text. */
@@ -293,13 +316,12 @@ export class DurableSends {
     if (isDue) this.outcomeTicks -= 1;
     if (tick % RECEIPT_CHECK_TICKS === 0) void this.reconcileReceipts();
     else if (isDue && this.chat.path) void this.reconcileReceipts(this.chat.path);
-    else void this.reconcileReceipts(undefined, true);
+    else void this.reconcileReceipts(undefined, tick);
   }
 
-  /** Send again what was saved and not sent. */
+  /** Send again what was saved and not sent. Android's sender retries by itself, and `checkReceipts` wakes it. */
   flushSaved(): void {
-    if (pendingAll(this.namespace).some((entry) => entry.state === "saved"))
-      void this.flushQueue();
+    if (!usesNativeOutbox() && hasUnsent(this.namespace)) void this.flushQueue();
   }
 
   /**
@@ -395,7 +417,10 @@ export class DurableSends {
         if (cleared) acknowledgeNativeSave(entry, namespace);
       }).catch(() => undefined);
     } else acknowledgeNativeSave(entry, namespace);
-    await this.flushQueue();
+    // Saving it already woke Android's sender. A second wake while that one was
+    // sending had it go through every unfinished message again.
+    if (usesNativeOutbox()) this.syncQueuedCount();
+    else await this.flushQueue();
     const delivered = await getQueued(entry.commandId, namespace);
     track("send", {
       cmd: entry.commandId, stage: delivered?.receipt?.state ?? "waiting", code: delivered?.receipt?.code,

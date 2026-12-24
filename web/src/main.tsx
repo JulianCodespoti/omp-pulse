@@ -3,11 +3,12 @@ import { createRoot } from "react-dom/client";
 import { LucideProvider } from "lucide-react";
 
 import { App } from "./app/App";
+import { sharePins } from "./app/session-format";
 import { DevReviewHost } from "./app/dev/DevReviewHost";
 import { installMotionTokens } from "./app/ui/motion";
 import { retryableLazy } from "./app/ui/retryable-lazy";
 import { ScreenBoundary } from "./app/ui/RecoveryBoundary";
-import { applyAppearance, followSystemFontScale } from "./platform/appearance";
+import { applyAppearance, followSharedAppearance, followSystemFontScale } from "./platform/appearance";
 import { startTelemetry } from "./platform/telemetry";
 import { getOmpLocal, readLocalState } from "./platform/local-mode";
 import { installPressFeedback } from "./platform/press-feedback";
@@ -28,6 +29,7 @@ root.classList.add("dark");
 // paint, so a Larger or Compact setting never flashes Default first.
 applyAppearance();
 followSystemFontScale();
+followSharedAppearance();
 installPressFeedback();
 // One sampled spring for the sheet, menu, selection and bar transitions
 // (--ease-position / --ease-settle), computed once before the first paint.
@@ -45,6 +47,7 @@ syncHidden();
 // is the bundled app with no daemon behind it, and App starts the session
 // controller, service worker and pairing the moment it renders.
 const bridge = getOmpLocal();
+if (bridge) sharePins();
 const firstRun = bridge && readLocalState(bridge)?.mode === "unset" ? bridge : null;
 
 // One icon weight app-wide. Lucide's default 2px stroke read heavy next to

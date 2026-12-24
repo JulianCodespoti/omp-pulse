@@ -245,15 +245,24 @@ route available.
 ## One list for all computers
 
 In the Android app the drawer also holds the chats of the other computers the phone is
-paired with, in the same sections and by the same times, each with the name of its
-computer. A tap makes the app start again on that computer with the chat open
-(`openChatOn`). A page can ask only the computer that served it, so the app asks the
+paired with, in the same sections and by the same times. A tap brings that computer's page
+to the front with the chat open (`openChatOn`,
+[a page for each computer](phone-mode.md#a-page-for-each-computer)). A page can ask only the
+computer that served it, so the app asks the
 others (`bridge/OtherChats.java`, [phone-mode.md](phone-mode.md#other-computers-chats));
 `web/src/app/nav/other-chats.ts` reads what it brought and merges it.
 
+- **A computer is where a chat runs, not a place to be in.** The switcher over the list says
+  whose chats it holds: **All computers**, or one (`nav/list-scope.ts`). One computer's list is
+  the one on its own page, so choosing another computer goes there. Opening a chat never
+  narrows the list, and a list narrowed to another computer opens up again for a chat of this
+  one. A new chat has its own choice of computer, beside the project; what was typed goes along.
+- **The list looks the same on every page.** The computer the phone has known longest goes
+  without a name and the others' chats say theirs, whichever page it is. Pins and looks are
+  shared (`platform/shared.ts`).
 - **A path is a chat of this computer.** Two computers can have a chat at the same path, so
   a row of another one is known by its object (`elsewhere`), never by its path: it is not
-  the open chat, not pinned, and has no actions menu.
+  the open chat, it is pinned if its own page says so (`pinnedOn`), and has no actions menu.
 - **Unread needs the other page's markers.** They are in that origin's storage. Each page
   hands the app those of its newest 50 chats (`keepSeen`), and the app passes them on
   with the chats.
@@ -265,8 +274,9 @@ others (`bridge/OtherChats.java`, [phone-mode.md](phone-mode.md#other-computers-
 - **It costs one small question as the app starts or comes back,** and one about every five
   seconds while the drawer is open. A computer that is off, or refuses the phone, takes its rows with it,
   and the computer row says so.
-- **A phone app from before this** has no `otherChats`. The list is then this computer's
-  alone, as in a browser.
+- **A phone app from before this** has no `otherChats`: the list is this computer's alone, as in
+  a browser. One without `openListOn` starts again to go to another computer, and its switcher
+  has no **All computers** (`keepsPages`).
 
 `verify-one-list.mjs` runs two daemons and goes from one to the other and back.
 
@@ -1133,11 +1143,14 @@ is right as soon as the page shows; polls that already refresh on
 - `/ws/sessions` is closed on hide, and nothing polls for the list. Showing the page
   reads the list once and dials again.
 - The visibility frame goes out on every hide and show, and on every socket (re)open
-  while hidden (the daemon counts a new socket as visible).
-  The daemon stops tailing a session file when only hidden viewers remain and sends
-  one resync when the page reports visible again; a resync that meets a hidden page
-  (that one, or a full queue's) is owed to the visible resume, which runs it through
-  the resync path (coalesced with the cooldown, never dropped).
+  while hidden (the daemon counts a new socket as visible). A page that returns decides
+  first whether it keeps its socket: said on one that it is about to replace, the daemon
+  would bring that one up to date for nobody.
+  The daemon stops tailing a session file when only hidden viewers remain, and stops
+  sending the reply as it grows. When the page reports visible again it sends the lines
+  that were saved meanwhile as `entries` and the reply as `live`; where some of that was
+  lost, one resync. A resync that meets a hidden page is owed to the visible resume,
+  which runs it through the resync path (coalesced with the cooldown, never dropped).
 - The Android native outbox pushes `{"event":"outbox-changed"}` instead of being
   listed every second ([delivery](delivery.md#the-android-native-outbox)); the page
   lists again only while visible. Until a bridge reply carries `changeEvents` (an

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SHELL = fs.readFileSync(
-  path.join(ROOT, 'mobile/android/app/src/main/java/com/omppulse/app/OmpShellActivity.java'),
+  path.join(ROOT, 'mobile/android/app/src/main/java/com/omppulse/app/ShellPage.java'),
   'utf8'
 );
 const CONFIG = fs.readFileSync(

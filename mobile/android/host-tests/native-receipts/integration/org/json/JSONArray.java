@@ -9,6 +9,7 @@ public final class JSONArray {
     public JSONArray put(Object value) { values.add(value == null ? JSONObject.NULL : value); return this; }
     public int length() { return values.size(); }
     public JSONObject getJSONObject(int index) { return (JSONObject)values.get(index); }
+    public String getString(int index) { return (String)values.get(index); }
     public JSONObject optJSONObject(int index) { Object value = values.get(index); return value instanceof JSONObject ? (JSONObject)value : null; }
     @Override public String toString() {
         StringBuilder out = new StringBuilder("[");

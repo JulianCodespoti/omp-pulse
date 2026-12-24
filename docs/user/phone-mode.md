@@ -59,6 +59,10 @@ setup. If you have saved computers, the off screen lists them with **Online** or
 switches automatically. Offline computers remain selectable in case they have
 just become available. **Connect another computer** pairs a new PC.
 
+With two or more, the chat list holds the chats of all of them, and a tap opens a chat
+wherever it runs. The switcher over the list narrows it to one computer. When you start a
+chat, the computer beside the project says where it will run.
+
 ## Keeping it running
 
 The daemon runs in a foreground service, and onboarding asks you to let the app

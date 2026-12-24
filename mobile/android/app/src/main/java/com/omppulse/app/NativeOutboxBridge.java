@@ -10,9 +10,12 @@ import androidx.webkit.JavaScriptReplyProxy;
 import androidx.webkit.WebMessageCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import java.net.URL;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -49,12 +52,12 @@ public final class NativeOutboxBridge {
             updateChangeListener();
         });
     }
-    public static boolean install(Context context, WebView view) {
+    public static boolean install(Context context, WebView view, String pageUrl) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return false;
         Context app = context.getApplicationContext();
         OutboxPageRegistry.Owner<JavaScriptReplyProxy> owner = PAGES.install(view);
         try {
-            URL url = new URL(NativeConfig.appUrl(app));
+            URL url = new URL(pageUrl);
             String origin = url.getProtocol() + "://" + url.getAuthority();
             WebViewCompat.addWebMessageListener(view, "OmpOutbox", Collections.singleton(origin),
                     (WebView webView, WebMessageCompat message, Uri sourceOrigin,
@@ -85,7 +88,7 @@ public final class NativeOutboxBridge {
             JSONObject request = new JSONObject(data);
             id = request.optString("id", "");
             if (!trusted) throw new SecurityException("Untrusted outbox caller");
-            String token = TokenStore.getToken(context);
+            String token = TokenStore.getTokenAt(context, origin);
             if (token == null || token.isEmpty()) throw new SecurityException("Device is not paired");
             String namespace = request.optString("namespace", "");
             if (!NativeOutbox.namespace(token).equals(namespace))
@@ -148,9 +151,13 @@ public final class NativeOutboxBridge {
                 NativeOutbox.clear(context, namespace, origin,
                         request.has("sessionPath") ? request.getString("sessionPath") : null, deadline);
                 return null;
-            case "wake":
-                NativeOutbox.wake();
+            case "wake": {
+                JSONArray named = request.optJSONArray("commandIds");
+                Set<String> commandIds = named == null ? null : new HashSet<>();
+                if (named != null) for (int i = 0; i < named.length(); i++) commandIds.add(named.getString(i));
+                NativeOutbox.wakeFor(commandIds);
                 return null;
+            }
             default:
                 throw new IllegalArgumentException("Unsupported outbox operation");
         }

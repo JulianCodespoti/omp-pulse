@@ -40,6 +40,7 @@ const PROBE_TIMEOUT_MS = 4_000;
 const PROBE_MIN_GAP_MS = 3_000;
 
 let origin: string | null = null;
+let credential = "";
 let lastOkAt: number | null = null;
 // A later socket frame or HTTP reply is stronger evidence than the eventual
 // timeout of an older request. Use a counter: both can land in one millisecond.
@@ -63,9 +64,10 @@ export function subscribeLink(listener: () => void): () => void {
   };
 }
 
-/** The daemon the probe asks. Set by the controller from its own base URL. */
-export function setLinkOrigin(next: string): void {
+/** The daemon the probe asks, and the pairing it asks with. Set by the controller from its own. */
+export function setLinkOrigin(next: string, token: string): void {
   const target = next.replace(/\/$/, "");
+  credential = token;
   if (origin === target) return;
   origin = target;
   ++originRevision;
@@ -117,6 +119,10 @@ export function reportLinkError(error: unknown): void {
  * One short request to find out why the link looks gone. Shared by every
  * caller while one is in flight, and spaced so a flapping socket cannot turn
  * it into a poll. `force` is for a person tapping Retry.
+ *
+ * It carries the pairing's credential like every other request. It used to go
+ * without one, since any answer will do: a tap on the message box after a quiet
+ * minute then had the daemon refuse its own phone (55 times in the day to 2026-12-24).
  */
 export function probeLink(force = false): Promise<LinkKind> {
   if (probing) return probing;
@@ -127,7 +133,9 @@ export function probeLink(force = false): Promise<LinkKind> {
   const started = evidence;
   const request = (async () => {
     try {
-      const response = await fetch(target, { cache: "no-store", signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+      const response = await fetch(target, {
+        cache: "no-store", headers: { Authorization: `Bearer ${credential}` }, signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+      });
       void response.body?.cancel().catch(() => undefined);
       if (started === evidence) reportLinkResponse(response);
     } catch (error) {
