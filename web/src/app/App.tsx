@@ -536,6 +536,7 @@ export function App() {
   // before would otherwise sit on top of the chat, and Back would close it
   // before ever reaching the chat (see back-layer.ts).
   const landOnChat = useCallback((sessionPath: string, notificationKind?: string, notificationId?: string) => {
+    const there = screenRef.current === "chat" && store.getState().sessionPath === sessionPath;
     screenRef.current = "chat";
     setDirectorMode(isDirectorSessionPath(sessionPath));
     // A tap speaks for exactly the notification it was; never the whole chat.
@@ -547,8 +548,7 @@ export function App() {
     // waits out a cold 527 KB parse having already told us exactly where they
     // want to be.
     preloadChat();
-    // Opened already: coming back to it only takes away what lies over it.
-    const there = store.getState().sessionPath === sessionPath;
+    // On screen already: coming back to it only takes away what lies over it.
     if (!there) void controller.openSession(sessionPath);
     resetPanels();
     if (there) arrived();

@@ -8,6 +8,7 @@
 // e2e/browser/verify-one-list.mjs has the rest of what the list does. Exit code = number of failures.
 
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { chatOn, startSecondDaemon } from "../lib/second-daemon.mjs";
 import { until } from "../lib/wait.mjs";
 
@@ -30,7 +31,7 @@ const port = new URL(second.base).port;
 adb("reverse", `tcp:${port}`, `tcp:${port}`);
 const first = { url: APP_URL, token: TOKEN, sessions: SESSIONS, scratch: SCRATCH };
 const other = { ...second, url: `http://localhost:${port}/app/` };
-chatOn(first, "Weekly report", 5);
+const report = chatOn(first, "Weekly report", 5);
 const driver = chatOn(other, "Port the printer driver", 20);
 
 /** The app's page of each computer, by address: a socket into it. Hidden ones answer too. */
@@ -99,6 +100,12 @@ async function tapAcross(to, title) {
   return { drawn: at - tapped, alone: gone - tapped };
 }
 const ROWS = `[...document.querySelectorAll('[data-testid="session-switcher"] [data-testid="session-row"]')].map((row) => (row.dataset.computer ? "elsewhere: " : "") + row.querySelector('[data-testid="session-title"]').textContent)`;
+/** Puts `text` in a field as typing does: React hears it. */
+const type = (field, text) => `(() => {
+  const box = document.querySelector('[data-testid="${field}"]');
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(box, ${JSON.stringify(text)});
+  box.dispatchEvent(new InputEvent("input", { bubbles: true }));
+})()`;
 const openList = () => sees("the open list", `(() => {
   if (document.querySelector('[data-testid="session-switcher"][data-open]')) return true;
   document.querySelector('[data-testid="session-back"], [data-testid="new-session-menu"]')?.click();
@@ -146,8 +153,8 @@ try {
   check("the list is not left open on the page behind", !leftOpen);
 
   // The switcher over the list narrows it. It is not a place to be in.
-  const choose = async (name) => {
-    await evaluate(`document.querySelector('[data-testid="switcher-computer"]').click()`);
+  const choose = async (name, from = "switcher-computer") => {
+    await evaluate(`document.querySelector('[data-testid="${from}"]').click()`);
     await sees("the choices", `(() => {
       const choice = [...document.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent.includes(${JSON.stringify(name)}));
       choice?.click();
@@ -169,6 +176,30 @@ try {
   await tapAcross(other.url, "Port the printer driver");
   check("the pages look the same", await sees("the light page", `!document.documentElement.classList.contains("dark")`, 5_000).then(() => true, () => false));
   await evaluate(`window.OmpLocal.share("appearance", "{}")`);
+
+  // A new chat: what was typed goes along to the computer it is for.
+  await evaluate(`document.querySelector('[data-testid="session-new-chat"]').click()`);
+  await sees("the new chat", `document.querySelector('[data-testid="new-session-input"]') !== null`);
+  await evaluate(type("new-session-input", "Tidy the release notes"));
+  await sees("the text", `document.querySelector('[data-testid="new-session-input"]').value === "Tidy the release notes"`);
+  await choose(`localhost:${new URL(first.url).port}`, "new-session-computer");
+  await pageOf(first.url);
+  await sees("a new chat there with the text", `document.querySelector('[data-testid="new-session-input"]')?.value === "Tidy the release notes"`);
+  await sees("nothing left behind", `document.querySelector('[data-testid="new-session-input"]').value === ""`, 10_000, other.url);
+  check("a new chat takes what was typed to the computer it is for", true);
+  await evaluate(type("new-session-input", ""));
+
+  // Sent, and gone to another computer in the same breath.
+  await openList();
+  await sees("the chats of both", `${ROWS}.length === 2`);
+  await evaluate(`document.querySelector('[data-testid="session-row"]:not([data-computer])').click()`);
+  await sees("the chat", `document.querySelector('[data-testid="composer-input"]') !== null`);
+  await evaluate(type("composer-input", "And the week after?"));
+  await sees("something to send", `document.querySelector('button[aria-label="Send" i]:not(:disabled)') !== null`);
+  await evaluate(`document.querySelector('button[aria-label="Send" i]').click(); window.OmpLocal.openChatOn(${JSON.stringify(other.url)}, ${JSON.stringify(driver)})`);
+  await pageOf(other.url);
+  const heard = await until("the first computer to have the message", () => readFileSync(report, "utf8").includes("And the week after?"), { timeout: 60_000, every: 250 }).then(() => true, () => false);
+  check("a message goes out to the computer it was written for, with another one in front", heard && !readFileSync(driver, "utf8").includes("And the week after?"));
 
   // The system takes the memory back.
   adb("shell", "am", "send-trim-memory", "com.omppulse.app", "RUNNING_CRITICAL");
