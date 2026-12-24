@@ -394,6 +394,16 @@ impl Child {
     fn serves(&self, cwd: &str) -> bool {
         self.cwd == cwd && !self.changed_folder.load(Ordering::SeqCst)
     }
+
+    /// Whether what it says of its commands holds for the chats of `cwd`.
+    /// Director's own agent runs in the home folder, and without the extensions,
+    /// skills and tools that a chat there has.
+    fn speaks_for(&self, cwd: &str) -> bool {
+        self.serves(cwd)
+            && !crate::sessions::jsonl::is_director_session(std::path::Path::new(
+                lock_poisoned(&self.session).as_str(),
+            ))
+    }
 }
 
 /// Busy = stopping or retargeting this child abandons someone's work: a live

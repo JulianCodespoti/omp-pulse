@@ -3,6 +3,7 @@ set -euo pipefail
 # pulse-deploy: put this source tree live on your own daemon.
 #
 #   scripts/deploy/pulse-deploy.sh               whatever differs from what is live
+#   scripts/deploy/pulse-deploy.sh --daemon      the daemon alone: no screen changes
 #   scripts/deploy/pulse-deploy.sh --apk         and the Android app, changed or not
 #   scripts/deploy/pulse-deploy.sh --build-only  build it, put nothing live
 #   scripts/deploy/pulse-deploy.sh --rollback    go back to what the last deploy replaced
@@ -31,9 +32,13 @@ BUILD_ONLY=0
 PHONE=0
 FORCE_APK=0
 ROLLBACK=0
+# The web client and the app stay as they are, whatever this tree has of them: for a
+# change to the daemon while one to the screens waits for somebody's approval.
+DAEMON_ONLY=0
 for arg in "$@"; do
   case "$arg" in
   --apk) FORCE_APK=1 ;;
+  --daemon) DAEMON_ONLY=1 ;;
   --build-only) BUILD_ONLY=1 ;;
   --phone) PHONE=1 ;;
   --rollback) ROLLBACK=1 ;;
@@ -43,6 +48,10 @@ for arg in "$@"; do
     ;;
   esac
 done
+if [ "$DAEMON_ONLY" -eq 1 ] && [ $((FORCE_APK + BUILD_ONLY + PHONE + ROLLBACK)) -gt 0 ]; then
+  echo "--daemon goes with no other flag" >&2
+  exit 2
+fi
 
 STATE="${OMP_PULSE_STATE_DIR:-$HOME/.local/state/omp-pulse}"
 CLIENTS="$STATE/client"
@@ -229,7 +238,7 @@ apk_state() {
     say "due $id $PULSE_URL"
   fi
 }
-if [ "$PHONE" -eq 0 ] && [ "$BUILD_ONLY" -eq 0 ]; then
+if [ "$PHONE" -eq 0 ] && [ "$BUILD_ONLY" -eq 0 ] && [ "$DAEMON_ONLY" -eq 0 ]; then
   (
     apk_state >"$WORK/apk.new" 2>"$WORK/apk.log" || say unknown >"$WORK/apk.new"
     mv -- "$WORK/apk.new" "$WORK/apk"
@@ -281,6 +290,12 @@ ids=$!
 DAEMON_ID="$(scripts/release/release-id.sh daemon)"
 wait "$ids"
 CLIENT_ID="$(cat "$WORK/client-id")"
+if [ "$DAEMON_ONLY" -eq 1 ]; then
+  [ "$CLIENT_ID" = "$LIVE_CLIENT" ] || say "web client   $CLIENT_ID  not put live (--daemon)"
+  CLIENT_ID="$LIVE_CLIENT"
+  # A release carries its client in the daemon, and the next one would not have it.
+  [ -d "$CLIENTS/$CLIENT_ID" ] || fail "the live web client is part of the running daemon; deploy without --daemon once"
+fi
 CHANGED=1
 if [ "$DAEMON_ID $CLIENT_ID" = "$LIVE_DAEMON $LIVE_CLIENT" ]; then CHANGED=0; fi
 
@@ -343,7 +358,7 @@ else
 fi
 
 # ── the Android app, on its own ──────────────────────────────────────────────
-if [ "$PHONE" -eq 0 ]; then
+if [ "$PHONE" -eq 0 ] && [ "$DAEMON_ONLY" -eq 0 ]; then
   await 20 "$WORK/apk" || say "unknown" >"$WORK/apk"
   read -r apk apk_id apk_url <"$WORK/apk" || true
   case "$apk" in

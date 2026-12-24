@@ -164,14 +164,21 @@ ownership decisions.
 never stops a busy child to make room: busy is a live turn, background work omp
 reported after the turn (`prompt_result.sessionSettled:false` until
 `session_settled`), an open dialog or an RPC in flight. With every slot busy,
-`/api/prewarm` does nothing; command catalogues come from a live child in the
-project, the per-cwd cache (also mirrored under the state dir, any age when full) or
-any live child; and slash commands and session RPCs answer 503 `agents_busy` with a
+`/api/prewarm` does nothing, and slash commands and session RPCs answer 503 `agents_busy` with a
 sentence. A prompt is held instead (receipt
 `accepted`/`agents_busy`) and sent, in order per chat, when a slot frees; after an
 hour, or across a daemon restart, it fails as never sent. Holding beats a 503
 because the installed Android outbox re-posts a 5xx every 8 s as "uncertain" and
 fails a 4xx outright.
+
+**Looking starts nothing.** A child starts when somebody sends, taps the message box,
+or runs something, never because a chat is opened. What a chat shows of its project
+(the commands, and the words that have a colour) comes from a live child there or from
+what the last one said, kept per cwd in memory and under the state dir. It holds, at any
+age, until something it was made from changes: omp, its settings, extensions, skills or
+plugins. Every child says it again as it starts (`relearn_commands`), so only a project
+that Pulse knows nothing of is asked, once, with a child that lives for that question.
+Director's own child speaks for no project. `e2e/browser/verify-looking.mjs` counts.
 
 **Reaping.** Idle children are reaped by a 10 s maintenance pass (parked while no
 child exists): 15 min after the

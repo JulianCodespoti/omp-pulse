@@ -1008,6 +1008,26 @@ message. "In use" is the owner's phone over four chats, from the recording; the 
 - The price is an agent (about 350 MB) for a minute after somebody began to write and did
   not send.
 
+### Looking at a chat (2026-12-25)
+
+`verify-looking.mjs`: eight chats of four projects opened from the chat list, twice, with an
+agent having run in one of them in between. Same laptop, beside other work, same web client.
+
+| second look at eight chats | before | after |
+| --- | ---: | ---: |
+| agents started for the chats | 8 | 0 |
+| agents started only to ask something | 4 | 0 |
+| `get_prompt_config`, median | 1,315 ms | 2.5 ms |
+| `get_prompt_config`, slowest | 9,192 ms | 96 ms |
+| memory of the agents left running | 1,611 MB | 0 MB |
+
+- In use, over 53 hours: 116 of 157 agents were started while nothing but `get_prompt_config`
+  waited for one. A message waited for 7 of them. 48 were never sent anything.
+- The first look at a project that Pulse knows nothing of still takes one agent, once.
+- The price is for whoever sends within the time an agent takes to start, who used to find one
+  started by the look. It now starts at the tap on the message box: 3 s before the message at
+  the 5th percentile, 14.5 s at the median. Over the recorded boot times that is 0.1 s a message.
+
 ### Child lifecycle retirement (no new measurement)
 
 The child lifecycle fences described in

@@ -1,5 +1,10 @@
 //! Read-only command and model catalogues cached per project. Runtime command
 //! updates and omp's settings/plugin files invalidate cached commands.
+//!
+//! INVARIANT: looking at a chat starts no agent. What the last agent of a
+//! project said about it answers for the chats that have none; only a project
+//! nothing is known of is asked, once. Every opened chat used to start an agent
+//! to learn which words have a colour: 116 of the 157 agents of two days.
 
 use super::*;
 use crate::metrics;
@@ -44,8 +49,13 @@ struct CachedCatalogue {
 static CATALOGUE: std::sync::LazyLock<Mutex<HashMap<String, CatalogueSlot>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// The extension command that says which words have a colour.
+const PROMPT_CONFIG: &str = "pulse-prompt-config";
+
+/// The commands, and with them the words that have a colour (`magicKeywords`):
+/// both are the project's, and one agent says both.
 fn command_key(cwd: &str) -> String {
-    format!("get_available_commands\u{0}templates-v2\u{0}{cwd}")
+    format!("get_available_commands\u{0}keywords-v3\u{0}{cwd}")
 }
 
 fn model_key(cwd: &str) -> String {
@@ -364,11 +374,13 @@ impl ChildManager {
         fetching(&command_key(cwd)).try_lock_owned().ok()
     }
 
-    /// Ask an agent that has not opened a chat yet.
+    /// Ask an agent that has not opened a chat yet (`binding` is empty), or the
+    /// one of the chat `binding`.
     pub(super) async fn learn_commands(
         &self,
         child: &Arc<Child>,
         cwd: &str,
+        binding: &str,
         _fetching: tokio::sync::OwnedMutexGuard<()>,
     ) {
         let command = "get_available_commands";
@@ -377,17 +389,41 @@ impl ChildManager {
             key: &command_key(cwd),
             inputs: Some(self.command_inputs(cwd)),
         };
+        if cache.lookup(true, now_ms()).is_some() {
+            return;
+        }
         let revision = cache.revision();
         let answer = async {
-            let data = self
-                .rpc_on(child, command, Value::Null, RPC_TIMEOUT)
-                .await?;
-            self.augment_catalogue(child, "", command, data).await
+            let data = if binding.is_empty() {
+                self.rpc_on(child, command, Value::Null, RPC_TIMEOUT).await
+            } else {
+                self.rpc_on_bound(child, binding, command, Value::Null, RPC_TIMEOUT)
+                    .await
+            }?;
+            self.augment_catalogue(child, binding, command, data).await
         };
         match answer.await {
             Ok(answer) => drop(cache.accept(revision, answer)),
-            Err(error) => debug!(cwd, %error, "a new agent did not say its commands"),
+            Err(error) => debug!(cwd, %error, "an agent did not say its commands"),
         }
+    }
+
+    /// The agent of `session` announced its commands, as each does when it
+    /// starts, and what was known of the project is dropped. Have it say them
+    /// now: once it has ended, whoever looks at a chat there would need another
+    /// one started, only to ask.
+    pub async fn relearn_commands(&self, session: &str) {
+        // It announces them while it opens the chat, before it is on a route.
+        self.settle_open(session).await;
+        let Some(child) = self.child(session) else {
+            return;
+        };
+        if !child.speaks_for(&child.cwd) {
+            return;
+        }
+        let asking = fetching(&command_key(&child.cwd)).lock_owned().await;
+        self.learn_commands(&child, &child.cwd, session, asking)
+            .await;
     }
 
     /// Non-spawning lookup of a fresh cached model catalogue for `cwd` (RAM or
@@ -422,9 +458,10 @@ impl ChildManager {
     /// The answer is cached per cwd and command, in memory and on disk.
     ///
     /// On a miss, reuse a live child in this project (even mid-turn), unless
-    /// its model list could predate an external login. Otherwise boot a
-    /// short-lived child if admitted. A full pool can use this project's older
-    /// commands if their inputs match, but not an expired model catalogue.
+    /// its model list could predate an external login. Commands that nobody can
+    /// be asked for are those last heard, as long as their inputs match; an
+    /// expired model catalogue is not used. Only then boot a short-lived child,
+    /// if admitted.
     ///
     /// Returns the response's `data` object as-is; callers pick the field they
     /// need. Only pass commands whose answer is independent of WHICH session
@@ -462,9 +499,9 @@ impl ChildManager {
         let revision = cache.revision();
         // omp's model RPC does not reload the credential pool before listing
         // models. Do not let a running session overwrite a post-login cache.
-        if let Some(child) = self
-            .live_child(|c| c.serves(cwd) && (!models || c.model_inputs_at_spawn == cache.inputs))
-        {
+        if let Some(child) = self.live_child(|c| {
+            c.speaks_for(cwd) && (!models || c.model_inputs_at_spawn == cache.inputs)
+        }) {
             let binding = lock_poisoned(&child.session).clone();
             if models {
                 self.refresh_models(&child, &binding, json!({})).await;
@@ -479,6 +516,13 @@ impl ChildManager {
                 metrics::inc("catalogue_from_live_child");
                 return Ok(cache.accept(revision, answer));
             }
+        }
+        // What the last agent here said holds until something it was made from
+        // changes (`inputs`), however long ago that was. The next agent that
+        // starts in this project says it again.
+        if commands && let Some(known) = cache.lookup(false, now_ms()) {
+            metrics::inc("catalogue_stale_hit");
+            return Ok(known);
         }
         let fetched = match self.try_reserve().await {
             Some(reserved) => {
@@ -507,25 +551,24 @@ impl ChildManager {
             }
             None => None,
         };
-        let failure = match fetched {
+        match fetched {
             Some(Ok(answer)) => {
                 metrics::inc("catalogue_fetched");
-                return Ok(cache.accept(revision, answer));
+                Ok(cache.accept(revision, answer))
             }
-            Some(Err(e)) => e,
-            None => self.busy_error(),
-        };
-        // A historical model list is not confirmed availability: project model
-        // configuration and credentials can change while the pool is full.
-        if models {
-            return Err(failure);
+            Some(Err(error)) => Err(error),
+            None => Err(self.busy_error()),
         }
-        cache.inputs = inputs();
-        if let Some(stale) = cache.lookup(false, now_ms()) {
-            metrics::inc("catalogue_stale_hit");
-            return Ok(stale);
+    }
+
+    /// The words that have a colour in the chats of `cwd`, for one that has no
+    /// agent to say it (`PhoneControl::PromptConfig` asks one that has).
+    pub async fn prompt_config_at_rest(&self, cwd: &str) -> Result<Value, String> {
+        let mut known = self.catalogue_rpc(cwd, "get_available_commands").await?;
+        match known.get_mut("magicKeywords").map(Value::take) {
+            Some(keywords @ Value::Array(_)) => Ok(json!({ "magicKeywords": keywords })),
+            _ => Err("The prompt configuration of this project is not known.".to_string()),
         }
-        Err(failure)
     }
 
     /// Persist roles through omp's own per-project writer. This child cannot
@@ -616,6 +659,16 @@ impl ChildManager {
             )
             .await?;
         merge_prompt_templates(&mut data, templates);
+        // The commands are of use without it, so its failure is not theirs.
+        if extension::catalogue_has_command(&data, PROMPT_CONFIG) {
+            match self
+                .extension_call(child, binding, PROMPT_CONFIG, json!({}), RPC_TIMEOUT)
+                .await
+            {
+                Ok(mut config) => data["magicKeywords"] = config["magicKeywords"].take(),
+                Err(error) => debug!(%error, "an agent did not say its magic keywords"),
+            }
+        }
         Ok(CatalogueAnswer::Complete(data))
     }
 
@@ -649,7 +702,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn model_lookup_refuses_other_projects_and_expired_target_models_when_full() {
+    async fn expired_models_are_refused_and_expired_commands_are_kept() {
         let root = std::env::temp_dir().join(format!(
             "pulse-model-project-{}-{}",
             std::process::id(),
@@ -754,6 +807,28 @@ mod tests {
         .await
         .expect("must not query a stale live child");
         assert_eq!(result.unwrap_err(), manager.busy_error());
+        lock_poisoned(&CATALOGUE).remove(&key);
+
+        // Commands nobody can be asked for are those last heard, however old:
+        // with a free place, looking at a chat after half an hour started an
+        // agent to hear the same again. (Its start would fail here.)
+        lock_poisoned(&manager.children).clear();
+        manager.occupied.store(0, Ordering::SeqCst);
+        let key = command_key(&cwd);
+        Catalogue {
+            dir: &manager.catalogue_dir(),
+            key: &key,
+            inputs: Some(manager.command_inputs(&cwd)),
+        }
+        .store(
+            0,
+            &json!({"commands": [], "magicKeywords": [{"id": "ultrathink"}]}),
+            now_ms().saturating_sub(10 * CATALOGUE_TTL_MS),
+        );
+        assert_eq!(
+            manager.prompt_config_at_rest(&cwd).await.unwrap(),
+            json!({"magicKeywords": [{"id": "ultrathink"}]})
+        );
         lock_poisoned(&CATALOGUE).remove(&key);
         let _ = std::fs::remove_dir_all(root);
     }
