@@ -442,7 +442,7 @@ export function judge(frames) {
     if (lag > STILL_PX && settled > ARRIVE_MS) { report("end", c, lag, `${Math.round(settled)} ms after the last growth the end is still ${Math.round(lag)} px away`, i); grewAt = now; }
     // What arrives while the view is still on its way there makes the same journey longer.
     else if (lag > STILL_PX && !c.streaming && !p.streaming && !latest && now - Math.max(lifted, streamed, behind > Math.max(lifted, streamed) ? -1e9 : grewAt) > ARRIVE_MS) report("end", c, lag, `nothing is streaming and the end is ${Math.round(lag)} px away`, i);
-    else if (lag < -vacant - UNDER_PX && p.end - p.ch < -vacant - UNDER_PX && c.top > 0 && now - lifted > ARRIVE_MS) report("end", c, lag, `${Math.round(-lag)} px of nothing below the end`, i);
+    else if (lag < -vacant - UNDER_PX && p.end - p.ch < -vacant - UNDER_PX && c.top >= 2 && now - lifted > ARRIVE_MS) report("end", c, lag, `${Math.round(-lag)} px of nothing below the end`, i);
   }
   return broken;
 }

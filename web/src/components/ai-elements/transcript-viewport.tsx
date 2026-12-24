@@ -14,7 +14,7 @@ import { prefersReducedMotion } from "@/platform/appearance";
 import { tally, telemetryOn, track } from "@/platform/telemetry";
 
 import {
-  addressOf, blockAt, blockAtAddress, draw, drawOnScreen, findAgain, layoutScale, letGo, nearerThan, offsetOf, ROW, scrollsItself, takeBearings, type Address, type Bearings, type Drawn, type Mark,
+  addressOf, blockAt, blockAtAddress, draw, drawLanded, drawOnScreen, findAgain, layoutScale, letGo, nearerThan, offsetOf, ROW, rowOf, scrollsItself, takeBearings, type Address, type Bearings, type Drawn, type Mark,
 } from "./scroll-anchor";
 
 /**
@@ -189,6 +189,12 @@ interface Asked extends HoldOptions {
   end: number | null;
 }
 
+/** Where an element started in the content when that was last looked at. */
+interface Spot {
+  readonly node: Element;
+  readonly at: number;
+}
+
 /** The way back to a saved place. */
 interface Return {
   readonly place: ReadingPlace;
@@ -310,6 +316,7 @@ class ViewportEngine {
   private travelling = false;
   /** `undefined` = unspecified (growth glides); `false` = idle, so growth is a late image or an older page and never glides. */
   streaming: boolean | undefined = undefined;
+  earlier = false;
 
   // What the last frame left behind.
   private top = 0;
@@ -317,13 +324,16 @@ class ViewportEngine {
   private known = 0;
   /** How much of what it has moved since the last frame was the browser holding on to the anchor (`listenTo`). */
   private carried = 0;
-  /** Where the anchor started in the content when the position was last asked for. */
-  private spot: { readonly node: Element; readonly at: number } | null = null;
+  /** Where what the browser holds on to started in the content when the position was last asked for. */
+  private spot: Spot | null = null;
+  /** And the row under it, if that is on the screen. */
+  private below: Spot | null = null;
   /** How far the reader last scrolled in one frame, and when. */
   private pace = 0;
   private pacedAt = -Infinity;
   /** The way down from the content to the anchor, as the browser was told it. */
   private kept: readonly Element[] = [];
+  private under: Element | null = null;
   /** Rows the browser would have skipped, until they are far away. */
   private readonly drawn: Drawn = new Map();
   private width = 0;
@@ -602,7 +612,7 @@ class ViewportEngine {
 
   private anchorTo(node: Element, offset: number, asked: Asked | null, goal = offset, height = node.getBoundingClientRect().height): void {
     if (this.content) this.anchor = { node, offset, goal, height, asked, bearings: takeBearings(node, this.content), nearer: null };
-    this.keep(node);
+    this.keep(node, this.under);
     // Drawing the row it is in, just now, can have moved what the browser held on to until here.
     const el = this.scrollRef.current;
     if (el) this.listenTo(el, "browser");
@@ -631,16 +641,25 @@ class ViewportEngine {
    * Its row is no longer left to `content-visibility: auto`. While the browser skips a row, as it does until that is near, it
    * finds nothing in it to hold on to but the row, and stays with that: what then changed above the text in the same row moved
    * the text. Chromium also reports a jump that nobody sees when what it holds on to is in a row that clips its contents.
+   *
+   * `under` is what it turns to when the whole row of `node` goes in one go. An older page that brings more of a turn's steps
+   * has the group they are in drawn afresh, and the page can be laid out before anybody hears of that.
    */
-  private keep(node: Element | null): void {
+  private keep(node: Element | null, under: Element | null = null): void {
     const { content } = this;
-    if (!ANCHORS || !content || this.kept[this.kept.length - 1] === node) return;
+    if (!ANCHORS || !content) return;
+    if (this.under !== under) {
+      if (this.under && !this.kept.includes(this.under)) this.under.removeAttribute(KEPT);
+      under?.setAttribute(KEPT, "under");
+      this.under = under;
+    }
+    if (this.kept[this.kept.length - 1] === node) return;
     const way: Element[] = [];
     for (let at = node; at && at !== content; at = at.parentElement) way.push(at);
     way.reverse();
     if (this.scrollRef.current) letGo(this.drawn, this.scrollRef.current);
     if (node) draw(node, content, this.drawn);
-    for (const old of this.kept) if (!way.includes(old)) old.removeAttribute(KEPT);
+    for (const old of this.kept) if (!way.includes(old) && old !== under) old.removeAttribute(KEPT);
     for (const step of way) step.setAttribute(KEPT, "");
     this.kept = way;
   }
@@ -661,10 +680,10 @@ class ViewportEngine {
     const at = el.scrollTop;
     if (!ANCHORS) return at;
     const by = at - this.known;
-    const node = this.anchor?.node;
-    const spot = node?.isConnected ? { node, at: offsetOf(node, el) + at } : null;
-    const pushed = spot && spot.node === this.spot?.node ? spot.at - this.spot.at : 0;
-    this.spot = spot;
+    const { spot } = this;
+    const pushed = spot?.node.isConnected ? offsetOf(spot.node, el) + at - spot.at : 0;
+    const held = this.kept[this.kept.length - 1];
+    this.spot = held?.isConnected ? { node: held, at: offsetOf(held, el) + at } : null;
     this.known = at;
     if (by === 0) return at;
     if (who === "browser") this.carried += by;
@@ -673,13 +692,21 @@ class ViewportEngine {
       const pace = now - this.pacedAt < 100 ? this.pace : 0;
       const from = at - by;
       // As far as the scroll area goes, which grew or shrank in the same layout.
-      const held = pushed > 0 ? Math.min(pushed, Math.max(0, el.scrollHeight - el.clientHeight - from)) : Math.max(pushed, -from);
-      const carried = Math.abs(by - held - pace) < Math.abs(by - pace) + USUALLY_HOLDS_PX ? held : 0;
+      const share = pushed > 0 ? Math.min(pushed, Math.max(0, el.scrollHeight - el.clientHeight - from)) : Math.max(pushed, -from);
+      const carried = Math.abs(by - share - pace) < Math.abs(by - pace) + USUALLY_HOLDS_PX ? share : 0;
       this.carried += carried;
       this.pace = by - carried;
       this.pacedAt = now;
     }
     return at;
+  }
+
+  /**
+   * The highest position the view stays at. At the very top the browser holds on to nothing, and that is where a fling ends when
+   * it is faster than the next older page: the page pushed the text away, 252 to 3,046 px, and the view went after it.
+   */
+  private get highest(): number {
+    return ANCHORS && this.earlier ? 1 : 0;
   }
 
   /** How far the reader has scrolled since the last frame. */
@@ -823,11 +850,11 @@ class ViewportEngine {
       // Near the top of what is loaded there may be too little above it to bring it down to where it was. An older page is on
       // its way.
       if (returning && this.back) this.back.there = still > -1;
-      if (still < 0) {
+      if (still < this.highest) {
         // Too near the top for that much. What is missing is not made up for later: a tapped fold went on sinking.
-        anchor.offset += still;
-        anchor.goal += still;
-        still = 0;
+        anchor.offset += still - this.highest;
+        anchor.goal += still - this.highest;
+        still = this.highest;
       }
       // How far the text had been pushed before it was put back.
       const pushed = taller === 0 && !turned ? Math.abs(still - scrolled) : 0;
@@ -875,8 +902,13 @@ class ViewportEngine {
     this.end = end;
     this.left = end - height - this.top;
     this.look(content, box.top + height * READING_LINE * scale, changed);
-    this.keep(this.anchor?.node ?? null);
-    this.spot = this.anchor && ANCHORS ? { node: this.anchor.node, at: offsetOf(this.anchor.node, el) + this.top } : null;
+    if (ANCHORS) {
+      const at = (node: Element) => ({ node, at: offsetOf(node, el) + this.top });
+      const under = this.anchor && rowOf(this.anchor.node, content).nextElementSibling;
+      this.spot = this.anchor && at(this.anchor.node);
+      this.below = under && offsetOf(under, el) < height ? at(under) : null;
+      this.keep(this.anchor?.node ?? null, this.below?.node ?? null);
+    }
     if (!arrived) {
       this.nextFrame();
     } else {
@@ -990,7 +1022,7 @@ class ViewportEngine {
   /** Where the view should be, given where it would be if it stayed. */
   private destination(still: number, end: number, height: number): number {
     const { anchor } = this;
-    const bottom = Math.max(0, end - height);
+    const bottom = Math.max(this.highest, end - height);
     if (Math.abs(end - height - still - this.left) >= 1) this.resting = false;
     if (this.held && anchor) return still;
     const rest = anchor ? Math.max(0, still + anchor.offset - anchor.goal) : still;
@@ -1007,7 +1039,8 @@ class ViewportEngine {
       if (this.resting) return still;
       // Blank room fills before the view moves on. Closing it would pull the conversation down. What a short chat leaves of the
       // screen is none: kept free while older rows came in above, it passed for text, and the chat was shown half empty.
-      return this.left < -1 && this.top > 0 ? Math.max(bottom, still) : bottom;
+      // A pixel down is the top too (`highest`).
+      return this.left < -1 && this.top >= 2 ? Math.max(bottom, still) : bottom;
     }
     // With nothing left of what was on the screen, not even a finger holds the view past the end.
     if (!anchor || (asked && !asked.room)) return Math.min(rest, Math.max(anchor ? still : 0, bottom));
@@ -1263,11 +1296,23 @@ class ViewportEngine {
       this.relook = true;
       this.goBack();
       if (this.content && this.anchor && !this.anchor.node.isConnected) this.refind(this.content, this.anchor);
+      this.steady(records);
     }
     // Text on its own as well: a reply getting a line longer in the frame in which something above it got a line shorter
     // leaves the content the size it was, and the observer has nothing to report.
     this.arm();
   };
+
+  /** Rows have come in or were drawn afresh: has the coming layout move as little as it can. */
+  private steady(records: readonly MutationRecord[]): void {
+    const el = this.scrollRef.current;
+    const { content, anchor, spot, below } = this;
+    if (!ANCHORS || !el || !content || !anchor?.node.isConnected) return;
+    const landed = new Set<Node>();
+    for (const { target, addedNodes } of records) if (target === content) for (const node of addedNodes) landed.add(node);
+    if (landed.size > 0) drawLanded(rowOf(anchor.node, content), landed, content, this.drawn, 2 * this.height);
+    if (spot && !spot.node.isConnected && below?.node.isConnected) this.spot = below;
+  }
 
   private detach(): void {
     this.listeners?.abort();
@@ -1286,6 +1331,7 @@ class ViewportEngine {
     this.keep(null);
     this.anchor = null;
     this.spot = null;
+    this.below = null;
     this.back = null;
     this.relook = false;
     this.finger = false;
@@ -1307,12 +1353,15 @@ const ViewportContext = createContext<TranscriptViewport | null>(null);
 export type TranscriptViewportRootProps = ComponentProps<"div"> & {
   /** Whether a live assistant turn is currently streaming tokens (`false` pins non-streaming layout shifts in 0 frames). */
   streaming?: boolean;
+  /** Whether older messages are still to come in above the first one. */
+  earlier?: boolean;
 };
 
 /** The transcript's root: owns the viewport and provides it to everything inside. */
-export function TranscriptViewportRoot({ children, onClickCapture, onTouchStartCapture, streaming, ...props }: TranscriptViewportRootProps) {
+export function TranscriptViewportRoot({ children, onClickCapture, onTouchStartCapture, streaming, earlier = false, ...props }: TranscriptViewportRootProps) {
   const [engine] = useState(() => new ViewportEngine());
   engine.streaming = streaming;
+  engine.earlier = earlier;
   const snapshot = useSyncExternalStore(engine.subscribe, engine.getSnapshot, engine.getSnapshot);
   const viewport = useMemo<TranscriptViewport>(
     () => ({

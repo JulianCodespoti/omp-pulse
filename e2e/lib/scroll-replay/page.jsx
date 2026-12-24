@@ -359,7 +359,7 @@ function Chat() {
   }), [timeline, folds, toggle]);
   return (
     <main className="relative flex h-[calc(100dvh-var(--kb,0px))] flex-col overflow-hidden bg-background">
-      {s.visit === null ? null : <Conversation key={s.visit} streaming={s.streaming} className="relative min-h-0 flex-1">
+      {s.visit === null ? null : <Conversation key={s.visit} streaming={s.streaming} earlier={s.hasEarlier} className="relative min-h-0 flex-1">
         <ReadingPosition controller={controller} target={target} drawn={drawn} sessionPath={s.sessionPath} rowsReady={s.ready} plainRows={0} hasEarlier={s.hasEarlier} revealed={shown} onReveal={onReveal}>
           <ConversationContent
             className="mx-auto flex w-full max-w-[48rem] flex-col justify-start pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[calc(env(safe-area-inset-top)+4.5rem)] relative pb-[calc(var(--composer-height,7rem)+1rem)]"
@@ -407,14 +407,17 @@ const note = (text) => { since.notes.push(text); };
 let holding = null;
 function holds() {
   const at = (node) => node.getBoundingClientRect().top - watched.getBoundingClientRect().top + nativeTop(watched);
-  const went = holding?.node.isConnected ? at(holding.node) - holding.at : 0;
-  const node = [...watched.querySelectorAll("[data-kept]")].at(-1);
-  holding = node ? { node, at: at(node) } : null;
+  // The row under it, when the block itself has gone.
+  const still = holding?.find(({ node }) => node.isConnected);
+  const went = still ? at(still.node) - still.at : 0;
+  holding = [[...watched.querySelectorAll('[data-kept=""]')].at(-1), watched.querySelector('[data-kept="under"]')].flatMap((node) => (node ? [{ node, at: at(node) }] : []));
   return went;
 }
 /** How far the finger last went in a frame, and when. A phone skips one now and then, which is not a finger at rest. */
 let pace = 0;
 let pacedAt = -Infinity;
+/** Whether anybody has touched the chat on this visit. */
+let touched = false;
 /** The finger on the text, and how far the page is held to have gone with it. Null when it can't go with it all the way. */
 let drag = null;
 
@@ -426,6 +429,7 @@ function watch(el) {
   holding = null;
   pace = 0;
   drag = null;
+  touched = false;
   if (!el) return;
   known = nativeTop(el);
   // Counted at the element: nothing that writes a position can go around it.
@@ -438,6 +442,8 @@ function watch(el) {
       const after = nativeTop(this);
       // A position the browser moved by itself (a clamp) between the last look and this write is not the write's.
       since.writes.push([round(before), round(after)]);
+      // The view does not stay at the very top while older rows are to come. A finger that pulls there gets that pixel back.
+      if (before === 0 && after < 2) since.reader += after;
       known = after;
     },
   });
@@ -473,7 +479,7 @@ function byReader() {
   const from = known + clamped;
   const held = pushed > 0 ? Math.min(pushed, Math.max(0, watched.scrollHeight - watched.clientHeight - from)) : Math.max(pushed, -from);
   const expected = performance.now() - pacedAt < 100 ? pace : 0;
-  const share = Math.abs(by - held - expected) < Math.abs(by - expected) + 60 ? held : 0;
+  const share = !touched ? by : Math.abs(by - held - expected) < Math.abs(by - expected) + 60 ? held : 0;
   since.held += share;
   since.reader += pace = by - share;
   pacedAt = performance.now();
@@ -492,6 +498,7 @@ window.addEventListener("touchstart", (event) => {
   byReader();
   // One on the composer or a button holds no text.
   if (!watched?.contains(event.target)) return note("the finger lands beside the transcript");
+  touched = true;
   const onText = (touches) => [...touches].filter(({ target }) => watched?.contains(target));
   fingers = onText(event.touches).length;
   // What was painted there. The event's own target is what is there now: the page can have changed since, and not been put right yet.

@@ -16,6 +16,7 @@ import type { QueuedPrompt } from "@/runtime/offline-queue";
 import { isPendingIntent } from "@/runtime/browser-pending-presentation";
 import { advisorNotes, slotOf, type UiMessage } from "@/domain/messages";
 import { turnStoppedByUser } from "@/domain/failed-turn";
+import { REPLY_COLLAPSE } from "@/domain/row-height";
 import { classifyTurnError, providerErrorSummary, type TurnErrorView } from "@/domain/turn-errors";
 import { localPendingActions, pendingIntentActions } from "@/runtime/browser-pending-actions";
 import type { CommandReceipt } from "@/runtime/api-types";
@@ -50,7 +51,6 @@ import { usePluginKey } from "../plugins/use-plugin-host";
 // parsed text (500 turns × 15k = 7.5 MB, not 500 × 60k); the six-line crop is
 // CSS only, leaving normal replies selectable and full-reply copy untouched.
 const CLAMP = 15000;
-const REPLY_COLLAPSE = 1500;
 
 function truncateOnLineBoundary(text: string, limit: number): string {
   if (text.length <= limit) return text;

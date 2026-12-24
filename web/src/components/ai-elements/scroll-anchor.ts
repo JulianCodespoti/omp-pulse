@@ -45,7 +45,7 @@ function rowById(content: Element, id: string): Element | null {
 }
 
 /** The child of the content element that `node` is in. */
-function rowOf(node: Element, content: Element): Element {
+export function rowOf(node: Element, content: Element): Element {
   let row = node;
   while (row.parentElement && row.parentElement !== content) row = row.parentElement;
   return row;
@@ -95,7 +95,22 @@ export function draw(node: Element, content: Element, drawn: Drawn): boolean {
 }
 
 /**
- * Leaves what is two screens away to the browser again, which skips it. Not on the screen: `auto` begins skipped, and what
+ * Has the nearest of the rows that have just come in above `row` drawn, for `reach` pixels up. The browser would first stand
+ * them in at a guessed height, and draw those near the screen a frame later: everything above the text moved once more then.
+ * To be asked before the page is laid out, so how tall they are is what they are guessed to be.
+ */
+export function drawLanded(row: Element, landed: ReadonlySet<Node>, content: Element, drawn: Drawn, reach: number): void {
+  for (let at = row.previousElementSibling; at && reach > 0; at = at.previousElementSibling) {
+    if (!landed.has(at)) continue;
+    const box = at.matches(MESSAGE) ? at : at.querySelector(MESSAGE);
+    const text = box?.firstElementChild;
+    if (text) draw(text, content, drawn);
+    reach -= box instanceof HTMLElement && Number.parseFloat(/[\d.]+(?=px)/.exec(box.style.containIntrinsicSize)?.[0] ?? "") || 36;
+  }
+}
+
+/**
+ * Leaves what is four screens away to the browser again, which skips it. Not on the screen: `auto` begins skipped, and what
  * is on the screen would be blank for a frame. Its height stays, because the browser remembers the one it has had.
  */
 export function letGo(drawn: Drawn, scroller: Element): void {
@@ -103,7 +118,7 @@ export function letGo(drawn: Drawn, scroller: Element): void {
   if (height === 0) return;
   for (const [element, was] of drawn) {
     const box = element.getBoundingClientRect();
-    if (element.isConnected && box.bottom > top - 2 * height && box.top < bottom + 2 * height) continue;
+    if (element.isConnected && box.bottom > top - 4 * height && box.top < bottom + 4 * height) continue;
     element.style.contentVisibility = was;
     drawn.delete(element);
   }

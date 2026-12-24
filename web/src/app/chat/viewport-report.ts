@@ -26,7 +26,7 @@ export function useViewportReport(
       const fromTop = el.scrollTop + el.clientHeight;
       const overflows = el.scrollHeight > el.clientHeight + 48;
       controller.setAtBottom(
-        overflows ? fromTop >= el.scrollHeight - 48 : el.scrollTop > 0,
+        overflows ? fromTop >= el.scrollHeight - 48 : el.scrollTop >= 2,
         // Lower half of what is held: the oldest end is the far one.
         overflows ? fromTop - el.clientHeight / 2 >= el.scrollHeight / 2 : false,
       );
