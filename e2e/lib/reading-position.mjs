@@ -84,6 +84,8 @@ const REPORTED = [
     schedule: { open: { ...plain, seed: 21 }, finger: [up(100, 400), up(700, 300)], app: [{ at: 1500, do: "leave", rows: 2, away: 120, kept: false }] } },
   { name: "a notification for the open chat shows its newest message, not where the reader had once come back to", happened: has("opened on top of itself"),
     schedule: { open: { ...plain, seed: 21 }, finger: [up(100, 400), { at: 1700, do: "latest" }], app: [{ at: 800, do: "leave", rows: 0, away: 120, kept: true }, { at: 2900, do: "reopen" }] } },
+  { name: "a fling that has gone on behind another app shows the text it comes down at in the first frame", happened: (frames) => frames.some((f) => Math.abs(f.reader) > 2000),
+    schedule: { phone: 2, open: { ...plain, seed: 40187, rows: 132, held: 35, page: 40, cap: 40 }, finger: [{ at: 142, do: "fling", y: 290, dy: 326, ms: 55 }, { at: 504, do: "fling", y: 490, dy: 375, ms: 100 }], app: [{ at: 720, do: "background", ms: 620 }] } },
   // Folded, the steps of the first page just fill the screen. Most of the time that was all there was, until the first touch: how
   // tall they were was asked before the browser had laid them out.
   ...PHONES.map((_, phone) => ({ name: `a chat of long turns opens with the page above it, before anybody touches it (phone ${phone + 1})`, happened: (frames) => filledByItself(frames) && lineTapped(frames),

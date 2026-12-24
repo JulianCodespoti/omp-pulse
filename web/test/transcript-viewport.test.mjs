@@ -217,6 +217,16 @@ test('an older page that arrives in the very frame the reader jumps to the top l
   assert.equal(f.at('e0.0'), 0);
 });
 
+test('a fling that comes down among rows that were never drawn has them drawn in that frame', async t => {
+  // It had gone on behind another app, and the whole screen was blank for a frame on the way back.
+  const f = await open(t, { rows: rows(0, 20) });
+  for (let i = 0; i < 15; i++) f.leaveOut(`e${i}`, 80);
+  await f.layout.frame();
+  await f.layout.scrollTo(400);
+  assert.equal(f.at('e5.0'), 0, 'the topmost one stays where it is as the others get their height');
+  assert.deepEqual(['e4', 'e5', 'e6', 'e7', 'e8'].map(id => f.block(`${id}.0`).checkVisibility()), [false, true, true, true, false], 'the ones on the screen, and no more');
+});
+
 test('a reply above the one being read that is replaced by its saved copy moves nothing, not even within the frame', async t => {
   const f = await open(t, { rows: rows(0, 20) });
   await f.layout.scrollTo(1900);
@@ -962,6 +972,16 @@ test('the recording tells a correction nobody saw from text that was painted out
   await f.layout.hitTest();
   await f.layout.scrollTo(f.layout.top + 120);
   assert.deepEqual(seen(), ['scroll.fix 60'], 'what was only laid out was not seen, and the finger moved the text since');
+});
+
+test('the recording does not count text that was off the screen before it moved, and is so after', async t => {
+  const f = await open(t, { recording: true, rows: rows(0, 20) });
+  for (let i = 0; i < 15; i++) f.leaveOut(`e${i}`, 80);
+  await f.layout.frame();
+  f.w.fixture.takeRows();
+  await f.layout.scrollTo(400);
+  await f.layout.frame();
+  assert.deepEqual([...f.w.fixture.takeRows().rows].filter(row => row.k === 'scroll.seen').map(row => row.px), [], 'rows that were drawn on the way pushed it');
 });
 
 test('the recording says so when it is the view that goes somewhere else, or everything on the screen has gone', async t => {

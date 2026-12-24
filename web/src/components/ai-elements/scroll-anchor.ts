@@ -143,11 +143,11 @@ function rowAt(content: Element, y: number): Element | null {
 }
 
 /**
- * Has the rows drawn that will be on the screen once it has moved on by `shift`. From the top down, because a row
+ * Has the rows on the screen drawn, or those that will be once it has moved on by `shift`. From the top down, because a row
  * that turns out shorter than its guess brings up more of them. Returns whether there were any that the browser would have left
  * out of this frame.
  */
-export function drawOnScreen(content: Element, shift: number): boolean {
+export function drawOnScreen(content: Element, shift = 0): boolean {
   const { children } = content;
   const { top, bottom } = (content.parentElement ?? content).getBoundingClientRect();
   let changed = false;

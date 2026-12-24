@@ -211,10 +211,7 @@ export function judge(frames) {
     if (!c.blocks.length) {
       // Shown before anything has arrived: a slow computer, not a view that went somewhere empty.
       if (c.rows === 0) continue;
-      // The frame in which a jump the reader made lands among rows that were never drawn: they are on their way there, and
-      // one frame is gone before it is seen.
-      const jumping = (asked || latest) && p.blocks.length > 0;
-      if (room && p.shown && !c.drawn && !jumping) report("blank", c, 0, "there is no text on the screen", i);
+      if (room && p.shown && !c.drawn) report("blank", c, 0, "there is no text on the screen", i);
       continue;
     }
     if (!arrivedOnce) {

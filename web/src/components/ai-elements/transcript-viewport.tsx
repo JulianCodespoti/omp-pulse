@@ -765,6 +765,10 @@ class ViewportEngine {
     this.settling = false;
     this.sayWhere();
     if (telemetryOn()) this.witness(el, content, by, meant || this.following, scale);
+    // A fling that had gone on behind another app came down 4,400 px further up on the way back, among rows that were never
+    // drawn. The browser sees where it is now in the next frame, and until then the whole screen was blank. A step of less than
+    // half a screen stays within what every browser draws ahead.
+    if ((moves || changed || Math.abs(by) * 2 > height) && drawOnScreen(content)) this.settle();
   };
 
   /** Whether the view is at the place it was to come back to: once that is on the page, and each time it changes. */
@@ -807,6 +811,11 @@ class ViewportEngine {
       if (!seen.rootBounds || seen.boundingClientRect.height === 0) return;
       this.sight = now;
       const px = (seen.boundingClientRect.top - seen.rootBounds.top) / scale - waiting.offset - found.below;
+      // Flung off the screen in one frame. Rows that were drawn on the way to where the reader is now have pushed it about, and
+      // nobody saw that.
+      const { height } = seen.boundingClientRect;
+      const off = (top: number): boolean => top + height / scale <= 0 || top >= this.height;
+      if (off(waiting.offset + found.below) && off(waiting.offset + found.below + px)) return;
       if (Math.abs(px) >= 2) track("scroll.seen", { px: Math.round(px), finger });
     };
     const observer = new IntersectionObserver(report, { root: el });

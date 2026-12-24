@@ -1155,7 +1155,8 @@ What a page does to the position is nobody's business but `settle`'s.
   again a frame later. A page that let go of the rows above left the screen blank for
   that frame. So the rows that will be around the anchor are drawn first (`drawAround`),
   and only then is anything measured: a row that is left out squeezes what is in it into
-  the height it had.
+  the height it had. A view that has gone somewhere else, as with a fling that lands far
+  off, has the rows there drawn and settles again.
   Rows that arrived as the newest stay laid out: giving them
   `content-visibility: auto` later blanked the one being read for a frame.
 - **Dates and footers are never the anchor.** They come and go with the rows
