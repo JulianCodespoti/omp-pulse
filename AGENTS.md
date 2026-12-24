@@ -28,18 +28,29 @@ text deltas. Why three, and how they meet:
 `scripts/ci.sh` is the gate. Hosted CI (`.github/workflows/ci.yml`) runs it on
 Linux for every push to main and every PR, as parallel jobs (`--group web`,
 `--group rust`, and `--group browser` in four shards), plus `cargo test` on real
-macOS and Windows. Run it before every commit; to add a check, add it to `ci.sh` inside
-the group it belongs to.
+macOS and Windows. To add a check, add it to its list of steps,
+`scripts/test/gate.mjs`, inside the group it belongs to.
+
+**After an edit: `scripts/ci.sh --quick`**, about 25 seconds: types, lint, and the unit
+tests and browser suites that say the most about what you changed. **Before a commit:
+`scripts/ci.sh --changed`**, every check that the change can reach: seconds for a screen
+of its own, two or three minutes for code that every chat runs. Both leave out what would
+only pass again, because the functions that each test runs are recorded when it passes. So
+do not pick suites by hand, and do not run a whole tier to be sure. Hosted CI runs
+everything on the pull request. If that fails where `--changed` passed, the records have
+a hole: fix it (`scripts/test/`, `e2e/lib/affected.mjs`), not only the test.
 
 ```sh
+scripts/ci.sh --quick     # while you work
+scripts/ci.sh --changed   # before a commit; the first run on a machine runs everything
 scripts/ci.sh          # web client (public/app), docs match the code, web typecheck,
                        # web unit tests, extension and tooling tests, deploy scripts,
                        # Android host-JVM tests, phone harness tests, e2e helper tests,
                        # cargo fmt --check, cargo clippy -D warnings, cargo build --release,
-                       # cargo test --release, windows cross-check, windows zero warnings,
+                       # cargo test, windows cross-check, windows zero warnings,
                        # e2e: daemon, fresh-machine acceptance
 scripts/ci.sh --group web|rust   # one half: the non-cargo steps, or the cargo ones
-scripts/ci.sh --group browser    # every browser suite (~16 min); hosted CI runs it on every PR
+scripts/ci.sh --group browser    # every browser suite; hosted CI runs it on every PR
 scripts/ci.sh --full   # adds musl static build, Android unit tests, e2e: omp, e2e: browser,
                        # e2e: android
 ```
@@ -58,7 +69,7 @@ Check both targets after touching platform-gated code.
 
 ## Changing the web client: the fast loop
 
-A UI change should cost the edit plus a few minutes of checks. In order:
+A UI change should cost the edit plus well under a minute of checks. In order:
 
 1. **Look at it** with the state camera, not a hand-driven browser:
    `node scripts/ui/states/capture.mjs --serve --vite` keeps a throwaway
@@ -68,16 +79,10 @@ A UI change should cost the edit plus a few minutes of checks. In order:
    `scripts/ui/states/recipes.mjs`. Do not drive a shared desktop browser for
    this: a backgrounded tab renders no frames, so screenshots show stale
    state and timing-based checks lie. [Details](docs/contributing/ui-review.md).
-2. **Check it**: `cd web && npx tsc --noEmit -p . && npm test` (about a
-   minute), then `scripts/ci.sh --group web`. The full gate runs before the
-   commit.
-3. **Browser suites only where the change reaches**: grep the `data-testid`s
-   you touched under `e2e/browser/` and run those suites with `e2e/run.sh
-   <suite>`. The whole tier (`e2e/run.sh browser`, ~16 min) is for changes to
-   navigation, the transcript or the composer, and before merging. Rebuild
-   first (`public/app` then `cargo build --release`): suites serve the
-   embedded client.
-4. **On the phone**: `scripts/android/install-phone.sh` builds the signed APK
+2. **Check it**: `scripts/ci.sh --quick`. While you work on one thing,
+   `npm test -- <name>` in `web/` and `e2e/run.sh <suite>` run single tests;
+   nothing has to be built first.
+3. **On the phone**: `scripts/android/install-phone.sh` builds the signed APK
    in stage order, installs it over adb and checks the phone serves the new
    web client.
 
@@ -101,8 +106,8 @@ is how a scan ended up on a route that only half-worked.
 `include_dir!` bakes `public/app` into the binary when cargo compiles, and cargo
 cannot see that on its own. `build.rs` declares it and refuses to build when
 `public/app/index.html` is missing (a binary without it 404s `/app/` while looking
-healthy). `cargo build --release`, and every suite that serves the embedded client,
-therefore needs `public/app` built first. Any new directory embedded at compile time
+healthy). `cargo build --release` therefore needs `public/app` built first. The suites
+do not: they run the parts that a deploy ships. Any new directory embedded at compile time
 MUST be declared in `build.rs`. The web build command is in
 [CONTRIBUTING.md](CONTRIBUTING.md#web-client-reactvite); `npm run build` writes
 `web/dist`, which nothing embeds.
@@ -176,8 +181,10 @@ in `e2e/lib/scripted-model.mjs`. Rules:
    harness variables are missing: fail with a clear message instead. A suite
    that once reached a real daemon delivered its test prompts into a live
    conversation.
-2. **Run them alone.** Concurrent cargo builds cause false failures that look
-   exactly like regressions.
+2. **Start as many runs as you like, through `e2e/run.sh`.** It counts the suites
+   and unit tests of every run on the machine and starts no more than fit. A suite
+   wrapped by hand is not counted. One that "passed only alone" is a suite to fix.
+3. **Wait for what you want to see** (`e2e/lib/wait.mjs`), never for a guessed time.
 
 Tiers, every suite and its overrides: [e2e/README.md](e2e/README.md). Fixture
 session `cwd`s must exist on disk, or omp cannot switch into them. After

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { openPairedPage } from '../lib/browser-pairing.mjs';
-import { chromium, loadPuppeteer } from '../lib/env.mjs';
+import { launchBrowser } from '../lib/env.mjs';
 import { gradientPng } from '../../scripts/ui/states/fixtures.mjs';
 
 const base = process.env.OMP_PULSE_TEST_BASE;
@@ -35,7 +35,7 @@ const imageURL = path => `${base}/api/image?${new URLSearchParams({ session, pat
 assert.equal((await fetch(imageURL(path))).status, 401);
 assert.equal((await fetch(imageURL('example.png'), { headers })).status, 403);
 assert.deepEqual(Buffer.from(await (await fetch(imageURL(path), { headers })).arrayBuffer()), png);
-const browser = await (await loadPuppeteer()).launch({ executablePath: chromium(), headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+const browser = await launchBrowser();
 try {
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, isMobile: true });

@@ -2,14 +2,11 @@
 // Focused cross-layer transition proof for mobile reliability. This suite must
 // run through e2e/with-test-daemon.sh; it mutates only that daemon's state and
 // session root, and never uses the live owner token or port.
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync, rmSync } from "fs";
-import { tmpdir } from "os";
+import { mkdirSync, writeFileSync, utimesSync } from "fs";
 import { randomUUID } from "crypto";
-import { spawn } from "child_process";
-import { createServer } from "node:net";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { backToSessions, showSessionsList } from "../lib/chat-nav.mjs";
-import { loadPuppeteer, chromium, testModel } from "../lib/env.mjs";
+import { launchBrowser, startWebApp, testModel } from "../lib/env.mjs";
 import { solidPng } from "../lib/png.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
@@ -283,49 +280,12 @@ check(
 // Browser-level queue transitions use the real runtime module. The network
 // callback is controlled only to make overlap deterministic; no production
 // success response is fabricated for the daemon paths above.
-const puppeteer = await loadPuppeteer();
-const portProbe = createServer();
-await new Promise((resolve) => portProbe.listen(0, "127.0.0.1", resolve));
-const vitePort = portProbe.address().port;
-await new Promise((resolve) => portProbe.close(resolve));
-const vite = spawn(
-  process.execPath,
-  [
-    "node_modules/vite/bin/vite.js",
-    "--host",
-    "127.0.0.1",
-    "--port",
-    String(vitePort),
-    "--strictPort",
-  ],
-  {
-    cwd: new URL("../../web/", import.meta.url),
-    env: { ...process.env, OMP_PULSE_WEB_TARGET: BASE },
-    stdio: "ignore",
-  },
-);
+const web = await startWebApp({ base: BASE, vite: true });
 let browser;
-const profile = mkdtempSync(`${tmpdir()}/omp-transitions-`);
 try {
-  for (let i = 0; i < 200; i++) {
-    if (vite.exitCode !== null)
-      throw new Error(`test Vite exited: ${vite.exitCode}`);
-    try {
-      if ((await fetch(`http://127.0.0.1:${vitePort}/`)).ok) break;
-    } catch {}
-    await sleep(100);
-  }
-  browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: [
-      "--no-sandbox",
-      "--disable-dev-shm-usage",
-      `--user-data-dir=${profile}`,
-    ],
-  });
+  browser = await launchBrowser();
   const page = await browser.newPage();
-  await openPairedPage(page, `http://127.0.0.1:${vitePort}/`, TOKEN, {
+  await openPairedPage(page, web.url, TOKEN, {
     waitUntil: "networkidle0",
   });
   // Cold start lands on a chat or home; reach the list of chats.
@@ -670,7 +630,7 @@ try {
   const migrationContext = await browser.createBrowserContext();
   try {
     const migrationPage = await migrationContext.newPage();
-    await migrationPage.goto(`http://127.0.0.1:${vitePort}/`, {
+    await migrationPage.goto(web.url, {
       waitUntil: "networkidle0",
     });
     const migratedCache = await migrationPage.evaluate(async () => {
@@ -1180,8 +1140,7 @@ try {
   );
 } finally {
   await browser?.close();
-  vite.kill("SIGTERM");
-  rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+  web.stop();
 }
 
 console.log(

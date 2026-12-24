@@ -6,13 +6,12 @@
 // Runs under e2e/with-test-daemon.sh. Uses the scripted model.
 // Exit code = number of failures.
 
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync, readFileSync } from "fs";
-import { tmpdir } from "os";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { mkdirSync, writeFileSync, utimesSync, readFileSync } from "fs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
+import { atRest, until } from "../lib/wait.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -65,32 +64,27 @@ const rpc = async (command, args = {}) => {
   try { return JSON.parse(await res.text()); } catch { return {}; }
 };
 
-await fetch(`${BASE}/api/open`, { method: "POST", headers: H, body: JSON.stringify({ sessionPath }) });
-await new Promise((r) => setTimeout(r, 12_000));
-
-const webApp = await startWebApp({ base: BASE, port: 5236 });
+const webApp = await startWebApp({ base: BASE });
 let browser;
 
 try {
-  browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-cmp-`)}`],
-  });
+  browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
-  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
-  await showSessionsList(page);
-  await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
-  await page.evaluate(() => {
-    const rows = Array.from(document.querySelectorAll("[data-testid='session-row']"));
-    const t = rows.find((r) => (r.textContent || "").includes("Compact fixture")) || rows[0];
-    if (t instanceof HTMLElement) t.click();
-  });
-  await wait(3500);
+  // Baseline before firing: compaction is proven by a DURABLE change, not by
+  // catching `isCompacting` mid-flight. That flag is transient and a 1s poll
+  // misses it entirely, which reads as "compaction never ran".
+  // Asking also starts the child, which boots while the page opens.
+  const [before] = await Promise.all([
+    rpc("get_state"),
+    openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" }).then(() => showSessionsList(page)),
+  ]);
+  const chat = await page.waitForFunction(() =>
+    Array.from(document.querySelectorAll("[data-testid='session-row']")).find((r) => r.textContent.includes("Compact fixture")), { timeout: 20_000 });
+  await chat.evaluate((row) => row.click());
+  await page.waitForSelector("[data-testid='chat-message']");
+  await atRest(page);
 
   const box = await page.evaluate(() => {
     const el = document.querySelector("[data-testid='composer-input']");
@@ -98,22 +92,17 @@ try {
     const r = el.getBoundingClientRect();
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
   });
-  // Baseline before firing: compaction is proven by a DURABLE change, not by
-  // catching `isCompacting` mid-flight. That flag is transient and a 1s poll
-  // misses it entirely, which reads as "compaction never ran".
-  const before = await rpc("get_state");
   const tokensBefore = ((before.data ?? {}).contextUsage ?? {}).tokens ?? null;
 
   if (box) await page.mouse.click(box.x, box.y);
-  await wait(600);
+  await page.waitForSelector("[data-testid='composer-input']:focus");
   await page.keyboard.type("/compact");
-  await wait(1500);
 
-  const offered = await page.evaluate(() =>
+  const offered = await page.waitForFunction(() =>
     Array.from(document.querySelectorAll("[data-testid='slash-palette'] :is([data-slot='item'], [data-slot='sheet-row'], [data-slot='row']), [data-sheet-panel] :is([data-slot='item'], [data-slot='sheet-row'], [data-slot='row'])")).some((el) =>
       (el.textContent || "").trim().startsWith("/compact"),
-    ),
-  );
+    ), { timeout: 8000 },
+  ).then(() => true, () => false);
   check("/compact is offered in the palette", offered);
 
   // The phone answers /compact in the compaction row above the composer:
@@ -165,31 +154,28 @@ try {
   const answered = (log) => log.some((entry) => /^(done|refused|result-sheet):/.test(entry));
   let evidence = null;
   let log = [];
-  const deadline = Date.now() + 120_000;
-  while (Date.now() < deadline && evidence === null) {
+  await until("a compaction or a reason", async () => {
     const st = await rpc("get_state");
     const d = st.data ?? {};
     const now = (d.contextUsage ?? {}).tokens ?? null;
     if (tokensBefore !== null && now !== null && now < tokensBefore * 0.9) {
       evidence = `context dropped ${tokensBefore} -> ${now} tokens`;
-      break;
+      return true;
     }
     try {
       const raw = readFileSync(sessionPath, "utf8");
       if (raw.includes('"type":"compaction"')) {
         evidence = "compaction entry written to the session";
-        break;
+        return true;
       }
     } catch { }
     log = await surfaced();
-    if (answered(log)) break;
-    await wait(1500);
-  }
+    return answered(log);
+  }, { timeout: 120_000, every: 100 }).catch(() => undefined);
   log = await surfaced();
   // "Compacted" on the phone is a claim: the session file must back it.
   if (evidence === null && log.some((entry) => entry.startsWith("done:"))) {
-    await wait(1500);
-    if (readFileSync(sessionPath, "utf8").includes('"type":"compaction"')) evidence = "compaction entry written to the session";
+    if (await until("the entry", () => readFileSync(sessionPath, "utf8").includes('"type":"compaction"'), { timeout: 3000 }).catch(() => false)) evidence = "compaction entry written to the session";
   }
   // Compaction cannot always happen: below a threshold omp answers
   // {ok:false,"Nothing to compact (session too small)"}. The real contract is

@@ -22,13 +22,12 @@
 //
 // Runs under e2e/with-test-daemon.sh. Exit code = number of failures.
 
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync, readdirSync, readFileSync } from "fs";
-import { tmpdir } from "os";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { mkdirSync, writeFileSync, utimesSync, readdirSync, readFileSync } from "fs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
+import { atRest, until } from "../lib/wait.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -85,40 +84,33 @@ const when = new Date(Date.now() - 60_000);
 utimesSync(sessionPath, when, when);
 
 const H = { Authorization: `Bearer ${TOKEN}`, "content-type": "application/json" };
-await fetch(`${BASE}/api/open`, { method: "POST", headers: H, body: JSON.stringify({ sessionPath }) });
-await new Promise((r) => setTimeout(r, 13_000));
 
 const listSessions = async () => {
   const r = await fetch(`${BASE}/api/sessions`, { headers: H });
   const j = await r.json();
   return (j.sessions || []).map((s) => s.path);
 };
-const before = await listSessions();
+const before = await until("the fixture to be listed", async () => {
+  const paths = await listSessions();
+  return paths.includes(sessionPath) && paths;
+});
 
-const webApp = await startWebApp({ base: BASE, port: 5252 });
+const webApp = await startWebApp({ base: BASE });
 
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-br-`)}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e).slice(0, 140)));
-  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
-  await page.waitForSelector("[data-testid='session-row']", { timeout: 20_000 });
-  await page.evaluate(() => {
-    const rows = Array.from(document.querySelectorAll("[data-testid='session-row']"));
-    const t = rows.find((r) => (r.textContent || "").includes("Branch fixture")) || rows[0];
-    if (t instanceof HTMLElement) t.click();
-  });
-  await wait(4000);
+  const chat = await page.waitForFunction(() =>
+    Array.from(document.querySelectorAll("[data-testid='session-row']")).find((r) => r.textContent.includes("Branch fixture")), { timeout: 20_000 });
+  await chat.evaluate((row) => row.click());
+  await page.waitForSelector("[data-testid='chat-message']");
+  await atRest(page);
 
   // The timeline is part of the chat's Tasks tab (todo list, then one row per
   // turn), a page of the pinned tab row under the header.
@@ -166,7 +158,7 @@ try {
     }, label);
 
   check("the row menu is tappable", await tap(target));
-  await wait(1200);
+  await page.waitForSelector("[data-testid='timeline-row-actions'] [data-testid='timeline-rewind-new']").catch(() => undefined);
 
   // The row's ⋯ opens the turn's actions; Rewind is one choice, next to Go here.
   const rewindOffered = await page.evaluate(() => {
@@ -176,7 +168,7 @@ try {
     return true;
   });
   check("the row menu offers Rewind into a new chat", rewindOffered);
-  await wait(1200);
+  await page.waitForSelector("[data-testid='confirm-sheet-confirm']").catch(() => undefined);
 
   const asked = await page.evaluate(() =>
     Boolean(document.querySelector("[data-testid='confirm-sheet-confirm']")),
@@ -194,7 +186,10 @@ try {
     b.click();
     return true;
   }));
-  await wait(7000);
+  // On the new chat with the message put back, or stopped by the error.
+  await page.waitForFunction((source) => /branch: /.test(document.body.textContent)
+    || (!location.hash.includes(encodeURIComponent(source)) && document.querySelector('textarea[name="message"]')?.value),
+  {}, sessionPath).catch(() => undefined);
 
   const errText = await page.evaluate(() => {
     const t = document.body.textContent || "";
@@ -231,11 +226,8 @@ try {
   );
 
   // The listing is served from a short stale-while-revalidate snapshot, so poll.
-  let after = await listSessions();
-  for (let i = 0; i < 12 && after.length <= before.length; i++) {
-    await wait(1000);
-    after = await listSessions();
-  }
+  let after = before;
+  await until("the listing to grow", async () => (after = await listSessions()).length > before.length, { every: 100 }).catch(() => undefined);
   check(
     "the new session shows up in the session list",
     after.length === before.length + 1,

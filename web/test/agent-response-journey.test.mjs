@@ -45,13 +45,13 @@ return chat?h(ChatScreen,{key:'chat',controller,onBack:()=>setChat(false)}):h(Se
 window.fixture={act,store,sent,reads,receiptReads,mount(){const r=createRoot(document.getElementById('root'));r.render(h(App));return r}};
 `,[{name:'synthetic-attachment-persistence',resolveId(id,importer){return importer?.endsWith('/attachment-draft.ts')&&id==='./offline-queue'?'\0attachments':null},load(id){if(id==='\0attachments')return `export * from ${JSON.stringify(resolve(root,'web/src/runtime/offline-queue.ts'))}; export const loadDraftAttachments=async path=>window.drafts.get(path)??[];export const saveDraftAttachments=async(path,images)=>{window.drafts.set(path,images);return true}; export const registerDraftAttachmentFlusher=()=>()=>{};`;return null;}}]);
 async function fixture(t){
- const dom=createDomFixture(code),w=dom.window,f=w.fixture;
+ const dom=createDomFixture(code,{standstill:true}),w=dom.window,f=w.fixture;
  w.TextEncoder=TextEncoder;w.Element.prototype.getAnimations=()=>[];w.HTMLElement.prototype.scrollTo=()=>{};w.HTMLElement.prototype.scrollIntoView=()=>{};
  w.fetch=async url=>{assert.match(String(url),/^\/api\/(agents\?|awaiting|changes\?)/);return{ok:true,json:async()=>String(url).startsWith('/api/changes?')?{ok:true,files:[],notRepo:false}:{agents:[],sessions:[]}}};
  w.drafts.set('/synthetic/a',[{data:'c3ludGhldGlj',mimeType:'image/png',previewUrl:'data:image/png;base64,c3ludGhldGlj',name:'kept.png',width:1,height:1}]);
  let mounted;await f.act(async()=>{mounted=f.mount()});
  t.after(async()=>{try{await f.act(async()=>mounted.unmount());assert.deepEqual(dom.blocked,[])}finally{dom.close()}});
- const get=s=>w.document.querySelector(s),act=async fn=>{await f.act(async()=>{fn?.()});await f.act(async()=>{await new Promise(r=>w.setTimeout(r,60))})};
+ const get=s=>w.document.querySelector(s),act=async fn=>{await f.act(async()=>{fn?.()});await f.act(()=>dom.clock.pass(60))};
  const click=async s=>{const b=get(s);assert.ok(b,s);await act(()=>b.click())};
  const type=async value=>act(()=>{const node=get('[data-testid="composer-input"]');Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype,'value').set.call(node,value);node.dispatchEvent(new w.Event('input',{bubbles:true}))});
  const session=[...w.document.querySelectorAll('[role="button"],button')].find(n=>n.textContent.includes('Session a'));

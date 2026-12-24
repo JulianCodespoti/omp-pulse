@@ -24,7 +24,7 @@ window.fixture = {
 
 /** A phone with what it kept from last time, and a computer that answers when told to. */
 function phone(t, kept = {}) {
-  const dom = createDomFixture(code), w = dom.window, asked = [], open = [], observers = new Set();
+  const dom = createDomFixture(code, { standstill: true }), w = dom.window, asked = [], open = [], observers = new Set();
   for (const [key, value] of Object.entries(kept)) w.localStorage.setItem(key, value);
   // Everything is on screen until `leave`.
   w.IntersectionObserver = class {
@@ -39,7 +39,7 @@ function phone(t, kept = {}) {
     asked.push([pathname.slice(5), body.paths ?? body.calls ?? body.reply]);
     open.push({ body, answer: (value, status = 200) => answer(new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } })), fail });
   });
-  const after = (ms) => w.fixture.act(async () => { await new Promise((done) => setTimeout(done, ms)) });
+  const after = (ms) => w.fixture.act(() => dom.clock.pass(ms));
   const f = {
     w, asked, after,
     show: async (summary, more) => { await w.fixture.show(summary, more); await after(300) },

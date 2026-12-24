@@ -27,19 +27,18 @@ window.fixture={act,wire,mount({rows,role,path='/a',sessions=[]}){rows=rows.map(
 `);
 const same = (a, b) => assert.equal(JSON.stringify(a), JSON.stringify(b));
 async function fixture(t, options) {
-  const dom = createDomFixture(code), w = dom.window, { act } = w.fixture;
+  const dom = createDomFixture(code, { standstill: true }), w = dom.window, { act } = w.fixture;
   w.Element.prototype.getAnimations = () => [];
   const f = w.fixture.mount(options);
   t.after(async () => { try { await act(async () => f.unmount()) } finally { dom.close() } });
   const q = s => [...w.document.querySelectorAll(s)];
   return {
-    w, act, f, q, text: () => w.document.body.textContent,
+    w, act, f, q, wait: ms => act(() => dom.clock.pass(ms)), text: () => w.document.body.textContent,
     sync: () => act(async () => { await f.inbox.refresh(); await f.inbox.flush() }),
     click: s => act(async () => q(s)[0].click())
   };
 }
 
-const wait = ms => new Promise(r => setTimeout(r, ms));
 test('the chat reads exactly the rows it rendered, after they were seen', async t => {
   const q = { kind: 'needs_input' };
   const f = await fixture(t, { role: 'control', rows: [[1, q], [2, q], [3, q], [4, q], [5, { ...q, sessionPath: '/b' }]] });
@@ -48,14 +47,14 @@ test('the chat reads exactly the rows it rendered, after they were seen', async 
   same(f.q('[data-testid="chat-inbox-row"]').map(r => r.getAttribute('data-id')), ['d1-4']);
   assert.equal(f.q('[data-testid="chat-inbox-more"]')[0].getAttribute('aria-expanded'), 'false');
   assert.equal(f.f.acks.length, 0, 'nothing is read the instant a row appears');
-  await f.act(async () => { await wait(1500) }); await f.sync();
+  await f.wait(1500); await f.sync();
   same(f.f.acks, [{ daemonId: 'd1', ids: ['d1-4'], state: 'read' }]);
   await f.act(async () => f.q('[data-testid="chat-inbox-more"]')[0].click());
   const shown = f.q('[data-testid="chat-inbox-row"]').map(r => r.getAttribute('data-id'));
   // Three rows fit; the fourth unread question and the other conversation's are not on screen.
   same(shown, ['d1-4', 'd1-3', 'd1-2']);
   assert.equal(f.f.acks.length, 1, 'expanding alone is not an acknowledgement');
-  await f.act(async () => { await wait(1500) }); await f.sync();
+  await f.wait(1500); await f.sync();
   same(f.f.acks, [{ daemonId: 'd1', ids: ['d1-4'], state: 'read' }, { daemonId: 'd1', ids: ['d1-3', 'd1-2'], state: 'read' }]);
   await f.act(async () => f.q('[data-testid="chat-inbox-more"]')[0].click());
   assert.equal(f.q('[data-testid="chat-inbox-row"]').length, 1);
@@ -79,7 +78,7 @@ test('a finished reply gets no row in its chat: the transcript is the reply, so 
   same(f.q('[data-testid="chat-inbox-row"]').map(r => r.getAttribute('data-id')), ['d1-6']);
   assert.ok(!f.text().includes('Finished'));
   assert.equal(f.f.acks.length, 0, 'nothing is read the instant the chat opens');
-  await f.act(async () => { await wait(1500) }); await f.sync();
+  await f.wait(1500); await f.sync();
   // Every finished reply of this chat, not only three; never the other conversation's.
   same(f.f.acks, [{ daemonId: 'd1', ids: ['d1-6', 'd1-4', 'd1-3', 'd1-2', 'd1-1'], state: 'read' }]);
   assert.equal(f.f.inbox.view().visible.find(n => n.notificationId === 'd1-5').read, false);
@@ -88,21 +87,21 @@ test('reading an older page leaves the reply unread until the reader reaches the
   const f = await fixture(t, { role: 'control', rows: [[1]] });
   await f.sync();
   await f.act(async () => f.f.strip(undefined, false));
-  await f.act(async () => { await wait(1500) }); await f.sync();
+  await f.wait(1500); await f.sync();
   assert.equal(f.f.acks.length, 0);
   await f.act(async () => f.f.strip());
-  await f.act(async () => { await wait(1500) }); await f.sync();
+  await f.wait(1500); await f.sync();
   same(f.f.acks, [{ daemonId: 'd1', ids: ['d1-1'], state: 'read' }]);
 });
 test('a hidden app reads nothing, and a read-only device never reads', async t => {
   const hidden = await fixture(t, { role: 'control', rows: [[1]] });
   Object.defineProperty(hidden.w.document, 'visibilityState', { configurable: true, get: () => 'hidden' });
   await hidden.sync(); await hidden.act(async () => hidden.f.strip());
-  await hidden.act(async () => { await wait(1500) }); await hidden.sync();
+  await hidden.wait(1500); await hidden.sync();
   assert.equal(hidden.f.acks.length, 0);
   const readonly = await fixture(t, { role: 'read', rows: [[1]] });
   await readonly.sync(); await readonly.act(async () => readonly.f.strip());
-  await readonly.act(async () => { await wait(1500) }); await readonly.sync();
+  await readonly.wait(1500); await readonly.sync();
   assert.equal(readonly.f.acks.length, 0);
   assert.equal(readonly.q('[data-testid="chat-inbox-dismiss"]').length, 0);
 });

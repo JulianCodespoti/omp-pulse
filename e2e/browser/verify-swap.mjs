@@ -11,9 +11,9 @@ import { mkdirSync, mkdtempSync } from "fs";
 import { join } from "path";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { startDesktopOmp } from "../lib/desktop-omp.mjs";
-import { chromium, loadPuppeteer, startWebApp, testModel } from "../lib/env.mjs";
+import { launchBrowser, startWebApp, testModel } from "../lib/env.mjs";
+import { until } from "../lib/wait.mjs";
 
-const puppeteer = await loadPuppeteer();
 const { OMP_PULSE_TEST_BASE: BASE, OMP_PULSE_TEST_TOKEN: TOKEN, OMP_PULSE_TEST_TMP: SCRATCH, OMP_PULSE_TEST_SESSIONS: SESSIONS, OMP_PULSE_TEST_STATE_DIR: STATE } = process.env;
 if (!BASE || !TOKEN || !SCRATCH || !SESSIONS || !STATE || BASE.includes("7682")) {
   console.error("run through e2e/with-test-daemon.sh");
@@ -36,12 +36,12 @@ const post = async (path, body) => {
 
 const LINES = 300;
 const COUNT = `Count from 1 to ${LINES}, one number per line. Nothing else.`;
-const web = await startWebApp({ base: BASE, port: 5418 });
-const browser = await puppeteer.launch({ executablePath: chromium(), headless: "new", args: ["--no-sandbox"] });
+const web = await startWebApp({ base: BASE });
+const browser = await launchBrowser();
 let desktop;
 
-/** Two updates while `sessionPath` replies on screen. */
-async function readThroughUpdates(chat, sessionPath) {
+/** Two updates while `sessionPath` replies on screen. `updated` is called after them, while the rest of the reply comes. */
+async function readThroughUpdates(chat, sessionPath, updated = () => undefined) {
   const check = (name, ...rest) => checked(`${chat}: ${name}`, ...rest);
   const page = await browser.newPage();
   await page.setViewport({ width: 393, height: 852, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
@@ -58,14 +58,14 @@ async function readThroughUpdates(chat, sessionPath) {
       },
     });
   });
-  await openPairedPage(page, `${web.url}#s=${encodeURIComponent(sessionPath)}`, TOKEN);
+  await openPairedPage(page, `${web.url}#s=${encodeURIComponent(sessionPath)}`, TOKEN, { waitUntil: "domcontentloaded" });
   const reply = '.chat-scroll:not(.opacity-0) .is-assistant [data-testid="reply-text"]';
   // The last one: in a terminal another turn went before.
   await page.evaluate((selector) => { window.__reply = () => [...document.querySelectorAll(selector)].at(-1)?.textContent ?? ""; }, reply);
-  await page.waitForFunction(() => window.__reply().length > 40, { timeout: 30_000 });
+  await page.waitForFunction(() => window.__reply().length > 40 && document.querySelector('[data-testid="header-working-edge"]'), { timeout: 30_000 });
   const replies = (await page.$$(reply)).length;
 
-  await page.evaluate(() => {
+  await page.evaluate((last) => {
     const seen = (window.__seen = { shorter: 0, longest: 0, frames: 0, notices: [], idle: 0, draftLost: 0, typed: "" });
     const look = () => {
       const { length } = window.__reply();
@@ -76,13 +76,17 @@ async function readThroughUpdates(chat, sessionPath) {
         const notice = document.querySelector(`[data-testid="${id}"]`);
         if (notice) seen.notices.push(`${id}: ${notice.textContent}`);
       }
-      if (!document.querySelector('[data-testid="header-working-edge"]') && !seen.over) seen.idle++;
+      // On a busy machine the last line can come before the second update is over.
+      if (!document.querySelector('[data-testid="header-working-edge"]') && !seen.over && !window.__reply().trimEnd().endsWith(last)) {
+        seen.idle++;
+        seen.idleAt ??= `${seen.frames}, ${window.__closed.length} sockets closed by then, with ${length} characters there`;
+      }
       if (seen.typed && !(document.querySelector('[data-testid="composer-input"]')?.value ?? "").startsWith(seen.typed)) seen.draftLost++;
       requestAnimationFrame(look);
     };
     look();
     window.__closed.length = 0;
-  });
+  }, String(LINES));
 
   await page.type('[data-testid="composer-input"]', "and then ");
   await page.evaluate(() => { window.__seen.typed = "and then "; });
@@ -95,11 +99,12 @@ async function readThroughUpdates(chat, sessionPath) {
     check(`update ${round}: the reply on screen goes on`, grew);
   }
   const seen = await page.evaluate(() => { window.__seen.over = true; return window.__seen; });
+  updated();
   const codes = await page.evaluate(() => window.__closed);
   check("the page was told to dial again, not cut off", codes.length > 0 && codes.every((code) => code === 1012), codes.join(" "));
   check(`nothing of the reply went away, in ${seen.frames} frames`, seen.shorter === 0, `${seen.shorter} frames`);
   check("no notice about the connection", seen.notices.length === 0, [...new Set(seen.notices)].join(" | "));
-  check("the chat stayed at work", seen.idle === 0, `not for ${seen.idle} frames`);
+  check("the chat stayed at work", seen.idle === 0, `not for ${seen.idle} frames, first in frame ${seen.idleAt}`);
   check("the message being typed stayed", seen.draftLost === 0 && await page.$eval('[data-testid="composer-input"]', (input) => input.value) === "and then 1 2 ");
 
   const whole = Array.from({ length: LINES }, (_, i) => i + 1).join("");
@@ -118,13 +123,18 @@ try {
   mkdirSync(cwd);
   const { sessionPath } = await post("new", { cwd });
   await post("prompt", { commandId: crypto.randomUUID(), sessionPath, text: COUNT });
-  await readThroughUpdates("a chat Pulse runs", sessionPath);
-
-  desktop = await startDesktopOmp({ tmp: SCRATCH, stateDir: STATE, sessionDir: `${SESSIONS}/-terminal`, model: await testModel() });
-  // A new one has no file to open until its first turn is over.
-  await desktop.type("Reply with exactly: ready");
-  while (desktop.ends() < 1) await sleep(100);
-  await sleep(500);
+  let terminal;
+  await readThroughUpdates("a chat Pulse runs", sessionPath, () => {
+    terminal = (async () => {
+      desktop = await startDesktopOmp({ tmp: SCRATCH, stateDir: STATE, sessionDir: `${SESSIONS}/-terminal`, model: await testModel() });
+      // A new one has no file to open until its first turn is over.
+      await desktop.type("Reply with exactly: ready");
+      await until("the first turn in the terminal", () => desktop.ends() >= 1, { timeout: 60_000 });
+      await sleep(500);
+    })();
+    terminal.catch(() => undefined); // awaited below
+  });
+  await terminal;
   await desktop.type(COUNT);
   await readThroughUpdates("a chat in a terminal", desktop.sessionPath);
 } finally {

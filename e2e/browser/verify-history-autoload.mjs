@@ -13,15 +13,14 @@
 //
 // Runs under e2e/with-test-daemon.sh. No model calls. Exit code = number of failures.
 
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync } from "fs";
-import { tmpdir } from "os";
+import { mkdirSync, writeFileSync, utimesSync } from "fs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
 import { JUMP_TO_LATEST } from "../lib/jump-latest.mjs";
 import { currentFormat } from "../lib/session-file.mjs";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
+import { until } from "../lib/wait.mjs";
 
-const puppeteer = await loadPuppeteer();
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -77,24 +76,19 @@ writeFileSync(fixture, currentFormat(buildSession({ turns: 40, toolsPerTurn: 8, 
 const when = new Date(Date.now() - 2 * 60 * 1000);
 utimesSync(fixture, when, when);
 
-const webApp = await startWebApp({ base: BASE, port: 5216 });
+const webApp = await startWebApp({ base: BASE });
 
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-hist-`)}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   const pageErrors = [];
   page.on("pageerror", (e) => pageErrors.push(String(e)));
   const historyCalls = [];
-  page.on("request", (r) => { if (r.url().includes("/api/history")) historyCalls.push(r.url()); });
+  page.on("request", (r) => { if (/\/api\/history.*[?&]before=/.test(r.url())) historyCalls.push(r.url()); });
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
   await page.evaluate(() => {
@@ -103,7 +97,6 @@ try {
     if (t instanceof HTMLElement) t.click();
   });
   await page.waitForSelector("[data-testid='composer-input']", { timeout: 20000 });
-  await wait(2500);
 
   const turnsOnPage = () => page.evaluate(() => {
     const txt = document.body.textContent || "";
@@ -120,16 +113,16 @@ try {
   // the app must fetch older pages by itself until the screen is full of
   // readable turns (a scroll listener never fires on a thread that does not
   // overflow, which is how the reader got stuck on a dead button).
-  const requestsAtOpen = historyCalls.length;
   let readable = 0;
-  for (let i = 0; i < 30 && readable < 3; i++) {
-    await wait(500);
+  let geometry = null;
+  await until("a full screen", async () => {
     readable = await turnsOnPage();
-  }
-  const geometry = await overflow();
+    geometry = await overflow();
+    return readable >= 3 && geometry && geometry.scrollHeight > geometry.clientHeight;
+  }, { timeout: 17_500 }).catch(() => undefined);
   check("older turns appear by themselves, with no gesture", readable >= 3, `turns on page=${readable}, geometry=${JSON.stringify(geometry)}`);
   check("the thread now fills the screen (nothing left to scroll to trigger a load)", geometry && geometry.scrollHeight > geometry.clientHeight, JSON.stringify(geometry));
-  check("history was fetched without any interaction", historyCalls.length > requestsAtOpen || requestsAtOpen > 1, `requests ${requestsAtOpen} -> ${historyCalls.length}`);
+  check("history was fetched without any interaction", historyCalls.length > 0, `requests for older pages: ${historyCalls.length}`);
 
   // --- A: scrolling up pulls older pages in, no button -------------------------
   // With a finger. Setting scrollTop is no gesture, and pages fetched without one
@@ -140,16 +133,17 @@ try {
     await touch("touchStart", 240);
     for (let y = 290; y <= 640; y += 50) {
       await wait(8);
-      await touch("touchMove", y);
+      // A finger does not wait for the page. Waiting for each answer made a flick a slow drag on a busy machine.
+      void touch("touchMove", y);
     }
     await touch("touchEnd");
   };
   let reachedFirst = false;
   let lastCount = await turnsOnPage();
   for (let i = 0; i < 80 && !reachedFirst; i++) {
+    const before = lastCount;
     await flingDown();
-    await wait(450);
-    lastCount = await turnsOnPage();
+    await until("a page or the next fling", async () => (lastCount = await turnsOnPage()) !== before, { timeout: 450 }).catch(() => undefined);
     reachedFirst = await page.evaluate(() => (document.body.textContent || "").includes("HISTORY TURN 01"));
   }
   check("scrolling to the top repeatedly reaches the very first turn without pressing anything", reachedFirst, `turns on page=${lastCount}, history requests=${historyCalls.length}`);
@@ -172,11 +166,11 @@ try {
   const atTop = await latest();
   check("jump to latest shows while the reader is at the top", atTop.mounted && atTop.hidden === "false", JSON.stringify(atTop));
   await page.evaluate(JUMP_TO_LATEST);
-  let landed = await latest();
-  for (let i = 0; i < 20 && !(landed.newest && landed.fromBottom !== null && landed.fromBottom <= 70 && landed.hidden === "true"); i++) {
-    await wait(500);
+  let landed;
+  await until("the newest turn", async () => {
     landed = await latest();
-  }
+    return landed.newest && landed.fromBottom !== null && landed.fromBottom <= 70 && landed.hidden === "true";
+  }, { timeout: 10_000 }).catch(() => undefined);
   check(
     "tapping jump to latest returns to the newest turn and hides the button",
     landed.newest && landed.fromBottom !== null && landed.fromBottom <= 70 && landed.hidden === "true",

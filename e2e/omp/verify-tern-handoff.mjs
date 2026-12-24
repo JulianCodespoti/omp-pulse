@@ -63,7 +63,6 @@ if (process.argv[2] !== "--private-display") {
     const env = {
       ...process.env,
       OMP_BIN: WRAPPER,
-      OMP_PULSE_TEST_PORT: String(Number(new URL(BASE).port) + 1),
       OMP_PULSE_TEST_OMP_DATA_HOME: process.env.XDG_DATA_HOME || `${process.env.HOME}/.local/share`,
       DISPLAY: `:${display}`,
       XDG_CACHE_HOME: `${desktop}/cache`,

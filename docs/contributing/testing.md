@@ -16,18 +16,43 @@ suite in four parallel shards against a real omp and a scripted model, and
 cross-check (Windows) or not compile (macOS). Each step prints its duration.
 
 ```sh
+scripts/ci.sh --quick      # after an edit, about 25 s: the tests that say the most about it
+scripts/ci.sh --changed    # before a commit: every check it can reach, browser suites included
 scripts/ci.sh              # default tier: no browser, emulator, container or model provider
 scripts/ci.sh --group web  # one half of it (or --group rust)
-scripts/ci.sh --group browser   # every browser suite, about 16 minutes; needs omp and Chromium
+scripts/ci.sh --group browser   # every browser suite; needs omp and Chromium
 scripts/ci.sh --full       # also the musl build, the Android JVM tests and every e2e tier
 ```
 
+The list of steps is `scripts/test/gate.mjs`. Steps run side by side, except those that
+wait for a build; one that fails beside others is run again by itself, and that is its
+result.
+
+### Only what a change can reach: `--quick` and `--changed`
+
+`scripts/ci.sh --changed` leaves out what would only pass again: a step whose files are
+the same as when it last passed here, and every web unit test and browser suite that
+ran none of the functions that changed. Which functions a test runs is recorded each
+time it passes (`scripts/test/record.mjs`, `e2e/lib/coverage.mjs`), not guessed from
+names or imports, and what cannot be told counts as used. The first run on a machine
+has no records and runs everything.
+
+`--quick` is the same with a limit: no test starts after 15 seconds. Most of the app runs
+in every suite that opens a chat, so a line in the composer reaches nearly all of them.
+The few that are about the composer go first (`scripts/test/rank.mjs`): those that mention
+the names and test ids of the changed functions, and those that run what few others do.
+The rest are counted and stay due, so the next `--changed` runs them.
+
+Neither builds releases. Hosted CI does, and runs every test on every pull request,
+which is the check on `--changed` itself: a pull request that fails there after
+`--changed` passed here has found a hole in the records, and the hole is the bug to fix.
+
 | Step (as `scripts/ci.sh` prints it) | Runs | Tier |
 |---|---|---|
-| web client (public/app) | `npm ci` in `web/` if needed, and the embedded client build if `public/app` is missing | default |
+| web client (public/app) | the embedded client build if `public/app` is missing (`npm ci` in `web/` came first, if it was needed) | default |
 | docs match the code | `scripts/docs/check-docs.sh` | default |
 | web typecheck | `npm --prefix web run typecheck` | default |
-| web unit tests | `node --test` over `web/test/**/*.test.mjs`, at least three files at a time, with `NODE_COMPILE_CACHE` | default |
+| web unit tests | `web/test/run.mjs`: every `web/test/**/*.test.mjs`, as many at a time as there are cores and memory | default |
 | extension and tooling tests | `node --test "extensions/test/*.test.mjs" "scripts/**/*.test.mjs"` | default |
 | deploy scripts | `scripts/deploy/pulse-restart.test.sh` and `scripts/deploy/deploy-parts.test.sh` | default |
 | Android host-JVM tests | every `mobile/android/host-tests/*/run.py` | default |
@@ -35,16 +60,17 @@ scripts/ci.sh --full       # also the musl build, the Android JVM tests and ever
 | e2e helper tests | `python3 -m unittest discover -s e2e/daemon -p 'test_*.py'` | default |
 | cargo fmt --check | | default |
 | cargo clippy -D warnings | `cargo clippy --locked --release --all-targets -- -D warnings` | default |
-| cargo clippy, no embedded client | the same with `--no-default-features`: what a deploy to your own daemon builds | default |
+| cargo clippy, no embedded client | `cargo clippy --locked --all-targets --no-default-features -- -D warnings`: what a deploy to your own daemon builds | default |
 | cargo build --release | `cargo build --locked --release` | default |
-| cargo test --release | `cargo test --locked --release` | default |
-| windows cross-check | `cargo check --locked --target x86_64-pc-windows-gnu --all-targets` | default |
+| daemon | `scripts/release/build-part.sh daemon`: the daemon that the suites run | default |
+| cargo test | `cargo test --locked --profile live --no-default-features`, which rebuilds in seconds | default |
+| windows cross-check | `cargo check --locked --target x86_64-pc-windows-gnu --all-targets --no-default-features` with `-Dwarnings` | default |
 | windows zero warnings | `cargo build --locked --release --target x86_64-pc-windows-gnu` with `-Dwarnings` | default |
 | e2e: daemon | `e2e/run.sh daemon` | default |
 | fresh-machine acceptance | `bash e2e/fresh-install.sh` | default |
 | musl static build | `cargo build --release --locked --target x86_64-unknown-linux-musl` in Docker | `--full` |
 | Android unit tests | `npx cap sync android`, `scripts/android/build-runtime.sh`, then `./gradlew testDebugUnitTest` | `--full` |
-| e2e: browser | `e2e/run.sh browser` | `--group browser` (every pull request) and `--full` |
+| e2e: browser | `e2e/run.sh browser` | `--quick`, `--changed`, `--group browser` (every pull request) and `--full` |
 | e2e: omp / android | `e2e/run.sh omp`, `android` | `--full` |
 
 Paste its final summary (`N passed, M failed`) into the pull request.
@@ -55,7 +81,8 @@ Paste its final summary (`N passed, M failed`) into the pull request.
   `#[cfg(test)] mod tests`; a module with a directory keeps them in
   `<module>/tests.rs`, with larger topic suites in `<module>/tests/<topic>.rs`
   declared from it. Integration tests against the public API are in `tests/`.
-- **Run:** `cargo test --release`. Hermetic and offline.
+- **Run:** `cargo test --profile live --no-default-features`: optimised, needs no web
+  client, and a changed line costs seconds to rebuild. Hermetic and offline.
 - **Rules:** a test that sets environment variables must use
   `paths::testenv::set_env_owned` (a process-wide lock; the guard restores every
   changed variable when it drops) and set every `XDG_*` variable it depends on.
@@ -74,15 +101,17 @@ Paste its final summary (`N passed, M failed`) into the pull request.
 
 - **Where:** `web/test/<name>.test.mjs`, with shared helpers in
   `web/test/support/` and JSON fixtures in `web/test/fixtures/`.
-- **Run:** `npm test` in `web/` (Node's built-in `node --test` over
-  `test/**/*.test.mjs`). No daemon, browser or model. The gate runs the same
-  files at least three at a time and with `NODE_COMPILE_CACHE`, because Node's
-  default runs only one at a time on a 2-vCPU machine.
+- **Run:** `npm test` in `web/`, `npm test -- composer` for the files with that in
+  their name, `npm test -- --changed` for those that ran something which has changed.
+  Each file is a process of its own (`test/run.mjs`). No daemon, browser or model.
 - **How they load `web/src`:** pure modules are imported directly as `.ts`
   files; Node strips the types itself, so no build step is involved. Tests that
   need React render through `web/test/support/react-dom.mjs`, which bundles a
   fixture with rolldown (resolving `@` to `web/src`) and mounts it in jsdom: real
   React state, effects and events on a synthetic DOM, with no layout.
+  With `{ standstill: true }` time in that window moves only with `clock.pass(ms)`
+  (`web/test/support/virtual-clock.mjs`): waiting for a 5 s undo to run out takes no
+  time, and nothing happens that the test did not wait for. Use it in a new test.
   VM fixtures that need non-erasable TypeScript syntax, such as parameter
   properties, use Vite's `transformWithOxc`; Node 26's
   `stripTypeScriptTypes` supports stripping only, not transform mode.
@@ -152,7 +181,7 @@ Details are in [docs/contributing/android.md](android.md#jvm-tests).
 
 Real daemon and real `omp` children (about 280 MiB each), answered by a scripted
 local model. Grouped in tiers by what they need: `e2e/daemon/` (default gate),
-`e2e/browser/` (every pull request), `e2e/omp/` and `e2e/android/` (`--full`). Run with
+`e2e/browser/` (`--changed` and every pull request), `e2e/omp/` and `e2e/android/` (`--full`). Run with
 `e2e/run.sh <tier|suite>`. [e2e/README.md](../../e2e/README.md) lists every
 suite, the isolation the harness provides, the overrides and how to add one. The
 Tern handoff suite, `e2e/omp/verify-tern-handoff.mjs`, covers opening a
@@ -165,8 +194,8 @@ Three rules, all learned the hard way:
    Never point a suite at a daemon you did not start.
 2. **Never port 7682 or a live session file.** Use the harness root, not the
    real omp profile or an older store under `~/.local/share/omp/sessions`.
-3. **Alone.** Concurrent cargo builds or suites cause false failures that mimic
-   regressions.
+3. **As many as `e2e/run.sh` starts.** It counts the suites and unit tests of every
+   run on the machine, so several people or agents can test at once.
 
 ## Other checks outside the gate
 

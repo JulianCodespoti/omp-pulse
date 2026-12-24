@@ -57,7 +57,7 @@ const compose = (prefix, refs) => refs.reduce((text, ref) => text ? `${text}\n\n
 const initialImage = { data: 'original-image', mimeType: 'image/png', previewUrl: 'data:image/png;base64,c3ludGhldGlj', name: 'kept.png', width: 1, height: 1 };
 
 async function fixture(t, { prefix = '', images = [], token = '' } = {}) {
-  const dom = createDomFixture(code), w = dom.window, f = w.fixture;
+  const dom = createDomFixture(code, { standstill: true }), w = dom.window, f = w.fixture;
   w.Element.prototype.getAnimations = () => [];
   w.HTMLElement.prototype.scrollIntoView = () => {};
   w.HTMLElement.prototype.setPointerCapture = () => {};
@@ -81,7 +81,7 @@ async function fixture(t, { prefix = '', images = [], token = '' } = {}) {
   let mounted;
   const act = async (fn, delay = 30) => {
     await f.act(async () => { await fn?.(); });
-    if (delay) await f.act(async () => { await new Promise(resolve => w.setTimeout(resolve, delay)); });
+    if (delay) await f.act(() => dom.clock.pass(delay));
   };
   await act(() => { mounted = f.mount(); });
   t.after(async () => {

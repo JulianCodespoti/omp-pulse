@@ -46,7 +46,8 @@ writeFileSync(
 );
 
 const wsBase = BASE.replace(/^http/, "ws");
-const dial = (url) =>
+/** Open `url` until `heard` says that its frames are enough. */
+const dial = (url, heard) =>
   new Promise((resolve) => {
     const ws = new NodeWebSocket(url, {
       headers: { Authorization: `Bearer ${TOKEN}` },
@@ -64,7 +65,7 @@ const dial = (url) =>
     });
     ws.on("message", (data) => {
       frames.push(String(data));
-      if (frames.length >= 2) done();
+      if (heard(frames)) done();
     });
     ws.on("error", () => {});
     ws.on("close", () => done());
@@ -80,18 +81,20 @@ const listing = await fetch(`${BASE}/api/sessions`, {
   headers: { Authorization: `Bearer ${TOKEN}` },
 });
 
-const sessions = await dial(`${wsBase}/ws/sessions`);
+const greets = (frame) => frame.type === "sessions" && frame.etag === listing.headers.get("etag");
+const sessions = await dial(`${wsBase}/ws/sessions`, (frames) => frames.some((frame) => greets(JSON.parse(frame))));
 check("sessions socket connects", sessions.open, `frames=${sessions.frames.length}`);
 const frames = sessions.frames.map((frame) => JSON.parse(frame));
 check(
   "sessions socket preserves the quoted HTTP ETag as valid JSON",
-  frames.some((frame) => frame.type === "sessions" && frame.etag === listing.headers.get("etag")),
+  frames.some(greets),
   sessions.frames.slice(0, 2).join(" | ").slice(0, 160),
 );
 
 // 2. Per-conversation socket: opens against a real session file.
 const chat = await dial(
   `${wsBase}/ws?session=${encodeURIComponent(`${SESSIONS}/-tmp-sockets/2026-08-20T23-00-00-000Z_019ff401-0000-7000-0000-0000000dd40b.jsonl`)}`,
+  (frames) => frames.length > 0,
 );
 check("conversation socket connects", chat.open, `frames=${chat.frames.length}`);
 

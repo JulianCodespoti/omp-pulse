@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { chromium, loadPuppeteer, startWebApp } from '../lib/env.mjs';
+import { launchBrowser, startWebApp } from '../lib/env.mjs';
 import { openPairedPage } from '../lib/browser-pairing.mjs';
 
 const { OMP_PULSE_TEST_BASE: base, OMP_PULSE_TEST_TOKEN: token, OMP_PULSE_TEST_SESSIONS: sessions } = process.env;
@@ -29,9 +29,8 @@ const entries = [{ type: 'session', version: 3, id, cwd, title: 'Reply fixture' 
   timestamp: new Date(Date.now() - 5000 + i * 1000).toISOString(), message,
 }))];
 writeFileSync(source, entries.map(entry => JSON.stringify(entry)).join('\n') + '\n');
-const puppeteer = await loadPuppeteer();
-const app = await startWebApp({ base, port: 5277 });
-const browser = await puppeteer.launch({ headless: true, executablePath: chromium(), args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+const app = await startWebApp({ base });
+const browser = await launchBrowser();
 try {
   const page = await browser.newPage();
   page.setDefaultTimeout(10000);
@@ -49,7 +48,7 @@ try {
       receiptBinding: { version: 1, requestedSessionPath: body.sessionPath, canonicalSessionPath: body.sessionPath },
     }) });
   });
-  await openPairedPage(page, `${app.url}#s=${encodeURIComponent(source)}`, token, { waitUntil: 'networkidle0' });
+  await openPairedPage(page, `${app.url}#s=${encodeURIComponent(source)}`, token, { waitUntil: 'domcontentloaded' });
   const field = '[data-testid=composer-input]';
   const select = async mixed => page.evaluate(({ mixed, excerpt }) => {
     const reply = document.querySelector('.is-assistant [data-testid=reply-text] p')?.firstChild;

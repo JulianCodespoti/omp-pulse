@@ -11,13 +11,11 @@
 // call: the send-cleanup contract is checked on the module the composer calls.
 // Run through e2e/with-test-daemon.sh like every other suite.
 
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync } from "fs";
-import { tmpdir } from "os";
+import { mkdirSync, writeFileSync, utimesSync } from "fs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
-import { showSessionsList } from "../lib/chat-nav.mjs";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
+import { atRest, until } from "../lib/wait.mjs";
 
-const puppeteer = await loadPuppeteer();
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -42,6 +40,12 @@ const check = (name, ok, detail = "") => {
 const DIR = "-tmp-verify-shared-drafts";
 const SID = "019ff400-0000-7000-0000-0000000000f1";
 const TITLE = "Shared Draft Alpha";
+/**
+ * Longer than a draft waits to be written: 300 ms after the last key
+ * (`DEBOUNCE_MS` in web/src/app/composer/use-draft.ts). On blur and on close it
+ * is written at once, so after this nothing is left that could still write.
+ */
+const AUTOSAVED = 600;
 const sessionPath = `${SESSIONS}/${DIR}/2026-08-20T12-30-00-000Z_${SID}.jsonl`;
 mkdirSync(`${SESSIONS}/${DIR}`, { recursive: true });
 writeFileSync(
@@ -53,37 +57,28 @@ writeFileSync(
 const when = new Date(Date.now() - 2 * 60 * 1000);
 utimesSync(`${SESSIONS}/${DIR}`, when, when);
 
-// vite: the page imports web/src/app/composer/use-draft.ts directly.
-const webApp = await startWebApp({ base: BASE, port: 5346, vite: true });
+// vite only for the module that the last checks call: compiling the whole app for
+// each view took most of this suite.
+const [webApp, sources] = await Promise.all([startWebApp({ base: BASE }), startWebApp({ base: BASE, vite: true })]);
 
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-shared-drafts-`)}`],
-  });
+  const browser = await launchBrowser();
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const origin = webApp.url;
   const pageErrors = [];
 
   const openConversation = async (page) => {
-    await openPairedPage(page, origin, TOKEN, { waitUntil: "networkidle0" });
-    await page.reload({ waitUntil: "networkidle0" });
-    await showSessionsList(page);
-    await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
-    const opened = await page.evaluate((title) => {
-      const rows = Array.from(document.querySelectorAll("[data-testid='session-row']"));
-      const row = rows.find((r) => (r.textContent || "").includes(title)) || rows[0];
-      if (row instanceof HTMLElement) {
-        row.click();
-        return true;
-      }
-      return false;
-    }, TITLE);
-    if (!opened) throw new Error("fixture session row not found");
+    await openPairedPage(page, `${origin}#s=${encodeURIComponent(sessionPath)}`, TOKEN, { waitUntil: "domcontentloaded" });
     await page.waitForSelector("[data-testid='composer-input']", { timeout: 20000 });
-    await sleep(1200);
+    await atRest(page);
+    // Counted to know that a view has been left.
+    await page.evaluate(() => {
+      window.__left = 0;
+      window.addEventListener("blur", () => { window.__left++; });
+      document.addEventListener("visibilitychange", () => { if (document.hidden) window.__left++; });
+    });
   };
+  const left = (page) => page.evaluate(() => window.__left);
 
   const composerText = (page) =>
     page.evaluate(() => {
@@ -91,11 +86,13 @@ try {
       return el instanceof HTMLTextAreaElement ? el.value : null;
     });
 
-  const savedDraft = (page) =>
-    page.evaluate(async (path) => {
-      const draft = await import("/src/app/composer/use-draft.ts");
-      return draft.readDraft(path);
+  /** Where the draft is kept (`keyFor` in use-draft.ts) and what is there. */
+  const stored = (page) =>
+    page.evaluate((path) => {
+      const key = Object.keys(localStorage).find((name) => name.startsWith("omp-draft:") && name.endsWith(`:${path}`));
+      return key ? { key, value: localStorage.getItem(key) } : null;
     }, sessionPath);
+  const savedDraft = async (page) => (await stored(page))?.value ?? "";
 
   // Taking focus is a real window focus and visibility change: it is what a
   // user switching back to this view does.
@@ -136,22 +133,38 @@ try {
     return page;
   };
 
+  // A document at the address of a module is inert: no app, no pairing.
+  const module = browser.newPage().then(async (page) => {
+    const source = "src/app/composer/use-draft.ts";
+    await page.goto(`${sources.url}${source}`);
+    await page.evaluate(async (path, token) => {
+      localStorage.setItem("omp-remote-token", token);
+      window.draft = await import(path);
+    }, `/${source}`, TOKEN);
+    return page;
+  });
+  module.catch(() => undefined); // awaited where it is used
   const first = await newView();
   const second = await newView();
   check("both views open the same conversation",
     (await composerText(first)) === (await composerText(second)));
 
   // 1. One view edits. The other has typed nothing at all.
+  /** The saved draft once it is `text`, or what it is instead after 5 s. */
+  const saved = async (text) => {
+    await until("the draft", async () => (await savedDraft(first)) === text, { timeout: 5000 }).catch(() => undefined);
+    return savedDraft(first);
+  };
   await typeInto(first, "alpha draft");
-  await sleep(900);
-  const savedByFirst = await savedDraft(first);
+  const savedByFirst = await saved("alpha draft");
   check("the editing view saved its draft", savedByFirst === "alpha draft", JSON.stringify(savedByFirst));
 
   // 2. The untouched view loses focus and takes it back. It must not write.
+  const leaves = await left(second);
   await focusComposer(first);
-  await sleep(500);
+  await until("the untouched view to be left", async () => (await left(second)) > leaves);
   await focusComposer(second);
-  await sleep(700);
+  await sleep(AUTOSAVED);
   const afterBlur = await savedDraft(first);
   check("an untouched view's blur does not erase the saved draft",
     afterBlur === "alpha draft", JSON.stringify(afterBlur));
@@ -162,7 +175,7 @@ try {
   // 3. Closing an untouched view must not write either.
   const third = await newView();
   await third.close();
-  await sleep(800);
+  await sleep(AUTOSAVED);
   const afterClose = await savedDraft(first);
   check("closing an untouched view does not erase the saved draft",
     afterClose === "alpha draft", JSON.stringify(afterClose));
@@ -170,9 +183,10 @@ try {
   // A successful save ends edit ownership. A later edit in the other view
   // must not be merged with this view's already-saved, obsolete text on blur.
   await typeInto(second, "replacement draft");
-  await sleep(900);
+  await saved("replacement draft");
+  await until("the other view to follow", async () => (await composerText(first)) === "replacement draft", { timeout: 5000 }).catch(() => undefined);
   await first.evaluate(() => window.dispatchEvent(new Event("blur")));
-  await sleep(700);
+  await sleep(AUTOSAVED);
   check("a previously edited view cannot resurrect its saved snapshot on blur",
     (await savedDraft(first)) === "replacement draft"
       && (await composerText(first)) === "replacement draft"
@@ -182,7 +196,11 @@ try {
   await typeInto(first, "alpha concurrent");
   await sleep(150);
   await typeInto(second, "beta concurrent");
-  await sleep(1800);
+  await until("both texts", async () => {
+    const text = await savedDraft(first);
+    return text.includes("alpha concurrent") && text.includes("beta concurrent");
+  }, { timeout: 5000 }).catch(() => undefined);
+  await sleep(AUTOSAVED);
   const merged = await savedDraft(first);
   check("two views editing keep both texts",
     merged.includes("alpha concurrent") && merged.includes("beta concurrent"),
@@ -190,17 +208,18 @@ try {
 
   // 5. Send cleanup only clears the snapshot it submitted. A draft written
   //    since then is newer unsent work and must survive.
-  const cleanup = await first.evaluate(async (path) => {
-    const draft = await import("/src/app/composer/use-draft.ts");
+  const cleanup = await (await module).evaluate((path, { key, value }) => {
+    const { draft } = window;
+    localStorage.setItem(key, value);
     const namespace = draft.getDraftNamespace();
     const before = draft.readDraft(path);
     draft.removeDraft(path, namespace, "text that was already sent");
     const afterStale = draft.readDraft(path);
     draft.removeDraft(path, namespace, before);
     return { before, afterStale, afterMatch: draft.readDraft(path) };
-  }, sessionPath);
+  }, sessionPath, await stored(first));
   check("send cleanup with a stale snapshot keeps the newer draft",
-    cleanup.afterStale === cleanup.before, JSON.stringify(cleanup));
+    cleanup.before === merged && cleanup.afterStale === cleanup.before, JSON.stringify(cleanup));
   check("send cleanup clears the draft it actually sent",
     cleanup.afterMatch === "", JSON.stringify(cleanup));
 
@@ -208,7 +227,7 @@ try {
     pageErrors.length === 0, pageErrors.slice(0, 2).join(" | "));
   await browser.close();
 } finally {
-  webApp.stop();
+  sources.stop();
 }
 
 if (failures > 0) {

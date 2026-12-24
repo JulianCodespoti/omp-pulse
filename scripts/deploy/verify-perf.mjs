@@ -17,11 +17,8 @@
 // enough that a heavy import cannot slip through. Exit code = number of
 // failures.
 
-import { mkdtempSync } from "fs";
-import { tmpdir } from "os";
-import { loadPuppeteer, chromium } from "../../e2e/lib/env.mjs";
+import { launchBrowser } from "../../e2e/lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 
 const BASE = process.env.OMP_PULSE_BASE;
 const TOKEN = process.env.OMP_PULSE_TOKEN;
@@ -45,11 +42,7 @@ const check = (name, ok, detail = "") => {
 
 const results = [];
 for (let run = 0; run < RUNS; run++) {
-  const b = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-perf-`)}`],
-  });
+  const b = await launchBrowser();
   const p = await b.newPage();
   await p.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
   const cdp = await p.createCDPSession();

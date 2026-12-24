@@ -916,8 +916,9 @@ window.replay = {
       return { x: r.left + r.width / 2, y: miss(r) };
     }
     const folds = [...watched.querySelectorAll("[data-fold]")].map((b) => [b, b.getBoundingClientRect()]).filter(([, r]) => r.top > box.top + 80 && r.bottom < box.bottom - composerHeight() - 10);
-    if (!folds.length) return null;
-    const [button, r] = folds[Math.floor(what * folds.length) % folds.length];
+    // "steps" is the line in place of a turn's older steps, which looks like any other fold.
+    const [button, r] = (what === "steps" ? folds.find(([b]) => b.dataset.fold.startsWith("steps-")) : folds[Math.floor(what * folds.length) % folds.length]) ?? [];
+    if (!button) return null;
     return { x: r.left + 60, y: miss(r), id: button.dataset.fold };
   },
   /** The lowest point of the transcript a finger can be put on: above the composer. */

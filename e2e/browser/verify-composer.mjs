@@ -18,13 +18,12 @@
 // No model calls: everything here is fixtures and local interaction.
 // Runs under e2e/with-test-daemon.sh. Exit code = number of failures.
 
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync } from "fs";
-import { tmpdir } from "os";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { mkdirSync, writeFileSync, utimesSync } from "fs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { backToSessions, showSessionsList } from "../lib/chat-nav.mjs";
+import { atRest } from "../lib/wait.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -66,46 +65,40 @@ const mkSession = (n, title) => {
   );
   const when = new Date(Date.now() - (10 - n) * 60_000);
   utimesSync(p, when, when);
-  return p;
 };
-const sessionA = mkSession(1, "Composer Alpha");
+mkSession(1, "Composer Alpha");
 mkSession(2, "Composer Beta");
 
-const H = { Authorization: `Bearer ${TOKEN}`, "content-type": "application/json" };
-await fetch(`${BASE}/api/open`, { method: "POST", headers: H, body: JSON.stringify({ sessionPath: sessionA }) });
-await new Promise((r) => setTimeout(r, 13_000));
-
-const webApp = await startWebApp({ base: BASE, port: 5300 });
+const webApp = await startWebApp({ base: BASE });
 
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    protocolTimeout: 30_000,
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-cp-`)}`],
-  });
+  const browser = await launchBrowser({ protocolTimeout: 30_000 });
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e).slice(0, 140)));
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20_000 });
 
-  const openSession = async (title) => {
-    await page.evaluate((t) => {
+  // `typing` goes into the open composer in the same task as the tap.
+  const openSession = async (title, typing = "") => {
+    await page.waitForFunction((t, typing) => {
       const rows = Array.from(document.querySelectorAll("[data-testid='session-row']"));
       const hit = rows.find((r) => (r.textContent || "").includes(t));
-      if (hit instanceof HTMLElement) hit.click();
-    }, title);
-    await wait(3500);
-  };
-  const goBack = async () => {
-    await backToSessions(page);
-    await wait(2000);
+      if (!(hit instanceof HTMLElement)) return false;
+      if (typing) {
+        const ta = document.querySelector('textarea[name="message"]');
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(ta, ta.value + typing);
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      hit.click();
+      return true;
+    }, { timeout: 20_000 }, title, typing);
+    await page.waitForFunction((t) => Array.from(document.querySelectorAll("[data-testid='chat-message']")).some((m) => m.textContent.includes(`Turn in ${t}`)), {}, title);
+    await atRest(page);
   };
   const composerValue = () =>
     page.evaluate(() => {
@@ -123,14 +116,16 @@ try {
   });
   check("the composer is present", box !== null);
   await page.mouse.click(box.x, box.y);
-  await page.keyboard.type("half-written thought");
-  // Leave immediately: the write is debounced by 300ms and must not be lost.
+  await page.keyboard.type("half-written ");
   await backToSessions(page);
-  await wait(1500);
-  await openSession("Composer Beta");
+  // Leave immediately: the write is debounced by 300ms and must not be lost.
+  // The drawer takes that long to slide in, so the last word comes with the
+  // tap: typed before it, it had been written by the time Beta opened.
+  // Beta is read once that debounce (use-draft.ts) can have run out.
+  await Promise.all([openSession("Composer Beta", "thought"), wait(500)]);
   const betaValue = await composerValue();
   check("the draft does not leak into the other session", betaValue === "", JSON.stringify(betaValue));
-  await goBack();
+  await backToSessions(page);
   await openSession("Composer Alpha");
   const alphaValue = await composerValue();
   check(
@@ -164,7 +159,9 @@ try {
     return true;
   });
   check("a paste event can be delivered to the composer", pasted);
-  await wait(2500);
+  // The photo takes the longer way in; the words must be there beside it.
+  await page.waitForSelector("img[alt='shot.png']").catch(() => undefined);
+  await atRest(page);
   const afterPaste = await composerValue();
   check(
     "pasting an image alongside text keeps the text",
@@ -172,20 +169,15 @@ try {
     JSON.stringify(afterPaste),
   );
 
-  await browser.close();
+  await page.close();
 
   // ── 3. dictation that cannot run explains itself ──
   //
   // The page CSP forbids unsafe-eval, so evaluateOnNewDocument with an eval'd
   // stub never installs. Use the CDP call directly, and only AFTER Page.enable
   // or it is a silent no-op.
-  const browser2 = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    protocolTimeout: 30_000,
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-cp2-`)}`],
-  });
-  const page2 = await browser2.newPage();
+  const page2 = await (await browser.createBrowserContext()).newPage();
+  page2.on("pageerror", (e) => errors.push(String(e).slice(0, 140)));
   await page2.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   const cdp = await page2.createCDPSession();
   await cdp.send("Page.enable");
@@ -193,15 +185,15 @@ try {
     source:
       "try { Object.defineProperty(window, 'MediaRecorder', { value: undefined, configurable: true }); } catch (e) {}",
   });
-  await openPairedPage(page2, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page2.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page2, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page2);
   await page2.waitForSelector("[data-testid='session-row']", { timeout: 20_000 });
   await page2.evaluate(() => {
     const r = document.querySelector("[data-testid='session-row']");
     if (r instanceof HTMLElement) r.click();
   });
-  await wait(3500);
+  await page2.waitForSelector("[data-testid='chat-message']");
+  await page2.waitForSelector("[data-testid='voice-button']").catch(() => undefined);
 
   // Headless Chromium exposes no capture device, so canRecord() already fails
   // on getUserMedia; the MediaRecorder stub above covers the other half of the
@@ -221,7 +213,7 @@ try {
   );
 
   check("no page errors across the composer surfaces", errors.length === 0, errors.join(" | "));
-  await browser2.close();
+  await browser.close();
 } finally {
   webApp.stop();
 }

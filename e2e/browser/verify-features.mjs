@@ -15,13 +15,14 @@
 //
 // Exit code is the number of failed checks.
 // Pair through localStorage before app boot; the token never enters the URL.
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync, rmSync } from "fs";
+import { mkdirSync, writeFileSync, utimesSync, rmSync } from "fs";
 import { tmpdir } from "os";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, loadPuppeteer, startWebApp } from "../lib/env.mjs";
 
 const puppeteer = await loadPuppeteer();
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { backToSessions, showSessionsList } from "../lib/chat-nav.mjs";
+import { atRest, until } from "../lib/wait.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -230,14 +231,10 @@ writeSession(
 // ---------------------------------------------------------------------------
 // Vite + puppeteer
 // ---------------------------------------------------------------------------
-const webApp = await startWebApp({ base: BASE, port: 5188 });
+const webApp = await startWebApp({ base: BASE });
 
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-verify-features-`)}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
 
@@ -294,23 +291,25 @@ try {
     req.continue();
   });
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
+  /** Wait for what a check is about to look for. When it never comes, that check says so. */
+  const appears = (condition, ...args) => page.waitForFunction(condition, { timeout: 10_000 }, ...args).then(() => atRest(page), () => undefined);
   // Projects are checked against the real folders first, before the fake
   // streaming listing below takes over the session endpoint.
   useFakeSessions = false;
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-switcher'][data-open] [data-testid='session-row']", { timeout: 20000 });
-  await new Promise((r) => setTimeout(r, 500));
+  await appears(() => document.querySelectorAll("[data-testid='session-switcher'] [data-testid='session-row']").length >= 5);
   check("no pushed all-chats page exists", !(await page.$("[data-testid='all-chats-layer']")), "all-chats-layer came back");
   const allRows = await page.$$eval("[data-testid='session-switcher'] [data-testid='session-row']", (rows) => rows.length);
   await page.waitForSelector("[data-testid='switcher-project']", { timeout: 10000 });
-  await new Promise((r) => setTimeout(r, 400));
+  await atRest(page);
   const cwds = await page.$$eval("[data-testid='switcher-project']", (nodes) => nodes.map((node) => node.getAttribute("data-cwd")));
   check("the drawer lists projects as folders", cwds.length > 0 && cwds.every((cwd) => typeof cwd === "string" && cwd.includes("/")), JSON.stringify(cwds).slice(0, 300));
   if (cwds.length > 0) {
     await page.click(`[data-testid='switcher-project'][data-cwd='${cwds[0]}']`);
     await page.waitForSelector("[data-testid='project-new-chat']", { timeout: 10000 });
-    await new Promise((r) => setTimeout(r, 800));
+    await appears((all) => document.querySelectorAll("[data-testid='session-switcher'] [data-testid='session-row']").length < all, allRows);
     const scoped = await page.evaluate(() => document.querySelectorAll("[data-testid='session-switcher'] [data-testid='session-row']").length);
     check("a project scopes the drawer to its own chats", scoped > 0 && scoped <= allRows, `all=${allRows} scoped=${scoped}`);
     await page.click("[data-testid='project-new-chat']");
@@ -328,7 +327,7 @@ try {
   await page.reload({ waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-switcher'][data-open] [data-testid='session-row']", { timeout: 20000 });
-  await new Promise((r) => setTimeout(r, 800));
+  await appears(() => document.querySelector("[data-testid='session-switcher'] [data-testid='session-row'][data-state='working']"));
 
   // -----------------------------------------------------------------------
   // j. No horizontal overflow at 390px — drawer open
@@ -368,7 +367,6 @@ try {
   await page.reload({ waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-switcher'][data-open] [data-testid='session-row']", { timeout: 15000 });
-  await new Promise((r) => setTimeout(r, 800));
 
   // -----------------------------------------------------------------------
   // e. Filter chips actually filter (Unread)
@@ -394,13 +392,12 @@ try {
   await page.reload({ waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-switcher'][data-open] [data-testid='session-row']", { timeout: 15000 });
-  await new Promise((r) => setTimeout(r, 400));
   // -----------------------------------------------------------------------
   // g. Long-press on a session row opens the drawer actions menu
   // -----------------------------------------------------------------------
   await backToSessions(page);
   await page.waitForSelector("[data-testid='session-switcher'][data-open] [data-testid='session-row']", { timeout: 10000 });
-  await new Promise((r) => setTimeout(r, 400));
+  await atRest(page);
   const longPressOpened = await page.evaluate(async () => {
     const row = document.querySelector("[data-testid='session-switcher'] [data-testid='session-row']");
     if (!row) return { ok: false, reason: "no row" };
@@ -412,7 +409,7 @@ try {
     await new Promise((r) => setTimeout(r, 600));
     const up = new PointerEvent("pointerup", { clientX: x, clientY: y, pointerId: 1, bubbles: true });
     row.dispatchEvent(up);
-    await new Promise((r) => setTimeout(r, 400));
+    for (let i = 0; i < 100 && !document.querySelector("[data-testid='drawer-actions']"); i++) await new Promise((r) => setTimeout(r, 20));
     const menu = document.querySelector("[data-testid='drawer-actions']");
     const txt = menu ? menu.textContent : "";
     const hasMenu = !!(txt && (txt.includes("Pin") || txt.includes("Rename") || txt.includes("Duplicate")));
@@ -465,7 +462,8 @@ try {
 
   // Close the long-press sheet before the hit test opens another one.
   await page.keyboard.press("Escape");
-  await new Promise((r) => setTimeout(r, 400));
+  await page.waitForSelector("[data-testid='drawer-actions']", { hidden: true, timeout: 5000 });
+  await atRest(page);
   // Settings is a full-screen layer, not a sheet: it must take taps across
   // the whole screen and leave through its own Close settings button.
   {
@@ -478,7 +476,7 @@ try {
     } else {
       await opener.click();
       await page.waitForSelector("[data-testid='settings-screen']", { timeout: 5000 }).catch(() => null);
-      await new Promise((r) => setTimeout(r, 600));
+      await atRest(page);
       const probe = await page.evaluate(() => {
         const screen = document.querySelector("[data-testid='settings-screen']");
         if (!screen) return { open: false };
@@ -502,7 +500,7 @@ try {
         const close = document.querySelector("[data-testid='settings-screen'] button[aria-label='Close settings']");
         if (close instanceof HTMLElement) close.click();
       });
-      await new Promise((r) => setTimeout(r, 500));
+      await page.waitForSelector("[data-testid='settings-screen']", { hidden: true, timeout: 5000 });
     }
   }
 
@@ -512,7 +510,7 @@ try {
   async function openSessionByTitle(title) {
     await backToSessions(page);
     await page.waitForSelector("[data-testid='session-switcher'][data-open] [data-testid='session-row']", { timeout: 10000 });
-    await new Promise((r) => setTimeout(r, 400));
+    await appears((wanted) => [...document.querySelectorAll("[data-testid='session-switcher'] [data-testid='session-row']")].some((row) => row.textContent.includes(wanted)), title);
     const rows = await page.$$("[data-testid='session-switcher'] [data-testid='session-row']");
     for (const row of rows) {
       const txt = await row.evaluate((el) => el.textContent || "");
@@ -534,7 +532,7 @@ try {
   // -----------------------------------------------------------------------
   await openSessionByTitle("Verify main transcript");
   await page.waitForFunction(() => document.body.textContent?.includes("Running it now."), { timeout: 15000 });
-  await new Promise((r) => setTimeout(r, 600));
+  await atRest(page);
   // Summary mode folds reasoning and calls into work groups. Inspect the
   // group's disclosure, not Thought's detail-mode markup, which is not mounted.
   const thinkingCollapsed = await page.evaluate(() => {
@@ -551,12 +549,13 @@ try {
     const trigger = document.querySelector("[data-testid='turn-work-title']");
     if (trigger instanceof HTMLElement) trigger.click();
   });
-  await new Promise((r) => setTimeout(r, 300));
+  // A thought of one line is there in full, with nothing to open.
+  await page.waitForSelector("[data-testid='turn-work'] :is([data-testid='thought-toggle'], [data-testid='thought-text'])", { timeout: 5000 }).catch(() => undefined);
   await page.evaluate(() => {
     const toggle = document.querySelector("[data-testid='turn-work'] [data-testid='thought-toggle']");
     if (toggle instanceof HTMLElement) toggle.click();
   });
-  await new Promise((r) => setTimeout(r, 400));
+  await appears(() => document.querySelector("[data-testid='turn-work'] [data-testid='thought-text']")?.clientHeight > 0);
   const thinkingExpanded = await page.evaluate(() => {
     const content = document.querySelector("[data-testid='turn-work'] [data-testid='thought-text']");
     if (!content) return { ok: false, reason: "no content after click" };
@@ -595,7 +594,7 @@ try {
   await page
     .waitForFunction(() => document.querySelector("[data-testid='work-step-detail']"), { timeout: 5000 })
     .catch(() => {});
-  await new Promise((r) => setTimeout(r, 400));
+  await appears(() => document.querySelector("[data-testid='work-step-detail']")?.textContent.includes("162 passed"));
   const toolSheetCheck = await page.evaluate(() => {
     const sheet = document.querySelector("[data-testid='work-step-detail']");
     const text = sheet?.textContent || "";
@@ -617,7 +616,7 @@ try {
     JSON.stringify(toolSheetCheck).slice(0, 800),
   );
   await page.keyboard.press("Escape");
-  await new Promise((r) => setTimeout(r, 500));
+  await atRest(page);
 
   // -----------------------------------------------------------------------
   // i. day separators between messages from different days
@@ -679,7 +678,7 @@ try {
   // -----------------------------------------------------------------------
   await openSessionByTitle("Cross-page tool stitch");
   await page.waitForFunction(() => document.body.textContent?.includes("filler message"), { timeout: 15000 });
-  await new Promise((r) => setTimeout(r, 800));
+  await atRest(page);
   const beforeLoad = await page.evaluate(() => ({
     hasHeader: (document.body.textContent || "").includes("cargo test"),
     hasOutput: (document.body.textContent || "").includes("xpage result ok"),
@@ -691,9 +690,13 @@ try {
     if (el) el.scrollTop = 0;
   });
   try {
-    await page.waitForFunction((baseline) => document.querySelectorAll("[data-testid='chat-message']").length > baseline, { timeout: 12000 }, beforeCount);
+    // It can all be there already: earlier history loads by itself.
+    await page.waitForFunction((baseline) => {
+      const rows = [...document.querySelectorAll("[data-testid='chat-message']")];
+      return rows.length > baseline || rows.some((row) => /filler message 0\b/.test(row.textContent));
+    }, { timeout: 12000 }, beforeCount);
   } catch {}
-  await new Promise((r) => setTimeout(r, 800));
+  await atRest(page);
   let afterCount = await page.evaluate(() => document.querySelectorAll("[data-testid='chat-message']").length);
   if (afterCount <= beforeCount) {
     await page.evaluate(() => {
@@ -716,21 +719,21 @@ try {
         const title = document.querySelectorAll("[data-testid='turn-work-title']")[index];
         if (title instanceof HTMLElement && title.getAttribute("aria-expanded") === "false") title.click();
       }, i);
-      await new Promise((r) => setTimeout(r, 500));
+      await until("the group to open", cargoRowShown, { timeout: 500 }).catch(() => undefined);
     }
   }
   await page.evaluate(() => {
     const row = Array.from(document.querySelectorAll("[data-testid='tool-row']")).find((el) => (el.textContent || "").includes("cargo test"));
     if (row instanceof HTMLElement) row.click();
   });
-  await new Promise((r) => setTimeout(r, 400));
+  await appears(() => document.querySelector("[data-testid='work-step-detail']")?.textContent.includes("xpage result ok"));
   const afterDetails = await page.evaluate(() => {
     const txt = document.body.textContent || "";
     const detail = document.querySelector("[data-testid='work-step-detail']");
     return { hasHeader: txt.includes("cargo test"), hasOutput: (detail?.textContent || "").includes("xpage result ok"), count: document.querySelectorAll("[data-testid='chat-message']").length, snippet: txt.slice(0, 1300) };
   });
   await page.keyboard.press("Escape");
-  await new Promise((r) => setTimeout(r, 400));
+  await atRest(page);
   // Earlier history now loads by itself, so the older page may already be in
   // by the time we look: what matters is that the call resolves with its result.
   const afterLoadOk = afterDetails.hasHeader && afterDetails.hasOutput && afterCount >= beforeCount;
@@ -743,14 +746,14 @@ try {
   // Return to sessions for remaining checks
   await backToSessions(page);
   await page.waitForSelector("[data-testid='session-switcher'][data-open] [data-testid='session-row']", { timeout: 10000 });
-  await new Promise((r) => setTimeout(r, 400));
+  await atRest(page);
 
   // -----------------------------------------------------------------------
   // f. slash palette opens on / and filters
   // -----------------------------------------------------------------------
   await openSessionByTitle("Verify main transcript");
   await page.waitForSelector("textarea", { timeout: 15000 });
-  await new Promise((r) => setTimeout(r, 400));
+  await atRest(page);
   // Focus textarea and type /
   const ta = await page.$("textarea");
   if (ta) {
@@ -764,14 +767,18 @@ try {
       }
     });
     await page.keyboard.type("/", { delay: 30 });
-    await new Promise((r) => setTimeout(r, 600));
+    const palette = (wanted, dropped) => appears((yes, no) => {
+      const names = [...document.querySelectorAll("[data-testid='slash-palette'] [data-testid='command-name']")].map((name) => name.textContent);
+      return names.includes(yes) && !names.includes(no);
+    }, wanted, dropped);
+    await palette("/model", null);
     // The live omp catalogue, so assert on omp's own builtins.
     const paletteRows = () => page.evaluate(() => Array.from(document.querySelectorAll("[data-testid='slash-palette'] [data-testid='command-name']")).map((e) => e.textContent || ""));
     const slashVisible = { rows: await paletteRows() };
     check("composer slash palette opens on /", slashVisible.rows.includes("/model") && slashVisible.rows.includes("/compact"), JSON.stringify(slashVisible).slice(0, 700));
     // Now type additional chars to filter: /com keeps /compact and drops /model
     await page.keyboard.type("com", { delay: 40 });
-    await new Promise((r) => setTimeout(r, 500));
+    await palette("/compact", "/model");
     const slashFiltered = { rows: await paletteRows() };
     const filteredOk = slashFiltered.rows.includes("/compact") && !slashFiltered.rows.includes("/model");
     check("slash palette filters as you type", filteredOk, JSON.stringify(slashFiltered).slice(0, 700));
@@ -819,10 +826,10 @@ try {
         setter?.call(el, "");
         el.dispatchEvent(new Event("input", { bubbles: true }));
       });
-      await new Promise((r) => setTimeout(r, 400));
+      await page.waitForSelector("[data-testid='slash-palette']", { hidden: true, timeout: 5000 }).catch(() => undefined);
       await ta.click();
       await page.keyboard.type("/usage");
-      await new Promise((r) => setTimeout(r, 900));
+      await palette("/usage", "/model");
       const picked = await page.evaluate(() => {
         const rows = Array.from(document.querySelectorAll("[cmdk-item],[data-slot='command-item'],li,button,[role='option']"));
         const texts = rows.map((r) => (r.textContent || "").trim().slice(0, 24)).filter(Boolean).slice(0, 12);
@@ -831,7 +838,10 @@ try {
         hit.dispatchEvent(new MouseEvent("click", { bubbles: true }));
         return { ok: true };
       });
-      await new Promise((r) => setTimeout(r, 1500));
+      // The tap either runs the command or sends it as a prompt: once it has run, the choice is made.
+      await until("the command to run", () => rpcCommands.includes("get_session_stats"), { timeout: 10_000 }).catch(() => undefined);
+      // Its answer opens a sheet. Closed before it is there, it would cover the composer later on.
+      await appears(() => [...document.querySelectorAll("[role='dialog']")].some((dialog) => !dialog.closest("[hidden]") && dialog.getClientRects().length));
       check(
         "/usage runs get_session_stats and is never sent to the model as a prompt",
         picked.ok === true &&
@@ -847,7 +857,7 @@ try {
     // Leave the composer exactly as found: close the result sheet and clear
     // the typed command, or the later attachment check inherits dirty state.
     await page.keyboard.press("Escape").catch(() => undefined);
-    await new Promise((r) => setTimeout(r, 400));
+    await atRest(page);
     await page.evaluate(() => {
       const el = document.querySelector("textarea");
       if (!el) return;
@@ -855,11 +865,11 @@ try {
       setter?.call(el, "");
       el.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await new Promise((r) => setTimeout(r, 400));
+    await atRest(page);
   }
     // Clear
     await page.keyboard.press("Escape");
-    await new Promise((r) => setTimeout(r, 300));
+    await atRest(page);
     await page.evaluate(() => {
       const el = document.querySelector("textarea");
       if (el instanceof HTMLTextAreaElement) {
@@ -891,7 +901,7 @@ try {
   if (fileInput) {
     try {
       await fileInput.uploadFile(tmpImgPath);
-      await new Promise((r) => setTimeout(r, 800));
+      await page.waitForSelector("[data-testid='attachment-remove']", { timeout: 10_000 }).catch(() => undefined);
       const hasPreview = await page.evaluate(() => {
         const txt = document.body.textContent || "";
         // After upload, AttachmentStrip should show image preview or file name, and error maybe none
@@ -921,7 +931,7 @@ try {
     setter?.call(ta, "hello with image");
     ta.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  await new Promise((r) => setTimeout(r, 200));
+  await page.waitForSelector("button[aria-label='Send']:not([disabled])", { timeout: 5000 }).catch(() => undefined);
   // Intercept next prompt and ensure we capture body, but allow request to go through and stub response to avoid real child
   // Any sheet still open would cover the composer and swallow the click.
   await page.evaluate(() => {
@@ -930,7 +940,7 @@ try {
       if (btn instanceof HTMLElement) btn.click();
     }
   });
-  await new Promise((r) => setTimeout(r, 500));
+  await atRest(page);
 
   // Our earlier request listener already captures; now click Send
   const sendState = await page.evaluate(() => {
@@ -975,10 +985,7 @@ try {
     await page.keyboard.press("Enter");
   }
   // Wait for captured body
-  for (let i = 0; i < 20; i++) {
-    if (capturedPromptBody) break;
-    await new Promise((r) => setTimeout(r, 200));
-  }
+  await until("the prompt to be posted", () => capturedPromptBody, { timeout: 10_000 }).catch(() => undefined);
   // Clean up tmp file
   try { rmSync(tmpImgPath, { force: true }); } catch {}
   const promptHasImages =

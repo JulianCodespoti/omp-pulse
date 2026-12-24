@@ -25,10 +25,10 @@ window.fixture={act,calls,mount(){rootNode=createRoot(document.getElementById('r
  back:()=>handleNativeBack('commit'),previewBack:()=>{handleNativeBack('start');handleNativeBack('progress',0.75)}};
 `);
 async function fixture(t){
- const dom=createDomFixture(code),w=dom.window,f=w.fixture;w.Element.prototype.getAnimations=()=>[];
+ const dom=createDomFixture(code,{standstill:true}),w=dom.window,f=w.fixture;w.Element.prototype.getAnimations=()=>[];
  let r;await f.act(async()=>{r=f.mount()});
  t.after(async()=>{try{await f.act(async()=>r.unmount());assert.deepEqual(dom.blocked,[])}finally{dom.close()}});
- const get=s=>w.document.querySelector(s),act=async(fn,ms=40)=>{await f.act(async()=>{fn?.()});await f.act(async()=>{await new Promise(r=>w.setTimeout(r,ms))})};
+ const get=s=>w.document.querySelector(s),act=async(fn,ms=40)=>{await f.act(async()=>{fn?.()});await f.act(()=>dom.clock.pass(ms))};
  const opener=get('#opener');opener.focus();await act(()=>opener.click());assert.ok(get('[role="dialog"]').contains(w.document.activeElement));
  // The sheet itself takes focus on open, so no control wears a ring the moment it appears.
  assert.notEqual(w.document.activeElement,get('[data-testid="sheet-close"]'));

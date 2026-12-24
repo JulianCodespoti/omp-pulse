@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { chromium, loadPuppeteer } from "../lib/env.mjs";
+import { launchBrowser } from "../lib/env.mjs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 
 const { OMP_PULSE_TEST_BASE: base, OMP_PULSE_TEST_TOKEN: token, OMP_PULSE_TEST_TMP: tmp,
@@ -128,7 +128,6 @@ async function answerForm(page) {
   assert.equal(requestId(retried), requestId(refused), "a rejected value did not consume the native form");
 }
 
-const puppeteer = await loadPuppeteer();
 await once(provider.listen(0, "127.0.0.1"), "listening");
 let browser;
 let stage = "configuring the loopback model";
@@ -169,7 +168,7 @@ try {
   await checkModel();
 
   stage = "opening the session on the phone viewport";
-  browser = await puppeteer.launch({ headless: true, executablePath: chromium(), args: ["--no-sandbox", "--disable-dev-shm-usage"] });
+  browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
   await page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "reduce" }]);

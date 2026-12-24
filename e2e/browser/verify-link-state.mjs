@@ -6,11 +6,9 @@
 //
 // No model calls.
 
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync, rmSync } from "fs";
-import { tmpdir } from "os";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { mkdirSync, writeFileSync, utimesSync, rmSync } from "fs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
@@ -49,14 +47,9 @@ for (const [i, title] of ["Link Alpha", "Link Beta"].entries()) {
 const when = new Date(Date.now() - 2 * 60 * 1000);
 utimesSync(dir, when, when);
 
-const webApp = await startWebApp({ base: BASE, port: 5371 });
-const profile = mkdtempSync(`${tmpdir()}/omp-verify-link-state-`);
+const webApp = await startWebApp({ base: BASE });
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${profile}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   await page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "reduce" }]);
@@ -85,13 +78,13 @@ try {
     const end = Date.now() + ms;
     while (Date.now() < end) {
       if (await page.evaluate(fn).catch(() => false)) return true;
-      await sleep(250);
+      await sleep(50);
     }
     return false;
   };
   const rows = () => page.evaluate(() => document.querySelectorAll("[data-testid='session-switcher'] [data-testid='session-row']").length);
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await page.waitForSelector("[data-testid='new-session-menu']", { timeout: 20000 });
   await (await page.$("[data-testid='new-session-menu']")).click();
   await page.waitForSelector("[data-testid='session-switcher']", { timeout: 10000 });
@@ -127,7 +120,6 @@ try {
   await browser.close();
 } finally {
   webApp.stop();
-  rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
   rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
 }
 

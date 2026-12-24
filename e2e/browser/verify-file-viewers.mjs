@@ -14,15 +14,14 @@
 
 import { mkdirSync, mkdtempSync, statSync, symlinkSync, utimesSync, writeFileSync } from "fs";
 import { createRequire } from "module";
-import { tmpdir } from "os";
 import { join } from "path";
 import { deflateSync } from "zlib";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
-import { chromium, loadPuppeteer, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
+import { atRest, until } from "../lib/wait.mjs";
 
 const { strToU8, zipSync } = createRequire(new URL("../../web/package.json", import.meta.url))("fflate");
-const puppeteer = await loadPuppeteer();
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -157,14 +156,9 @@ check("a link inside the project to it is refused even though it is named", (awa
 check("a project file still opens for editing", (await read("docs/notes.md")).readOnly === false);
 check("a PDF is served as one, sandboxed", await raw("out/report.pdf").then((r) => r.headers.get("content-type") === "application/pdf" && /^sandbox/.test(r.headers.get("content-security-policy") ?? "")));
 
-const webApp = await startWebApp({ base: BASE, port: 5413 });
+const webApp = await startWebApp({ base: BASE });
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    // Software WebGL: a CI machine has no GPU, and the 3D view must still draw.
-    args: ["--no-sandbox", "--disable-dev-shm-usage", "--enable-unsafe-swiftshader", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-files-`)}`],
-  });
+  const browser = await launchBrowser({ args: ["--enable-unsafe-swiftshader"] });
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: SHOTS ? 2 : 1, isMobile: true, hasTouch: true });
   const pageErrors = [];
@@ -186,7 +180,9 @@ try {
     await page.waitForFunction((n) => [...document.querySelectorAll("[data-testid='session-row']")].some((row) => row.textContent.includes(n)), { timeout: 20_000 }, needle);
     await page.evaluate((n) => [...document.querySelectorAll("[data-testid='session-row']")].find((row) => row.textContent.includes(n)).click(), needle);
     await page.waitForSelector("[data-testid='composer-input']", { timeout: 20_000 });
-    await wait(600);
+    await page.waitForFunction((n) => [...document.querySelectorAll("[data-testid='chat-heading']")].some((heading) => heading.textContent.includes(n))
+      && !document.querySelector("[data-testid='session-switcher'][data-open]"), { timeout: 20_000 }, needle);
+    await atRest(page);
   };
   /** Colours in the middle of an element, counted from a real screenshot. */
   const colours = async (selector) => {
@@ -209,14 +205,14 @@ try {
     }, data);
   };
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await openChat("Zinnia");
 
   // ── the list under the reply ──────────────────────────────────────────────
   check("the reply lists the files its turn made", await seen("[data-testid='made-files']"));
   await page.evaluate(() => document.querySelector("[data-testid='made-files-all']")?.click());
-  await wait(200);
+  await page.waitForFunction(() => document.querySelectorAll("[data-testid='made-file']").length >= 10, { timeout: 10_000 }).catch(() => undefined);
+  await atRest(page);
   const listed = await page.evaluate(() => [...document.querySelectorAll("[data-testid='made-file']")].map((row) => row.getAttribute("aria-label").replace("Open ", "")));
   check("every file it made is there once, in the reply's order, then the one it wrote without naming", listed.join() === "shot.png,report.pdf,report.docx,figures.xlsx,figures.csv,box.stl,broken.docx,notes.md,plan.md,plan.html", listed.join());
   check("a picture shows itself in the list", await page.waitForFunction(() => document.querySelector("[data-testid='made-file'] img")?.naturalWidth === 600, { timeout: 10_000 }).then(() => true, () => false));
@@ -224,7 +220,12 @@ try {
 
   const openMade = (name) => page.evaluate((n) => [...document.querySelectorAll("[data-testid='made-file']")].find((row) => row.getAttribute("aria-label") === `Open ${n}`).click(), name);
   const closeFile = async () => {
-    for (let i = 0; i < 4 && await page.$("[data-slot='dialog-content'], [role='dialog']"); i++) { await page.keyboard.press("Escape"); await wait(450); }
+    // The chat's own drawers are dialogs too, mounted and hidden: only one that is shown is there to close.
+    const shown = () => page.$$eval("[data-slot='dialog-content'], [role='dialog']", (all) => all.filter((dialog) => !dialog.closest("[hidden]") && dialog.getClientRects().length).length);
+    for (let i = 0, open; i < 4 && (open = await shown()); i++) {
+      await page.keyboard.press("Escape");
+      await until("the dialog to close", async () => await shown() < open, { timeout: 3_000 }).catch(() => undefined);
+    }
   };
 
   // ── each kind of file ─────────────────────────────────────────────────────
@@ -238,7 +239,7 @@ try {
   await openMade("report.pdf");
   check("a PDF opens as its nine pages", await seen("[data-testid='file-pdf']") && await page.$$eval("[data-testid='pdf-page']", (pages) => pages.length) === 9);
   await seen("[data-testid='pdf-page'][data-state='drawn']");
-  await wait(300);
+  await atRest(page);
   const ink = await colours("[data-testid='pdf-page']");
   check("its first page has its blue box on white", ink.some((c) => { const [r, , b] = c.split(",").map(Number); return b > r + 2; }) && ink.includes("7,7,7"), ink.join(" "));
   check("pages far down are not drawn yet", await page.$$eval("[data-testid='pdf-page']", (pages) => pages.at(-1).querySelector("canvas") === null));
@@ -261,11 +262,11 @@ try {
   await openMade("figures.xlsx");
   check("an Excel file opens as a grid", await seen("[data-testid='sheet-grid']") && /A long part name/.test(await text("[data-testid='sheet-grid']")));
   await page.evaluate(() => document.querySelector("[data-testid='sheet-grid'] td").click());
-  await wait(150);
+  await page.waitForFunction(() => document.querySelector("[data-testid='sheet-cell']")?.textContent.startsWith("A1"), { timeout: 5_000 }).catch(() => undefined);
   check("a tapped cell is written out whole", /^A1A long part name .* clipping it$/.test(await text("[data-testid='sheet-cell']")), await text("[data-testid='sheet-cell']"));
   await shot("excel");
   await page.evaluate(() => document.querySelectorAll("[data-testid='file-sheet'] [role='tab']")[1].click());
-  await wait(200);
+  await page.waitForFunction(() => /=SUM/.test(document.querySelector("[data-testid='sheet-grid']")?.textContent), { timeout: 5_000 }).catch(() => undefined);
   check("the second sheet shows its formula, which has no saved result", /=SUM\(B1:B9\)/.test(await text("[data-testid='sheet-grid']")));
   await closeFile();
 
@@ -278,7 +279,8 @@ try {
 
   await openMade("box.stl");
   check("a model opens with its size", await seen("[data-testid='file-model'] canvas") && /40 × 30 × 20 mm · 12 triangles/.test(await text("[data-testid='file-model'] figcaption")), await text("[data-testid='file-model'] figcaption"));
-  await wait(400);
+  await atRest(page);
+  await until("the model to be drawn", async () => (await colours("[data-testid='file-model'] canvas")).length >= 3, { timeout: 5_000 }).catch(() => undefined);
   const solid = (await colours("[data-testid='file-model'] canvas")).length;
   check("it is drawn, with more than one face lit", solid >= 3, `${solid} colours`);
   await shot("model");
@@ -317,7 +319,9 @@ try {
   await tap("[data-testid='session-actions']");
   await page.waitForSelector("[data-testid='session-watch']", { visible: true, timeout: 8_000 });
   await tap("[data-testid='session-watch']");
-  await wait(400);
+  // The notice comes with the watch, so a card over this chat would be there by now.
+  await page.waitForFunction(() => /Watching\. Open another chat/.test(document.body.textContent), { timeout: 5_000 });
+  await atRest(page);
   check("the chat being watched does not cover itself", (await page.$("[data-testid='watch-card']")) === null);
   await openChat("Zinnia");
   check("it stays on screen over another chat, with its last words", await seen("[data-testid='watch-card']") && /Marigold[\s\S]*Done[\s\S]*nine berths checked/.test(await text("[data-testid='watch-card']")), await text("[data-testid='watch-card']"));
@@ -332,18 +336,19 @@ try {
   await page.mouse.move(box.x - 40, box.y + 300);
   await page.mouse.move(20, 640, { steps: 6 });
   await page.mouse.up();
-  await wait(500);
+  await page.waitForSelector("[data-testid='watch-card'][data-corner='bottom-left']", { timeout: 5_000 }).catch(() => undefined);
+  await atRest(page);
   const [card, composer] = await Promise.all(["[data-testid='watch-card']", "[data-testid='composer-input']"].map(async (s) => (await page.$(s)).boundingBox()));
   check("a drag moves it to the nearest corner, clear of the composer, and opens nothing", (await page.$eval("[data-testid='watch-card']", (c) => c.dataset.corner)) === "bottom-left" && card.x < 20 && card.y + card.height <= composer.y, JSON.stringify({ card, composer }));
   await shot("watch-moved");
-  await page.reload({ waitUntil: "networkidle0" });
+  await page.reload({ waitUntil: "domcontentloaded" });
   check("it is still there, in that corner, after a reload", await seen("[data-testid='watch-card'][data-corner='bottom-left']"));
   await tap("[data-testid='watch-open']");
   check("a tap opens the watched chat", await page.waitForFunction(() => /nine berths checked/.test(document.querySelector(".chat-scroll")?.textContent ?? ""), { timeout: 15_000 }).then(() => true, () => false));
   await openChat("Zinnia");
   await seen("[data-testid='watch-stop']");
   await tap("[data-testid='watch-stop']");
-  await wait(300);
+  await page.waitForSelector("[data-testid='watch-card']", { hidden: true, timeout: 5_000 }).catch(() => undefined);
   check("its close button ends the watch", (await page.$("[data-testid='watch-card']")) === null);
 
   check("no page errors", pageErrors.length === 0, pageErrors[0] ?? "");

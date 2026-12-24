@@ -13,13 +13,12 @@
 // Both are asserted here against a controlled fixture. Runs under
 // e2e/with-test-daemon.sh against a throwaway vite dev server.
 
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync } from "fs";
-import { tmpdir } from "os";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { mkdirSync, writeFileSync, utimesSync } from "fs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
+import { atRest } from "../lib/wait.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -98,14 +97,10 @@ writeFileSync(fixturePath, entries.map((e) => JSON.stringify(e)).join("\n") + "\
 const when = new Date(Date.now() - 2 * 60 * 1000);
 utimesSync(fixturePath, when, when);
 
-const webApp = await startWebApp({ base: BASE, port: 5196 });
+const webApp = await startWebApp({ base: BASE });
 
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-verify-md-`)}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
 
@@ -117,8 +112,7 @@ try {
     if (m.type() === "error" && !NOISE.test(m.text())) consoleErrors.push(m.text());
   });
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
   await page.evaluate(() => {
@@ -132,7 +126,10 @@ try {
   await page
     .waitForFunction(() => document.querySelectorAll("pre").length > 0, { timeout: 15000 })
     .catch(() => {});
-  await new Promise((r) => setTimeout(r, 1200));
+  await page.waitForFunction(() => document.querySelector("[data-testid='chat-message'] pre span[style]"), { timeout: 10_000 }).catch(() => {});
+  // The other fence's grammar too, whose failure must be seen.
+  await page.waitForNetworkIdle({ idleTime: 300, timeout: 5000 }).catch(() => {});
+  await atRest(page);
 
   const r = await page.evaluate(() => {
     const row = Array.from(document.querySelectorAll("[data-testid='chat-message']")).find((e) =>

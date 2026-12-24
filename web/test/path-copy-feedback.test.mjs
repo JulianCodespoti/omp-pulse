@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { bundleDomFixture, createDomFixture, root } from './support/react-dom.mjs';
 
 const require = createRequire(resolve(root, 'web/package.json'));
@@ -21,7 +20,7 @@ const code = await bundleDomFixture(`
 `);
 
 async function fixture(t, { mode = 'success', legacy = false, viewer = false } = {}) {
-  const dom = createDomFixture(code), w = dom.window, { act, opened, render } = w.fixture;
+  const dom = createDomFixture(code, { standstill: true }), w = dom.window, { act, opened, render } = w.fixture;
   const writes = [], fallbacks = [], pending = [];
   Object.defineProperty(w.navigator, 'clipboard', { value: mode === 'absent' ? undefined : {
     writeText: text => {
@@ -51,7 +50,7 @@ async function fixture(t, { mode = 'success', legacy = false, viewer = false } =
     event: type => act(async () => chip().dispatchEvent(new w.Event(type, { bubbles: true, cancelable: true }))),
     render: value => act(async () => render(value, viewer)),
     finish: (index, fail = false) => act(async () => fail ? pending[index].reject(Error('late denial')) : pending[index].resolve()),
-    wait: ms => act(async () => { await delay(ms); }),
+    wait: ms => act(() => dom.clock.pass(ms)),
   };
 }
 

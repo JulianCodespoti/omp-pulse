@@ -6,9 +6,14 @@ together.
 
 ## The gate
 
-- `ci.sh`: the gate (hosted CI runs it on every pull request); `--full` adds
-  the musl build, the Android JVM tests and every e2e tier. See
+- `ci.sh`: the gate (hosted CI runs it on every pull request); `--changed` runs
+  only what an edit can reach, `--quick` the 25 seconds of it that say the most, `--full` adds the musl build, the Android JVM
+  tests and every e2e tier. See
   [docs/contributing/testing.md](../docs/contributing/testing.md).
+- `test/`: what is behind it. `gate.mjs` is the list of steps, `slots.mjs` and
+  `memory.mjs` decide how many tests run at a time on this machine, and
+  `record.mjs`, `sources.mjs` and `unchanged.mjs` tell which tests a change can reach,
+  and `rank.mjs` which of them go first.
 
 ## `android/`: building the APK and its runtime
 

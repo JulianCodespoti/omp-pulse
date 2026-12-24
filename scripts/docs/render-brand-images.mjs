@@ -34,7 +34,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { chromium, loadPuppeteer } from "../../e2e/lib/env.mjs";
+import { launchBrowser } from "../../e2e/lib/env.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const CARD_OUT = join(ROOT, "docs/media/social-card.png");
@@ -235,8 +235,7 @@ async function render(browser, { html, width, height, scale, transparent, out, e
 
 const work = mkdtempSync(join(tmpdir(), "omp-pulse-brand-images-"));
 try {
-  const puppeteer = await loadPuppeteer();
-  const browser = await puppeteer.launch({ executablePath: chromium(), headless: true, args: ["--no-sandbox", "--force-color-profile=srgb"] });
+    const browser = await launchBrowser({ args: ["--force-color-profile=srgb"] });
   try {
     await render(browser, { html: cardHtml, width: CARD_WIDTH, height: CARD_HEIGHT, scale: 1, transparent: false, out: CARD_OUT, expectFonts: true, encode: optimisePng });
     await render(browser, { html: heroHtml, width: HERO_WIDTH, height: HERO_HEIGHT, scale: HERO_SCALE, transparent: true, out: HERO_OUT, expectFonts: false, encode: encodeWebp });

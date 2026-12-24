@@ -64,7 +64,7 @@ const content = (texts=[],images=[],flags={}) => ({
 });
 const attachment = (id='existing') => ({...PHOTO,data:PHOTO.data+id,previewUrl:'data:image/png;base64,'+PHOTO.data,name:id+'.png',width:1,height:1});
 async function fixture(t,{text='',images=[],native=false,storage=[],drafts=[],records=[],nativeEntries=[]}={}) {
-  const dom=createDomFixture(code),w=dom.window,f=w.fixture;
+  const dom=createDomFixture(code,{standstill:true}),w=dom.window,f=w.fixture;
   Object.assign(w,{Headers,TextEncoder,TextDecoder});
   w.Element.prototype.getAnimations=()=>[];w.HTMLElement.prototype.scrollIntoView=()=>{};
   const db=memoryIndexedDb();w.indexedDB=db.indexedDB;
@@ -110,7 +110,7 @@ async function fixture(t,{text='',images=[],native=false,storage=[],drafts=[],re
   w.fixture.finishTranscription=null;
   w.fixture.transcribe=words=>{assert.equal(typeof w.fixture.finishTranscription,'function');w.fixture.finishTranscription(words)};
   let mounted;
-  const act=async run=>{await f.act(async()=>{await run?.()});await f.act(async()=>{await new Promise(resolve=>w.setTimeout(resolve,0))})};
+  const act=async run=>{await f.act(async()=>{await run?.()});await f.act(()=>dom.clock.pass(0))};
   await act(()=>{mounted=f.mount()});
   const input=()=>w.document.querySelector('textarea[name="message"]');
   const type=(text,dispatch=true)=>act(()=>{Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype,'value').set.call(input(),text);if(dispatch)input().dispatchEvent(new w.Event('input',{bubbles:true}))});
@@ -122,7 +122,7 @@ async function fixture(t,{text='',images=[],native=false,storage=[],drafts=[],re
     await f.queue.getQueued(id,namespace);await f.queue.flush(()=>{throw Error('Native must not use browser dispatch')},{namespace,isTransient:()=>false});return f.queue.getQueued(id,namespace);
   };
   t.after(async()=>{try{await f.act(async()=>mounted.unmount());assert.deepEqual(dom.blocked,[])}finally{dom.close()}});
-  return {w,f,db,namespace,act,input,type,click,photos,seed,nativeRows,bridgeCalls,failFinish:()=>{failFinish=true},
+  return {w,clock:dom.clock,f,db,namespace,act,input,type,click,photos,seed,nativeRows,bridgeCalls,failFinish:()=>{failFinish=true},
     holdFinish:()=>{holdFinish=true},releaseFinish:()=>{assert.equal(typeof finish,'function');const release=finish;finish=null;release()},
     savedImages:(path='/a',scope=namespace)=>f.queue.loadDraftAttachments(path,scope),
     remount:()=>act(()=>{mounted.unmount();mounted=f.mount()}),
@@ -616,7 +616,7 @@ test('native rowless Discard hides at once and cancels only the captured retaine
   assert.equal(c.w.document.querySelector('[data-command-id="remove-native"]'),null);
   assert.equal(c.nativeRows.has('remove-native'),true);assert.equal(c.bridgeCalls.some(call=>call.op==='remove'),false);
   assert.ok(undoButton(c));
-  await c.act(()=>new Promise(resolve=>c.w.setTimeout(resolve,5200)));
+  await c.act(()=>c.clock.pass(5200));
   assert.equal(c.nativeRows.has('remove-native'),false);
   assert.equal(c.w.document.querySelector('[data-command-id="remove-native"]'),null);
   const removal=c.bridgeCalls.find(call=>call.op==='remove');
@@ -630,7 +630,7 @@ test('Undo after Discard restores the row with its photos and never removes it',
   assert.equal(c.w.document.querySelector('[data-command-id="undo-native"]'),null);
   await c.act(()=>undoButton(c).click());
   assert.ok(c.w.document.querySelector('[data-command-id="undo-native"]'));
-  await c.act(()=>new Promise(resolve=>c.w.setTimeout(resolve,5200)));
+  await c.act(()=>c.clock.pass(5200));
   assert.equal(c.nativeRows.get('undo-native').images.length,1);
   assert.equal(c.bridgeCalls.some(call=>call.op==='remove'),false);
   assert.ok(c.w.document.querySelector('[data-command-id="undo-native"]'));

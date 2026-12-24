@@ -17,17 +17,16 @@
 //      own: there is no placeholder to press (ChatScreen, LoadEarlier).
 //   6. Jump-to-latest reseeds from the tail (no middle gap, evictions clear).
 
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync, rmSync } from "fs";
-import { tmpdir } from "os";
+import { mkdirSync, writeFileSync, utimesSync } from "fs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
 import { JUMP_TO_LATEST } from "../lib/jump-latest.mjs";
 import { currentFormat } from "../lib/session-file.mjs";
 
 
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
+import { until } from "../lib/wait.mjs";
 
-const puppeteer = await loadPuppeteer();
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -87,15 +86,10 @@ writeFileSync(fixture, currentFormat(entries).map((e) => JSON.stringify(e)).join
 const when = new Date(Date.now() - 2 * 60 * 1000);
 utimesSync(fixture, when, when);
 
-const webApp = await startWebApp({ base: BASE, port: 5216 });
+const webApp = await startWebApp({ base: BASE });
 
-const profile = mkdtempSync(`${tmpdir()}/omp-windowing-`);
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${profile}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
 
@@ -153,8 +147,16 @@ try {
       el.scrollTo({ top: 0 });
     });
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  // Until `landed`, or as long as a page may take: the checks say what is wrong then.
+  const landing = (landed, timeout) => until("a page", landed, { timeout, every: 50 }).catch(() => undefined);
+  /** The reader goes to the top, and waits there for the page above, but not for long: the rest of the wait is the next try. */
+  const pageUp = async () => {
+    const { oldest } = await span();
+    await scrollToTop();
+    await landing(async () => (await span()).oldest !== oldest, 400);
+  };
+
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
   await page.evaluate(() => {
@@ -163,6 +165,7 @@ try {
     if (t instanceof HTMLElement) t.click();
   });
   await page.waitForSelector("[data-testid='jump-next']", { timeout: 20000 });
+  // At the latest it does after 1.2 s, when the opening counts as over (LoadEarlier's SETTLE_MS).
   await sleep(1500);
 
   // The idle read must not grow a window the reader hasn't scrolled.
@@ -171,16 +174,8 @@ try {
 
   // Page to the very top: the window must hold the oldest 400 while the
   // dropped 200-newest surface in the jump pill.
-  let last = initial;
-  let stable = 0;
-  for (let i = 0; i < 20 && stable < 2; i++) {
-    await scrollToTop();
-    await sleep(900);
-    const n = await rows();
-    if (n === last) stable++;
-    else stable = 0;
-    last = n;
-  }
+  for (let i = 0; i < 50 && (await span()).oldest !== 1; i++) await pageUp();
+  const last = await rows();
   check("deep scrollback stays capped", last <= 430, `rows=${last}`);
   const pillUp = await pillText();
   check("dropped tail counted in the jump pill", pillUp !== null && /^(\d+|99\+) new$/.test(pillUp), `pill=${pillUp}`);
@@ -196,7 +191,6 @@ try {
   // swapping every row for a fresh tail, which read as the bottom loading in
   // again. The reader never meets a hole, and rows stay bounded throughout.
   const readsBeforeHome = { tail: tailReads, forward: forwardReads };
-  let homeRows = 0;
   let homeMax = 0;
   let homeContiguous = true;
   for (let i = 0; i < 25; i++) {
@@ -206,11 +200,14 @@ try {
       el.dispatchEvent(new WheelEvent("wheel", { deltaY: 400, bubbles: true }));
       el.scrollTo({ top: el.scrollHeight });
     });
-    await sleep(700);
-    homeRows = await rows();
-    homeMax = Math.max(homeMax, homeRows);
-    const s = await span();
-    if (!s.contiguous) homeContiguous = false;
+    const { newest } = await span();
+    let s;
+    await landing(async () => {
+      homeMax = Math.max(homeMax, await rows());
+      s = await span();
+      if (!s.contiguous) homeContiguous = false;
+      return s.newest !== newest || newest === TURNS;
+    }, 1500);
     if ((await pillText()) === null && s.newest === TURNS) break;
   }
   const home = await span();
@@ -222,9 +219,8 @@ try {
   // (Adaptive, not a fixed page count: the scroll listener can fire an extra
   // prefetch while the thread settles.)
   let paged = await rows();
-  for (let i = 0; i < 10 && paged < 340; i++) {
-    await scrollToTop();
-    await sleep(900);
+  for (let i = 0; i < 25 && paged < 340; i++) {
+    await pageUp();
     paged = await rows();
   }
   check("paging loads history", paged > 300, `rows=${paged}`);
@@ -258,10 +254,7 @@ try {
   }
   appendFileSync(fixture, extra.map((e, i) => JSON.stringify({ ...e, parentId: extra[i - 1]?.id ?? entries.at(-1).id })).join("\n") + "\n");
   let grown = await span();
-  for (let i = 0; i < 25 && !(grown.oldest > oldestHeld); i++) {
-    await sleep(800);
-    grown = await span();
-  }
+  await landing(async () => (grown = await span()).oldest > oldestHeld, 20_000);
   check("live growth past the cap evicts the top", grown.oldest > oldestHeld, `oldest turn ${oldestHeld} -> ${grown.oldest}`);
   const capped = await rows();
   check("window stays capped under live growth", capped <= 430, `rows=${capped}`);
@@ -272,9 +265,8 @@ try {
   // dropping the live tail into the pill.
   const readsBefore = earlierReads;
   let back = grown;
-  for (let i = 0; i < 20 && !(back.oldest <= oldestHeld); i++) {
-    await scrollToTop();
-    await sleep(900);
+  for (let i = 0; i < 45 && !(back.oldest <= oldestHeld); i++) {
+    await pageUp();
     back = await span();
   }
   check(
@@ -282,7 +274,7 @@ try {
     back.oldest !== null && back.oldest <= oldestHeld && earlierReads > readsBefore,
     `oldest turn ${grown.oldest} -> ${back.oldest} (evicted from ${oldestHeld}), before= reads ${earlierReads - readsBefore}`,
   );
-  await sleep(1500);
+  await landing(async () => (await pillText()) !== null, 5000);
   // Sliding window: the span returns up top while the same count leaves
   // from the live tail, so rows stay capped and the pill takes over.
   check("window stays capped across reload", (await rows()) <= 430, await stateLine());
@@ -310,7 +302,7 @@ try {
   let edge = await edgeNow();
   while (!(edge.gap >= 0 && edge.gap <= 8 && edge.hidden === "true") && Date.now() - jumpedAt < 12_000) {
     if (gaps.at(-1) !== edge.gap) gaps.push(edge.gap);
-    await sleep(250);
+    await sleep(50);
     edge = await edgeNow();
   }
   const landedMs = Date.now() - jumpedAt;
@@ -334,7 +326,6 @@ try {
   await browser.close();
 } finally {
   webApp.stop();
-  rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
 }
 if (failures > 0) {
   console.error(`${failures} check(s) failed`);

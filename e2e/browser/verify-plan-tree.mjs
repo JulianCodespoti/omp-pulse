@@ -17,17 +17,17 @@
 //
 // The tree/label/bash half needs no model call (fixture session). The plan
 // half uses the scripted model. Runs under e2e/with-test-daemon.sh with
-// the worktree's release binary, so build web + daemon first. Exit code =
+// the daemon that e2e/run.sh built. Exit code =
 // number of failures.
 
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, utimesSync } from "fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync, utimesSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
-import { loadPuppeteer, chromium, testModel } from "../lib/env.mjs";
+import { launchBrowser, testModel } from "../lib/env.mjs";
+import { atRest, until as waitUntil } from "../lib/wait.mjs";
 
-const puppeteer = await loadPuppeteer();
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -49,7 +49,7 @@ const check = (name, ok, detail = "") => {
   console.log(ok ? `ok    ${name}` : `FAIL  ${name}${detail ? ` — ${detail}` : ""}`);
   if (!ok) failures++;
 };
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = (fn, ms = 15000) => waitUntil("it", fn, { timeout: ms }).catch(() => null);
 const H = { Authorization: `Bearer ${TOKEN}`, "content-type": "application/json" };
 const post = (path, body) =>
   fetch(`${BASE}${path}`, { method: "POST", headers: H, body: JSON.stringify(body) }).then((r) => r.json());
@@ -110,24 +110,16 @@ const extFiles = (() => { try { return readdirSync(join(STATE, "child-extension"
 check("the child extension is written to the state dir, versioned by content", extFiles.some((n) => /^omp-pulse-child-[0-9a-f]{16}\.ts$/.test(n)), JSON.stringify(extFiles));
 await post("/api/open", { sessionPath: file });
 let catalogue = null;
-for (let i = 0; i < 40 && !catalogue?.ok; i++) {
-  await wait(1000);
-  catalogue = await rpc(file, "get_available_commands").catch(() => null);
-}
+await until(async () => (catalogue = await rpc(file, "get_available_commands").catch(() => null))?.ok, 40_000);
 const names = (catalogue?.data?.commands ?? []).map((c) => String(c.name ?? c).replace(/^\/+/, ""));
 check("the child loaded the extension (its commands are in omp's catalogue)", names.includes("pulse-plan") && names.includes("pulse-goto"), JSON.stringify(names.filter((n) => n.startsWith("pulse")).slice(0, 6)));
 
-const browser = await puppeteer.launch({
-  headless: true,
-  executablePath: chromium(),
-  args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-plan-tree-`)}`],
-});
+const browser = await launchBrowser({ args: ["--disable-gpu"] });
 try {
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   const pageErrors = [];
   page.on("pageerror", (e) => pageErrors.push(String(e).slice(0, 160)));
-  const bodyText = () => page.evaluate(() => document.body.innerText);
   const composerValue = () => page.evaluate(() => document.querySelector("[data-testid='composer-input']")?.value ?? null);
   const clickTestId = (id) =>
     page.evaluate((testId) => {
@@ -136,21 +128,14 @@ try {
       el.click();
       return true;
     }, id);
-  const until = async (fn, ms = 15000, step = 250) => {
-    for (let t = 0; t < ms; t += step) {
-      const v = await fn();
-      if (v) return v;
-      await wait(step);
-    }
-    return null;
-  };
   const typeInComposer = async (text) => {
     await page.evaluate(() => {
       const input = document.querySelector("[data-testid='composer-input']");
       if (input instanceof HTMLElement) input.focus();
     });
     await page.keyboard.type(text);
-    await wait(700);
+    if (text.startsWith("/")) await page.waitForSelector("[data-testid='slash-palette'], [data-testid='uncatalogued-command']");
+    await atRest(page);
   };
   const pickPaletteRow = (prefix) =>
     page.evaluate((p) => {
@@ -171,7 +156,7 @@ try {
     await page.keyboard.press("KeyA");
     await page.keyboard.up("Control");
     await page.keyboard.press("Backspace");
-    await wait(400);
+    await atRest(page);
   };
   // omp does not advertise its TUI-only `/tree` over RPC, so the Timeline is
   // reached the way the owner reaches it: the chat's Tasks tab, which lists
@@ -198,19 +183,19 @@ try {
       return true;
     }, rowId);
     if (!opened) return false;
-    await wait(500);
     return Boolean(await until(() => clickTestId(itemTestId), 3000));
   };
 
-  await openPairedPage(page, `${BASE}/app/`, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
-  await showSessionsList(page);
-  await page.waitForSelector("[data-testid='session-row']", { timeout: 30000 });
-  await page.evaluate(() => {
-    const row = Array.from(document.querySelectorAll("[data-testid='session-row']")).find((r) => (r.textContent || "").includes("Plan tree fixture"));
-    if (row instanceof HTMLElement) row.click();
-  });
-  await until(async () => (await bodyText()).includes("THIRD-QUESTION"), 20000);
+  // The chat's own child boots while the page opens: moving in the tree needs it.
+  await Promise.all([
+    rpc(file, "get_state"),
+    openPairedPage(page, `${BASE}/app/`, TOKEN, { waitUntil: "domcontentloaded" }).then(() => showSessionsList(page)),
+  ]);
+  const chat = await page.waitForFunction(() =>
+    Array.from(document.querySelectorAll("[data-testid='session-row']")).find((r) => r.textContent.includes("Plan tree fixture")), { timeout: 30000 });
+  await chat.evaluate((row) => row.click());
+  await until(() => page.evaluate(() => Array.from(document.querySelectorAll("[data-testid='chat-message']")).some((m) => m.textContent.includes("THIRD-QUESTION"))), 20000);
+  await atRest(page);
 
   // 2. Internal commands never show in the phone's palette (a user skill may
   // legitimately be called `skill:pulse-…`; only our four are internal).
@@ -261,7 +246,7 @@ try {
     : null;
   check("the Labeled filter shows only labelled turns", Boolean(filtered));
   await backToChat();
-  await wait(600);
+  await atRest(page);
 
   // 5. `!!cmd`: output comes back, the journal marks it excluded.
   const bang = await post("/api/bash", { sessionPath: file, command: "echo pulse-bang-hi", excludeFromContext: true });
@@ -284,19 +269,23 @@ try {
   const planEntry = await until(() => journal().filter((e) => e.type === "mode_change").at(-1)?.mode === "plan", 8000);
   check("plan mode is a mode_change entry in the journal", Boolean(planEntry));
   check("no literal /plan was sent to the agent", !journal().some((e) => e.type === "message" && e.message?.role === "user" && JSON.stringify(e.message.content).includes("/plan")));
-  await page.reload({ waitUntil: "networkidle0" });
+  await page.reload({ waitUntil: "domcontentloaded" });
   const chipAfterReload = await until(() => page.evaluate(() => document.querySelector("[data-testid='plan-chip']") !== null), 20000);
   check("plan mode is still shown after a reload", Boolean(chipAfterReload));
 
   await typeInComposer("Plan only: one short step to print today's date with `date`. Write the plan file, then propose it. After approval just run `date` once and reply done.");
-  await page.evaluate(() => {
+  await until(() => page.evaluate(() => {
     const send = Array.from(document.querySelectorAll("button")).find((b) => /^send$/i.test(b.getAttribute("aria-label") || ""));
-    if (send instanceof HTMLElement) send.click();
-  });
+    if (!(send instanceof HTMLButtonElement) || send.disabled) return false;
+    send.click();
+    return true;
+  }));
+  // By its element first: reading all of the page's text lays it out, over and over while the model works.
+  await page.waitForSelector("[data-testid='extension-dialog-option']", { timeout: 240000 }).catch(() => undefined);
   const dialog = await until(() => page.evaluate(() => {
     const text = document.body.innerText;
     return text.includes("Plan ready") && text.includes("Approve and run") ? text.slice(text.indexOf("Plan ready"), text.indexOf("Plan ready") + 160) : null;
-  }), 240000, 1000);
+  }));
   check("the agent's plan arrives as an approval dialog on the phone", Boolean(dialog), String(dialog ?? await page.evaluate(() => document.body.innerText.slice(-600))));
   const approved = dialog
     ? await page.evaluate(() => {
@@ -316,15 +305,15 @@ try {
       return true;
     });
     return selected || journal().filter((e) => e.type === "mode_change").at(-1)?.mode === "none";
-  }, 30000, 250);
+  }, 30000);
   check("approval accepts the configured execution choice when offered", Boolean(executionChosen));
-  const exited = approved && (await until(() => journal().filter((e) => e.type === "mode_change").at(-1)?.mode === "none", 30000, 500));
+  const exited = approved && (await until(() => journal().filter((e) => e.type === "mode_change").at(-1)?.mode === "none", 30000));
   check("approving leaves plan mode (journal and chip)", Boolean(exited) && Boolean(await until(() => page.evaluate(() => document.querySelector("[data-testid='plan-chip']") === null), 15000)));
-  const ran = await until(() => journal().some((e) => e.type === "message" && e.message?.role === "toolResult" && e.message?.toolName === "bash"), 120000, 1000);
+  const ran = await until(() => journal().some((e) => e.type === "message" && e.message?.role === "toolResult" && e.message?.toolName === "bash"), 120000);
   check("after approval the agent runs the plan with full tools", Boolean(ran));
 
   // 7. The chip opens Session settings, whose switch turns plan mode off.
-  await until(() => rpc(file, "get_state").then((s) => s.data?.isStreaming === false), 120000, 1000);
+  await until(() => rpc(file, "get_state").then((s) => s.data?.isStreaming === false), 120000);
   await typeInComposer("/plan");
   await pickPaletteRow("/plan");
   const chipAgain = await until(() => page.evaluate(() => document.querySelector("[data-testid='plan-chip']") !== null), 15000);

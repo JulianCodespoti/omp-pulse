@@ -220,7 +220,7 @@ leaves out stay the same objects, so an open chat does not redraw for another on
 - **An old chat on screen** (opened from search, or watched) is asked for by name in the
   same page, so it stays in the listing while it is shown (`keepRow`).
 
-`verify-quiet-phone.mjs` counts what a phone asks for with a chat open.
+`verify-quiet-phone-idle.mjs` and `-busy` count what a phone asks for with a chat open.
 
 "Reply ready" compares two states of the listing. The end of a turn arrives as an
 activity frame before the row that says how it ended, so a row older than the state it

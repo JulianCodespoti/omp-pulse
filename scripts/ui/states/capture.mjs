@@ -57,7 +57,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { UI_PROBE } from "../../../e2e/lib/ui-probe.mjs";
-import { chromium, loadPuppeteer, startWebApp } from "../../../e2e/lib/env.mjs";
+import { launchBrowser, startWebApp } from "../../../e2e/lib/env.mjs";
 import { recipeApi } from "./api.mjs";
 import { Baseline, findingKeys, processShot } from "./compare.mjs";
 import { makeEnv } from "./env.mjs";
@@ -222,28 +222,10 @@ export async function openCaptureSession(options) {
   const viewport = `${view.width}×${view.height}@${view.scale}x`;
 
   const listing = await seedFixtures({ base, token, sessionsRoot });
-  const vite = options.vite ? await startWebApp({ base, port: 5290, vite: true }) : null;
+  const vite = options.vite ? await startWebApp({ base, vite: true }) : null;
   const env = makeEnv({ base, token, appUrl: vite ? vite.url : `${base}/app/`, listing });
-  const puppeteer = await loadPuppeteer();
-  const profile = mkdtempSync(`${tmpdir()}/omp-ui-states-`);
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: [
-      "--no-sandbox",
-      "--disable-dev-shm-usage",
-      `--user-data-dir=${profile}`,
-      // Dictation states: a fake microphone that is granted without a prompt.
-      "--use-fake-ui-for-media-stream",
-      "--use-fake-device-for-media-stream",
-      // Pages run side by side, so all but one are "background" tabs. Left
-      // throttled, their requestAnimationFrame stalls: stability checks and
-      // the settle step then wait out their full timeouts.
-      "--disable-background-timer-throttling",
-      "--disable-renderer-backgrounding",
-      "--disable-backgrounding-occluded-windows",
-    ],
-  });
+    const profile = mkdtempSync(`${tmpdir()}/omp-ui-states-`);
+  const browser = await launchBrowser({ args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"] });
 
   return {
     /**

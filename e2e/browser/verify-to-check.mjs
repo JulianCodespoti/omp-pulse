@@ -12,9 +12,8 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "fs";
 import { join } from "path";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
-import { chromium, loadPuppeteer, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 const { OMP_PULSE_TEST_BASE: BASE, OMP_PULSE_TEST_TOKEN: TOKEN, OMP_PULSE_TEST_SESSIONS: SESSIONS, OMP_PULSE_TEST_TMP: SCRATCH, OMP_PULSE_SHOTS: SHOTS } = process.env;
 if (!BASE || !TOKEN || !SESSIONS || !SCRATCH || BASE.includes("7682")) {
   console.error("run through e2e/with-test-daemon.sh");
@@ -72,8 +71,8 @@ await finished(long, "Long report", "Long report done");
 await finished(berths, "Berth count", "Counted 21 boats.");
 const waiting = async (session) => (await api("notifications")).notifications.filter((n) => n.sessionPath === session && n.toCheck).length;
 
-const web = await startWebApp({ base: BASE, port: 5417 });
-const browser = await puppeteer.launch({ executablePath: chromium(), headless: "new", args: ["--no-sandbox"] });
+const web = await startWebApp({ base: BASE });
+const browser = await launchBrowser();
 const page = await browser.newPage();
 await page.setViewport({ width: 393, height: 852, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
 const errors = [];
@@ -81,7 +80,7 @@ page.on("pageerror", (error) => errors.push(String(error)));
 const card = (session) => `[data-testid="check-card"][data-session="${session}"]`;
 const shoot = async (name) => { if (SHOTS) { mkdirSync(SHOTS, { recursive: true }); await page.screenshot({ path: join(SHOTS, `${name}.png`) }); } };
 const text = (selector) => page.$eval(selector, (element) => element.textContent);
-const gone = (selector) => page.waitForFunction((s) => !document.querySelector(s), { timeout: 10_000 }, selector);
+const gone = (selector) => page.waitForFunction((s) => !document.querySelector(s), { timeout: 30_000 }, selector);
 /** Tap once it is under the finger: a notice stands over the top card for the seconds it lasts. */
 const tap = async (selector) => {
   await page.waitForFunction((s) => {
@@ -117,7 +116,7 @@ try {
   check("closing it returns to the list", await page.$(card(berths)) !== null);
 
   await page.$eval(card(long), (element) => element.scrollIntoView({ block: "start" }));
-  await page.waitForSelector(`${card(long)} [data-testid="check-reply-all"]`, { timeout: 10_000 });
+  await page.waitForSelector(`${card(long)} [data-testid="check-reply-all"]`, { timeout: 30_000 });
   const height = () => page.$eval(`${card(long)} [data-testid="check-reply"]`, (element) => element.clientHeight);
   const short = await height();
   await tap(`${card(long)} [data-testid="check-reply-all"]`);

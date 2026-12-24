@@ -10,12 +10,11 @@
 // Runs under e2e/with-test-daemon.sh. No model call. Exit = failure count.
 
 import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "fs";
-import { tmpdir } from "os";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
-import { chromium, loadPuppeteer, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
+import { atRest } from "../lib/wait.mjs";
 
-const puppeteer = await loadPuppeteer();
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -88,27 +87,21 @@ const refused = await image(UNREFERENCED);
 check("an existing SVG the conversation never embeds is refused", refused.status === 403, `HTTP ${refused.status}`);
 check("an unauthenticated read is refused", (await image(EMBEDDED, "")).status === 401);
 
-const webApp = await startWebApp({ base: BASE, port: 5412 });
+const webApp = await startWebApp({ base: BASE });
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-svg-`)}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   const pageErrors = [];
   page.on("pageerror", (e) => pageErrors.push(String(e).slice(0, 140)));
   const external = [];
   page.on("request", (request) => { if (request.url().includes("svg-external.invalid")) external.push(request.url()); });
-  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const drawn = (selector) => page.evaluate((s) => {
     const img = document.querySelector(s);
     return Boolean(img && img.complete && img.naturalWidth > 0);
   }, selector);
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
   await page.evaluate((needle) => {
@@ -151,7 +144,7 @@ try {
   const closeSheet = async () => {
     await page.keyboard.press("Escape");
     await page.waitForFunction(() => !document.querySelector("[data-testid='file-edit'], [data-testid='file-svg-toggle'], [data-testid='file-content']"), { timeout: 8000 }).catch(() => undefined);
-    await wait(400);
+    await atRest(page);
   };
   await openTab("files");
 

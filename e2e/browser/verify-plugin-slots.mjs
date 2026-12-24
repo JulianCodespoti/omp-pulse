@@ -37,14 +37,12 @@
 // folder; the suite refuses to run without it. Exit code is non-zero when any
 // check fails.
 
-import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "fs";
 import { execFileSync } from "child_process";
-import { tmpdir } from "os";
 import path from "path";
 import { fileURLToPath } from "url";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
 import { currentFormat } from "../lib/session-file.mjs";
@@ -83,7 +81,7 @@ const check = (name, ok, detail = "") => {
 };
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const BINARY = path.join(ROOT, "target", "release", "omp-pulse");
+const BINARY = process.env.OMP_PULSE_TEST_BIN;
 
 // ---- Fixture conversation --------------------------------------------------
 
@@ -272,7 +270,7 @@ const api = async (route, init = {}) => {
   return { status: res.status, json, text };
 };
 const catalogEntry = async (id) => (await api("/api/plugins")).json?.plugins?.find((p) => p.id === id);
-const pollUntil = async (fn, timeoutMs = 15000, stepMs = 200) => {
+const pollUntil = async (fn, timeoutMs = 15000, stepMs = 50) => {
   const end = Date.now() + timeoutMs;
   for (;;) {
     const value = await fn();
@@ -284,14 +282,9 @@ const pollUntil = async (fn, timeoutMs = 15000, stepMs = 200) => {
 
 // ---- Browser ---------------------------------------------------------------
 
-const webApp = await startWebApp({ base: BASE, port: 5358 });
-const profile = mkdtempSync(`${tmpdir()}/omp-verify-plugin-slots-`);
+const webApp = await startWebApp({ base: BASE });
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${profile}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   // Headless Chromium never advances the view transition's snapshot animations,
@@ -384,7 +377,7 @@ try {
       return el instanceof HTMLTextAreaElement ? el.value : null;
     });
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await page.waitForSelector("[data-testid='new-session-menu'], [data-testid='session-back']", { timeout: 20000 });
 
   // 1. Review: what the plugin sees, can do, may run, and its options.
@@ -503,14 +496,14 @@ try {
     // Scroll the row into view first: a row outside the viewport cannot be long-pressed.
     await page.evaluate((sel) => document.querySelector(sel)?.scrollIntoView({ block: "center" }), rowSelector);
     // The open-sheet sequence of verify-session-actions.mjs, verbatim in shape:
-    // pointerdown, 1100 ms, pointerup, 1200 ms, then look for the dialog.
+    // pointerdown, the menu, pointerup, then More.
     await page.evaluate((sel) => {
       const row = document.querySelector(sel);
       if (!(row instanceof HTMLElement)) return;
       const b = row.getBoundingClientRect();
       row.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, clientX: b.x + 40, clientY: b.y + 20, pointerType: "touch" }));
     }, rowSelector);
-    await new Promise((r) => setTimeout(r, 1100));
+    await page.waitForSelector("[data-testid='drawer-actions']", { visible: true, timeout: 5000 });
     await page.evaluate((sel) => {
       const row = document.querySelector(sel);
       if (!(row instanceof HTMLElement)) return;
@@ -519,7 +512,6 @@ try {
       // one after a long press, so send it or the next real click is the one swallowed.
       row.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     }, rowSelector);
-    await new Promise((r) => setTimeout(r, 1200));
     await page.waitForSelector("[data-testid='drawer-action-more']", { timeout: WAIT });
     await click("[data-testid='drawer-action-more']");
     await page.waitForSelector("[data-testid='action-sheet']", { timeout: WAIT });
@@ -542,8 +534,13 @@ try {
   // Open the conversation for the rest.
   let chatOpen = false;
   try {
-    await page.waitForFunction(() => !document.querySelector("[role='dialog']"), { timeout: WAIT }).catch(() => {});
-    await page.evaluate((sel) => document.querySelector(sel)?.click(), rowSelector ?? ROWBTN);
+    // Not every dialog: the drawers are some, and stay mounted. Waited for, they cost 15 s and then nothing.
+    await page.waitForSelector("[data-testid='action-sheet']", { hidden: true, timeout: WAIT }).catch(() => {});
+    // For 800 ms after a hold the row takes any click for that hold's own release (use-long-press.ts), so tap until it opens.
+    await pollUntil(async () => {
+      await click(rowSelector ?? ROWBTN);
+      return !(await drawerOpen());
+    });
     await page.waitForSelector("[data-testid='composer-input']", { timeout: 25000 });
     chatOpen = true;
   } catch (e) {
@@ -680,7 +677,6 @@ try {
   await browser.close();
 } finally {
   webApp.stop();
-  rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
   rmSync(scratch, { recursive: true, force: true, maxRetries: 3 });
 }
 

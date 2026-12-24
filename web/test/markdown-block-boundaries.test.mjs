@@ -33,16 +33,15 @@ window.fixture = {act, writes, stock(text) {
 
 const rows = (n, prefix = 'CODE_ROW') => Array.from({length: n}, (_, i) => `const ${prefix}_${i} = "${'x'.repeat(80)}";`).join('\n');
 const fenced = (n = 220) => `\`\`\`ts\n${rows(n)}\n\`\`\`\nAfter the code.`;
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function fixture(t, props) {
  // These suites assert what a live reply shows the moment it arrives; pacing has its own suite (stream-pacing).
- const dom = createDomFixture(`localStorage.setItem('omp-appearance', '{"streaming":"instant"}');` + code), w = dom.window, {act, writes} = w.fixture;
+ const dom = createDomFixture(`localStorage.setItem('omp-appearance', '{"streaming":"instant"}');` + code, { standstill: true }), w = dom.window, {act, writes} = w.fixture;
  w.HTMLElement.prototype.scrollTo = () => {}; // jsdom has no scrolling geometry
  const frames = new Map(); let nextFrame = 0;
  w.requestAnimationFrame = callback => { const id = ++nextFrame; frames.set(id, callback); return id; };
  w.cancelAnimationFrame = id => frames.delete(id);
  let mounted;
- const settle = async () => { for (let i = 0; i < 8; i++) await act(async () => { await sleep(5); }); };
+ const settle = async () => { for (let i = 0; i < 8; i++) await act(() => dom.clock.pass(5)); };
  await act(async () => { mounted = w.fixture.mount(props); });
  await settle();
  let unmounted = false;

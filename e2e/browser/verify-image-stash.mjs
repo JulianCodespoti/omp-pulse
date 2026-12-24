@@ -6,14 +6,14 @@
 // Covers: attach in A, switch to B (tray swaps, nothing leaks across),
 // switch back to A (tray restored). No model calls (nothing is sent).
 
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync } from "fs";
+import { mkdirSync, writeFileSync, utimesSync } from "fs";
 import { tmpdir } from "os";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 import { solidPng } from "../lib/png.mjs";
 
-const puppeteer = await loadPuppeteer();
 import { openPairedPage } from "../lib/browser-pairing.mjs";
-import { showSessionsList } from "../lib/chat-nav.mjs";
+import { backToSessions, showSessionsList } from "../lib/chat-nav.mjs";
+import { atRest } from "../lib/wait.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -65,14 +65,10 @@ utimesSync(`${SESSIONS}/${DIR}`, when, when);
 const png = `${tmpdir()}/omp-stash-test.png`;
 writeFileSync(png, solidPng(800, 600, [200, 40, 40]));
 
-const webApp = await startWebApp({ base: BASE, port: 5336 });
+const webApp = await startWebApp({ base: BASE });
 
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-image-stash-`)}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   const pageErrors = [];
@@ -82,8 +78,7 @@ try {
     page.evaluate((name) => !!document.querySelector(`img[alt="${name}"]`), name);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
   await page.evaluate(() => {
@@ -91,8 +86,8 @@ try {
     const t = els.find((r) => (r.textContent || "").includes("Stash Alpha")) || els[0];
     if (t instanceof HTMLElement) t.click();
   });
-  await page.waitForSelector("[data-testid='composer-input']", { timeout: 20000 });
-  await sleep(1500);
+  await page.waitForSelector("[data-testid='chat-message']", { timeout: 20000 });
+  await atRest(page);
 
   // Attach a photo in Alpha via the + sheet's "Add image" row.
   await page.evaluate(() => {
@@ -101,7 +96,7 @@ try {
   });
   await page.waitForSelector("[data-testid='composer-add-image']", { timeout: 5000 });
   // The sheet slides up as it opens: let it settle before tapping.
-  await sleep(700);
+  await atRest(page);
   const [chooser] = await Promise.all([
     page.waitForFileChooser({ timeout: 8000 }),
     page.evaluate(() => document.querySelector("[data-testid='composer-add-image']")?.click()),
@@ -112,9 +107,8 @@ try {
 
   const switchViaSwitcher = async (title) => {
     // The switcher is the header's ☰ button.
-    await page.evaluate(() => document.querySelector("[data-testid='session-back']")?.click());
-    // The 220ms panel slide finishes before a row is tapped.
-    await sleep(700);
+    await backToSessions(page);
+    const from = page.url();
     const found = await page.evaluate((title) => {
       const rows = Array.from(document.querySelectorAll("[data-testid='session-switcher'] [data-testid='session-row']"));
       const t = rows.find((el) => (el.textContent || "").includes(title));
@@ -124,13 +118,16 @@ try {
       }
       return false;
     }, title);
-    await sleep(2000);
+    await page.waitForFunction((from) => location.href !== from && document.querySelector("[data-testid='chat-message']"), {}, from);
     return found;
   };
 
   check("switch to Beta works", await switchViaSwitcher("Stash Beta"));
+  // A tray is read from IndexedDB, and nothing on the page says that it has been.
+  await sleep(2000);
   check("Beta tray starts empty", !(await trayHas("omp-stash-test.png")));
   check("switch back to Alpha works", await switchViaSwitcher("Stash Alpha"));
+  await page.waitForSelector('img[alt="omp-stash-test.png"]').catch(() => undefined);
   check("Alpha tray restores the photo", await trayHas("omp-stash-test.png"));
 
   check("no page errors during stash round-trip", pageErrors.length === 0, pageErrors.slice(0, 3).join(" | "));

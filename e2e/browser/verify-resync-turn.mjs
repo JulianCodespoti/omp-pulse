@@ -20,12 +20,12 @@
 //
 // Runs under e2e/with-test-daemon.sh.
 
-import { mkdirSync, writeFileSync, mkdtempSync } from "fs";
+import { mkdirSync, writeFileSync } from "fs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
-import { loadPuppeteer, chromium, startWebApp, testModel } from "../lib/env.mjs";
+import { launchBrowser, startWebApp, testModel } from "../lib/env.mjs";
+import { until } from "../lib/wait.mjs";
 
-const puppeteer = await loadPuppeteer();
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -45,7 +45,6 @@ const check = (name, ok, detail = "") => {
   console.log(ok ? `ok    ${name}` : `FAIL  ${name}${detail ? ` — ${detail}` : ""}`);
   if (!ok) failures++;
 };
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // The cwd must exist: omp cannot switch into a missing directory, and the
 // prompt then fails silently behind a 200 (see verify-stop.mjs).
@@ -62,14 +61,19 @@ writeFileSync(
   ].map((e) => JSON.stringify(e)).join("\n") + "\n",
 );
 
-const webApp = await startWebApp({ base: BASE, port: 5256 });
+const sessionPath = `${dir}/2026-09-25T03-00-00-000Z_019ff400-0000-7000-0000-0000000f00a1.jsonl`;
+/** omp for the chat, with the model of the test. It takes seconds to start, so it does while the browser opens. */
+const ready = (async () => {
+  const want = await testModel({ base: BASE, token: TOKEN, sessionPath });
+  await fetch(`${BASE}/api/rpc`, { method: "POST", headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" }, body: JSON.stringify({ sessionPath, command: "set_model", params: { provider: want.provider, modelId: want.id } }) });
+  const modelState = await fetch(`${BASE}/api/rpc`, { method: "POST", headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" }, body: JSON.stringify({ sessionPath, command: "get_state" }) }).then(r => r.json());
+  if (modelState.data?.model?.provider !== want.provider || modelState.data?.model?.id !== want.id) throw new Error(`Refusing model-backed test without ${want.provider}/${want.id}`);
+})();
+ready.catch(() => undefined);
+const webApp = await startWebApp({ base: BASE });
 
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${TMP}/resync-ui-`)}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   const pageErrors = [];
@@ -110,20 +114,15 @@ try {
     };
   });
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
   await page.evaluate((t) => {
     const row = Array.from(document.querySelectorAll("[data-testid='session-row']")).find((r) => (r.textContent || "").includes(t));
     if (row instanceof HTMLElement) row.click();
   }, TITLE);
-  await wait(3000);
-  const sessionPath = `${dir}/2026-09-25T03-00-00-000Z_019ff400-0000-7000-0000-0000000f00a1.jsonl`;
-  const want = await testModel({ base: BASE, token: TOKEN, sessionPath });
-  await fetch(`${BASE}/api/rpc`, { method: "POST", headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" }, body: JSON.stringify({ sessionPath, command: "set_model", params: { provider: want.provider, modelId: want.id } }) });
-  const modelState = await fetch(`${BASE}/api/rpc`, { method: "POST", headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" }, body: JSON.stringify({ sessionPath, command: "get_state" }) }).then(r => r.json());
-  if (modelState.data?.model?.provider !== want.provider || modelState.data?.model?.id !== want.id) throw new Error(`Refusing model-backed test without ${want.provider}/${want.id}`);
+  await page.waitForSelector("[data-testid='composer-input']", { timeout: 20000 });
+  await ready;
 
   // The live turn is the newest turn footer: `data-state="running"` while the
   // turn works (step text + elapsed clock), done|stopped|error once it ends.
@@ -149,31 +148,27 @@ try {
     const box = await page.$("textarea, [contenteditable='true']");
     await box.click();
     await page.keyboard.type(text);
-    await wait(300);
-    await page.click("[data-testid='composer-send-btn']");
+    await (await page.waitForSelector("[data-testid='composer-send-btn']:not([disabled]):not([aria-disabled='true'])")).click();
   };
   // Resolves the settled sample (no Stop, newest footer not running) or null.
   const settles = async (secs) => {
-    for (let i = 0; i < secs * 2; i++) {
+    return until("the turn to settle", async () => {
       const s = await state();
-      if (!s.stop && s.turn !== "running") return s;
-      await wait(500);
-    }
-    return null;
+      return !s.stop && s.turn !== "running" && s;
+    }, { timeout: secs * 1000, every: 50 }).catch(() => null);
   };
 
   await page.evaluate(() => sessionStorage.setItem("dropEnds", "1"));
 
   // 1. Stop with the end frames lost.
   await send("Write the numbers 1 to 400 in words, one per line. No tools.");
-  let started = null;
-  for (let i = 0; i < 60 && !started; i++) {
+  const started = await until("the turn", async () => {
     const s = await state();
-    if (s.stop && s.turn === "running") started = s;
-    else await wait(500);
-  }
+    return s.stop && s.turn === "running" && s;
+  }, { timeout: 30_000, every: 50 }).catch(() => null);
   check("a phone turn starts (Stop shows, newest turn footer is running)", started !== null, JSON.stringify(await state()));
-  await wait(2000);
+  // Stopped in the middle of its reply, as people do.
+  await until("the reply", () => page.evaluate(() => /\b9\s+10\b/.test(document.querySelector(".chat-scroll")?.textContent ?? "")));
   await page.evaluate(() => {
     const b = document.querySelector('[data-testid="composer-stop-btn"]');
     if (b instanceof HTMLElement) b.click();
@@ -187,12 +182,10 @@ try {
 
   // 2. A turn that finishes with its end frames lost.
   await send("Reply with exactly one word: OK");
-  let second = false;
-  for (let i = 0; i < 40 && !second; i++) {
+  const second = await until("the second turn", async () => {
     const s = await state();
-    second = s.stop || s.turn === "running";
-    if (!second) await wait(500);
-  }
+    return s.stop || s.turn === "running";
+  }, { timeout: 20_000 }).catch(() => false);
   // A gate, not the assertion: without a started turn the next check passes
   // vacuously.
   check("the second turn starts", second);

@@ -69,7 +69,7 @@ export const registerDraftAttachmentFlusher=()=>()=>{};`;
 const editorFrame = (id, text) => ({ type: 'extension_ui_request', id, method: 'set_editor_text', text });
 const snapshot = requests => ({ type: 'extension_ui_snapshot', requests });
 async function fixture(t, text = '', photos = [], storage = [], initialEditor = null) {
-  const dom = createDomFixture(code), w = dom.window, f = w.fixture;
+  const dom = createDomFixture(code, { standstill: true }), w = dom.window, f = w.fixture;
   w.Element.prototype.getAnimations = () => [];
   w.HTMLElement.prototype.scrollIntoView = () => {};
   for (const [key, value] of storage) w.localStorage.setItem(key, value);
@@ -80,7 +80,7 @@ async function fixture(t, text = '', photos = [], storage = [], initialEditor = 
   let mounted;
   const act = async callback => {
     await f.act(async () => { await callback?.(); });
-    await f.act(async () => { await new Promise(resolve => w.setTimeout(resolve, 20)); });
+    await f.act(() => dom.clock.pass(20));
   };
   await act(() => { mounted = f.mount(); });
   t.after(async () => { try { await f.act(async () => { mounted.unmount(); f.stopCatchUp(); }); assert.deepEqual(dom.blocked, []); } finally { dom.close(); } });

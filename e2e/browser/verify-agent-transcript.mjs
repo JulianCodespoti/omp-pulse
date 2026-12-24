@@ -3,14 +3,12 @@
 // way the owner would, spawn one real subagent,
 // open the chat's Agents tab, open the subagent's row, and read its reply in
 // the read-only conversation. Uses the scripted model.
-import { mkdtempSync } from "fs";
-import { tmpdir } from "os";
 import { randomUUID } from "crypto";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
+import { atRest, until } from "../lib/wait.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -27,13 +25,9 @@ const check = (name, ok, detail = "") => {
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const webApp = await startWebApp({ base: BASE, port: 5356 });
+const webApp = await startWebApp({ base: BASE });
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-agent-transcript-`)}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   const pageErrors = [];
@@ -58,15 +52,13 @@ try {
       return false;
     }, needle);
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
-  await sleep(2500);
   // With no chats yet the app opens on the new-chat screen itself.
   check("the app opens on a new chat", Boolean(await page.waitForSelector("[data-testid='new-session-screen']", { timeout: 15000 }).catch(() => null)));
-  await sleep(1800);
-  check("a session can be started", await clickLabel("start without a message"));
-  await sleep(9000);
+  await atRest(page);
+  check("a session can be started", await until("the way to start one", () => clickLabel("start without a message")).catch(() => false));
+  await until("the session's path", () => sessionPath, { timeout: 30_000 }).catch(() => undefined);
   await page.waitForSelector("[data-testid='composer-input']", { timeout: 20000 });
   check("session created with a daemon path", typeof sessionPath === "string" && sessionPath.length > 0);
 
@@ -83,13 +75,14 @@ try {
     JSON.stringify(receipt?.receipt ?? receipt).slice(0, 140));
 
   let done = false;
-  for (let i = 0; i < 40; i++) {
-    await sleep(5000);
+  for (const end = Date.now() + 200_000; Date.now() < end;) {
+    await sleep(100);
     const hist = await fetch(
       `${BASE}/api/history?session=${encodeURIComponent(sessionPath)}`,
       { headers: { Authorization: `Bearer ${TOKEN}` } },
     ).then((r) => r.json()).catch(() => null);
-    const texts = JSON.stringify(hist?.entries ?? hist ?? "");
+    // Not what was asked: the prompt has both words in it.
+    const texts = JSON.stringify((hist?.entries ?? []).filter((entry) => (entry.message ?? entry).role !== "user"));
     if (texts.includes("DONE") && texts.includes("MANGOSTEEN")) {
       done = true;
       break;
@@ -139,7 +132,7 @@ try {
       return [...Array.from(document.querySelectorAll(sel)).map((el) => el.textContent || ""), ...details].join(" | ");
     }, AGENT);
   let seen = "";
-  for (let i = 0; expanded.found && i < 40 && !seen.includes("MANGOSTEEN"); i++) {
+  for (let i = 0; expanded.found && i < 200 && !seen.includes("MANGOSTEEN"); i++) {
     await page.evaluate((sel) => {
       const open = (el) => {
         if (!(el instanceof HTMLElement) || el.dataset.e2eOpened) return;
@@ -152,7 +145,7 @@ try {
       }
       for (const details of document.querySelectorAll("[data-testid='work-step-detail'] [data-testid='tool-args'] button")) open(details);
     }, AGENT);
-    await sleep(500);
+    await sleep(100);
     seen = await replies();
   }
   check("subagent reply readable in transcript", seen.includes("MANGOSTEEN"), seen.slice(0, 160) || "no agent message");

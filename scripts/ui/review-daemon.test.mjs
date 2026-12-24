@@ -25,7 +25,8 @@ while :; do sleep 0.05; done
 `);
  executable('bin/curl',`#!/bin/sh
 if [ ! -f "$PROBE_ROOT/curl-probed" ]; then touch "$PROBE_ROOT/curl-probed"; exit 1; fi
-[ "$PROBE_MODE" = ready ]
+# A daemon answers once it runs: on a busy machine this one had not begun yet.
+[ "$PROBE_MODE" = ready ] && [ -f "$PROBE_ROOT/paths" ]
 `);
  executable('bin/herdr',`#!/bin/sh
 printf '%s\\n' "$*" >> "$PROBE_ROOT/herdr-calls"

@@ -17,9 +17,9 @@ import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
 
 
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
+import { until } from "../lib/wait.mjs";
 
-const puppeteer = await loadPuppeteer();
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -99,7 +99,7 @@ await new Promise((resolve, reject) => {
 const when = new Date(Date.now() - 2 * 60 * 1000);
 utimesSync(fixture, when, when);
 
-const webApp = await startWebApp({ base: BASE, port: 5226 });
+const webApp = await startWebApp({ base: BASE });
 
 try {
   // The daemon must really refuse its own writer, or the frames below are not
@@ -114,24 +114,20 @@ try {
     }).then((r) => r.json());
   }
   check("the fixture is owned by a terminal omp", probe?.code === "session_owned_by_terminal", JSON.stringify(probe).slice(0, 160));
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${scratch}/profile`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
 
   const pageErrors = [];
   page.on("pageerror", (e) => pageErrors.push(String(e)));
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // The checks say what is wrong when it does not come.
+  const comes = (what, condition) => until(what, condition, { timeout: 12_000 }).catch(() => null);
   const inTranscriptPartial = () =>
     page.evaluate(() => {
       const el = document.querySelector(".chat-scroll [data-testid='partial-line']");
       return el ? el.textContent : null;
     });
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
   await page.evaluate(() => {
@@ -141,7 +137,6 @@ try {
   });
   await page.waitForSelector("[data-testid='session-actions']", { timeout: 20000 });
   await page.waitForSelector("[data-testid='chat-message']", { timeout: 20000 });
-  await sleep(1500);
   // A settled turn ends in one quiet footer: done, with Copy and ⋯ for its
   // prose reply. The fixture's every assistant message belongs to one turn.
   const footers = () =>
@@ -156,6 +151,7 @@ try {
     const all = await footers();
     return { ok: all.length === 1 && all[0].state === "done" && all[0].copy && all[0].more, all };
   };
+  await comes("the footer", async () => (await settledFooter()).ok);
   const idle = await settledFooter();
   check("idle transcript ends in a done turn footer", idle.ok, JSON.stringify(idle.all));
   // 1. Complete line, no trailing newline: parses whole, renders its text.
@@ -165,19 +161,12 @@ try {
     message: { id: "p-m-a-2", role: "assistant", content: [{ type: "text", text: "Hello partial world" }] },
   };
   appendFileSync(fixture, JSON.stringify(whole));
-  let prose = null;
-  for (let i = 0; i < 15 && !prose; i++) {
-    await sleep(800);
-    prose = await inTranscriptPartial();
-  }
+  const prose = await comes("the line", inTranscriptPartial);
+  check("a complete line without its newline renders its text", prose?.includes("Hello partial world"), String(prose).slice(0, 80));
 
   // Terminating the line commits it: provisional retires, message arrives.
   appendFileSync(fixture, "\n");
-  let retired = false;
-  for (let i = 0; i < 15 && !retired; i++) {
-    await sleep(800);
-    retired = (await inTranscriptPartial()) === null;
-  }
+  const retired = await comes("the commit", async () => (await inTranscriptPartial()) === null);
   check("provisional row retires on commit", retired);
 
   // 2. Torn mid-string line: the growing tail renders, JSON stays out.
@@ -186,10 +175,7 @@ try {
     `"message":{"id":"p-m-a-3","role":"assistant","content":[{"type":"text","text":"Streaming the tail`;
   appendFileSync(fixture, torn);
   let tail = null;
-  for (let i = 0; i < 15 && !tail?.includes("Streaming the tail"); i++) {
-    await sleep(800);
-    tail = await inTranscriptPartial();
-  }
+  await comes("the torn line", async () => (tail = await inTranscriptPartial())?.includes("Streaming the tail"));
   check("torn partial line renders the growing tail", tail !== null && tail.includes("Streaming the tail"), (tail ?? "").slice(0, 80));
   check("torn tail hides the JSON envelope", tail === null || !tail.includes('"content"'), (tail ?? "").slice(0, 80));
 
@@ -197,19 +183,16 @@ try {
   appendFileSync(fixture, '"}]}}\n');
   let committed = false;
   let provisionalGone = false;
-  for (let i = 0; i < 15 && !(committed && provisionalGone); i++) {
-    await sleep(800);
+  await comes("the completed line", async () => {
     const rows = await page.evaluate(() => Array.from(document.querySelectorAll("[data-testid='chat-message']")).length);
     committed = rows >= 4;
     provisionalGone = (await inTranscriptPartial()) === null;
-  }
+    return committed && provisionalGone;
+  });
   check("completed line commits to the transcript", committed);
   check("torn provisional retires on commit", provisionalGone);
-  let settled = await settledFooter();
-  for (let i = 0; i < 10 && !settled.ok; i++) {
-    await sleep(800);
-    settled = await settledFooter();
-  }
+  await comes("the footer", async () => (await settledFooter()).ok);
+  const settled = await settledFooter();
   check("the turn footer settles back to done when the edge settles", settled.ok, JSON.stringify(settled.all));
 
   check("no page errors during partial streaming", pageErrors.length === 0, pageErrors.slice(0, 3).join(" | "));

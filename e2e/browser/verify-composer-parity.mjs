@@ -23,13 +23,12 @@
 // The web app and browser come from e2e/lib/env.mjs (OMP_PULSE_E2E_APP,
 // OMP_PULSE_CHROMIUM, ...). Exit code = number of failures.
 
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync, readFileSync, rmSync } from "fs";
-import { tmpdir } from "os";
+import { mkdirSync, writeFileSync, utimesSync, readFileSync } from "fs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
+import { atRest, until } from "../lib/wait.mjs";
 
-const puppeteer = await loadPuppeteer();
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -52,7 +51,6 @@ const check = (name, ok, detail = "") => {
   if (!ok) failures++;
   console.log(`${ok ? "PASS" : "FAIL"} ${name}${ok || !detail ? "" : ` — ${detail}`}`);
 };
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const CWD = "/tmp/verify-composer-parity";
 mkdirSync(`${CWD}/src`, { recursive: true });
@@ -76,39 +74,22 @@ writeFileSync(
 const when = new Date(Date.now() - 2 * 60 * 1000);
 utimesSync(file, when, when);
 
-// Builtins and bash need a live child; warm it and wait for the catalogue.
+// Builtins and bash need a live child: a builtin answers only once omp has
+// booted (slow on a loaded phone). It does while the page opens.
 const H = { Authorization: `Bearer ${TOKEN}`, "content-type": "application/json" };
-await fetch(`${BASE}/api/open`, { method: "POST", headers: H, body: JSON.stringify({ sessionPath: file }) });
-for (let i = 0; i < 60; i++) {
-  const r = await fetch(`${BASE}/api/commands?session=${encodeURIComponent(file)}`, { headers: H }).then((x) => x.json()).catch(() => ({}));
-  if (Array.isArray(r.commands) && r.commands.length > 10) break;
-  await wait(1000);
-}
-// The child itself must be up before the browser leans on it: a builtin
-// answers only once omp has booted (slow on a loaded phone).
 const t0 = Date.now();
-let ready = false;
-for (let i = 0; i < 90 && !ready; i++) {
+const childReady = until("omp to run a command", async () => {
   const r = await fetch(`${BASE}/api/command`, { method: "POST", headers: H, body: JSON.stringify({ sessionPath: file, text: "/session" }) })
     .then((x) => x.json()).catch(() => ({}));
-  ready = r.ok === true && typeof r.output === "string" && r.output.includes("Session");
-  if (!ready) await wait(1000);
-}
-console.log(`omp child ${ready ? "ready" : "NOT ready"} after ${Date.now() - t0} ms`);
+  return r.ok === true && typeof r.output === "string" && r.output.includes("Session");
+}, { timeout: 90_000, every: 250 }).then(() => "ready", () => "NOT ready").then((is) => console.log(`omp child ${is} after ${Date.now() - t0} ms`));
 
-const webApp = await startWebApp({ base: BASE, port: 5266 });
-// The browser profile (~125 MB once Chromium has cached the app) goes with
-// the run, passed or failed.
-const profile = mkdtempSync(`${tmpdir()}/omp-composer-parity-`);
+const webApp = await startWebApp({ base: BASE });
 
 const INPUT = "[data-testid='composer-input']";
 let browser;
 try {
-  browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${profile}`],
-  });
+  browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 360, height: 800, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }]);
@@ -139,43 +120,41 @@ try {
     await page.waitForSelector(`${INPUT}, [data-testid='new-session-screen'], [data-testid='session-row']`, { timeout: 120000 });
     if (!page.url().includes("#s=")) {
       await showSessionsList(page);
-      await page.evaluate(() => {
-        const rows = Array.from(document.querySelectorAll("[data-testid='session-row']"));
-        const t = rows.find((r) => (r.textContent || "").includes("Composer parity")) || rows[0];
-        if (t instanceof HTMLElement) t.click();
-      });
+      const chat = await page.waitForFunction(() =>
+        Array.from(document.querySelectorAll("[data-testid='session-row']")).find((r) => r.textContent.includes("Composer parity")), { timeout: 20_000 });
+      await chat.evaluate((row) => row.click());
     }
     await page.waitForSelector(INPUT, { timeout: 120000 });
-    await wait(2500);
+    await page.waitForSelector("[data-testid='chat-message']");
+    await atRest(page);
   };
+  const recorded = (text) => until("the session file", () => readFileSync(file, "utf8").includes(text)).catch(() => false);
   const value = () => page.$eval(INPUT, (t) => t.value);
   const focusInput = () => page.evaluate((sel) => document.querySelector(sel)?.focus(), INPUT);
   const typeAndEnter = async (text) => {
     await focusInput();
-    await page.keyboard.type(text, { delay: 15 });
-    await wait(400);
+    await page.keyboard.type(text);
+    // A bare command is one only once the commands have arrived.
+    if (/^\/\S+$/.test(text)) await page.waitForSelector("[data-testid='slash-palette']");
+    await atRest(page);
     await page.keyboard.press("Enter");
   };
-  // Lazy sheets compile on first use under the vite dev server; give them time.
-  const waitFor = async (fn, arg, tries = 180) => {
-    for (let i = 0; i < tries; i++) {
-      const got = await page.evaluate(fn, arg);
-      if (got) return got;
-      await wait(500);
-    }
-    return null;
-  };
+  const waitFor = (fn, arg, timeout = 90_000) => until("the page", () => page.evaluate(fn, arg), { timeout }).catch(() => null);
   const closeSheet = async () => {
+    await atRest(page);
     await page.keyboard.press("Escape");
-    await wait(700);
+    await page.waitForSelector("[data-sheet-panel]", { hidden: true });
   };
   // `!cmd` opens the Terminal workspace tab; the composer lives under the drawer.
   const backToChat = async () => {
     await page.evaluate(() => document.querySelector("[data-testid='workspace-close']")?.click());
     await page.waitForSelector("[data-testid='workspace-drawer']:not([data-open])", { timeout: 10000 });
-    await wait(700);
+    await atRest(page);
   };
-  const setRootFont = (percent) => page.evaluate((p) => { document.documentElement.style.fontSize = `${p}%`; }, percent);
+  const setRootFont = async (percent) => {
+    await page.evaluate((p) => { document.documentElement.style.fontSize = `${p}%`; }, percent);
+    await atRest(page);
+  };
   const controls = () => page.evaluate(() => ({
     send: !!document.querySelector("[data-testid='composer-send-btn']"),
     sendEnabled: document.querySelector("[data-testid='composer-send-btn']")?.disabled === false,
@@ -198,45 +177,42 @@ try {
     };
   }, INPUT);
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await openChat();
 
   // Resting composer: the field, mic and disabled Send share a single line at both sizes.
   await shot("empty-360");
   for (const percent of [100, 150]) {
     await setRootFont(percent);
-    await wait(500);
     const row = await emptyRow();
     check(`empty composer field is one line at ${percent}% text`, row.height <= row.single + 2, JSON.stringify(row));
     check(`composer adds only its two 4px insets at ${percent}% text`, row.card <= row.single + 8 * percent / 100 + 2, JSON.stringify(row));
     if (percent === 150) await shot("empty-360-font150");
   }
   await setRootFont(100);
-  await wait(300);
   const idle = await controls();
   const callOffered = await page.evaluate(() => !!document.querySelector("[data-testid='composer-call-btn']"));
   check("the empty composer shows the mic and offers a call in place of send", idle.mic && callOffered && !idle.send, JSON.stringify({ ...idle, callOffered }));
   await focusInput();
   await page.keyboard.type("Draft words");
-  await wait(400);
+  await atRest(page);
   const typing = await controls();
   check("typing enables send beside the mic", typing.sendEnabled && typing.mic, JSON.stringify(typing));
   await shot("typing-360");
   await setRootFont(150);
-  await wait(400);
   await shot("typing-360-font150");
   await setRootFont(100);
   await page.$eval(INPUT, (t) => { t.select(); });
   await page.keyboard.press("Backspace");
   await page.keyboard.type("/");
-  await wait(400);
+  await atRest(page);
   const slashOnly = await controls();
   check("a lone / cannot be sent: send stays disabled beside the mic", slashOnly.send && !slashOnly.sendEnabled && slashOnly.mic, JSON.stringify(slashOnly));
   await page.keyboard.press("Backspace");
-  await wait(300);
+  await atRest(page);
 
   // 1. `/session` typed out, Enter: omp's own output in the result sheet.
+  await childReady;
   const before = sent.length;
   await typeAndEnter("/session");
   const sessionOut = await waitFor(() => document.querySelector("[data-testid='command-output']")?.textContent ?? null);
@@ -250,8 +226,7 @@ try {
   await typeAndEnter("/todo append Parity task");
   const todoOut = await waitFor(() => document.querySelector("[data-testid='command-output']")?.textContent ?? null);
   check("/todo with arguments shows omp's output", !!todoOut && /Appended/i.test(todoOut), JSON.stringify({ todoOut, sent: sent.slice(beforeTodo), replies: replies.slice(-2), dialog: await dialogText() }));
-  await wait(500);
-  check("omp recorded the todo edit", readFileSync(file, "utf8").includes("user_todo_edit"));
+  check("omp recorded the todo edit", await recorded("user_todo_edit"));
   await closeSheet();
 
   // 3. `!cmd`: the Terminal tab runs it, omp records it, and the transcript keeps it.
@@ -265,33 +240,33 @@ try {
   check("!echo used the user shell, not the model", sent.some((s) => s.startsWith("/api/bash") && s.includes("echo parity-hi") && !s.includes("excludeFromContext")));
   await shot("bash-360");
   await backToChat();
-  check("omp wrote the run into the session", /"role":"bashExecution","command":"echo parity-hi"/.test(readFileSync(file, "utf8")));
+  check("omp wrote the run into the session", await recorded('"role":"bashExecution","command":"echo parity-hi"'));
   await typeAndEnter("!!echo parity-quiet");
   const quiet = await waitFor(() => document.querySelector("[data-testid='terminal-tab'] [data-testid='bash-excluded']")?.textContent ?? null);
   check("!!echo says it is not added to the conversation", !!quiet && /Not added/.test(quiet));
   check("!!echo asks the daemon to keep it out of context", sent.some((s) => s.startsWith("/api/bash") && s.includes("parity-quiet") && s.includes('"excludeFromContext":true')));
   await backToChat();
-  await page.reload({ waitUntil: "networkidle0" });
+  await page.reload({ waitUntil: "domcontentloaded" });
   await openChat();
   // The reload reconnects the socket; requests made while the app still says
   // "reconnecting" are queued or fail, which is not what this suite measures.
-  await waitFor(() => !/reconnecting/i.test(document.body.innerText), undefined, 120);
-  const transcript = await waitFor(() => (document.body.innerText.includes("echo parity-hi") ? document.body.innerText : null), undefined, 20);
+  await waitFor(() => !/reconnecting/i.test(document.body.innerText), undefined, 60_000);
+  const transcript = await waitFor(() => (document.body.innerText.includes("echo parity-hi") ? document.body.innerText : null), undefined, 10_000);
   check("after a reload the transcript shows the !cmd run", !!transcript && transcript.includes("parity-hi"));
 
   // 4. Up/Down history on an empty composer.
   await focusInput();
   await page.keyboard.press("ArrowUp");
-  await wait(250);
+  await atRest(page);
   const up1 = await value();
   await page.keyboard.press("ArrowUp");
-  await wait(250);
+  await atRest(page);
   const up2 = await value();
   await page.keyboard.press("ArrowDown");
-  await wait(250);
+  await atRest(page);
   const down1 = await value();
   await page.keyboard.press("ArrowDown");
-  await wait(250);
+  await atRest(page);
   const down2 = await value();
   check("ArrowUp recalls the last prompt sent", up1 === "!!echo parity-quiet", up1);
   check("ArrowUp again steps further back", up2 === "!echo parity-hi", up2);
@@ -301,10 +276,10 @@ try {
   await page.click("[data-testid='composer-plus-btn']");
   await page.waitForSelector("[data-testid='composer-plus-sheet'] [data-testid='composer-history']", { timeout: 5000 });
   // The + menu is a floating popover that fades in: tap once it has settled.
-  await wait(400);
+  await atRest(page);
   await page.evaluate(() => document.querySelector("[data-testid='composer-history']")?.click());
-  await page.waitForSelector("[data-testid='history-sheet']", { timeout: 10000 });
-  await wait(600);
+  await page.waitForSelector("[data-testid='history-sheet'] [data-testid='history-row']", { timeout: 10000 });
+  await atRest(page);
   const rows = await page.$$eval("[data-testid='history-row']", (els) => els.map((e) => e.textContent ?? ""));
   check("History lists prompts this device sent, newest first", rows[0]?.includes("!!echo parity-quiet") && rows.some((r) => r.includes("/todo append Parity task")), JSON.stringify(rows.slice(0, 5)));
   await page.type("[data-testid='history-search']", "needle");
@@ -312,7 +287,6 @@ try {
   check("History search finds the user's earlier transcript message", !!merged, JSON.stringify({ merged, replies: replies.filter((r) => r.startsWith("/api/search")).slice(-2) }));
   await shot("history-360");
   await setRootFont(150);
-  await wait(500);
   await shot("history-360-font150");
   await setRootFont(100);
   const prompts = sent.filter((s) => s.startsWith("/api/prompt")).length;
@@ -320,9 +294,9 @@ try {
     const row = Array.from(document.querySelectorAll("[data-testid='history-row']")).find((e) => (e.textContent ?? "").includes("parity transcript needle"));
     row?.click();
   });
-  await wait(900);
+  await page.waitForFunction((sel, text) => document.querySelector(sel).value === text && !document.querySelector("[data-testid='history-sheet']"), {}, INPUT, NEEDLE).catch(() => undefined);
   check("a History tap fills the composer", (await value()) === NEEDLE, await value());
-  check("a History tap sends nothing", sent.filter((s) => s.startsWith("/api/prompt")).length === prompts && !(await page.$("[data-testid='history-sheet']")));
+  const historyClosed = !(await page.$("[data-testid='history-sheet']"));
   await page.$eval(INPUT, (t) => t.select());
   await page.keyboard.press("Backspace");
 
@@ -335,36 +309,37 @@ try {
   const picker = await waitFor(() => {
     const rows = Array.from(document.querySelectorAll("[data-testid='mention-row']")).map((e) => e.textContent ?? "");
     return rows.length ? rows : null;
-  }, undefined, 60);
+  }, undefined, 30_000);
   check("@ lists matching files from the session folder", !!picker && picker.some((r) => r.startsWith("src/")), JSON.stringify({ picker, replies: replies.filter((r) => r.startsWith("/api/files")).slice(-2) }));
   check("only one popover shows", !(await page.$("[data-testid='slash-palette']")));
   await page.evaluate(() => {
     const row = Array.from(document.querySelectorAll("[data-testid='mention-row']")).find((e) => (e.textContent ?? "").startsWith("src/"));
     row?.click();
   });
-  await wait(400);
+  await page.waitForFunction((sel) => document.querySelector(sel).value.endsWith("/"), {}, INPUT).catch(() => undefined);
   check("picking a folder steps into it", (await value()) === "look at @src/", await value());
   await page.keyboard.type("al");
-  const inner = await waitFor(() => Array.from(document.querySelectorAll("[data-testid='mention-row']")).map((e) => e.textContent ?? "").find((t) => t.includes("alpha.txt")) ?? null, undefined, 20);
+  const inner = await waitFor(() => Array.from(document.querySelectorAll("[data-testid='mention-row']")).map((e) => e.textContent ?? "").find((t) => t.includes("alpha.txt")) ?? null, undefined, 10_000);
   check("the picker filters inside the folder", !!inner);
   await shot("mention-360");
   await setRootFont(150);
-  await wait(500);
   await shot("mention-360-font150");
   await setRootFont(100);
   await page.evaluate(() => {
     const row = Array.from(document.querySelectorAll("[data-testid='mention-row']")).find((e) => (e.textContent ?? "").includes("alpha.txt"));
     row?.click();
   });
-  await wait(400);
+  await page.waitForFunction((sel) => document.querySelector(sel).value.endsWith("alpha.txt "), {}, INPUT).catch(() => undefined);
+  await atRest(page);
   check("tapping a file inserts its path", (await value()) === "look at @src/alpha.txt ", await value());
   check("the picker closes after a file", !(await page.$("[data-testid='mention-picker']")));
 
+  // Asked last: nothing after that tap sends, so a message had until now to leave.
+  check("a History tap sends nothing", sent.filter((s) => s.startsWith("/api/prompt")).length === prompts && historyClosed);
   check("no page errors", pageErrors.length === 0, pageErrors.join(" | "));
 } finally {
   await browser?.close().catch(() => {});
   webApp.stop();
-  rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`);

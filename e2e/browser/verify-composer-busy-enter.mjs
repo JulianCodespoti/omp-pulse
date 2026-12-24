@@ -6,13 +6,10 @@
 // Exercises Enter and button sends while busy, the separate Stop action, and
 // draft/attachment durability across delayed saves and session changes.
 //   node e2e/browser/verify-composer-busy-enter.mjs
-import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { loadPuppeteer, chromium } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 
 let failures = 0;
 function check(name, ok, detail = "") {
@@ -23,38 +20,11 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const imageFixture = `${tmpdir()}/omp-composer-image-${process.pid}.png`;
 writeFileSync(imageFixture, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1QAAAABJRU5ErJggg==", "base64"));
 
-const probe = createServer();
-await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
-const port = probe.address().port;
-await new Promise((resolve) => probe.close(resolve));
-const vite = spawn(
-  process.execPath,
-  ["node_modules/vite/bin/vite.js", "--host", "127.0.0.1", "--port", String(port), "--strictPort"],
-  {
-    cwd: new URL("../../web/", import.meta.url),
-    env: { ...process.env, OMP_PULSE_WEB_TARGET: "http://127.0.0.1:9" },
-    stdio: "ignore",
-  },
-);
-const origin = `http://127.0.0.1:${port}`;
+const web = await startWebApp({ base: "http://127.0.0.1:9", vite: true });
+const origin = new URL(web.url).origin;
 let browser;
 try {
-  for (let i = 0; i < 200; i++) {
-    if (vite.exitCode !== null) throw new Error(`vite exited: ${vite.exitCode}`);
-    try {
-      if ((await fetch(`${origin}/`)).ok) break;
-    } catch {}
-    await sleep(100);
-  }
-  browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: [
-      "--no-sandbox",
-      "--disable-dev-shm-usage",
-      `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-busy-enter-`)}`,
-    ],
-  });
+  browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
   await page.setRequestInterception(true);
@@ -94,6 +64,9 @@ try {
     const React = (await import(new URL(reactUrl, base).href)).default;
     const { createRoot } = (await import(new URL(clientUrl, base).href)).default;
     const { Composer } = await import(new URL("/src/app/composer/Composer.tsx", base).href);
+    const { getAttachmentDraftSnapshot } = await import(new URL("/src/runtime/attachment-draft.ts", base).href);
+    const { getDraftNamespace } = await import(new URL("/src/app/composer/use-draft.ts", base).href);
+    window.__attachments = (path) => getAttachmentDraftSnapshot(getDraftNamespace(), path);
     window.__stops = 0;
     window.__sends = [];
     window.__sentImageCounts = [];
@@ -134,7 +107,16 @@ try {
 
   const box = 'textarea[name="message"]';
   await page.waitForSelector(box, { timeout: 15_000 });
-  await sleep(300); // attachment-draft restore settles
+  // A conversation's photos come from IndexedDB after its text. Until they are
+  // there a send is refused, and a photo that leaked has not shown yet.
+  const settled = async (path = "/tmp/busy-enter.jsonl") => {
+    await page.waitForFunction((path) => {
+      const { loading, sending, pending } = window.__attachments(path);
+      return !loading && !sending && !pending;
+    }, {}, path);
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
+  await settled();
   await page.focus(box);
   await page.keyboard.type("and also check the tests");
   await page.keyboard.press("Enter");
@@ -164,12 +146,12 @@ try {
   check("the busy Send button steers the draft into the turn",
     await page.evaluate(() => window.__sends[1]) === "button follow-up");
   await page.click("[data-testid='composer-stop-btn']");
-  await sleep(200);
+  await page.waitForFunction(() => window.__stops > 0).catch(() => undefined);
   const stopped = await page.evaluate(() => window.__stops);
   check("Stop above the empty draft stops the turn", stopped === 1, `stops=${stopped}`);
 
   await page.evaluate(() => window.__render(false));
-  await sleep(200);
+  await page.waitForSelector("[data-testid='composer-stop-btn']", { hidden: true });
   await page.focus(box);
   await page.keyboard.type("idle send");
   await page.keyboard.press("Enter");
@@ -178,7 +160,7 @@ try {
   check("once the turn ends, Enter still sends normally",
     idleEnter.sends[2] === "idle send" && idleEnter.draft === "" && idleEnter.stops === 1, JSON.stringify(idleEnter));
   await page.evaluate(() => { window.__delaySave = true; window.__render(true, "/tmp/send-durable.jsonl"); });
-  await sleep(300);
+  await settled("/tmp/send-durable.jsonl");
   await page.focus(box);
   await page.keyboard.type("durable original");
   await page.click("[data-testid='composer-stop-btn']");
@@ -212,7 +194,7 @@ try {
   check("a durable enqueue preserves edits made while its save was pending",
     delayedSave.text === "new draft during save" && delayedSave.stored === delayedSave.text && delayedSave.count === 4, JSON.stringify(delayedSave));
   await page.evaluate(() => { window.__delaySave = false; window.__render(false); });
-  await sleep(250);
+  await settled();
   const dictate = async () => {
     await page.click("[data-testid=voice-button]");
     await page.waitForSelector("[data-testid=dictation-insert]", { timeout: 10_000 });
@@ -236,12 +218,12 @@ try {
   check("saved voice failure preserves the newer same-session draft without restoring dictation", sameSession === "newer typed draft", JSON.stringify(sameSession));
 
   await page.evaluate(() => { window.__render(false, "/tmp/voice-old.jsonl"); });
-  await sleep(250);
+  await settled("/tmp/voice-old.jsonl");
   await page.evaluate(() => { window.__voiceFail = true; });
   await dictateAndSend();
   await page.waitForFunction(() => window.__sends.filter((text) => text === "voice transcript").length === 2, { timeout: 10_000 });
   await page.evaluate(() => window.__render(false, "/tmp/voice-new.jsonl"));
-  await sleep(250);
+  await settled("/tmp/voice-new.jsonl");
   await page.focus(box);
   await page.keyboard.type("new-session draft");
   await page.evaluate(() => window.__rejectVoice?.());
@@ -259,17 +241,17 @@ try {
   check("voice failure before saving retains dictation alongside the existing draft",
     await page.$eval(box, el => el.value) === "new-session draft voice transcript");
   await page.evaluate(() => window.__render(false, "/tmp/image-source.jsonl"));
-  await sleep(300);
+  await settled("/tmp/image-source.jsonl");
   const imageInput = await page.$("input[type='file']:not([capture])");
   await imageInput.uploadFile(imageFixture);
   await page.waitForSelector("img[alt^='omp-composer-image-']", { timeout: 10_000 });
   await sleep(350);
   await page.evaluate(() => window.__render(false, "/tmp/image-other.jsonl"));
-  await sleep(300);
+  await settled("/tmp/image-other.jsonl");
   const otherSessionImages = await page.$$eval("img[alt^='omp-composer-image-']", (imgs) => imgs.length);
   check("an attachment does not leak into another session", otherSessionImages === 0, `images=${otherSessionImages}`);
   await page.evaluate(() => window.__render(false, "/tmp/image-source.jsonl"));
-  await sleep(300);
+  await settled("/tmp/image-source.jsonl");
   const restoredImage = await page.$$eval("img[alt^='omp-composer-image-']", (imgs) => imgs.length);
   check("the attachment draft returns to its owning session", restoredImage === 1, `images=${restoredImage}`);
   await page.evaluate(() => window.__render(true, "/tmp/image-source.jsonl"));
@@ -281,9 +263,9 @@ try {
   check("image-only send durably submits the selected attachment once", imageSend.count === beforeImageSend + 1 && imageSend.images === 1, JSON.stringify(imageSend));
   await sleep(350);
   await page.evaluate(() => window.__render(false, "/tmp/image-other.jsonl"));
-  await sleep(250);
+  await settled("/tmp/image-other.jsonl");
   await page.evaluate(() => window.__render(false, "/tmp/image-source.jsonl"));
-  await sleep(250);
+  await settled("/tmp/image-source.jsonl");
   const sourceAfterSend = await page.$$eval("img[alt^='omp-composer-image-']", (imgs) => imgs.length);
   check("a durably sent attachment is removed only from its own draft", sourceAfterSend === 0, `images=${sourceAfterSend}`);
 
@@ -315,7 +297,7 @@ try {
 
 } finally {
   await browser?.close();
-  vite.kill("SIGTERM");
+  web.stop();
   rmSync(imageFixture, { force: true });
 }
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} check(s) failed`);

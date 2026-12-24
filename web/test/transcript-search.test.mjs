@@ -60,7 +60,7 @@ const hit = (path, line, title = "Synthetic", entryId) => ({ path, line, title, 
 const filler = { path: "/synthetic/filler.jsonl", title: "Filler", cwd: "/synthetic/p", activeAt: 1, running: false };
 
 async function fixture(t, sessions = []) {
-  const dom = createDomFixture(code), w = dom.window;
+  const dom = createDomFixture(code, { standstill: true }), w = dom.window;
   w.localStorage.setItem("omp-remote-token", "synthetic-fixture");
   const { act, pending, opened } = w.fixture;
   let mounted;
@@ -72,7 +72,7 @@ async function fixture(t, sessions = []) {
   const el = (id) => w.document.querySelector(`[data-testid="${id}"]`);
   const all = (id) => Array.from(w.document.querySelectorAll(`[data-testid="${id}"]`));
   const click = (id) => act(async () => { assert.ok(el(id), id); el(id).click(); });
-  const settle = () => act(async () => { await new Promise((r) => w.setTimeout(r, 300)); });
+  const settle = () => act(() => dom.clock.pass(300));
   await click("switcher-search-toggle");
   const type = async (text) => {
     await act(async () => {

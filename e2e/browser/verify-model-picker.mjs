@@ -13,13 +13,12 @@
 // Needs a live omp child to enumerate models, so it runs under
 // e2e/with-test-daemon.sh. Exit code = number of failures.
 
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync } from "fs";
-import { tmpdir } from "os";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { mkdirSync, writeFileSync, utimesSync } from "fs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
+import { atRest, until } from "../lib/wait.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -63,27 +62,23 @@ writeFileSync(
 const when = new Date(Date.now() - 60_000);
 utimesSync(sessionPath, when, when);
 
-// Boot the omp child up front; the picker enumerates models over its RPC.
-await fetch(`${BASE}/api/open`, {
+// Have omp enumerate its models up front, for the picker. That takes a child
+// of its own: this chat stays idle, so its model comes from the file.
+const rpc = (command) => fetch(`${BASE}/api/rpc`, {
   method: "POST",
-  headers: { Authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
-  body: JSON.stringify({ sessionPath }),
-});
-await new Promise((r) => setTimeout(r, 12_000));
+  headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+  body: JSON.stringify({ sessionPath, command, params: {} }),
+}).then((r) => r.json());
+const catalogue = rpc("get_available_models");
 
-const webApp = await startWebApp({ base: BASE, port: 5226 });
+const webApp = await startWebApp({ base: BASE });
 
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-mp-`)}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e).slice(0, 140)));
-  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const actionsMenu = "[data-testid='session-actions-sheet'][role='menu'][data-open]";
   const modelRowSelector = `${actionsMenu} [data-testid='session-model'][role='menuitem']`;
   const activePicker = "[data-testid='model-picker'][data-open]";
@@ -98,18 +93,18 @@ try {
     return label;
   };
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
-  await showSessionsList(page);
-  await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
-  await page.evaluate(() => {
-    const rows = Array.from(document.querySelectorAll("[data-testid='session-row']"));
-    const t = rows.find((r) => (r.textContent || "").includes("Model picker")) || rows[0];
-    if (t instanceof HTMLElement) t.click();
-  });
-  await wait(3500);
+  await Promise.all([
+    catalogue,
+    openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" }).then(() => showSessionsList(page)),
+  ]);
+  const chat = await page.waitForFunction(() =>
+    Array.from(document.querySelectorAll("[data-testid='session-row']")).find((r) => r.textContent.includes("Model picker")), { timeout: 20_000 });
+  await chat.evaluate((row) => row.click());
+  await page.waitForSelector("[data-testid='chat-message']");
+  await atRest(page);
 
   const header = "header [data-testid='composer-model']";
+  await page.waitForFunction(selector => document.querySelector(selector)?.textContent.trim(), {}, header).catch(() => undefined);
   const chipEntry = await page.evaluate(selector => document.querySelector(selector)?.textContent, header);
   check("the header shows the model without using composer width", !!chipEntry?.trim());
   await page.click(header);
@@ -147,12 +142,8 @@ try {
   // models. Compare each group's rows with identity.revision from the real
   // catalogue: no row may have an older revision than a row below it.
   const groupIds = await page.evaluate(() => Array.from(document.querySelectorAll("[data-testid^='model-group-provider:']"), (group) => Array.from(group.querySelectorAll("[data-testid='model-item']"), (row) => row.getAttribute("data-model"))));
-  const catalogue = await fetch(`${BASE}/api/rpc`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ sessionPath, command: "get_available_models", params: {} }),
-  }).then((r) => r.json());
-  const listed = Array.isArray(catalogue.data) ? catalogue.data : catalogue.data?.models ?? [];
+  const { data } = await catalogue;
+  const listed = Array.isArray(data) ? data : data?.models ?? [];
   const revisionOf = new Map(listed.map((m) => [`${m.provider}/${m.id}`, m.identity?.revision]));
   // Exercise both changes on a model that can actually accept High. The first
   // catalogue row can be non-reasoning, silently skipping half the scenario.
@@ -166,7 +157,8 @@ try {
   }
   check("each provider group is newest release first", compared > 0 && descending, `${groupIds.length} groups, ${compared} ordered pairs`);
   await page.keyboard.press("Escape");
-  await wait(1200);
+  await page.waitForSelector("[data-testid='model-picker']", { hidden: true, timeout: 5000 });
+  await atRest(page);
 
   // Reach it the way the owner would: type the command, tap the row.
   const box = await page.evaluate(() => {
@@ -176,11 +168,10 @@ try {
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
   });
   if (box) await page.mouse.click(box.x, box.y);
-  await wait(600);
+  await page.waitForSelector("[data-testid='composer-input']:focus");
   await page.keyboard.type("/model");
-  await wait(1500);
 
-  const tapped = await page.evaluate(() => {
+  const tapped = await page.waitForFunction(() => {
     const hit = Array.from(document.querySelectorAll("[data-testid='slash-palette'] :is([data-slot='item'], [data-slot='sheet-row'], [data-slot='row']), [data-sheet-panel] :is([data-slot='item'], [data-slot='sheet-row'], [data-slot='row'])")).find(
       (el) => (el.textContent || "").trim().startsWith("/model"),
     );
@@ -189,9 +180,9 @@ try {
       return true;
     }
     return false;
-  });
+  }, { timeout: 8000 }).then(() => true, () => false);
   check("/model is reachable from the composer", tapped);
-  await wait(2500);
+  await page.waitForSelector(activePicker, { visible: true, timeout: 8000 }).catch(() => undefined);
 
   const opened = await page.evaluate(
     () => document.querySelector("[data-testid='model-picker']") !== null,
@@ -199,15 +190,13 @@ try {
   check("tapping /model opens a picker, not transcript text", opened);
 
   // The list is populated over the child's RPC, so give it room.
-  let items = [];
-  for (let i = 0; i < 20 && items.length === 0; i++) {
-    items = await page.evaluate(() =>
-      Array.from(document.querySelectorAll("[data-testid='model-item']")).map((el) =>
-        (el.textContent || "").trim().slice(0, 40),
-      ),
-    );
-    if (items.length === 0) await wait(1000);
-  }
+  await page.waitForSelector("[data-testid='model-item']", { timeout: 20_000 }).catch(() => undefined);
+  await atRest(page);
+  const items = await page.evaluate(() =>
+    Array.from(document.querySelectorAll("[data-testid='model-item']")).map((el) =>
+      (el.textContent || "").trim().slice(0, 40),
+    ),
+  );
   check("the picker lists models", items.length > 0, `${items.length} items`);
 
   // A picker you cannot search is a wall of text on a 390px screen.
@@ -226,7 +215,8 @@ try {
       void t;
     }, term);
     await page.keyboard.type(term);
-    await wait(1200);
+    // The list follows the field in the same render.
+    await atRest(page);
     const filtered = await page.evaluate(
       () => document.querySelectorAll("[data-testid='model-item']").length,
     );
@@ -237,7 +227,7 @@ try {
     );
     // Clear so the selection below is not made from a filtered subset.
     for (let i = 0; i < term.length; i++) await page.keyboard.press("Backspace");
-    await wait(900);
+    await atRest(page);
   }
 
   // One-tap model selection updates the always-visible model chip without a poll.
@@ -249,7 +239,12 @@ try {
     return result;
   }, thinkingModels);
   check("a different High-capable model can be selected", chosen !== null, JSON.stringify(chosen));
-  await wait(3000);
+  if (chosen) {
+    await page.waitForFunction(({ id, label }) =>
+      document.querySelector("[data-testid='model-current-check']")?.closest("[data-testid='model-item']")?.getAttribute("data-model") === id
+      && document.querySelector("[data-testid='composer-model']")?.textContent.includes(label), {}, chosen).catch(() => undefined);
+    await atRest(page);
+  }
   const afterSelection = await page.evaluate(() => {
     const selected = document.querySelector("[data-testid='model-current-check']")?.closest("[data-testid='model-item']");
     // The underlying header and the open sheet must agree.
@@ -266,13 +261,7 @@ try {
   // thinking.efforts), and a model without a ladder must show no segments at
   // all - never a fixed Off/Low/Medium/High.
   if (chosen) {
-    const catalogue = await fetch(`${BASE}/api/rpc`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ sessionPath, command: "get_available_models", params: {} }),
-    }).then((r) => r.json());
-    const list = Array.isArray(catalogue.data) ? catalogue.data : catalogue.data?.models ?? [];
-    const entry = list.find((m) => `${m.provider}/${m.id}` === chosen.id);
+    const entry = listed.find((m) => `${m.provider}/${m.id}` === chosen.id);
     const auto = entry?.reasoning === true && entry?.thinking?.unverified !== true;
     const efforts = entry?.thinking?.efforts ?? [];
     const expected = entry && entry.reasoning !== false && (efforts.length || auto) ? ["off", ...(auto ? ["auto"] : []), ...efforts] : [];
@@ -307,7 +296,9 @@ try {
       document.querySelector('[data-testid=effort-slider-popup]')?.textContent === 'High' &&
       document.querySelector('header [data-testid=composer-model]')?.dataset.level === previous, high.previous));
     await page.mouse.up();
-    await wait(1500);
+    await page.waitForFunction(() =>
+      document.querySelector("[data-testid='model-thinking'] button[data-value='high']")?.getAttribute("aria-checked") === "true"
+      && document.querySelector("[data-testid='composer-model']")?.getAttribute("data-level") === "high").catch(() => undefined);
     const thinking = await page.evaluate(() => ({
       high: document.querySelector("[data-testid='model-thinking'] button[data-value='high']")?.getAttribute("aria-checked"),
       chip: document.querySelector("[data-testid='composer-model']")?.getAttribute("data-level"),
@@ -315,16 +306,16 @@ try {
     check("thinking updates the segment and the header model control", thinking.high === "true" && thinking.chip === "high", JSON.stringify(thinking));
     // The chip and the sheet share an optimistic store. Agreement between them
     // alone cannot prove either setting reached the process running the chat.
-    const response = await fetch(`${BASE}/api/rpc`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ sessionPath, command: "get_state", params: {} }),
-    });
-    const { data: state } = await response.json();
-    check("the live agent confirms the selected model and High", !!chosen && `${state?.model?.provider}/${state?.model?.id}` === chosen.id && (state?.configuredThinkingLevel ?? state?.thinkingLevel) === "high");
+    // The taps are answered before they arrive, so ask until they have.
+    const confirmed = await until("the live agent to have both", async () => {
+      const { data: state } = await rpc("get_state");
+      return !!chosen && `${state?.model?.provider}/${state?.model?.id}` === chosen.id && (state?.configuredThinkingLevel ?? state?.thinkingLevel) === "high";
+    }, { every: 100 }).catch(() => false);
+    check("the live agent confirms the selected model and High", confirmed);
     // Reopening from the composer chip lands directly on the unified picker with the chosen level.
     await page.keyboard.press("Escape");
-    await wait(900);
+    await page.waitForSelector("[data-testid='model-picker']", { hidden: true, timeout: 5000 });
+    await atRest(page);
     await page.click("[data-testid='composer-model']");
     const chipPickerThinking = await page.waitForSelector(`${activePicker} [data-testid='model-thinking']`, { timeout: 8000 }).then(() => page.evaluate(() => document.querySelector("[data-testid='model-thinking']")?.getAttribute("data-level")), () => null);
     check("reopening from the chip shows the chosen thinking level", chipPickerThinking === "high", JSON.stringify(chipPickerThinking));

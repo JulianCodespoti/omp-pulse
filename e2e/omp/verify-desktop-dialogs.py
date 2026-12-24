@@ -53,7 +53,7 @@ entries = [
 session.write_text(''.join(json.dumps(entry) + '\n' for entry in entries))
 
 install_env = dict(os.environ, PI_CODING_AGENT_DIR=str(TMP / 'agent'), OMP_PULSE_STATE_DIR=str(STATE))
-subprocess.run([str(REPO / 'target/release/omp-pulse'), 'desktop-control', 'install'], env=install_env, check=True, capture_output=True, text=True)
+subprocess.run([os.environ['OMP_PULSE_TEST_BIN'], 'desktop-control', 'install'], env=install_env, check=True, capture_output=True, text=True)
 extension = TMP / 'agent/extensions/omp-pulse-control.ts'
 assert extension.is_file(), f'Installer did not create {extension}'
 

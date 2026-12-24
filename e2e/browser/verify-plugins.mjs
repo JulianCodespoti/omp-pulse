@@ -30,12 +30,11 @@
 
 import { appendFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { execFileSync } from "child_process";
-import { tmpdir } from "os";
 import path from "path";
 import { fileURLToPath } from "url";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
+import { atRest } from "../lib/wait.mjs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
@@ -71,7 +70,7 @@ const check = (name, ok, detail = "") => {
 };
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const BINARY = path.join(ROOT, "target", "release", "omp-pulse");
+const BINARY = process.env.OMP_PULSE_TEST_BIN;
 
 // ---- Scratch plugins -------------------------------------------------------
 
@@ -115,7 +114,7 @@ const api = async (route, init = {}) => {
   return { status: res.status, json, text };
 };
 const catalogEntry = async (id) => (await api("/api/plugins")).json?.plugins?.find((p) => p.id === id);
-const pollUntil = async (fn, timeoutMs = 15000, stepMs = 200) => {
+const pollUntil = async (fn, timeoutMs = 15000, stepMs = 50) => {
   const end = Date.now() + timeoutMs;
   for (;;) {
     const value = await fn();
@@ -149,14 +148,9 @@ const pollUntil = async (fn, timeoutMs = 15000, stepMs = 200) => {
 
 // ---- Browser ---------------------------------------------------------------
 
-const webApp = await startWebApp({ base: BASE, port: 5357 });
-const profile = mkdtempSync(`${tmpdir()}/omp-verify-plugins-`);
+const webApp = await startWebApp({ base: BASE });
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${profile}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   // Headless Chromium never advances the view transition's snapshot animations,
@@ -234,6 +228,8 @@ try {
       );
     }
     await page.waitForFunction(() => !document.querySelector("[data-testid='settings-screen']"), { timeout: WAIT });
+    // Going back ends in a popstate of its own. A tap that comes before it is undone by it: no thumb is that fast.
+    await atRest(page);
   };
   const enableInUi = async (id) => {
     await page.waitForSelector(ROW(id, "needs_review"), { timeout: WAIT });
@@ -254,7 +250,7 @@ try {
     );
   };
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await page.waitForSelector("[data-testid='new-session-menu']", { timeout: 20000 });
 
   // 2. Review and enable in the UI.
@@ -336,16 +332,19 @@ try {
     await leaveSettings();
     await openDrawer();
     // spin only starts while the drawer is open, and the host stops it after
-    // its 2000 ms render budget. Keep the drawer open well past start-up plus
+    // its 2000 ms render budget. Keep the drawer open past start-up plus
     // that budget while proving the page keeps answering: round-trip a frame
     // repeatedly and fail on any single stall. The window is measured on the
-    // clock, not slept.
+    // clock, not slept, and ends early once the host has taken the frame of
+    // the looping plugin away, which leaves host-usage's.
     const started = Date.now();
     let worstMs = 0;
-    while (Date.now() - started < 5000) {
+    for (let both = false; Date.now() - started < 5000;) {
       const t0 = Date.now();
-      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve(true))));
+      const frames = await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve(document.querySelectorAll("iframe").length))));
       worstMs = Math.max(worstMs, Date.now() - t0);
+      both ||= frames === 2;
+      if (both && frames === 1) break;
     }
     check("the page answers every frame while a plugin loops", worstMs < 1000, `worst frame round trip ${worstMs} ms`);
     check("the drawer stayed open for the whole runaway window", await drawerOpen());
@@ -420,7 +419,6 @@ try {
   await browser.close();
 } finally {
   webApp.stop();
-  rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
   rmSync(scratch, { recursive: true, force: true, maxRetries: 3 });
 }
 

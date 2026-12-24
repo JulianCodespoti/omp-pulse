@@ -35,13 +35,12 @@
 // Needs a live omp child, so it runs under e2e/with-test-daemon.sh.
 // Exit code = number of failures.
 
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync } from "fs";
-import { tmpdir } from "os";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { mkdirSync, writeFileSync, utimesSync } from "fs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
+import { atRest, until } from "../lib/wait.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -98,22 +97,17 @@ writeFileSync(
 const when = new Date(Date.now() - 60_000);
 utimesSync(sessionPath, when, when);
 
-// Boot the child up front: the palette is populated from get_available_commands.
-await fetch(`${BASE}/api/open`, {
+// Boot the child up front; get_state answers once it is there.
+const childReady = fetch(`${BASE}/api/rpc`, {
   method: "POST",
   headers: { Authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
-  body: JSON.stringify({ sessionPath }),
+  body: JSON.stringify({ sessionPath, command: "get_state" }),
 });
-await new Promise((r) => setTimeout(r, 13_000));
 
-const webApp = await startWebApp({ base: BASE, port: 5240 });
+const webApp = await startWebApp({ base: BASE });
 
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-cs-`)}`],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   const errors = [];
@@ -142,27 +136,22 @@ try {
   // A printed result opens a sheet once omp answers and stays up until
   // dismissed; the next command needs the composer.
   const closeResultSheet = async () => {
-    for (let i = 0; i < 100 && commandsInFlight > 0; i++) await wait(200);
-    await wait(600);
-    for (let i = 0; i < 20; i++) {
-      if (!(await page.evaluate(() => !!document.querySelector("[data-testid='command-result-sheet']")))) return;
-      if (i % 5 === 0) await page.keyboard.press("Escape");
-      await wait(300);
-    }
+    await until("the command to be answered", () => commandsInFlight === 0, { timeout: 20_000 });
+    await page.waitForSelector("[data-testid='command-result-sheet'][data-open]");
+    await atRest(page);
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("[data-testid='command-result-sheet']", { hidden: true });
   };
 
-  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
-  await showSessionsList(page);
-  await page.waitForSelector("[data-testid='session-row']", { timeout: 20_000 });
-  await page.evaluate(() => {
-    const rows = Array.from(document.querySelectorAll("[data-testid='session-row']"));
-    const t = rows.find((r) => (r.textContent || "").includes("Command shapes")) || rows[0];
-    if (t instanceof HTMLElement) t.click();
-  });
-  await wait(4000);
+  await Promise.all([
+    childReady,
+    openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" }).then(() => showSessionsList(page)),
+  ]);
+  const chat = await page.waitForFunction(() =>
+    Array.from(document.querySelectorAll("[data-testid='session-row']")).find((r) => r.textContent.includes("Command shapes")), { timeout: 20_000 });
+  await chat.evaluate((row) => row.click());
+  await page.waitForSelector("[data-testid='chat-message']");
+  await atRest(page);
 
   // Setting .value via the prototype setter does not drive a controlled Base UI
   // input; the component state stays empty. Click the field and type.
@@ -176,7 +165,9 @@ try {
     });
     if (!focused) return false;
     await page.keyboard.type(text);
-    await wait(1200);
+    // Its list, or its notice, once the commands have arrived. Neither shows for arguments of a known command.
+    if (!text.includes(" ")) await page.waitForSelector("[data-testid='slash-palette'], [data-testid='uncatalogued-command']");
+    await atRest(page);
     return true;
   };
 
@@ -185,8 +176,12 @@ try {
       const ta = document.querySelector('textarea[name="message"]');
       if (ta instanceof HTMLTextAreaElement) ta.focus();
     });
-    for (let i = 0; i < 40; i++) await page.keyboard.press("Backspace");
-    await wait(400);
+    await page.keyboard.down("Control");
+    await page.keyboard.press("KeyA");
+    await page.keyboard.up("Control");
+    await page.keyboard.press("Backspace");
+    await page.waitForFunction(() => document.querySelector('textarea[name="message"]')?.value === ""
+      && !document.querySelector("[data-testid='slash-palette'], [data-testid='uncatalogued-command']"));
   };
 
   // cmdk items respond to real pointer input; a synthetic .click() from
@@ -194,17 +189,13 @@ try {
   // centre with the mouse. Subcommand rows are labelled with the full
   // "/todo start", not the bare subcommand name.
   const tapItem = async (prefix) => {
-    const box = await page.evaluate((pfx) => {
+    const row = await page.waitForFunction((pfx) => {
       const items = Array.from(document.querySelectorAll("[data-testid='slash-palette'] :is([data-slot='item'], [data-slot='sheet-row'], [data-slot='row']), [data-sheet-panel] :is([data-slot='item'], [data-slot='sheet-row'], [data-slot='row'])"));
-      const hit = items.find((x) => (x.textContent || "").trim().toLowerCase().startsWith(pfx.toLowerCase()));
-      if (!hit) return null;
-      hit.scrollIntoView({ block: "center" });
-      const r = hit.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    }, prefix);
-    if (!box) return false;
-    await page.mouse.click(box.x, box.y);
-    await wait(1600);
+      return items.find((x) => (x.textContent || "").trim().toLowerCase().startsWith(pfx.toLowerCase()));
+    }, { timeout: 8000 }, prefix).catch(() => null);
+    if (!row) return false;
+    await atRest(page);
+    await row.click();
     return true;
   };
 
@@ -223,12 +214,14 @@ try {
     .waitForSelector("[data-testid='workspace-drawer']:not([data-open])", { timeout: 8000 })
     .catch(() => undefined);
   await clearComposer();
-  await wait(600);
 
   // ── a drill command tapped from the inline palette ──
   check("the composer accepts a drill command", await typeCommand("/mcp"));
   check("the inline palette offers /mcp", await tapItem("/mcp"));
 
+  await page.waitForFunction(() =>
+    ["add", "list", "test"].every((sub) => Array.from(document.querySelectorAll("[data-sheet-panel] *")).some((x) => x.textContent.trim().startsWith(`/mcp ${sub}`))),
+  { timeout: 8000 }).catch(() => undefined);
   const drilled = await page.evaluate(() => {
     const rows = Array.from(document.querySelectorAll("[data-testid='slash-palette'] :is([data-slot='item'], [data-slot='sheet-row'], [data-slot='row']), [data-sheet-panel] :is([data-slot='item'], [data-slot='sheet-row'], [data-slot='row'])")).map((x) =>
       (x.textContent || "").trim(),
@@ -249,6 +242,8 @@ try {
   const subTapped = await tapItem("/mcp test");
   check("the subcommand list is selectable", subTapped);
 
+  await page.waitForSelector("[data-testid='command-input-sheet'] textarea", { timeout: 8000 }).catch(() => undefined);
+  await atRest(page);
   const sheet = await page.evaluate(() => {
     const el = document.querySelector("[data-testid='command-input-sheet']");
     if (!el) return null;
@@ -279,7 +274,7 @@ try {
     if (el instanceof HTMLTextAreaElement) el.focus();
   });
   await page.keyboard.type(SERVER);
-  await wait(700);
+  await atRest(page);
 
   const enabled = await page.evaluate(() => {
     const el = document.querySelector("[data-testid='command-input-sheet']");
@@ -294,7 +289,7 @@ try {
     const btn = el ? Array.from(el.querySelectorAll("button")).find((b) => /send/i.test(b.textContent || "")) : null;
     if (btn instanceof HTMLElement) btn.click();
   });
-  await wait(2500);
+  await until("the command to leave", () => prompts.length > before).catch(() => undefined);
 
   const sent = prompts.slice(before);
   check(
@@ -310,7 +305,6 @@ try {
   // /compact (PARITY-07: only a REQUIRED argument earns a sheet). The send
   // happens during the tap, so the wire count is taken before it.
   await clearComposer();
-  await wait(800);
   const typed2 = await typeCommand("/advisor");
   check("the composer accepts a second command", typed2);
 
@@ -318,17 +312,18 @@ try {
   const before2 = prompts.length;
   check("the /advisor subcommand list is selectable", await tapItem("/advisor dump"));
 
+  // It goes out as it is tapped. The sheet would have opened in its place.
+  await until("the bare command to leave", () => prompts.length > before2).catch(() => undefined);
+  await atRest(page);
   const optionalSheet = await page.evaluate(() => !!document.querySelector("[data-testid='command-input-sheet']"));
   check("an optional argument does not force a sheet — /advisor dump is valid bare", !optionalSheet);
 
-  await wait(900);
   const sent2 = prompts.slice(before2);
   check(
     "the bare optional command goes out clean",
     sent2.some((body) => wentOut(body, "/advisor dump")),
     JSON.stringify(sent2),
   );
-  await wait(1500);
   await closeResultSheet();
 
   // ── a command the phone cannot run ──
@@ -340,13 +335,12 @@ try {
   // example: omp now exposes it over RPC, so the phone lists it and runs it.
   // A typo is the case that can never become valid, so it keeps this honest.
   await clearComposer();
-  await wait(600);
   await typeCommand("/comapct");
   const unknownBare = await page.evaluate(() => !!document.querySelector("[data-testid='uncatalogued-command']"));
   check("a command outside the catalogue says OMP will resolve it, instead of showing nothing", unknownBare);
 
   await page.keyboard.type(" soft");
-  await wait(900);
+  await atRest(page);
   const unknownWithArgs = await page.evaluate(() => !!document.querySelector("[data-testid='uncatalogued-command']"));
   check("the notice survives typing the argument, which is when it matters", unknownWithArgs);
 
@@ -357,17 +351,11 @@ try {
   const beforeUnknown = prompts.length;
   const sendDisabled = await page.evaluate(() => document.querySelector("[data-testid='composer-send-btn']")?.disabled === true);
   await page.keyboard.press("Enter");
-  await wait(1500);
-  const sentUnknown = prompts.slice(beforeUnknown);
-  check(
-    "an uncatalogued command is not blocked: Send is enabled and Enter sends it once",
-    !sendDisabled && sentUnknown.length === 1,
-    JSON.stringify({ sendDisabled, sentUnknown }),
-  );
+  await until("the unknown command to leave", () => prompts.length > beforeUnknown).catch(() => undefined);
+  // That it went once is asked at the end: nothing below sends, so a second one has until then to show.
 
   // A partial command is not an error: /mod is on its way to /model.
   await clearComposer();
-  await wait(600);
   await typeCommand("/mod");
   const partial = await page.evaluate(() => {
     const rows = Array.from(document.querySelectorAll("[data-testid='slash-palette'] :is([data-slot='item'], [data-slot='sheet-row'], [data-slot='row']), [data-sheet-panel] :is([data-slot='item'], [data-slot='sheet-row'], [data-slot='row'])")).map((x) =>
@@ -383,13 +371,10 @@ try {
 
   // A real command with arguments must not be accused of not existing.
   await clearComposer();
-  await wait(600);
   await typeCommand("/todo start something");
-  const knownWithArgs = await page.evaluate(() => !!document.querySelector("[data-testid='unknown-command']"));
+  // `unknown-command` was the notice's name before it stopped blocking the send.
+  const knownWithArgs = await page.evaluate(() => !!document.querySelector("[data-testid='unknown-command'], [data-testid='uncatalogued-command']"));
   check("a real command with arguments is not flagged", knownWithArgs === false);
-
-  await clearComposer();
-  await wait(400);
 
   // ── Enter picks the highlighted command ──
   //
@@ -398,14 +383,15 @@ try {
   // the native event never reached the picker: Enter did nothing at all — no
   // pick, no send. Only a mouse tap worked.
   await clearComposer();
-  await wait(600);
   await typeCommand("/mod");
+  // Enter takes the highlighted row, which is marked a render after the list.
+  await page.waitForSelector("[data-testid='slash-palette'] [aria-current='true']", { timeout: 8000 }).catch(() => undefined);
   const listed = await page.evaluate(
     () => document.querySelectorAll("[data-testid='slash-palette'] :is([data-slot='item'], [data-slot='sheet-row'], [data-slot='row']), [data-sheet-panel] :is([data-slot='item'], [data-slot='sheet-row'], [data-slot='row'])").length,
   );
   check("the palette lists matches for a partial command", listed > 0, `${listed} rows`);
   await page.keyboard.press("Enter");
-  await wait(2500);
+  await page.waitForSelector("[data-testid='model-picker']", { timeout: 8000 }).catch(() => undefined);
   const picked = await page.evaluate(() => ({
     picker: document.querySelector("[data-testid='model-picker']") !== null,
     composer: (document.querySelector('textarea[name="message"]') || {}).value ?? "",
@@ -414,6 +400,13 @@ try {
     "Enter picks the highlighted command instead of doing nothing",
     picked.picker === true,
     JSON.stringify(picked),
+  );
+
+  const sentUnknown = prompts.slice(beforeUnknown);
+  check(
+    "an uncatalogued command is not blocked: Send is enabled and Enter sends it once",
+    !sendDisabled && sentUnknown.length === 1,
+    JSON.stringify({ sendDisabled, sentUnknown }),
   );
 
   check("no page errors across the command surfaces", errors.length === 0, errors.join(" | "));

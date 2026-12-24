@@ -14,13 +14,12 @@
 // Runs under e2e/with-test-daemon.sh against a throwaway vite dev server.
 // Exit code = number of failures.
 
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync } from "fs";
-import { tmpdir } from "os";
-import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { mkdirSync, writeFileSync, utimesSync } from "fs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
-const puppeteer = await loadPuppeteer();
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
+import { atRest } from "../lib/wait.mjs";
 
 const PALETTE_ITEMS = "[data-testid='slash-palette'] :is([data-slot='item'], [data-slot='sheet-row'], [data-slot='row']), [data-sheet-panel] :is([data-slot='item'], [data-slot='sheet-row'], [data-slot='row'])";
 const BASE = process.env.OMP_PULSE_TEST_BASE;
@@ -65,31 +64,22 @@ writeFileSync(
 const when = new Date(Date.now() - 2 * 60 * 1000);
 utimesSync(sessionFile, when, when);
 
-const webApp = await startWebApp({ base: BASE, port: 5196 });
+// omp lists its commands while the page opens. The daemon keeps the answer.
+void fetch(`${BASE}/api/commands?session=${encodeURIComponent(sessionFile)}`, { headers: { Authorization: `Bearer ${TOKEN}` } }).catch(() => undefined);
+const webApp = await startWebApp({ base: BASE });
 
 try {
-  const browser = await puppeteer.launch({
-    headless: true,
-    executablePath: chromium(),
-    args: [
-      "--no-sandbox",
-      "--disable-dev-shm-usage",
-      `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-verify-cmds-`)}`,
-    ],
-  });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
 
-  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
-  await page.reload({ waitUntil: "networkidle0" });
+  await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await showSessionsList(page);
-  await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
-  await page.evaluate(() => {
-    const rows = Array.from(document.querySelectorAll("[data-testid='session-row']"));
-    const t = rows.find((r) => (r.textContent || "").includes("Command shapes")) || rows[0];
-    if (t instanceof HTMLElement) t.click();
-  });
-  await new Promise((r) => setTimeout(r, 1500));
+  const chat = await page.waitForFunction(() =>
+    Array.from(document.querySelectorAll("[data-testid='session-row']")).find((r) => r.textContent.includes("Command shapes")), { timeout: 20_000 });
+  await chat.evaluate((row) => row.click());
+  await page.waitForSelector("[data-testid='chat-message']");
+  await atRest(page);
 
   // The palette is opened by typing "/" in the composer, same as the laptop.
   // Typing the name as well narrows the list: it is virtualized, so a command
@@ -100,7 +90,9 @@ try {
       if (el instanceof HTMLElement) el.focus();
     });
     await page.keyboard.type(`/${name}`);
-    await new Promise((r) => setTimeout(r, 1200));
+    await page.waitForFunction((sel, command) => Array.from(document.querySelectorAll(sel)).some((el) => el.textContent.trim().startsWith(command)),
+      { timeout: 15_000 }, PALETTE_ITEMS, `/${name}`).catch(() => undefined);
+    await atRest(page);
   };
 
   // Command rows as rendered: the inline slash list above the composer and the
@@ -117,7 +109,7 @@ try {
     await page.keyboard.press("KeyA");
     await page.keyboard.up("Control");
     await page.keyboard.press("Backspace");
-    await new Promise((r) => setTimeout(r, 500));
+    await page.waitForSelector("[data-testid='slash-palette']", { hidden: true });
   };
 
   await openPaletteFiltered("model");
@@ -154,7 +146,8 @@ try {
     }
     return false;
   }, PALETTE_ITEMS);
-  await new Promise((r) => setTimeout(r, 1200));
+  await page.waitForSelector("[data-testid='command-input-sheet']").catch(() => undefined);
+  await atRest(page);
   const bodyText = await page.evaluate(() => document.body.textContent || "");
   check("tapping /review is not refused", tapped && !/desktop TUI/i.test(bodyText));
   const sheet = await page.evaluate(() => {
