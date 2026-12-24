@@ -78,7 +78,7 @@ export function useLaptopHandoff({ controller, store, sessionPath, summary, owne
       setClosedOnLaptop(sessionPath);
       setMovedToLaptop(null);
       void controller.loadSessions().catch(() => undefined);
-      void controller.reloadHistory();
+      void controller.reloadHistory("changed");
     }}
   />
   ) : null;

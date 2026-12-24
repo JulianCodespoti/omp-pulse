@@ -688,8 +688,8 @@ export class OmpSessionController {
   reloadBranch(keepsPlace?: boolean): Promise<boolean> {
     return this.recovery.reloadBranch(keepsPlace);
   }
-  reloadHistory(): Promise<void> {
-    return this.recovery.reloadHistory();
+  reloadHistory(why?: "manual" | "changed"): Promise<void> {
+    return this.recovery.reloadHistory(why);
   }
 
   applyPlanModeReply(sessionPath: string, state: PlanModeState): void {

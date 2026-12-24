@@ -88,7 +88,7 @@ export function useTurnRedo(
         onChanged={() => {
           if (!redoAfterModel.current || redoAfterModel.current !== redoPlan?.entryId) {
             redoAfterModel.current = null;
-            void controller.reloadHistory();
+            void controller.reloadHistory("changed");
             return;
           }
           // The redo reloads the branch itself, so it replaces the plain reload.
