@@ -14,15 +14,26 @@ use super::*;
 
 /// The `tern` executable: the operator's own install first (the daemon's
 /// systemd PATH has no `~/.local/bin`), then PATH.
+///
+/// Windows installs `tern.exe`. Looking only for `tern` made Pulse treat Tern
+/// as missing there and answer that herdr was not installed, with a Tern
+/// window open.
 fn tern_bin() -> Option<std::path::PathBuf> {
-    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-    if let Some(home) = std::env::var_os("HOME") {
-        candidates.push(std::path::PathBuf::from(home).join(".local/bin/tern"));
-    }
-    if let Some(path) = std::env::var_os("PATH") {
-        candidates.extend(std::env::split_paths(&path).map(|d| d.join("tern")));
-    }
-    candidates.into_iter().find(|p| p.is_file())
+    let name = format!("tern{}", std::env::consts::EXE_SUFFIX);
+    let own = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(|dir| Path::new(&dir).join("Programs").join("Tern"))
+    } else {
+        std::env::var_os("HOME").map(|dir| Path::new(&dir).join(".local/bin"))
+    };
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    own.into_iter()
+        .chain(std::env::split_paths(&path))
+        .map(|dir| dir.join(&name))
+        .find(|bin| bin.is_file())
+}
+
+pub(super) fn installed() -> bool {
+    tern_bin().is_some()
 }
 
 /// Tern's wait for omp to come up with the session. omp with a large MCP set
@@ -54,7 +65,8 @@ impl TernError {
 fn daemon_absent(message: &str) -> bool {
     message.lines().any(|line| {
         line.starts_with("tern inspect: no Tern is running (no session daemon on ")
-            && (line.contains("No such file or directory (os error 2)")
+            // The number, not the text before it: Windows words it differently.
+            && (line.contains("(os error 2)")
                 || line.contains("Connection refused (os error "))
     })
 }
@@ -317,11 +329,25 @@ impl RaisedWindow {
 async fn raise_window(bin: &Path, window: &str, wait: Duration) -> Result<RaisedWindow, Refusal> {
     // Focus alone selects the pane even in a headless layout. Reopen is the
     // native CLI action for raising that window, or attaching it again.
-    let reopened = json(bin, &["reopen", window, "--json"])
-        .await
-        .map_err(|e| cannot_show(&e.message))?;
-    if !entries(&reopened, "reopened").any(|key| key.as_str() == Some(window)) {
-        return Err(cannot_show("Tern did not confirm the requested window."));
+    //
+    // No pipes: on Windows the window it starts inherits them, so reading to
+    // the end waited for the user to close that window and the handoff failed
+    // with "timed out". The exit status and the attachment below are the proof.
+    let reopened = tokio::time::timeout(
+        CALL_TIMEOUT,
+        tokio::process::Command::new(bin)
+            .args(["reopen", window])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .status(),
+    )
+    .await
+    .map_err(|_| cannot_show("reopening its window timed out."))?
+    .map_err(|e| cannot_show(&format!("not runnable: {e}")))?;
+    if !reopened.success() {
+        return Err(cannot_show("Tern did not reopen its window."));
     }
 
     let deadline = Instant::now() + wait;
@@ -631,6 +657,14 @@ mod tests {
         );
         assert_eq!(retained_keys(WINDOW_LIST_PREFIX), Some(Vec::new()));
         assert_eq!(retained_keys("tern reopen: timed out"), None);
+        for absent in [
+            "/run/tern.sock: No such file or directory (os error 2)",
+            r"\\.\pipe\tern-me: The system cannot find the file specified. (os error 2)",
+        ] {
+            assert!(daemon_absent(&format!(
+                "tern inspect: no Tern is running (no session daemon on {absent}); start Tern"
+            )));
+        }
         assert!(!daemon_absent(
             "tern inspect: no Tern is running (no session daemon on /test: Permission denied (os error 13)); start Tern"
         ));

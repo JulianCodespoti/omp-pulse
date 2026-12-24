@@ -196,7 +196,7 @@ Some features are reduced or missing on Windows:
 | notifications | full | needs a secure context, as everywhere |
 | history, search, file browsing | full | |
 | autostart | Task Scheduler logon task | a real service needs a service-control binary |
-| Open on laptop (herdr / Tern) | **not available** | herdr and Tern launchers target Unix; desktop sessions started by you still link normally |
+| Open on computer | Tern only | the herdr launcher targets Unix; desktop sessions started by you still link normally |
 | protection against two writers on one session | **reduced** | see below |
 
 **Desktop link.** With the bundled extension installed (`omp-pulse.exe setup` or

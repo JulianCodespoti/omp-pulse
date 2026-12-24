@@ -372,8 +372,9 @@ Pulse waits until the chat is idle without stopping its reply. Waiting
 continues if you close Pulse on the phone, but not if the daemon restarts.
 
 For a new tab, `auto` prefers an open Tern window, then running herdr, then
-headless Tern, and starts herdr if none is running. Set `terminal = "tern"`
-in the daemon's `config.toml` to always use Tern for new tabs.
+headless Tern, and starts herdr if none is running. Without herdr it uses Tern,
+which has to be running. Set `terminal = "tern"` in the daemon's `config.toml` to
+always use Tern for new tabs.
 **Close on computer** asks the desktop agent to exit if it is idle.
 
 ## Device context
@@ -438,7 +439,7 @@ transports share one payload: [docs/internals/notifications.md](../internals/not
 |---|---|---|---|
 | Daemon, REST + WebSocket API, web app | full | full | full |
 | File watching | inotify | FSEvents | ReadDirectoryChangesW |
-| Open on laptop (herdr / Tern) | herdr, Tern | herdr | — |
+| Open on laptop (herdr / Tern) | herdr, Tern | herdr | Tern |
 | Session ownership detection | owner records, process arguments, open files (`/proc`) | owner records, process arguments, open files (`proc_pidinfo`) | owner records, process arguments |
 | Desktop link, Web Push, delta streaming | full | full | full |
 | Service manager | systemd (user) | launchd | Task Scheduler |

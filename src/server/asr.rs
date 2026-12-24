@@ -585,7 +585,9 @@ fn which_ffmpeg() -> Option<PathBuf> {
     }
     let paths = std::env::var_os("PATH")?;
     std::env::split_paths(&paths)
-        .map(|d| d.join("ffmpeg"))
+        // Windows ships `ffmpeg.exe`; looking only for `ffmpeg` made dictation
+        // report "ffmpeg not found" with ffmpeg on PATH.
+        .flat_map(|d| [d.join("ffmpeg"), d.join("ffmpeg.exe")])
         .find(|p| p.is_file())
 }
 

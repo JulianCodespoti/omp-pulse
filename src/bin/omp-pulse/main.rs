@@ -108,6 +108,8 @@ fn main() {
         }
         return;
     }
+    #[cfg(windows)]
+    service::supervisor::keep_output();
     // `serve` starts a daemon with the state its caller chose. Every other
     // command is about the Pulse this user already has.
     if !matches!(cli.command, None | Some(Command::Serve(_)))

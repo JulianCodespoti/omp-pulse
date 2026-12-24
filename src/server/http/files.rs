@@ -238,17 +238,16 @@ pub(super) async fn browse(
     State(state): State<Arc<AppState>>,
     Query(q): Query<BrowseQuery>,
 ) -> Response {
-    let home = state
-        .cfg
-        .home
-        .canonicalize()
+    // The folder that is picked becomes the new chat's. `cmd` can't run in one
+    // that is spelled `\\?\C:\...` and falls back to `C:\Windows`.
+    let home = crate::paths::canonicalize_plain(&state.cfg.home)
         .unwrap_or_else(|_| state.cfg.home.clone());
     let raw = q
         .path
         .as_deref()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| state.cfg.home.to_str().unwrap_or("/"));
-    let dir = match FsPath::new(raw).canonicalize() {
+    let dir = match crate::paths::canonicalize_plain(FsPath::new(raw)) {
         Ok(d) if d == home || d.starts_with(&home) => d,
         _ => return err("path outside home"),
     };

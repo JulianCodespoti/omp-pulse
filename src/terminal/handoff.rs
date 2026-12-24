@@ -706,13 +706,18 @@ async fn open_file(state: &Arc<AppState>, session: &str, cwd: &Path) -> Result<O
             if tern::window_is_open().await {
                 return open_with(&tern::TernLauncher, state, session, cwd).await;
             }
-            let herdr_up = match crate::terminal::herdr_startup::herdr_bin() {
-                Some(bin) => herdr(&bin, &["workspace", "list"], CALL_TIMEOUT)
-                    .await
-                    .is_ok(),
-                None => false,
+            let use_tern = match crate::terminal::herdr_startup::herdr_bin() {
+                Some(bin) => {
+                    herdr(&bin, &["workspace", "list"], CALL_TIMEOUT)
+                        .await
+                        .is_err()
+                        && tern::reachable().await
+                }
+                // Without herdr a closed Tern must say so itself, not send the
+                // user off to install herdr.
+                None => tern::installed(),
             };
-            if !herdr_up && tern::reachable().await {
+            if use_tern {
                 return open_with(&tern::TernLauncher, state, session, cwd).await;
             }
             open_in_herdr(state, session, cwd).await
