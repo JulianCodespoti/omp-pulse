@@ -104,7 +104,8 @@ if (before.slowModeSupported === true) {
 const exported = await post("/api/export", { sessionPath: file });
 check("/api/export returns omp's HTML", exported.status === 200 && exported.type.startsWith("text/html") && /<html/i.test(String(exported.body)), `${exported.status} ${exported.type}`);
 const exportDir = `${STATE}/exports`;
-check("the export file is gone once served", !existsSync(exportDir) || readdirSync(exportDir).length === 0);
+// The daemon removes it beside its answer, not before it (ExportTarget in export.rs).
+check("the export file is gone once served", await within("the export file to go", () => !existsSync(exportDir) || readdirSync(exportDir).length === 0, 5_000));
 
 // 5. Background job: projection, chat line, delete refusal, settle.
 // omp's bash has no `async` any more: a command goes to the background after a
