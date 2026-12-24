@@ -8,7 +8,7 @@ export const DIRECTOR_SUGGESTIONS = [
   "What's running right now?",
   "Anything waiting on me?",
   "Summarise recent progress",
-  "Check git changes across chats",
+  "What should I say next, and where?",
 ] as const;
 
 /**

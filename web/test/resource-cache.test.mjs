@@ -83,6 +83,19 @@ test("resource-cache: ETag 304, single-flight, optimistic rollback, mutation epo
     assert.equal(afterInvalidation.stale, true);
     assert.equal(afterInvalidation.etag, undefined);
 
+    // A read under way when the change is announced is not taken for its answer.
+    const answers = [];
+    const slow = () => new Promise((resolve) => answers.push((value) => resolve({ status: "ok", data: value })));
+    const early = rc.revalidateResource(token, key, slow);
+    rc.invalidateResourceScopes(token, ["omp:config"]);
+    const late = rc.revalidateResource(token, key, slow);
+    assert.equal(answers.length, 2);
+    answers[1]("after");
+    await late;
+    answers[0]("before");
+    await early;
+    assert.equal(rc.peekResource(token, key).data, "after");
+
     // 7. Clearing a namespace drops its entries without touching other tokens.
     rc.seedResource("tok-device-b", key, { ok: true, settings: [] });
     await rc.clearResourceCache(token);

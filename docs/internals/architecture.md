@@ -144,7 +144,7 @@ such as the user's own prompt. The phone knows a saved line it has already heard
   it compiled in; one published for exactly this daemon under `<state_dir>/client/`
   goes before it (`assets/published.rs`), and `--public-dir` before both, for
   development only. What is published is listed once per change, never per request.
-- Process-wide mutable state is NOT absent: there are 111 statics across 25 modules
+- Process-wide mutable state is NOT absent: there are 114 statics across 27 modules
   (counted over every file of a module, tests included), and pretending otherwise
   would mislead. They fall into six categories, and a new one should fit an existing
   category or justify itself:

@@ -27,8 +27,9 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { dirname } from "node:path";
 
-import { CAPTURE_SVG, CLOCK, gradientPng } from "./fixtures.mjs";
+import { CAPTURE_SVG, CLOCK, directorFile, gradientPng } from "./fixtures.mjs";
 
 const MAIN = "Fix double retries";
 const PARTS = "Capture: part variants";
@@ -546,6 +547,55 @@ const directorFleetStub = {
     },
   ],
 };
+const MIN = 60_000;
+const directorRule = (seq, id, state, by, ago, kind, text, more = {}) => ({ seq, id, state, by, changed: CLOCK - ago * MIN, kind, text, ...more });
+const OLD_GOAL = directorRule(1, "r1", "active", "you", 60 * 24 * 9, "prompting", "Ask for the end state, not the steps.", { quote: "remember to just say what I want at the end" });
+const GOAL = directorRule(2, "r1", "active", "you", 60 * 24 * 2, "prompting", "Ask for the end state and make it ambitious. Leave the steps to the agent.",
+  { when: "Briefs for new work. Not short replies or go-aheads.", why: "You rejected a step-by-step brief and sent the one that only named the goal.", quote: "remember to just say what I want at the end" });
+const GO_AHEAD = directorRule(7, "r2", "suggested", "director", 1, "prompting", "When an agent only needs a go-ahead, give the go-ahead and nothing else.",
+  { when: "The agent has proposed the obvious next step. Not when it asked a question.", why: "The first draft added a test run and a report you did not ask for.", quote: "It knows how to test, just tell it to go" });
+const directorMemory = {
+  ok: true, limit: 9000, used: 620,
+  rules: [GOAL, GO_AHEAD,
+    directorRule(3, "r3", "active", "director", 60 * 24, "you", "Lead with whether I need to do anything.", { quote: "I only want to know if it needs me" }),
+    directorRule(4, "r4", "active", "you", 60 * 5, "fact", "Deploys to test need no approval. Deploys to production do."),
+    directorRule(6, "r5", "removed", "you", 60 * 3, "you", "Always give two options.")],
+  changes: [OLD_GOAL, GOAL,
+    directorRule(3, "r3", "active", "director", 60 * 24, "you", "Lead with whether I need to do anything."),
+    directorRule(4, "r4", "active", "you", 60 * 5, "fact", "Deploys to test need no approval. Deploys to production do."),
+    directorRule(5, "r5", "active", "director", 60 * 4, "you", "Always give two options."),
+    directorRule(6, "r5", "removed", "you", 60 * 3, "you", "Always give two options."), GO_AHEAD],
+};
+const directorDrafts = {
+  ok: true, score: { asked: 1, first: 1 },
+  drafts: [
+    { id: "d2", at: CLOCK - 2 * MIN, session: "/fixture/a.jsonl", title: "Fix double retries", text: "Go ahead and fix it, then ship it to test. I want no customer to ever be charged twice again.", rules: ["r1"], outcome: { fate: "waiting" } },
+    { id: "d1", at: CLOCK - 6 * MIN, session: "/fixture/a.jsonl", title: "Fix double retries", text: "Please proceed with the implementation. Before doing so, run the full test suite, summarise the results in a table and wait for my confirmation.", rules: [], outcome: { fate: "redrafted" } },
+    { id: "d0", at: CLOCK - 300 * MIN, session: "/fixture/b.jsonl", title: "Refactor sidebar navigation", text: "This looks good, merge it", rules: [], outcome: { fate: "sent", reply: "Merged into main. All checks passed.", next: "" } },
+  ],
+};
+const directorKnows = (memory = directorMemory, drafts = directorDrafts) => [
+  { method: "GET", path: "/api/director/memory", body: memory },
+  { method: "GET", path: "/api/director/drafts", body: drafts },
+];
+/** Director's own conversation, with what it knows open on `tab`. */
+const directorPage = (tab, more = async () => {}) => async ui => {
+  await ui.el("[data-testid='director-header']");
+  await ui.click("[data-testid='director-header-pill']");
+  await ui.click("[data-testid='director-rules-row']");
+  await ui.el("[data-testid='director-rules']");
+  if (tab !== "rules") {
+    await ui.click(`[data-testid='workspace-tabs'] [data-value='${tab}']`);
+    await ui.page.waitForFunction((page) => document.querySelector(`#session-page-${page}`)?.inert === false, {}, tab);
+  }
+  await more(ui);
+};
+function directorRoom(env, stubs = directorKnows()) {
+  const setup = directorSetup(env);
+  const sessionPath = directorFile(dirname(dirname(env.path(MAIN))));
+  const session = setup.stubs.find((stub) => stub.path === "/api/director/session");
+  return { hash: `#s=${encodeURIComponent(sessionPath)}`, stubs: [{ ...session, body: { ...session.body, sessionPath, exists: true } }, ...setup.stubs, ...stubs] };
+}
 function directorSetup(env, title = MAIN) {
   return {
     hash: env.chatHash(title),
@@ -1679,6 +1729,36 @@ export const RECIPES = [
       await ui.click("[data-testid='director-fleet-button']");
       await ui.el("[data-testid='director-fleet-row']");
     }
+  },
+  {
+    id: "director-drafted", group: "Director", title: "A corrected draft, ready to send, and what Director learned from it",
+    setup: env => directorRoom(env),
+    run: async ui => {
+      await ui.el("[data-testid='director-draft'][data-fate='waiting']");
+      await ui.el("[data-testid='director-memory-card'][data-state='suggested']");
+    }
+  },
+  {
+    id: "director-rules", group: "Director", title: "What Director knows: a suggestion to answer and the rules in force",
+    setup: env => directorRoom(env), run: directorPage("rules", ui => ui.el("[data-testid='rule-row']")),
+  },
+  {
+    id: "director-rules-none", group: "Director", title: "What Director knows before it has learned anything",
+    setup: env => directorRoom(env, directorKnows({ ok: true, rules: [], changes: [], limit: 9000, used: 0 }, { ok: true, drafts: [], score: { asked: 0, first: 0 } })),
+    run: directorPage("rules", ui => ui.el("[data-testid='director-rules-empty']")),
+  },
+  {
+    id: "director-rule", group: "Director", title: "One rule: its wording, why it is there and how it changed",
+    setup: env => directorRoom(env),
+    run: directorPage("rules", async ui => { await ui.click("[data-testid='rule-row']"); await ui.el("[data-testid='rule-versions']"); }),
+  },
+  {
+    id: "director-history", group: "Director", title: "Every change to what Director knows, with undo",
+    setup: env => directorRoom(env), run: directorPage("history", ui => ui.el("[data-testid='memory-undo']")),
+  },
+  {
+    id: "director-drafts", group: "Director", title: "What came of each draft, and how many went out as first written",
+    setup: env => directorRoom(env), run: directorPage("drafts", ui => ui.el("[data-testid='director-score']")),
   },
   {
     id: "director-discuss", group: "Director", title: "Discuss a chat reply inside Director",

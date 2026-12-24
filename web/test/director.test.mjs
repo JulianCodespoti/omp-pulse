@@ -21,6 +21,7 @@ const code = await bundleDomFixture(`
   import { MainTabBar } from ${src('app/nav/MainTabBar.tsx')};
   import { captureReply } from ${src('app/director/source.ts')};
   import { writePairingToken } from ${src('platform/browser-storage.ts')};
+  import { seedDraft } from ${src('app/composer/use-draft.ts')};
   import { NativeUpgradeBoundary } from ${src('app/NativeUpgradeBoundary.tsx')};
 
   function Host({ origin, extra }) {
@@ -38,6 +39,7 @@ const code = await bundleDomFixture(`
     isDirectorToolPart,
     captureReply,
     writePairingToken,
+    seedDraft,
     mount({ origin = null, onEnterDirector, onOpenChat, directorActive = false, extra = null } = {}) {
       const view = createRoot(document.getElementById('root'));
       const render = (props = {}) =>
@@ -55,12 +57,12 @@ const code = await bundleDomFixture(`
       render();
       return { render, unmount: () => view.unmount() };
     },
-    renderActionCard(part, { live = false, onOpenChat } = {}) {
+    renderActionCard(part, { live = false, onOpenChat, onSend } = {}) {
       const view = createRoot(document.getElementById('root'));
       view.render(
         h(
           DirectorScope,
-          { onOpenChat },
+          { onOpenChat, onSend },
           h(DotActionCard, { part, live }),
         ),
       );
@@ -112,6 +114,9 @@ function mockFetch(w, handler) {
       headers: { get: () => res.etag },
       async text() {
         return JSON.stringify(res.body ?? { ok: true });
+      },
+      async json() {
+        return JSON.parse(JSON.stringify(res.body ?? { ok: true }));
       },
     };
   };
@@ -369,5 +374,101 @@ test('a conditional Director refresh retains state on 304 and coalesces overlapp
   assert.equal(calls.length, 2);
   assert.equal(calls[1].headers['If-None-Match'], '"snapshot"');
   assert.equal(w.director.fleet, fleet);
+  await act(async () => view.unmount());
+});
+
+const daemon = { memory: { rules: [], changes: [], limit: 9000, used: 0 }, drafts: { drafts: [], score: { asked: 0, first: 0 } } };
+const answer = (state) => ({ url }) => {
+  if (url === '/api/director/memory') return { body: { ok: true, ...state.memory } };
+  if (url === '/api/director/drafts') return { body: { ok: true, ...state.drafts } };
+  return { status: 404, body: { error: 'not found' } };
+};
+const seen = (w, id) => w.document.querySelector(`[data-testid="${id}"]`);
+
+test('a draft is sent whole to the chat the daemon named, once, and a replaced one cannot be', async (t) => {
+  const { w, f, act } = await createEnv(t);
+  const path = '/sessions/--repo--/payments.jsonl';
+  const state = structuredClone(daemon);
+  const draft = (id, text, fate) => ({ id, at: 1, session: path, title: 'Payments API', text, rules: [], outcome: { fate } });
+  state.drafts.drafts = [draft('d2', 'Add the test\nand ship it', 'waiting'), draft('d1', 'Add a test', 'redrafted')];
+  mockFetch(w, answer(state));
+  // The model named the chat by its title, and its text was cut in the stream.
+  const part = (id) => ({ kind: 'tool', callId: id, name: 'pulse_draft_message', state: 'ok',
+    args: { sessionPath: 'Payments API', message: 'Add the te' },
+    output: `Shown to the user as draft ${id} for "Payments API". Not sent.\npath: ${path}` });
+
+  const sent = [];
+  let finish;
+  let view;
+  await act(async () => {
+    view = f.renderActionCard(part('d2'), { onSend: (...args) => { sent.push(args); return new Promise((done) => { finish = done; }); } });
+  });
+  assert.equal(seen(w, 'director-draft-text').textContent, 'Add the test\nand ship it');
+  await act(async () => { seen(w, 'director-draft-send').click(); seen(w, 'director-draft-send').click(); });
+  await act(async () => finish());
+  assert.deepEqual(sent, [[path, 'Add the test\nand ship it']]);
+  assert.equal(seen(w, 'director-draft').dataset.fate, 'sent');
+  assert.equal(seen(w, 'director-draft-send'), null);
+  await act(async () => view.unmount());
+
+  await act(async () => { view = f.renderActionCard(part('d1'), { onSend: async () => {} }); });
+  assert.match(seen(w, 'director-draft').textContent, /Replaced by a newer draft/);
+  assert.equal(seen(w, 'director-draft-send'), null);
+  await act(async () => view.unmount());
+});
+
+test('editing a draft keeps what is already typed in that chat', async (t) => {
+  const { w, f, act } = await createEnv(t);
+  const path = '/sessions/--repo--/payments.jsonl';
+  mockFetch(w, answer(daemon));
+  const opened = [];
+  f.seedDraft(path, 'Half a thought');
+  let view;
+  await act(async () => {
+    view = f.renderActionCard({ kind: 'tool', callId: 'c', name: 'pulse_draft_message', state: 'ok', args: { message: 'Ship it' },
+      output: `Shown to the user as draft d1 for "Payments API". Not sent.\npath: ${path}` }, { onOpenChat: (p) => opened.push(p) });
+  });
+  await act(async () => seen(w, 'director-draft-edit').click());
+  assert.deepEqual(opened, [path]);
+  const kept = Object.keys(w.localStorage).map((key) => w.localStorage.getItem(key));
+  assert.ok(kept.some((text) => text.includes('Half a thought') && text.includes('Ship it')), kept.join(' | '));
+  await act(async () => view.unmount());
+});
+
+test('a memory card shows the rule as it is now, and takes back only its own change', async (t) => {
+  const { w, f, act } = await createEnv(t);
+  const rule = (seq, state, text) => ({ seq, id: 'r1', state, by: 'director', changed: seq, kind: 'prompting', text, quote: 'too long' });
+  const state = structuredClone(daemon);
+  const set = (...changes) => { state.memory.changes = changes; state.memory.rules = changes.slice(-1); };
+  const calls = mockFetch(w, ({ url, method, body }) => {
+    if (method === 'POST') {
+      if (body.action === 'keep') set(...state.memory.changes, rule(5, 'active', 'Keep it short'));
+      return { body: { ok: true, rule: state.memory.rules[0] } };
+    }
+    return answer(state)({ url });
+  });
+  const part = (name, output) => ({ kind: 'tool', callId: 'c', name, state: 'ok', args: { text: 'Keep it short' }, output });
+
+  set(rule(4, 'suggested', 'Keep it short'));
+  let view;
+  await act(async () => { view = f.renderActionCard(part('pulse_remember', 'r1 suggested (version 4)\nWaiting')); });
+  assert.equal(seen(w, 'director-memory-card').dataset.state, 'suggested');
+  await act(async () => seen(w, 'rule-keep').click());
+  assert.deepEqual(calls.findLast((c) => c.method === 'POST').body, { action: 'keep', id: 'r1', seen: 4 });
+  assert.equal(seen(w, 'director-memory-card').dataset.state, 'active');
+  // The suggestion is what this card made; agreeing to it was a later change.
+  assert.equal(seen(w, 'rule-undo'), null);
+  await act(async () => view.unmount());
+
+  set(rule(1, 'active', 'Keep it long'), rule(2, 'active', 'Keep it short'));
+  await act(async () => { view = f.renderActionCard(part('pulse_remember', 'r1 active (version 2)\nIn force')); });
+  await act(async () => seen(w, 'rule-undo').click());
+  assert.deepEqual(calls.findLast((c) => c.method === 'POST').body, { action: 'restore', id: 'r1', seen: 2, to: 1 });
+  await act(async () => view.unmount());
+
+  set(rule(1, 'active', 'Keep it short'));
+  await act(async () => { view = f.renderActionCard(part('pulse_remember', 'r1 active (version 1)\nIn force')); });
+  await act(async () => seen(w, 'rule-undo').click());
+  assert.deepEqual(calls.findLast((c) => c.method === 'POST').body, { action: 'remove', id: 'r1', seen: 1 }, 'a new rule is undone by dropping it');
   await act(async () => view.unmount());
 });

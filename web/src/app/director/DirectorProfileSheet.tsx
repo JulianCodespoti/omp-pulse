@@ -1,15 +1,17 @@
-import { CheckIcon, RotateCcwIcon, SparklesIcon } from "lucide-react";
+import { BookmarkIcon, CheckIcon, RotateCcwIcon, SparklesIcon } from "lucide-react";
 import { useState, type JSX } from "react";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { haptic } from "@/platform/haptic";
 import { showErrorToast, showToast } from "../Notices";
+import { openWorkspace } from "../nav/panels";
 import { Row, RowGroup } from "../ui/Row";
 import { BottomSheet, ConfirmSheet } from "../ui/Sheet";
 import { useDirector } from "./DirectorScope";
 import { DotOrb } from "./DotOrb";
 import { DOT_ACCENTS, fleetSubtitle } from "./director-state";
+import { useDirectorMemory } from "./knowledge";
 
 export interface DirectorProfileSheetProps {
   open: boolean;
@@ -36,6 +38,9 @@ export function DirectorProfileSheet({
   const accent = director?.accent ?? "blue";
   const fleet = director?.fleet ?? { total: 0, running: 0, awaiting: 0 };
   const working = Boolean(director?.working);
+  const rules = useDirectorMemory(open).data?.rules ?? [];
+  const inForce = rules.filter((rule) => rule.state === "active").length;
+  const suggested = rules.filter((rule) => rule.state === "suggested").length;
 
   const handleReset = async () => {
     if (!director || resetting) return;
@@ -107,6 +112,19 @@ export function DirectorProfileSheet({
 
           <RowGroup>
             <Row
+              leading={<BookmarkIcon className="size-5 text-muted-foreground" />}
+              title="What Director knows"
+              subtitle={[
+                `${inForce} ${inForce === 1 ? "rule" : "rules"}`,
+                suggested > 0 ? `${suggested} to answer` : "",
+              ].filter(Boolean).join(" · ")}
+              data-testid="director-rules-row"
+              onClick={() => {
+                onOpenChange(false);
+                openWorkspace("rules");
+              }}
+            />
+            <Row
               leading={<SparklesIcon className="size-5 text-muted-foreground" />}
               title="Model & thinking"
               subtitle={modelLabel || "Choose a model"}
@@ -126,8 +144,9 @@ export function DirectorProfileSheet({
           </RowGroup>
 
           <div className="rounded-lg bg-surface-1/70 px-3.5 py-3 text-meta leading-relaxed text-muted-foreground ring-1 ring-inset ring-border-subtle">
-            Director can read and search all of your chats, send or steer messages on your behalf,
-            start new chats, stop busy runs, answer pending questions, and inspect git changes.
+            Director can read and search all of your chats, write your next message, send or steer
+            on your behalf, start new chats, stop busy runs, answer pending questions, and inspect
+            git changes. It learns from what you tell it to remember and from the rules you agree to.
           </div>
         </div>
       </BottomSheet>

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Director writes your next message for a chat and shows it on a card: send it with one tap, open it in that chat to edit, or say what is wrong with it.
+- Director remembers. Tell it to remember something and it holds in every later conversation. When you correct it, it may suggest a rule, which counts only once you agree. Swipe left in Director to see its rules, why each is there and how it changed, to edit or undo any of them, and to see how many of its drafts you sent as first written.
 - `omp-pulse setup` does the whole job on your computer. It asks once, then starts Pulse in the background, gives it a private HTTPS address through Tailscale and prints a QR code your phone can use. If Tailscale is missing, signed out or has HTTPS turned off, setup says which and what to do. Run it again at any time: it only does what is still missing. `--yes`, `--no-service` and `--no-tailscale` skip the question or a step.
 - Pairing a phone ends with an offer to turn on notifications.
 - `omp-pulse service restart` puts an update to work. On Linux and macOS agents that are working go on through it, and an open chat on your phone notices nothing. On Windows it refuses while an agent is working.
@@ -35,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Director reads everything you asked in a chat and how each turn ended. It used to see the last few steps and shortened requests, and wrote long briefs where a sentence would do.
 - For contributors: `scripts/ci.sh --quick` runs the tests that say the most about an edit, browser suites included, in about 25 seconds, and `scripts/ci.sh --changed` every check that it can reach. Browser suites and unit tests run as many at a time as the machine has room for, and build what they need themselves.
 - If you run Pulse from its source, `scripts/deploy/pulse-deploy.sh` builds only what changed: a new web page is live in a few seconds and a new daemon in about ten, while your chats go on working. `--rollback` undoes the last deploy.
 - Phone mode installs omp 19.8.9. It needs about 600 MB of free storage.

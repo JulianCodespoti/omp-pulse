@@ -23,6 +23,8 @@ import type { UiPart } from "@/domain/messages";
 import { cn } from "@/lib/utils";
 import { haptic } from "@/platform/haptic";
 import { useDirector } from "./DirectorScope";
+import { DraftCard } from "./DraftCard";
+import { MemoryCard } from "./MemoryCard";
 import { getDotAccent } from "./director-state";
 
 export type UiToolPart = Extract<UiPart, { kind: "tool" }>;
@@ -231,6 +233,12 @@ export const DotActionCard = memo(function DotActionCard({
   part: UiToolPart;
   live?: boolean;
 }): JSX.Element {
+  if (part.name === "pulse_draft_message") return <DraftCard part={part} live={live} />;
+  if (part.name === "pulse_remember" || part.name === "pulse_forget") return <MemoryCard part={part} live={live} />;
+  return <ActivityCard part={part} live={live} />;
+});
+
+function ActivityCard({ part, live }: { part: UiToolPart; live: boolean }): JSX.Element {
   const director = useDirector();
   const [expanded, setExpanded] = useState(false);
   const accent = getDotAccent(director?.accent ?? "blue");
@@ -353,4 +361,4 @@ export const DotActionCard = memo(function DotActionCard({
       ) : null}
     </div>
   );
-});
+}

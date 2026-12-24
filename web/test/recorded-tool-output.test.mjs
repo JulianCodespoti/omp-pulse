@@ -27,7 +27,7 @@ const code = await bundleDomFixture(`
     return r;
   }};
 `, [{ name:'notice-sink', resolveId:id => id === '@/app/Notices' || id === '../Notices' ? '\0notices' : null,
-  load:id => id === '\0notices' ? 'export const showToast=()=>{};' : null }]);
+  load:id => id === '\0notices' ? 'export const showToast=()=>{}, showErrorToast=()=>{};' : null }]);
 
 async function fixture(t, {name='edit',args={},output='Edited files.',details=multi,mode='detail',isError=false}={}) {
   const dom = createDomFixture(code), w = dom.window, { act } = w.fixture, copies=[];

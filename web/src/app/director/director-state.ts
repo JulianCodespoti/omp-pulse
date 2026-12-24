@@ -152,6 +152,12 @@ export function dotAccentStyle(id: DotAccentId): CSSProperties {
   } as CSSProperties;
 }
 
+/** The one filled button on a Director card or page, in the colour chosen for it. */
+export function dotButtonStyle(id: DotAccentId | null | undefined): CSSProperties {
+  const { accent, accentFg } = getDotAccent(id);
+  return { backgroundColor: accent, color: accentFg };
+}
+
 export interface DirectorFleetSummary {
   total: number;
   running: number;

@@ -1360,6 +1360,7 @@ export function App() {
           handleEnterDirector(path ?? directorSessionPath.current);
         }}
         onOpenChat={(path) => handleOpen(path)}
+        onSend={(path, text) => controller.sendPrompt(text, [], path)}
       >
         <Notices />
         <ScreenBoundary title="Conversation" onBack={backFromChat}
@@ -1419,6 +1420,7 @@ export function App() {
         handleEnterDirector(path ?? directorSessionPath.current);
       }}
       onOpenChat={(path) => handleOpen(path)}
+      onSend={(path, text) => controller.sendPrompt(text, [], path)}
     >
       <Notices />
       <ScreenActivityContext.Provider value={!covered}>
