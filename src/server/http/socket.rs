@@ -2,9 +2,10 @@
 //! socket.
 
 use super::*;
-use crate::server::ws::checkpoint::Snapshot;
+use crate::server::ws::{ClientId, ClientRx, Outgoing, WsHub, checkpoint::Snapshot, entries_frame};
 use crate::{
-    server::assets, server::ws::ClientCaps, sessions::index, sessions::jsonl, types::Config,
+    server::assets, server::ws::ClientCaps, sessions::index, sessions::jsonl, sessions::watcher,
+    types::Config,
 };
 use axum::{
     extract::{
@@ -146,7 +147,7 @@ fn bundle_frame(
 /// drains a deflated frame well inside this; a frozen one never does.
 /// Dropping the client frees its queue, its watcher tail and its socket
 /// buffers; the client's own stale-socket watchdog reconnects on resume and
-/// refetches history, exactly as after a resync.
+/// is brought up to date by the bundle of the new one.
 const WS_SEND_DEADLINE: Duration = Duration::from_secs(15);
 
 /// One frame to the socket. Clients advertising `defl` get frames at or
@@ -177,6 +178,17 @@ where
         tokio::time::timeout(deadline, sink.send(message)).await,
         Ok(Ok(()))
     )
+}
+
+/// Ask the other end to answer once it has read everything sent so far. A
+/// WebSocket ping, because every browser answers it by itself: a page from
+/// before this release does too. There is no deadline for the answer. A phone
+/// that reads slowly takes its time, and until then its queue holds one order.
+async fn ask<S>(sink: &mut S) -> bool
+where
+    S: futures_util::Sink<Message> + Unpin,
+{
+    send_bounded(sink, Message::Ping(Vec::new().into()), WS_SEND_DEADLINE).await
 }
 
 pub(super) async fn ws_handler(
@@ -349,15 +361,19 @@ async fn handle_sessions_ws(
                     break;
                 }
             }
-            incoming = hub_rx.recv() => {
-                match incoming {
-                    Some(text) => {
-                        if context.device_id().is_some_and(|id| state.devices.is_revoked(id))
-                            || !send_frame(&mut sink, caps, &state.cfg, text).await {
-                            break;
-                        }
+            next = hub_rx.recv() => {
+                let is_sent = match next {
+                    Some(Outgoing::Frame(text)) => {
+                        !context.device_id().is_some_and(|id| state.devices.is_revoked(id))
+                            && send_frame(&mut sink, caps, &state.cfg, text).await
                     }
-                    None => break,
+                    Some(Outgoing::Ask) => ask(&mut sink).await,
+                    // No chat, so no file and no reply.
+                    Some(Outgoing::Tail(_) | Outgoing::Live) => true,
+                    None => false,
+                };
+                if !is_sent {
+                    break;
                 }
             }
             msg = stream.next() => {
@@ -379,6 +395,7 @@ async fn handle_sessions_ws(
                         }
                     }
                     Some(Ok(Message::Close(_))) => break,
+                    Some(Ok(Message::Pong(_))) => hub_rx.answered(),
                     Some(Ok(_)) => {}
                     Some(Err(_)) | None => break,
                 }
@@ -412,11 +429,7 @@ fn attach_viewer(
     state: &AppState,
     session: &str,
     caps: ClientCaps,
-) -> (
-    crate::server::ws::ClientId,
-    crate::server::ws::ClientRx,
-    Option<Snapshot>,
-) {
+) -> (ClientId, ClientRx, Option<Snapshot>) {
     let attached = {
         let _viewers = SESSION_VIEWERS.lock().unwrap_or_else(|p| p.into_inner());
         state.hub.attach_with_checkpoint(session.to_owned(), caps)
@@ -429,7 +442,7 @@ fn attach_viewer(
 }
 
 /// Detach a `/ws` viewer; the last one out stops tailing the session file.
-fn detach_viewer(state: &AppState, client_id: crate::server::ws::ClientId, session: &str) {
+fn detach_viewer(state: &AppState, client_id: ClientId, session: &str) {
     let _viewers = SESSION_VIEWERS.lock().unwrap_or_else(|p| p.into_inner());
     state.hub.detach(client_id);
     if state.hub.client_count(session) == 0 {
@@ -467,6 +480,63 @@ impl SocketLife {
         });
         life
     }
+
+    /// One frame of the hub to the socket: see [`send_frame`].
+    async fn send<S>(
+        &mut self,
+        sink: &mut S,
+        caps: ClientCaps,
+        cfg: &Config,
+        text: Arc<str>,
+    ) -> bool
+    where
+        S: futures_util::Sink<Message> + Unpin,
+    {
+        self.frames += 1;
+        self.chars += text.len();
+        send_frame(sink, caps, cfg, text).await
+    }
+}
+
+/// Most batches of a skipped tail that are brought entry by entry. The page reads
+/// as many forward itself (`CATCH_UP_PAGES`), and past them the newest page.
+const TAIL_BATCHES: usize = 5;
+
+/// Bring a client what its chat's file gained from `from` on while nobody was
+/// looking, as the watcher would have sent it. What is too much, or cannot be
+/// read from there, it is ordered to fetch. `false` when the client is gone.
+async fn send_tail<S>(
+    life: &mut SocketLife,
+    sink: &mut S,
+    caps: ClientCaps,
+    cfg: &Config,
+    hub: &WsHub,
+    client_id: ClientId,
+    mut from: u64,
+) -> bool
+where
+    S: futures_util::Sink<Message> + Unpin,
+{
+    for _ in 0..TAIL_BATCHES {
+        let path = life.session.clone();
+        let read = off_runtime(move || watcher::read_skipped(FsPath::new(&path), from)).await;
+        let Some(Some((start, batch))) = read else {
+            break;
+        };
+        let is_last = batch.entries.len() < watcher::BATCH_LIMIT;
+        if !batch.entries.is_empty() {
+            let frame = entries_frame(start, batch.end_offset, batch.entries);
+            if !life.send(sink, caps, cfg, frame).await {
+                return false;
+            }
+        }
+        if is_last {
+            return true;
+        }
+        from = batch.end_offset;
+    }
+    hub.order_instead_of_tail(client_id);
+    true
 }
 
 impl Drop for SocketLife {
@@ -612,25 +682,24 @@ async fn handle_ws(
             // Router task → this client: hub receiver → socket. The hub has
             // already resolved delta-vs-full per client; we only decide
             // deflate-vs-text here.
-            incoming = hub_rx.recv() => {
-                match incoming {
-                    Some(text) => {
-                        life.frames += 1;
-                        life.chars += text.len();
-                        if context.device_id().is_some_and(|id| state.devices.is_revoked(id))
-                            || !send_frame(&mut sink, caps, &state.cfg, text).await {
-                            break "frame not accepted";
-                        }
-                        if caps.bundle && hub_rx.take_owed_live()
-                            && let Some(live) = state.hub.live_frame(&session, caps.lean) {
-                            life.frames += 1;
-                            life.chars += live.len();
-                            if !send_frame(&mut sink, caps, &state.cfg, live).await {
-                                break "frame not accepted";
-                            }
-                        }
+            next = hub_rx.recv() => {
+                let Some(next) = next else { break "hub closed" };
+                if context.device_id().is_some_and(|id| state.devices.is_revoked(id)) {
+                    break "frame not accepted";
+                }
+                let is_sent = match next {
+                    Outgoing::Frame(text) => life.send(&mut sink, caps, &state.cfg, text).await,
+                    Outgoing::Live => match state.hub.live_frame(&session, caps.lean) {
+                        Some(live) => life.send(&mut sink, caps, &state.cfg, live).await,
+                        None => true,
+                    },
+                    Outgoing::Tail(from) => {
+                        send_tail(&mut life, &mut sink, caps, &state.cfg, &state.hub, client_id, from).await
                     }
-                    None => break "hub closed",
+                    Outgoing::Ask => ask(&mut sink).await,
+                };
+                if !is_sent {
+                    break "frame not accepted";
                 }
             }
             // Client → daemon.
@@ -711,9 +780,9 @@ async fn handle_ws(
                                 });
                             }
                             (Some("visibility"), _) => {
-                                // Reaping only: a hidden page keeps its socket,
-                                // its stream and its notifications, but no
-                                // longer keeps an idle omp child alive.
+                                // A hidden page keeps its socket and is told
+                                // what happens, but no longer keeps an idle omp
+                                // child alive or has the reply streamed to it.
                                 if let Some(visible) = frame.get("visible").and_then(Value::as_bool) {
                                     state.hub.set_visible(client_id, visible);
                                 }
@@ -724,8 +793,10 @@ async fn handle_ws(
                         }
                     }
                     Some(Ok(Message::Close(_))) => break "client closed",
-                    // Ping/Pong/Binary are handled internally (axum
-                    // auto-responds to pings) or are irrelevant — ignore.
+                    // The answer to `Outgoing::Ask`. A socket hands over in order,
+                    // so everything sent before the question has been read.
+                    Some(Ok(Message::Pong(_))) => hub_rx.answered(),
+                    // Pings are answered by axum, and binary frames are irrelevant.
                     Some(Ok(_)) => {}
                     Some(Err(e)) => {
                         tracing::debug!(%session, error = %e, "ws read error");
@@ -837,6 +908,68 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(5));
         let mut live = TestSink { reading: true };
         assert!(send_bounded(&mut live, Message::Text("x".into()), deadline).await);
+    }
+
+    /// What `send_tail` puts on the wire for a client of `path` from `from` on,
+    /// and how many orders to fetch it costs.
+    async fn tail_of(path: &FsPath, from: u64) -> (Vec<Value>, u64) {
+        let cfg = Arc::new(crate::server::ws::tests::test_config());
+        let hub = WsHub::new(Arc::clone(&cfg));
+        let session = path.to_str().unwrap().to_owned();
+        let (client, _rx) = hub.attach(session.clone(), ClientCaps::default());
+        let mut life = SocketLife {
+            session,
+            device: String::new(),
+            opened: std::time::Instant::now(),
+            frames: 0,
+            chars: 0,
+            why: "test",
+        };
+        let mut wire: Vec<Message> = Vec::new();
+        let caps = ClientCaps::default();
+        assert!(send_tail(&mut life, &mut wire, caps, &cfg, &hub, client, from).await);
+        let frames = wire.iter().map(|message| match message {
+            Message::Text(text) => serde_json::from_str(text).unwrap(),
+            other => panic!("expected text, got {other:?}"),
+        });
+        let orders = hub.stats()["resyncs"].as_u64().unwrap();
+        (frames.collect(), orders)
+    }
+
+    /// The bug: a phone that was put away while a reply was saved was ordered to
+    /// fetch the chat again. What was saved is sent to it, as if it had looked.
+    #[tokio::test]
+    async fn a_page_shown_again_is_sent_what_was_saved_meanwhile() {
+        let path = std::env::temp_dir().join(format!("omp-tail-{}.jsonl", std::process::id()));
+        let line = |i: usize| format!("{{\"i\":{}}}\n", 1000 + i);
+        let bytes = line(0).len() as u64;
+        std::fs::write(&path, (0..3).map(line).collect::<String>()).unwrap();
+        let (frames, orders) = tail_of(&path, bytes).await;
+        assert_eq!(
+            frames,
+            [json!({"type": "entries", "from": bytes, "to": 3 * bytes,
+                "entries": [{"i": 1001}, {"i": 1002}]})]
+        );
+        assert_eq!(orders, 0);
+        assert_eq!(tail_of(&path, 3 * bytes).await, (vec![], 0), "nothing new");
+
+        // Each batch follows the one before it.
+        std::fs::write(&path, (0..451).map(line).collect::<String>()).unwrap();
+        let (frames, orders) = tail_of(&path, bytes).await;
+        let spans = frames.iter().map(|f| (f["from"].clone(), f["to"].clone()));
+        assert_eq!(
+            spans.collect::<Vec<_>>(),
+            [(1, 201), (201, 401), (401, 451)]
+                .map(|(from, to)| (json!(from * bytes), json!(to * bytes)))
+        );
+        assert_eq!(orders, 0);
+
+        // More than the page would read forward itself: one order.
+        std::fs::write(&path, (0..1500).map(line).collect::<String>()).unwrap();
+        let (frames, orders) = tail_of(&path, bytes).await;
+        assert_eq!((frames.len(), orders), (TAIL_BATCHES, 1));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(tail_of(&path, bytes).await, (vec![], 1), "it is gone");
     }
 
     #[test]

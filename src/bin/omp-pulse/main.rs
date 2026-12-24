@@ -490,9 +490,9 @@ async fn cmd_serve(
     // open is reaped after `child_unwatched_secs` (child.rs reap_and_recycle).
     // Only VISIBLE pages count: the web app keeps its `/ws` open while
     // backgrounded, so counting every socket let a pocketed phone pin a
-    // ~380 MB child for the full 15 min idle TTL. Streaming and the agent_end
-    // buzz never read this; the watcher's tail gate below reads visibility
-    // too, through `has_audience`.
+    // ~380 MB child for the full 15 min idle TTL. The agent_end buzz never
+    // reads this; the watcher's tail gate below reads visibility too, through
+    // `has_audience`.
     children.set_viewers({
         let hub = Arc::clone(&hub);
         Arc::new(move |session: &str| hub.visible_count(session) > 0)
@@ -512,8 +512,8 @@ async fn cmd_serve(
     // their behalf. Hidden clients (locked phone, backgrounded app: the web
     // app keeps its socket open there) count for nothing either: counting them
     // kept the tail and its 250 ms stat loop running in a pocket, so the phone
-    // never slept. A hidden client whose tail is skipped is owed one resync,
-    // sent when it reports visible (`tail_skipped`/`set_visible`). Turn-end
+    // never slept. A hidden client is brought what was skipped when it reports
+    // visible (`tail_skipped`/`set_visible`). Turn-end
     // notifications do not depend on this: they come from the child and desktop
     // link event stream in the router, never from tailing.
     let audience = {
@@ -524,7 +524,7 @@ async fn cmd_serve(
     let watcher = Watcher::new(cfg.clone(), watch_tx.clone(), audience);
     watcher.on_tail_skipped({
         let hub = Arc::clone(&hub);
-        Arc::new(move |session: &str| hub.tail_skipped(session))
+        Arc::new(move |session: &str, from: u64| hub.tail_skipped(session, from))
     });
     // With no audience the watcher's tick parks; the hub restarts it on every
     // event that can create one. Weak: the watcher's audience already holds
@@ -883,19 +883,58 @@ fn notify_interrupted(push: &Arc<Push>, session: &str, cause: Cause, lost: Lost)
 /// result arrives whole with `tool_execution_end` and in the session file.
 const TOOL_UPDATE_TAIL_BYTES: usize = 16 * 1024;
 
+/// Most picture data, in bytes of base64, that a live result carries. omp saves
+/// the result a moment later with a reference in the picture's place, and the
+/// phone fetches it once from there. Two screenshots were 2.9 MB in each of the
+/// four events that told of one call, and every one of those was over the byte
+/// budget of a phone's queue: an order to fetch the chat again.
+const LIVE_PICTURE_BYTES: usize = 256 * 1024;
+
+fn is_picture(block: &serde_json::Value) -> bool {
+    block.get("type").and_then(serde_json::Value::as_str) == Some("image")
+}
+
+/// Whether these blocks carry more picture data than goes over the live socket.
+fn is_too_pictorial(blocks: &[serde_json::Value]) -> bool {
+    let data = |block: &serde_json::Value| block.get("data")?.as_str().map(str::len);
+    let pictures = blocks.iter().filter(|block| is_picture(block));
+    pictures.filter_map(data).sum::<usize>() > LIVE_PICTURE_BYTES
+}
+
+/// Whether this field of a result's `details` is not for the phone: it never
+/// reads it, or it is pictures too big to go live.
+fn stays_home(key: &str, value: &serde_json::Value) -> bool {
+    omp_pulse::sessions::jsonl::slim::UNREAD_DETAILS_KEYS.contains(&key)
+        || key == "images"
+            && value
+                .as_array()
+                .is_some_and(|images| is_too_pictorial(images))
+}
+
 /// Updates carry the tool's ENTIRE accumulated output and arrive at ~20 Hz, so
 /// a long bash run re-sent megabytes per second to every phone socket (and
 /// rebuilt the frame each time). Keep only the tail the client can show.
+///
+/// The same goes for what omp keeps for itself in `details`. Its trace grows by
+/// 1.1 KB with each command a script runs, so after a thousand of them every
+/// update was a megabyte: over a phone's byte budget by itself, and an order to
+/// fetch the chat again ten times a second for as long as the script ran.
 fn clip_tool_update(event: &mut serde_json::Value) {
     if event.get("type").and_then(|t| t.as_str()) != Some("tool_execution_update") {
         return;
     }
-    let Some(blocks) = event
-        .pointer_mut("/partialResult/content")
-        .and_then(|c| c.as_array_mut())
-    else {
+    let Some(partial) = event.get_mut("partialResult") else {
         return;
     };
+    if let Some(details) = partial.get_mut("details").and_then(|d| d.as_object_mut()) {
+        details.retain(|key, value| !stays_home(key, value));
+    }
+    let Some(blocks) = partial.get_mut("content").and_then(|c| c.as_array_mut()) else {
+        return;
+    };
+    if is_too_pictorial(blocks) {
+        blocks.retain(|block| !is_picture(block));
+    }
     for block in blocks {
         let Some(text) = block.get_mut("text") else {
             continue;
@@ -913,8 +952,8 @@ fn clip_tool_update(event: &mut serde_json::Value) {
 }
 
 /// Shallow-copy an event sub-object (`message`, `result`, `partialResult`)
-/// without ever cloning `providerPayload`, unread `details.*` fields, or
-/// high-entropy `thinkingSignature` blobs.
+/// without ever cloning `providerPayload`, unread `details.*` fields, pictures
+/// too big to go live, or high-entropy `thinkingSignature` blobs.
 fn clone_without_wire_bloat(
     value: &serde_json::Value,
     drop_provider_payload: bool,
@@ -929,13 +968,11 @@ fn clone_without_wire_bloat(
         }
         if k == "details"
             && let Some(details) = v.as_object()
-            && omp_pulse::sessions::jsonl::slim::UNREAD_DETAILS_KEYS
-                .iter()
-                .any(|key| details.contains_key(*key))
+            && details.iter().any(|(dk, dv)| stays_home(dk, dv))
         {
             let mut slim_details = serde_json::Map::with_capacity(details.len());
             for (dk, dv) in details {
-                if !omp_pulse::sessions::jsonl::slim::UNREAD_DETAILS_KEYS.contains(&dk.as_str()) {
+                if !stays_home(dk, dv) {
                     slim_details.insert(dk.clone(), dv.clone());
                 }
             }
@@ -943,6 +980,14 @@ fn clone_without_wire_bloat(
                 slim_details.insert(dk.to_string(), dv);
             }
             out.insert(k.clone(), serde_json::Value::Object(slim_details));
+            continue;
+        }
+        if k == "content"
+            && let Some(items) = v.as_array()
+            && is_too_pictorial(items)
+        {
+            let rest = items.iter().filter(|item| !is_picture(item));
+            out.insert(k.clone(), rest.cloned().collect());
             continue;
         }
         if drop_provider_payload
@@ -1163,9 +1208,19 @@ fn handle_child_event(
                 hub.observe_stream(&session, current, source.sequence, &event);
             }
             // Skip O(N^2) wire serialization and delta work on the single router
-            // task when nobody is attached to this session; authority, activity,
-            // turn journal, listing refresh and push notifications still run below.
-            if hub.client_count(&session) > 0 {
+            // task when nobody is attached to this session, and for a reply that
+            // grows where nobody looks: the hub would not send it, and a page
+            // that is shown again gets the newest state (`Outgoing::Live`).
+            // Authority, activity, turn journal, listing refresh and push
+            // notifications still run below.
+            let kind = event.get("type").and_then(|t| t.as_str());
+            let grows = matches!(kind, Some("message_update" | "tool_execution_update"));
+            let viewers = if grows {
+                hub.visible_count(&session)
+            } else {
+                hub.client_count(&session)
+            };
+            if viewers > 0 {
                 let wire = trim_for_wire(&event);
                 let envelope = EventEnvelope {
                     kind: "event",
@@ -1182,10 +1237,7 @@ fn handle_child_event(
                 );
                 delta.stamp_delta_authority(&session, &mut out, authority.as_deref());
                 hub.broadcast_frame(&session, out);
-            } else if matches!(
-                event.get("type").and_then(|t| t.as_str()),
-                Some("agent_end" | "message_end" | "session_settled")
-            ) {
+            } else if matches!(kind, Some("agent_end" | "message_end" | "session_settled")) {
                 delta.reset_session(&session);
             }
             omp_pulse::authority::activity::observe(&session, &event);
@@ -1485,8 +1537,6 @@ fn handle_watch_event(
             // Memory is bounded elsewhere, and better: the watcher only reads a
             // tail when some visible client still has queue headroom (see the
             // audience policy in `cmd_serve`), and per-client queues are byte-capped.
-            // `Value::Array` moves the batch into the frame; `json!(entries)`
-            // deep-cloned every entry (tool outputs included) just to print it.
             omp_pulse::telemetry::record("tail", || {
                 serde_json::json!({
                     "chat": omp_pulse::telemetry::chat_id(&session),
@@ -1496,10 +1546,7 @@ fn handle_watch_event(
                     "viewers": hub.client_count(&session),
                 })
             });
-            let frame = Arc::<str>::from(format!(
-                r#"{{"type":"entries","from":{from},"to":{to},"entries":{}}}"#,
-                serde_json::Value::Array(entries)
-            ));
+            let frame = omp_pulse::server::ws::entries_frame(from, to, entries);
             let out = delta.encode_plain(hub, &session, frame, Collapse::None);
             hub.broadcast_frame(&session, out);
             // File grew — the sessions list's snippet/mtime is stale.
@@ -1523,6 +1570,7 @@ fn handle_watch_event(
             hub.broadcast_frame(&session, out);
         }
         WatchEvent::Poll { session } => {
+            hub.tail_rewritten(&session);
             let out = delta.encode_plain(
                 hub,
                 &session,
@@ -1733,7 +1781,44 @@ mod tests {
             );
             assert_eq!(result["message"]["content"][0]["text"], "7692c3ad  -\n");
         }
-        // Progress frames are the hot path and never carried a trace.
-        assert!(trim_for_wire(&json!({"type": "tool_execution_update"})).is_none());
+        // An update sends it again with everything before it, twenty times a
+        // second: `clip_tool_update` has taken it out by then.
+        let mut update = json!({"type": "tool_execution_update", "partialResult":
+            {"content": content, "details": {"timeoutSeconds": 300, "trace": trace}}});
+        clip_tool_update(&mut update);
+        assert_eq!(
+            update["partialResult"],
+            json!({"content": content, "details": {"timeoutSeconds": 300}})
+        );
+        assert!(trim_for_wire(&update).is_none());
+    }
+
+    /// The bug: a command that made two screenshots was told of in four events of
+    /// 3 MB each, and each of them ordered the phone to fetch the chat again.
+    #[test]
+    fn big_pictures_are_left_for_the_saved_result() {
+        use serde_json::json;
+        let text = json!({"type": "text", "text": "two pictures"});
+        let picture = |bytes: usize| json!({"type": "image", "data": "A".repeat(bytes)});
+        let small = json!([text, picture(1000)]);
+        let big = json!([text, picture(200_000), picture(200_000)]);
+        let of = |content: &serde_json::Value| json!({"content": content, "details": {"images": content}});
+        let live = |content: &serde_json::Value| {
+            let mut update = json!({"type": "tool_execution_update", "partialResult": of(content)});
+            clip_tool_update(&mut update);
+            let end = trim_for_wire(&json!({"type": "tool_execution_end", "result": of(content)}));
+            let saved = trim_for_wire(&json!({"type": "message_end", "message": of(content)}));
+            [
+                update["partialResult"].take(),
+                end.unwrap()["result"].take(),
+                saved.unwrap()["message"].take(),
+            ]
+        };
+        for result in live(&small) {
+            assert_eq!(result, of(&small), "a small one is shown at once");
+        }
+        for result in live(&big) {
+            assert_eq!(result, json!({"content": [text], "details": {}}));
+        }
     }
 }
