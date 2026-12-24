@@ -34,6 +34,11 @@ BIN="${OMP_PULSE_TEST_BIN:-$("$ROOT/scripts/release/build-part.sh" daemon)}"
 CLIENT="${OMP_PULSE_TEST_CLIENT:-$("$ROOT/scripts/release/build-part.sh" client)}"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/omp-pulse-test-XXXXXX")"
+# What a suite makes for itself goes with the rest. e2e/run.sh has seen to that.
+if [[ -z ${OMP_PULSE_SCRATCH:-} ]]; then
+  mkdir "$TMP/tmp"
+  export TMPDIR="$TMP/tmp"
+fi
 # Compatibility suites supply their own models.yml. A named profile overrides
 # PI_CODING_AGENT_DIR, so clear profile and config overrides before either the
 # daemon or a desktop omp starts. Keep XDG_DATA_HOME for native addons.

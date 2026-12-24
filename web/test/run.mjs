@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { digest, ROOT } from "../../scripts/test/digest.mjs";
 import { capacity, takeSlots } from "../../scripts/test/slots.mjs";
 import { nextWithin, ranked } from "../../scripts/test/rank.mjs";
+import { useScratch } from "../../scripts/test/scratch.mjs";
 import { allSources, Passed } from "../../scripts/test/unchanged.mjs";
 
 /** What a file takes at its fullest, until it has said so itself. Bundling the whole chat screen takes 1.1 GB. */
@@ -28,6 +29,7 @@ const number = (name, otherwise) => (args.includes(name) ? Number(args.splice(ar
 const jobs = number("--jobs", capacity()), within = number("--within", Infinity);
 
 process.chdir(join(ROOT, "web"));
+useScratch();
 const all = readdirSync("test", { recursive: true }).map((file) => join("test", file)).filter((file) => file.endsWith(".test.mjs")).sort();
 const named = all.filter((file) => !args.length || args.some((part) => file.includes(part.replace(/^(web\/)?test\//, ""))));
 if (!named.length) {
@@ -58,10 +60,10 @@ await Promise.all(Array.from({ length: jobs }, async () => {
     }
     const at = Date.now();
     const folder = mkdtempSync(join(records, "of."));
-    // The compile cache lets the processes share each other's jsdom and rolldown. The bundler's allocator would keep all that
-    // a bundle took, and memory is what limits how many run.
+    // The bundler's allocator would keep all that a bundle took, and memory is what limits how many run. No NODE_COMPILE_CACHE:
+    // it keeps the bundles as well, which are never the same twice, so it took 1.5 GB and made a file 15% slower.
     const child = spawn(process.execPath, ["--experimental-vm-modules", "--disable-warning=ExperimentalWarning", "--test-reporter=spec", file], {
-      env: { NODE_COMPILE_CACHE: join(tmpdir(), "omp-pulse-node-compile-cache"), MIMALLOC_PURGE_DELAY: "0", ...process.env, OMP_PULSE_TEST_RECORD: folder, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import ${recorder}` },
+      env: { MIMALLOC_PURGE_DELAY: "0", ...process.env, OMP_PULSE_TEST_RECORD: folder, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import ${recorder}` },
       stdio: ["ignore", "pipe", "pipe"],
     });
     room.pid = child.pid;

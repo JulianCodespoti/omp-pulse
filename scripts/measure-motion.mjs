@@ -144,6 +144,7 @@ const APP_URL = devApp ? devApp.url : `${BASE}/app/`;
 const puppeteer = await loadPuppeteer();
 const browser = await puppeteer.launch({
   headless: !HEADED,
+  pipe: true,
   executablePath: chromium(),
   args: [
     "--no-sandbox",
