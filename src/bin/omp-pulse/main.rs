@@ -637,7 +637,10 @@ async fn cmd_serve(
         // From here on, not from when the task first runs: agents that were
         // handed over are talking already.
         children.subscribe(),
-        Arc::clone(&children),
+        {
+            let children = Arc::clone(&children);
+            move || children.subscribe()
+        },
         watch_tx,
         Arc::clone(&hub),
         Arc::clone(&delta),
@@ -1596,20 +1599,26 @@ async fn router_task(
 
 /// Supervisor: keep the router task alive. If it returns or dies, recreate
 /// both receivers (fresh subscription from the same senders) and respawn.
+///
+/// INVARIANT: `listen` is called for a router that is about to run, never ahead
+/// of time. The channel keeps each event until every receiver has read it, and
+/// counts them without regard to their size. A receiver that was held ready for
+/// the next router kept the last 1024 whole: one agent whose command printed a
+/// lot took the daemon from 200 MB to 19 GB in seven minutes.
 async fn supervise_router(
-    mut child_rx: broadcast::Receiver<ChildEvent>,
-    children: Arc<ChildManager>,
+    first: broadcast::Receiver<ChildEvent>,
+    listen: impl Fn() -> broadcast::Receiver<ChildEvent>,
     watch_tx: broadcast::Sender<WatchEvent>,
     hub: Arc<WsHub>,
     delta: Arc<DeltaEncoder>,
     push: Arc<Push>,
     state: Arc<omp_pulse::server::http::AppState>,
 ) {
+    let mut first = Some(first);
     loop {
-        let watch_rx = watch_tx.subscribe();
         let task = omp_pulse::task::spawn(router_task(
-            std::mem::replace(&mut child_rx, children.subscribe()),
-            watch_rx,
+            first.take().unwrap_or_else(&listen),
+            watch_tx.subscribe(),
             Arc::clone(&hub),
             Arc::clone(&delta),
             Arc::clone(&push),

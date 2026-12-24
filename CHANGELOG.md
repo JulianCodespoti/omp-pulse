@@ -58,6 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Pulse on your computer no longer takes gigabytes of memory while an agent runs a command that prints a lot, and gives back what it did take. It kept the last thousand messages of all agents whole, whatever their size: once 19 GB.
 - A notice no longer covers the buttons under it, such as **Run** in the terminal or **Close** on a full-height sheet: the page makes room while it shows. A chat whose model was never recorded no longer opens with a notice about "incomplete model details".
 - A queued message in a chat you came back to has its **Edit**, **Remove** and **Send now** buttons again. Only chats begun since the agent started had them.
 - Updating Pulse while two chats reply no longer makes the open one look finished for a moment.
