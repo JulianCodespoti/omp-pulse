@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Files made by a script are listed under the reply even when the reply doesn't name them.
 - Comment on a spot in what an agent made: tap or draw a box on a picture or PDF page, pick a cell in a spreadsheet, or tap a paragraph in a Word or Markdown file, and write what should change. Comments collect above the message box and go as one message. Pictures and pages arrive with the spots marked.
 - **Watch**, in a chat's menu, keeps that chat live in a corner while you read another: what its agent is doing, its last words, and when it is done or needs you. Drag it to another corner, or tap it to open the chat.
-- Talk with omp: with an empty message box, tap the call button, or send `/live`. omp works in the same chat and answers aloud. You can mute, look at other chats and come back. A call ends itself after 3 quiet minutes, and reconnects when the phone changes network. Needs a Codex (ChatGPT) or Stencil sign-in on the computer, and bills by the minute.
+- Talk with omp: send `/live`. omp works in the same chat and answers aloud. You can mute, look at other chats and come back. A call ends itself after 3 quiet minutes, and reconnects when the phone changes network. Needs a Codex (ChatGPT) or Stencil sign-in on the computer, and bills by the minute.
 - On Android 14 and later, a call with omp is a call to the phone too: a car or headset shows it, carries its sound and can hang it up, and it goes on with the screen locked. **Call omp** in the widget or the app icon's menu starts one with Director.
 - Replies can draw callouts, before-and-after figures, checklists, cards, tabs and folded details. Agents in Pulse-hosted chats are told the phone can show them; GitHub `> [!WARNING]` callouts draw too.
 - A table of figures also shows as a chart. It opens first when the chart holds everything in the table; otherwise tap **Chart**. Copy still copies the table.
@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The button beside the microphone is **Send** or **Stop**. While a reply runs and the message box is empty, it stops the reply. Once you type, it sends, and **Stop** moves above the box. After a message goes out it rests for a moment, so tapping twice does not stop the reply.
 - For contributors: `scripts/ci.sh --quick` runs the tests that say the most about an edit, browser suites included, in about 25 seconds, and `scripts/ci.sh --changed` every check that it can reach. Browser suites and unit tests run as many at a time as the machine has room for, and build what they need themselves.
 - If you run Pulse from its source, `scripts/deploy/pulse-deploy.sh` builds only what changed: a new web page is live in a few seconds and a new daemon in about ten, while your chats go on working. `--rollback` undoes the last deploy.
 - Phone mode installs omp 19.8.9. It needs about 600 MB of free storage.
@@ -58,7 +59,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A chat running in a terminal shows as finished as soon as its reply is written, instead of up to 45 seconds later.
 - The pictures an agent looked at no longer push the reply down as they load.
 - The list of files under a reply no longer moves the text you are reading when it appears.
-- Send stays in its place for a moment after a message goes out. The call button took its place at once, so tapping twice started a voice call.
 - A chat no longer moves by itself while you read. Pictures that load, older messages arriving above, old ones being dropped, folds opening, the keyboard and turning the phone all leave the line you are on where it is.
 - Nothing moves under your finger. A reply being written, or a jump you had just asked for, waits until you lift it.
 - The steps of a long turn stay in view while you read them. They went behind the "N earlier steps" line each time older messages loaded.

@@ -1,9 +1,9 @@
 # Voice calls
 
-With an empty message box the send button becomes a call button. `/live` starts
-a call too, in a chat or as the first thing in a new one. omp listens,
-works in the same conversation and answers aloud. A bar takes the message
-box's place; the draft waits behind it.
+`/live` starts a call, in a chat or as the first thing in a new one. No button
+in a chat does: a call bills by the minute, so it takes a typed command. omp
+listens, works in the same conversation and answers aloud. A bar takes the
+message box's place until the call ends.
 
 ## Who does what
 

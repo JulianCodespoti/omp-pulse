@@ -59,8 +59,9 @@ async function fixture(t, android) {
       await f.act(async () => input.dispatchEvent(new w.Event('input', { bubbles: true })));
     },
     async tick(ms) { await f.act(async () => { for (const timer of [...w.audio.timers]) if (timer.ms === ms) timer.run(); }); await settle(); },
+    async call() { await f.act(async () => { assert.equal(f.startCall('/a.jsonl'), null); }); await settle(); },
     async connect() {
-      await s.tap('composer-call-btn');
+      await s.call();
       await f.act(async () => w.audio.grant()); await settle();
       await f.act(async () => f.starts.at(-1).answer()); await settle();
       await f.act(async () => w.audio.state('connected')); await settle();
@@ -117,13 +118,10 @@ const hide = w => {
   w.document.dispatchEvent(new w.Event('visibilitychange'));
 };
 
-test('an empty message box offers a call, and the draft survives one', async t => {
+test('a call takes the message box’s place, and the draft survives it', async t => {
   const s = await fixture(t);
-  assert.ok(s.id('composer-call-btn'));
+  assert.ok(s.id('composer-send-btn'), 'an empty message box keeps Send');
   await s.type('Half a thought');
-  assert.equal(s.id('composer-call-btn'), null);
-  assert.ok(s.id('composer-send-btn'));
-  await s.type('');
   await s.connect();
   assert.equal(s.f.starts[0].path, '/a.jsonl');
   assert.equal(s.id('call-status').textContent, 'Listening');
@@ -137,12 +135,13 @@ test('an empty message box offers a call, and the draft survives one', async t =
   assert.equal(s.audio.peers[0].closed, true);
   assert.equal(JSON.stringify(s.f.ends), '[["/a.jsonl","call-1"]]');
   assert.deepEqual([...s.f.notices], []);
-  assert.ok(s.id('composer-call-btn'));
+  assert.notEqual(s.id('composer-card').className, 'hidden');
+  assert.equal(s.id('composer-input').value, 'Half a thought');
 });
 
 test('ending before the microphone is granted never leaves it on or places the call', async t => {
   const s = await fixture(t);
-  await s.tap('composer-call-btn');
+  await s.call();
   await s.tap('call-end');
   await s.f.act(async () => s.audio.grant()); await s.settle();
   assert.equal(s.audio.track.stopped, true);
@@ -151,7 +150,7 @@ test('ending before the microphone is granted never leaves it on or places the c
 
 test('ending while omp is still answering hangs up the call it then opens', async t => {
   const s = await fixture(t);
-  await s.tap('composer-call-btn');
+  await s.call();
   await s.f.act(async () => s.audio.grant()); await s.settle();
   await s.tap('call-end');
   assert.equal(s.f.ends.length, 0);
@@ -161,15 +160,15 @@ test('ending while omp is still answering hangs up the call it then opens', asyn
 
 test('a refused microphone and a refused call each say why and release everything', async t => {
   const s = await fixture(t);
-  await s.tap('composer-call-btn');
+  await s.call();
   await s.f.act(async () => s.audio.deny()); await s.settle();
   assert.match(s.f.notices[0], /Allow this site to use the microphone/);
-  await s.tap('composer-call-btn');
+  await s.call();
   await s.f.act(async () => s.audio.grant()); await s.settle();
   await s.f.act(async () => s.f.starts[0].fail(new s.w.Error('Sign in to ChatGPT first.'))); await s.settle();
   assert.equal(s.f.notices[1], 'Sign in to ChatGPT first.');
   assert.equal(s.audio.track.stopped, true);
-  assert.ok(s.id('composer-call-btn'));
+  assert.equal(s.id('call-bar'), null);
 });
 
 test('the call follows you to another chat, and only its own chat shows the call bar', async t => {
@@ -179,7 +178,6 @@ test('the call follows you to another chat, and only its own chat shows the call
   await s.open('/b.jsonl');
   assert.equal(s.audio.track.stopped, false);
   assert.equal(s.id('call-bar'), null);
-  assert.equal(s.id('composer-call-btn'), null, 'one call at a time');
   assert.match(s.id('call-return-bar').textContent, /Speed up search/);
   await s.f.act(async () => s.id('call-return-bar').querySelector('button').click());
   assert.deepEqual([...s.f.returned], ['/a.jsonl']);
@@ -203,7 +201,7 @@ test('the daemon ending the call releases the microphone and says why', async t 
 
 test('mute silences the microphone, even when tapped before it opened', async t => {
   const s = await fixture(t);
-  await s.tap('composer-call-btn');
+  await s.call();
   await s.tap('call-mute');
   await s.f.act(async () => s.audio.grant()); await s.settle();
   assert.equal(s.audio.track.enabled, false);
@@ -243,12 +241,12 @@ test('a call Android carries survives the screen locking, and the car can mute a
 
 test('Android refusing or outlasting a cancelled call leaves nothing running', async t => {
   const busy = await fixture(t, w => { throw new w.Error('Finish your phone call first.'); });
-  await busy.tap('composer-call-btn');
+  await busy.call();
   assert.deepEqual([...busy.f.notices], ['Finish your phone call first.']);
   assert.equal(busy.audio.grant, null, 'the microphone was never opened');
   let answer;
   const slow = await fixture(t, () => new Promise(resolve => { answer = resolve; }));
-  await slow.tap('composer-call-btn');
+  await slow.call();
   await slow.tap('call-end');
   assert.equal(slow.phone.told(), '[["start"],["end"]]', 'Android is told at once, not when it answers');
   await slow.f.act(async () => answer({ carried: true })); await slow.settle();

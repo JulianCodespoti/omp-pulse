@@ -62,11 +62,10 @@ test("busy typed composer offers Send and a compact Stop together, with the send
   assert.ok(markup.includes('data-testid="send-mode"'));
 });
 
-test("busy empty composer retains Stop without inventing a sendable draft", () => {
+test("busy empty composer offers Stop where Send was", () => {
   const markup = html("", { busy: true });
-  assert.ok(button(markup, "composer-stop-btn"));
-  assert.ok(button(markup, "composer-send-btn")?.includes('disabled=""'));
-  assert.ok(markup.indexOf('data-testid="composer-stop-btn"') < markup.indexOf('data-testid="composer-card"'), "Stop stays outside the submit slot");
+  assert.ok(button(markup, "composer-stop-btn")?.includes('type="button"'));
+  assert.equal(button(markup, "composer-send-btn"), undefined);
 });
 
 test("send and stop permission states still constrain their own controls", () => {

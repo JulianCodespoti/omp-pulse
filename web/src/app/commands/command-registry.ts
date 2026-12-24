@@ -130,7 +130,7 @@ export const PLAN_COMMAND: OmpCommand = {
 export const PLAN_COMMAND_LEAVE_DESCRIPTION = "Leave plan mode";
 
 // `/live` is TUI-only in omp, where it uses the computer's own microphone.
-// Here it starts a call on the phone, like the composer's call button.
+// Here it starts a call on the phone, and nothing else in a chat does.
 export const LIVE_COMMAND: OmpCommand = {
   name: "live",
   description: "Start a voice call with omp",
