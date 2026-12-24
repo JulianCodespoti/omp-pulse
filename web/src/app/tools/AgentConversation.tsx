@@ -2,6 +2,7 @@
 
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { ChatMessageRow, foldTurnWork, SenderLine, summarizeTurns, TIMELINE_NAMES, turnHeads, useLiveWhileSheetOpen, type WorkItem } from "@/app/chat/TranscriptRows";
+import { PictureSet } from "@/app/parts/PictureSet";
 import { TurnWorkFold, WorkFold } from "@/app/parts/WorkFold";
 import { EditSummary } from "@/app/parts/EditSummary";
 import { RetryNotice } from "@/app/parts/TurnNotices";
@@ -78,6 +79,7 @@ function AgentTimeline({ messages, live }: { messages: UiMessage[]; live: boolea
     />
   );
   return (
+    <PictureSet>
     <div className="flex min-w-0 flex-col">
       {timeline.map((item, index) => {
         const gap = { marginTop: scaledGap(transcriptGap(index > 0 ? timeline[index - 1]! : null, item)) };
@@ -145,6 +147,7 @@ function AgentTimeline({ messages, live }: { messages: UiMessage[]; live: boolea
       })}
       {live ? <div style={{ marginTop: scaledGap(TURN_FOOTER_GAP) }}><TurnFooter running /></div> : null}
     </div>
+    </PictureSet>
   );
 }
 
