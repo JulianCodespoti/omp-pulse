@@ -128,7 +128,7 @@ impl ChildManager {
         // A chat reads the commands as it opens. Without this it had a second
         // agent started, to ask it for them, just when it needed its own.
         if let Some(asking) = asking {
-            let learn = self.learn_commands(&child, cwd, asking);
+            let learn = self.learn_commands(&child, cwd, "", asking);
             let _ = tokio::time::timeout(LEARN_TIMEOUT, learn).await;
         }
         // It waits, and no longer keeps the computer awake.
