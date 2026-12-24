@@ -680,6 +680,22 @@ const ACTIONS = {
     commit(() => patchBlock(hit.part.id, { extra: next }));
     return `${hit.part.id} (${where}) ${next >= now ? "grew" : "shrank"} by ${Math.abs(next - now)} px`;
   },
+  /**
+   * The reply grows by `chunk` words, and once that is drawn the end of the scroll area is where the app has put it (`reach` in
+   * transcript-viewport.tsx). What the browser does when it is not depends on which of the two looks first, so that is not waited for.
+   */
+  measureEnd({ chunk }) {
+    const part = state.live ? state.rows.at(-1).parts[0] : null;
+    if (!part) return "nothing is streaming";
+    commit(() => patchBlock(part.id, { text: `${blocks.get(part.id)?.text ?? part.text} ${words(rng(config.seed ^ ++liveText), chunk)}` }));
+    requestAnimationFrame(() => setTimeout(() => {
+      const floor = watched?.lastElementChild;
+      if (!floor?.style.top) return;
+      note("the end is measured");
+      if (getComputedStyle(floor).top !== floor.style.top) throw new Error(`the end of the scroll area was put at ${floor.style.top} and is at ${getComputedStyle(floor).top}`);
+    }));
+    return `${part.id} grew by ${chunk} words`;
+  },
   /** A fold opens or closes by itself: a running step's preview, a settled turn. */
   fold({ where }) {
     const hit = pick(where, ["fold"]);

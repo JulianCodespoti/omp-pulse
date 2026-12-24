@@ -43,7 +43,7 @@ export async function openPhone(url, { scale, hz, slower } = PHONES[0]) {
   await page.waitForFunction(() => Boolean(window.replay));
   if (slower > 1) await page.emulateCPUThrottling(slower);
   return {
-    page, cover, screen, cdp, errors, phone, sideways: false, finger: false, hand: Promise.resolve(),
+    page, cover, screen, cdp, errors, phone, calm: false, sideways: false, finger: false, hand: Promise.resolve(),
     async close() {
       await screen?.off();
       await browser.close();
@@ -209,6 +209,10 @@ export async function play(tab, schedule, { settle = 700 } = {}) {
   const { page } = tab;
   await page.bringToFront();
   if (tab.sideways) await rotate(tab);
+  if (tab.calm !== Boolean(schedule.open.calm)) {
+    tab.calm = Boolean(schedule.open.calm);
+    await page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: tab.calm ? "reduce" : "no-preference" }]);
+  }
   await page.evaluate((open) => window.replay.open(open), schedule.open);
   const inside = schedule.app.filter((a) => !(a.do in OUTSIDE));
   const outside = schedule.app.filter((a) => a.do in OUTSIDE);
