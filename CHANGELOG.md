@@ -65,6 +65,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A chat no longer loads again, many times a minute, while its agent runs a long script or takes screenshots. The phone was sent omp's own record of every command each time a line came out, and told to start over when that grew too big.
+- Coming back to a chat after a moment in another app brings what was written meanwhile at once. The computer told the phone to fetch the chat again instead.
+- A phone in your pocket is no longer sent every word of a reply as it is written. It gets the whole of it when you look, which saves data and battery.
 - Your bubbles in Director take the colour chosen for it. Blue came out plum.
 - The first tap after you flick a picture away works. It did nothing, and a sideways swipe on a picture opened the chat list behind it.
 - A step with nothing behind it (no command, no result) no longer opens to an empty space.

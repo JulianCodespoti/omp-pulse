@@ -119,8 +119,8 @@ fn skips_tail_without_audience() {
 
 #[test]
 fn a_skipped_tail_is_reported_once_per_skip() {
-    // The hub owes hidden clients a resync only for tails actually skipped;
-    // a drain that finds nothing new, or that delivers, reports nothing.
+    // The hub brings hidden clients the tails actually skipped, from where each
+    // began; a drain that finds nothing new, or that delivers, reports nothing.
     let path = scratch("skip-report", "{\"i\":0}\n");
     let p = path.to_str().unwrap();
     let (tx, _) = tokio::sync::broadcast::channel::<WatchEvent>(16);
@@ -130,10 +130,12 @@ fn a_skipped_tail_is_reported_once_per_skip() {
         Arc::new(move |_: &str| live.load(std::sync::atomic::Ordering::Relaxed))
     };
     let watcher = Watcher::new(test_config(), tx.clone(), audience);
-    let skipped = Arc::new(Mutex::new(Vec::<String>::new()));
+    let skipped = Arc::new(Mutex::new(Vec::<(String, u64)>::new()));
     watcher.on_tail_skipped({
         let skipped = Arc::clone(&skipped);
-        Arc::new(move |session: &str| skipped.lock().unwrap().push(session.to_owned()))
+        Arc::new(move |session: &str, from| {
+            skipped.lock().unwrap().push((session.to_owned(), from))
+        })
     });
     watcher.watch(p);
     watcher.drain(p);
@@ -143,7 +145,7 @@ fn a_skipped_tail_is_reported_once_per_skip() {
     );
     append(&path, "{\"i\":1}\n");
     watcher.drain(p);
-    assert_eq!(*skipped.lock().unwrap(), vec![p.to_owned()]);
+    assert_eq!(*skipped.lock().unwrap(), vec![(p.to_owned(), 8)]);
     live.store(true, std::sync::atomic::Ordering::Relaxed);
     append(&path, "{\"i\":2}\n");
     watcher.drain(p);
@@ -217,7 +219,7 @@ async fn tick_parks_without_audience_and_resumes_on_wake() {
 
 #[tokio::test]
 async fn restore_racing_a_real_tail_skip_recovers_before_new_live_entries() {
-    use crate::server::ws::{ClientCaps, WsHub};
+    use crate::server::ws::{ClientCaps, Outgoing, WsHub};
     let path = scratch("restore-race", "{\"i\":0}\n");
     let p = path.to_str().unwrap();
     let hub = WsHub::new(test_config());
@@ -239,7 +241,7 @@ async fn restore_racing_a_real_tail_skip_recovers_before_new_live_entries() {
     let watcher = Watcher::new(test_config(), tx.clone(), audience);
     watcher.on_tail_skipped({
         let hub = Arc::clone(&hub);
-        Arc::new(move |session| hub.tail_skipped(session))
+        Arc::new(move |session: &str, from| hub.tail_skipped(session, from))
     });
     let mut entries = tx.subscribe();
     watcher.watch(p);
@@ -251,9 +253,11 @@ async fn restore_racing_a_real_tail_skip_recovers_before_new_live_entries() {
     );
     let recovery = tokio::time::timeout(Duration::from_secs(1), client.recv())
         .await
-        .expect("restore must be ordered to recover")
-        .expect("client remains attached");
-    assert_eq!(&*recovery, r#"{"type":"resync","reason":"hidden"}"#);
+        .expect("restore must be brought what was skipped");
+    assert_eq!(recovery, Some(Outgoing::Tail(8)));
+    let (from, skipped) = read_skipped(&path, 8).expect("the skipped entry is readable");
+    assert_eq!((from, skipped.end_offset), (8, 16));
+    assert_eq!(skipped.entries, vec![serde_json::json!({"i":1})]);
     assert!(
         entries.try_recv().is_err(),
         "the skipped entry was not streamed"
@@ -267,6 +271,27 @@ async fn restore_racing_a_real_tail_skip_recovers_before_new_live_entries() {
         other => panic!("expected live entries after recovery, got {other:?}"),
     }
     hub.detach(id);
+    std::fs::remove_file(path).ok();
+}
+#[test]
+fn a_skipped_tail_is_read_from_the_line_it_began_in() {
+    let path = scratch("skipped-read", "{\"i\":0}\n{\"i\":1}\n{\"i\":2}\n");
+    let (from, batch) = read_skipped(&path, 11).expect("the file is short");
+    assert_eq!(from, 8, "a skip can stop in the middle of a record");
+    assert_eq!(
+        batch.entries,
+        vec![serde_json::json!({"i":1}), serde_json::json!({"i":2})]
+    );
+    assert!(
+        read_skipped(&path, 25).is_none(),
+        "the file is shorter now, so it is another one"
+    );
+    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_len(MAX_TAIL_CATCHUP + 9).unwrap();
+    assert!(
+        read_skipped(&path, 8).is_none(),
+        "too much to send entry by entry"
+    );
     std::fs::remove_file(path).ok();
 }
 

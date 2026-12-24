@@ -177,8 +177,8 @@ fails a 4xx outright.
 child exists): 15 min after the
 last activity (`child_idle_secs`), 60 s after the last visible viewer left
 (`child_unwatched_secs`; the web app sends `{type:"visibility", visible}` on `/ws` at
-every visibilitychange and on reopen while hidden, so a hidden page keeps its live events
-and notifications but stops pinning a child), and at once, oldest first,
+every visibilitychange and on reopen while hidden, so a hidden page is told what happens
+and keeps its notifications but stops pinning a child), and at once, oldest first,
 when host `MemAvailable` or Linux cgroup v2 headroom falls below 800 MiB.
 The smaller of `memory.high` and `memory.max` applies at each level, discounting
 inactive file cache. With at least 1,312 MiB available and a spare slot, one

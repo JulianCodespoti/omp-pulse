@@ -213,20 +213,27 @@ such as the user's own prompt. The phone knows a saved line it has already heard
 A phone on cellular is slow; a session file can grow by megabytes in a second.
 `src/server/ws.rs` gives each client a bounded queue with **two** ceilings, frame
 count and total bytes, because count alone is not a memory bound when one frame can
-be megabytes. Past either ceiling the client is handed exactly one resync order and
-stops accumulating; it then refetches history over HTTP, which is paged and
-compressed. Deltas are keyed by `base_seq`, so a client that fell behind gets a full
-snapshot, never a delta it cannot apply.
+be megabytes. Past either ceiling everything pending is replaced by exactly one resync
+order and nothing more is kept; the client then refetches history over HTTP, which is
+paged and compressed. Deltas are keyed by `base_seq`, so a client that fell behind gets
+a full snapshot, never a delta it cannot apply.
 
-Two refinements were forced by measurement, not design:
+Three refinements were forced by measurement, not design:
 
-- A resync frame is tiny, so it always fits the socket, so the gate reopened
-  immediately and oscillated 123 times under a storm. A stall flag now holds it.
+- A resync frame is tiny, so it always fits the socket, so the queue reopened
+  immediately and oscillated 123 times under a storm. A socket takes frames long after
+  its phone has stopped reading them, so the order now waits until the client has
+  answered a WebSocket ping, which every browser does by itself once it has read what
+  came before. All that is dropped until then is covered by that one order.
 - The watcher skips the read *and the parse* when no client can receive it: no
   client with queue headroom, or only hidden ones (a locked phone keeps its socket
   open). A 150 MiB append with no audience cost 320 MiB of RSS before that gate and
-  0 after. A hidden client that missed a skipped tail gets one resync order when it
-  reports visible, and with no audience at all the watcher's 250 ms tick parks.
+  0 after. With no audience at all the watcher's 250 ms tick parks.
+- A hidden page is not sent the reply as it grows, and is brought up to date when it
+  reports visible: the lines the watcher skipped, as ordinary `entries` frames, then
+  the reply being written in a `live` frame. What only the socket tells (a command's
+  output, a dialog's answer) still goes out at once. Only when some of that was lost,
+  or the skipped lines are too many, is it ordered to refetch, once.
 
 The measurements and the full mechanism are in [performance.md](performance.md).
 

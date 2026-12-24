@@ -97,7 +97,6 @@ export class ConnectionUpkeep {
     this.networkChangedWhileHidden = false;
     this.revalidatedWhileHidden = false;
 
-    this.socket.reportVisibility();
     this.socket.syncOffline();
     this.live.flushHiddenStreamNow();
     void this.sends.flushQueue();
@@ -122,6 +121,10 @@ export class ConnectionUpkeep {
     // leave a readyState-OPEN socket that will never deliver another frame.
     // Foreground recovery gets one attempt even after the five-failure gate.
     this.socket.reviveSocket(forceReconnect, true);
+    // WHY after: said on a socket that was about to be replaced, the daemon
+    // brought it all that the page had missed, and ordered it to fetch the rest,
+    // for nobody to read. The daemon counts the new one as visible already.
+    this.socket.reportVisibility();
     this.recovery.recover(
       this.recovery.resyncPending ? "resync" : forceReconnect ? "visible-resume" : "visible",
     );

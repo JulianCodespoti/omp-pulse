@@ -37,7 +37,8 @@ use crate::sessions::jsonl;
 use crate::types::*;
 
 /// Entries per forward-read batch (mirrors the REST `/api/history` limit).
-const BATCH_LIMIT: usize = 200;
+/// Fewer in one mean that the end of the file is reached.
+pub(crate) const BATCH_LIMIT: usize = 200;
 /// Largest undelivered growth still tailed incrementally. Beyond it the client
 /// is told to repaint instead. Sized well above any real turn (a big tool output
 /// is a few hundred KiB) and far below the point where parsing costs real
@@ -102,6 +103,20 @@ fn probe_attachment_boundary(
     // The cap includes the delimiter byte. Without it, only reaching the
     // actual file start proves a boundary; never guess at the probe's edge.
     Ok((lower == 0).then_some(0))
+}
+
+/// One batch of what was passed by while nobody was looking, and the offset it
+/// begins at. A skip can bisect a record, so it begins with the line `from` is
+/// in. `None` when the rest is too much to be brought entry by entry, or cannot
+/// be read from there: the client reads history instead.
+pub(crate) fn read_skipped(path: &Path, from: u64) -> Option<(u64, jsonl::ForwardRead)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len().checked_sub(from)? > MAX_TAIL_CATCHUP {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let start = probe_attachment_boundary(&mut file, from).ok()??;
+    Some((start, jsonl::read_forward(path, start, BATCH_LIMIT)))
 }
 
 /// Find the end of a skipped, oversized record without buffering its suffix.
@@ -291,9 +306,10 @@ enum Cmd {
 /// Predicate: should this session's appended entries be read and parsed?
 pub type Audience = std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
-/// Told which session's tail was just skipped for lack of an audience, so the
-/// hub can owe its hidden clients a resync (`WsHub::tail_skipped`).
-pub type SkipHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+/// Told which session's tail was just skipped for lack of an audience and where
+/// it began, so the hub can bring it to clients that are shown again
+/// (`WsHub::tail_skipped`).
+pub type SkipHook = std::sync::Arc<dyn Fn(&str, u64) + Send + Sync>;
 
 /// True when the native backend can be re-watched idempotently: inotify uses
 /// `IN_MASK_ADD` (the re-arm re-points the watch to a new inode after a
@@ -739,17 +755,17 @@ impl Watcher {
             if !(self.audience)(path) {
                 crate::metrics::inc("watch_skip_no_audience");
                 // Jump past what we will not deliver. A visible client that is
-                // stalled holds a resync order; a hidden one is owed one when
-                // it is shown again (the hook below). Either way it repaints
-                // from HTTP history, which is paged and compressed, so nothing
-                // is lost by not tailing here.
-                ps.offset = size;
+                // stalled holds a resync order and repaints from HTTP history,
+                // which is paged and compressed; a hidden one is brought these
+                // bytes when it is shown again (the hook below). So nothing is
+                // lost by not tailing here.
+                let from = std::mem::replace(&mut ps.offset, size);
                 ps.skipped_eof = Some(size);
                 ps.skipped_fragment = false;
                 ps.tail.clear();
                 ps.broadcast = None;
                 if let Some(skipped) = self.skipped.get() {
-                    skipped(path);
+                    skipped(path, from);
                 }
                 return;
             }

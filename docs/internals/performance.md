@@ -173,8 +173,9 @@ sequential requests: six RTTs on cellular.
 insufficient on their own:
 1. frame count (staleness) and BYTES (memory): a single watcher frame can be
    megabytes, so 64 frames is not a bound;
-2. a stall latch, so an overflowed client stops advertising headroom and the
-   watcher stops reading tails nobody can accept;
+2. a latch, so an overflowed client stops advertising headroom and the watcher stops
+   reading tails nobody can accept until it has answered a ping, which proves that it
+   reads again (`Outgoing::Ask`);
 3. an unconditional 8 MiB catch-up cap: past that, growth is a repaint (Poll,
    refetch over HTTP) rather than a stream, since a tiny resync frame always fits
    the socket and would otherwise keep reopening the gate.
@@ -185,7 +186,10 @@ its sockets open while the phone is locked or the app is backgrounded, so on
 bytes alone a pocketed phone looked like an audience, and the tail plus the
 250 ms stat tick (each `stat` a proot-trapped syscall) never let the phone sleep.
 `WsHub::has_audience` counts only visible clients with headroom. A hidden client
-whose tail was skipped is owed one resync order, sent when it reports visible.
+is sent what was skipped when it reports visible (`send_tail` in
+`src/server/http/socket.rs`), up to five batches; past them it is ordered to refetch.
+Updates of a growing reply or a running tool are not even encoded while every page is
+hidden: one pocketed phone had been sent 4,597 frames, 16 MB, in half an hour.
 With no audience on any watched session the tick parks until the hub reports one
 (attach, visible, a stalled client draining), then catches up at once. With no
 list of chats on screen, discovery coalesces its hints over 1 s instead of 50 ms,
@@ -319,6 +323,12 @@ Each of these compiled, read correctly, and was wrong:
 - **Back-pressure that oscillates.** Clearing an overflowed queue to one resync
   order restores headroom, so the producer resumes instantly: 123 resyncs and the
   full +321 MiB during a 150 MiB append.
+- **Charging a client for frames it is never sent.** Live tool output was queued for
+  phones on the data saver and dropped on its way out. omp puts its own trace of a
+  script in every update, 1.1 KB for each command run, so after a thousand commands
+  each update was over the byte budget by itself: 165 orders to refetch in two minutes.
+  Such frames never enter the queue now, and the trace is taken out for everyone.
+  Pictures over 256 KiB leave the live events too: the saved result brings them.
 - **A test harness that hides the case under test.** A `websockets` client that
   never calls `recv()` still drains the TCP transport into a userspace buffer, so
   "slow consumer" measured nothing until the probe was rewritten as a raw socket
