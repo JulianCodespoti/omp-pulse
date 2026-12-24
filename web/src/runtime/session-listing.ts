@@ -532,7 +532,6 @@ export class SessionListing {
   ): void {
     const isCurrent = () => this.isSessionListingLifetimeCurrent(lifetime) && requestIsCurrent();
     let pending: OmpSessionSummary[] = [];
-    let namespace: unknown = Symbol();
     const prepare = (session: OmpSessionSummary): SessionStateEvidence => ({
       path: session.path, evidence: this.state.sessionStateEvidence(session),
     });
@@ -546,19 +545,15 @@ export class SessionListing {
     };
     for (const session of sessions) {
       if (!isCurrent()) return;
-      const nextNamespace = isJsonObject(session.sessionState) ? session.sessionState.daemonInstanceId : null;
-      // Active idle rows commit streaming output immediately. Namespace changes
-      // can invalidate the active source in imperative store subscribers. Keep
-      // those boundaries observable; only same-namespace passive rows batch.
-      if (session.path === this.chat.path || session.path === this.store.getState().sessionPath
-        || nextNamespace !== namespace) {
+      // Active idle rows commit streaming output immediately. Keep that boundary
+      // observable to imperative store subscribers; only passive rows batch.
+      if (session.path === this.chat.path || session.path === this.store.getState().sessionPath) {
         flush();
         if (!isCurrent()) return;
         this.state.reconcileSessionState(session.path, session, ingressSequence, isCurrent);
       } else {
         pending.push(session);
       }
-      namespace = nextNamespace;
     }
     flush();
   }

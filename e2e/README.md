@@ -226,7 +226,7 @@ failures.
 | `verify-branch.mjs` | browser | rewinding from the Tasks tab's timeline creates and opens the new session | no |
 | `verify-chrome.mjs` | browser | app chrome does not bury or crowd the transcript | no |
 | `verify-command-shapes.mjs` | browser | each slash command keeps its laptop shape: pickers open their tab, builtins print into a sheet, drills reveal their subcommands | scripted |
-| `verify-swap.mjs` | browser | the same change with a chat open, one Pulse runs and one in a terminal, and a message half typed: no frame without the reply, no notice about the connection | scripted |
+| `verify-swap.mjs` | browser | the same change with two chats at work and open, one Pulse runs and one in a terminal, and a message half typed: no frame without the reply, neither shown as stopped, no notice about the connection | scripted |
 | `verify-client-update.mjs` | browser | a web client published while the daemon runs: the open page keeps its chunks, hears of the new one and takes it; new pages get it; another daemon's does not count | no |
 | `verify-commands.mjs` | browser | slash commands keep their laptop shapes on the phone | no |
 | `verify-compact.mjs` | browser | `/compact` opens the style sheet; confirming Auto compacts the conversation or shows omp's reason why it cannot | scripted |

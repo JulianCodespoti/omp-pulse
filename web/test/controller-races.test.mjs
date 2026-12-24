@@ -998,7 +998,9 @@ try {
     store.getState().beginSession("/open.jsonl");
     store.getState().reconcileSessionState("/open.jsonl", { sessionState: authority(4, "running", "old") }, 4);
     store.getState().reconcileSessionState("/listed.jsonl", { sessionState: authority(1, "idle", "new") }, 5);
-    check("daemon replacement clears old open-chat turn evidence", !store.getState().agentWorking && !store.getState().sessionAuthorities["/open.jsonl"]);
+    check("a new daemon's word on another chat leaves the open one at work", store.getState().agentWorking && store.getState().sessionAuthorities["/open.jsonl"]?.turn === "running");
+    store.getState().reconcileSessionState("/open.jsonl", { sessionState: authority(1, "idle", "new") }, 5);
+    check("its first word on the open chat ends a turn that is over", !store.getState().agentWorking && store.getState().sessionAuthorities["/open.jsonl"]?.daemonInstanceId === "new");
     store.getState().reconcileSessionState("/listed.jsonl", { sessionState: authority(50, "running", "unseen-stale") }, 3);
     check("old HTTP response cannot introduce a stale daemon namespace", store.getState().sessionAuthorities["/listed.jsonl"]?.daemonInstanceId === "new");
     store.getState().reconcileSessionState("/listed.jsonl", { sessionState: authority(2, "idle", "new", 2) }, 6);

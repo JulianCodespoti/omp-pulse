@@ -200,7 +200,7 @@ function storedSendMode(): SendMode {
 
 export interface OmpSessionState {
   sessions: OmpSessionSummary[];
-  /** Accepted daemon records, fenced by daemon namespace and per-session revision. */
+  /** The newest accepted record of each chat: of the last daemon, for one the new daemon has not spoken of yet. */
   sessionAuthorities: Record<string, OmpSessionAuthority>;
   /** Legacy projections used only when no canonical record exists. */
   legacySessionTurns: Record<string, { turn: OmpTurnState; activity: OmpActivity | null; sequence: number }>;
@@ -772,11 +772,23 @@ export function createOmpStore(): OmpStoreApi {
       const authority = rawAuthority === undefined || rawAuthority === null ? null : parseSessionAuthority(rawAuthority);
       if (rawAuthority !== undefined && rawAuthority !== null && !authority) continue;
       if (authority) {
-        if (retiredDaemonIds.has(authority.daemonInstanceId)) continue;
-        const changedDaemon = daemonInstanceId !== null && daemonInstanceId !== authority.daemonInstanceId;
-        if (changedDaemon && ingressSequence < daemonIngressSequence) continue;
-        const previous = changedDaemon ? undefined : ownSessionRecord(sessionAuthorities, path);
-        if (previous && (authority.revision <= previous.revision || authority.bindingEpoch < previous.bindingEpoch)) continue;
+        // INVARIANT: a daemon's word is on one chat alone. What the last daemon said of
+        // another stands until the new one speaks of that, which it does of the open chat
+        // with the socket's bundle and of the rest with the listing. Its first word used to
+        // clear every chat: after an update with two at work it was on the other one, and
+        // the open one was shown as stopped until its own came.
+        const previous = ownSessionRecord(sessionAuthorities, path);
+        if (previous?.daemonInstanceId === authority.daemonInstanceId) {
+          if (authority.revision <= previous.revision || authority.bindingEpoch < previous.bindingEpoch) continue;
+        } else {
+          if (retiredDaemonIds.has(authority.daemonInstanceId)) continue;
+          if (daemonInstanceId !== null && daemonInstanceId !== authority.daemonInstanceId) {
+            if (ingressSequence < daemonIngressSequence) continue;
+            retiredDaemonIds.add(daemonInstanceId);
+          }
+          daemonInstanceId = authority.daemonInstanceId;
+        }
+        daemonIngressSequence = Math.max(daemonIngressSequence, ingressSequence);
         if (path === state.sessionPath && authority.owner.kind !== "ambiguous") {
           const confirmed = authority.confidence === "confirmed";
           // The registry also releases a retired source after an owner scan:
@@ -804,26 +816,14 @@ export function createOmpStore(): OmpStoreApi {
             sessionModelAuthority = authority;
           }
         }
-        if (changedDaemon && daemonInstanceId) retiredDaemonIds.add(daemonInstanceId);
-        daemonInstanceId = authority.daemonInstanceId;
-        daemonIngressSequence = Math.max(daemonIngressSequence, ingressSequence);
-        if (changedDaemon || (path === state.sessionPath && !sameSessionBinding(previous ?? null, authority))) {
+        if (path === state.sessionPath && !sameSessionBinding(previous ?? null, authority)) {
           ownerTodos = undefined;
           todoEditingSupported = undefined;
         }
         // A loop lives in one worker's memory, and a worker that dies says nothing.
-        if (changedDaemon || (path === state.sessionPath
-          && (authority.owner.kind === "none" || (previous && !sameSessionBinding(previous, authority))))) loop = null;
-        if (changedDaemon) {
-          sessionAuthorities = {};
-          legacySessionTurns = {};
-          sessions = sessions.map((row) => {
-            const { status: _status, running: _running, streaming: _streaming, now: _now, sessionState: _sessionState, capabilities: _capabilities, ...rest } = row;
-            return rest;
-          });
-          activity = undefined;
-          agentWorking = false;
-        } else if (sessionAuthorities === state.sessionAuthorities) sessionAuthorities = { ...sessionAuthorities };
+        if (path === state.sessionPath
+          && (authority.owner.kind === "none" || (previous && !sameSessionBinding(previous, authority)))) loop = null;
+        if (sessionAuthorities === state.sessionAuthorities) sessionAuthorities = { ...sessionAuthorities };
         Object.defineProperty(sessionAuthorities, path, { value: authority, enumerable: true, configurable: true, writable: true });
         const detail = authority.activity;
         // The daemon stamps since/turnStartedAt on every running activity and

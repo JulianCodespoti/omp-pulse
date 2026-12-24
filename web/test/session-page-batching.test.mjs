@@ -106,7 +106,7 @@ test('batch preserves first duplicate-row projection and own reserved-key record
  assert.equal(Object.getPrototypeOf(after.sessionAuthorities),f.w.Object.prototype);
 });
 
-test('batch keeps daemon retirement, ingress fences and active state resets sequential',t=>{
+test('batch keeps daemon retirement, ingress fences and the active state sequential',t=>{
  const f=fixture(t),s=f.store;
  s.getState().beginSession('/active');
  s.getState().setSessionPage([{path:'/active'},{path:'/passive'}],null,'scope');
@@ -115,9 +115,10 @@ test('batch keeps daemon retirement, ingress fences and active state resets sequ
   {path:'/passive',evidence:row('/passive',1,'running','two')},
   {path:'/active',evidence:row('/active',99,'running','one')},
   {path:'/active',evidence:row('/active',1,'idle','two')},
+  {path:'/active',evidence:row('/active',100,'running','one')},
   {path:'/passive',evidence:row('/passive',2,'idle','two')},
  ],11);
- assert.deepEqual(serial(results),[true,false,true,true]);
+ assert.deepEqual(serial(results),[true,true,true,false,true]);
  assert.equal(s.getState().sessionAuthorities['/active'].daemonInstanceId,'two');
  assert.equal(s.getState().agentWorking,false);assert.equal(s.getState().activity === null, true);
  assert.equal(s.getState().reconcileSessionState('/active',row('/active',1,'running','three'),10),false,'old request cannot start new daemon namespace');
@@ -126,6 +127,32 @@ test('batch keeps daemon retirement, ingress fences and active state resets sequ
  assert.equal(s.getState().reconcileSessionState('/active',row('/active',999,'running','two'),13),false);
  assert.equal(s.getState().reconcileSessionState('/active',row('/active',999,'running','one'),14),false);
  assert.equal(s.getState().sessionAuthorities['/active'].daemonInstanceId,'three');
+});
+
+test('what one daemon said of a chat stands until the next one speaks of that chat',t=>{
+ // With two chats at work, an update of the daemon showed the open one as stopped for a frame:
+ // the listing socket was back first, and the new daemon's first word there was on the other.
+ const f=fixture(t),s=f.store,turn=path=>f.selectSessionTurn(s.getState(),path);
+ const activity={source:'child',kind:'writing',observedAt:1,since:1,turnStartedAt:1,tools:2,stale:false};
+ const say=(path,revision,state,daemon,sequence)=>s.getState().reconcileSessionState(path,
+  {sessionState:authority(revision,state,daemon,{owner:{kind:'child',pid:7,processStart:9},activity:state==='running'?activity:null})},sequence);
+ s.getState().beginSession('/open');
+ s.getState().setSessionPage([{path:'/open'},{path:'/other'},{path:'/listed'}],null,'scope');
+ for(const path of ['/open','/other','/listed'])say(path,17,'running','last',1);
+ s.setState({ownerTodos:[],loop:{state:'running'}});
+ const seen=[];
+ const unsubscribe=s.subscribe(state=>seen.push([turn('/open'),turn('/listed'),state.agentWorking,state.activity?.tools,state.sessions[2].running,!!state.ownerTodos,!!state.loop]));
+ assert.equal(say('/other',3,'running','next',2),true);
+ assert.deepEqual(serial(seen),[['running','running',true,2,true,true,true]],'word on one chat takes nothing from the rest');
+ assert.equal(say('/other',99,'idle','last',3),false,'where the next daemon has spoken the last one is over');
+ assert.equal(say('/open',18,'running','last',3),true,'its last word on another chat is still the newest there');
+ assert.equal(say('/open',1,'idle','next',4),true,'the numbers of two daemons do not compare');
+ unsubscribe();
+ assert.equal(turn('/open'),'idle','a turn that ended meanwhile shows as ended with the first word on it');
+ assert.equal(s.getState().agentWorking,false);assert.equal(s.getState().activity===null,true);
+ assert.equal(s.getState().ownerTodos===undefined,true);assert.equal(s.getState().loop===null,true);
+ assert.equal(say('/open',99,'running','last',5),false);
+ assert.equal(turn('/open'),'idle');assert.equal(turn('/listed'),'running');
 });
 
 for(const storePath of ['/active','/store-active'])test(`controller batching preserves active transitions and stream commits (${storePath})`,t=>{
@@ -178,7 +205,7 @@ test('controller batching tells store subscribers of each daemon and owner chang
    row('/p7',99,'idle','one'),controlled('/active',99,'one'),row('/p8',1,'idle','two')];
   if(batch)c.listing.ingestSessionSummaries(rows,2);else for(const r of rows)c.state.reconcileSessionState(r.path,r,2);
   unsubscribe();
-  assert.deepEqual(trace.map(([daemon])=>daemon),[null,'two','two'],'the first daemon gone, then each owner of the second');
+  assert.deepEqual(trace.map(([daemon])=>daemon),['two','two'],'each owner of the second daemon, and nothing at its word on other chats');
   return serial(trace);
  }
  assert.deepEqual(run(true),run(false));

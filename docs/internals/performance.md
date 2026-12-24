@@ -934,8 +934,8 @@ array slice elements. These are deterministic work counts, not device latency.
 | 2,000-row newer-revision refresh | 8,000,000 | 8,000 | 2,001,000 | 2,001 |
 
 The last workload also reduces copied retained array elements from 4,000,000 to
-4,000. Active paths and raw daemon-namespace boundaries remain single-row updates;
-only contiguous passive notifications collapse. Each passive batch is linear in
+4,000. Active paths remain single-row updates; only contiguous passive notifications
+collapse. Each passive batch is linear in
 retained rows/records plus its input. Accumulating many immutable pages still costs
 O(total rows squared / page size); no claim of globally linear paging, browser
 paint improvement or end-to-end phone speedup is made. Dedup/cache/UI are unchanged.

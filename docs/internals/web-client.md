@@ -413,11 +413,10 @@ ownership are unchanged. See the synthetic
 
 ### Authority ingestion batching
 
-Session-page authority ingestion batches only contiguous passive rows in the same
-raw daemon namespace. The first row of each namespace run and both controller/store
-active paths keep their single-row notification boundaries. This preserves active
-idle stream commits and what store subscribers see of its owner while collapsing
-passive notifications. Single and batch routes share the same
+Session-page authority ingestion batches only contiguous passive rows. Both
+controller/store active paths keep their single-row notification boundaries. This
+preserves active idle stream commits and what store subscribers see of its owner
+while collapsing passive notifications. Single and batch routes share the same
 ordered revision/binding/retired-daemon/legacy reducer. Batch records and retained
 rows use copy-on-write; the temporary path index keeps the first duplicate
 occurrence. Evidence normalization is yielded immediately before each reducer step

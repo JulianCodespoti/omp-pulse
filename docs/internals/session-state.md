@@ -14,6 +14,13 @@ deliveries; transport generations fence retired child and desktop-link
 producers before lifecycle, receipt or notification effects. Snapshot reads do not
 consume the event watermark, so reading a terminal snapshot cannot swallow its event.
 
+A record is about one chat. In the browser, what the last daemon said of a chat stands
+until the new one speaks of that chat (`reduceSessionStates` in
+`web/src/runtime/omp-store.ts`). It does so of the open chat with each socket's bundle and of
+the others with the listing, so a turn that ended with the old daemon does not linger.
+Its first word used to clear every chat, and after an update with two at work the open one
+showed as stopped until its own word came.
+
 The optional `activeAgents` count comes from the bound child's lifecycle and
 roster or the desktop link's live roster. An idle parent with running
 subagents still appears as running; Send and Stop continue to follow the
