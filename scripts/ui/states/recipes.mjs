@@ -270,16 +270,6 @@ const INBOX_STUB = (env) => ({
     ],
   },
 });
-/** Three chats with finished work; the first made files. */
-const CHECK_STUB = (env) => ({
-  method: "GET", path: "/api/notifications",
-  body: {
-    daemonId: "daemon-capture", cursor: "c9",
-    notifications: [[PARTS, "Done. Every part type renders.", 180], [MAIN, "Retries are capped at five and the webhook test passes.", 42], [MADE, "The report is ready.", 4]].map(([title, body, minutes], i) => ({
-      daemonId: "daemon-capture", notificationId: `daemon-capture-${i + 1}`, kind: "agent_end", title, body, sessionPath: env.path(title), tag: `t${i}`, read: false, dismissed: false, toCheck: true, at: now - minutes * 60_000,
-    })),
-  },
-});
 async function openSettings(ui) {
   await openDrawer(ui);
   await ui.click("[data-testid='switcher-settings']");
@@ -984,26 +974,6 @@ export const RECIPES = [
       await ui.el(`${more}[aria-expanded='${expanded}']`);
     },
   })),
-
-  {
-    id: "to-check", group: "To check", title: "Finished work waiting",
-    setup: (env) => ({ stubs: [CHECK_STUB(env), MADE_STUB] }),
-    run: async (ui) => { await ui.click("[data-testid='tab-to-check']"); await ui.el("[data-testid='made-file']"); }
-  },
-  {
-    id: "to-check-send-back", group: "To check", title: "Sending work back",
-    setup: (env) => ({ stubs: [CHECK_STUB(env), MADE_STUB] }),
-    run: async (ui) => {
-      await ui.click("[data-testid='tab-to-check']");
-      await ui.el("[data-testid='made-file']");
-      await ui.click("[data-testid='check-send-back']");
-      await ui.el("[data-testid='check-reply-input']");
-    }
-  },
-  {
-    id: "to-check-empty", group: "To check", title: "Nothing to check",
-    run: async (ui) => { await ui.click("[data-testid='tab-to-check']"); await ui.el("[data-testid='to-check-empty']"); }
-  },
 
   // ── Sessions list ─────────────────────────────────────────────────────────
   {
