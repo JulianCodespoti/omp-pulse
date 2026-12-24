@@ -29,6 +29,10 @@ interface HistoryResponse extends JsonObject {
 export const HISTORY_PAGE = 50;
 /** A backward page showing fewer readable rows than this is "thin": see loadEarlier. */
 const EARLIER_THIN_PAGE = 4;
+/** A page wanted this soon after the last one means that the last one was used up before it could be looked at. */
+const EARLIER_AGAIN_MS = 500;
+/** What it is widened to then. More rows in one go would be felt under a finger. */
+const EARLIER_AGAIN_PAGE = 100;
 /**
  * In-memory transcript cap. The phone holds a WINDOW into the session file,
  * not the file: past this many messages the far end is evicted (reloadable
@@ -146,6 +150,8 @@ export class HistoryWindow {
   } | null = null;
   /** Entries per backward page; widens while pages come back thin (see loadEarlier). */
   private earlierLimit = HISTORY_PAGE;
+  /** The last one of them: how many entries it was asked for, and when it was there. */
+  private lastEarlier = { limit: 0, at: -Infinity };
   private historyAbort = new AbortController();
   /** Reads the transcript scroller's size; set by the chat screen (`setViewportMetrics`). */
   private viewportMetrics: (() => ViewportMetrics | null) | null = null;
@@ -172,6 +178,7 @@ export class HistoryWindow {
     this.earlierFinished = null;
     this.revealWindow = null;
     this.earlierLimit = HISTORY_PAGE;
+    this.lastEarlier = { limit: 0, at: -Infinity };
     // A fresh window opens at the live edge; the scroller reports again on mount.
     this.atBottom = true;
     this.lowerHalf = true;
@@ -302,6 +309,10 @@ export class HistoryWindow {
     this.earlierFinished = new Promise<void>((resolve) => { finish = resolve; });
     this.store.getState().setLoadingEarlier(true);
     let ok = true;
+    // A fling through a long chat asked for six pages within a tenth of a second, 9 to 25 messages each. Every one of them is a
+    // trip to the computer, and moves everything above the text.
+    const again = performance.now() - this.lastEarlier.at < EARLIER_AGAIN_MS;
+    let limit = again ? Math.max(this.earlierLimit, Math.min(EARLIER_AGAIN_PAGE, this.lastEarlier.limit * 2)) : this.earlierLimit;
     try {
       const warm = this.earlierPrefetch;
       this.earlierPrefetch = null;
@@ -309,12 +320,11 @@ export class HistoryWindow {
       const cached = warm && warm.path === sessionPath && warm.generation === gen && warm.cursor === cursor
         ? await warm.page : null;
       if (!this.chat.isCurrent(gen, sessionPath) || this.store.getState().historyCursor !== cursor) return true;
-      const page = cached ?? await this.fetchHistory(sessionPath, {
-        before: cursor, id: oldest,
-        // An explicit jump has a known destination. Do not make a 1,500-tool
-        // conversation pay a round trip for each folded row on the way there.
-        limit: this.activeRevealWindow() ? Math.min(HISTORY_MAX_PAGE, this.windowMessages) : this.earlierLimit,
-      });
+      if (cached) limit = this.earlierLimit;
+      // An explicit jump has a known destination. Do not make a 1,500-tool
+      // conversation pay a round trip for each folded row on the way there.
+      else if (this.activeRevealWindow()) limit = Math.min(HISTORY_MAX_PAGE, this.windowMessages);
+      const page = cached ?? await this.fetchHistory(sessionPath, { before: cursor, id: oldest, limit });
       if (!this.chat.isCurrent(gen, sessionPath)) return true;
       if (page.lost) return await this.seedTail();
       const before = this.store.getState().messages;
@@ -333,6 +343,7 @@ export class HistoryWindow {
       const visible = messages.slice(0, messages.length - before.length)
         .filter((m) => m.role === "user" || m.parts.some((p) => p.kind === "text" || p.kind === "async-notify") || (m.parts.length === 0 && m.text !== "")).length;
       this.earlierLimit = visible < EARLIER_THIN_PAGE ? Math.min(this.earlierLimit * 2, HISTORY_MAX_PAGE) : HISTORY_PAGE;
+      this.lastEarlier = { limit, at: performance.now() };
       this.enforceWindow(true);
       // When the initial 20-entry tail folded into a thin screenful (<12 rows,
       // e.g. tool-heavy sessions where 20 entries = 1–3 collapsed rows), save

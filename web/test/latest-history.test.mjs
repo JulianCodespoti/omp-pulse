@@ -116,6 +116,18 @@ test("however the file was paged, the chat holds no more than its window", async
   assert.equal(f.store.getState().evictedBottom, 2);
 });
 
+test("a reader who runs out of older messages at once gets more of them at a time", async (t) => {
+  let now = 1_000;
+  t.mock.method(performance, "now", () => now);
+  const f = fixture({ cap: 200, atBottom: false, held: [58, 59], last: 59 });
+  f.perPage = 5; // enough to read, so not "thin"
+  const wanted = async (after) => { now += after; await f.controller.loadEarlier(); return f.reads.at(-1).limit; };
+  assert.equal(await wanted(0), 50);
+  assert.equal(await wanted(30), 100, "the last page was used up before it could be looked at");
+  assert.equal(await wanted(30), 100, "and no more than that in one go");
+  assert.equal(await wanted(2_000), 50, "a reader who stays with a page is back to one like it");
+});
+
 test("lines the file gains before its first page is read are not the chat", () => {
   const f = fixture();
   f.store.getState().beginSession("/tmp/opening.jsonl");
