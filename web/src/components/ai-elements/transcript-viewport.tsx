@@ -9,11 +9,12 @@ import { createContext, useContext, useMemo, useState, useSyncExternalStore } fr
 import type { ComponentProps, MouseEvent, TouchEvent as ReactTouchEvent, RefObject } from "react";
 
 import { CONTROL, Press } from "@/lib/press";
+import { cn } from "@/lib/utils";
 import { prefersReducedMotion } from "@/platform/appearance";
 import { tally, telemetryOn, track } from "@/platform/telemetry";
 
 import {
-  addressOf, blockAt, blockAtAddress, draw, drawOnScreen, findAgain, layoutScale, nearerThan, offsetOf, ROW, scrollsItself, takeBearings, type Address, type Bearings, type Mark,
+  addressOf, blockAt, blockAtAddress, draw, drawOnScreen, findAgain, layoutScale, letGo, nearerThan, offsetOf, ROW, scrollsItself, takeBearings, type Address, type Bearings, type Drawn, type Mark,
 } from "./scroll-anchor";
 
 /**
@@ -29,12 +30,18 @@ import {
  *    else can: the scroll area never ends above the bottom of the view (`reach`),
  *    so the browser has no reason to clamp it.
  * 2. What moved the anchor besides that was layout: an older page, a late image,
- *    a diagram, an estimate that resolved. That much is written back, in the
- *    frame it happened in.
+ *    a diagram, an estimate that resolved. The browser is told which block the
+ *    anchor is (`keep`), and moves the scroll position along with it as part of that
+ *    layout, so the anchor does not move at all. What it leaves (Safari can't do it,
+ *    and nobody does for an element that was replaced) is written back, in the frame
+ *    it happened in.
  * 3. A following view goes on to the end. While a finger is on the glass it waits.
  *
  * Before this, five callbacks wrote the position, each guessing whether a scroll
  * event was the reader or a clamp, and two of them often wrote in the same frame.
+ * After that everything was written back, which is a layout, a write and a second
+ * layout for every page that lands: 367 times in 77 minutes of one phone's reading.
+ * Under a fling some of those were seen, as text 7 to 9 px from where the finger had it.
  * Replayed in a browser, more than half of the generated conversations had the view
  * move by itself (e2e/browser/verify-reading-position.mjs).
  */
@@ -72,6 +79,14 @@ const COAST_MS = 1_500;
 /** What folds in place. A popup menu does not change the transcript. */
 const SHOW_ALL = "[data-testid='show-all'], [data-testid='made-files-all']";
 const DISCLOSURE = `[aria-expanded]:not([aria-haspopup]), ${SHOW_ALL}`;
+/** Whether the browser can hold on to a block by itself (scroll anchoring). Safari can't. */
+const ANCHORS = globalThis.CSS?.supports?.("overflow-anchor", "auto") === true;
+/** How much better the other explanation has to be for a scroll of which the browser had no part (`listenTo`). */
+const USUALLY_HOLDS_PX = 60;
+/** On the way down to the block that it is to hold on to. */
+const KEPT = "data-kept";
+/** For the scroller: nothing beside that way is a block to hold on to. */
+const HOLDS_ONLY = "[&_[data-kept]>:not([data-kept])]:[overflow-anchor:none]";
 /** Finger travel before a drag counts as intent rather than a tap's jitter. */
 const DRAG_ESCAPE_PX = 12;
 /** Vertical travel within one drag that sets (or reverses) the reader's heading. */
@@ -298,6 +313,19 @@ class ViewportEngine {
 
   // What the last frame left behind.
   private top = 0;
+  /** The scroll position when it was last asked for. */
+  private known = 0;
+  /** How much of what it has moved since the last frame was the browser holding on to the anchor (`listenTo`). */
+  private carried = 0;
+  /** Where the anchor started in the content when the position was last asked for. */
+  private spot: { readonly node: Element; readonly at: number } | null = null;
+  /** How far the reader last scrolled in one frame, and when. */
+  private pace = 0;
+  private pacedAt = -Infinity;
+  /** The way down from the content to the anchor, as the browser was told it. */
+  private kept: readonly Element[] = [];
+  /** Rows the browser would have skipped, until they are far away. */
+  private readonly drawn: Drawn = new Map();
   private width = 0;
   private height = 0;
   private end = 0;
@@ -421,7 +449,7 @@ class ViewportEngine {
     const block = address && blockAtAddress(content, address);
     if (!block) return null;
     // Where the reader saw it last, and what their finger did since.
-    const offset = anchor.offset - (el.scrollTop - this.top) + offsetOf(block, el) - offsetOf(anchor.node, el);
+    const offset = anchor.offset - this.scrolledSince(el) + offsetOf(block, el) - offsetOf(anchor.node, el);
     return { ...address, offset, height: block.getBoundingClientRect().height, view: this.height };
   };
 
@@ -454,7 +482,7 @@ class ViewportEngine {
       return;
     }
     this.leave("place");
-    draw(block, content);
+    draw(block, content, this.drawn);
     const { height: tall } = block.getBoundingClientRect();
     const same = el.clientHeight === place.view;
     // The phone was turned meanwhile, or the keyboard is up.
@@ -482,7 +510,7 @@ class ViewportEngine {
     const painted = this.painted(target);
     this.back = null;
     this.leave("hold");
-    draw(target, this.content);
+    draw(target, this.content, this.drawn);
     this.anchorTo(target, painted, { ...options, fromTop: true, opens: false, end: null }, offsetPx);
     return this.arrival();
   };
@@ -504,6 +532,9 @@ class ViewportEngine {
     // was on the screen, and that is back in its place first, held as under any finger: rows that had just arrived at the end
     // took the text away from under it.
     const { finger } = this;
+    const el = this.scrollRef.current;
+    // How far a coasting page has come is known before its scroll event says so.
+    if (el) this.listenTo(el, "reader");
     this.finger = true;
     this.settle();
     this.finger = finger;
@@ -571,6 +602,10 @@ class ViewportEngine {
 
   private anchorTo(node: Element, offset: number, asked: Asked | null, goal = offset, height = node.getBoundingClientRect().height): void {
     if (this.content) this.anchor = { node, offset, goal, height, asked, bearings: takeBearings(node, this.content), nearer: null };
+    this.keep(node);
+    // Drawing the row it is in, just now, can have moved what the browser held on to until here.
+    const el = this.scrollRef.current;
+    if (el) this.listenTo(el, "browser");
     if (!asked) return;
     // They are looking at this now. What they were reading may go: a fold pushes away what was under it.
     this.unwatch?.();
@@ -583,8 +618,80 @@ class ViewportEngine {
     const { anchor } = this;
     if (!el) return 0;
     if (anchor?.node.isConnected) return anchor.offset + offsetOf(node, el) - offsetOf(anchor.node, el);
-    return offsetOf(node, el) + el.scrollTop - this.top;
+    return offsetOf(node, el) + this.scrolledSince(el);
   }
+
+  // ---- Who moved it --------------------------------------------------------
+
+  /**
+   * Has the browser hold on to `node`: it adds what a layout moves that by to the scroll position, before the layout is done
+   * (scroll anchoring). Left to itself it picks a block at the top edge, and whatever changed between there and the reading
+   * line still moved the text. Everything beside the way down to `node` is ruled out (HOLDS_ONLY), which leaves the one.
+   *
+   * Its row is no longer left to `content-visibility: auto`. While the browser skips a row, as it does until that is near, it
+   * finds nothing in it to hold on to but the row, and stays with that: what then changed above the text in the same row moved
+   * the text. Chromium also reports a jump that nobody sees when what it holds on to is in a row that clips its contents.
+   */
+  private keep(node: Element | null): void {
+    const { content } = this;
+    if (!ANCHORS || !content || this.kept[this.kept.length - 1] === node) return;
+    const way: Element[] = [];
+    for (let at = node; at && at !== content; at = at.parentElement) way.push(at);
+    way.reverse();
+    if (this.scrollRef.current) letGo(this.drawn, this.scrollRef.current);
+    if (node) draw(node, content, this.drawn);
+    for (const old of this.kept) if (!way.includes(old)) old.removeAttribute(KEPT);
+    for (const step of way) step.setAttribute(KEPT, "");
+    this.kept = way;
+  }
+
+  /**
+   * Asks for the scroll position, and takes note of who has moved it since it was last asked for.
+   *
+   * It only changes when a frame begins, by the reader's hand, and in a layout, by the browser holding on to the anchor. So
+   * what a scroll event finds is the reader's, and what is found once the frame is laid out is the browser's. Asking lays the
+   * page out, though: a page that landed since the last frame, or a row that is drawn now that it is near the screen, is part
+   * of what a scroll event finds. The browser's share is how far that has pushed the anchor down the content, or once in a
+   * while nothing. A finger, and a page it has thrown, goes on much as it did, which tells the two apart.
+   *
+   * Not asked right after a change to the page: with a finger down, the browser gives up what it moved in a layout between
+   * two frames when it hears how far the finger has come.
+   */
+  private listenTo(el: HTMLElement, who: "reader" | "browser"): number {
+    const at = el.scrollTop;
+    if (!ANCHORS) return at;
+    const by = at - this.known;
+    const node = this.anchor?.node;
+    const spot = node?.isConnected ? { node, at: offsetOf(node, el) + at } : null;
+    const pushed = spot && spot.node === this.spot?.node ? spot.at - this.spot.at : 0;
+    this.spot = spot;
+    this.known = at;
+    if (by === 0) return at;
+    if (who === "browser") this.carried += by;
+    else {
+      const now = performance.now();
+      const pace = now - this.pacedAt < 100 ? this.pace : 0;
+      const from = at - by;
+      // As far as the scroll area goes, which grew or shrank in the same layout.
+      const held = pushed > 0 ? Math.min(pushed, Math.max(0, el.scrollHeight - el.clientHeight - from)) : Math.max(pushed, -from);
+      const carried = Math.abs(by - held - pace) < Math.abs(by - pace) + USUALLY_HOLDS_PX ? held : 0;
+      this.carried += carried;
+      this.pace = by - carried;
+      this.pacedAt = now;
+    }
+    return at;
+  }
+
+  /** How far the reader has scrolled since the last frame. */
+  private scrolledSince(el: HTMLElement): number {
+    return this.listenTo(el, "browser") - this.top - this.carried;
+  }
+
+  private readonly onScroll = (): void => {
+    const el = this.scrollRef.current;
+    if (el) this.listenTo(el, "reader");
+    this.arm();
+  };
 
   // ---- Settling ------------------------------------------------------------
 
@@ -623,15 +730,15 @@ class ViewportEngine {
     const { content } = this;
     if (!el || !content) return;
     const height = el.clientHeight;
-    const most = el.scrollHeight - height;
-    const scrolled = el.scrollTop;
     if (height === 0) return;
+    let scrolled = this.listenTo(el, "browser");
+    const most = el.scrollHeight - height;
     // Stretched past an end by iOS, which brings the page back by itself. A write would cut that short, so there is none while
     // what is read is only where the stretch put it. An older page that lands during it is another matter: left until the
     // stretch was over, it showed its own first lines, 3,000 px from the reader's.
     if (scrolled < -1 || scrolled > most + 1) {
       const { anchor } = this;
-      if (!anchor || (anchor.node.isConnected && Math.abs(offsetOf(anchor.node, el) - anchor.offset + scrolled - this.top) < 1)) return;
+      if (!anchor || (anchor.node.isConnected && Math.abs(offsetOf(anchor.node, el) - anchor.offset + scrolled - this.carried - this.top) < 1)) return;
     }
     this.settling = true;
     this.unwatch?.();
@@ -651,12 +758,17 @@ class ViewportEngine {
     // What the reader did. A view growing taller at the very end of the scroll area is the one clamp `reach` cannot prevent.
     // The browser put it at what was the end at that moment, and the content may have grown since.
     let from = this.top;
+    const own = scrolled - this.carried;
     if (taller > 0 || turned) {
-      const ends = [this.reached - height, most].sort((a, b) => a - b);
-      from = Math.max(Math.min(from, ends[0]), Math.min(from, ends[1], scrolled));
+      const ends = [this.reached - height, most - this.carried].sort((a, b) => a - b);
+      from = Math.max(Math.min(from, ends[0]), Math.min(from, ends[1], own));
     }
-    const by = scrolled - from;
+    const by = own - from;
+    // Positions are rounded. A tenth of a pixel that nobody scrolled took a reader who had asked for the end off it again.
+    const rounded = this.carried !== 0 && Math.abs(by) < 1;
     this.drawAround(content, el, by, scale);
+    // What was drawn just now can have moved the anchor, and the browser the position with it.
+    scrolled = this.listenTo(el, "browser");
     // Up to a whole pixel, like the scroll area, but not for the last digit of a fraction.
     const end = Math.ceil((content.getBoundingClientRect().bottom - box.top) / scale + scrolled - 0.02);
     /** The view goes where it was asked to, or the screen itself has changed: the text is meant to move. */
@@ -665,8 +777,9 @@ class ViewportEngine {
     if (Math.abs(by) > 200 && !this.finger && !this.mouseDown && now > this.coastsUntil) {
       track("scroll.jump", { px: Math.round(by), shrank: Math.max(0, this.end - end), following: this.following });
     }
-    if (by !== 0) this.readerMoved(by);
+    if (by !== 0) this.readerMoved(by, rounded);
     this.goBack();
+    scrolled = this.listenTo(el, "browser");
     // Not on the page yet, it is no different from any other chat.
     const returning = this.back?.there !== undefined;
 
@@ -727,7 +840,7 @@ class ViewportEngine {
       }
     }
 
-    if (by > 0 && this.drift >= 1 && !turned && !this.following && end - height - still <= RELOCK_PX) {
+    if (by > 0 && !rounded && this.drift >= 1 && !turned && !this.following && end - height - still <= RELOCK_PX) {
       this.rejoin("scroll");
       this.resting = true;
       this.left = end - height - still;
@@ -745,7 +858,7 @@ class ViewportEngine {
     // To the bottom of the view, and no lower than it was unless the view goes there now. A phone's position is a fraction of a
     // pixel, and the area it was in used to be rounded up from that: a fling into the end moved the view by the difference,
     // which made more, and the message a reader had just sent crept up by 40 px a second.
-    this.reach(Math.max(end, moves ? bottom : Math.min(this.reached, bottom + 1)));
+    this.reach(Math.max(end, moves ? bottom : Math.min(this.reached + this.carried, bottom + 1)));
     if (moves) el.scrollTop = next;
 
     if (anchor && rect) {
@@ -755,12 +868,15 @@ class ViewportEngine {
     }
     const changed = this.relook || end !== this.end || !this.anchor;
     this.relook = false;
-    this.top = el.scrollTop;
+    this.top = this.known = el.scrollTop;
+    this.carried = 0;
     this.width = width;
     this.height = height;
     this.end = end;
     this.left = end - height - this.top;
     this.look(content, box.top + height * READING_LINE * scale, changed);
+    this.keep(this.anchor?.node ?? null);
+    this.spot = this.anchor && ANCHORS ? { node: this.anchor.node, at: offsetOf(this.anchor.node, el) + this.top } : null;
     if (!arrived) {
       this.nextFrame();
     } else {
@@ -778,7 +894,7 @@ class ViewportEngine {
     // A fling that had gone on behind another app came down 4,400 px further up on the way back, among rows that were never
     // drawn. The browser sees where it is now in the next frame, and until then the whole screen was blank. A step of less than
     // half a screen stays within what every browser draws ahead.
-    if ((moves || changed || Math.abs(by) * 2 > height) && drawOnScreen(content)) this.settle();
+    if ((moves || changed || Math.abs(by) * 2 > height) && drawOnScreen(content, this.drawn)) this.settle();
   };
 
   /** Whether the view is at the place it was to come back to: once that is on the page, and each time it changes. */
@@ -850,17 +966,18 @@ class ViewportEngine {
     if (!anchor) return;
     for (;;) {
       const shift = offsetOf(anchor.node, el) - anchor.offset + by;
-      if (Math.abs(shift) < 1 || !drawOnScreen(content, shift * scale)) return;
+      if (Math.abs(shift) < 1 || !drawOnScreen(content, this.drawn, shift * scale)) return;
     }
   }
 
   /** `by` pixels of scrolling, all of it the reader's: a drag, a fling, the wheel, a key, find-in-page. */
-  private readerMoved(by: number): void {
+  private readerMoved(by: number, rounded: boolean): void {
     if (this.anchor) {
       this.anchor.offset -= by;
       this.anchor.goal -= by;
     }
     this.left -= by;
+    if (rounded) return;
     this.drift = Math.sign(by) === Math.sign(this.drift) ? this.drift + by : by;
     // A whole pixel is not yet a move: iOS comes back from beyond the end by way of the pixel after it, and that last step up
     // took a reader who had thrown the page to the end off it again.
@@ -953,7 +1070,7 @@ class ViewportEngine {
   private refind(content: HTMLElement, anchor: Anchor): boolean {
     const found = findAgain(anchor.bearings, content);
     if (!found) return false;
-    draw(found.node, content);
+    draw(found.node, content, this.drawn);
     anchor.node = found.node;
     // Not what it is now: `settle` has to see that it got shorter.
     anchor.height = found.height;
@@ -1116,12 +1233,14 @@ class ViewportEngine {
     const el = this.scrollRef.current;
     const { content } = this;
     if (!el || !content) return;
-    this.top = el.scrollTop;
+    this.top = this.known = el.scrollTop;
+    this.carried = 0;
+    content.setAttribute(KEPT, "");
     this.listeners = new AbortController();
     const { signal } = this.listeners;
     const passive = { passive: true, signal };
     const capturing = { passive: true, capture: true, signal };
-    listen(el, "scroll", this.arm, passive);
+    listen(el, "scroll", this.onScroll, passive);
     listen(el, "wheel", this.onWheel, passive);
     listen(el, "touchstart", this.onTouchStart, capturing);
     listen(document, "keydown", this.onKeyDown, passive);
@@ -1164,7 +1283,9 @@ class ViewportEngine {
     this.unwatch?.();
     this.sight = null;
     this.halt();
+    this.keep(null);
     this.anchor = null;
+    this.spot = null;
     this.back = null;
     this.relook = false;
     this.finger = false;
@@ -1242,22 +1363,21 @@ const SCROLLER_STYLE = {
   position: "relative",
   height: "100%",
   width: "100%",
-  overflow: "auto",
+  overflowX: "hidden",
+  overflowY: "auto",
   scrollbarGutter: "stable both-edges",
-  // `settle` is the only thing that answers a layout shift, identically in every browser, and it answers at once.
-  overflowAnchor: "none",
   scrollBehavior: "auto",
 } as const;
 
 /** Out of the flow, so moving it lays out nothing and does not resize the content the viewport observes. */
-const FLOOR_STYLE = { position: "absolute", top: 0, left: 0, width: 1, height: 1, visibility: "hidden", pointerEvents: "none" } as const;
+const FLOOR_STYLE = { position: "absolute", top: 0, left: 0, width: 1, height: 1, visibility: "hidden", pointerEvents: "none", overflowAnchor: "none" } as const;
 
 /** Root div, scroller div (`scrollClassName`), content div (the props): the same three elements as use-stick-to-bottom, and the floor (`reach`). */
 export function TranscriptViewportContent({ children, scrollClassName, ...props }: TranscriptViewportContentProps) {
   const engine = useContext(EngineContext);
   if (!engine) throw new Error("TranscriptViewportContent must be used within a TranscriptViewportRoot");
   return (
-    <div ref={engine.attachScroller} style={SCROLLER_STYLE} className={scrollClassName}>
+    <div ref={engine.attachScroller} style={SCROLLER_STYLE} className={cn(HOLDS_ONLY, scrollClassName)}>
       <div {...props} ref={engine.attachContent}>
         {children}
       </div>

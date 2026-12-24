@@ -59,6 +59,11 @@ const ROOM_PX = 56;
 const UNDER_PX = 4;
 /** The inside of a fold slides this far while it opens, by design (styles.css, .fluid-collapse-inner). */
 const SLIDE_PX = 4;
+/**
+ * How far a page can be from the finger that dragged it: the 15 px a phone waits to be sure it is a drag, and one frame in
+ * which the finger's part was not to be told from the browser's.
+ */
+const DRAG_PX = 64;
 
 /**
  * The reading line: two fifths of the way down the transcript, which is the middle
@@ -150,6 +155,12 @@ export function judge(frames) {
     const c = frames[i];
     const p = frames[i - 1];
     if (p) now += Math.min(c.t - p.t, FREEZE_MS);
+
+    // Every rule below goes by how far the page is held to have gone with the finger. A phone ignores the first few pixels.
+    // A drag that moved nothing at all was the scroll of something else, a code block say.
+    if (c.drag?.[1] && c.shown && Math.abs(c.drag[0]) >= 60 && Math.abs(c.drag[0] + c.drag[1]) > DRAG_PX) {
+      report("drag", c, c.drag[0] + c.drag[1], `the finger went ${c.drag[0]} px and the page ${-c.drag[1]} px with it`, i);
+    }
 
     const touched = p && c.finger && !p.finger;
     if (touched) {

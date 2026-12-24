@@ -33,7 +33,9 @@ export const MessageContent = ({
   <div
     data-message-box
     className={cn(
-      "flex w-fit min-w-0 max-w-full flex-col gap-2 overflow-hidden",
+      // Only the bubble clips what it holds. Chromium holds the text still when something above it in the same clipped box
+      // changes size, and reports it as having jumped. The scroller keeps a reply from being wider than the screen.
+      "flex w-fit min-w-0 max-w-full flex-col gap-2 group-[.is-user]:overflow-hidden",
       // Neutral: the user's words are content, not an action, so the bubble
       // spends no accent. Right-aligned with Tern's 18px/6px tail geometry.
       // Code and paths step up one surface so they stay visible on the bubble.

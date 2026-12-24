@@ -75,19 +75,38 @@ function isDrawn(row: Element): boolean {
   return inside(row)?.checkVisibility?.({ contentVisibilityAuto: true }) ?? true;
 }
 
+/** What has been drawn by `draw`, each with the style it had. */
+export type Drawn = Map<HTMLElement, string>;
+
 /**
  * Has the row `node` is in drawn, whether or not it is near the screen. The browser draws a row once its guessed height
  * comes near. A place far down a long reply is outside the guess: the reply was never drawn, and the reader came back to
  * whatever stood after it. Returns whether there was anything to do.
  */
-export function draw(node: Element, content: Element): boolean {
+export function draw(node: Element, content: Element, drawn: Drawn): boolean {
   let changed = false;
   for (let at: Element | null = node; at && at !== content; at = at.parentElement) {
     if (!(at instanceof HTMLElement) || getComputedStyle(at).contentVisibility !== "auto") continue;
+    drawn.set(at, at.style.contentVisibility);
     at.style.contentVisibility = "visible";
     changed = true;
   }
   return changed;
+}
+
+/**
+ * Leaves what is two screens away to the browser again, which skips it. Not on the screen: `auto` begins skipped, and what
+ * is on the screen would be blank for a frame. Its height stays, because the browser remembers the one it has had.
+ */
+export function letGo(drawn: Drawn, scroller: Element): void {
+  const { top, bottom, height } = scroller.getBoundingClientRect();
+  if (height === 0) return;
+  for (const [element, was] of drawn) {
+    const box = element.getBoundingClientRect();
+    if (element.isConnected && box.bottom > top - 2 * height && box.top < bottom + 2 * height) continue;
+    element.style.contentVisibility = was;
+    drawn.delete(element);
+  }
 }
 
 // ---- The block at a line ---------------------------------------------------
@@ -147,7 +166,7 @@ function rowAt(content: Element, y: number): Element | null {
  * that turns out shorter than its guess brings up more of them. Returns whether there were any that the browser would have left
  * out of this frame.
  */
-export function drawOnScreen(content: Element, shift = 0): boolean {
+export function drawOnScreen(content: Element, drawn: Drawn, shift = 0): boolean {
   const { children } = content;
   const { top, bottom } = (content.parentElement ?? content).getBoundingClientRect();
   let changed = false;
@@ -155,7 +174,7 @@ export function drawOnScreen(content: Element, shift = 0): boolean {
     const row = children[index];
     if (row.getBoundingClientRect().top >= bottom + shift) break;
     const text = inFlow(row) && !isDrawn(row) ? inside(row) : null;
-    if (text && draw(text, content)) changed = true;
+    if (text && draw(text, content, drawn)) changed = true;
   }
   return changed;
 }
