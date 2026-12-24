@@ -9,14 +9,14 @@ Last verified: 2026-12-24
 | module | lines | purpose |
 |---|---|---|
 | `authority.rs` | 12 | Who may write each session and what it is doing: ownership detection (one writer per session file), the canonical owner, turn and activity state, turns cut off by a restart, and durable delivery recei |
-| `authority/activity.rs` | 655 | Live per-session activity: what each agent is doing RIGHT NOW. |
+| `authority/activity.rs` | 662 | Live per-session activity: what each agent is doing RIGHT NOW. |
 | `authority/command_ledger.rs` | 1309 | Durable command receipts and request-ID deduplication. |
 | `authority/guard.rs` | 809 | Foreign-owner guard for session files. |
 | `authority/interrupted.rs` | 602 | Turns the daemon's own agents never finished. |
 | `authority/lease.rs` | 146 | omp's own ownership lease, the fourth layer of [`super::guard`]. |
 | `authority/owner.rs` | 331 | Session ownership sidecar. |
 | `authority/receipt_proof.rs` | 474 | Settle `uncertain` command receipts from the session transcript. |
-| `authority/session_state.rs` | 1723 | Canonical session owner, turn, approval and activity state with revisioned projections. |
+| `authority/session_state.rs` | 1849 | Canonical session owner, turn, approval and activity state with revisioned projections. |
 | `bin/omp-pulse/main.rs` | 1728 | Daemon wiring for omp-pulse: CLI dispatch, module construction, the single event serializer (router task), supervision, serving, and graceful shutdown. |
 | `bin/omp-pulse/native_publish.rs` | 450 | Private, synchronous publication protocol for the Android archive importer. |
 | `bin/omp-pulse/plugin.rs` | 310 | `omp-pulse plugin <verb>`: manage plugin folders from the terminal. |
@@ -155,20 +155,21 @@ Last verified: 2026-12-24
 | `sessions/index/caches.rs` | 268 | Per-file memo caches for listing and reconnect projections (snippet, metadata, approval, activity, model, usage), keyed by file stamp. |
 | `sessions/index/discovery.rs` | 417 | Session discovery: watching the sessions root and its project directories, and turning file events into refresh nudges for the listing. |
 | `sessions/index/feed.rs` | 346 | What one phone holds of the listing, and the frame that brings it up to date. |
-| `sessions/index/memo.rs` | 165 | Bound session memo retention independently of scan completeness or roots. |
+| `sessions/index/memo.rs` | 169 | Bound session memo retention independently of scan completeness or roots. |
 | `sessions/index/page.rs` | 1042 | Serving a listing query: catalogue order, cursors, filters, authority projection, page selection and the serialized payload with project summaries. |
 | `sessions/index/scan.rs` | 650 | The full scan behind a refresh: the directory walk, ONE `/proc` ownership sweep, the enrichment of every row and the total-order sort. |
-| `sessions/jsonl.rs` | 525 | Pure synchronous session-file scanning: header parsing, forward/backward history reads, session listing. |
+| `sessions/jsonl.rs` | 530 | Pure synchronous session-file scanning: header parsing, forward/backward history reads, session listing. |
 | `sessions/jsonl/ask_form.rs` | 1828 | Questions out of an `ask` call's `html` form, and the form data an answer to them submits. |
 | `sessions/jsonl/ask_form/svg.rs` | 209 | SVG pictures in an `ask` form, as the typed image blocks a question carries to the phone. |
 | `sessions/jsonl/continuation.rs` | 479 | Copies omp makes of a session it cannot keep writing. |
+| `sessions/jsonl/gist.rs` | 221 | One plain line for what an agent wrote: the first sentence, without its Markdown. |
 | `sessions/jsonl/listing.rs` | 552 | Session listing: walking the sessions root, with a header memo validated by each file's (mtime, length) so a refresh only re-reads changed files. |
 | `sessions/jsonl/page.rs` | 942 | Paged history and bounded transcript-tail reads. |
 | `sessions/jsonl/refile.rs` | 669 | Per-project session directories and the startup refile that moves sessions stranded in the sessions root into their project's directory. |
 | `sessions/jsonl/resume.rs` | 186 | Whole-file folds that resume where they stopped. |
 | `sessions/jsonl/slim.rs` | 673 | What the phone is never sent: fields omp records or reports for itself. |
 | `sessions/jsonl/story.rs` | 272 | What a chat has been about: each thing the user asked and what the agent said at the end of that turn, without the work in between. |
-| `sessions/jsonl/tail.rs` | 1017 | Tail reads: the last snippet, metadata, model, turn outcome and pending `ask`, found by paging backward from the end of a session file. |
+| `sessions/jsonl/tail.rs` | 1018 | Tail reads: the last snippet, metadata, model, turn outcome and pending `ask`, found by paging backward from the end of a session file. |
 | `sessions/jsonl/tree.rs` | 1486 | The `/api/tree` branch shape: user turns, decisions and completed-answer resume targets with turn stats, in omp `/tree` order, cached by file stamp. |
 | `sessions/jsonl/turn_work.rs` | 343 | What one turn did: its tool calls and how they ended, without what they printed, read or wrote. |
 | `sessions/jsonl/turns.rs` | 448 | The user-turn index (a backward window within a byte budget) and the subagent list (a forward scan) read from a session file. |
@@ -188,7 +189,7 @@ Last verified: 2026-12-24
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1479 | Shared types for the omp-pulse daemon. |
 
-Totals: 179 module files, 101630 lines (test-only files excluded).
+Totals: 180 module files, 101994 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

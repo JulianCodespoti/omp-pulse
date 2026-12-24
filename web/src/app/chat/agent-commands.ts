@@ -94,7 +94,7 @@ export function useAgentCommands(
           try {
             await new DaemonApi(readPairingToken() ?? "").clearContext(sessionPath);
             showToast("Context cleared", "info");
-            void controller.reloadHistory();
+            void controller.reloadHistory("changed");
           } catch (error) {
             showErrorToast(error);
           }

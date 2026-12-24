@@ -132,6 +132,10 @@ export interface OmpActivity {
   turnStartedAt: number;
   tools: number;
   title?: string;
+  /** What the agent last said that it does, in its own words. Outlasts the call it came with. */
+  step?: string;
+  /** The task it is on, if it noted down a list in this turn: the `at`th of `total`. */
+  todo?: { text: string; at: number; total: number };
 }
 
 /**
@@ -159,6 +163,9 @@ export function parseOmpActivity(raw: unknown): OmpActivity | null {
     tool: typeof raw.tool === "string" ? raw.tool : undefined,
     label: typeof raw.label === "string" ? raw.label : undefined,
     title: typeof raw.title === "string" ? raw.title : undefined,
+    step: typeof raw.step === "string" ? raw.step : undefined,
+    todo: isJsonObject(raw.todo) && typeof raw.todo.text === "string" && Number.isInteger(raw.todo.at) && Number.isInteger(raw.todo.total)
+      ? raw.todo as unknown as OmpActivity["todo"] : undefined,
   };
 }
 
@@ -225,7 +232,7 @@ export interface OmpSessionSummary extends JsonObject {
   lastTurnOutcome?: "completed" | "failed" | string;
   capabilities?: OmpSessionCapabilities;
   /** Last entry preview the daemon attaches to every listing row (src/sessions/index.rs). */
-  snippet?: { role?: string; text?: string } | null;
+  snippet?: { role?: string; text?: string; /** An agent's words as one plain sentence (src/sessions/jsonl/gist.rs). */ gist?: string } | null;
   messageCount?: number;
   /** Exact context percent; only daemon-hosted live children report it. */
   ctxPercent?: number;

@@ -191,11 +191,10 @@ impl SessionState {
             "tools": activity.get("tools").and_then(Value::as_u64).unwrap_or(0),
             "title": activity.get("title").and_then(Value::as_str).unwrap_or(""),
         });
-        if let Some(value) = activity.get("tool") {
-            now["tool"] = value.clone();
-        }
-        if let Some(value) = activity.get("label") {
-            now["label"] = value.clone();
+        for key in ["tool", "label", "step", "todo"] {
+            if let Some(value) = activity.get(key) {
+                now[key] = value.clone();
+            }
         }
         now
     }
@@ -939,6 +938,9 @@ fn reduce_state(state: &mut SessionState, source: &SourceIdentity, event: &Value
             update_activity(state, source, "tool", label.as_deref(), at);
             if let Some(activity) = state.activity.as_mut() {
                 activity["tool"] = event.get("toolName").cloned().unwrap_or(Value::Null);
+                if let Some(step) = crate::authority::activity::intent(event) {
+                    activity["step"] = json!(step);
+                }
             }
         }
         "tool_execution_end" => {
@@ -946,6 +948,25 @@ fn reduce_state(state: &mut SessionState, source: &SourceIdentity, event: &Value
             if let Some(activity) = state.activity.as_mut() {
                 activity["tools"] =
                     json!(activity.get("tools").and_then(Value::as_u64).unwrap_or(0) + 1);
+            }
+            if event.get("toolName").and_then(Value::as_str) == Some("todo") {
+                take_todo(state, event.pointer("/result/details/phases"));
+            }
+        }
+        // omp's own frame for `/todo`, and the one of Pulse's desktop link.
+        "todo_updated" => take_todo(state, event.get("phases")),
+        "todo_update" => take_todo(state, event.get("todoPhases")),
+        // The newest of what the agent says and what it says about a call. A command
+        // on its own tells nobody what it is for, and was replaced within 3 s two
+        // times in five (4 days of chats, 2026-12-24).
+        "message_end" => {
+            if event.pointer("/message/role").and_then(Value::as_str) == Some("assistant")
+                && let Some(activity) = state.activity.as_mut()
+                && let Some(text) =
+                    crate::sessions::jsonl::extract_message_text(event.pointer("/message/content"))
+                && let Some(step) = crate::sessions::jsonl::gist(&text)
+            {
+                activity["step"] = json!(step);
             }
         }
         "message_update" => {
@@ -1026,7 +1047,49 @@ fn update_activity(
     if let Some(label) = label.filter(|label| !label.is_empty()) {
         activity["label"] = json!(label);
     }
+    // These last longer than the call that they came with.
+    for key in ["step", "todo"] {
+        if let Some(value) = previous.and_then(|v| v.get(key)) {
+            activity[key] = value.clone();
+        }
+    }
     state.activity = Some(activity);
+}
+
+/// The task that the agent is on, and which of how many it is. Only what it noted down
+/// in this turn: a list from an earlier one is often finished work nobody ticked off.
+fn take_todo(state: &mut SessionState, phases: Option<&Value>) {
+    let (Some(activity), Some(phases)) =
+        (state.activity.as_mut(), phases.and_then(Value::as_array))
+    else {
+        return;
+    };
+    let status = |task: &Value| {
+        task.get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    let tasks: Vec<&Value> = phases
+        .iter()
+        .filter_map(|phase| phase.get("tasks").and_then(Value::as_array))
+        .flatten()
+        .collect();
+    let current = tasks
+        .iter()
+        .find(|task| status(task) == "in_progress")
+        .and_then(|task| task.get("content").and_then(Value::as_str))
+        .and_then(crate::sessions::jsonl::gist);
+    // As the phone counts them (`todoProgress`): an abandoned task is closed too.
+    let done = tasks
+        .iter()
+        .filter(|task| matches!(status(task).as_str(), "completed" | "done" | "abandoned"))
+        .count();
+    if let Some(text) = current {
+        activity["todo"] = json!({"text": text, "at": done + 1, "total": tasks.len()});
+    } else if let Some(activity) = activity.as_object_mut() {
+        activity.remove("todo");
+    }
 }
 
 pub fn now_ms() -> u64 {
@@ -1268,6 +1331,69 @@ mod tests {
             &json!({"type":"agent_start"})
         ));
         assert_eq!(registry.current("s").unwrap().turn, Turn::Running);
+    }
+
+    #[test]
+    fn a_running_turn_says_what_it_is_on_until_it_says_something_else() {
+        let registry = SessionStateRegistry::default();
+        let identity = source(1, 7);
+        let mut sequence = 0;
+        let mut now = |event: Value| {
+            sequence += 1;
+            let identity = identity.clone();
+            let stamp = SourceStamp { identity, sequence };
+            registry.observe_event("s", &stamp, &event);
+            registry.current("s").unwrap().legacy_now()
+        };
+        let says = |text: &str| {
+            let content = json!([{"type": "text", "text": text}, {"type": "toolCall"}]);
+            json!({"type": "message_end", "message": {"role": "assistant", "content": content}})
+        };
+        let runs = |command: &str, intent: &str| json!({"type": "tool_execution_start", "toolName": "bash", "intent": intent, "args": {"command": command}});
+        let plans = |tasks: &[(&str, &str)]| {
+            let task =
+                |(status, content): &(&str, &str)| json!({"status": status, "content": content});
+            let tasks: Vec<Value> = tasks.iter().map(task).collect();
+            json!({"type": "tool_execution_end", "toolName": "todo", "result": {"details": {"phases": [{"tasks": tasks}]}}})
+        };
+
+        assert_eq!(now(json!({"type": "agent_start"}))["step"], Value::Null);
+        assert_eq!(
+            now(runs("ls -la", ""))["step"],
+            Value::Null,
+            "a command says nothing"
+        );
+        now(says("**I'll run the checkout tests.** Then the rest."));
+        assert_eq!(
+            now(runs("npm test", ""))["step"],
+            "I'll run the checkout tests."
+        );
+        let thinking = now(json!({"type": "tool_execution_end", "toolName": "bash"}));
+        assert_eq!(thinking["step"], "I'll run the checkout tests.");
+        assert_eq!(
+            now(runs("npm test", "Running them again"))["step"],
+            "Running them again"
+        );
+        let asked = json!({"type": "message_end", "message": {"role": "user", "content": "Hurry"}});
+        assert_eq!(now(asked)["step"], "Running them again");
+
+        let planned = now(plans(&[
+            ("completed", "a"),
+            ("abandoned", "b"),
+            ("in_progress", "Fix `cart.ts`"),
+            ("pending", "d"),
+        ]));
+        assert_eq!(
+            planned["todo"],
+            json!({"text": "Fix cart.ts", "at": 3, "total": 4})
+        );
+        assert_eq!(now(runs("npm test", ""))["todo"], planned["todo"]);
+        assert_eq!(now(plans(&[("completed", "a")]))["todo"], Value::Null);
+        now(plans(&[("in_progress", "Ship it")]));
+
+        now(json!({"type": "agent_end"}));
+        let next = now(json!({"type": "agent_start"}));
+        assert_eq!((&next["step"], &next["todo"]), (&Value::Null, &Value::Null));
     }
 
     #[test]

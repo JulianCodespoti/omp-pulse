@@ -364,6 +364,24 @@ still is listed at the top of `web/test/support/replay/replay.mjs`, by what a re
 
 ## The session listing
 
+### The line under a title
+
+`sessionLine` (`web/src/app/session-line.ts`) decides what a row says under its title, and
+that most rows say nothing. A chat that waits says its question. A working one says the task
+it is on, if its agent noted down a list in this turn, else what the agent last said that it
+does (`now.todo` and `now.step`, see [session-state.md](session-state.md)), and never a
+command. A finished one that nobody has opened says the first sentence of its reply: the
+daemon sends that as `snippet.gist` (`src/sessions/jsonl/gist.rs`), without Markdown, and with
+the headline of a reply that is JSON. A turn that was cut short says so instead, because its
+last words come from the middle of the work and would read as a result. Opening the chat
+takes the line away. `sessionLine: false` in the appearance settings leaves the states and
+takes out everything that was said. The watch card says the same of a working chat.
+
+Raw steps would change every few seconds: over four days of real chats, 39% of the current
+tool calls lasted under 3 s. In this order the line changed less than half as often.
+`e2e/browser/verify-chat-list-lines.mjs` proves it with real agents, and
+`scripts/telemetry/report.mjs` counts the quick looks that it is there to save.
+
 ### Weekly project filters
 
 `GET /api/sessions` returns global `projects` metadata: the top three exact working

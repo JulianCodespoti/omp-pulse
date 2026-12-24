@@ -23,17 +23,17 @@ export function spokenDuration(ms: number): string | null {
 }
 
 /**
- * The wall clock, re-read every second while `active` and the page is
+ * The wall clock, re-read every second (or `every` ms) while `active` and the page is
  * visible. Re-reading rather than counting ticks: a backgrounded WebView
  * throttles timers, and a counted clock drifts. A hidden page arms no timer;
  * showing it re-reads at once.
  */
-export function useNow(active: boolean): number {
+export function useNow(active: boolean, every = 1000): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!active) return;
     setNow(Date.now());
-    return startVisibleInterval(() => setNow(Date.now()), 1000, { tickOnShow: true });
-  }, [active]);
+    return startVisibleInterval(() => setNow(Date.now()), every, { tickOnShow: true });
+  }, [active, every]);
   return now;
 }

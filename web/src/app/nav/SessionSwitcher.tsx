@@ -861,7 +861,6 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                           awaiting={awaiting}
                           selected={session.path === currentPath}
                           pinned={section.label !== "Pinned" && pinnedSet.has(session.path)}
-                          showProject={false}
                           ambiguousTitle={dupTitles.has(sessionTitle(session))}
                           highlight={searching ? trimmedQuery : undefined}
                           raised={actionTarget?.session.path === session.path}

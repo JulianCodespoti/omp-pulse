@@ -43,7 +43,7 @@ test('a watched chat follows its agent from working to a question to done', asyn
   await f.rows([row('/a', { status: 'streaming', now: { state: 'tool', tool: 'Bash', label: 'cargo test', since: Date.now(), turnStartedAt: Date.now() - 65_000, tools: 3 }, snippet: { role: 'assistant', text: 'Building **the** report' } }), row('/b')]);
   await f.show('/b');
   assert.equal(card().dataset.tone, 'running');
-  assert.match(status(), /^Bash · cargo test · 1:0\d$/);
+  assert.match(status(), /^Running a command · 1:0\d$/);
   assert.equal(w.document.querySelector('[data-testid="watch-words"]').textContent, 'Building the report');
 
   await f.rows([row('/a', { status: 'waiting', pendingAsk: { question: 'Ship it?' } }), row('/b')]);

@@ -93,6 +93,19 @@ test("friction: a model searched for and not chosen, a chat opened again at once
   assert.equal(found.find((p) => /again within/.test(p.title)).times, 1);
 });
 
+test("only a hand on the screen asks for a reload by hand", () => {
+  assert.deepEqual(titles([phone(1, "sync", { why: "manual", skipped: "hidden" }), phone(2, "sync", { why: "changed", result: "done" })]), []);
+  assert.deepEqual(titles([phone(1, "sync", { why: "manual", result: "done" })]), ["Asked for a reload by hand"]);
+});
+
+test("a quick check on a chat at work is told from reading one and from a wrong tap", () => {
+  const turn = [daemon(0, "omp", { event: "agent_start" }), daemon(100, "omp", { event: "agent_end" })];
+  const look = (from, to) => [phone(from, "open"), phone(to, "close")];
+  const hidden = [phone(60, "open"), phone(64, "shown", { shown: false }), phone(80, "shown", { shown: true }), phone(99, "close")];
+  const rows = [...turn, ...look(1, 5), ...look(10, 40), ...look(50, 51), ...hidden, ...look(120, 124)].sort((a, b) => a.t - b.t);
+  assert.deepEqual(analyse(rows).looks, { all: 5, atWork: 4, quick: 2 });
+});
+
 test("a time can be a span or a date", () => {
   assert.equal(parseSince("90m", T), T - 90 * 60_000);
   assert.equal(parseSince("2026-12-22T09:00:00Z", 0), T);

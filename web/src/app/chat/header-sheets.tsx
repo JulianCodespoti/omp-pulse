@@ -37,7 +37,7 @@ export function useHeaderSheets(
           busy={busy}
           onCompact={() => openCompact()}
           onShake={() => void runCompaction({ style: "shake", shake: "elide" }, () => undefined)}
-          onCleared={() => void controller.reloadHistory()}
+          onCleared={() => void controller.reloadHistory("changed")}
           onJumpToEntry={handleJump}
         />
       </LazyMount>

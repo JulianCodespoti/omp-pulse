@@ -63,9 +63,22 @@ export function laptopOpenedText(opened: LaptopOpened): string {
 export function activityText(session: OmpSessionSummary): string {
   const now = session.now;
   if (!now) return "Working…";
+  if (now.step) return now.step;
   if (now.state === "thinking") return "Thinking…";
   if (now.state === "writing") return "Writing…";
-  return [now.tool || "Tool", now.label].filter(Boolean).join(" · ");
+  // A long path comes without its end, which holds the name.
+  const file = now.label && !now.label.endsWith("…") ? lastPathSegment(now.label, "") : "";
+  const tool = now.tool?.toLowerCase();
+  if (tool === "read") return `Reading ${file || "a file"}`;
+  if (tool === "edit" || tool === "write") return `Editing ${file || "a file"}`;
+  return tool === "bash" ? "Running a command" : "Working…";
+}
+
+/** How long a turn has run, as short as the "6m" that the rows beside it say: "<1m", "12m", "1h 35m". */
+export function runningTime(since: number, now: number): string {
+  const minutes = Math.floor((now - since) / 60_000);
+  if (minutes < 1) return "<1m";
+  return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
 /**
