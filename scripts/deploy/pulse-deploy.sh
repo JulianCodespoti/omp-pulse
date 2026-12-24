@@ -108,10 +108,10 @@ point() {
 # Serve client $1 from the running daemon, and see that it does.
 show_client() {
   point "for-$LIVE_DAEMON" "$1"
-  local _
-  for _ in $(seq 100); do
+  local asked=0 until=$((SECONDS + 6))
+  while [ "$SECONDS" -lt "$until" ]; do
     read_live && [ "$LIVE_CLIENT" = "$1" ] && return
-    sleep 0.05
+    pulse_pause $((asked += 1))
   done
   fail "the daemon does not serve web client $1, though $CLIENTS/for-$LIVE_DAEMON names it. Its state directory may be another one (OMP_PULSE_STATE_DIR), or it could not watch this one (see its log); a restart serves it."
 }

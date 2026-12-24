@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[4]
 FIXTURES = Path(__file__).resolve().parent
 SOURCE = ROOT / 'mobile/android/app/src/main/java/com/omppulse/app/NativeOutbox.java'
 VALIDATOR = SOURCE.with_name('NativeReceiptValidator.java')
+LOOKUPS = SOURCE.with_name('ReceiptLookups.java')
 
 
 def block(text: str, anchor: str) -> str:
@@ -174,6 +175,7 @@ ANCHORS = [
     '    private static long utf8Length(',
     '    private static void digestField(',
     '    private static long decodedLength(',
+    '    private static void drain(',
     '    private static boolean versionCurrentlyVerified(',
     '    private static void deliver(',
     '    private static JSONObject postCommand(',
@@ -242,7 +244,7 @@ def run(output: Path, source_path: Path, mutations: bool) -> None:
     fixture = fixture.replace('// EXACT_BRIDGE_EXECUTE', bridge_execute)
     fixture_path = output / 'NativeReceiptIntegration.java'; fixture_path.write_text(fixture)
     classes = output / 'integration-classes'; classes.mkdir(exist_ok=True)
-    compile_args=['java','com.sun.tools.javac.Main','-Xlint:all','-Werror','-d',str(classes),str(VALIDATOR),str(fixture_path),*[str(p) for p in sorted((FIXTURES/'integration/org').rglob('*.java'))]]
+    compile_args=['java','com.sun.tools.javac.Main','-Xlint:all','-Werror','-d',str(classes),str(VALIDATOR),str(LOOKUPS),str(fixture_path),*[str(p) for p in sorted((FIXTURES/'integration/org').rglob('*.java'))]]
     subprocess.run(compile_args,check=True,timeout=30)
     subprocess.run(['java','-cp',str(classes),'com.omppulse.app.NativeOutbox'],check=True,timeout=30)
     sql_checks=migration_proof(source,output)
@@ -254,6 +256,8 @@ def run(output: Path, source_path: Path, mutations: bool) -> None:
             ('target-wakes-delivery','if (applied != null) reportTerminalNotification(context, expected.namespace,','wake(); if (applied != null) reportTerminalNotification(context, expected.namespace,'),
             ('receipt-revision-not-advanced','values.put("receipt_revision", current.revision + 1);','values.put("receipt_revision", current.revision);'),
             ('status-count-cap-removed','STATUS_KEYS.size() >= MAX_ROWS','false'),
+            ('answers-not-counted','LOOKUPS.answered(sessionPath, SystemClock.elapsedRealtime());',''),
+            ('skipped-follow-up-dropped','NativeOutboxJob.schedule(context, wait);','logs++;'),
             ('http-cache-enabled','connection.setUseCaches(false);','connection.setUseCaches(true);'),
             ('saved-evidence-routing-guard-removed','&& intent.receipt == null && intent.binding == null',''),
         ]
@@ -261,7 +265,7 @@ def run(output: Path, source_path: Path, mutations: bool) -> None:
             assert good in fixture, name
             mutant=output / ('mutation-'+name); mutant.mkdir(exist_ok=True)
             mutant_file=mutant/'NativeReceiptIntegration.java'; mutant_file.write_text(fixture.replace(good,bad))
-            subprocess.run(['java','com.sun.tools.javac.Main','-Xlint:all','-Werror','-d',str(mutant),str(VALIDATOR),str(mutant_file),*[str(p) for p in sorted((FIXTURES/'integration/org').rglob('*.java'))]],check=True,timeout=30,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+            subprocess.run(['java','com.sun.tools.javac.Main','-Xlint:all','-Werror','-d',str(mutant),str(VALIDATOR),str(LOOKUPS),str(mutant_file),*[str(p) for p in sorted((FIXTURES/'integration/org').rglob('*.java'))]],check=True,timeout=30,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
             result=subprocess.run(['java','-cp',str(mutant),'com.omppulse.app.NativeOutbox'],timeout=30,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
             (mutant/'result.txt').write_text(result.stdout)
             assert result.returncode != 0 and 'AssertionError' in result.stdout, name + ' was not detected'

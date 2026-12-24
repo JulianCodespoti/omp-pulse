@@ -21,7 +21,7 @@ Last verified: 2026-12-24
 | `bin/omp-pulse/native_publish.rs` | 450 | Private, synchronous publication protocol for the Android archive importer. |
 | `bin/omp-pulse/plugin.rs` | 310 | `omp-pulse plugin <verb>`: manage plugin folders from the terminal. |
 | `bin/omp-pulse/setup.rs` | 621 | `omp-pulse setup`, `pair` and `service`: the commands that get Pulse running on this computer and a phone connected to it. |
-| `cli.rs` | 746 | Command-line interface. |
+| `cli.rs` | 780 | Command-line interface. |
 | `doctor.rs` | 1067 | `omp_pulse doctor` — self-test of the daemon chain, portable across platforms. |
 | `lib.rs` | 41 | The omp-pulse daemon as a library. |
 | `metrics.rs` | 93 | Process-lifetime diagnostic counters and timings for the live-sync paths. |
@@ -190,7 +190,7 @@ Last verified: 2026-12-24
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1491 | Shared types for the omp-pulse daemon. |
 
-Totals: 181 module files, 102262 lines (test-only files excluded).
+Totals: 181 module files, 102296 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

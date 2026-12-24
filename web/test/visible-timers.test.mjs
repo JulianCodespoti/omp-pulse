@@ -421,29 +421,69 @@ test('failed push refresh on an idle supporting APK retains its fallback until s
   assert.equal(f.f.queue.getSnapshot()[0].state, 'dispatching');
 });
 
-test('on Android a message at work wakes its sender for news, and one that may not have arrived every second', async (t) => {
+test('on Android a message at work wakes its sender for news, and one that may not have arrived often at first', async (t) => {
   const f = fixture(t, { native: true }), { c } = f.controller();
   delete c.sends.reconcileReceipts;
-  let wakes = 0;
-  c.sends.flushQueue = async () => { wakes++; };
+  delete c.sends.flushQueue;
+  const wakes = () => f.w.nativeCalls.filter((call) => call.op === 'wake').splice(before);
+  let before = 0;
   c.sends.namespace = 'cred-synthetic';
   f.f.queue.setOfflineQueueNamespace('cred-synthetic');
   c.socket.startLivenessProbe(); c.upkeep.startOfflineTicker();
-  const holds = async (state) => { f.w.nativeRows = [row(state)]; f.push(); await f.settle(); wakes = 0; };
+  const holds = async (state, age = 60_000) => {
+    f.w.nativeRows = [{ ...row(state), updatedAt: Date.now() - age }]; f.push(); await f.settle();
+    before = 0; before = wakes().length;
+  };
   const seconds = (n) => { for (let i = 0; i < n; i++) for (const { fn, ms } of [...f.intervals.values()]) if (ms === 1000) fn(); };
   await holds('running');
   seconds(60);
-  assert.equal(wakes, 2, 'each wake is a round trip to the computer and a scheduled job');
-  await holds('dispatching');
+  assert.equal(wakes().length, 2, 'each wake is a round trip to the computer and a scheduled job');
+  assert.deepEqual(Array.from(wakes()[0].commandIds), ['c1'], 'the sender is told which message there is doubt about');
+  await holds('dispatching', 0);
   seconds(10);
-  assert.equal(wakes, 10);
+  assert.equal(wakes().length, 10);
+  await holds('dispatching');
+  seconds(60);
+  assert.equal(wakes().length, 12, 'a long upload is not asked after every second');
+  await holds('saved');
+  seconds(10);
+  assert.deepEqual(Array.from(wakes(), (call) => call.commandIds.length), [0, 0], 'the sender tries again, and asks about nothing else');
+  f.w.nativeRows = [{ ...row('saved'), editToken: 'edit' }]; f.push(); await f.settle();
+  before = 0; before = wakes().length;
+  seconds(10);
+  assert.equal(wakes().length, 0, 'a message taken back for editing is not to be sent');
   await holds('running');
   c.events.handleEventFrame({ type: 'event', event: { type: 'agent_end' } }, c.chat.generation, '/synthetic/a');
   seconds(5);
-  assert.equal(wakes, 3, 'the outcome is written down up to a second after the end');
+  assert.equal(wakes().length, 3, 'the outcome is written down up to a second after the end');
   await holds('completed');
   seconds(60);
-  assert.equal(wakes, 0);
+  assert.equal(wakes().length, 0);
+});
+
+test('on Android sending a message or opening its chat asks the sender once', async (t) => {
+  const f = fixture(t, { native: true }), { c } = f.controller();
+  delete c.sends.reconcileReceipts; delete c.sends.flushQueue;
+  c.sends.namespace = 'cred-synthetic';
+  f.f.queue.setOfflineQueueNamespace('cred-synthetic'); await f.settle();
+  const wakes = () => f.w.nativeCalls.filter((call) => call.op === 'wake').length;
+  const sending = c.sends.sendPrompt('hello');
+  await nextTask();
+  for (const pending of f.w.nativeReplies) if (pending.call.op === 'list') pending.value = [];
+  while (!f.w.nativeCalls.some((call) => call.op === 'enqueue')) { for (const pending of [...f.w.nativeReplies]) f.reply(pending); await nextTask(); }
+  f.w.nativeRows = [row('saved')];
+  f.w.nativeReplies.find((pending) => pending.call.op === 'enqueue').value = row('saved');
+  await f.settle(); await sending;
+  assert.equal(wakes(), 0, 'saving it wakes the sender');
+
+  f.w.nativeRows = [row('running')]; f.push(); await f.settle();
+  void c.sends.reconcileReceipts('/synthetic/a'); c.sends.reconcileOpened('/synthetic/a'); await f.settle();
+  assert.equal(wakes(), 1, 'the connection and the first page of one opening ask once');
+  c.chat.generation++;
+  c.sends.reconcileOpened('/synthetic/a'); await f.settle();
+  assert.equal(wakes(), 2);
+  await Promise.all([c.sends.flushQueue(), f.settle()]);
+  assert.equal(wakes(), 2, 'with nothing to send the sender is left alone');
 });
 
 test('an old APK keeps 1 s pending / 5 s idle polling until capability is confirmed', async (t) => {

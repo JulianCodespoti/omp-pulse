@@ -6,7 +6,6 @@ import type { HistoryRecovery } from "./history-recovery";
 import { getLinkState, subscribeLink } from "./link-state";
 import type { ListingSocket } from "./listing-socket";
 import type { LiveReply } from "./live-reply";
-import { usesNativeOutbox } from "./native-outbox";
 import type { OmpStoreApi } from "./omp-store";
 import type { OpenChat } from "./open-chat";
 import type { OwnerState } from "./owner-state";
@@ -101,8 +100,8 @@ export class ConnectionUpkeep {
     this.socket.syncOffline();
     this.live.flushHiddenStreamNow();
     void this.sends.flushQueue();
-    // Turns of other chats can have ended since. On Android the line above asks.
-    if (!usesNativeOutbox()) void this.sends.reconcileReceipts();
+    // Turns of other chats can have ended since.
+    void this.sends.reconcileReceipts();
     // Focus alone also comes here, with the socket still up.
     if (this.listing.listingOwed || !this.feed.isSessionsSocketOpen()) void this.listing.refreshSessions();
 

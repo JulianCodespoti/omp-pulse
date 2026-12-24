@@ -1060,6 +1060,20 @@ export function pendingAll(namespace?: string): QueuedPrompt[] {
     ? cachedEntries.filter((entry) => !isTerminal(entry.state))
     : [];
 }
+/** Whether a message still has to leave this phone. One taken back for editing does not. */
+export function hasUnsent(namespace?: string): boolean {
+  return pendingAll(namespace).some((entry) => entry.state === "saved" && !entry.editToken);
+}
+/**
+ * Have Android's own sender send what is saved, and ask the computer again how
+ * the messages in `commandIds` stand: those there is news of, or doubt about.
+ * Every wake used to ask about every unfinished message of every chat, twice.
+ */
+export async function wakeNativeSender(commandIds: readonly string[], namespace?: string): Promise<void> {
+  const scope = scopeOf(namespace);
+  await nativeOutboxRequest("wake", scope, { commandIds });
+  await refreshNativeSnapshot(scope);
+}
 export function queuedCount(sessionPath?: string, namespace?: string): number {
   return sessionPath
     ? pending(sessionPath, namespace).length
@@ -1102,8 +1116,7 @@ export async function update(
   if (usesNativeOutbox()) {
     // Only the native owner reconciles receipts; a delayed WebView observation
     // must not overwrite a newer worker result.
-    await nativeOutboxRequest("wake", scope);
-    await refreshNativeSnapshot(scope);
+    await wakeNativeSender([commandId], scope);
     return nativeOutboxRequest<QueuedPrompt | null>("get", scope, { commandId });
   }
   await ensureHydrated(scope);
@@ -1162,8 +1175,7 @@ export async function retryNativeIntent(
   const current = await getQueued(expected.commandId, namespace);
   if (!isCurrent() || !current || !sameQueuedIntent(current, expected)
     || current.state !== expected.state || current.updatedAt !== expected.updatedAt || current.editToken) return null;
-  await nativeOutboxRequest("wake", namespace);
-  await refreshNativeSnapshot(namespace);
+  await wakeNativeSender([expected.commandId], namespace);
   if (!isCurrent()) return null;
   const updated = getSnapshot(namespace).find(entry => sameQueuedIntent(entry, expected));
   return updated?.receipt ?? null;
@@ -1468,8 +1480,10 @@ export async function flush(
 ): Promise<void> {
   const scope = scopeOf(options.namespace);
   if (usesNativeOutbox()) {
-    await nativeOutboxRequest("wake", scope);
+    // With nothing left to send, a wake only had the sender ask again about
+    // every message that is already with an agent.
     await refreshNativeSnapshot(scope);
+    if (hasUnsent(scope)) await wakeNativeSender([], scope);
     return;
   }
   const queueCurrent = captureQueueScope(scope);

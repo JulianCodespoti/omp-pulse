@@ -132,7 +132,7 @@ export class OmpSessionController {
     this.store = store;
     setTelemetryStore(store);
     const origin = baseUrl.replace(/\/$/, "");
-    setLinkOrigin(origin);
+    setLinkOrigin(origin, token);
     const namespace = offlineQueueNamespaceForCredential(token);
     const cacheNamespace = this.cacheNamespace = namespace;
     const inboxApi = new DaemonApi(token, origin);
