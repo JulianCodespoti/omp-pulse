@@ -71,6 +71,17 @@ export interface OmpLocalBridge {
   connectLaptop(link: string): string;
   /** Switch to a saved computer (restarts onto it). JSON `{"ok":…}`. */
   useComputer(url: string): string;
+  /** As {@link useComputer}, onto one of that computer's chats. JSON `{"ok":…}`. */
+  openChatOn(url: string, sessionPath: string): string;
+  /**
+   * The newest chats of the paired computers that this page is not from: JSON
+   * `{revision, computers}` (web/src/app/nav/other-chats.ts), or "" when `known` is still the
+   * revision. Asking starts a background read when the last one is old enough, and never waits
+   * for it: a page asks again while it shows them.
+   */
+  otherChats(known: string): string;
+  /** What the reader has seen of this page's chats, for the list on another computer: JSON of session path to marker. */
+  keepSeen(markers: string): void;
   /** Forget a saved computer. */
   forgetComputer(url: string): void;
   /**
@@ -199,6 +210,11 @@ export function connectLaptop(bridge: OmpLocalBridge, link: string): string | nu
 /** Switches to a saved computer. Returns the refusal wording, else null. */
 export function switchComputer(bridge: OmpLocalBridge, url: string): string | null {
   return refusalOf(bridge.useComputer(url), "Couldn\u2019t switch to that computer.");
+}
+
+/** Opens a chat of another saved computer. Returns the refusal wording, else null. */
+export function openChatOnComputer(bridge: OmpLocalBridge, url: string, sessionPath: string): string | null {
+  return refusalOf(bridge.openChatOn(url, sessionPath), "Couldn\u2019t open that chat.");
 }
 
 /**

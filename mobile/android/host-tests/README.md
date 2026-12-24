@@ -20,6 +20,7 @@ default gate (`scripts/ci.sh`) runs every harness.
 | `native-outbox-changes/` | per-WebView outbox change-channel ownership and coalescing |
 | `phone-stop/` | stopping phone mode: explicit unset persists even in baked builds, credentials survive, no listener or token write while unset, and real subprocesses mimicking proot (SIGTERM ignored, SIGQUIT kills the guest) are shut down with their guest. The subprocess proofs need Linux (`/proc`, `/bin/sh`, `kill`); elsewhere they print a `SKIP` line and the logical checks still run |
 | `computer-probe/` | the stopped-phone chooser's saved-computer availability checks: a real GET against a loopback server (200 online; 502/404, a redirect, a refusal and a silent server offline; no `Authorization`/`Cookie` header, no redirect followed, read deadline respected) and the single-flight, bounded, cancel-fenced sweep policy. The only network use in this folder is 127.0.0.1 |
+| `other-chats/` | the chats of the other computers in the one chat list: each credential goes to its own computer and follows no redirect, one sweep at a time however often a page asks, an answer to a credential that has changed is dropped, one lost answer is not an offline computer, a refusal drops the chats. The transport runs against a loopback server |
 
 ## Why outside Gradle's unit-test source set
 

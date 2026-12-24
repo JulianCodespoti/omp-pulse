@@ -13,12 +13,13 @@ import { warmTail } from "../../runtime/offline-cache";
 import { useNow } from "../parts/duration";
 import { activeTime, identityHint, markSeen, relativeTime, runningTime, sessionTitle } from "../session-format";
 import { sessionLine } from "../session-line";
-import { STATUS_LABEL, sessionStatus } from "../session-status";
+import { STATUS_LABEL } from "../session-status";
 import { Chip } from "../ui/Chip";
 import { StatusDot, StatusRing } from "../ui/Status";
 import { PluginNodeView } from "../plugins/NodeView";
 import { toPluginSession } from "../plugins/session-info";
 import { usePluginKey } from "../plugins/use-plugin-host";
+import { statusOn, type OtherComputer } from "./other-chats";
 
 /**
  * Subtle left-to-right status gradient wash for active rows in the drawer,
@@ -67,6 +68,8 @@ function RunningTime({ since }: { since: number }): JSX.Element {
  * rounded pill, the open one filled. Live state is a trailing indicator, and a
  * chat with news says it in one line under its title (`session-line.ts`).
  * Holding the row asks the drawer for its actions menu, anchored on this row.
+ * A chat of another computer says which one, and has no actions here: they are
+ * that computer's page's to offer.
  */
 export const DrawerSessionRow = memo(function DrawerSessionRow({
   session,
@@ -76,6 +79,8 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
   ambiguousTitle,
   highlight,
   raised,
+  elsewhere,
+  opening = false,
   onOpen,
   onActions,
 }: {
@@ -89,22 +94,26 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
   highlight?: string;
   /** This row's actions menu is open: it lifts above the scrim instead of dimming with it. */
   raised: boolean;
-  onOpen: (path: string) => void;
+  /** The other computer this chat is on. */
+  elsewhere?: OtherComputer;
+  /** The app is on its way to that computer. */
+  opening?: boolean;
+  onOpen: (session: OmpSessionSummary, elsewhere?: OtherComputer) => void;
   onActions: (session: OmpSessionSummary, row: HTMLElement) => void;
 }): JSX.Element {
   const { sessionTime, sessionLine: showsLine } = useAppearance();
   const longPress = useLongPress();
   const rowMenu = useRowActionsTrigger(longPress, (row) => onActions(session, row));
   const hintId = useId();
-  const state = sessionStatus(session, awaiting);
+  const state = statusOn(session, elsewhere, awaiting);
   const title = sessionTitle(session);
   const unlinkedDesktop = session.sessionState?.owner.kind === "foreign";
   const awaitingApproval = state === "needs-you" && Boolean(session.sessionState?.pendingApproval);
-  const line = sessionLine(session, state, !showsLine);
+  const line = opening ? { text: `Opening on ${elsewhere?.name}…`, tone: "muted" as const, count: undefined } : sessionLine(session, state, !showsLine);
   const at = activeTime(session);
   const showsMeta = state !== "working" && state !== "needs-you";
   const pluginContext = useMemo(() => ({ session: toPluginSession(session) }), [session]);
-  const pluginChips = usePluginKey("session.row", showsMeta ? session.path : null, pluginContext);
+  const pluginChips = usePluginKey("session.row", showsMeta && !elsewhere ? session.path : null, pluginContext);
   const hasPluginChips = showsMeta && pluginChips.views.length > 0;
   const rowButton = (
     <button
@@ -112,13 +121,14 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
       data-testid="session-row"
       data-session-path={session.path}
       data-state={state}
+      data-computer={elsewhere?.name}
       aria-current={selected ? "true" : undefined}
-      aria-label={[title, unlinkedDesktop ? "Desktop session not linked" : state === "idle" ? null : STATUS_LABEL[state], line?.text, line?.count].filter(Boolean).join(", ")}
-      aria-haspopup="menu"
-      aria-describedby={hintId}
-      onContextMenu={rowMenu.onContextMenu}
-      onKeyDown={rowMenu.onKeyDown}
-      onPointerDown={(event) => {
+      aria-label={[title, elsewhere ? `on ${elsewhere.name}` : null, unlinkedDesktop ? "Desktop session not linked" : state === "idle" ? null : STATUS_LABEL[state], line?.text, line?.count].filter(Boolean).join(", ")}
+      aria-haspopup={elsewhere ? undefined : "menu"}
+      aria-describedby={elsewhere ? undefined : hintId}
+      onContextMenu={elsewhere ? undefined : rowMenu.onContextMenu}
+      onKeyDown={elsewhere ? undefined : rowMenu.onKeyDown}
+      onPointerDown={elsewhere ? undefined : (event) => {
         preloadChat();
         warmTail(session.path);
         const row = hasPluginChips ? (event.currentTarget.parentElement ?? event.currentTarget) : event.currentTarget;
@@ -133,8 +143,9 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
           longPress.consumeFired();
           return;
         }
-        markSeen(session.path, session.revision);
-        onOpen(session.path);
+        // Its own page marks it, once it shows it.
+        if (!elsewhere) markSeen(session.path, session.revision);
+        onOpen(session, elsewhere);
       }}
       className={
         hasPluginChips
@@ -149,7 +160,7 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
             )
       }
     >
-      <span id={hintId} className="sr-only">{ROW_ACTIONS_HINT}</span>
+      {elsewhere ? null : <span id={hintId} className="sr-only">{ROW_ACTIONS_HINT}</span>}
       <span className="flex min-w-0 flex-1 flex-col">
         <span
           data-testid="session-title"
@@ -175,6 +186,9 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
       </span>
       {!hasPluginChips ? (
         <>
+          {elsewhere ? (
+            <span data-testid="session-computer" className="max-w-[30%] shrink-0 truncate text-meta text-muted-foreground">{elsewhere.name}</span>
+          ) : null}
           {ambiguousTitle ? (
             <span data-testid="session-identity" title={session.path} className="shrink-0 text-meta text-muted-foreground">{identityHint(session)}</span>
           ) : null}

@@ -33,15 +33,18 @@ const NO_AWAITING: ReadonlySet<string> = new Set();
  * A session whose authority is reconnecting ("unknown") and not open on the
  * computer is Idle: a sixth "Reconnecting" label is exactly the vocabulary
  * drift this module exists to stop.
+ *
+ * `seen`: the read marker of a chat on another computer (see `hasUnread`).
  */
 export function sessionStatus(
   summary: OmpSessionSummary,
   awaiting: ReadonlySet<string> = NO_AWAITING,
+  seen?: string | null,
 ): SessionState {
   const inbox = inboxState(summary, awaiting);
   if (inbox === "asking" || inbox === "needs") return "needs-you";
   if (inbox === "running") return "working";
-  if (hasUnread(summary)) return "unread";
+  if (hasUnread(summary, seen)) return "unread";
   if (summary.live === true || inbox === "live") return "on-computer";
   return "idle";
 }

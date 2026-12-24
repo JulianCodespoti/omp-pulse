@@ -196,6 +196,7 @@ The emulator's overrides (`ANDROID_SDK_ROOT`, `OMP_PULSE_EMU_AVD`,
   format to rewrite under an open chat.
 - `scripted-model.mjs`: the local model described above.
 - `png.mjs`: a small decodable picture for photo suites.
+- `second-daemon.mjs`: another throwaway daemon beside the suite's own, for suites about two computers.
 - `file-write-validation.py`: file-write checks the smoke suite runs.
 
 ## Suites
@@ -283,6 +284,7 @@ failures.
 | `verify-surfaces.mjs` | browser | search sessions and files, browse Tasks, stop a command after tab removal, edit a Git change and preview the saved HTML | no |
 | `verify-file-viewers.mjs` | browser | a reply lists the files its turn made; pictures, PDF, Word, Excel, CSV, STL and Markdown open drawn; a named file outside the project opens read-only and an unnamed one is refused; a watched chat stays in a corner through a drag and a reload | no |
 | `verify-chat-list-lines.mjs` | browser | the chat list says what a working chat does, its task of how many, what a waiting one asks and how a finished one ended, for a chat Pulse runs and one in a terminal; opening it takes the line away; the switch takes out all that was said | scripted |
+| `verify-one-list.mjs` | browser | two daemons as two computers: the page of one lists the chats of both, a tap opens a chat on the other, whose list shows the first's; read and unread follow; a project stays this computer's; one that is off takes its chats with it. The suite stands in for the Android app | no |
 | `verify-new-chat.mjs` | browser | a new chat is on screen with its message at once, also without a connection; it is to omp what one of its own is, on the chosen model; the agent started while writing is the one that answers; an abandoned draft leaves no chat | scripted |
 | `verify-notice-room.mjs` | browser | no control of the terminal, the files, a full sheet, the chats or Settings lies under a notice, asked of the browser with one up; a chat that never named its model opens without a notice | no |
 | `verify-to-check.mjs` | browser | finished chats wait in one list with their reply and files; approving can be undone and is then kept by the computer; work sent back returns when the agent has answered | scripted |
@@ -297,6 +299,7 @@ failures.
 | `verify-warm-tail.mjs` | browser | saved history paints before the network replies, preserves the reading position and pages on scroll | no |
 | `verify-windowing.mjs` | browser | the transcript holds a bounded window into the file; an evicted span reloads by itself | no |
 | `verify-answer-intent.mjs` | android | a question tap delivers the notification kind to the WebView and opens the intended chat | no |
+| `verify-computers.mjs` | android | the phone paired with two daemons: the list of each shows the other's chats, read by the app itself, without a credential in the page; a tap starts the app again on the other one with the chat open; one that is stopped is named as offline | no |
 | `verify-native.mjs` | android | everything only the Android shell has: bridge, plugins, permissions, deep links, predictive Back, native outbox, notifications and bubbles | yes |
 
 `verify-native.mjs` uses a debug-only loopback endpoint and never changes the
