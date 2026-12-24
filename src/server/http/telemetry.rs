@@ -131,7 +131,7 @@ fn store_row(row: Value, run: &str, device: &str, skew: i64) -> bool {
 /// chat sat at an old message looking finished until something new was written
 /// on the computer, with neither side seeing anything wrong (2026-12-22).
 fn check_position(cfg: &Config, run: &str, device: &str, position: &Position) {
-    let Some(path) = resolve_session_path(cfg, &position.session) else {
+    let Some(path) = session_under_root(cfg, &position.session) else {
         return;
     };
     let Ok(meta) = std::fs::metadata(&path) else {

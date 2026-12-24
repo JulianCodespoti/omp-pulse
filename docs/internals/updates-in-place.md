@@ -70,4 +70,4 @@ failure: the change waits for that too, and tries again.
 Tests: `src/omp/child/handover/tests.rs` and `src/swap/tests.rs`,
 `e2e/omp/verify-swap.mjs` (three working agents, two updates, a build that does not
 work) and `e2e/browser/verify-swap.mjs` (what a reader sees, frame by frame, of a
-chat Pulse runs and of one in a terminal).
+chat Pulse runs and of one in a terminal, both at work).

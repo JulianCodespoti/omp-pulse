@@ -12,11 +12,11 @@ const PRELOAD_PX = 1200;
 /** Opening needs room for a swipe. Only a reader moving up needs the larger preload margin. */
 const FILL_PX = 120;
 /**
- * Pages fetched back to back on a single touch/wheel gesture once the screen
- * already overflows (`MAX_UNATTENDED_PAGES = 4`), plus a higher safety ceiling
- * (`MAX_FILL_PAGES = 20`) while a tool-heavy session has NOT even overflowed
- * `clientHeight` yet so the reader is never left stranded at `scrollTop === 0`
- * with an unscrollable screen!
+ * Pages fetched back to back on a single touch/wheel gesture once there is
+ * room for a swipe (`MAX_UNATTENDED_PAGES = 4`), plus a higher safety ceiling
+ * (`MAX_FILL_PAGES = 20`) while a tool-heavy session has NOT even that much yet,
+ * so the reader is never left stranded at `scrollTop === 0` with an
+ * unscrollable screen!
  */
 const MAX_UNATTENDED_PAGES = 4;
 const MAX_FILL_PAGES = 20;
@@ -26,6 +26,9 @@ const BOTTOM_EPSILON_PX = 8;
 const SETTLE_MS = 1_200;
 /** The loading and offline pills show only this close to the top; further up the reader cannot see them. */
 const NEAR_TOP_PX = 160;
+
+/** There is enough above the newest message for a swipe. */
+const hasRoom = (root: HTMLElement): boolean => root.scrollHeight > root.clientHeight + FILL_PX;
 
 /**
  * Scroll-up pagination for the transcript. It is automatic: the reader never
@@ -45,6 +48,9 @@ const NEAR_TOP_PX = 160;
  * 2. IT CHAINS BY RE-OBSERVING. An IntersectionObserver only reports changes,
  *    so after each page the effect re-runs (it depends on `loading` and the
  *    row count) and observes again; a still-visible sentinel fires again.
+ *    So it does when what is drawn gets shorter with no page: how tall the
+ *    thread is can only be asked once its rows have been laid out, and anything
+ *    from a folded turn to a smaller picture changes the answer later.
  *
  * 3. ANCHORING IS NOT THIS FILE'S JOB. A page prepended above the view pushes the
  *    content down by its height, which would read as the conversation leaping
@@ -145,7 +151,7 @@ export function LoadEarlier({
     const element = scrollRef.current;
     if (!element) return;
     const atBottom = () => element.scrollHeight - element.clientHeight - element.scrollTop <= BOTTOM_EPSILON_PX;
-    const onScroll = () => { if (atBottom()) setArmed(true); };
+    const arm = () => { if (atBottom()) setArmed(true); };
     // A gesture means someone is reading: refill the page budget, allow a retry,
     // and arm even if the bottom was never reached. An upward wheel pages here;
     // a touch has not moved yet, so it pages from the heading listener below
@@ -156,23 +162,25 @@ export function LoadEarlier({
       setArmed(true);
       if (event.type === "wheel" && (event as WheelEvent).deltaY < 0 && element.scrollTop <= PRELOAD_PX) request();
     };
-    element.addEventListener("scroll", onScroll, { passive: true });
+    element.addEventListener("scroll", arm, { passive: true });
     element.addEventListener("touchstart", onGesture, { passive: true });
     element.addEventListener("wheel", onGesture, { passive: true });
     // A first page can hold no row of the conversation, only turns a tree move left behind.
     const loaded = messageCount > 0 || hasEarlier;
-    if (loaded && atBottom()) setArmed(true);
-    const frame = loaded
-      ? requestAnimationFrame(() => { if (atBottom()) setArmed(true); })
-      : undefined;
+    // Asked after each layout. An effect and an animation frame both come before the first one, when a row that was never drawn
+    // has a guessed height: a page of folded steps read 1,488 px there and was 844, the whole of the screen. That was "not at
+    // the bottom", nothing had to scroll to say otherwise, and the chat stood behind its curtain until the 800 ms were up, with
+    // one screen of steps and no page above it.
+    const drawn = new ResizeObserver(arm);
+    if (loaded && element.firstElementChild) drawn.observe(element.firstElementChild);
     // A thread opened away from the bottom (a jump from search, a restored
     // position) never pins there. Once it has had time to lay out and settle,
     // arm anyway: the opening race this guards against lasts a few frames.
     const settle = loaded ? window.setTimeout(() => setArmed(true), SETTLE_MS) : undefined;
     return () => {
-      if (frame !== undefined) cancelAnimationFrame(frame);
+      drawn.disconnect();
       if (settle !== undefined) window.clearTimeout(settle);
-      element.removeEventListener("scroll", onScroll);
+      element.removeEventListener("scroll", arm);
       element.removeEventListener("touchstart", onGesture);
       element.removeEventListener("wheel", onGesture);
     };
@@ -202,16 +210,12 @@ export function LoadEarlier({
 
   // An idle callback is permission to start a read, not to mount fifty rows
   // when it returns. On a long first page those rows are several screens out
-  // of sight. Keep the usual fill for short, folded pages and small screens.
+  // of sight. A page too short for a swipe is the sentinel's: it asks for the
+  // next one, and takes this read if it has begun.
   useEffect(() => {
     if (!getPerformance().profile.prefetchEarlier || requestedAny.current || !armed || !hasEarlier || paused || loading || failed || navigating) return;
     const run = () => {
-      const element = scrollRef.current;
-      if (!element || requestedAny.current || navigationActive()) return;
-      if (element.scrollHeight <= element.clientHeight + FILL_PX) {
-        request();
-        return;
-      }
+      if (requestedAny.current || navigationActive()) return;
       requestedAny.current = true;
       onPrefetchEarlier();
     };
@@ -225,25 +229,21 @@ export function LoadEarlier({
     }
     const timer = window.setTimeout(run, 200);
     return () => window.clearTimeout(timer);
-  }, [armed, failed, hasEarlier, loading, navigating, navigationActive, onPrefetchEarlier, paused, request, scrollRef]);
+  }, [armed, failed, hasEarlier, loading, navigating, navigationActive, onPrefetchEarlier, paused]);
 
   useEffect(() => {
     const root = scrollRef.current;
     const node = sentinel.current;
     if (!root || !node || !armed || !hasEarlier || paused || loading || failed || navigating) return;
-    const overflows = root.scrollHeight > root.clientHeight + 48;
-    // Turns a tree move left behind show nothing, however many pages they fill: read on to the conversation.
-    if (messageCount > 0 && unattended.current >= (overflows ? MAX_UNATTENDED_PAGES : MAX_FILL_PAGES)) return;
-    // While following at the bottom, `PRELOAD_PX` would otherwise keep matching
-    // the top sentinel past `clientHeight + 120` — chaining dozens of backward
-    // history requests on open once the screen is already full. While the
-    // screen has NOT overflowed yet (`!overflows`), keep chaining until the
-    // reader actually has a scrollable screenful!
-    if (viewport.following && root.scrollHeight > root.clientHeight + FILL_PX) return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (!entries.some((entry) => entry.isIntersecting)) return;
-        if (viewport.isFollowing() && root.scrollHeight > root.clientHeight + FILL_PX) return;
+        // How tall the thread is, is asked in here and not in the effect: there the rows are not laid out yet (see ARMING).
+        const full = hasRoom(root);
+        // At the bottom of a full screen the sentinel is still within PRELOAD_PX, and would chain dozens of pages on open.
+        if (viewport.isFollowing() && full) return;
+        // Turns a tree move left behind show nothing, however many pages they fill: read on to the conversation.
+        if (messageCount > 0 && unattended.current >= (full ? MAX_UNATTENDED_PAGES : MAX_FILL_PAGES)) return;
         // With no row on the screen there is nothing to head down through.
         if (heading() === "down" && messageCount > 0) return;
         request();
@@ -251,7 +251,18 @@ export function LoadEarlier({
       { root, rootMargin: `${PRELOAD_PX}px 0px 0px 0px` },
     );
     observer.observe(node);
-    return () => observer.disconnect();
+    // A thread that had room when the sentinel was reported, and has none any more.
+    const drawn = new ResizeObserver(() => {
+      if (hasRoom(root)) return;
+      observer.disconnect();
+      observer.observe(node);
+    });
+    drawn.observe(root);
+    if (root.firstElementChild) drawn.observe(root.firstElementChild);
+    return () => {
+      drawn.disconnect();
+      observer.disconnect();
+    };
     // messageCount: re-observe after the rows change so a still-visible
     // sentinel reports again (an observer only reports transitions).
   }, [armed, failed, hasEarlier, loading, messageCount, paused, request, scrollRef, navigating, viewport]);

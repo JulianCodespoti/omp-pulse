@@ -63,11 +63,14 @@ test('preview strips markdown crudely and cuts at 120 characters with an ellipsi
 // The end of a turn arrives before the row that says how it ended. Toasted at
 // once it had no preview, and a failed turn passed for the good one before it.
 test('a turn known to be over waits for the listing to say how it ended', () => {
-  const session = { path: '/a', snippet: { role: 'assistant', text: 'old' }, lastTurnOutcome: 'completed', listedRevision: 4, sessionState: { revision: 5 } };
+  const session = { path: '/a', snippet: { role: 'assistant', text: 'old' }, lastTurnOutcome: 'completed', listedState: { daemonInstanceId: 'd1', revision: 4 }, sessionState: { daemonInstanceId: 'd1', revision: 5 } };
   const watching = run(new Map(), [replyRow(session, 'running')]);
   const ended = run(watching.watch, [replyRow(session, 'idle')]);
   assert.deepEqual(ended.ready, []);
-  const listed = { ...session, listedRevision: 5, snippet: { role: 'assistant', text: 'the answer' } };
+  const listed = { ...session, listedState: session.sessionState, snippet: { role: 'assistant', text: 'the answer' } };
   assert.deepEqual(run(ended.watch, [replyRow(listed, 'idle')]).ready, [{ path: '/a', text: 'the answer' }]);
   assert.deepEqual(run(ended.watch, [replyRow({ ...listed, lastTurnOutcome: 'failed' }, 'idle')]).ready, []);
+  // Of a daemon that has just started, the first word on a turn that the restart cut off.
+  const restarted = { ...listed, sessionState: { daemonInstanceId: 'd2', revision: 1 } };
+  assert.deepEqual(run(ended.watch, [replyRow(restarted, 'idle')]).ready, []);
 });

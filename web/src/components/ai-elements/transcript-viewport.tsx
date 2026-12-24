@@ -13,7 +13,7 @@ import { prefersReducedMotion } from "@/platform/appearance";
 import { tally, telemetryOn, track } from "@/platform/telemetry";
 
 import {
-  addressOf, blockAt, blockAtAddress, draw, findAgain, layoutScale, offsetOf, ROW, scrollsItself, takeBearings, type Address, type Bearings,
+  addressOf, blockAt, blockAtAddress, draw, drawOnScreen, findAgain, layoutScale, nearerThan, offsetOf, ROW, scrollsItself, takeBearings, type Address, type Bearings, type Mark,
 } from "./scroll-anchor";
 
 /**
@@ -161,6 +161,8 @@ interface Anchor {
   /** Set when the reader asked for this block. It then stays the anchor until they scroll, wherever on the screen it is. */
   asked: Asked | null;
   bearings: Bearings;
+  /** What stood nearer to the reading line, if that is no message. A turned phone goes by it. */
+  nearer: Mark | null;
 }
 
 interface Asked extends HoldOptions {
@@ -283,8 +285,10 @@ class ViewportEngine {
   private following = true;
   private anchor: Anchor | null = null;
   private back: Return | null = null;
-  /** A finger is on the glass: nothing under it may move. */
+  /** A finger is on the glass: nothing under it may move, once there is something to see there (`held`). */
   private finger = false;
+  /** Nothing has been painted yet, or only behind the opening curtain. */
+  private unseen = true;
   /** Following, but where the reader stopped, up to RELOCK_PX short of the end. The next thing to arrive takes the view along. */
   private resting = false;
   /** On the way to the end, to be seen going there: `follow`, or a finger lifted from a view that fell behind. */
@@ -566,7 +570,7 @@ class ViewportEngine {
   }
 
   private anchorTo(node: Element, offset: number, asked: Asked | null, goal = offset, height = node.getBoundingClientRect().height): void {
-    if (this.content) this.anchor = { node, offset, goal, height, asked, bearings: takeBearings(node, this.content) };
+    if (this.content) this.anchor = { node, offset, goal, height, asked, bearings: takeBearings(node, this.content), nearer: null };
     if (!asked) return;
     // They are looking at this now. What they were reading may go: a fold pushes away what was under it.
     this.unwatch?.();
@@ -605,6 +609,15 @@ class ViewportEngine {
     });
   }
 
+  /**
+   * What is under the finger stays where it is. Not in a chat that is still behind its opening curtain: a reader who put a
+   * finger down before it was shown got it 7,000 px from its newest message, because the computer's page had landed on top of
+   * the saved copy meanwhile.
+   */
+  private get held(): boolean {
+    return this.finger && !this.unseen;
+  }
+
   private readonly settle = (): void => {
     const el = this.scrollRef.current;
     const { content } = this;
@@ -626,8 +639,6 @@ class ViewportEngine {
     const width = el.clientWidth;
     const box = el.getBoundingClientRect();
     const scale = layoutScale(el, box);
-    // Up to a whole pixel, like the scroll area, but not for the last digit of a fraction.
-    const end = Math.ceil((content.getBoundingClientRect().bottom - box.top) / scale + scrolled - 0.02);
     const first = this.height === 0;
     const turned = !first && width !== this.width;
     const taller = first ? 0 : height - this.height;
@@ -645,6 +656,9 @@ class ViewportEngine {
       from = Math.max(Math.min(from, ends[0]), Math.min(from, ends[1], scrolled));
     }
     const by = scrolled - from;
+    this.drawAround(content, el, by, scale);
+    // Up to a whole pixel, like the scroll area, but not for the last digit of a fraction.
+    const end = Math.ceil((content.getBoundingClientRect().bottom - box.top) / scale + scrolled - 0.02);
     /** The view goes where it was asked to, or the screen itself has changed: the text is meant to move. */
     let meant = first || turned || taller !== 0;
     // Nobody's finger, wheel or key: whoever was reading saw this as a jump.
@@ -666,9 +680,17 @@ class ViewportEngine {
       if (!anchor.asked?.fromTop && !returning) {
         if (turned) {
           if (anchor.asked) anchor.offset *= height / this.height;
-          else anchor.offset = reshaped(anchor.offset, anchor.height, tall, this.height, height);
+          else if (anchor.nearer?.node.isConnected) {
+            // Folds are as far apart on a screen half as tall. With the message above five of them brought nearer to the line,
+            // the one being looked at was gone from there.
+            const { node, below, height: was } = anchor.nearer;
+            const now = node.getBoundingClientRect();
+            anchor.offset = reshaped(anchor.offset + below / scale, was / scale, now.height / scale, this.height, height) - (now.top - rect.top) / scale;
+            // Where that leaves the message is right, above the screen too.
+            anchor.height = tall;
+          } else anchor.offset = reshaped(anchor.offset, anchor.height, tall, this.height, height);
           anchor.goal = anchor.offset;
-        } else if (!this.finger) {
+        } else if (!this.held) {
           // The keyboard, or a composer growing: chat apps move the conversation with it, once it has covered what blank room
           // there is. Not under a finger, though. The drag that puts the keyboard away had the text jump 320 px beneath it.
           const blank = Math.max(0, -this.left);
@@ -729,7 +751,7 @@ class ViewportEngine {
     if (anchor && rect) {
       anchor.offset = at - (next - scrolled);
       anchor.height = rect.height / scale;
-      if (arrived && !this.finger) anchor.goal = anchor.offset;
+      if (arrived && !this.held) anchor.goal = anchor.offset;
     }
     const changed = this.relook || end !== this.end || !this.anchor;
     this.relook = false;
@@ -743,15 +765,20 @@ class ViewportEngine {
       this.nextFrame();
     } else {
       this.velocity = 0;
-      if (!this.finger) {
+      if (!this.held) {
         this.travelling = false;
         this.arrive(true);
       }
     }
+    this.unseen &&= getComputedStyle(el).opacity === "0";
     this.tell();
     this.settling = false;
     this.sayWhere();
     if (telemetryOn()) this.witness(el, content, by, meant || this.following, scale);
+    // A fling that had gone on behind another app came down 4,400 px further up on the way back, among rows that were never
+    // drawn. The browser sees where it is now in the next frame, and until then the whole screen was blank. A step of less than
+    // half a screen stays within what every browser draws ahead.
+    if ((moves || changed || Math.abs(by) * 2 > height) && drawOnScreen(content)) this.settle();
   };
 
   /** Whether the view is at the place it was to come back to: once that is on the page, and each time it changes. */
@@ -794,6 +821,11 @@ class ViewportEngine {
       if (!seen.rootBounds || seen.boundingClientRect.height === 0) return;
       this.sight = now;
       const px = (seen.boundingClientRect.top - seen.rootBounds.top) / scale - waiting.offset - found.below;
+      // Flung off the screen in one frame. Rows that were drawn on the way to where the reader is now have pushed it about, and
+      // nobody saw that.
+      const { height } = seen.boundingClientRect;
+      const off = (top: number): boolean => top + height / scale <= 0 || top >= this.height;
+      if (off(waiting.offset + found.below) && off(waiting.offset + found.below + px)) return;
       if (Math.abs(px) >= 2) track("scroll.seen", { px: Math.round(px), finger });
     };
     const observer = new IntersectionObserver(report, { root: el });
@@ -803,6 +835,23 @@ class ViewportEngine {
       report(observer.takeRecords());
       observer.disconnect();
     };
+  }
+
+  /**
+   * Has the rows drawn that will be on the screen once the anchor is back where it was, before anything is measured. The browser
+   * goes by where they are now. A page that let go of the rows above left the rest far off until the position was put right,
+   * and the whole screen was blank for a frame.
+   *
+   * Then it is asked again where the anchor is. What is in a row that is left out is squeezed into the height that had: a
+   * picture had loaded in the row being read, the code over the text gave way, and the text was put back 120 px too low.
+   */
+  private drawAround(content: HTMLElement, el: HTMLElement, by: number, scale: number): void {
+    const anchor = this.anchored(content);
+    if (!anchor) return;
+    for (;;) {
+      const shift = offsetOf(anchor.node, el) - anchor.offset + by;
+      if (Math.abs(shift) < 1 || !drawOnScreen(content, shift * scale)) return;
+    }
   }
 
   /** `by` pixels of scrolling, all of it the reader's: a drag, a fling, the wheel, a key, find-in-page. */
@@ -826,7 +875,7 @@ class ViewportEngine {
     const { anchor } = this;
     const bottom = Math.max(0, end - height);
     if (Math.abs(end - height - still - this.left) >= 1) this.resting = false;
-    if (this.finger && anchor) return still;
+    if (this.held && anchor) return still;
     const rest = anchor ? Math.max(0, still + anchor.offset - anchor.goal) : still;
     const asked = anchor?.asked;
     if (anchor && asked?.thenFollow) {
@@ -849,7 +898,8 @@ class ViewportEngine {
   }
 
   private glides(distance: number, now: number): boolean {
-    if (Math.abs(distance) <= 1) return false;
+    // Behind the curtain there is nobody to see where the view went, and it may lift on the way.
+    if (this.unseen || Math.abs(distance) <= 1) return false;
     if (!this.following) {
       if (!this.anchor?.asked?.glide) return false;
     } else if (distance < 0) {
@@ -910,6 +960,7 @@ class ViewportEngine {
     anchor.offset += found.below;
     anchor.goal += found.below;
     anchor.bearings = takeBearings(found.node, content);
+    anchor.nearer = null;
     return true;
   }
 
@@ -925,12 +976,10 @@ class ViewportEngine {
     if (!anchor?.asked && this.back?.there === undefined) {
       const rect = anchor?.node.getBoundingClientRect();
       const node = changed || !rect || rect.top > line || rect.bottom <= line ? blockAt(content, line) : null;
-      if (node && node !== anchor?.node) {
-        this.anchorTo(node, offsetOf(node, el), null);
-        return;
-      }
-    }
-    if (changed && anchor) anchor.bearings = takeBearings(anchor.node, content);
+      if (node && node !== anchor?.node) this.anchorTo(node, offsetOf(node, el), null);
+      else if (changed && anchor) anchor.bearings = takeBearings(anchor.node, content);
+      if (this.anchor) this.anchor.nearer = nearerThan(this.anchor.node, content, line);
+    } else if (changed && anchor) anchor.bearings = takeBearings(anchor.node, content);
   }
 
   // ---- Reading the reader --------------------------------------------------
@@ -1126,6 +1175,7 @@ class ViewportEngine {
     this.end = 0;
     this.left = 0;
     this.populated = false;
+    this.unseen = true;
     this.openUntil = 0;
   }
 }

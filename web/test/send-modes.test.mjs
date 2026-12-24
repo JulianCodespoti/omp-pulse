@@ -126,21 +126,47 @@ test('tapping a segment reports the choice without sending', async t => {
   assert.equal(sends.length, 0);
 });
 
-test('Stop stays out of the Send slot as a running chat gains or loses a draft', async t => {
+test('the button is Send with a draft and Stop without one while a turn runs', async t => {
   const { f, render } = await fixture(t);
   const idleEmpty = await render(() => f.composer());
   assert.equal(sendButton(idleEmpty).disabled, true, 'an empty idle box shows a disabled Send, never a gap');
   assert.equal(sendButton(idleEmpty).dataset.variant, 'secondary', 'disabled Send is grey, not dim violet');
   assert.equal(stopButton(idleEmpty), null);
-  const runningEmpty = await render(() => f.composer({ busy: true }));
-  assert.equal(sendButton(runningEmpty).disabled, true, 'a second tap on Send cannot stop the turn');
-  assert.equal(stopButton(runningEmpty).textContent, 'Stop');
-  assert.equal(stopButton(runningEmpty).closest('form'), null);
+  let stops = 0;
+  const runningEmpty = await render(() => f.composer({ busy: true, onStop: () => stops++ }));
+  assert.equal(sendButton(runningEmpty), null);
+  assert.equal(runningEmpty.querySelectorAll('[data-testid="composer-stop-btn"]').length, 1);
+  assert.equal(stopButton(runningEmpty).getAttribute('aria-label'), 'Stop');
+  assert.ok(stopButton(runningEmpty).closest('form'));
+  await f.act(async () => stopButton(runningEmpty).click());
+  assert.equal(stops, 1);
+  const stopping = await render(() => f.composer({ busy: true, stopping: true }));
+  assert.equal(stopButton(stopping).disabled, true);
+  assert.equal(stopButton(stopping).getAttribute('aria-label'), 'Stopping');
+  const noStop = await render(() => f.composer({ busy: true, stopAllowed: false }));
+  assert.equal(stopButton(noStop), null);
+  assert.equal(sendButton(noStop).disabled, true, 'a turn that cannot be stopped leaves Send in place');
   const runningText = await render(() => f.composer({ busy: true, text: 'redirect please' }));
   assert.equal(stopButton(runningText).closest('form'), null, 'Stop stays outside the draft');
   assert.equal(sendButton(runningText).dataset.variant, 'primary');
   const noSend = await render(() => f.composer({ busy: true, text: 'typed', sendAllowed: false }));
   assert.ok(stopButton(noSend), 'a draft that cannot be sent never hides Stop');
+});
+
+test('a second tap on Send does not stop the turn it steered', async t => {
+  const { w, f, render } = await fixture(t);
+  let stops = 0;
+  const node = await render(() => f.composer({ busy: true, text: 'also check the tests', onStop: () => stops++ }));
+  const slot = sendButton(node);
+  await f.act(async () => slot.click());
+  assert.equal(sendButton(node), slot);
+  assert.equal(slot.disabled, true);
+  assert.equal(stopButton(node), null, 'Stop does not flash above the card meanwhile');
+  await f.act(async () => slot.click());
+  assert.equal(stops, 0);
+  await f.act(async () => { await new Promise(resolve => w.setTimeout(resolve, 1_600)); });
+  assert.equal(sendButton(node), null);
+  assert.ok(stopButton(node).closest('form'));
 });
 
 test('Stop reports its pending state without hiding a sendable draft', async t => {

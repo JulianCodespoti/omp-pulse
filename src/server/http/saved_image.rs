@@ -33,7 +33,7 @@ pub(super) async fn saved_image_get(
     let Some(session) = q
         .session
         .as_deref()
-        .and_then(|raw| resolve_session_path(&state.cfg, raw))
+        .and_then(|raw| resolve_session_path(&state, raw))
     else {
         return coded(
             StatusCode::BAD_REQUEST,
@@ -52,7 +52,7 @@ pub(super) async fn saved_image_import(
     let Some(session) = body
         .get("session")
         .and_then(Value::as_str)
-        .and_then(|raw| resolve_session_path(&state.cfg, raw))
+        .and_then(|raw| resolve_session_path(&state, raw))
     else {
         return coded(
             StatusCode::BAD_REQUEST,

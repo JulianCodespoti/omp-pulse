@@ -193,11 +193,11 @@ export interface OmpSessionSummary extends JsonObject {
   continuedIn?: string;
   sessionState?: OmpSessionAuthority;
   /**
-   * The revision of `sessionState` the daemon read this row at. `sessionState`
-   * itself is replaced by each activity frame (omp-store.ts), so a turn can
-   * have ended while the reply, its outcome and `activeAt` here are older.
+   * The `sessionState` the daemon read this row at. `sessionState` itself is
+   * replaced by each activity frame (omp-store.ts), so a turn can have ended
+   * while the reply, its outcome and `activeAt` here are older.
    */
-  listedRevision?: number;
+  listedState?: OmpSessionAuthority;
   now?: OmpActivity | null;
   bridge?: boolean;
   /** The omp on the computer runs an older build of Pulse's extension than the daemon installs. */

@@ -492,7 +492,8 @@ async function startCall(ui) {
       async setRemoteDescription() { setTimeout(() => { this.connectionState = "connected"; this.onconnectionstatechange?.(); }); }
     };
   });
-  await ui.click("[data-testid='composer-call-btn']");
+  await ui.type("[data-testid='composer-input']", "/live");
+  await ui.click("[data-testid='composer-send-btn']");
   await ui.el("[data-testid='call-timer']");
 }
 async function speak(ui, words) {
@@ -3036,6 +3037,14 @@ export const RECIPES = [
       await ui.toast({ message: "The session could not be renamed because it is open in a desktop terminal without the omp-pulse extension. Your draft is kept on this phone.", tone: "error" });
       await ui.click("[data-slot='toast'] [data-slot='notice-pill']");
       await ui.el("[data-slot='toast'] .break-words:not(.line-clamp-2)");
+    }
+  },
+  {
+    id: "toast-over-terminal", group: "Notices", title: "The terminal makes room for a notice: its field and Run stay clear",
+    setup: (env) => ({ hash: env.chatHash("tsconfig") }),
+    run: async (ui) => {
+      await ui.chat(); await openWorkspaceTab(ui, "terminal"); await ui.el("[data-testid='terminal-tab'] [data-testid='bash-run']");
+      await ui.toast({ message: "gone/model isn't available here. Using local/current." });
     }
   },
   {

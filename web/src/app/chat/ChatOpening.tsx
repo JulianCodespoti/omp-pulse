@@ -8,10 +8,10 @@ import { useBlurComposerOnScroll } from "../composer/blur-on-scroll";
 import { ChatReadObserver, type ChatInboxStrip } from "../inbox/ChatInboxStrip";
 import { LoadEarlier } from "../LoadEarlier";
 import { SessionResources } from "../parts/SessionResources";
-import { Opening } from "./OpenReveal";
+import { CURTAINED, Opening } from "./OpenReveal";
 import { ReadingPosition } from "./ReadingPosition";
 
-export function ChatOpening({ visit, children }: { visit: string; children: ReactNode }) {
+export function ChatOpening({ visit, isNew, children }: { visit: string; isNew: boolean; children: ReactNode }) {
   // Do not key this provider: switching sessions must not remount the pager
   // and composer. A delayed measurement cannot reveal a different visit.
   const [ready, setReady] = useState<{ visit: string; fade: boolean } | null>(null);
@@ -19,10 +19,11 @@ export function ChatOpening({ visit, children }: { visit: string; children: Reac
     setReady({ visit, fade: options?.fade === true });
   }, [visit]);
   const value = useMemo(() => ({
-    revealed: ready?.visit === visit,
+    // A chat that has just begun holds the reader's own message, and nothing that could still move it.
+    revealed: isNew || ready?.visit === visit,
     fade: ready?.visit === visit && ready.fade,
     onReveal,
-  }), [ready, visit, onReveal]);
+  }), [ready, visit, isNew, onReveal]);
   return <Opening.Provider value={value}>{children}</Opening.Provider>;
 }
 
@@ -62,7 +63,7 @@ export function TranscriptContent({ sessionPath, className, scrollClassName, ...
         className={cn(className, "relative pb-[calc(var(--composer-height,7rem)+1rem)]")}
         scrollClassName={cn(
           scrollClassName,
-          !revealed && "opacity-0",
+          !revealed && CURTAINED,
           fade && "transition-opacity duration-[120ms] ease-[var(--ease-smooth)] motion-reduce:transition-none",
         )}
       />

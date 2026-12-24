@@ -304,6 +304,18 @@ fn resume_locked(tx: &broadcast::Sender<ChildEvent>, child: &Child, session: &st
     }
 }
 
+/// An agent has said things before it had this chat, which nobody could hear: a
+/// phone is told of them when it connects, and this one has been here for a while.
+pub(super) fn catch_up(tx: &broadcast::Sender<ChildEvent>, child: &Child, session: &str) {
+    let _bound = lock_poisoned(&child.gate);
+    let _ = tx.send(ChildEvent::Event {
+        session: session.to_string(),
+        event: lock_poisoned(&child.feedback).snapshot(now_ms()),
+        source: Some(child_source_stamp(child)),
+    });
+    resume_locked(tx, child, session);
+}
+
 /// By the time in their names, whatever folder they are in.
 fn made_later(a: &Ready, b: &Ready) -> std::cmp::Ordering {
     let name = |ready: &Ready| Path::new(&ready.session).file_name().map(ToOwned::to_owned);

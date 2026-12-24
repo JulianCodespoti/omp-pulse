@@ -224,7 +224,7 @@ leaves out stay the same objects, so an open chat does not redraw for another on
 
 "Reply ready" compares two states of the listing. The end of a turn arrives as an
 activity frame before the row that says how it ended, so a row older than the state it
-shows (`listedRevision`) counts as undecided until the next one.
+shows (`listedState`) counts as undecided until the next one.
 
 ## Independent conversation switcher
 
@@ -413,11 +413,10 @@ ownership are unchanged. See the synthetic
 
 ### Authority ingestion batching
 
-Session-page authority ingestion batches only contiguous passive rows in the same
-raw daemon namespace. The first row of each namespace run and both controller/store
-active paths keep their single-row notification boundaries. This preserves active
-idle stream commits and what store subscribers see of its owner while collapsing
-passive notifications. Single and batch routes share the same
+Session-page authority ingestion batches only contiguous passive rows. Both
+controller/store active paths keep their single-row notification boundaries. This
+preserves active idle stream commits and what store subscribers see of its owner
+while collapsing passive notifications. Single and batch routes share the same
 ordered revision/binding/retired-daemon/legacy reducer. Batch records and retained
 rows use copy-on-write; the temporary path index keeps the first duplicate
 occurrence. Evidence normalization is yielded immediately before each reducer step
@@ -914,12 +913,21 @@ risking a different task or an entire board.
 ## First-message draft ownership
 
 The new-session composer keeps its text and image previews until the durable
-outbox accepts the complete first message. `StartSessionError` distinguishes
-settings and save failures from delivery failures after enqueue. Settings/save
-failures stay on the new-session screen; Retry reuses the already-created session
-and its project instead of creating another session or relying on broken storage
-to transfer the draft. After enqueue, the outbox owns recovery and the chat opens
+outbox accepts the complete first message. `StartSessionError` says that it did not:
+the draft stays on the new-session screen, and Retry reuses the chat that already has a
+name, and its project. After enqueue, the outbox owns recovery and the chat opens
 without manufacturing another sendable copy of the message.
+
+**Send waits for nothing but this phone.** `NewChatName` (`runtime/new-chat-name.ts`) has
+the name of the next chat before Send is tapped, asked for when somebody starts to write.
+The message goes into the outbox and the chat opens with it as its first row
+(`openSession` with `isNew`): there is no history to wait for, so no opening curtain. The
+same holds without a connection. Without a name in hand, Send asks for one first. A name is
+given out once, also when a late answer brings it back, or two chats would share a file. A
+computer that lacks `named-chats-v1` would start an agent for every request, so it is not
+asked. Until an agent has the message its words are on this device only: the drawer lists the
+chat under them (`sessions/waiting-chats.ts`), as the daemon has no title for it yet or has
+not heard of it.
 
 While selected images are decoding, pointer, keyboard and empty-session
 send actions are blocked. The toolbar shows Preparing images; sending becomes
@@ -1120,7 +1128,10 @@ What a page does to the position is nobody's business but `settle`'s.
 - **Nothing moves under a finger.** Not the follow, not the keyboard, not a jump
   the app was asked for a moment earlier. What arrived meanwhile is caught up with
   when the last finger that came down on the transcript lifts. One on the composer
-  holds nothing.
+  holds nothing, nor does one in a chat that is still behind its opening curtain:
+  there was nothing under it to see, and the chat came up 7,000 px from its newest
+  message when the computer's page had landed meanwhile. Its tap is for nothing
+  either (`CURTAINED`).
 - **Following** ends with an upward scroll, wheel, drag or key, a mouse
   selection, a tapped fold, a jump or a send. It returns when the reader's own
   scroll ends within 24 px of the end, or through `follow()`. The separate 70 px
@@ -1135,7 +1146,9 @@ What a page does to the position is nobody's business but `settle`'s.
 - **Keyboard and composer.** They keep the bottom edge of what is on screen, after
   covering whatever blank room there is. A sent message or a jumped-to row keeps
   its distance from the top instead. A turned phone keeps the reader the same share
-  of the way down their paragraph.
+  of the way down their paragraph, or down whatever stood nearer to the reading line:
+  five folded turns are as far apart on a screen half as tall, and with the message
+  above them brought nearer the one being looked at was gone.
 - **`hold(target, offset)`** rests an element at an offset until the reader
   scrolls. `SendAnchor` uses it with `room` (blank space below a message whose
   reply is still short) and `thenFollow` (follow once the reply has outgrown it).
@@ -1149,6 +1162,12 @@ What a page does to the position is nobody's business but `settle`'s.
   asking where something inside it is lays it out. The anchor is therefore always
   a drawn row, and a row the view is about to jump to is drawn before the jump.
   Where nothing on the screen is drawn yet, it is the topmost row.
+  The browser picks the rows to draw by where they were before `settle` ran, and looks
+  again a frame later. A page that let go of the rows above left the screen blank for
+  that frame. So the rows that will be around the anchor are drawn first (`drawAround`),
+  and only then is anything measured: a row that is left out squeezes what is in it into
+  the height it had. A view that has gone somewhere else, as with a fling that lands far
+  off, has the rows there drawn and settles again.
   Rows that arrived as the newest stay laid out: giving them
   `content-visibility: auto` later blanked the one being read for a frame.
 - **Dates and footers are never the anchor.** They come and go with the rows
@@ -1175,8 +1194,10 @@ since the last frame, or that everything on the screen had gone (`gone`). It doe
 go by where `settle` put the text, because that can be the mistake. There should be
 none. `scroll.fix` counts corrections, which nobody sees, and the browser's
 own layout-shift entries count those as well. To measure it from outside, look in the
-frame, after the app's own observers. A message posted from an animation frame can
-find a page that React has changed since and nobody has seen.
+frame, after the app's own observers. A message or a timer posted from an animation
+frame can find a page that React has changed since and nobody has seen: suites that
+looked there said a chat had opened 9,274 px from its end. `e2e/lib/painted.mjs`
+records what was painted.
 
 Known cases, all of which leave the line being read in its place unless it says so:
 
@@ -1217,15 +1238,20 @@ fills the screen, the viewport can pin the last message before the first
 paint. For rich content, the app waits for Markdown to load and the layout
 to stay stable across two frames. A following reader must be within 16 px
 of the end. Someone returning to an earlier message keeps their place.
+Until the chat is shown, the viewport goes to the end at once and never travels there.
 
 The skeleton appears after 120 ms. The usual wait ends at 800 ms even if the
 computer is unreachable. When restoring a reading position, `ReadingPosition`
 allows time to fetch the saved entry before showing the transcript.
 
 `LoadEarlier` fetches one older page while idle on Balanced and Max. It keeps
-the page offscreen until the reader scrolls up. If the opening page leaves
+the page offscreen until the reader scrolls up. While a reader at the end has
 120 px or less to scroll, it adds rows immediately so folded tool calls do
-not leave the reader with nowhere to swipe.
+not leave them with nowhere to swipe. It asks after every layout that changes
+the height of the transcript, never in an effect or an animation frame: rows
+that were not drawn yet have a guessed height there. A page of folded steps
+that fitted on the screen measured 1,488 px before its first layout, and
+nothing asked again until the first touch.
 
 ### Returning to a running reply
 
@@ -1312,6 +1338,12 @@ clamping hid the rest of long errors from touch users.
   Hover, focus, touch and a hidden page pause ordinary timers. Undo never
   pauses: its deadline is real, shown by the draining progress line, and its
   toast is removed when the page hides.
+- Notices float at one place, under the chat's 56px bar, over whatever is open.
+  Only the chat has scrolling text there, so `Notices` publishes where they end
+  as `--notice-bottom` and every other surface keeps its controls clear of it:
+  `NoticeRoom` stands under the workspace's header and at the top of the lists
+  of the pushed screens and the chats drawer, and a full-height `BottomSheet`
+  gives up what they take. A list scrolled away from its top does not move.
 - Tapping a recovery or Open notice runs its action; only the Undo button
   undoes. Clamped text expands on tap. A passive, unclamped notice dismisses
   on tap. Timed notices have no dismiss button.
@@ -1406,8 +1438,10 @@ Dismissing the keyboard with Android Back restores the tabs even if the
 textarea keeps focus.
 
 Stop remains available throughout a running turn when permitted. With an empty
-draft it occupies the action slot; with a draft it becomes a compact control
-beside Send. Previously typing one character hid Stop. `web/src/app/chat/turn-stop.ts` owns the
+draft it takes Send's place; with a draft, a dictation or a call it is a compact
+control above the card. Previously typing one character hid Stop. After a send,
+Send keeps its place for 1.5 seconds, so that a second tap does not stop the turn
+it started. `web/src/app/chat/turn-stop.ts` owns the
 `stopping` state: Stop becomes a disabled, busy spinner until the turn ends or
 the request fails. Failure offers a "Try again" toast. The action owner emits
 one haptic, including for the retained long-press "Stop and send" action.

@@ -504,6 +504,12 @@ pub(super) fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Chi
     {
         super::catalogue::invalidate_commands(&child.cwd);
     }
+    // WHY: omp reports the queue as well, without ids, and in a chat opened from
+    // its file it does so last. The phone then had a queued message that it could
+    // not name, and offered neither Edit nor Remove nor Send now.
+    if t == "queue_update" && child.tells_queue.load(Ordering::SeqCst) {
+        return;
+    }
     // Replies from the phone-control extension are the daemon's own
     // bookkeeping: settle the waiting request and never forward them.
     // Live `/pulse-bash` output is re-sent as its own event, never as a
@@ -515,6 +521,7 @@ pub(super) fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Chi
             if let Some(text) = v.get("statusText").and_then(Value::as_str)
                 && let Ok(Value::Object(mut snapshot)) = serde_json::from_str::<Value>(text)
             {
+                child.tells_queue.store(true, Ordering::SeqCst);
                 snapshot.insert("type".to_string(), json!("queue_update"));
                 let _gate = lock_poisoned(&child.gate);
                 let (session, source) = child_bound_stamp(child);
@@ -1215,6 +1222,30 @@ mod tests {
         assert!(lock_poisoned(&child.chunks).contains_key("b"));
         send("b", 3, 2);
         assert!(lock_poisoned(&child.chunks).is_empty());
+    }
+
+    /// In a chat opened from its file, omp's own report comes after the extension's.
+    #[tokio::test]
+    async fn a_queued_message_keeps_its_id_after_omps_own_report() {
+        let child = stand_in_child();
+        let (tx, mut rx) = broadcast::channel(4);
+        let native = json!({"type": "queue_update", "steering": [], "followUp": ["held"]});
+        dispatch_value(&tx, &child, &native);
+        assert!(rx.try_recv().is_ok(), "all there is without the extension");
+
+        let known = json!({"steering": [], "followUp": ["held"], "followUpIds": ["q-1"]});
+        dispatch_value(
+            &tx,
+            &child,
+            &json!({"type": "extension_ui_request", "method": "setStatus",
+                "statusKey": "omp-pulse-queue", "statusText": known.to_string()}),
+        );
+        let Ok(ChildEvent::Event { event, .. }) = rx.try_recv() else {
+            panic!("the extension's report did not go out");
+        };
+        assert_eq!(event["followUpIds"], json!(["q-1"]));
+        dispatch_value(&tx, &child, &native);
+        assert!(rx.try_recv().is_err());
     }
 
     fn admit_command(child: &Arc<Child>, id: &str) {

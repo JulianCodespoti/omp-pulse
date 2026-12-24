@@ -66,7 +66,7 @@ impl Fixture {
     }
 
     fn canonical(&self, raw: &str) -> String {
-        resolve_session_path(&self.config(), raw)
+        session_under_root(&self.config(), raw)
             .unwrap()
             .to_str()
             .unwrap()
@@ -100,9 +100,9 @@ fn session_path_does_not_resolve_a_chrome_side_panel_session() {
         "{\"type\":\"session\",\"id\":\"terminal\",\"cwd\":\"/work\"}\n",
     )
     .unwrap();
-    assert!(resolve_session_path(&config, &chrome).is_none());
+    assert!(session_under_root(&config, &chrome).is_none());
     assert_eq!(
-        resolve_session_path(&config, &terminal),
+        session_under_root(&config, &terminal),
         Some(fs::canonicalize(&terminal).unwrap())
     );
 }

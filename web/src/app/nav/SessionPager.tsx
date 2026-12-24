@@ -14,6 +14,7 @@ import { useWorkspacePlugins } from "../plugins/use-plugin-host";
 import { canSwipeIntoWorkspace, openWorkspace, selectSessionTab, useWorkspaceTab, type WorkspaceTab } from "./panels";
 import { SidePanel, type PanelSize } from "./SidePanel";
 import { LinkBanner } from "../ui/LinkBanner";
+import { NoticeRoom } from "../ui/NoticeRoom";
 import { retryableLazy as lazy } from "../ui/retryable-lazy";
 import { ScreenBoundary } from "../ui/RecoveryBoundary";
 import { prefersReducedMotion } from "../../platform/appearance";
@@ -395,6 +396,7 @@ const Workspace = memo(function Workspace({ sessionPath, isDirector, screenRef, 
           <XIcon className="size-5" strokeWidth={1.9} aria-hidden />
         </Button>
       </div>
+      <NoticeRoom below="calc(env(safe-area-inset-top) + 3.5rem)" />
       <LinkBanner className="mx-4 mb-2 shrink-0" />
       <div
         ref={pagerRef}

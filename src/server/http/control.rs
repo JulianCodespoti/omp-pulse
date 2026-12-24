@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::{
-    authority::session_state::SourceIdentity, omp::child::ChildManager, sessions::index,
+    authority::session_state::SourceIdentity,
+    omp::child::{ChildManager, StartWith},
+    sessions::index,
     types::ChildEvent,
 };
 use axum::{Json, extract::State, http::StatusCode, response::Response};
@@ -23,7 +25,7 @@ pub(super) async fn bash(
     let Some(raw) = session_path_from_body(&body) else {
         return err_status(StatusCode::BAD_REQUEST, "sessionPath required");
     };
-    let Some(path) = resolve_session_path(&state.cfg, raw) else {
+    let Some(path) = resolve_session_path(&state, raw) else {
         return err("invalid session path");
     };
     let command = body.get("command").and_then(|v| v.as_str()).unwrap_or("");
@@ -525,8 +527,8 @@ pub(super) async fn run_slash_command(
         )));
     }
     let name = user_slash_name(text)?;
-    let path = resolve_session_path(&state.cfg, raw)
-        .ok_or_else(|| Box::new(err("invalid session path")))?;
+    let path =
+        resolve_session_path(state, raw).ok_or_else(|| Box::new(err("invalid session path")))?;
     let session = session_str(&path)?;
     let result = if name == "session" && session_subcommand(text) == "delete" {
         delete_row(state, &session).await?;
@@ -630,7 +632,7 @@ pub(super) async fn delete_session(
     let Some(raw) = session_path_from_body(&body) else {
         return err_status(StatusCode::BAD_REQUEST, "sessionPath required");
     };
-    let Some(path) = resolve_session_path(&state.cfg, raw) else {
+    let Some(path) = resolve_session_path(&state, raw) else {
         return err("invalid session path");
     };
     let Ok(session) = session_str(&path) else {
@@ -681,7 +683,7 @@ pub(super) async fn abort(
     let Some(raw) = session_path_from_body(&body) else {
         return err_status(StatusCode::BAD_REQUEST, "sessionPath required");
     };
-    let Some(path) = resolve_session_path(&state.cfg, raw) else {
+    let Some(path) = resolve_session_path(&state, raw) else {
         return err("invalid session path");
     };
     let Ok(asked) = session_str(&path) else {
@@ -897,6 +899,11 @@ fn create_isolated_worktree(
     Ok((target.to_string_lossy().into_owned(), branch))
 }
 
+/// `POST /api/new`: a name for a chat in `cwd`, at once. Its agent starts with
+/// the first message, unless `ready` says that somebody is about to write one.
+///
+/// `sessionPath` is a name the phone was given before and has not used. It keeps
+/// it, with what the chat starts with (`start`) as it is now.
 pub(super) async fn new_session(
     State(state): State<Arc<AppState>>,
     body: Option<Json<Value>>,
@@ -910,6 +917,22 @@ pub(super) async fn new_session(
         .to_owned();
     if !FsPath::new(&cwd).is_dir() {
         return err_status(StatusCode::BAD_REQUEST, "invalid cwd");
+    }
+    let start = match body.get("start") {
+        None => StartWith::default(),
+        Some(start) => match serde_json::from_value(start.clone()) {
+            Ok(start) => start,
+            Err(_) => return err_status(StatusCode::BAD_REQUEST, "invalid start"),
+        },
+    };
+    let ready = body.get("ready").and_then(Value::as_bool) == Some(true);
+    if let Some(held) = body.get("sessionPath").and_then(Value::as_str)
+        && state.children.keep_name(held, &cwd, &start)
+    {
+        if ready {
+            state.children.keep_ready(&cwd);
+        }
+        return ok(json!({ "ok": true, "sessionPath": held }));
     }
     let want_worktree = body
         .get("worktree")
@@ -932,24 +955,25 @@ pub(super) async fn new_session(
             Err(_) => return err_status(StatusCode::INTERNAL_SERVER_ERROR, "worktree task failed"),
         }
     } else {
-        (cwd, None)
+        (cwd.clone(), None)
     };
 
-    match state.children.new_session(&effective_cwd).await {
-        Ok(session_path) => {
-            // It is deliberately NOT named here: omp records any
-            // `set_session_name` as a user title, so naming it after its folder
-            // blocked every real title for good. The first prompt titles it
-            // instead (`title_untitled_session`); until that lands the list
-            // shows the prompt itself (`jsonl::first_prompt_title`).
-            let mut resp = json!({ "ok": true, "sessionPath": session_path, "cwd": effective_cwd });
-            if let Some(branch) = worktree_branch {
-                resp["worktreeBranch"] = json!(branch);
-            }
-            ok(resp)
-        }
-        Err(e) => child_error(&e),
+    // It gets no TITLE here: omp records any `set_session_name` as a user title,
+    // so titling it after its folder blocked every real title for good. The first
+    // prompt titles it instead (`title_untitled_session`); until that lands the
+    // list shows the prompt itself (`jsonl::first_prompt_title`).
+    let session_path =
+        state
+            .children
+            .name_chat(&effective_cwd, want_worktree.then_some(cwd.as_str()), start);
+    if ready {
+        state.children.keep_ready(&effective_cwd);
     }
+    let mut resp = json!({ "ok": true, "sessionPath": session_path, "cwd": effective_cwd });
+    if let Some(branch) = worktree_branch {
+        resp["worktreeBranch"] = json!(branch);
+    }
+    ok(resp)
 }
 
 #[cfg(test)]

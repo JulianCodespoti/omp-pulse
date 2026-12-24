@@ -934,8 +934,8 @@ array slice elements. These are deterministic work counts, not device latency.
 | 2,000-row newer-revision refresh | 8,000,000 | 8,000 | 2,001,000 | 2,001 |
 
 The last workload also reduces copied retained array elements from 4,000,000 to
-4,000. Active paths and raw daemon-namespace boundaries remain single-row updates;
-only contiguous passive notifications collapse. Each passive batch is linear in
+4,000. Active paths remain single-row updates; only contiguous passive notifications
+collapse. Each passive batch is linear in
 retained rows/records plus its input. Accumulating many immutable pages still costs
 O(total rows squared / page size); no claim of globally linear paging, browser
 paint improvement or end-to-end phone speedup is made. Dedup/cache/UI are unchanged.
@@ -976,6 +976,27 @@ subagent answers of all 2,590, 280 reads of files grown in arbitrary byte steps,
 A CPU profile of the client under the `phone` profile put no app function above a
 few percent in opening a chat or the model picker; the rest was layout and raster.
 Windowing either list was not justified by it.
+
+### Starting a new chat (2026-12-24)
+
+From the tap on Send until the chat is on screen with its message, and until omp has the
+message. "In use" is the owner's phone over four chats, from the recording; the rest is
+`verify-new-chat.mjs` on the development laptop beside other work, median.
+
+| | before | after |
+| --- | ---: | ---: |
+| on screen | 2,000 ms | 45 ms |
+| on screen, without a connection | never | 45 ms |
+| omp has the message, written in more than a second | 2,300 ms | 130 ms |
+| omp has the message, sent at once | 2,300 ms | 440 ms |
+| on screen, in use | 944 to 10,631 ms | not measured yet |
+
+- Nearly all of it was one omp boot: 0.5 s on a quiet computer, up to 10 s on a busy one. It
+  now happens while the person writes, or behind the chat ([how](session-state.md#new-chats)).
+- What is left on screen is one frame for the browser to picture the old screen, one render
+  and one paint. The message is on disk 5 ms after the tap.
+- The price is an agent (about 350 MB) for a minute after somebody began to write and did
+  not send.
 
 ### Child lifecycle retirement (no new measurement)
 

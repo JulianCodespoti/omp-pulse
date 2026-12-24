@@ -127,7 +127,7 @@ pub(super) async fn export_session(
     let Some(raw) = session_path_from_body(&body) else {
         return err_status(StatusCode::BAD_REQUEST, "sessionPath required");
     };
-    let Some(path) = resolve_session_path(&state.cfg, raw) else {
+    let Some(path) = resolve_session_path(&state, raw) else {
         return err("invalid session path");
     };
     let Ok(session) = session_str(&path) else {

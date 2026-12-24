@@ -33,11 +33,37 @@ pub(super) fn try_reserve_slot(occupied: &AtomicUsize, cap: usize) -> bool {
 }
 
 impl ChildManager {
+    /// A slot that nobody has to give up for it.
+    pub(super) fn reserve_free_slot(&self) -> Option<Reservation> {
+        let _admission = lock_poisoned(&self.admission);
+        (!self.handing_over.load(Ordering::SeqCst)
+            && try_reserve_slot(&self.occupied, self.config.max_children))
+        .then(|| Reservation::new(Arc::clone(&self.occupied)))
+    }
+
+    /// Stop the agent of the chat that nobody has looked at or used for longest.
+    /// Its slot is free once the process is gone.
+    pub(super) fn retire_unwatched(&self) -> Option<Arc<Child>> {
+        let (path, child) = {
+            let _admission = lock_poisoned(&self.admission);
+            if self.handing_over.load(Ordering::SeqCst) || self.physical.pending_retirement() {
+                return None;
+            }
+            self.retire_lru_candidate(true, false)?
+        };
+        self.finish_eviction(&path, &child);
+        Some(child)
+    }
+
     /// Reserve one physical slot. A full request may submit one eligible
     /// retirement; it never loops through unrelated victims while wait is
     /// pending. Existing registered retirement blocks another capacity stop.
     pub(super) async fn try_reserve(&self) -> Option<Reservation> {
         let cap = self.config.max_children;
+        // Before any chat loses its agent.
+        if slots_free(self.occupied.load(Ordering::SeqCst), cap) == 0 {
+            self.give_up_spare().await;
+        }
         let victim = {
             let _admission = lock_poisoned(&self.admission);
             // The next daemon starts it. The phone asks again.
@@ -50,7 +76,7 @@ impl ChildManager {
             if self.physical.pending_retirement() {
                 None
             } else {
-                self.retire_lru_candidate(true)
+                self.retire_lru_candidate(true, true)
             }
         };
         // Stop acceptance was marked under the owner lock before releasing
@@ -90,7 +116,12 @@ impl ChildManager {
     const MIN_CHILD_LIFETIME_MS: u64 = 5_000;
 
     /// Caller holds admission through selection and accepted stop marking.
-    fn retire_lru_candidate(&self, respect_lifetime: bool) -> Option<(String, Arc<Child>)> {
+    fn retire_lru_candidate(
+        &self,
+        respect_lifetime: bool,
+        watched_too: bool,
+    ) -> Option<(String, Arc<Child>)> {
+        let viewers = self.viewers.get();
         // Selection is a hint; the final Arc/epoch/busy/lifetime checks remain
         // under the registry and gate through synchronous stop submission.
         let victim: Option<(String, Arc<Child>)> = {
@@ -107,6 +138,14 @@ impl ChildManager {
                         if age < Self::MIN_CHILD_LIFETIME_MS {
                             continue; // someone's fresh boot — not ours to cannibalise
                         }
+                    }
+                    // As in `Reap::Unwatched`: a held loop ends with its child.
+                    let in_use = || {
+                        background_pending(c.loop_held_since.load(Ordering::SeqCst), now)
+                            || viewers.is_none_or(|watching| watching(path))
+                    };
+                    if !watched_too && in_use() {
+                        continue;
                     }
                     let better = match &oldest {
                         None => true,
@@ -190,7 +229,7 @@ impl ChildManager {
                 if self.live_after_retirements() <= self.config.max_children {
                     return;
                 }
-                self.retire_lru_candidate(respect_lifetime)
+                self.retire_lru_candidate(respect_lifetime, true)
             };
             let Some((path, child)) = victim else {
                 return;

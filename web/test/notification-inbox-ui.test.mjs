@@ -8,21 +8,22 @@ const src = p => JSON.stringify(resolve(root, 'web/src', p));
 const code = await bundleDomFixture(`
 import {createElement as h,act} from ${JSON.stringify(require.resolve('react'))};
 import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
-import {ChatInboxStrip} from ${src('app/inbox/ChatInboxStrip.tsx')};
+import {ChatInboxStrip,ChatReadObserver} from ${src('app/inbox/ChatInboxStrip.tsx')};
 import {NotificationInbox} from ${src('runtime/notification-inbox.ts')};
 import {createOmpStore} from ${src('runtime/omp-store.ts')};
 const wire=(n,extra={})=>({daemonId:'d1',notificationId:'d1-'+n,kind:'agent_end',title:'Fix retries',body:'reply '+n,sessionPath:'/a',tag:'t'+n,read:false,dismissed:false,...extra});
-window.fixture={act,wire,mount({rows,role,path='/a',sessions=[]}){rows=rows.map(([n,extra])=>wire(n,extra));
-  const acks=[];let phase={error:null};
-  const inbox=new NotificationInbox({pollMs:0,api:{
-    list:async()=>{if(phase.error)throw phase.error;return {daemonId:'d1',cursor:'c',notifications:rows}},
+window.fixture={act,wire,mount({rows,role,path='/a',sessions=[],pollMs=0}){rows=rows.map(([n,extra])=>wire(n,extra));
+  const acks=[],reads=[];let phase={error:null};
+  const inbox=new NotificationInbox({pollMs,api:{
+    list:async()=>{reads.push(Date.now());if(phase.error)throw phase.error;return {daemonId:'d1',cursor:'c',notifications:rows}},
     ack:async b=>{if(phase.ackError)throw phase.ackError;acks.push(JSON.parse(JSON.stringify(b)));for(const row of rows)if(b.ids.includes(row.notificationId)){row.read=true;if(b.state==='dismissed')row.dismissed=true}},
     role:async()=>role}});
   const store=createOmpStore();store.getState().setSessions(sessions);
   const controller={notificationInbox:inbox,getStore:()=>store};
   const r=createRoot(document.getElementById('root'));
   const strip=(p,atLatest=true)=>r.render(h(ChatInboxStrip,{controller,sessionPath:p??path,atLatest}));
-  return {inbox,acks,phase,strip,store,append:(n,extra)=>rows.push(wire(n,extra)),unmount:()=>r.unmount()};
+  const observe=()=>r.render(h(ChatReadObserver,{controller,sessionPath:path,atLatest:true}));
+  return {inbox,acks,reads,phase,strip,observe,store,append:(n,extra)=>rows.push(wire(n,extra)),unmount:()=>r.unmount()};
 }};
 `);
 const same = (a, b) => assert.equal(JSON.stringify(a), JSON.stringify(b));
@@ -104,6 +105,47 @@ test('a hidden app reads nothing, and a read-only device never reads', async t =
   await readonly.wait(1500); await readonly.sync();
   assert.equal(readonly.f.acks.length, 0);
   assert.equal(readonly.q('[data-testid="chat-inbox-dismiss"]').length, 0);
+});
+
+/** Puts the app of `f` away and brings it back, as the browser tells of it. */
+function foreground(f) {
+  let visibility = 'visible';
+  Object.defineProperty(f.w.document, 'visibilityState', { configurable: true, get: () => visibility });
+  return next => f.act(async () => { visibility = next; f.w.document.dispatchEvent(new f.w.Event('visibilitychange')); });
+}
+test('an app put away stops asking for its notifications, and asks at once when it is back', async t => {
+  const f = await fixture(t, { role: 'control', rows: [[1]], pollMs: 1000 }), turn = foreground(f), { inbox, reads } = f.f;
+  await f.act(async () => inbox.start());
+  t.after(() => inbox.stop());
+  await f.wait(3000);
+  assert.ok(reads.length >= 3, 'asked while in the foreground');
+  let before = reads.length;
+  await turn('hidden');
+  assert.equal(reads.length, before, 'being put away is no reason to ask');
+  await f.wait(60_000);
+  // The one that was already due.
+  assert.ok(reads.length <= before + 1, `asked ${reads.length - before} times in a minute nobody was looking`);
+  before = reads.length;
+  await turn('visible');
+  assert.equal(reads.length, before + 1);
+  await f.wait(3000);
+  assert.ok(reads.length > before + 1, 'and goes on asking');
+});
+
+// The two that mark things read: the strip its rows, and the open chat the replies that its transcript shows.
+for (const [reader, kind] of [['strip', 'needs_input'], ['observe', 'agent_end']]) test(`what ${reader} shows is read only for as long as the app is in the foreground`, async t => {
+  const f = await fixture(t, { role: 'control', rows: [[1, { kind }]] }), turn = foreground(f);
+  await f.sync();
+  await f.act(async () => f.f[reader]());
+  await f.wait(500);
+  await turn('hidden');
+  await f.wait(60_000); await f.sync();
+  assert.equal(f.f.acks.length, 0, 'nobody was looking');
+  await turn('visible');
+  await f.wait(500); await f.sync();
+  assert.equal(f.f.acks.length, 0, 'the time before the app was put away does not count');
+  await f.wait(1000); await f.sync();
+  same(f.f.acks, [{ daemonId: 'd1', ids: ['d1-1'], state: 'read' }]);
 });
 
 test('a resolved question in Activity does not call for an answer', async t => {

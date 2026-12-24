@@ -11,7 +11,9 @@ use std::path::PathBuf;
 /// sessions another omp has the lease of; without it the omp is one that has no
 /// such command. Told to stop, it adds a line to its file, as omp does, or
 /// takes no notice while `stubborn` exists. `/session delete` leaves it on a
-/// session nobody asked for.
+/// session nobody asked for. It refuses a command while `refuses-<command>`
+/// exists. It starts on model `fixture/default` at the effort `xhigh`, and as
+/// omp does with a session that has nothing in it, opens one at `auto`.
 ///
 /// It has a PATH of its own because configuration tests change the one of this
 /// process while others run. Started just then it had no `cat` to read `held`
@@ -21,7 +23,7 @@ const SCRIPT: &str = concat!(
     env!("PATH"),
     r#"'
 here=${0%/*}
-file=
+file= level=xhigh model='"provider":"fixture","id":"default"'
 trap 'while [ -e "$here/stubborn" ]; do sleep 0.02; done; [ -z "$file" ] || echo "{}" >> "$file"; exit' TERM
 while IFS= read -r line; do
   id=${line#*'"id":"'}; id=${id%%'"'*}
@@ -29,6 +31,7 @@ while IFS= read -r line; do
   printf '%s %s\n' "$type" "$id" >> "$here/calls"
   if [ "$type" = switch_session ]; then
     file=${line#*'"sessionPath":"'}; file=${file%%'"'*}
+    level=auto
   fi
   while [ -e "$here/hold-$type" ]; do sleep 0.02; done
   [ "$type" != negotiate_protocol ] || echo '{"type":"notice","level":"info","message":"Ready"}'
@@ -36,6 +39,16 @@ while IFS= read -r line; do
     file=$(cat "$here/moves-at-$type")
     [ -e "$here/copy" ] && cp "$here/copy" "$file"
   fi
+  if [ -e "$here/refuses-$type" ]; then
+    printf '{"type":"response","id":"%s","success":false,"error":"no %s today"}\n' "$id" "$type"
+    continue
+  fi
+  case "$type" in
+  set_thinking_level) level=${line#*'"level":"'}; level=${level%%'"'*} ;;
+  set_model)
+    provider=${line#*'"provider":"'}; model=${line#*'"modelId":"'}
+    model="\"provider\":\"${provider%%'"'*}\",\"id\":\"${model%%'"'*}\"" ;;
+  esac
   slash=
   case "$line" in *'"message":"/'*) slash=',"agentInvoked":false' ;; esac
   case "$line" in *'"/session delete"'*)
@@ -49,7 +62,7 @@ while IFS= read -r line; do
     printf '{"type":"response","id":"%s","success":false,"error":"Unknown command: get_session_lease"}\n' "$id"
   else
     session=${file##*_}
-    printf '{"type":"response","id":"%s","success":true,"data":{"sessionFile":"%s","sessionId":"%s","isCompacting":false%s}}\n' "$id" "$file" "${session%.jsonl}" "$slash"
+    printf '{"type":"response","id":"%s","success":true,"data":{"sessionFile":"%s","sessionId":"%s","isCompacting":false,"configuredThinkingLevel":"%s","model":{%s}%s}}\n' "$id" "$file" "${session%.jsonl}" "$level" "$model" "$slash"
   fi
 done
 "#
@@ -81,6 +94,7 @@ impl Scripted {
         Arc::make_mut(&mut config.paths).state_dir = config.state_dir.clone();
         config.omp_bin = root.join("omp");
         std::fs::create_dir_all(root.join("sessions/-proj")).unwrap();
+        std::fs::create_dir_all(&config.state_dir).unwrap();
         std::fs::write(&config.omp_bin, SCRIPT).unwrap();
         std::fs::set_permissions(&config.omp_bin, std::fs::Permissions::from_mode(0o700)).unwrap();
         // One event per call would overrun the fixture's channel.
@@ -173,6 +187,30 @@ impl Scripted {
     pub(in crate::omp::child) fn held_elsewhere(&self, id: Option<&str>) {
         let ids = id.map(|id| format!("\"{id}\"")).unwrap_or_default();
         std::fs::write(self.root.join("held"), ids).unwrap();
+    }
+
+    /// omp says no to every command of this kind, or to none any more.
+    pub(in crate::omp::child) fn refuse(&self, command: &str, refuse: bool) {
+        let marker = self.root.join(format!("refuses-{command}"));
+        match refuse {
+            true => std::fs::write(marker, "").unwrap(),
+            false => std::fs::remove_file(marker).unwrap(),
+        }
+    }
+
+    /// The calls of these kinds that reached any omp, in order.
+    pub(in crate::omp::child) fn told(&self, kinds: &[&str]) -> Vec<String> {
+        let calls = std::fs::read_to_string(self.root.join("calls")).unwrap_or_default();
+        calls
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .filter(|(kind, _)| kinds.contains(kind))
+            .map(|(kind, _)| kind.to_string())
+            .collect()
+    }
+
+    pub(in crate::omp::child) fn home(&self) -> &str {
+        self.root.to_str().unwrap()
     }
 
     pub(in crate::omp::child) fn hold(&self, command: &str) {

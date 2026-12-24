@@ -401,10 +401,9 @@ fn not_found() -> Response {
 
 /// Resolve a client-supplied session path and require it under
 /// `cfg.sessions_root` (symlink-safe, mirrors server.ts `resolveSessionPath`).
-/// A file that does not exist yet (fresh `/api/new` session) resolves via its
-/// deepest existing ancestor so callers can distinguish "invalid path" from
+/// A file that does not exist resolves via its deepest existing ancestor so callers can distinguish "invalid path" from
 /// "session file not found".
-fn resolve_session_path(cfg: &Config, raw: &str) -> Option<PathBuf> {
+fn session_under_root(cfg: &Config, raw: &str) -> Option<PathBuf> {
     if raw.is_empty() || !raw.ends_with(".jsonl") {
         return None;
     }
@@ -433,6 +432,21 @@ fn resolve_session_path(cfg: &Config, raw: &str) -> Option<PathBuf> {
             return None;
         }
     }
+}
+
+/// The session that a request names. A chat that `/api/new` named and nobody has
+/// used yet gets its file here: whatever reads the chat (its folder's files, its
+/// commands, the list) can then treat it as any other, and a chat whose name was
+/// never used leaves nothing behind.
+fn resolve_session_path(state: &AppState, raw: &str) -> Option<PathBuf> {
+    let path = session_under_root(&state.cfg, raw)?;
+    if !path.exists()
+        && let Some(session) = path.to_str()
+        && let Err(error) = state.children.write_fresh(session)
+    {
+        tracing::warn!(%error, "a new chat has no file");
+    }
+    Some(path)
 }
 
 fn session_str(path: &FsPath) -> Result<String, Box<Response>> {

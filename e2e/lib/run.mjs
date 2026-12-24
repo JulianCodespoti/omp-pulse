@@ -76,6 +76,7 @@ const named = targets.flatMap((target) => {
   return usage(`no tier or suite named '${target}' (tiers: daemon omp browser android)`);
 }).filter((_, index) => index % shard[1] === shard[0] - 1);
 
+let herdr;
 /** What a suite runs in: its command, and `alone` when it has something of the machine to itself. */
 function how(suite) {
   const name = basename(suite).replace(/\.\w+$/, "");
@@ -85,9 +86,15 @@ function how(suite) {
   if (suite.startsWith("e2e/android/")) return { command: [daemon, "e2e/with-emulator.sh", ...command], alone: true };
   if (name === "verify-director") return { command: ["env", `OMP_BIN=${join(ROOT, "e2e/lib/director-omp.sh")}`, daemon, "--isolated-agent", ...command] };
   if (/^verify-(stream-continuity|ask-compat|desktop-control|desktop-dialogs|modes|private-surfaces)$/.test(name)) return { command: [daemon, "--isolated-agent", ...command] };
-  // These open omp in the developer's own terminal programs, which look for
-  // their configuration in the real home.
-  if (/^verify-(tern|laptop)-handoff$/.test(name)) return { command: [daemon, ...command], alone: true };
+  // These open omp in terminal programs, which look for their configuration in
+  // the real home.
+  if (/^verify-(tern|laptop)-handoff$/.test(name)) {
+    // Without one the suite says so itself.
+    herdr ??= spawnSync("scripts/test/herdr.sh", { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).stdout.trim();
+    return { command: ["env", `PATH=${[herdr, env.PATH].filter(Boolean).join(":")}`, daemon, ...command], alone: true };
+  }
+  // It gives every agent work at once, and six take 2 GB.
+  if (name === "verify-new-chat") return { command: ["env", "OMP_PULSE_MAX_CHILDREN=3", daemon, "--scripted-model", ...command] };
   // The scripted model, unless a real one was asked for by name.
   return { command: [daemon, ...(env.OMP_PULSE_TEST_MODEL ? [] : ["--scripted-model"]), ...command] };
 }

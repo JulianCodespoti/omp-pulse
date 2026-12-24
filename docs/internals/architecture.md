@@ -125,9 +125,10 @@ such as the user's own prompt. The phone knows a saved line it has already heard
   `doctor.rs`) and the one-shot `omp -p --no-session` title request in
   `autotitle.rs`. The laptop handoff spawns no omp itself: it asks herdr or Tern to
   start the user's TUI, after our child has exited.
-- Nothing at all writes a session JSONL file. Fresh sessions from `/api/new`
-  materialize when the child first writes, which is why that endpoint is lazy and a
-  phone list can 404 a path it just created.
+- Nothing at all writes a session JSONL file, but for the first line of a new one.
+  `/api/new` only names a chat, so a phone can hold a path that has no file yet. The
+  header is written just before its first agent opens it
+  ([session-state.md](session-state.md#new-chats)).
 - Nothing except the `http` module (`src/server/http.rs` and its parts) speaks
   HTTP, and nothing except `src/server/ws.rs` holds a client socket. A module that
   wants to reach a phone publishes an event.
