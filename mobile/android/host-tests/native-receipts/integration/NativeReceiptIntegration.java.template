@@ -17,6 +17,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -91,7 +93,7 @@ final class NativeOutbox {
     }
     private static final class Log { static void w(String tag,String text,Throwable error) { logs++; } }
     private static final class SystemClock { static long now; static long elapsedRealtime() { return now; } }
-    private static final class NativeOutboxJob { static void schedule(Context context,long delay) { jobs++; } }
+    private static final class NativeOutboxJob { static long delay; static void schedule(Context context,long delay) { jobs++; NativeOutboxJob.delay=Math.min(NativeOutboxJob.delay,delay); } }
     private static final class NotificationHelper {
         static void actionResult(Context c,String p,String t,String b,String k,String tag,String text,String err) {
             notifications++; if(failNotification) throw new IllegalStateException("synthetic notification failure");
@@ -294,7 +296,9 @@ final class NativeOutbox {
         }
     }
     private static SQLiteDatabase database(Context context) { return DB; }
+    private static ReceiptLookups LOOKUPS=new ReceiptLookups();
     private static void wake() { wakes++; }
+    private static void wakeFor(Collection<String> commandIds) { LOOKUPS.heardOf(commandIds); wake(); }
     // The page change push is covered by host-tests/native-outbox-changes; count it only.
     private static int changes;
     private static void changed() { changes++; }
@@ -354,7 +358,7 @@ final class NativeOutbox {
         token=TOKEN; endpoint=ORIGIN; namespace=namespace(TOKEN); gets=posts=wakes=jobs=rearms=claims=versions=notifications=closed=logs=0;
         status=postStatus=200; response=envelope("completed"); postResponse=envelope("completed");
         onResponse=onBegin=beforeUpdate=onTokenRead=beforeClaim=beforeRearm=null; failTransport=failNotification=false; connections.clear(); deletedFiles.clear(); SystemClock.now=0;
-        imageFiles.clear();
+        imageFiles.clear(); LOOKUPS=new ReceiptLookups(); NativeOutboxJob.delay=Long.MAX_VALUE;
         versionVerifiedOrigin="status-must-preserve-version-cache"; versionVerifiedAt=3456;
     }
     private static InsertResult seed(String state,boolean mayPost,boolean legacy) throws Exception {
@@ -830,8 +834,64 @@ final class NativeOutbox {
         check("they are bounded by the entry limit, the oldest going first",storedIds().size()==MAX_ROWS && storedIds().get(0).equals("cut off 2"));
         check("what has gone is never taken in again",DB.tables.get("tombstones").size()==2);
     }
+    /** One pass at this time: how many receipts it asked for, and when the next pass is due. */
+    private static int passAt(long now) {
+        SystemClock.now=now; versionVerifiedOrigin=ORIGIN; versionVerifiedAt=now; int before=gets; NativeOutboxJob.delay=Long.MAX_VALUE;
+        drain(CONTEXT); return gets-before;
+    }
+    private static void bridgeWake(Object commandIds) throws Exception {
+        JSONObject request=new JSONObject().put("op","wake"); if(commandIds!=null) request.put("commandIds",commandIds);
+        execute(CONTEXT,ORIGIN,namespace,request,Long.MAX_VALUE);
+    }
+    private static void working(int messages) throws Exception {
+        for(int i=0;i<messages;i++) insert(CONTEXT,ORIGIN,namespace,command("work-"+i),false,false,Long.MAX_VALUE);
+        for(Map<String,Object> row:DB.tables.get("commands")) { row.put("state","running"); row.put("may_post",0); }
+        // Its answer is about another message, which is refused without changing the row: only the asking counts here.
+        response=envelope("somebody else",CANONICAL,"running",100,100,true);
+    }
+    private static void lookupsAreForNews() throws Exception {
+        reset(); seed("uncertain",false,false); response=envelope("running");
+        check("a message is asked about once",passAt(1_000)==1 && intent().state.equals("running") && NativeOutboxJob.delay==30_000);
+        check("the job that guards the wake asks nothing again and keeps the follow-up",passAt(1_050)==0 && NativeOutboxJob.delay==29_950);
+        bridgeWake(new JSONArray()); check("a wake for something else asks nothing",passAt(2_000)==0);
+        bridgeWake(new JSONArray().put("another")); check("nor does news of another message",passAt(2_100)==0);
+        response=envelope("completed"); bridgeWake(new JSONArray().put(ID));
+        check("news of it is asked for at once, and settles it",passAt(2_200)==1 && intent().state.equals("completed"));
+        reset(); seed("uncertain",false,false); response=envelope("running"); passAt(1_000); bridgeWake(null);
+        check("a page that names no messages means every one",passAt(1_100)==1);
+        check("a follow-up nobody asked for still comes",passAt(31_100)==1);
+        onResponse=()->LOOKUPS.heardOf(null); passAt(70_000);
+        check("news during a lookup is not taken for answered by it",passAt(70_100)==1);
+        reset(); seed("uncertain",false,false); failTransport=true; passAt(1_000); failTransport=false;
+        check("a lookup without an answer is tried again by the next pass",passAt(1_100)==1);
+
+        reset(); seed("uncertain",false,false); response=envelope("running"); passAt(1_000);
+        insert(CONTEXT,ORIGIN,namespace,command("new one"),false,false,Long.MAX_VALUE); status=404; postResponse=envelope("new one",CANONICAL,"received",100,100,true);
+        check("sending a message asks about that one only",passAt(1_100)==1 && posts==1 && get(CONTEXT,namespace,ORIGIN,"new one").getString("state").equals("received"));
+
+        // A storm: news of everything, five times a second for five minutes.
+        for(int messages:new int[]{1,4,50}) {
+            reset(); working(messages);
+            List<Long> asked=new ArrayList<>(); int most=0;
+            for(long now=0;now<300_000;now+=200) {
+                LOOKUPS.heardOf(null); for(int n=passAt(now);n>0;n--) asked.add(now);
+                int within=0; for(long at:asked) if(at>now-60_000) within++; most=Math.max(most,within);
+            }
+            check(messages+" unfinished messages of one chat cost at most 28 requests a minute, not "+most,most<=28 && most>=20);
+        }
+        Set<String> urls=new HashSet<>(); for(HttpURLConnection connection:connections) if(connection.url.contains("/api/receipts/")) urls.add(connection.url);
+        check("and each of the 50 gets its turn",urls.size()==50);
+        status=404; postResponse=envelope("new one",CANONICAL,"received",100,100,true); int before=posts;
+        for(Map<String,Object> row:DB.tables.get("commands")) row.put("legacy",1);
+        DB.tables.get("commands").remove(0); insert(CONTEXT,ORIGIN,namespace,command("new one"),false,false,Long.MAX_VALUE); passAt(300_000);
+        check("a new message goes out at once all the same",posts==before+1);
+
+        reset(); for(int i=0;i<3;i++) insert(CONTEXT,ORIGIN,namespace,command("waits-"+i),false,false,Long.MAX_VALUE);
+        failTransport=true; for(long now=0;now<60_000;now+=1_000) passAt(now); failTransport=false; status=404; postResponse=null;
+        passAt(60_000); check("what waited out a dead link is sent the moment there is one",posts==3);
+    }
     public static void main(String[] args) throws Exception {
-        routingAndStatus(); reservations(); transactionalEvidence(); authorityAndDelivery(); revisedDeliveryRaces(); terminalNotifications(); insertAndRemoval(); draftEditCustody(); migratedQueuesRemainEditable(); settledRowsExpire();
+        lookupsAreForNews(); routingAndStatus(); reservations(); transactionalEvidence(); authorityAndDelivery(); revisedDeliveryRaces(); terminalNotifications(); insertAndRemoval(); draftEditCustody(); migratedQueuesRemainEditable(); settledRowsExpire();
         System.out.println("SUMMARY "+assertions+" source-bound integration checks passed");
         System.out.println("BOUNDARIES Java JSON/HTTP/persistence/executors/notification/attachment files are synthetic; Android SQLite, real transport, scheduling and device acceptance unrun");
     }

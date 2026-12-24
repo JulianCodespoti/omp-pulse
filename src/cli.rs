@@ -569,9 +569,14 @@ pub fn change_in_place(daemon: &RuntimeInfo, owner_token: &str) -> Result<Change
     if !accepted {
         return Err(answer["error"].as_str().unwrap_or("Pulse refused").into());
     }
-    let mut waits = 0;
-    for _ in 0..600 {
-        std::thread::sleep(Duration::from_millis(100));
+    let asked_at = std::time::Instant::now();
+    let mut pause = Duration::ZERO;
+    for asked in 0.. {
+        pause = pause_before(asked, pause);
+        std::thread::sleep(pause);
+        if asked_at.elapsed() > Duration::from_secs(60) {
+            break;
+        }
         let Some(now) = ask() else { continue };
         if let Some(error) = now["swap"]["error"].as_str() {
             return Err(error.into());
@@ -579,14 +584,24 @@ pub fn change_in_place(daemon: &RuntimeInfo, owner_token: &str) -> Result<Change
         if now["daemonInstanceId"] != before["daemonInstanceId"] {
             return Ok(Change::Done);
         }
-        if let Some(reason) = now["swap"]["for"].as_str() {
-            waits += 1;
-            if waits > 50 {
-                return Ok(Change::Soon(reason.into()));
-            }
+        if let Some(reason) = now["swap"]["for"].as_str()
+            && asked_at.elapsed() > Duration::from_secs(5)
+        {
+            return Ok(Change::Soon(reason.into()));
         }
     }
     Err("Pulse did not come back.".into())
+}
+
+/// How long to wait before asking the daemon again: a change takes a few tenths
+/// of a second, and one that takes longer is not done sooner for being asked
+/// about ten times a second. `scripts/deploy/pulse-target.sh` does the same.
+#[cfg(unix)]
+fn pause_before(asked: u32, last: Duration) -> Duration {
+    match asked {
+        0..10 => Duration::from_millis(100),
+        _ => (last * 3 / 2).min(Duration::from_secs(5)),
+    }
 }
 
 /// Split a `"host:port"` string, tolerating a bracketed IPv6 host. `None` when
@@ -614,6 +629,25 @@ pub fn generate_token() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The recording calls forty of the same request in a minute a fault, and
+    /// a change that is waited for once made six hundred.
+    #[test]
+    #[cfg(unix)]
+    fn a_change_is_asked_about_quickly_but_not_often() {
+        let (mut at, mut pause) = (Duration::ZERO, Duration::ZERO);
+        let mut asked = Vec::new();
+        for n in 0..100 {
+            pause = pause_before(n, pause);
+            at += pause;
+            asked.push(at);
+        }
+        assert_eq!(asked[9], Duration::from_secs(1));
+        for first in &asked {
+            let minute = *first..*first + Duration::from_secs(60);
+            assert!(asked.iter().filter(|at| minute.contains(at)).count() <= 30);
+        }
+    }
 
     #[test]
     fn pairing_url_uses_app_pair_fragment_without_owner_token() {
