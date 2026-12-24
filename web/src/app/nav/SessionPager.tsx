@@ -1,5 +1,5 @@
-import { BotIcon, FolderIcon, GitCompareArrowsIcon, ListChecksIcon, PuzzleIcon, SquareTerminalIcon, XIcon } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { BookmarkIcon, BotIcon, FolderIcon, GitCompareArrowsIcon, HistoryIcon, ListChecksIcon, PencilLineIcon, PuzzleIcon, SquareTerminalIcon, XIcon } from "lucide-react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, Suspense } from "react";
 import type { ComponentType, CSSProperties, JSX, KeyboardEvent, ReactNode, RefObject } from "react";
 import type { LucideIcon } from "lucide-react";
 
@@ -9,6 +9,7 @@ import { haptic } from "@/platform/haptic";
 
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
 import { useSessionTracking, type SessionTracking } from "../chat/session-tracking";
+import { useDirectorMemory } from "../director/knowledge";
 import { useWorkspacePlugins } from "../plugins/use-plugin-host";
 import { canSwipeIntoWorkspace, openWorkspace, selectSessionTab, useWorkspaceTab, type WorkspaceTab } from "./panels";
 import { SidePanel, type PanelSize } from "./SidePanel";
@@ -49,6 +50,15 @@ const PLUGINS_PAGE: Page = {
   Content: lazy(() => import("../plugins/PluginsTab").then((m) => ({ default: m.PluginsTab }))),
 };
 const WITH_PLUGINS: readonly Page[] = [...WORKSPACE, PLUGINS_PAGE];
+// Director has no project of its own: its drawer holds what it has learned.
+const AddRule = lazy(() => import("../director/DirectorPages").then((m) => ({ default: m.AddRule })));
+const directorPage = (page: "RulesPage" | "HistoryPage" | "DraftsPage") =>
+  lazy(() => import("../director/DirectorPages").then((m) => ({ default: m[page] })));
+const DIRECTOR: readonly Page[] = [
+  { value: "rules", label: "Rules", Icon: BookmarkIcon, Content: directorPage("RulesPage") },
+  { value: "history", label: "History", Icon: HistoryIcon, Content: directorPage("HistoryPage") },
+  { value: "drafts", label: "Drafts", Icon: PencilLineIcon, Content: directorPage("DraftsPage") },
+];
 
 // Full phone width so diffs, file trees, agent summaries and terminal lines
 // keep every horizontal pixel (leaving a 14% chat sliver wasted ~55px and
@@ -101,15 +111,15 @@ export function SessionPager({
   sessionPath,
   controller,
   header,
-  disableWorkspace = false,
+  isDirector = false,
   children,
 }: {
   sessionPath: string | null;
   controller: OmpSessionController;
   /** The chat's bar, given the tracking it badges (read here, once). */
   header: (tracking: SessionTracking) => ReactNode;
-  /** Hide and disable the coding workspace drawer (used for Director mode). */
-  disableWorkspace?: boolean;
+  /** The drawer holds Director's pages, not a project's. */
+  isDirector?: boolean;
   /** The chat. */
   children: ReactNode;
 }): JSX.Element {
@@ -125,27 +135,28 @@ export function SessionPager({
     <>
       {headerEl}
       <div ref={setBody} className="flex min-h-0 flex-1 flex-col">{children}</div>
-      {disableWorkspace ? null : (
-        <Workspace sessionPath={sessionPath} screenRef={screenRef} tracking={tracking} />
-      )}
+      <Workspace sessionPath={sessionPath} isDirector={isDirector} screenRef={screenRef} tracking={tracking} />
     </>
   );
 }
 
-const Workspace = memo(function Workspace({ sessionPath, screenRef, tracking }: {
+const Workspace = memo(function Workspace({ sessionPath, isDirector, screenRef, tracking }: {
   sessionPath: string | null;
+  isDirector: boolean;
   screenRef: RefObject<HTMLElement | null>;
   tracking: SessionTracking;
 }) {
   const tab = useWorkspaceTab();
   const workspacePlugins = useWorkspacePlugins();
-  // One of two fixed lists, so a catalogue refresh that changes nothing keeps
+  // One of the fixed lists, so a catalogue refresh that changes nothing keeps
   // the identity the effects below depend on.
-  const pages = workspacePlugins?.length ? WITH_PLUGINS : WORKSPACE;
+  const pages = isDirector ? DIRECTOR : workspacePlugins?.length ? WITH_PLUGINS : WORKSPACE;
+  const first = pages[0].value;
+  const suggested = useDirectorMemory(isDirector).data?.rules.filter((rule) => rule.state === "suggested").length ?? 0;
   const pagesRef = useRef(pages);
   pagesRef.current = pages;
   const open = tab !== null;
-  const [shown, setShown] = useState<WorkspaceTab>(tab ?? "agents");
+  const [shown, setShown] = useState<WorkspaceTab>(tab ?? first);
   const [mounted, setMounted] = useState<ReadonlySet<WorkspaceTab>>(() => new Set());
   const [live, setLive] = useState<ReadonlySet<WorkspaceTab>>(() => new Set());
   const pagerNode = useRef<HTMLDivElement | null>(null);
@@ -178,8 +189,8 @@ const Workspace = memo(function Workspace({ sessionPath, screenRef, tracking }: 
   useLayoutEffect(() => {
     setMounted(prev => prev.size ? new Set() : prev);
     setLive(prev => prev.size ? new Set() : prev);
-    setShown("agents");
-  }, [sessionPath]);
+    setShown(first);
+  }, [sessionPath, first]);
 
   // Neighbours of a workspace page read once the pager has settled there, so
   // their requests never compete with the landing; closing the drawer drops
@@ -294,7 +305,7 @@ const Workspace = memo(function Workspace({ sessionPath, screenRef, tracking }: 
   // another device); a drawer open on it steps back to its neighbour rather
   // than closing under the finger.
   useEffect(() => {
-    if (tab !== null && indexIn(pages, tab) < 0) selectSessionTab("terminal");
+    if (tab !== null && indexIn(pages, tab) < 0) selectSessionTab(pages[pages.length - 1].value);
   }, [tab, pages]);
 
   // A swipe ends on a page: select it once the scroll settles. A resize
@@ -350,7 +361,9 @@ const Workspace = memo(function Workspace({ sessionPath, screenRef, tracking }: 
   }, [pagerEl, jumpTo, placePill, mount, goLive]);
 
   // A pushed screen over the chat owns every touch; so does the switcher.
-  const swipeOpen = sessionPath !== null && canSwipeIntoWorkspace;
+  // Director's pages are there before its first message.
+  const hasPages = isDirector || sessionPath !== null;
+  const swipeOpen = hasPages && canSwipeIntoWorkspace;
   // With one plugin the Plugins page is that plugin's own: the title names it.
   const nearPage = pages[near];
   const title = nearPage?.value === "plugins" && workspacePlugins?.length === 1 ? workspacePlugins[0].name : nearPage?.label;
@@ -360,10 +373,10 @@ const Workspace = memo(function Workspace({ sessionPath, screenRef, tracking }: 
       side="right"
       size={DRAWER_SIZE}
       keepMounted
-      label="Workspace"
+      label={isDirector ? "What Director knows" : "Workspace"}
       testId="workspace-drawer"
       open={open}
-      onOpenChange={(next) => (next ? openWorkspace() : selectSessionTab("chat"))}
+      onOpenChange={(next) => (next ? openWorkspace(first) : selectSessionTab("chat"))}
       swipeOpen={swipeOpen}
       push={screenRef}
     >
@@ -372,8 +385,9 @@ const Workspace = memo(function Workspace({ sessionPath, screenRef, tracking }: 
         <h2 data-testid="workspace-title" className="min-w-0 flex-1 truncate text-title font-semibold">
           {title}
         </h2>
+        {isDirector && open && nearPage?.value === "rules" ? <Suspense fallback={null}><AddRule /></Suspense> : null}
         <Button
-          aria-label="Close workspace"
+          aria-label={isDirector ? "Close" : "Close workspace"}
           data-testid="workspace-close"
           className="text-muted-foreground"
           onClick={() => selectSessionTab("chat")}
@@ -402,15 +416,15 @@ const Workspace = memo(function Workspace({ sessionPath, screenRef, tracking }: 
             data-testid={`workspace-tab-${value}`}
             className="flex min-h-0 w-full shrink-0 snap-start snap-always flex-col"
           >
-            {sessionPath && mounted.has(value) ? (
+            {hasPages && mounted.has(value) ? (
               <ScreenBoundary title={label} onBack={() => selectSessionTab("chat")} loading={null}>
-                <Content sessionPath={sessionPath} active={open && (value === shown || live.has(value))} focused={open && value === shown} />
+                <Content sessionPath={sessionPath ?? ""} active={open && (value === shown || live.has(value))} focused={open && value === shown} />
               </ScreenBoundary>
             ) : null}
           </section>
         ))}
       </div>
-      <WorkspaceTabs pages={pages} value={shown} tracking={tracking} listRef={tabsRef} pillRef={pillRef} />
+      <WorkspaceTabs pages={pages} value={shown} tracking={tracking} suggested={suggested} listRef={tabsRef} pillRef={pillRef} />
       </div>
     </SidePanel>
   );
@@ -418,7 +432,10 @@ const Workspace = memo(function Workspace({ sessionPath, screenRef, tracking }: 
 
 type Badge = { text: string; tone: "neutral" | "running" | "warning"; words: string } | null;
 
-function badgeFor(tab: WorkspaceTab, tracking: SessionTracking): Badge {
+function badgeFor(tab: WorkspaceTab, tracking: SessionTracking, suggested: number): Badge {
+  if (tab === "rules" && suggested > 0) {
+    return { text: String(suggested), tone: "warning", words: `${suggested} ${suggested === 1 ? "suggestion" : "suggestions"}` };
+  }
   if (tab === "changes" && tracking.changes) {
     const n = tracking.changes.files;
     return { text: String(n), tone: "neutral", words: `${n} ${n === 1 ? "file" : "files"} changed` };
@@ -453,12 +470,15 @@ function WorkspaceTabs({
   pages,
   value,
   tracking,
+  suggested,
   listRef,
   pillRef,
 }: {
   pages: readonly Page[];
   value: WorkspaceTab;
   tracking: SessionTracking;
+  /** Rules Director suggests and nobody has answered. */
+  suggested: number;
   listRef: RefObject<HTMLDivElement | null>;
   pillRef: RefObject<HTMLSpanElement | null>;
 }): JSX.Element {
@@ -503,7 +523,7 @@ function WorkspaceTabs({
       </span>
       {pages.map((t) => {
         const selected = t.value === value;
-        const badge = badgeFor(t.value, tracking);
+        const badge = badgeFor(t.value, tracking, suggested);
         return (
           <button
             key={t.value}

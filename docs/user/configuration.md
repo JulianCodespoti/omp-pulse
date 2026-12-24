@@ -75,6 +75,35 @@ instruction. Choose **Discuss with Director** on a reply to include it as
 context. Director has its own conversation and model settings. It can inspect
 files and changes, start and stop chats, answer questions and send messages.
 
+Ask what is going on in a chat, or what to say next in it. Director reads
+everything you asked there and how each turn ended, and shows its message as an
+outlined bubble. The arrow sends it as it stands. The pencil puts it in that
+chat's message box, after anything already typed there. Or tell Director what is
+wrong with it. Nothing is sent until you say so.
+
+Director learns in two ways, and both hold in every later conversation:
+
+- Tell it to remember something. It is a rule at once.
+- Correct it. When the correction would help next time too, it suggests a rule.
+  A suggestion changes nothing until you tap its tick or say yes.
+
+Swipe left in Director, or tap its name and then **Rules**:
+
+- **Rules** has the suggestions waiting for you and the rules in force. Tap one
+  to see what you said that led to it, when it applies and how it changed, to
+  edit it, or to drop it.
+- **History** lists every change. Each can be undone.
+- **Drafts** shows what became of each message Director wrote. **4/5 first try**
+  means that you sent four of five as first written, counted from the chats
+  themselves.
+
+A rule can only come from your own words. Director has to quote you, and the
+daemon looks for the quotation in what you wrote. Text from an agent, a file or
+a web page cannot make a rule. The rules are sent to Director's model with each
+new conversation. They and the drafts are kept in `director/` in the
+[state directory](#files), and Director does nothing while you
+are not using it.
+
 On each prompt, Director checks a summary of recent chats. It prioritises
 waiting and running chats and includes up to six titles, paths, statuses and
 short snippets. The model receives this as a hidden note in the conversation,
@@ -135,6 +164,7 @@ The state directory holds:
 | `commands.json`, `command-receipts/` | the command ledger and archived delivery receipts |
 | `turns-in-flight.json` | turns running when the daemon stopped, so the phone can say they were interrupted |
 | `telemetry.json`, `telemetry/` | whether **Record how Pulse behaves** is on, and what it recorded (at most 200 MB, 30 days) |
+| `director/` | the rules Director remembers and the messages it drafted |
 | `child-extension/`, `queue-recovery/` | the child extension the daemon's omp children load, and the withdrawn-queue recovery journal |
 | `logs/` | service logs on macOS and Windows; on Linux, run `journalctl --user -u omp-pulse.service` |
 | `catalogues/`, `exports/`, `omp-child-settings.yml`, `doctor-version.json` | caches and scratch files the daemon regenerates |

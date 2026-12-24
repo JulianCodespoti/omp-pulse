@@ -284,7 +284,7 @@ export const ChatScreen = memo(function ChatScreen({
         <SessionPager
           sessionPath={sessionPath}
           controller={controller}
-          disableWorkspace={isDirector}
+          isDirector={isDirector}
           // The header renders inside the pager, which owns the tracking and
           // panel reads: a badge or page change repaints the bar, not this whole
           // screen. Re-rendering the chat then raced its first pin to the bottom

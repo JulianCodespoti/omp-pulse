@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Verify the persistent Director conversation end-to-end against real omp and
 // a loopback model provider: session isolation, tab navigation, extension
-// fleet tools, DotActionCard rendering and stable provider request prefixes.
+// fleet tools, DotActionCard rendering and stable provider request prefixes;
+// then a rule it is told to remember, a draft sent to another chat, and the
+// drawer with what it knows.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -36,6 +38,36 @@ async function waitFor(condition) {
 }
 
 const calls = [];
+const REMEMBER = 'Remember to keep my messages short.';
+const RULE = 'Keep a message to one sentence';
+const DRAFT = 'Add a test for the retry limit';
+const text = (message) => typeof message.content === 'string' ? message.content : JSON.stringify(message.content);
+const call = (index, name, args) => ({ index, id: `call_${name}_${index}`, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+
+/** What the model answers: the tool calls for this turn, then words once they are done. */
+function script(payload) {
+  const messages = payload.messages ?? [];
+  if (!(payload.tools ?? []).some((tool) => (tool.function?.name || tool.name) === 'pulse_list_chats')) return { content: 'Added.' };
+  const asked = messages.findLastIndex((m) => m.role === 'user' && /What chats are open|What has changed|Remember to keep|What do you know/.test(text(m)));
+  const done = messages.slice(asked + 1).filter((m) => m.role === 'tool').length;
+  if (messages[asked] && text(messages[asked]).includes(REMEMBER)) {
+    if (done === 0) return { tools: [
+      call(0, 'pulse_remember', { action: 'save', kind: 'prompting', text: RULE, when: 'Any message to an agent', quote: 'keep my messages short' }),
+      call(1, 'pulse_draft_message', { sessionPath: 'Checkout API', message: 'Please consider adding a test for the retry limit.' }),
+    ] };
+    // It thinks better of its own draft, with the first one on screen.
+    return done === 2
+      ? { tools: [call(2, 'pulse_draft_message', { sessionPath: 'Checkout API', message: DRAFT, rules: ['r1'] })] }
+      : { content: 'That is the one thing it left out.' };
+  }
+  if (messages.some((m) => m.role === 'tool')) return { content: 'Checked your fleet: Checkout API is ready.' };
+  return { tools: [
+    call(0, 'pulse_list_chats', { limit: 10 }),
+    call(1, 'pulse_search_chats', { query: 'retry' }),
+    call(2, 'pulse_read_chat', { sessionPath: 'Checkout API', limit: 6 }),
+  ] };
+}
+
 const provider = createServer(async (req, res) => {
   if (req.method !== 'POST' || !req.url.endsWith('/chat/completions')) return res.writeHead(404).end();
   let body = '';
@@ -43,7 +75,6 @@ const provider = createServer(async (req, res) => {
   const payload = JSON.parse(body);
   calls.push(payload);
 
-  const hasToolResult = (payload.messages || []).some((m) => m.role === 'tool');
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   const frame = (delta, finish_reason) => ({
     id: 'chatcmpl-director',
@@ -53,33 +84,9 @@ const provider = createServer(async (req, res) => {
     choices: [{ index: 0, delta, finish_reason }],
   });
 
-  if (!hasToolResult) {
-    const toolCalls = [
-      {
-        index: 0,
-        id: 'call_list_1',
-        type: 'function',
-        function: { name: 'pulse_list_chats', arguments: JSON.stringify({ limit: 10 }) },
-      },
-      {
-        index: 1,
-        id: 'call_search_1',
-        type: 'function',
-        function: { name: 'pulse_search_chats', arguments: JSON.stringify({ query: 'retry' }) },
-      },
-      {
-        index: 2,
-        id: 'call_read_1',
-        type: 'function',
-        function: { name: 'pulse_read_chat', arguments: JSON.stringify({ sessionPath: 'Checkout API', limit: 6 }) },
-      },
-    ];
-    res.write(`data: ${JSON.stringify(frame({ role: 'assistant', tool_calls: toolCalls }, null))}\n\n`);
-    res.write(`data: ${JSON.stringify(frame({}, 'tool_calls'))}\n\n`);
-  } else {
-    res.write(`data: ${JSON.stringify(frame({ role: 'assistant', content: 'Checked your fleet: Checkout API is ready.' }, null))}\n\n`);
-    res.write(`data: ${JSON.stringify(frame({}, 'stop'))}\n\n`);
-  }
+  const { tools, content } = script(payload);
+  res.write(`data: ${JSON.stringify(frame({ role: 'assistant', ...(tools ? { tool_calls: tools } : { content }) }, null))}\n\n`);
+  res.write(`data: ${JSON.stringify(frame({}, tools ? 'tool_calls' : 'stop'))}\n\n`);
   res.end('data: [DONE]\n\n');
 });
 
@@ -143,6 +150,9 @@ try {
     'pulse_search_chats',
     'pulse_check_changes',
     'pulse_read_file',
+    'pulse_draft_message',
+    'pulse_remember',
+    'pulse_forget',
     'pulse_send_message',
     'pulse_run_command',
     'pulse_start_chat',
@@ -199,6 +209,65 @@ try {
   assert.deepEqual(next.slice(0, messages.length), messages, 'changing chat status must preserve the entire initial request prefix');
   assert.match(JSON.stringify(next.slice(messages.length)), /Reverify the receipts/);
   assert.equal(JSON.stringify(next).split('Live fleet snapshot:').length - 1, 2);
+
+  // Asked to remember in the message being answered: the daemon finds those
+  // words in the conversation's file, so it is a rule at once.
+  const say = async (words) => {
+    await page.locator('[data-testid="composer-input"]').fill(words);
+    await page.locator('[data-testid="composer-send-btn"]').click();
+  };
+  await say(`${REMEMBER} What should I say next in Checkout API?`);
+  await page.waitForSelector('[data-testid="director-memory-card"][data-state="active"]');
+  await page.waitForSelector('[data-testid="director-draft"][data-fate="waiting"]');
+  await page.waitForSelector('[data-testid="director-draft"][data-fate="redrafted"]');
+  assert.equal((await page.$$('[data-testid="director-draft-send"]')).length, 1, 'only the newest draft can be sent');
+  assert.equal(await page.$eval('[data-testid="director-draft"][data-fate="waiting"] [data-testid="director-draft-text"]', (el) => el.textContent), DRAFT);
+  assert.ok(!calls.some((c) => c.messages.some((m) => m.role === 'user' && text(m).includes(DRAFT))), 'a draft is not sent');
+
+  await page.locator('[data-testid="director-draft-send"]').click();
+  await page.waitForSelector('[data-testid="director-draft"][data-fate="sent"]');
+  await waitFor(() => calls.some((c) => c.messages.some((m) => m.role === 'user' && text(m).includes(DRAFT))));
+
+  // A new conversation starts with the rule.
+  await page.locator('[data-testid="director-header-pill"]').click();
+  await page.waitForFunction(() => document.querySelector('[data-testid="director-rules-row"]')?.textContent.includes('Rules1'));
+  await page.locator('[data-testid="director-reset-row"]').click();
+  await page.locator('[data-testid="director-reset-confirm"]').click();
+  await page.waitForSelector('[data-testid="director-empty"]');
+  await page.waitForFunction(() => !document.querySelector('[data-testid="director-profile-sheet"]'));
+  await say('What do you know about how I work?');
+  const fresh = () => calls.find((c) => c.messages.some((m) => m.role === 'user' && text(m).includes('What do you know')));
+  await waitFor(fresh);
+  assert.ok(!JSON.stringify(fresh().messages).includes(REMEMBER), 'the earlier conversation is gone');
+  assert.match(JSON.stringify(fresh().messages), new RegExp(RULE), 'the rule is not');
+
+  // Swiping left shows what it knows. The daemon counts the draft from Checkout API's own file.
+  await page.waitForFunction(() => document.body.textContent?.includes('Checkout API is ready.'));
+  const touch = await page.touchscreen.touchStart(330, 420);
+  for (let x = 310; x >= 60; x -= 25) await touch.move(x, 420);
+  await touch.end();
+  await page.waitForSelector('[data-testid="director-rules"]');
+  await page.waitForFunction((rule) => document.querySelector('[data-testid="rule-row"]')?.textContent.includes(rule), {}, RULE);
+  await page.locator('[data-value="drafts"]').click();
+  await page.waitForFunction(() => document.querySelector('[data-testid="director-score"]')?.textContent.includes('1/1'));
+  await page.locator('[data-value="history"]').click();
+  await page.waitForFunction(() => !document.querySelector('[data-testid="workspace-tab-history"]')?.inert);
+  await page.locator('[data-testid="memory-undo"]').click();
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="memory-change"]').length === 2);
+  await page.locator('[data-value="rules"]').click();
+  await page.waitForSelector('[data-testid="director-rules-empty"]');
+
+  // A rule written by hand, forgotten with one tap, and brought back with one.
+  const row = (there) => page.waitForFunction((want) => Boolean(document.querySelector('[data-testid="rule-row"]')) === want, {}, there);
+  await page.locator('[data-testid="rule-add"]').click();
+  await page.locator('[data-testid="rule-text"]').fill('Always name the branch.');
+  await page.locator('[data-testid="rule-save"]').click();
+  await row(true);
+  await page.locator('[data-testid="rule-row"]').click();
+  await page.locator('[data-testid="rule-remove"]').click();
+  await row(false);
+  await page.locator('::-p-text(Undo)').click();
+  await row(true);
 
   // Director sessions must never appear in the regular /api/sessions listing.
   const listRes = await fetch(`${base}/api/sessions`, { headers: { Authorization: `Bearer ${token}` } });

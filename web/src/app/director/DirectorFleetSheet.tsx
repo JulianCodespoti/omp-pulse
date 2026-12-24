@@ -1,7 +1,6 @@
-import { ArrowUpRightIcon, MessageSquareIcon, RefreshCwIcon } from "lucide-react";
+import { MessageCircleQuestionMarkIcon, RefreshCwIcon } from "lucide-react";
 import { useCallback, useEffect, useState, type JSX } from "react";
 
-import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { readPairingToken } from "@/platform/browser-storage";
@@ -10,6 +9,7 @@ import { relativeTime } from "../session-format";
 import { BottomSheet } from "../ui/Sheet";
 import { StatusDot } from "../ui/Status";
 import { useDirector } from "./DirectorScope";
+import { IconAction } from "./IconAction";
 import { fetchDirectorFleet, type DirectorFleetChat } from "./director-state";
 
 export interface DirectorFleetSheetProps {
@@ -67,50 +67,33 @@ export function DirectorFleetSheet({
     <BottomSheet
       open={open}
       onOpenChange={onOpenChange}
-      title="Your chats"
+      title="Chats"
       testId="director-fleet-sheet"
+      headerActions={<IconAction Icon={RefreshCwIcon} label="Refresh" className={cn("mr-1.5", loading && "[&_svg]:animate-spin")} disabled={loading} onClick={() => void load()} />}
     >
       <div className="flex flex-col gap-4 pb-4">
-        <div className="flex items-center justify-between px-1">
-          <p className="text-meta text-muted-foreground">
-            Director can read and message any of these chats.
-          </p>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label="Refresh chats"
-            disabled={loading}
-            onClick={() => void load()}
-            className="size-9 rounded-full"
-          >
-            <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} />
-          </Button>
-        </div>
-
         {loading && chats.length === 0 ? (
-          <div className="flex items-center justify-center gap-2 py-8 text-meta text-muted-foreground">
-            <Spinner size={16} label={null} />
-            <span>Loading chats…</span>
+          <div className="flex justify-center py-8 text-tertiary">
+            <Spinner size={20} label="Loading chats" />
           </div>
         ) : error ? (
           <div className="rounded-xl bg-danger/10 px-3.5 py-3 text-ui text-danger">{error}</div>
         ) : sections.length === 0 ? (
           <div className="py-8 text-center text-ui text-muted-foreground">
-            No coding chats yet. Ask Director to start one for you.
+            No chats yet
           </div>
         ) : (
           sections.map((section) => (
             <section key={section.key} aria-label={section.label} className="flex flex-col gap-1.5">
-              <h3 className="px-1 text-meta font-semibold text-muted-foreground">
-                {section.label} · {section.items.length}
+              <h3 className="px-1 text-meta text-tertiary">
+                {section.label}
               </h3>
-              <div className="flex flex-col gap-1.5">
+              <div className="divide-y divide-hairline">
                 {section.items.map((chat) => (
                   <div
                     key={chat.path}
                     data-testid="director-fleet-row"
-                    className="flex min-w-0 items-center gap-2.5 rounded-lg bg-surface-1 px-3 py-2.5 ring-1 ring-inset ring-border-subtle"
+                    className="flex min-w-0 items-center gap-3 px-1 py-3"
                   >
                     {chat.awaiting || chat.running ? (
                       <StatusDot
@@ -129,10 +112,10 @@ export function DirectorFleetSheet({
                         director?.openChat(chat.path);
                       }}
                     >
-                      <span className="truncate text-ui font-medium text-foreground">
+                      <span className="truncate text-ui text-foreground">
                         {chat.title}
                       </span>
-                      <span className="truncate text-meta text-muted-foreground">
+                      <span className="truncate text-meta text-tertiary">
                         {[
                           chat.project,
                           chat.activeAt ? relativeTime(chat.activeAt) : "",
@@ -141,33 +124,16 @@ export function DirectorFleetSheet({
                           .join(" · ")}
                       </span>
                     </button>
-                    <button
-                      type="button"
+                    <IconAction
+                      Icon={MessageCircleQuestionMarkIcon}
+                      label={`Ask Director about ${chat.title}`}
                       data-testid="director-fleet-ask"
-                      aria-label={`Ask Director about ${chat.title}`}
                       onClick={() => {
                         haptic("light");
                         onOpenChange(false);
                         onMentionChat(chat);
                       }}
-                      className="pressable inline-flex h-8 items-center gap-1 rounded-full bg-surface-2 px-2.5 text-[0.75rem] font-medium text-foreground ring-1 ring-inset ring-border-subtle active:bg-surface-3"
-                    >
-                      <MessageSquareIcon aria-hidden className="size-3.5" />
-                      <span>Ask</span>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="director-fleet-open"
-                      aria-label={`Open ${chat.title}`}
-                      onClick={() => {
-                        haptic("light");
-                        onOpenChange(false);
-                        director?.openChat(chat.path);
-                      }}
-                      className="pressable flex size-8 items-center justify-center rounded-full bg-surface-2 text-foreground ring-1 ring-inset ring-border-subtle active:bg-surface-3"
-                    >
-                      <ArrowUpRightIcon aria-hidden className="size-4" />
-                    </button>
+                    />
                   </div>
                 ))}
               </div>

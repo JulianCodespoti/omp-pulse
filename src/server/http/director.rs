@@ -1,5 +1,9 @@
 //! Persistent Director conversation endpoints: session lookup/bootstrap,
-//! reset, and compact fleet overview across all coding chats.
+//! reset, and compact fleet overview across all coding chats. What it learns
+//! is in `director/knowledge.rs`.
+
+mod knowledge;
+pub(super) use knowledge::{add_draft, change_memory, get_drafts, get_memory, story};
 
 use super::{AppState, ok};
 use crate::sessions::{index, jsonl};

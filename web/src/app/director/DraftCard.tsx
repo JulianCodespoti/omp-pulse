@@ -1,0 +1,174 @@
+import { ArrowUpIcon, BookmarkIcon, CheckIcon, MinusIcon, PencilLineIcon, XIcon, type LucideIcon } from "lucide-react";
+import { useRef, useState, type JSX } from "react";
+
+import { Spinner } from "@/components/ui/spinner";
+import { cn } from "@/lib/utils";
+import { haptic } from "@/platform/haptic";
+import { getDraftNamespace, recoverDraft } from "../composer/use-draft";
+import { showErrorToast, showToast } from "../Notices";
+import { openWorkspace } from "../nav/panels";
+import { useDirector } from "./DirectorScope";
+import { dotButtonStyle, dotInkStyle } from "./director-state";
+import type { UiToolPart } from "./DotActionCard";
+import { IconAction } from "./IconAction";
+import { refreshDirectorDrafts, useDirectorDrafts, useDirectorMemory, type DraftFate } from "./knowledge";
+
+/** What came of a draft once it is no longer waiting. `accent`: it was right as written. */
+const FATE: Record<Exclude<DraftFate, "waiting">, { Icon: LucideIcon; label: string; accent?: true }> = {
+  sent: { Icon: CheckIcon, label: "Sent as written", accent: true },
+  reworded: { Icon: PencilLineIcon, label: "Sent with changes" },
+  other: { Icon: XIcon, label: "You sent something else" },
+  redrafted: { Icon: XIcon, label: "Replaced by a newer draft" },
+  unused: { Icon: MinusIcon, label: "Not sent" },
+};
+
+/** What came of a draft, as a mark. */
+export function FateMark({ fate }: { fate: Exclude<DraftFate, "waiting"> }): JSX.Element {
+  const director = useDirector();
+  const { Icon, label, accent } = FATE[fate];
+  return (
+    <span role="img" aria-label={label} title={label} className="shrink-0 text-tertiary" style={accent ? dotInkStyle(director?.accent) : undefined}>
+      <Icon aria-hidden className="size-4" strokeWidth={accent ? 2.25 : 1.75} />
+    </span>
+  );
+}
+
+/**
+ * A message Director wrote for a chat. It is the reader's own message, not sent
+ * yet, and drawn as one: the outline of their bubble, which fills in when it
+ * goes. A correction needs no button: it is the next thing said to Director.
+ */
+export function DraftCard({ part, live }: { part: UiToolPart; live: boolean }): JSX.Element {
+  const director = useDirector();
+  const drafts = useDirectorDrafts();
+  const memory = useDirectorMemory();
+  const [state, setState] = useState<"idle" | "sending" | "sent">("idle");
+  // State is a render behind: two quick taps sent the message twice.
+  const sending = useRef(false);
+  const [whole, setWhole] = useState(false);
+
+  const args = (part.args ?? {}) as { message?: unknown; chatTitle?: unknown; rules?: unknown };
+  const id = /as draft (d\d+) for/.exec(part.output ?? "")?.[1];
+  const path = /^path: (\S.*\.jsonl)$/m.exec(part.output ?? "")?.[1];
+  const known = drafts.data?.drafts.find((draft) => draft.id === id);
+  const text = known?.text ?? (typeof args.message === "string" ? args.message : "");
+  const title = known?.title || (typeof args.chatTitle === "string" ? args.chatTitle : "") || "chat";
+  const fate = known?.outcome?.fate ?? "waiting";
+  const failed = part.state === "error";
+  const ready = Boolean(path) && fate === "waiting" && state !== "sent" && !failed;
+  const followed = (Array.isArray(args.rules) ? args.rules : [])
+    .map((rule) => memory.data?.rules.find((known) => known.id === rule && known.state === "active"))
+    .filter((rule) => rule !== undefined);
+
+  const send = async () => {
+    if (!director || !path || sending.current) return;
+    sending.current = true;
+    haptic("light");
+    setState("sending");
+    try {
+      await director.send(path, text);
+      setState("sent");
+      showToast(`Sent to ${title}`, "success", { label: "Open", onClick: () => director.openChat(path) });
+      refreshDirectorDrafts();
+    } catch (error) {
+      sending.current = false;
+      setState("idle");
+      showErrorToast(error);
+    }
+  };
+  const edit = () => {
+    if (!director || !path) return;
+    haptic("light");
+    try {
+      // Added after anything already typed there, never in its place.
+      recoverDraft(path, text, getDraftNamespace());
+      director.openChat(path);
+    } catch (error) {
+      showErrorToast(error);
+    }
+  };
+
+  const gone = state === "sent" || fate === "sent" || fate === "reworded";
+  if (!failed && !gone && fate !== "waiting") {
+    return (
+      <section data-testid="director-draft" data-fate={fate} aria-label={`Draft for ${title}. ${FATE[fate].label}`} className="my-1 flex min-w-0 justify-end">
+        <button
+          type="button"
+          aria-expanded={whole}
+          onClick={() => setWhole((is) => !is)}
+          className="min-h-8 min-w-0 max-w-[85%] rounded-sm text-left text-[13px] leading-5 text-tertiary outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <span data-testid="director-draft-text" className={cn("block", whole ? "whitespace-pre-wrap break-words [overflow-wrap:anywhere]" : "truncate line-through")}>{text}</span>
+        </button>
+      </section>
+    );
+  }
+  return (
+    <section
+      data-testid="director-draft"
+      data-fate={state === "sent" ? "sent" : fate}
+      aria-label={`Draft for ${title}`}
+      className="my-3 ml-auto flex w-fit min-w-[min(100%,15rem)] max-w-[85%] flex-col gap-1.5"
+    >
+      <p
+        data-testid="director-draft-text"
+        className={cn(
+          "ml-auto min-w-0 max-w-full select-text whitespace-pre-wrap break-words rounded-[calc(1.25rem*var(--radius-scale,1))] rounded-br-md px-4 py-2.5 text-body text-foreground ring-1 ring-inset [overflow-wrap:anywhere]",
+          "transition-[background-color,box-shadow] duration-[var(--dur-slow)] ease-[var(--ease-smooth)] motion-reduce:transition-none",
+          gone ? "ring-transparent" : failed ? "ring-danger/40" : "ring-border-strong",
+        )}
+        style={gone ? { backgroundColor: "var(--dot-user-bubble, var(--user-bubble))" } : undefined}
+      >
+        {text}
+      </p>
+      <footer className="flex min-h-8 min-w-0 items-center gap-3 pl-4 text-[13px] text-tertiary">
+        {failed ? (
+          <p role="status" className="min-w-0 flex-1 text-danger">Couldn’t show</p>
+        ) : (
+          <button
+            type="button"
+            data-testid="director-draft-open"
+            aria-label={`Open ${title}`}
+            disabled={!path || !director}
+            onClick={() => { haptic("light"); if (path) director?.openChat(path); }}
+            className="relative min-h-8 min-w-0 truncate rounded-sm outline-none after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-[''] active:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {title}
+          </button>
+        )}
+        {followed.length > 0 && !gone ? (
+          <button
+            type="button"
+            data-testid="director-draft-rules"
+            aria-label={`Follows ${followed.length} ${followed.length === 1 ? "rule" : "rules"}`}
+            onClick={() => openWorkspace("rules")}
+            className="relative flex min-h-8 shrink-0 items-center gap-1 rounded-sm tabular-nums outline-none after:absolute after:-inset-1.5 after:content-[''] active:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <BookmarkIcon aria-hidden className="size-3.5" strokeWidth={1.75} />
+            {followed.length}
+          </button>
+        ) : null}
+        {gone ? (
+          <span role="status" className="ml-auto flex"><FateMark fate={fate === "reworded" ? "reworded" : "sent"} /></span>
+        ) : ready ? (
+          <span className="ml-auto flex shrink-0 items-center gap-3">
+            <IconAction Icon={PencilLineIcon} label="Edit in chat" data-testid="director-draft-edit" onClick={edit} />
+            <button
+              type="button"
+              data-testid="director-draft-send"
+              aria-label={`Send to ${title}`}
+              title="Send"
+              aria-busy={state === "sending"}
+              disabled={state !== "idle"}
+              onClick={() => void send()}
+              className="pressable relative flex size-8 items-center justify-center rounded-full outline-none after:absolute after:-inset-1.5 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring"
+              style={dotButtonStyle(director?.accent)}
+            >
+              {state === "sending" ? <Spinner size={14} label={null} /> : <ArrowUpIcon aria-hidden className="size-4" strokeWidth={2.25} />}
+            </button>
+          </span>
+        ) : live && !part.output ? <Spinner size={14} label={null} className="ml-auto" /> : null}
+      </footer>
+    </section>
+  );
+}

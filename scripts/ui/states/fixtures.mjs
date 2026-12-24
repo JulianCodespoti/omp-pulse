@@ -86,7 +86,11 @@ function write(sessionsRoot, slug, title, cwd, entries, ageMinutes) {
   writeFileSync(file, all.map((e) => JSON.stringify(e)).join("\n") + "\n");
   const when = new Date(CLOCK - ageMinutes * 60_000);
   utimesSync(file, when, when);
+  return file;
 }
+
+/** Director's conversation, which no listing names: where `seedExtras` writes it. */
+export const directorFile = (sessionsRoot) => `${sessionsRoot}/.pulse-director/2026-09-01T00-00-00-000Z_019ff500-0000-7000-0000-000000118793.jsonl`;
 
 const user = (text, mins = 2) => ({ type: "message", timestamp: at(mins), message: { role: "user", content: [{ type: "text", text }] } });
 const assistant = (content, extra = {}, mins = 1) => ({ type: "message", timestamp: at(mins), message: { role: "assistant", content, ...extra } });
@@ -268,6 +272,29 @@ function seedExtras(sessionsRoot) {
   ], 61);
 }
 
+/** Director explains a chat, drafts for it, is corrected, and learns from that. */
+function seedDirector(sessionsRoot) {
+  const target = `${sessionsRoot}/-Capture-image/2026-09-01T00-00-00-000Z_payments.jsonl`;
+  const tool = (id, name, args, output) => [
+    assistant([{ type: "toolCall", id, name, arguments: args }], { stopReason: "toolUse" }),
+    { type: "message", timestamp: at(0), message: { role: "toolResult", toolCallId: id, toolName: name, isError: false, content: [{ type: "text", text: output }] } },
+  ];
+  const draft = (id, message, rules) => tool(`dir-${id}`, "pulse_draft_message", { sessionPath: target, chatTitle: "Fix double retries", message, rules },
+    `Shown to the user as draft ${id} for "Fix double retries". Not sent.\npath: ${target}`);
+  clock = CLOCK - 9 * 60_000;
+  const file = write(sessionsRoot, ".pulse-director", "Director", `${SANDBOX}/empty`, [
+    user("What should I say next in the retries chat?", 0),
+    ...tool("dir-read", "pulse_read_chat", { sessionPath: target }, "Chat: Fix double retries"),
+    ...draft("d1", "Please proceed with the implementation. Before doing so, run the full test suite, summarise the results in a table and wait for my confirmation."),
+    assistant([{ type: "text", text: "It has found the cause and is waiting for a go-ahead." }], { stopReason: "stop" }),
+    user("Way too much. It knows how to test, just tell it to go"),
+    ...draft("d2", "Go ahead and fix it, then ship it to test. I want no customer to ever be charged twice again.", ["r1"]),
+    ...tool("dir-suggest", "pulse_remember", { action: "suggest", text: "When an agent only needs a go-ahead, give the go-ahead and nothing else." }, "r2 suggested (version 7)\nWaiting for their answer."),
+    assistant([{ type: "text", text: "Shorter now. The last sentence is the goal you gave this chat at the start; it is what lets the agent decide the rest itself." }], { stopReason: "stop" }),
+  ], 1);
+  if (file !== directorFile(sessionsRoot)) throw new Error(`Director's fixture is at ${file}`);
+}
+
 async function listing(base, token) {
   const r = await fetch(`${base}/api/sessions`, { headers: { Authorization: `Bearer ${token}` } });
   if (!r.ok) throw new Error(`GET /api/sessions → ${r.status}`);
@@ -278,6 +305,7 @@ async function listing(base, token) {
 export async function seedFixtures({ base, token, sessionsRoot }) {
   execFileSync(process.execPath, [resolve(ROOT, "e2e/lib/ux-fixture.mjs"), sessionsRoot], { stdio: "ignore" });
   seedExtras(sessionsRoot);
+  seedDirector(sessionsRoot);
   const expected = ["Fix double retries", "Capture: empty conversation", "Capture: part variants", "Capture: very long reply", "Capture: image reply", "Capture: pictures of the work", "Capture: workspace image embed", "Capture: recorded changes", "Capture: source example", "Capture: files made", "Capture: checks", "scratch"];
   for (let i = 0; i < 100; i++) {
     const rows = await listing(base, token);
