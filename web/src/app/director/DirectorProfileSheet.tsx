@@ -1,15 +1,17 @@
-import { CheckIcon, RotateCcwIcon, SparklesIcon } from "lucide-react";
+import { BookmarkIcon, CheckIcon, RotateCcwIcon, SparklesIcon } from "lucide-react";
 import { useState, type JSX } from "react";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { haptic } from "@/platform/haptic";
 import { showErrorToast, showToast } from "../Notices";
+import { openWorkspace } from "../nav/panels";
 import { Row, RowGroup } from "../ui/Row";
 import { BottomSheet, ConfirmSheet } from "../ui/Sheet";
 import { useDirector } from "./DirectorScope";
 import { DotOrb } from "./DotOrb";
 import { DOT_ACCENTS, fleetSubtitle } from "./director-state";
+import { useDirectorMemory } from "./knowledge";
 
 export interface DirectorProfileSheetProps {
   open: boolean;
@@ -36,6 +38,9 @@ export function DirectorProfileSheet({
   const accent = director?.accent ?? "blue";
   const fleet = director?.fleet ?? { total: 0, running: 0, awaiting: 0 };
   const working = Boolean(director?.working);
+  const rules = useDirectorMemory(open).data?.rules ?? [];
+  const inForce = rules.filter((rule) => rule.state === "active").length;
+  const suggested = rules.filter((rule) => rule.state === "suggested").length;
 
   const handleReset = async () => {
     if (!director || resetting) return;
@@ -44,7 +49,7 @@ export function DirectorProfileSheet({
       await director.resetSession();
       setConfirmReset(false);
       onOpenChange(false);
-      showToast("Started a fresh Director conversation", "success");
+      showToast("Started fresh", "success");
     } catch (error) {
       showErrorToast(error instanceof Error ? error.message : "Could not reset Director.");
     } finally {
@@ -64,7 +69,6 @@ export function DirectorProfileSheet({
           <div className="flex flex-col items-center gap-2.5 pt-1 text-center">
             <DotOrb size="lg" accent={accent} working={working} />
             <div>
-              <div className="text-title font-semibold text-foreground">Director</div>
               <div className="text-meta text-muted-foreground">
                 {fleetSubtitle(fleet, working)}
               </div>
@@ -72,10 +76,9 @@ export function DirectorProfileSheet({
           </div>
 
           <section aria-label="Accent colour" className="flex flex-col gap-2">
-            <h3 className="px-1 text-meta font-medium text-muted-foreground">Colour</h3>
             <div
               data-testid="director-accent-picker"
-              className="flex items-center justify-between gap-2 rounded-lg bg-surface-1 px-3 py-2.5 ring-1 ring-inset ring-border-subtle"
+              className="flex items-center justify-between gap-2 px-1 py-1"
             >
               {DOT_ACCENTS.map((preset) => {
                 const selected = preset.id === accent;
@@ -91,7 +94,7 @@ export function DirectorProfileSheet({
                       director?.setAccent(preset.id);
                     }}
                     className={cn(
-                      "pressable relative flex size-9 items-center justify-center rounded-full outline-none transition-transform duration-[var(--dur-fast)] active:scale-90 focus-visible:ring-2 focus-visible:ring-ring",
+                      "pressable relative flex size-8 items-center justify-center rounded-full outline-none transition-transform duration-[var(--dur-fast)] active:scale-90 focus-visible:ring-2 focus-visible:ring-ring",
                       selected && "ring-2 ring-foreground ring-offset-2 ring-offset-surface-1",
                     )}
                     style={{
@@ -107,9 +110,24 @@ export function DirectorProfileSheet({
 
           <RowGroup>
             <Row
+              leading={<BookmarkIcon className="size-5 text-muted-foreground" />}
+              title="Rules"
+              trailing={
+                <span className="flex items-center gap-2 text-ui tabular-nums text-tertiary">
+                  {suggested > 0 ? <span role="img" aria-label={`${suggested} suggested`} className="size-2 rounded-full bg-warning" /> : null}
+                  {inForce}
+                </span>
+              }
+              data-testid="director-rules-row"
+              onClick={() => {
+                onOpenChange(false);
+                openWorkspace("rules");
+              }}
+            />
+            <Row
               leading={<SparklesIcon className="size-5 text-muted-foreground" />}
-              title="Model & thinking"
-              subtitle={modelLabel || "Choose a model"}
+              title="Model"
+              trailing={modelLabel ? <span className="min-w-0 truncate text-ui text-tertiary">{modelLabel}</span> : undefined}
               data-testid="director-model-row"
               onClick={() => {
                 onOpenChange(false);
@@ -118,25 +136,20 @@ export function DirectorProfileSheet({
             />
             <Row
               leading={<RotateCcwIcon className="size-5 text-muted-foreground" />}
-              title="Start fresh conversation"
-              subtitle="Archives the current Director thread and starts clean"
+              title="Start fresh"
               data-testid="director-reset-row"
               onClick={() => setConfirmReset(true)}
             />
           </RowGroup>
 
-          <div className="rounded-lg bg-surface-1/70 px-3.5 py-3 text-meta leading-relaxed text-muted-foreground ring-1 ring-inset ring-border-subtle">
-            Director can read and search all of your chats, send or steer messages on your behalf,
-            start new chats, stop busy runs, answer pending questions, and inspect git changes.
-          </div>
         </div>
       </BottomSheet>
 
       <ConfirmSheet
         open={confirmReset}
         onOpenChange={setConfirmReset}
-        title="Start fresh Director conversation?"
-        description="Your existing Director history stays saved on disk, and Director begins a clean thread while keeping access to all your chats."
+        title="Start fresh?"
+        description="Director keeps its rules. This conversation stays in your files."
         confirmLabel={resetting ? "Starting…" : "Start fresh"}
         tone="primary"
         confirmTestId="director-reset-confirm"

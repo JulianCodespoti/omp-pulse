@@ -43,6 +43,8 @@ export const resourceKeys = {
   files: (sessionPath: string, rel: string) => `files:${sessionPath}:${rel}`,
   changes: (sessionPath: string, summary = false) =>
     summary ? `changes:summary:${sessionPath}` : `changes:full:${sessionPath}`,
+  directorMemory: () => "director:memory",
+  directorDrafts: () => "director:drafts",
 } as const;
 
 export interface ResourceDevice {
@@ -479,6 +481,9 @@ export function invalidateResourceScopes(
     if (slot.entry) {
       slot.entry = { ...slot.entry, etag: undefined, stale: true };
     }
+    // A read already on its way may have been answered before the change. Joined
+    // instead of repeated, it left a draft that had just been replaced on offer.
+    slot.inflight = undefined;
     if (slot.listeners.size > 0) slot.revalidators.forEach((revalidate) => revalidate());
   }
 

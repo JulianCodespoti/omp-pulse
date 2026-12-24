@@ -5,15 +5,15 @@ import { useDirector } from "./DirectorScope";
 import { DotOrb } from "./DotOrb";
 
 export const DIRECTOR_SUGGESTIONS = [
-  "What's running right now?",
-  "Anything waiting on me?",
-  "Summarise recent progress",
-  "Check git changes across chats",
+  "What needs me?",
+  "What's running?",
+  "Catch me up",
+  "What should I say next?",
 ] as const;
 
 /**
  * Empty state for the persistent Director conversation: glowing Dot orb,
- * concise greeting, and four fleet-aware starting points.
+ * its name, and four starting points.
  */
 export function DirectorHero({
   onPick,
@@ -22,7 +22,6 @@ export function DirectorHero({
 }): JSX.Element {
   const director = useDirector();
   const accent = director?.accent ?? "blue";
-  const statusLine = "Ask about a recent chat, check progress, or send instructions to an agent.";
 
   return (
     <div
@@ -30,14 +29,9 @@ export function DirectorHero({
       className="empty-chat-hero my-auto flex min-w-0 flex-col items-center gap-6 px-4 py-12 text-center"
     >
       <DotOrb size="hero" accent={accent} />
-      <div className="flex min-w-0 flex-col items-center gap-2">
-        <h2 className="text-large-title font-semibold tracking-[-0.02em] text-foreground">
+      <h2 className="text-large-title font-semibold tracking-[-0.02em] text-foreground">
           Director
         </h2>
-        <p className="max-w-[30ch] text-balance text-ui text-muted-foreground">
-          {statusLine}
-        </p>
-      </div>
       <div className="flex flex-wrap justify-center gap-2" role="group" aria-label="Suggestions">
         {DIRECTOR_SUGGESTIONS.map((text) => (
           <button

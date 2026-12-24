@@ -902,6 +902,9 @@ export const WorkFold = memo(function WorkFold({
       );
     }
     if (isDirectorToolPart(step.part)) {
+      // Already above the fold's thread. Drawn here as well, a draft had two
+      // Send buttons, each unaware of the other.
+      if (insideFold) return null;
       return (
         <DotActionCard
           key={step.key}

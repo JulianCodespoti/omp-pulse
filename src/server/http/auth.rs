@@ -67,6 +67,10 @@ impl AuthContext {
             .unwrap_or(DeviceRole::Admin)
     }
 
+    pub(super) fn is_director(&self) -> bool {
+        self.director
+    }
+
     pub(super) fn can_control(&self) -> bool {
         self.owner || self.director || self.role().can_control()
     }

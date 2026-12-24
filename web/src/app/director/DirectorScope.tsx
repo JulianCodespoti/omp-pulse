@@ -62,6 +62,8 @@ export interface DirectorPort {
   refresh: () => Promise<void>;
   /** Jump from Director (action card or fleet sheet) into any target chat. */
   openChat: (path: string) => void;
+  /** Send a message to another chat, as its own composer would. */
+  send: (path: string, text: string) => Promise<void>;
 }
 
 const Director = createContext<DirectorPort | null>(null);
@@ -89,6 +91,8 @@ export interface DirectorScopeProps {
   onEnterDirector?: (sessionPath: string | null) => void;
   /** Navigate from Director to any coding chat. */
   onOpenChat?: (path: string) => void;
+  /** Send to a chat that is not on screen. */
+  onSend?: (path: string, text: string) => Promise<unknown>;
 }
 
 /**
@@ -101,6 +105,7 @@ export function DirectorScope({
   directorActive = false,
   onEnterDirector,
   onOpenChat,
+  onSend,
 }: DirectorScopeProps) {
   const destination = useRef<Destination | null>(null);
   const [sessionPath, setSessionPath] = useState<string | null>(null);
@@ -247,6 +252,14 @@ export function DirectorScope({
     [onOpenChat],
   );
 
+  const send = useCallback(
+    async (path: string, text: string) => {
+      if (!onSend) throw new Error("This message cannot be sent from here.");
+      await onSend(path, text);
+    },
+    [onSend],
+  );
+
   const port = useMemo<DirectorPort>(
     () => ({
       destination,
@@ -263,6 +276,7 @@ export function DirectorScope({
       resetSession,
       refresh,
       openChat,
+      send,
     }),
     [
       sessionPath,
@@ -278,6 +292,7 @@ export function DirectorScope({
       resetSession,
       refresh,
       openChat,
+      send,
     ],
   );
 

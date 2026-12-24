@@ -218,3 +218,15 @@ test('a settled turn with a separate edit summary only counts changes on the rev
   await f.click('[data-testid="turn-work-title"]');
   assert.match(f.q('[data-testid="work-step"]').textContent, /\+8/);
 });
+
+test("Director's draft is offered once, whether the work is open or folded", async (t) => {
+  const draft = { kind: "tool", callId: "d1", name: "pulse_draft_message", args: { message: "Ship it" }, state: "ok",
+    output: 'Shown to the user as draft d1 for "Payments". Not sent.\npath: /sessions/payments.jsonl' };
+  const f = await fixture(t, { stretchKey: "run:m1", live: true, toolsLive: true,
+    messages: [message([{ kind: "thinking", text: "one message is enough" }, draft])] });
+  assert.equal(f.q('[data-testid="turn-work"]').dataset.open, "true");
+  assert.ok(f.q('[data-testid="work-steps"]'));
+  assert.equal(f.all('[data-testid="director-draft-send"]').length, 1);
+  await f.click('[data-testid="turn-work-title"]');
+  assert.equal(f.all('[data-testid="director-draft-send"]').length, 1);
+});

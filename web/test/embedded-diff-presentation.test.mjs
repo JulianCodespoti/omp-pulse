@@ -29,7 +29,7 @@ const code = await bundleDomFixture(`
 `, [{
   name: 'notice-sink',
   resolveId: id => id === '@/app/Notices' || id === '../Notices' ? '\0notices' : null,
-  load: id => id === '\0notices' ? 'export const showToast = () => {};' : null,
+  load: id => id === '\0notices' ? 'export const showToast = () => {}; export const showErrorToast = () => {};' : null,
 }]);
 
 const raw = 'diff --git a/demo.ts b/demo.ts\n--- a/demo.ts\n+++ b/demo.ts\n@@ -1,2 +1,2 @@\n-old\n+new λ\n context\n\\ No newline at end of file\n';

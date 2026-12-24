@@ -1437,8 +1437,11 @@ model, thinking and reset controls. The Fleet button opens `DirectorFleetSheet`.
 The daemon spawns Director children with `--no-lsp --no-context-files
 --no-extensions`, loads the bundled `extensions/omp-pulse-director.ts`
 extension, and injects a per-run loopback bearer token with Control (never
-Admin) permissions. Before each turn the extension injects a live fleet
-snapshot; its `pulse_*` tools list, read, search, message, start, stop, answer
+Admin) permissions. Before each turn the extension adds one hidden message with
+the rules Director works by, what came of its recent drafts and a live fleet
+snapshot. Only the parts that differ from the last one on this branch are said
+again, so the provider's cached prefix stays valid; after a compaction all are.
+Its `pulse_*` tools list, read, search, draft for, message, start, stop, answer
 and inspect git changes across chats, rendering inline as `DotActionCard`s with
 one-tap navigation to each target chat. All cross-chat sends route through
 `/api/prompt` and the existing single-writer authority guard; sending to a
@@ -1451,6 +1454,36 @@ captures that reply's plain text and local image previews (matched by reply ID,
 never fetching URLs) and attaches a removable quoted context pill to Director's
 composer. `e2e/browser/verify-director.mjs` exercises the real endpoints,
 persistent room UI and extension tools against a loopback provider.
+
+### What Director learns
+
+`GET /api/director/story` tells a chat as its requests, whole, and how each
+turn ended (`src/sessions/jsonl/story.rs`). `pulse_read_chat` shows that by
+default. It used to show the last 40 transcript lines, which in a long run were
+one turn's tool calls: Director advised on chats without having seen their goal.
+
+Rules are lines in `<state_dir>/director/memory.jsonl`
+(`src/server/director_memory.rs`). Every change adds a line with the whole rule,
+so history and undo need nothing else. `/api/director/memory` treats the two
+callers differently:
+
+- A paired device may do anything.
+- Director must quote the person, and the daemon looks for the words in the
+  session file. In what they wrote, that is: the reply quoted by **Discuss with
+  Director** does not count. A request to remember in one of the last two
+  messages makes a rule. Any other quotation makes a suggestion. Agreeing to one,
+  or changing a rule, needs an answer in one of the last two messages.
+
+Drafts are lines in `<state_dir>/director/drafts.jsonl`
+(`src/server/director_drafts.rs`). What came of one is read from the target
+chat's own file when somebody asks: the next request there is the draft, the
+draft with changes, or something else. So a draft pasted on the computer counts
+the same as one sent with the button, and nothing runs in between.
+
+On the phone, `SessionPager` gives Director's drawer its own pages
+(`DirectorPages`: Rules, History, Drafts), and `DraftCard` and `MemoryCard`
+stand in for the plain action card. Both cards show the current state from the
+daemon, not what the tool said when it ran.
 
 ## Composer controls and intake
 

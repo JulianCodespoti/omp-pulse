@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Director writes your next message for a chat and shows it as an unsent bubble: send it with one tap, open it in that chat to edit, or say what is wrong with it.
+- Director remembers. Tell it to remember something and it holds in every later conversation. When you correct it, it may suggest a rule, which counts only once you agree. Swipe left in Director to see its rules, why each is there and how it changed, to edit or undo any of them, and to see how many of its drafts you sent as first written.
 - One chat list for all your computers, in the Android app. Chats on another computer you have paired stand among the rest with that computer's name: what their agents are doing, what they ask, and new replies. Tap one and the app switches there with the chat open. A computer that is off is named under the one you are on. Needs the new Android app.
 - `omp-pulse setup` does the whole job on your computer. It asks once, then starts Pulse in the background, gives it a private HTTPS address through Tailscale and prints a QR code your phone can use. If Tailscale is missing, signed out or has HTTPS turned off, setup says which and what to do. Run it again at any time: it only does what is still missing. `--yes`, `--no-service` and `--no-tailscale` skip the question or a step.
 - Pairing a phone ends with an offer to turn on notifications.
@@ -38,8 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Director's screens are quieter: icons instead of worded buttons, one line per step, and plain lists instead of boxes. Its replies are shorter too, and no longer explain what you can see.
 - Swipe sideways in an open picture for the next one of that reply, also those behind "+3". The viewer says where you are ("2 of 8"). The pictures an agent looked at are nearly twice as high in the chat, and a wide one shows whole.
 - The button beside the microphone is **Send** or **Stop**. While a reply runs and the message box is empty, it stops the reply. Once you type, it sends, and **Stop** moves above the box. After a message goes out it rests for a moment, so tapping twice does not stop the reply.
+- Director reads everything you asked in a chat and how each turn ended. It used to see the last few steps and shortened requests, and wrote long briefs where a sentence would do.
 - For contributors: `scripts/ci.sh --quick` runs the tests that say the most about an edit, browser suites included, in about 25 seconds, and `scripts/ci.sh --changed` every check that it can reach. Browser suites and unit tests run as many at a time as the machine has room for, and build what they need themselves.
 - If you run Pulse from its source, `scripts/deploy/pulse-deploy.sh` builds only what changed: a new web page is live in a few seconds and a new daemon in about ten, while your chats go on working. `--rollback` undoes the last deploy.
 - If you show times in the chat list, a working chat says how long its agent has been at it. It used to say "now".
@@ -61,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Your bubbles in Director take the colour chosen for it. Blue came out plum.
 - The first tap after you flick a picture away works. It did nothing, and a sideways swipe on a picture opened the chat list behind it.
 - A step with nothing behind it (no command, no result) no longer opens to an empty space.
 - Pulse on your computer no longer takes gigabytes of memory while an agent runs a command that prints a lot, and gives back what it did take. It kept the last thousand messages of all agents whole, whatever their size: once 19 GB.
