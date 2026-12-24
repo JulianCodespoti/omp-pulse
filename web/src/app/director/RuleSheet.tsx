@@ -1,13 +1,12 @@
 import { useState, type JSX } from "react";
 
-import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
 import { haptic } from "@/platform/haptic";
 import { relativeTime } from "../session-format";
 import { Segmented } from "../ui/Segmented";
-import { BottomSheet, SectionLabel, SheetFooter } from "../ui/Sheet";
+import { BottomSheet, SectionLabel } from "../ui/Sheet";
 import { useDirector } from "./DirectorScope";
-import { dotButtonStyle, isDirectorSessionPath } from "./director-state";
+import { isDirectorSessionPath } from "./director-state";
+import { TextAction } from "./TextAction";
 import { changeVerb, useMemoryChange, versionBefore, type DirectorMemory, type DirectorRule, type RuleKind } from "./knowledge";
 
 const KINDS = [
@@ -15,6 +14,9 @@ const KINDS = [
   { value: "you", label: "Me" },
   { value: "fact", label: "Facts" },
 ] as const satisfies readonly { value: RuleKind; label: string }[];
+
+/** Written on the sheet itself, not in a box on it. At 16px or more, or iOS zooms in on focus. */
+const FIELD = "field-sizing-content block w-full resize-none bg-transparent caret-primary outline-none placeholder:text-tertiary";
 
 /** One rule, to read, change, take back or drop; without `rule`, a new one. */
 export function RuleSheet({ rule, memory, onClose }: {
@@ -55,41 +57,39 @@ export function RuleSheet({ rule, memory, onClose }: {
       onOpenChange={(open) => { if (!open) onClose(); }}
       title={rule ? "Rule" : "New rule"}
       testId="rule-sheet"
-      footer={
-        <SheetFooter>
-          <Button style={dotButtonStyle(director?.accent)} data-testid="rule-save" disabled={busy || !text.trim() || (inForce && !changed)} onClick={() => void save()}>
-            {inForce ? "Save" : "Remember"}
-          </Button>
-          {rule && (inForce || rule.state === "suggested") ? (
-            <Button variant="ghost" data-testid="rule-remove" disabled={busy} className="text-danger" onClick={() => void remove()}>
-              {inForce ? "Forget this rule" : "Don’t remember"}
-            </Button>
-          ) : null}
-        </SheetFooter>
-      }
+      headerActions={inForce && !changed ? undefined : (
+        <TextAction tone="accent" data-testid="rule-save" className="mr-4 text-ui" disabled={busy || !text.trim()} onClick={() => void save()}>
+          {inForce ? "Save" : "Remember"}
+        </TextAction>
+      )}
     >
-      <div className="flex flex-col gap-4 pb-4">
-        <label className="flex flex-col gap-1.5">
-          <span className="text-meta font-medium text-muted-foreground">What Director should do or know</span>
-          <Textarea data-testid="rule-text" value={text} maxLength={600} onChange={(event) => setText(event.target.value)} />
-        </label>
-        <label className="flex flex-col gap-1.5">
-          <span className="text-meta font-medium text-muted-foreground">When it applies, and when not</span>
-          <Textarea data-testid="rule-when" value={when} maxLength={500} placeholder="Always" onChange={(event) => setWhen(event.target.value)} />
-        </label>
-        <div className="flex flex-col gap-1.5">
-          <span className="text-meta font-medium text-muted-foreground">About</span>
-          <Segmented aria-label="What the rule is about" options={KINDS} value={kind} onChange={setKind} />
+      <div className="flex flex-col gap-5 pb-6">
+        <div className="flex flex-col divide-y divide-hairline">
+          <textarea
+            data-testid="rule-text"
+            aria-label="What Director should do or know"
+            placeholder="What should Director do or know?"
+            rows={rule ? 1 : 2}
+            className={`${FIELD} pb-3.5 text-title text-foreground`}
+            value={text}
+            maxLength={600}
+            onChange={(event) => setText(event.target.value)}
+          />
+          <label className="flex flex-col gap-0.5 pt-3.5">
+            <span className="text-meta text-tertiary">When it applies, and when not</span>
+            <textarea data-testid="rule-when" rows={1} className={`${FIELD} text-body text-muted-foreground`} value={when} maxLength={500} placeholder="Always" onChange={(event) => setWhen(event.target.value)} />
+          </label>
         </div>
+        <Segmented size="compact" aria-label="What the rule is about" options={KINDS} value={kind} onChange={setKind} />
         {rule?.quote || rule?.why ? (
           <section className="flex flex-col gap-1.5">
             <SectionLabel>Why it is here</SectionLabel>
-            {rule.quote ? <p className="text-ui text-foreground">You said: “{rule.quote}”</p> : null}
+            {rule.quote ? <p className="text-ui text-muted-foreground">You said “{rule.quote}”</p> : null}
             {rule.why ? <p className="text-ui text-muted-foreground">{rule.why}</p> : null}
             {from && !isDirectorSessionPath(from) && director ? (
-              <Button variant="ghost" size="sm" className="-ml-3 self-start" onClick={() => { onClose(); director.openChat(from); }}>
+              <TextAction className="self-start" onClick={() => { onClose(); director.openChat(from); }}>
                 Open the chat it came from
-              </Button>
+              </TextAction>
             ) : null}
           </section>
         ) : null}
@@ -97,19 +97,22 @@ export function RuleSheet({ rule, memory, onClose }: {
           <section data-testid="rule-versions" className="flex flex-col gap-3">
             <SectionLabel>How it changed</SectionLabel>
             {versions.map((version, at) => (
-              <div key={version.seq} className="flex items-start gap-3">
-                <div className="min-w-0 flex-1">
-                  <p className="text-meta text-muted-foreground">
+              <div key={version.seq}>
+                <div className="flex min-h-7 items-center gap-5">
+                  <p className="min-w-0 flex-1 text-meta text-tertiary">
                     {changeVerb(version, versionBefore(memory, version.id, version.seq))} · {relativeTime(version.changed)}
                   </p>
-                  <p className="break-words text-ui text-foreground">{version.text}</p>
+                  {at > 0 ? <TextAction className="text-tertiary" disabled={busy} onClick={() => void back(version.seq)}>Go back</TextAction> : null}
                 </div>
-                {at > 0 ? (
-                  <Button size="sm" disabled={busy} onClick={() => void back(version.seq)}>Go back</Button>
-                ) : null}
+                <p className="break-words text-ui text-muted-foreground">{version.text}</p>
               </div>
             ))}
           </section>
+        ) : null}
+        {rule && (inForce || rule.state === "suggested") ? (
+          <TextAction tone="danger" data-testid="rule-remove" disabled={busy} className="self-start" onClick={() => void remove()}>
+            {inForce ? "Forget this rule" : "Don’t remember"}
+          </TextAction>
         ) : null}
       </div>
     </BottomSheet>

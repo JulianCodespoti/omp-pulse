@@ -1,7 +1,5 @@
 import {
   ArrowUpRightIcon,
-  CheckIcon,
-  ChevronDownIcon,
   EyeIcon,
   FileTextIcon,
   GitCompareArrowsIcon,
@@ -25,7 +23,6 @@ import { haptic } from "@/platform/haptic";
 import { useDirector } from "./DirectorScope";
 import { DraftCard } from "./DraftCard";
 import { MemoryCard } from "./MemoryCard";
-import { getDotAccent } from "./director-state";
 
 export type UiToolPart = Extract<UiPart, { kind: "tool" }>;
 
@@ -68,6 +65,11 @@ function parseSessionFromOutput(output?: string): string | null {
   return null;
 }
 
+/** The chat a reading tool names in its answer; the call itself only carries a file path. */
+function titleFromOutput(output: string): string {
+  return /^(?:Chat: (.+)|Changes & subagents for (.+) \(\/.*|Files in (.+?):|File .+? \(in (.+)\)(?: is binary.*|:))$/m.exec(output)?.slice(1).find(Boolean) ?? "";
+}
+
 function describeDirectorTool(part: UiToolPart): ActionMeta {
   const args = asRecord(part.args);
   const output = part.output ?? "";
@@ -80,7 +82,7 @@ function describeDirectorTool(part: UiToolPart): ActionMeta {
   const title =
     asString(args.chatTitle) ||
     (asString(args.cwd) ? basename(asString(args.cwd)) : "") ||
-    (sessionPath ? basename(sessionPath) : "");
+    titleFromOutput(output);
 
   const delivery = asString(args.delivery) || null;
 
@@ -221,10 +223,9 @@ function describeDirectorTool(part: UiToolPart): ActionMeta {
 }
 
 /**
- * ChatGPT Dot-style inline activity / action card (modeled on
- * DotsComputerActivityBubble / RoomActionBubbleImpl) for Director's cross-chat
- * tools. Shows the action, target chat, preview, live status, and a one-tap
- * "Open" button to jump straight into that conversation.
+ * What Director did across the chats, in its own transcript. A draft and a rule
+ * have their own form; everything else is one quiet line, as a step of an
+ * agent's work is, that opens the chat it was about.
  */
 export const DotActionCard = memo(function DotActionCard({
   part,
@@ -241,120 +242,52 @@ export const DotActionCard = memo(function DotActionCard({
 function ActivityCard({ part, live }: { part: UiToolPart; live: boolean }): JSX.Element {
   const director = useDirector();
   const [expanded, setExpanded] = useState(false);
-  const accent = getDotAccent(director?.accent ?? "blue");
   const meta = describeDirectorTool(part);
 
   const running = (live && part.state === "running") || (live && part.output === undefined && part.state !== "error");
   const failed = part.state === "error";
-  const Icon = meta.Icon;
+  const Icon = failed ? TriangleAlertIcon : meta.Icon;
   const hasDetails = Boolean(part.output && part.output.trim());
 
-  const headline = meta.targetTitle
-    ? `${running ? meta.runningLabel : meta.doneLabel} ${meta.targetTitle}`
-    : running
-      ? meta.runningLabel
-      : meta.doneLabel;
-
   return (
-    <div
-      data-testid="dot-action-card"
-      data-tool={part.name}
-      data-status={running ? "running" : failed ? "error" : "done"}
-      className={cn(
-        "my-1.5 flex min-w-0 flex-col overflow-hidden rounded-lg bg-surface-1/85 ring-1 ring-inset transition-colors duration-[var(--dur-fast)]",
-        failed ? "ring-danger/40" : "ring-border-subtle",
-      )}
-    >
-      <div className="flex min-h-[44px] items-center gap-2.5 px-3 py-2">
-        <span
-          aria-hidden
-          className={cn(
-            "flex size-7 shrink-0 items-center justify-center rounded-full",
-            failed ? "bg-danger/15 text-danger" : "bg-surface-2 text-foreground",
-          )}
-          style={
-            !failed && !running
-              ? {
-                  backgroundColor: `color-mix(in oklch, ${accent.accent} 16%, transparent)`,
-                  color: accent.accent,
-                }
-              : undefined
-          }
-        >
-          {running ? (
-            <Spinner size={14} label={null} />
-          ) : failed ? (
-            <TriangleAlertIcon className="size-3.5" />
-          ) : (
-            <Icon className="size-3.5" strokeWidth={2} />
-          )}
-        </span>
-
+    <div data-testid="dot-action-card" data-tool={part.name} data-status={running ? "running" : failed ? "error" : "done"} className="flex min-w-0 flex-col">
+      <div className="flex min-h-8 min-w-0 items-center gap-1">
         <button
           type="button"
           disabled={!hasDetails}
           aria-expanded={hasDetails ? expanded : undefined}
-          onClick={() => hasDetails && setExpanded((v) => !v)}
-          className="flex min-w-0 flex-1 flex-col text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={() => setExpanded((is) => !is)}
+          className="relative flex min-w-0 items-center gap-2 rounded-sm text-left text-[13.5px] leading-5 text-muted-foreground outline-none after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <span className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate text-[0.875rem] font-medium text-foreground">
-              {headline}
-            </span>
-            {!running && !failed ? (
-              <CheckIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" strokeWidth={2.2} />
-            ) : null}
-            {meta.delivery ? (
-              <span className="shrink-0 rounded-full bg-surface-2 px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground">
-                {meta.delivery}
-              </span>
-            ) : null}
+          <span aria-hidden className={cn("grid size-3.5 shrink-0 place-items-center", failed ? "text-danger" : "text-tertiary")}>
+            {running ? <Spinner size={14} label={null} /> : <Icon className="size-3.5" />}
           </span>
-          {meta.preview ? (
-            <span className="mt-0.5 line-clamp-2 text-[0.8125rem] leading-snug text-muted-foreground">
-              {meta.preview}
-            </span>
-          ) : null}
+          <span className="min-w-0 truncate">
+            {running ? meta.runningLabel : meta.doneLabel}
+            {meta.targetTitle ? <span className="text-foreground/90"> {meta.targetTitle}</span> : null}
+            {meta.delivery ? <span className="text-tertiary"> · {meta.delivery}</span> : null}
+          </span>
         </button>
-
-        <div className="flex shrink-0 items-center gap-1">
-          {meta.sessionPath && director ? (
-            <button
-              type="button"
-              data-testid="dot-action-open"
-              onClick={() => {
-                haptic("light");
-                director.openChat(meta.sessionPath!);
-              }}
-              className="pressable inline-flex h-8 items-center gap-1 rounded-full bg-surface-2 px-2.5 text-[0.75rem] font-medium text-foreground ring-1 ring-inset ring-border-subtle transition-colors active:bg-surface-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <span>Open</span>
-              <ArrowUpRightIcon aria-hidden className="size-3.5" />
-            </button>
-          ) : null}
-          {hasDetails ? (
-            <button
-              type="button"
-              aria-label={expanded ? "Hide details" : "Show details"}
-              onClick={() => setExpanded((v) => !v)}
-              className="flex size-8 items-center justify-center rounded-full text-muted-foreground active:bg-surface-2"
-            >
-              <ChevronDownIcon
-                aria-hidden
-                className={cn(
-                  "size-4 transition-transform duration-[var(--dur-fast)]",
-                  expanded && "rotate-180",
-                )}
-              />
-            </button>
-          ) : null}
-        </div>
+        {meta.sessionPath && director ? (
+          <button
+            type="button"
+            data-testid="dot-action-open"
+            aria-label={`Open ${meta.targetTitle || "chat"}`}
+            onClick={() => {
+              haptic("light");
+              director.openChat(meta.sessionPath!);
+            }}
+            className="relative flex size-8 shrink-0 items-center justify-center rounded-full text-tertiary outline-none after:absolute after:-inset-1.5 after:content-[''] active:bg-surface-2 focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <ArrowUpRightIcon aria-hidden className="size-3.5" />
+          </button>
+        ) : null}
       </div>
-
+      {meta.preview ? <p className="line-clamp-2 break-words pb-1.5 pl-[22px] text-[13px] leading-5 text-tertiary">{meta.preview}</p> : null}
       {expanded && hasDetails ? (
         <div
           data-testid="dot-action-output"
-          className="border-t border-hairline bg-surface-2/40 px-3 py-2 font-mono text-[12px] leading-relaxed text-muted-foreground whitespace-pre-wrap break-words max-h-60 overflow-y-auto"
+          className="mb-2 ml-[22px] max-h-60 overflow-y-auto whitespace-pre-wrap break-words font-mono text-code text-tertiary"
         >
           {part.output}
         </div>

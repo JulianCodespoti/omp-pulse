@@ -1,4 +1,4 @@
-import { ArrowUpRightIcon, MessageSquareIcon, RefreshCwIcon } from "lucide-react";
+import { RefreshCwIcon } from "lucide-react";
 import { useCallback, useEffect, useState, type JSX } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -10,6 +10,7 @@ import { relativeTime } from "../session-format";
 import { BottomSheet } from "../ui/Sheet";
 import { StatusDot } from "../ui/Status";
 import { useDirector } from "./DirectorScope";
+import { TextAction } from "./TextAction";
 import { fetchDirectorFleet, type DirectorFleetChat } from "./director-state";
 
 export interface DirectorFleetSheetProps {
@@ -102,15 +103,15 @@ export function DirectorFleetSheet({
         ) : (
           sections.map((section) => (
             <section key={section.key} aria-label={section.label} className="flex flex-col gap-1.5">
-              <h3 className="px-1 text-meta font-semibold text-muted-foreground">
+              <h3 className="px-1 text-meta text-tertiary">
                 {section.label} · {section.items.length}
               </h3>
-              <div className="flex flex-col gap-1.5">
+              <div className="divide-y divide-hairline">
                 {section.items.map((chat) => (
                   <div
                     key={chat.path}
                     data-testid="director-fleet-row"
-                    className="flex min-w-0 items-center gap-2.5 rounded-lg bg-surface-1 px-3 py-2.5 ring-1 ring-inset ring-border-subtle"
+                    className="flex min-w-0 items-center gap-3 px-1 py-3"
                   >
                     {chat.awaiting || chat.running ? (
                       <StatusDot
@@ -129,10 +130,10 @@ export function DirectorFleetSheet({
                         director?.openChat(chat.path);
                       }}
                     >
-                      <span className="truncate text-ui font-medium text-foreground">
+                      <span className="truncate text-ui text-foreground">
                         {chat.title}
                       </span>
-                      <span className="truncate text-meta text-muted-foreground">
+                      <span className="truncate text-meta text-tertiary">
                         {[
                           chat.project,
                           chat.activeAt ? relativeTime(chat.activeAt) : "",
@@ -141,8 +142,8 @@ export function DirectorFleetSheet({
                           .join(" · ")}
                       </span>
                     </button>
-                    <button
-                      type="button"
+                    <TextAction
+                      tone="accent"
                       data-testid="director-fleet-ask"
                       aria-label={`Ask Director about ${chat.title}`}
                       onClick={() => {
@@ -150,24 +151,9 @@ export function DirectorFleetSheet({
                         onOpenChange(false);
                         onMentionChat(chat);
                       }}
-                      className="pressable inline-flex h-8 items-center gap-1 rounded-full bg-surface-2 px-2.5 text-[0.75rem] font-medium text-foreground ring-1 ring-inset ring-border-subtle active:bg-surface-3"
                     >
-                      <MessageSquareIcon aria-hidden className="size-3.5" />
-                      <span>Ask</span>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="director-fleet-open"
-                      aria-label={`Open ${chat.title}`}
-                      onClick={() => {
-                        haptic("light");
-                        onOpenChange(false);
-                        director?.openChat(chat.path);
-                      }}
-                      className="pressable flex size-8 items-center justify-center rounded-full bg-surface-2 text-foreground ring-1 ring-inset ring-border-subtle active:bg-surface-3"
-                    >
-                      <ArrowUpRightIcon aria-hidden className="size-4" />
-                    </button>
+                      Ask
+                    </TextAction>
                   </div>
                 ))}
               </div>

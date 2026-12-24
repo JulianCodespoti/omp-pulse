@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 import { haptic } from "@/platform/haptic";
 import { useDirector } from "../director/DirectorScope";
 import { DotOrb } from "../director/DotOrb";
-import { getDotAccent } from "../director/director-state";
+import { dotInkStyle } from "../director/director-state";
 import { useToCheck } from "../check/use-to-check";
 import type { OmpSessionController } from "@/runtime/omp-session-controller";
 import { openToCheck } from "./panels";
@@ -40,7 +40,6 @@ export function MainTabBar({
   if (hidden) return null;
 
   const accent = director?.accent ?? "blue";
-  const preset = getDotAccent(accent);
   const directorWorking = Boolean(director?.working);
 
   const tabClass = (active: boolean) =>
@@ -106,7 +105,7 @@ export function MainTabBar({
           data-testid="tab-director"
           aria-current={activeTab === "director" ? "page" : undefined}
           className={tabClass(activeTab === "director")}
-          style={activeTab === "director" ? { color: preset.accent } : undefined}
+          style={activeTab === "director" ? dotInkStyle(accent) : undefined}
           onClick={() => {
             haptic("light");
             if (director) director.open();

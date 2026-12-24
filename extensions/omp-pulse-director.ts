@@ -1126,7 +1126,7 @@ export default function ompPulseDirector(pi: ExtensionAPI): void {
     name: "pulse_draft_message",
     label: "Draft a message",
     description:
-      "Show the user a message for one of their chats, as a card they can send with one tap, open in that chat to edit, or correct by telling you. Sends nothing. Use it for every message you propose, also a new version of one, with the complete text.",
+      "Show the user a message for one of their chats, as a draft they can send with one tap, open in that chat to edit, or correct by telling you. Sends nothing. Use it for every message you propose, also a new version of one, with the complete text.",
     parameters: T.Object({
       sessionPath: T.String({ description: "Full sessionPath (or UUID prefix / title) of the chat it is for" }),
       message: T.String({ description: "The complete message, exactly as it would be sent, written as the user" }),
@@ -1146,7 +1146,7 @@ export default function ompPulseDirector(pi: ExtensionAPI): void {
       const draft = data.draft as { id?: string } | undefined;
       if (data.ok === false || !draft?.id) throw new Error(String(data.error || "The draft could not be shown."));
       return {
-        // The card reads the path from here: the argument may be a title.
+        // The app reads the path from here: the argument may be a title.
         content: [{ type: "text", text: `Shown to the user as draft ${draft.id} for "${title}". Not sent.\npath: ${resolved.path}` }],
         details: { action: "draft_message", sessionPath: resolved.path, title, draftId: draft.id },
       };
@@ -1165,7 +1165,7 @@ export default function ompPulseDirector(pi: ExtensionAPI): void {
     }[rule.state];
     const note = typeof data.note === "string" ? ` ${data.note}` : "";
     return {
-      // The first line is read by the card, for its buttons.
+      // The first line is read by the app, for what it offers beside the rule.
       content: [{ type: "text" as const, text: `${rule.id} ${rule.state} (version ${rule.seq})\n${said}: ${rule.text}${note}` }],
       details: { action: "memory", id: rule.id, state: rule.state },
     };

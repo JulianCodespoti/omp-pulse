@@ -77,10 +77,10 @@ export function DirectorProfileSheet({
           </div>
 
           <section aria-label="Accent colour" className="flex flex-col gap-2">
-            <h3 className="px-1 text-meta font-medium text-muted-foreground">Colour</h3>
+            <h3 className="px-1 text-meta text-tertiary">Colour</h3>
             <div
               data-testid="director-accent-picker"
-              className="flex items-center justify-between gap-2 rounded-lg bg-surface-1 px-3 py-2.5 ring-1 ring-inset ring-border-subtle"
+              className="flex items-center justify-between gap-2 px-1 py-1"
             >
               {DOT_ACCENTS.map((preset) => {
                 const selected = preset.id === accent;
@@ -96,7 +96,7 @@ export function DirectorProfileSheet({
                       director?.setAccent(preset.id);
                     }}
                     className={cn(
-                      "pressable relative flex size-9 items-center justify-center rounded-full outline-none transition-transform duration-[var(--dur-fast)] active:scale-90 focus-visible:ring-2 focus-visible:ring-ring",
+                      "pressable relative flex size-8 items-center justify-center rounded-full outline-none transition-transform duration-[var(--dur-fast)] active:scale-90 focus-visible:ring-2 focus-visible:ring-ring",
                       selected && "ring-2 ring-foreground ring-offset-2 ring-offset-surface-1",
                     )}
                     style={{
@@ -143,11 +143,11 @@ export function DirectorProfileSheet({
             />
           </RowGroup>
 
-          <div className="rounded-lg bg-surface-1/70 px-3.5 py-3 text-meta leading-relaxed text-muted-foreground ring-1 ring-inset ring-border-subtle">
+          <p className="px-1 text-meta leading-relaxed text-tertiary">
             Director can read and search all of your chats, write your next message, send or steer
             on your behalf, start new chats, stop busy runs, answer pending questions, and inspect
             git changes. It learns from what you tell it to remember and from the rules you agree to.
-          </div>
+          </p>
         </div>
       </BottomSheet>
 

@@ -1761,6 +1761,22 @@ export const RECIPES = [
     }
   },
   {
+    id: "director-answered", group: "Director", title: "The draft sent and the suggestion remembered",
+    setup: env => directorRoom(env, directorKnows(
+      { ...directorMemory, rules: directorMemory.rules.map((rule) => rule === GO_AHEAD ? { ...rule, state: "active" } : rule) },
+      { ...directorDrafts, drafts: directorDrafts.drafts.map((draft) => draft.id === "d2" ? { ...draft, outcome: { fate: "sent" } } : draft) },
+    )),
+    run: async ui => {
+      await ui.el("[data-testid='director-draft'][data-fate='sent']");
+      await ui.el("[data-testid='director-memory-card'][data-state='active']");
+    }
+  },
+  {
+    id: "director-drafted-light", group: "Director", title: "Daylight Light theme: a draft and a suggestion",
+    setup: env => ({ ...directorRoom(env), storage: { "omp-appearance": JSON.stringify({ background: "light" }) } }),
+    run: async ui => { await ui.el("[data-testid='director-draft'][data-fate='waiting']"); }
+  },
+  {
     id: "director-rules", group: "Director", title: "What Director knows: a suggestion to answer and the rules in force",
     setup: env => directorRoom(env), run: directorPage("rules", ui => ui.el("[data-testid='rule-row']")),
   },

@@ -76,10 +76,10 @@ context. Director has its own conversation and model settings. It can inspect
 files and changes, start and stop chats, answer questions and send messages.
 
 Ask what is going on in a chat, or what to say next in it. Director reads
-everything you asked there and how each turn ended, and shows its message on a
-card. **Send** sends it as it stands. **Edit in chat** puts it in that chat's
-message box, after anything already typed there. Or tell Director what is wrong
-with it. Nothing is sent until you say so.
+everything you asked there and how each turn ended, and shows its message as an
+outlined bubble. The arrow sends it as it stands. The pencil puts it in that
+chat's message box, after anything already typed there. Or tell Director what is
+wrong with it. Nothing is sent until you say so.
 
 Director learns in two ways, and both hold in every later conversation:
 

@@ -1,39 +1,28 @@
 import { BookmarkCheckIcon, BookmarkIcon, BookmarkXIcon } from "lucide-react";
-import { useState, type JSX } from "react";
+import { useState, type JSX, type ReactNode } from "react";
 
-import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { haptic } from "@/platform/haptic";
 import { useDirector } from "./DirectorScope";
-import { dotButtonStyle } from "./director-state";
+import { dotInkStyle } from "./director-state";
 import type { UiToolPart } from "./DotActionCard";
 import { RuleSheet } from "./RuleSheet";
+import { TextAction } from "./TextAction";
 import { undoChange, useDirectorMemory, useMemoryChange, type DirectorRule } from "./knowledge";
 
-/** The condition, reason and words behind a rule, for the card and the list. */
-export function RuleGrounds({ rule, className }: { rule: DirectorRule; className?: string }): JSX.Element | null {
-  if (!rule.when && !rule.quote) return null;
-  return (
-    <div className={cn("flex flex-col gap-1 text-meta text-muted-foreground", className)}>
-      {rule.when ? <p>When: {rule.when}</p> : null}
-      {rule.quote ? <p>You said: “{rule.quote}”</p> : null}
-    </div>
-  );
-}
-
 /** What an unanswered suggestion offers, the same wherever it is shown. */
-export function SuggestionActions({ rule, onEdit }: { rule: DirectorRule; onEdit: () => void }): JSX.Element {
-  const director = useDirector();
+export function SuggestionActions({ rule, onEdit, children }: { rule: DirectorRule; onEdit: () => void; children?: ReactNode }): JSX.Element {
   const { busy, change } = useMemoryChange();
   const answer = (action: "keep" | "dismiss") => {
     haptic("light");
     void change({ action, id: rule.id, seen: rule.seq });
   };
   return (
-    <div className="flex items-center gap-2">
-      <Button style={dotButtonStyle(director?.accent)} data-testid="rule-keep" disabled={busy} onClick={() => answer("keep")} className="flex-1">Remember</Button>
-      <Button data-testid="rule-edit" disabled={busy} onClick={onEdit}>Change</Button>
-      <Button variant="ghost" data-testid="rule-dismiss" disabled={busy} onClick={() => answer("dismiss")}>No</Button>
+    <div className="flex items-center gap-5">
+      <TextAction tone="accent" data-testid="rule-keep" disabled={busy} onClick={() => answer("keep")}>Remember</TextAction>
+      <TextAction data-testid="rule-edit" disabled={busy} onClick={onEdit}>Edit</TextAction>
+      <TextAction data-testid="rule-dismiss" disabled={busy} onClick={() => answer("dismiss")}>Dismiss</TextAction>
+      {children}
     </div>
   );
 }
@@ -44,6 +33,7 @@ export function SuggestionActions({ rule, onEdit }: { rule: DirectorRule; onEdit
  * on another device, the card says so instead of asking again.
  */
 export function MemoryCard({ part, live }: { part: UiToolPart; live: boolean }): JSX.Element {
+  const director = useDirector();
   const memory = useDirectorMemory();
   const { busy, change } = useMemoryChange();
   const [editing, setEditing] = useState(false);
@@ -61,8 +51,8 @@ export function MemoryCard({ part, live }: { part: UiToolPart; live: boolean }):
     : !rule
       ? [BookmarkIcon, live && !part.output ? "Remembering" : "Rule"]
       : ({
-          active: [BookmarkCheckIcon, "Remembered, for every conversation"],
-          suggested: [BookmarkIcon, "Should I remember this?"],
+          active: [BookmarkCheckIcon, "Remembered"],
+          suggested: [BookmarkIcon, "Remember this?"],
           dismissed: [BookmarkXIcon, "Not remembered"],
           removed: [BookmarkXIcon, "Forgotten"],
         } as const)[rule.state];
@@ -72,31 +62,26 @@ export function MemoryCard({ part, live }: { part: UiToolPart; live: boolean }):
       data-testid="director-memory-card"
       data-state={failed ? "error" : rule?.state}
       aria-label={label}
-      className={cn("my-2 flex min-w-0 flex-col gap-2 rounded-xl bg-surface-1 px-3.5 py-3 ring-1 ring-inset", failed ? "ring-danger/40" : "ring-border-subtle")}
+      className="my-3 flex min-w-0 gap-2.5"
     >
-      <p className={cn("flex items-center gap-1.5 text-meta font-medium", failed ? "text-danger" : "text-muted-foreground")}>
-        <Icon aria-hidden className="size-4" strokeWidth={1.9} />
-        {label}
-      </p>
-      {text ? <p className={cn("break-words text-ui text-foreground", over && "text-muted-foreground line-through")}>{text}</p> : null}
-      {rule && !over ? <RuleGrounds rule={rule} /> : null}
-      {rule?.state === "suggested" ? <SuggestionActions rule={rule} onEdit={() => setEditing(true)} /> : null}
-      {rule && rule.state !== "suggested" ? (
-        <div className="-mb-1 -ml-3 flex">
-          {newest ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              data-testid="rule-undo"
-              disabled={busy}
-              onClick={() => { haptic("light"); void change(undoChange(memory.data, rule)); }}
-            >
-              Undo
-            </Button>
+      <Icon
+        aria-hidden
+        className={cn("mt-1.5 size-4 shrink-0", failed ? "text-danger" : "text-tertiary")}
+        style={over || failed || !rule ? undefined : dotInkStyle(director?.accent)}
+        strokeWidth={1.75}
+      />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex min-h-7 items-center gap-5">
+          <p className={cn("min-w-0 flex-1 text-[13px]", failed ? "text-danger" : "text-tertiary")}>{label}</p>
+          {rule?.state === "active" ? <TextAction className="text-tertiary" onClick={() => setEditing(true)}>Edit</TextAction> : null}
+          {newest && rule?.state !== "suggested" ? (
+            <TextAction data-testid="rule-undo" className="text-tertiary" disabled={busy} onClick={() => { haptic("light"); void change(undoChange(memory.data, rule)); }}>Undo</TextAction>
           ) : null}
-          {rule.state === "active" ? <Button variant="ghost" size="sm" onClick={() => setEditing(true)}>Edit</Button> : null}
         </div>
-      ) : null}
+        {text ? <p className={cn("break-words text-ui text-foreground", over && "text-tertiary line-through")}>{text}</p> : null}
+        {rule?.when && !over ? <p className="mt-1 break-words text-meta text-tertiary">{rule.when}</p> : null}
+        {rule?.state === "suggested" ? <div className="mt-1.5"><SuggestionActions rule={rule} onEdit={() => setEditing(true)} /></div> : null}
+      </div>
       {editing && rule ? <RuleSheet rule={rule} memory={memory.data} onClose={() => setEditing(false)} /> : null}
     </section>
   );

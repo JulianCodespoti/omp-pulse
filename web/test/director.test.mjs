@@ -412,7 +412,7 @@ test('a draft is sent whole to the chat the daemon named, once, and a replaced o
   await act(async () => view.unmount());
 
   await act(async () => { view = f.renderActionCard(part('d1'), { onSend: async () => {} }); });
-  assert.match(seen(w, 'director-draft').textContent, /Replaced by a newer draft/);
+  assert.match(seen(w, 'director-draft').textContent, /^Replaced/);
   assert.equal(seen(w, 'director-draft-send'), null);
   await act(async () => view.unmount());
 });

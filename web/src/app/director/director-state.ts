@@ -40,7 +40,7 @@ export const DOT_ACCENTS: readonly DotAccentPreset[] = [
     orbGlow: "rgba(56, 189, 248, 0.48)",
     accent: "#2563eb",
     accentFg: "#ffffff",
-    userBubbleBg: "color-mix(in oklch, #2563eb 24%, var(--surface-1))",
+    userBubbleBg: "color-mix(in oklab, #2563eb 24%, var(--surface-1))",
     userBubbleFg: "var(--foreground)",
     ambient: "rgba(37, 99, 235, 0.16)",
   },
@@ -53,7 +53,7 @@ export const DOT_ACCENTS: readonly DotAccentPreset[] = [
     orbGlow: "rgba(34, 211, 238, 0.46)",
     accent: "#0891b2",
     accentFg: "#ffffff",
-    userBubbleBg: "color-mix(in oklch, #0891b2 24%, var(--surface-1))",
+    userBubbleBg: "color-mix(in oklab, #0891b2 24%, var(--surface-1))",
     userBubbleFg: "var(--foreground)",
     ambient: "rgba(8, 145, 178, 0.16)",
   },
@@ -66,7 +66,7 @@ export const DOT_ACCENTS: readonly DotAccentPreset[] = [
     orbGlow: "rgba(45, 212, 191, 0.45)",
     accent: "#0d9488",
     accentFg: "#ffffff",
-    userBubbleBg: "color-mix(in oklch, #0d9488 24%, var(--surface-1))",
+    userBubbleBg: "color-mix(in oklab, #0d9488 24%, var(--surface-1))",
     userBubbleFg: "var(--foreground)",
     ambient: "rgba(13, 148, 136, 0.16)",
   },
@@ -79,7 +79,7 @@ export const DOT_ACCENTS: readonly DotAccentPreset[] = [
     orbGlow: "rgba(167, 139, 250, 0.48)",
     accent: "#7c3aed",
     accentFg: "#ffffff",
-    userBubbleBg: "color-mix(in oklch, #7c3aed 24%, var(--surface-1))",
+    userBubbleBg: "color-mix(in oklab, #7c3aed 24%, var(--surface-1))",
     userBubbleFg: "var(--foreground)",
     ambient: "rgba(124, 58, 237, 0.16)",
   },
@@ -92,7 +92,7 @@ export const DOT_ACCENTS: readonly DotAccentPreset[] = [
     orbGlow: "rgba(244, 114, 182, 0.45)",
     accent: "#db2777",
     accentFg: "#ffffff",
-    userBubbleBg: "color-mix(in oklch, #db2777 24%, var(--surface-1))",
+    userBubbleBg: "color-mix(in oklab, #db2777 24%, var(--surface-1))",
     userBubbleFg: "var(--foreground)",
     ambient: "rgba(219, 39, 119, 0.15)",
   },
@@ -105,7 +105,7 @@ export const DOT_ACCENTS: readonly DotAccentPreset[] = [
     orbGlow: "rgba(251, 146, 60, 0.45)",
     accent: "#ea580c",
     accentFg: "#ffffff",
-    userBubbleBg: "color-mix(in oklch, #ea580c 22%, var(--surface-1))",
+    userBubbleBg: "color-mix(in oklab, #ea580c 22%, var(--surface-1))",
     userBubbleFg: "var(--foreground)",
     ambient: "rgba(234, 88, 12, 0.15)",
   },
@@ -118,7 +118,7 @@ export const DOT_ACCENTS: readonly DotAccentPreset[] = [
     orbGlow: "rgba(148, 163, 184, 0.36)",
     accent: "#475569",
     accentFg: "#ffffff",
-    userBubbleBg: "color-mix(in oklch, #64748b 24%, var(--surface-1))",
+    userBubbleBg: "color-mix(in oklab, #64748b 24%, var(--surface-1))",
     userBubbleFg: "var(--foreground)",
     ambient: "rgba(100, 116, 139, 0.14)",
   },
@@ -152,7 +152,16 @@ export function dotAccentStyle(id: DotAccentId): CSSProperties {
   } as CSSProperties;
 }
 
-/** The one filled button on a Director card or page, in the colour chosen for it. */
+/**
+ * Director's colour as text: the plain accent is too dark to read on a dark page.
+ * Mixed in oklab, as the bubbles are: a grey written as `oklch(… 0 0)` has a hue,
+ * red, and in oklch the blue mixed with it came out plum.
+ */
+export function dotInkStyle(id: DotAccentId | null | undefined): CSSProperties {
+  return { color: `color-mix(in oklab, ${getDotAccent(id).accent} 58%, var(--foreground))` };
+}
+
+/** Director's one filled button, in the colour chosen for it. */
 export function dotButtonStyle(id: DotAccentId | null | undefined): CSSProperties {
   const { accent, accentFg } = getDotAccent(id);
   return { backgroundColor: accent, color: accentFg };
