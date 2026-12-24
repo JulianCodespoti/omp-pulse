@@ -32,7 +32,8 @@ import type { OpenChat } from "./open-chat";
 import { PartialLine } from "./PartialLine";
 import type { PendingSends } from "./pending-sends";
 import type { Questions } from "./questions";
-import type { useStepFolds } from "./step-folds";
+import type { TimelineItem } from "../../domain/timeline";
+import { foldedUntil, type useStepFolds } from "./step-folds";
 import { FoldedSteps, foldTurnWork, SenderLine, summarizeTurns, turnHeads, useLiveWhileSheetOpen, type TurnSummary, type WorkItem } from "./TranscriptRows";
 import type { TurnRedo } from "./turn-redo";
 import type { TurnRetry } from "./turn-retry";
@@ -41,6 +42,10 @@ import type { LiveTurn } from "./TurnStatus";
 
 // Keep the menu and copy callbacks behind the memo boundary. Otherwise a
 // sheet opening or a composer resize rebuilds every reply's action strip.
+/** The saved entries a row was made of. */
+const entryIds = (item: TimelineItem): string[] =>
+  (item.kind === "run" ? item.messages : item.kind === "message" ? [item.message] : []).flatMap(({ sourceEntryId }) => sourceEntryId ?? []);
+
 const ReplyFooter = memo(function ReplyFooter({
   summary, settled, durationShown, onMore, onTryAgain, onTryAnotherModel, tryAgainDisabled, tokensPerSecond,
 }: {
@@ -227,7 +232,15 @@ export function useTranscriptRows(
       const fold = stepFolds.starts.get(index);
       // Beside the rows, also when they are shown: inside the first of them it was another line once tapped, and the one under
       // the thumb was gone.
-      if (fold) rows.push(<div key={`fold:${fold.key}`} style={gap}><FoldedSteps fold={fold} onToggle={toggleFold} /></div>);
+      if (fold) {
+        const last = foldedUntil(stepFolds, index);
+        // Which entries the line stands for: they are what is on the screen where it is (viewport-report.ts).
+        rows.push(
+          <div key={`fold:${fold.key}`} data-folded-from={last === null ? undefined : entryIds(item)[0]} data-folded-to={last === null ? undefined : entryIds(timeline[last]!).at(-1)} style={gap}>
+            <FoldedSteps fold={fold} onToggle={toggleFold} />
+          </div>,
+        );
+      }
       if (stepFolds.hidden.has(index)) return;
       const summaryForTurn = turnSummaries.get(index);
       const settled = !(index === tailTurnIndex && tailUnsettled);

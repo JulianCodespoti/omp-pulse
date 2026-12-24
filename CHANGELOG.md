@@ -66,6 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Text you are reading no longer jumps when older messages load above it, not even when you have flung all the way to the top. The phone now holds the text in place itself, instead of the app putting it back afterwards.
+- A line such as “12 earlier steps” no longer disappears while you look at it in a long chat, taking the text under it along.
 - The scroll position is right sooner in a long chat. A note of one line was taken to be up to fourteen lines tall until you came near it.
 - A chat no longer loads again, many times a minute, while its agent runs a long script or takes screenshots. The phone was sent omp's own record of every command each time a line came out, and told to start over when that grew too big.
 - Coming back to a chat after a moment in another app brings what was written meanwhile at once. The computer told the phone to fetch the chat again instead.

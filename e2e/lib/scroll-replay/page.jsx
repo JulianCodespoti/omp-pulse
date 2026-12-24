@@ -16,7 +16,7 @@ import { scrollToTarget } from "@/app/chat/message-navigation";
 import { CURTAINED } from "@/app/chat/OpenReveal";
 import { placeLeft, ReadingPosition } from "@/app/chat/ReadingPosition";
 import { SendAnchor } from "@/app/chat/SendAnchor";
-import { useStepFolds } from "@/app/chat/step-folds";
+import { foldedUntil, useStepFolds } from "@/app/chat/step-folds";
 import { ThumbNav } from "@/app/chat/ThumbNav";
 import { useBlurComposerOnScroll } from "@/app/composer/blur-on-scroll";
 import { Conversation, ConversationContent } from "@/components/ai-elements/conversation";
@@ -251,7 +251,14 @@ function spared() {
     const r = blockElements.get(row.parts[0].id)?.closest("[data-testid='chat-message']")?.getBoundingClientRect();
     return r && r.bottom > box.top && r.top < box.bottom;
   });
-  return on.length ? [on[0].n, on.at(-1).n] : null;
+  // The steps behind a line are on the screen where the line is (viewport-report.ts, onScreen).
+  const folded = [...watched.querySelectorAll("[data-folded-from]")].filter((line) => {
+    const r = line.getBoundingClientRect();
+    return r.bottom > box.top && r.top < box.bottom;
+  });
+  const first = [...on.slice(0, 1).map((row) => row.n), ...folded.slice(0, 1).map((line) => Number(line.dataset.foldedTo))];
+  const last = [...on.slice(-1).map((row) => row.n), ...folded.slice(-1).map((line) => Number(line.dataset.foldedFrom))];
+  return first.length ? [Math.min(...first), Math.max(...last)] : null;
 }
 
 function setWindow(from, to) {
@@ -313,10 +320,10 @@ function timelineOf(rows) {
 }
 
 /** The line in place of a turn's older steps (TranscriptRows.tsx, FoldedSteps). */
-function StepsLine({ fold, onToggle }) {
+function StepsLine({ fold, from, to, onToggle }) {
   const id = `steps-${fold.key}`;
   return (
-    <div style={{ marginTop: 12 }}>
+    <div data-folded-from={from} data-folded-to={to} style={{ marginTop: 12 }}>
       <button data-b={id} data-fold={id} type="button" aria-expanded={fold.open} onClick={() => { note(`fold ${id} toggles`); onToggle(fold.key); }} style={{ height: 28, display: "block", width: "100%", textAlign: "left" }}>
         {fold.open ? "Hide earlier steps" : `${fold.count} earlier steps`}
       </button>
@@ -348,7 +355,8 @@ function Chat() {
     const { row } = item;
     if (item.kind === "day") return <Day key={item.key} n={dayOf(row)} />;
     const fold = folds.starts.get(i);
-    const line = fold ? [<StepsLine key={`fold:${fold.key}`} fold={fold} onToggle={toggle} />] : [];
+    const last = fold ? foldedUntil(folds, i) : null;
+    const line = fold ? [<StepsLine key={`fold:${fold.key}`} fold={fold} from={last === null ? undefined : row.n} to={last === null ? undefined : timeline[last].row.n} onToggle={toggle} />] : [];
     if (folds.hidden.has(i)) return line;
     return [...line, (
       <Fragment key={row.key ?? row.id}>

@@ -42,7 +42,7 @@ const chatCode = await bundleDomFixture(`
   store.setState({sessionPath:'/synthetic/run', connection:'open'});
 const emptyInbox={phase:'ready',daemonId:null,items:[],pending:new Map(),canMutate:false};
   const controller = {noteUserActivity(){},notificationInbox:{subscribe:()=>()=>{},getSnapshot:()=>emptyInbox,view:()=>({visible:[],unread:0}),start(){},stop(){},invalidate(){},noteTap(){}},getReceiptScope:()=>"", getStore:()=>store, loadCommands:async()=>[],
-    setAtBottom(){},setViewportMetrics(){}, loadSessions:async()=>{}, peekSessionState:async()=>({}), prewarm(){}};
+    setAtBottom(){},setViewportMetrics(read){window.fixture.metrics=read}, loadSessions:async()=>{}, peekSessionState:async()=>({}), prewarm(){}};
   window.fixture = {act, store, tellChat, entryToUiMessage, resetStretchStates, mount(){const r=createRoot(document.getElementById('root'));r.render(h(ChatScreen,{controller,onBack(){}}));return r;}};
 `, [{name:"test-import-meta",options(options){return {...options,transform:{...options.transform,define:{...options.transform?.define,"import.meta":"{}"}}}}}]);
 
@@ -390,4 +390,21 @@ test('an inline running command stays behind its header when the result arrives'
   await f.change(()=>head().click());
   await f.change(s=>{f.finish();s.setAgentWorking(false)});
   assert.equal(head().getAttribute('aria-expanded'),'true','the reader can keep inspecting the result');
+});
+
+test('the steps behind a line are on the screen where the line is, and so are not let go of', async t => {
+  const f = await mountChat(t);
+  const steps = Array.from({ length: 12 }, (_, n) => ({ id: `s${n}`, role: 'assistant', text: `Step ${n}.`, parts: [{ kind: 'text', text: `Step ${n}.` }] }));
+  await f.change(() => f.read([user, ...steps]));
+  const line = f.w.document.querySelector('[data-testid="folded-steps"]');
+  const hidden = steps.filter((step) => f.count(step.text) === 0).map((step) => step.id);
+  assert.ok(hidden.length > 1);
+  // jsdom lays nothing out: everything is a screen further down, but for the line.
+  const scroller = f.w.document.querySelector('.chat-scroll');
+  f.w.Element.prototype.getBoundingClientRect = function () {
+    const [top, bottom] = this === scroller ? [0, 800] : this.contains(line) && !this.contains(scroller) && !this.querySelector('[data-entry-id]') ? [10, 38] : [900, 1000];
+    return { top, bottom, left: 0, right: 390, width: 390, height: bottom - top, x: 0, y: top };
+  };
+  const { first, last } = f.w.fixture.metrics().onScreen();
+  assert.deepEqual([first, last], [hidden.at(-1), hidden[0]]);
 });

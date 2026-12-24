@@ -44,14 +44,16 @@ export function useViewportReport(
         || !wentUp.current && viewportRef.current.distanceFromBottom() <= 2),
       onScreen: () => {
         const { top, bottom } = el.getBoundingClientRect();
-        const seen = [...el.querySelectorAll<HTMLElement>("[data-entry-id]")].filter((row) => {
+        // The line in place of folded steps is there for the steps. Not counted, they were dropped from the window with the
+        // line still on the screen, and the text under it slid up by as much.
+        const seen = [...el.querySelectorAll<HTMLElement>("[data-entry-id], [data-folded-from]")].filter((row) => {
           const box = row.getBoundingClientRect();
           return box.bottom > top && box.top < bottom;
         });
         // An opened run holds rows of its own; a folded one is named for its first and its last step.
         const rows = seen.filter((row) => !seen.some((other) => other !== row && row.contains(other)));
         const first = rows[0]?.dataset, last = rows.at(-1)?.dataset;
-        return { first: first?.readingId ?? first?.entryId, last: last?.entryId, atEnd: el.scrollHeight - el.scrollTop - el.clientHeight <= 1 };
+        return { first: first?.readingId ?? first?.entryId ?? first?.foldedTo, last: last?.entryId ?? last?.foldedFrom, atEnd: el.scrollHeight - el.scrollTop - el.clientHeight <= 1 };
       },
     } : null));
     return () => {
