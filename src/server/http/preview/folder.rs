@@ -61,7 +61,7 @@ pub(in crate::server::http) async fn preview_create_file_session(
         return err_status(StatusCode::BAD_REQUEST, "session and path required");
     };
     let result = crate::task::spawn_blocking(move || {
-        let session = resolve_session_path(&state.cfg, &session)
+        let session = resolve_session_path(&state, &session)
             .ok_or((StatusCode::BAD_REQUEST, "invalid session path".to_string()))?;
         resolve_page(&session, &path)
     })

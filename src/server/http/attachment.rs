@@ -37,7 +37,7 @@ pub(super) async fn save_attachment(
     Query(q): Query<AttachmentQuery>,
     body: Bytes,
 ) -> Response {
-    let Some(session) = resolve_session_path(&state.cfg, &q.session) else {
+    let Some(session) = resolve_session_path(&state, &q.session) else {
         return err_status(StatusCode::BAD_REQUEST, "invalid session path");
     };
     // The session file may not exist yet: omp writes it with the first message.

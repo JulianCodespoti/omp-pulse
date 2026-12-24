@@ -23,7 +23,7 @@ pub(super) struct CallRef {
 }
 
 fn session(state: &AppState, raw: &str) -> Option<String> {
-    resolve_session_path(&state.cfg, raw).map(|path| path.to_string_lossy().into_owned())
+    resolve_session_path(state, raw).map(|path| path.to_string_lossy().into_owned())
 }
 
 /// `POST /api/call/start` answers `{ok, callId, sdpAnswer}`.

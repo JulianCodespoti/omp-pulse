@@ -224,7 +224,7 @@ leaves out stay the same objects, so an open chat does not redraw for another on
 
 "Reply ready" compares two states of the listing. The end of a turn arrives as an
 activity frame before the row that says how it ended, so a row older than the state it
-shows (`listedRevision`) counts as undecided until the next one.
+shows (`listedState`) counts as undecided until the next one.
 
 ## Independent conversation switcher
 
@@ -913,12 +913,21 @@ risking a different task or an entire board.
 ## First-message draft ownership
 
 The new-session composer keeps its text and image previews until the durable
-outbox accepts the complete first message. `StartSessionError` distinguishes
-settings and save failures from delivery failures after enqueue. Settings/save
-failures stay on the new-session screen; Retry reuses the already-created session
-and its project instead of creating another session or relying on broken storage
-to transfer the draft. After enqueue, the outbox owns recovery and the chat opens
+outbox accepts the complete first message. `StartSessionError` says that it did not:
+the draft stays on the new-session screen, and Retry reuses the chat that already has a
+name, and its project. After enqueue, the outbox owns recovery and the chat opens
 without manufacturing another sendable copy of the message.
+
+**Send waits for nothing but this phone.** `NewChatName` (`runtime/new-chat-name.ts`) has
+the name of the next chat before Send is tapped, asked for when somebody starts to write.
+The message goes into the outbox and the chat opens with it as its first row
+(`openSession` with `isNew`): there is no history to wait for, so no opening curtain. The
+same holds without a connection. Without a name in hand, Send asks for one first. A name is
+given out once, also when a late answer brings it back, or two chats would share a file. A
+computer that lacks `named-chats-v1` would start an agent for every request, so it is not
+asked. Until an agent has the message its words are on this device only: the drawer lists the
+chat under them (`sessions/waiting-chats.ts`), as the daemon has no title for it yet or has
+not heard of it.
 
 While selected images are decoding, pointer, keyboard and empty-session
 send actions are blocked. The toolbar shows Preparing images; sending becomes

@@ -242,6 +242,8 @@ export interface OmpSessionState {
   /** Sends whose answer was lost and that the computer, asked by id, says it never had. */
   neverArrived: ReadonlySet<string>;
   isOpening: boolean;
+  /** Its first message was sent from here a moment ago: there is no history to wait for. */
+  isNew: boolean;
   /** No page of the chat's file has come from the computer yet: what is shown is the copy saved on this phone, or nothing. */
   awaitsComputer: boolean;
   error: string | null;
@@ -329,7 +331,7 @@ export interface OmpSessionActions {
   /** Remember the composer's Steer/Queue choice (persisted on this device). */
   setSendMode(mode: SendMode): void;
   patchActivity(path: string, now: OmpActivity | null, ingressSequence?: number): void;
-  beginSession(path: string): void;
+  beginSession(path: string, isNew?: boolean): void;
   setOpening(isOpening: boolean): void;
   setAwaitsComputer(awaitsComputer: boolean): void;
   /** The only way anything reaches the transcript. */
@@ -565,7 +567,7 @@ function projectSessionSummary(
     return {
       ...withoutSessionAuthority(session),
       sessionState: authority,
-      listedRevision: session.listedRevision ?? session.sessionState?.revision,
+      listedState: session.listedState ?? session.sessionState,
       ...(running === undefined ? { running: undefined, streaming: undefined } : { running, streaming: running }),
       now,
       capabilities: { read: capabilities.read, stream: capabilities.stream, control: capabilities.control },
@@ -703,6 +705,7 @@ const EMPTY_SESSION: SessionScopedState = {
   queueHeardAt: 0,
   neverArrived: new Set(),
   isOpening: false,
+  isNew: false,
   awaitsComputer: false,
   error: null,
   loadingEarlier: false,
@@ -945,8 +948,8 @@ export function createOmpStore(): OmpStoreApi {
       if (index >= 0) sessions[index] = projectSessionSummary(sessions[index], state.sessionAuthorities, legacySessionTurns);
       return { ...(path === state.sessionPath ? { activity: now, agentWorking: now !== null } : {}), legacySessionTurns, sessions };
     }),
-    beginSession: (sessionPath) => set((state) => ({
-      ...EMPTY_SESSION, sessionPath, openGeneration: state.openGeneration + 1, connection: "connecting", isOpening: true, awaitsComputer: true,
+    beginSession: (sessionPath, isNew = false) => set((state) => ({
+      ...EMPTY_SESSION, sessionPath, openGeneration: state.openGeneration + 1, connection: "connecting", isOpening: !isNew, isNew, awaitsComputer: true,
       // The daemon sends its word on the turn again only when it changes. What it said last still holds, and a
       // chat reopened mid-turn read as idle, without Stop, until something did.
       agentWorking: selectSessionAuthority(state, sessionPath)?.turn === "running",

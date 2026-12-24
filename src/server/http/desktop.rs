@@ -25,7 +25,7 @@ pub(super) async fn desktop_open(
     let Some(raw) = session_path_from_body(&body) else {
         return err_status(StatusCode::BAD_REQUEST, "sessionPath required");
     };
-    let Some(path) = resolve_session_path(&state.cfg, raw) else {
+    let Some(path) = resolve_session_path(&state, raw) else {
         return err_status(StatusCode::BAD_REQUEST, "invalid session path");
     };
     let Ok(session) = session_str(&path) else {
@@ -59,7 +59,7 @@ pub(super) async fn desktop_open_status(
     State(state): State<Arc<AppState>>,
     Query(query): Query<HandoffQuery>,
 ) -> Response {
-    let Some(path) = resolve_session_path(&state.cfg, &query.session) else {
+    let Some(path) = resolve_session_path(&state, &query.session) else {
         return err_status(StatusCode::BAD_REQUEST, "invalid session path");
     };
     let Ok(session) = session_str(&path) else {
@@ -100,7 +100,7 @@ pub(super) async fn desktop_close(
     let Some(raw) = session_path_from_body(&body) else {
         return err_status(StatusCode::BAD_REQUEST, "sessionPath required");
     };
-    let Some(path) = resolve_session_path(&state.cfg, raw) else {
+    let Some(path) = resolve_session_path(&state, raw) else {
         return err_status(StatusCode::BAD_REQUEST, "invalid session path");
     };
     let Ok(session) = session_str(&path) else {

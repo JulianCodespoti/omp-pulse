@@ -1,7 +1,7 @@
 //! Persistent Director conversation endpoints: session lookup/bootstrap,
 //! reset, and compact fleet overview across all coding chats.
 
-use super::{AppState, child_error, ok};
+use super::{AppState, ok};
 use crate::sessions::{index, jsonl};
 use axum::{Json, extract::State, http::HeaderMap, response::Response};
 use serde_json::{Value, json};
@@ -248,46 +248,13 @@ pub(super) async fn ensure_session(
         .and_then(|Json(v)| v.get("prewarm").and_then(Value::as_bool))
         .unwrap_or(false);
 
-    if let Some(session_path) = current_director_session(&state) {
-        if prewarm {
-            super::prompt::warm_up(&state, &session_path);
-        }
-        let (running, model) = director_meta(&state, Some(&session_path));
-        let fleet = load_fleet(&state, false).await;
-        return ok(json!({
-            "ok": true,
-            "sessionPath": session_path,
-            "created": false,
-            "running": running,
-            "model": model,
-            "fleet": {
-                "total": fleet.total,
-                "running": fleet.running,
-                "awaiting": fleet.awaiting,
-            },
-        }));
+    let known = current_director_session(&state);
+    let created = known.is_none();
+    let session_path = known.unwrap_or_else(|| begin_director(&state));
+    if prewarm {
+        super::prompt::warm_up(&state, &session_path);
     }
-
-    match state.children.new_director_session().await {
-        Ok(session_path) => {
-            record_recent_director(&session_path);
-            let (running, model) = director_meta(&state, Some(&session_path));
-            let fleet = load_fleet(&state, false).await;
-            ok(json!({
-                "ok": true,
-                "sessionPath": session_path,
-                "created": true,
-                "running": running,
-                "model": model,
-                "fleet": {
-                    "total": fleet.total,
-                    "running": fleet.running,
-                    "awaiting": fleet.awaiting,
-                },
-            }))
-        }
-        Err(e) => child_error(&e),
-    }
+    session_reply(&state, &session_path, created).await
 }
 
 /// `POST /api/director/reset`: start a fresh persistent Director conversation
@@ -298,26 +265,33 @@ pub(super) async fn reset_session(State(state): State<Arc<AppState>>) -> Respons
     {
         state.children.close(&prev).await;
     }
-    match state.children.new_director_session().await {
-        Ok(session_path) => {
-            record_recent_director(&session_path);
-            let (running, model) = director_meta(&state, Some(&session_path));
-            let fleet = load_fleet(&state, false).await;
-            ok(json!({
-                "ok": true,
-                "sessionPath": session_path,
-                "created": true,
-                "running": running,
-                "model": model,
-                "fleet": {
-                    "total": fleet.total,
-                    "running": fleet.running,
-                    "awaiting": fleet.awaiting,
-                },
-            }))
-        }
-        Err(e) => child_error(&e),
-    }
+    let session_path = begin_director(&state);
+    // Somebody who asks for a new one is about to write in it.
+    super::prompt::warm_up(&state, &session_path);
+    session_reply(&state, &session_path, true).await
+}
+
+fn begin_director(state: &AppState) -> String {
+    let session_path = state.children.name_director();
+    record_recent_director(&session_path);
+    session_path
+}
+
+async fn session_reply(state: &Arc<AppState>, session_path: &str, created: bool) -> Response {
+    let (running, model) = director_meta(state, Some(session_path));
+    let fleet = load_fleet(state, false).await;
+    ok(json!({
+        "ok": true,
+        "sessionPath": session_path,
+        "created": created,
+        "running": running,
+        "model": model,
+        "fleet": {
+            "total": fleet.total,
+            "running": fleet.running,
+            "awaiting": fleet.awaiting,
+        },
+    }))
 }
 
 /// `GET /api/director/fleet`: compact overview of active, awaiting and recent

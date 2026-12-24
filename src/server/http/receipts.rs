@@ -23,7 +23,7 @@ pub(super) async fn receipts(
     let Some(raw) = q.session.as_deref() else {
         return err_status(StatusCode::BAD_REQUEST, "session required");
     };
-    let Some(path) = resolve_session_path(&state.cfg, raw) else {
+    let Some(path) = resolve_session_path(&state, raw) else {
         return err("invalid session path");
     };
     let Ok(session) = session_str(&path) else {
@@ -71,7 +71,7 @@ pub(super) fn receipt_response(
     // never an invalid path or a receipt for a different canonical session.
     let canonical = if let Some(raw) = raw {
         let resolved =
-            resolve_session_path(cfg, raw).and_then(|path| path.to_str().map(str::to_owned));
+            session_under_root(cfg, raw).and_then(|path| path.to_str().map(str::to_owned));
         let Some(canonical) = resolved else {
             return json_response(
                 StatusCode::BAD_REQUEST,

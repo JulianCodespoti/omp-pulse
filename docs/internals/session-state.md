@@ -161,8 +161,8 @@ reported after the turn (`prompt_result.sessionSettled:false` until
 `session_settled`), an open dialog or an RPC in flight. With every slot busy,
 `/api/prewarm` does nothing; command catalogues come from a live child in the
 project, the per-cwd cache (also mirrored under the state dir, any age when full) or
-any live child; and New chat, slash commands and session RPCs answer 503
-`agents_busy` with a sentence. A prompt is held instead (receipt
+any live child; and slash commands and session RPCs answer 503 `agents_busy` with a
+sentence. A prompt is held instead (receipt
 `accepted`/`agents_busy`) and sent, in order per chat, when a slot frees; after an
 hour, or across a daemon restart, it fails as never sent. Holding beats a 503
 because the installed Android outbox re-posts a 5xx every 8 s as "uncertain" and
@@ -337,3 +337,31 @@ selected model name and API; a send ACK is not proof that the provider accepted 
 Never resolve a provider consent rejection by accepting a data policy silently. How
 the service environment interacts with omp's own `.env` is in
 [configuration](../user/configuration.md).
+
+## New chats
+
+`/api/new` names a chat and answers. Nothing is started and no file is made: the phone
+shows the chat, and the first message is delivered like any other, so it is also held
+like any other when all agents are busy (`src/omp/child/fresh.rs`). It used to answer with
+the file of an omp that it had booted for the purpose, 0.9 to 10.6 seconds after the tap.
+
+- **The name** is one that omp would give: its folder, the time and an id. The daemon
+  keeps the names nobody has used in `new-chats.json` in the state directory. A path that
+  is neither there nor on disk is a chat that was deleted, and is refused. The file is made
+  when anything first uses the chat (`resolve_session_path` in `src/server/http.rs`), not
+  when it has an agent, so its first message can wait for one and the chat is in the list,
+  has its folder's files and commands, and can be renamed or deleted.
+- **What it starts with** (`start`: model, thinking level, speed) goes with the name and is
+  set in the agent before the first message. If omp refuses it, the message fails with the
+  reason and the chat can still be looked at; choosing another model in it replaces the
+  one in `start`. Without a model, omp's own default counts. omp forgets the thinking level of that default
+  for a file that it is told to open, so the daemon reads it first and sets it again.
+- **An agent ahead of the message** (`src/omp/child/spare.rs`). While somebody writes, the
+  app asks for the name every 30 seconds with `ready` (for three minutes after the last
+  letter), and the daemon boots one omp in that
+  folder that opens nothing. The chat takes it over. It uses a free slot, or that of an
+  idle chat nobody looks at, and it ends when the slot or the memory is needed, when an update
+  goes ahead, or a minute after the last request. An abandoned draft leaves no file.
+
+`e2e/browser/verify-new-chat.mjs` compares such a chat with one that omp makes by itself, and
+runs against every new omp release.

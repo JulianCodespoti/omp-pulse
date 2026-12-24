@@ -472,7 +472,7 @@ async fn run_rpc(state: Arc<AppState>, body: Value) -> Response {
     let Some(raw) = session_path_from_body(&body) else {
         return err("invalid session path");
     };
-    let Some(path) = resolve_session_path(&state.cfg, raw) else {
+    let Some(path) = resolve_session_path(&state, raw) else {
         return err("invalid session path");
     };
     let cmd = body.get("command").and_then(|v| v.as_str()).unwrap_or("");
@@ -709,7 +709,7 @@ async fn run_rpc(state: Arc<AppState>, body: Value) -> Response {
         }
         if peek && !state.children.has_child(&session) {
             let file = path.clone();
-            let snapshot = crate::task::spawn_blocking(move || {
+            let mut snapshot = crate::task::spawn_blocking(move || {
                 let header = jsonl::parse_header(&file);
                 let mut snapshot = json!({
                     "sessionFile": file.to_string_lossy(),
@@ -731,6 +731,12 @@ async fn run_rpc(state: Arc<AppState>, body: Value) -> Response {
             })
             .await
             .unwrap_or_else(|_| json!({ "source": "file" }));
+            if let Some(Value::Object(model)) = state.children.fresh_model(&session)
+                && let Some(object) = snapshot.as_object_mut()
+            {
+                object.extend(model);
+                object.insert("sessionModelPending".into(), json!(false));
+            }
             return ok(json!({ "ok": true, "data": snapshot }));
         }
     }
@@ -1090,7 +1096,7 @@ pub(super) async fn context_breakdown(
     let Some(raw) = q.session.as_deref().filter(|s| !s.is_empty()) else {
         return err_status(StatusCode::BAD_REQUEST, "session required");
     };
-    let Some(path) = resolve_session_path(&state.cfg, raw) else {
+    let Some(path) = resolve_session_path(&state, raw) else {
         return err("invalid session path");
     };
     let result = crate::task::spawn_blocking(move || compute_context_breakdown(&path)).await;

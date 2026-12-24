@@ -10,6 +10,7 @@ import {
 } from "../domain/plugins";
 import { ReceiptValidationError, RECEIPT_BINDING_CAPABILITY, validateBoundReceiptResponse, validateCommandReceipt, retainedReceiptBinding } from "./command-receipt";
 import { acknowledgeNativeSave, usesNativeOutbox } from "./native-outbox";
+import { newChatName, type NewChatStart } from "./new-chat-name";
 import { deliveryFailed } from "./receipt-outcome";
 import { CATALOGUE_READ_TIMEOUT_MS, fetchWithDeadline, readJsonResponse, readRequestSignal } from "./request";
 import { startVisibleInterval } from "./visible-interval";
@@ -655,28 +656,31 @@ export class DaemonApi {
 
   // ── New session ──────────────────────────────────────────────────────
   // POST /api/new  src/server/http.rs .route("/new", post(new_session))
+  /** @throws when this computer still starts an agent for a new chat before it answers (Pulse before 24 December 2026). */
+  async ensureNamedChats(): Promise<void> {
+    const { capabilities } = await this.dedupedFetch<VersionResponse>("/api/version");
+    if (!capabilities?.includes("named-chats-v1")) throw new Error("Update Pulse on your computer to start a chat from here.");
+  }
+
+  /** A name for a new chat; its agent starts with the first message. Asked for through `NewChatName`. */
   async newSession(
     cwd: string,
-    options?: { worktree?: boolean; worktreeBranch?: string },
-  ): Promise<{ sessionPath: string; cwd?: string; worktreeBranch?: string }> {
-    const payload: Record<string, unknown> = { cwd };
-    if (options?.worktree) payload.worktree = true;
-    if (options?.worktreeBranch) payload.worktreeBranch = options.worktreeBranch;
-    const data = await this.fetchJson<{
-      ok: boolean;
+    options: {
+      worktree?: boolean;
+      start?: NewChatStart;
+      /** A name got before and not used yet: keep it. */
       sessionPath?: string;
-      cwd?: string;
-      worktreeBranch?: string;
-    }>(
+      /** Somebody is writing the first message: have an agent ready. */
+      ready?: boolean;
+    } = {},
+    signal?: AbortSignal,
+  ): Promise<{ sessionPath: string }> {
+    const data = await this.fetchJson<{ ok: boolean; sessionPath?: string }>(
       "/api/new",
-      { method: "POST", body: JSON.stringify(payload) },
+      { method: "POST", body: JSON.stringify({ cwd, ...options }), signal },
     );
     if (!data.sessionPath) throw new Error("missing sessionPath");
-    return {
-      sessionPath: data.sessionPath,
-      cwd: data.cwd,
-      worktreeBranch: data.worktreeBranch,
-    };
+    return { sessionPath: data.sessionPath };
   }
 
   // ── Localhost preview proxy ──────────────────────────────────────────
@@ -2202,10 +2206,8 @@ export interface StartSessionOptions {
   worktree?: boolean;
   /** Resume a failed first-message attempt without creating another session. */
   sessionPath?: string;
-  /** Omit the model or its speed to inherit that setting from omp. */
-  model?: { provider: string; id: string; speed?: ModelSpeed };
-  /** With `model`: applied and verified together. Alone: `set_thinking_level`. */
-  thinkingLevel?: string;
+  /** What to set instead of omp's defaults. The computer does it before the first turn, and says so in the chat if it cannot. */
+  start?: NewChatStart;
   /** First message; omit to only create (and configure) the session. */
   prompt?: string;
   attachments?: readonly { data: string; mimeType: string }[];
@@ -2215,75 +2217,49 @@ export interface StartSessionOptions {
   baseUrl?: string;
 }
 
-export interface StartSessionResult {
-  sessionPath: string;
-  /** Present when a prompt or attachments were sent; same contract as `sendPromptDurably`. */
-  receipt?: CommandReceipt;
-}
-
 /**
- * The session exists, but a later step failed. Settings/save failures still
- * belong to the input surface: keep its text and images and retry this same
- * session. A prompt-stage failure happened after durable enqueue; the outbox
- * owns it and the draft must not be resent as a new command.
+ * The chat has a name, but its first message is not kept yet: it still belongs
+ * to the input surface, which keeps its text and images and tries the same chat
+ * again. Once the message is kept, the outbox owns it, and the chat shows what
+ * becomes of it.
  */
 export class StartSessionError extends Error {
   override name = "StartSessionError";
   readonly sessionPath: string;
-  readonly stage: "settings" | "save" | "prompt";
 
-  constructor(sessionPath: string, stage: "settings" | "save" | "prompt", cause: unknown) {
+  constructor(sessionPath: string, cause: unknown) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
     this.sessionPath = sessionPath;
-    this.stage = stage;
   }
 }
 
 /**
- * New session from the composer: create in `cwd`, apply model/thinking and
- * any deliberate speed, then send the first message. The daemon keeps the
- * child that `/api/new` booted registered under the new path so these
- * requests land on the same process.
- * Settings go first so the first turn runs on the chosen model. The prompt
- * goes through the durable outbox like every secondary send surface.
+ * New chat from the composer. Resolves to its path as soon as the first message
+ * is in the durable outbox, which delivers it like any other: the chat is on
+ * screen while the computer starts an agent.
  */
-export async function startSession(options: StartSessionOptions): Promise<StartSessionResult> {
+export async function startSession(options: StartSessionOptions): Promise<string> {
   const token = options.token ?? readPairingToken() ?? "";
   const api = new DaemonApi(token, options.baseUrl);
-  const sessionPath =
-    options.sessionPath ??
-    (await api.newSession(options.cwd, options.worktree ? { worktree: true } : undefined)).sessionPath;
-  try {
-    if (options.model) {
-      const { provider, id, speed } = options.model;
-      await api.setModel(sessionPath, provider, id, options.thinkingLevel);
-      if (speed !== undefined) await api.setModelSpeed(sessionPath, { provider, modelId: id }, { speed });
-    } else if (options.thinkingLevel !== undefined) {
-      await api.setThinkingLevel(sessionPath, options.thinkingLevel);
-    }
-  } catch (error) {
-    throw new StartSessionError(sessionPath, "settings", error);
-  }
+  const { cwd, sessionPath: earlier, worktree } = options;
+  const sessionPath = await newChatName(offlineQueueNamespaceForCredential(token)).take(api, cwd, options.start ?? {}, { sessionPath: earlier, worktree });
   let text = options.prompt ?? "";
   try {
     const saved = await Promise.all((options.documents ?? []).map((file) => api.attachDocument(sessionPath, file)));
     text = [text, ...saved.map((document) => document.text)].filter(Boolean).join("\n\n");
   } catch (error) {
-    throw new StartSessionError(sessionPath, "save", error);
+    throw new StartSessionError(sessionPath, error);
   }
   const attachments = options.attachments ?? [];
-  if (!text && attachments.length === 0) return { sessionPath };
-  let saved = false;
-  try {
-    const receipt = await sendPromptDurably(sessionPath, text, attachments, {
+  if (!text && attachments.length === 0) return sessionPath;
+  return new Promise((resolve, reject) => {
+    sendPromptDurably(sessionPath, text, attachments, {
       token,
       baseUrl: options.baseUrl,
-      onSaved: () => { saved = true; },
-    });
-    return { sessionPath, receipt };
-  } catch (error) {
-    throw new StartSessionError(sessionPath, saved ? "prompt" : "save", error);
-  }
+      onSaved: () => resolve(sessionPath),
+      // What fails after that is in the outbox, and shown in the chat.
+    }).catch((error: unknown) => reject(new StartSessionError(sessionPath, error)));
+  });
 }
 
 /** Where `POST /api/desktop/open` put a conversation (src/terminal/handoff.rs `Opened::to_json`). */

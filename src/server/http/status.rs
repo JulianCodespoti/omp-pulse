@@ -61,7 +61,7 @@ pub(super) async fn health(
     Query(query): Query<SessionQuery>,
 ) -> Response {
     let session = if let Some(raw) = query.session.as_deref() {
-        let Some(path) = resolve_session_path(&state.cfg, raw) else {
+        let Some(path) = resolve_session_path(&state, raw) else {
             return err_status(StatusCode::BAD_REQUEST, "invalid session path");
         };
         let Ok(session) = session_str(&path) else {

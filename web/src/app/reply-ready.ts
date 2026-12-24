@@ -18,8 +18,9 @@ export function replyRow(session: OmpSessionSummary, turn: OmpTurnState): ReplyR
   const snippet = session.snippet;
   // The end of a turn is told at once, and the reply and how it ended with the
   // next listing. Until then a failed turn would read as the last good one.
-  const isListed = session.listedRevision === undefined || session.sessionState === undefined
-    || session.listedRevision >= session.sessionState.revision;
+  // A daemon that restarted counts from the start: a turn it cut off read as listed long ago, and its last good reply as new.
+  const { listedState: listed, sessionState: now } = session;
+  const isListed = !listed || !now || listed.daemonInstanceId === now.daemonInstanceId && listed.revision >= now.revision;
   return {
     path: session.path,
     turn: turn === "idle" && !isListed ? "unknown" : turn,

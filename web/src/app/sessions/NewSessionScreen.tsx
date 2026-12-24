@@ -11,7 +11,7 @@ import {
   SearchIcon,
   XIcon,
 } from "lucide-react";
-import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -26,6 +26,8 @@ import { leadsWithCommand, routeComposerText, slashCommandName } from "../../dom
 import type { BrowseResult } from "../../runtime/api-types";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
 import { DaemonApi, startSession, StartSessionError } from "../../runtime/rpc-client";
+import { newChatName, type NewChatStart } from "../../runtime/new-chat-name";
+import { startVisibleInterval } from "../../runtime/visible-interval";
 import { getAttachmentDraft } from "../../runtime/attachment-draft";
 import { draftSpeedForCatalogue, getNewSessionDraft, NEW_SESSION_DRAFT_PATH, readLastSessionChoice, rememberLastSessionChoice, type DraftModelChoice } from "../../runtime/new-session-draft";
 import { useBackLayer } from "../back-layer";
@@ -63,6 +65,7 @@ import { Row, RowGroup, RowSkeleton, RowTile } from "../ui/Row";
 import { StatusDot, StatusRing } from "../ui/Status";
 import { SUGGESTION_CHIP, SUGGESTIONS } from "../chat/EmptyChatHero";
 import { openSwitcher } from "../nav/panels";
+import { ScreenActivityContext } from "../nav/screen-activity";
 import { NeedsYouDot } from "./NeedsYouDot";
 import { BottomSheet, SheetSearch } from "../ui/Sheet";
 import { ModelPicker, modelKey, rememberRecentModel, useModelCatalogue } from "./ModelPicker";
@@ -406,6 +409,11 @@ export function ProjectSheet({
   );
 }
 
+/** An agent kept ready for a new chat goes after a minute that nobody asks for it. */
+const WRITING_PING_MS = 30_000;
+/** A page left open with the cursor in the box is nobody writing. */
+const WRITING_PAUSE_MS = 180_000;
+
 const DRAFT_COMMAND_LIVE = { agentWorking: false };
 const NO_COMMANDS: OmpCommand[] = [];
 const OMIT_DRAFT_PICKERS: readonly OmpCommand["picker"][] = ["agents", "export", "new-session", "timeline"];
@@ -625,9 +633,34 @@ export function NewSessionScreen({
   const needsConversation = slashCommandName(prompt) === "next";
   const route = routeComposerText(prompt, projectCommands, images.length > 0);
   const refusal = route.kind === "terminal-only" || route.kind === "invalid-call" ? route.message : null;
+  const start = useMemo<NewChatStart>(() => {
+    if (!choice) return {};
+    const speed = draftSpeedForCatalogue(choice, loaded ? models : undefined);
+    return {
+      model: { provider: choice.model.provider, id: choice.model.id },
+      ...(choice.thinkingLevel ? { thinkingLevel: choice.thinkingLevel } : {}),
+      ...(speed === undefined ? {} : { speed }),
+    };
+  }, [choice, loaded, models]);
+  // While somebody writes, the computer names the chat and starts an agent for it. Both are there by the time of Send.
+  const active = useContext(ScreenActivityContext);
+  const [focused, setFocused] = useState(false);
+  const writing = active && (focused || dictating || attachmentState.pending > 0 || readingFiles) &&
+    !sending && !worktree && createdSessionPath === null && transferredSessionPath === null;
+  const wroteAt = useRef(0);
+  useEffect(() => { wroteAt.current = Date.now(); }, [writing, text]);
+  useEffect(() => {
+    if (!writing || project === null) return;
+    const prepare = () => {
+      if (dictating || Date.now() - wroteAt.current < WRITING_PAUSE_MS) newChatName(draft.namespace).prepare(api, project, start);
+    };
+    prepare();
+    return startVisibleInterval(prepare, WRITING_PING_MS, { tickOnShow: true });
+  }, [writing, dictating, project, start, api, draft]);
+
   const canSend = project !== null && attachmentState.restored && !sending && !transferredSessionPath && !dictating && !intakePending && !needsConversation && !refusal && !device.conflict && (prompt.length > 0 || images.length > 0 || documents.length > 0);
 
-  const start = async (empty: boolean, selection?: CommandSelection) => {
+  const begin = async (empty: boolean, selection?: CommandSelection) => {
     if (project === null || !attachmentState.restored || pending.current || intakePending || dictating) return;
     const current = ++generation.current;
     const isCurrent = () => current === generation.current && mounted.current && draft.namespace === getDraftNamespace();
@@ -654,6 +687,8 @@ export function NewSessionScreen({
     if (!lease) return;
     const message = empty ? "" : textRef.current.trim();
     pending.current = true;
+    // The next chat's name and agent are asked for when somebody writes again.
+    setFocused(false);
     lastStart.current = selection ? { empty, selection } : { empty };
     setError(null);
     dictation.discardRetry();
@@ -682,28 +717,22 @@ export function NewSessionScreen({
       // Only this branch creates/enqueues. A transferred draft retries cleanup
       // above, including after reload, without duplicating its prompt.
       const selected = submitted.choice;
-      const speed = draftSpeedForCatalogue(selected, loaded ? models : undefined);
-      const result = await startSession({
+      const path = await startSession({
         cwd: project,
         worktree: worktree || undefined,
         sessionPath: submitted.createdSessionPath ?? undefined,
-        model: selected ? { provider: selected.model.provider, id: selected.model.id, speed } : undefined,
-        thinkingLevel: selected?.thinkingLevel || undefined,
+        start,
         prompt: empty || selection ? "" : withDeviceContext(message, device.snapshot),
         documents: empty ? [] : documents,
         attachments: (empty ? [] : lease.images).map(({ data, mimeType }) => ({ data, mimeType })),
       });
-      if (result.receipt && draft.namespace === getDraftNamespace()) recordPromptHistory(message, draft.namespace);
+      if (message && !selection && draft.namespace === getDraftNamespace()) recordPromptHistory(message, draft.namespace);
       if (selected) {
         rememberLastSessionChoice(draft.namespace, modelKey(selected.model), selected.thinkingLevel);
         rememberRecentModel(modelKey(selected.model));
       }
-      await transfer(result.sessionPath);
+      await transfer(path);
     } catch (e: unknown) {
-      if (e instanceof StartSessionError && e.stage === "prompt") {
-        await transfer(e.sessionPath);
-        return;
-      }
       lease.fail("");
       if (e instanceof StartSessionError) {
         // The recovery target must survive Back/reload too, even when the
@@ -720,17 +749,17 @@ export function NewSessionScreen({
   };
 
   const submit = () => {
-    if (route.kind !== "call") { void start(false); return; }
+    if (route.kind !== "call") { void begin(false); return; }
     // The call opens in the new chat, so `/live` must not stay behind as this screen's draft.
     textRef.current = "";
     setText("");
-    void start(true, { command: LIVE_COMMAND });
+    void begin(true, { command: LIVE_COMMAND });
   };
 
   const selectCommand = (command: OmpCommand, subcommand?: string) => {
     if (command.picker === "model") setModelOpen(true);
     else if (command.picker === "recent") openSwitcher();
-    else void start(true, { command, subcommand });
+    else void begin(true, { command, subcommand });
   };
   const catalogueNotice = !catalogueOpen ? undefined : project === null ? (
     <Notice testId="draft-command-project" tone="warning" action={{ label: "Choose project", onClick: () => { setPicker(null); setProjectOpen(true); } }}>
@@ -822,7 +851,7 @@ export function NewSessionScreen({
           aria-label="Start without a message"
           className="h-11 shrink-0 rounded-lg px-2 text-meta font-medium text-primary-text transition-transform duration-[var(--dur-fast)] active:scale-[0.96] motion-reduce:transition-none"
           disabled={project === null || !attachmentState.restored || sending || transferredSessionPath !== null || dictating || intakePending}
-          onClick={() => void start(true)}
+          onClick={() => void begin(true)}
         >
           Empty chat
         </Button>
@@ -907,7 +936,7 @@ export function NewSessionScreen({
                 tone="danger"
                 title={createdSessionPath ? "Couldn’t finish starting the session." : "Couldn’t start the session."}
                 testId="new-session-error"
-                action={errorRecoveryAction(error, () => setModelOpen(true)) ?? { label: "Try again", onClick: () => void start(lastStart.current.empty, lastStart.current.selection) }}
+                action={errorRecoveryAction(error, () => setModelOpen(true)) ?? { label: "Try again", onClick: () => void begin(lastStart.current.empty, lastStart.current.selection) }}
                 onDismiss={() => setError(null)}
               >
                 {humanizeDaemonError(error)}
@@ -919,7 +948,7 @@ export function NewSessionScreen({
               </Notice>
             ) : null}
             {transferredSessionPath ? (
-              <Notice tone="warning" testId="new-session-cleanup-error" action={{ label: "Try again", onClick: () => void start(false) }}>
+              <Notice tone="warning" testId="new-session-cleanup-error" action={{ label: "Try again", onClick: () => void begin(false) }}>
                 Message saved. Retry to finish updating its draft without sending it again.
               </Notice>
             ) : null}
@@ -930,7 +959,7 @@ export function NewSessionScreen({
                   ? { label: "Review images", onClick: () => inputRef.current?.closest("fieldset")?.querySelector<HTMLButtonElement>('[data-testid="attachment-remove"]')?.focus() }
                   : errorRecoveryAction(attachError) ?? {
                     label: "Try again", onClick: () => {
-                      if (transferredSessionPath) { void start(false); return; }
+                      if (transferredSessionPath) { void begin(false); return; }
                       void (attachmentState.restored ? attachments.flush() : attachments.sync()).then(
                         () => { if (attachments.getSnapshot().restored) attachments.setError(null); },
                         (error: unknown) => attachments.setError(humanizeDaemonError(error)),
@@ -1044,6 +1073,8 @@ export function NewSessionScreen({
                 setText(event.target.value);
               }}
               onKeyDown={onKeyDown}
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}
               rows={1}
               className={cn("field-sizing-content block min-w-0 max-h-40 min-h-11 w-full resize-none bg-transparent px-1 py-2.5 text-body caret-primary outline-none placeholder:text-tertiary", dictating && "col-span-full pl-3")}
             />

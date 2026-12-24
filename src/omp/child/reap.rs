@@ -24,7 +24,7 @@ use tracing::info;
 pub(super) async fn maintenance_ticker(mgr: Arc<ChildManager>) {
     maintenance_loop(
         &mgr.child_added,
-        || lock_poisoned(&mgr.children).is_empty(),
+        || lock_poisoned(&mgr.children).is_empty() && !mgr.has_spare(),
         || mgr.shutting_down.load(Ordering::SeqCst),
         || mgr.reap_and_recycle(),
     )
@@ -326,6 +326,13 @@ fn mem_available_mb() -> Option<u64> {
         .min()
 }
 
+/// Whether there is memory for an agent that nobody has asked for yet.
+pub(super) fn room_for_another() -> bool {
+    // The tests start shell scripts, on computers that may be short of memory.
+    cfg!(test)
+        || mem_available_mb().is_none_or(|available| available >= PRESSURE_AVAILABLE_MB + 512)
+}
+
 // Oldest first. Director already has its own policy. Never grant grace at
 // capacity, under pressure, or when memory availability is unknown.
 fn recent_slot(
@@ -443,6 +450,8 @@ impl ChildManager {
         // anyone worth protecting.
         self.trim_to_cap_forced().await;
         release_heap();
+        let available = mem_available_mb();
+        self.tend_spare(available.is_some_and(|mb| mb < PRESSURE_AVAILABLE_MB));
         let idle_secs = self.config.child_idle_secs;
         let unwatched_secs = self.config.child_unwatched_secs;
         let rss_limit_mb = self.config.child_rss_mb;
@@ -485,7 +494,6 @@ impl ChildManager {
         // its kills on the conversations least likely to be resumed.
         candidates.sort_by_key(|c| c.view.last_seen_ms);
         let views: Vec<ReapView> = candidates.iter().map(|c| c.view).collect();
-        let available = mem_available_mb();
         let pressure = pressure_victims(available, PRESSURE_AVAILABLE_MB, &views);
         let spare = self.occupied.load(Ordering::SeqCst) < self.config.max_children;
         let recent = recent_slot(available, spare, &views, |i| {

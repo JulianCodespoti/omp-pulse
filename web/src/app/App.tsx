@@ -827,7 +827,7 @@ export function App() {
   // inside a chat it replaces the open conversation (the URL effect below
   // keeps the hash on it); from home it pushes a chat entry.
   const handleOpen = useCallback(
-    (path: string, entryId?: string, selection?: CommandSelection, fromDrawer = false) => {
+    (path: string, entryId?: string, started?: { selection?: CommandSelection }, fromDrawer = false) => {
       repairRestore.current = null;
       pendingSwitch.current = null;
       const fromChat = screenRef.current === "chat";
@@ -837,11 +837,11 @@ export function App() {
       // `beginSession` mutates the covered `ChatScreen` underneath before the
       // old snapshot is taken and renders into the outgoing scroller.
       const open = () => {
-        startedCommand.current = selection ? { controller, path, selection } : null;
+        startedCommand.current = started?.selection ? { controller, path, selection: started.selection } : null;
         const isDir = isDirectorSessionPath(path);
         setDirectorMode(isDir);
         if (!isDir) lastRegularPathRef.current = path;
-        void controller.openSession(path);
+        void controller.openSession(path, { isNew: started !== undefined });
         resetPanels();
         setScreen("chat");
       };
@@ -865,7 +865,7 @@ export function App() {
     [controller],
   );
   const handleStarted = useCallback((path: string, selection?: CommandSelection) => {
-    handleOpen(path, undefined, selection);
+    handleOpen(path, undefined, { selection });
   }, [handleOpen]);
 
   // Keep the URL on the conversation actually open. Switches made INSIDE a

@@ -332,14 +332,23 @@ impl ChildManager {
                 session: session_path.to_string(),
             });
         }
+        // What a new chat starts with is omp's own default, which only an agent
+        // that has not opened a chat yet still knows.
+        let new = self.is_fresh(session_path);
+        let director = crate::sessions::jsonl::is_director_session(Path::new(session_path));
+        let spare = match director {
+            true => None,
+            false => self.take_spare(&cwd).await,
+        };
         // Reuse before spawn: when the pool is at the cap and an idle child
         // exists, retarget it to this session instead of evicting + booting —
         // switch_session on a warm child costs 59-444 ms vs a 1.3-2.7 s boot
         // and adds zero memory. A retarget is morally a spawn for the TARGET
         // session, so it stays behind the ownership guard above. On any
         // failure we fall back to reserve+spawn (see retarget_idle).
-        let alive = self.live_count();
-        if alive <= self.config.max_children
+        if spare.is_none()
+            && !new
+            && self.live_count() <= self.config.max_children
             && slots_free(
                 self.occupied.load(Ordering::SeqCst),
                 self.config.max_children,
@@ -348,6 +357,9 @@ impl ChildManager {
         {
             return Ok(ready);
         }
+        let boot_started = Instant::now();
+        // From here the guard stops it, whatever this open ends with.
+        let guard = spare.as_ref().map(|child| BootGuard(child));
         // The child that was to be switched may have landed here after all.
         self.clear_of_writers(session_path).await?;
         if let Some(child) = self.child(session_path) {
@@ -357,21 +369,29 @@ impl ChildManager {
             });
         }
         self.refuse_foreign(session_path)?;
-        // Reservation taken here, after the ownership refusal (a refused open
-        // must not consume a slot): counts this spawn against the cap while it
-        // is still invisible to `children`; at most one retirement is attempted.
-        //
-        // Refusal is not failure. The at-cap path above already tried to
-        // retarget a warm child; if that failed too, every child is busy or
-        // freshly booted, and the honest answer is to say so rather than add a
-        // 281 MiB process the operator did not budget for. /api/prompt holds
-        // a send that gets this answer until a slot frees.
-        let Some(reserved) = self.try_reserve().await else {
-            return Err(self.busy_error());
+        let (child, booted) = match &spare {
+            Some(child) => {
+                // What it writes as it exits goes to this file from now on.
+                *lock_poisoned(&child.session) = session_path.to_string();
+                (Arc::clone(child), true)
+            }
+            None => {
+                // Reservation taken here, after the ownership refusal (a refused open
+                // must not consume a slot): counts this spawn against the cap while it
+                // is still invisible to `children`; at most one retirement is attempted.
+                //
+                // Refusal is not failure. The at-cap path above already tried to
+                // retarget a warm child; if that failed too, every child is busy or
+                // freshly booted, and the honest answer is to say so rather than add a
+                // 281 MiB process the operator did not budget for. /api/prompt holds
+                // a send that gets this answer until a slot frees.
+                let Some(reserved) = self.try_reserve().await else {
+                    return Err(self.busy_error());
+                };
+                (self.spawn(&cwd, session_path.to_string(), reserved)?, false)
+            }
         };
-        let boot_started = Instant::now();
-        let child = self.spawn(&cwd, session_path.to_string(), reserved)?;
-        let _boot = BootGuard(&child);
+        let _boot = guard.is_none().then(|| BootGuard(&child));
         // Declare ownership in the sidecar the moment the pid exists: a
         // second omp-pulse instance recognises our children ONLY through the
         // sidecar — their argv is `omp --mode rpc-ui`, which the guard's argv
@@ -384,37 +404,19 @@ impl ChildManager {
         let mut model_notice: Option<String> = None;
         let notice = &mut model_notice;
         let outcome = async {
-            self.rpc_on(
-                &child,
-                "negotiate_protocol",
-                json!({ "protocolVersion": 2 }),
-                NEGOTIATE_TIMEOUT,
-            )
-            .await?;
-            self.enable_ask_dialog(&child).await;
-            // Gate subagent frames so the Agent Hub gets live lifecycle data.
-            // Best-effort: a failure just means no hub events; never block open.
-            // "progress", not "events": "events" also relays every subagent
-            // `message_update` snapshot through the pipe, the parser and the WS
-            // fan-out, and nothing reads `subagent_event` (the Agents sheet
-            // polls get_subagents and reads the agents' files instead).
-            match self
-                .rpc_on(
-                    &child,
-                    "set_subagent_subscription",
-                    json!({ "level": "progress" }),
-                    SUBSCRIBE_TIMEOUT,
-                )
-                .await
-            {
-                Ok(_) => {}
-                Err(_) => warn!("set_subagent_subscription failed (non-fatal)"),
+            if !booted {
+                self.introduce(&child).await?;
             }
             self.await_holder(&child, chat, session_path, RpcAccess::Boot)
                 .await?;
             // From here omp has the file open, and it writes to it even to say
             // that it exits.
             self.refuse_foreign(session_path)?;
+            let default_thinking = match new {
+                true => self.default_thinking(&child).await?,
+                false => None,
+            };
+            self.write_fresh(session_path)?;
             let switch = |extra: Value| {
                 let mut params = json!({ "sessionPath": session_path });
                 if let (Some(p), Value::Object(e)) = (params.as_object_mut(), extra) {
@@ -450,6 +452,20 @@ impl ChildManager {
             let state = self
                 .rpc_on(&child, "get_state", Value::Null, GET_STATE_TIMEOUT)
                 .await?;
+            // WHY: a file without a thinking level opens on Auto, while a chat
+            // that omp begins has the level of its model role. A new chat then
+            // thought less than the same chat begun in a terminal (19.8.12).
+            if let Some(level) = default_thinking
+                && fresh::thinking_of(&state) != Some(&level)
+            {
+                self.rpc_on(
+                    &child,
+                    "set_thinking_level",
+                    json!({ "level": level }),
+                    rpc_timeout("set_thinking_level"),
+                )
+                .await?;
+            }
             follow::landing(&state, session_path)
                 .await
                 .and_then(|session| {
@@ -469,6 +485,9 @@ impl ChildManager {
         match outcome {
             Ok(session) => {
                 touch(&child);
+                if booted {
+                    follow::catch_up(&self.tx, &child, &session);
+                }
                 if session != session_path {
                     follow::note_copy(&child, session_path, &session);
                     crate::authority::owner::release(session_path, child.pid);
@@ -528,6 +547,46 @@ impl ChildManager {
             }
         }
         Ok(())
+    }
+
+    /// What every agent is told once it has started, before it opens a chat.
+    pub(super) async fn introduce(&self, child: &Arc<Child>) -> Result<(), String> {
+        self.rpc_on(
+            child,
+            "negotiate_protocol",
+            json!({ "protocolVersion": 2 }),
+            NEGOTIATE_TIMEOUT,
+        )
+        .await?;
+        self.enable_ask_dialog(child).await;
+        // Gate subagent frames so the Agent Hub gets live lifecycle data.
+        // Best-effort: a failure just means no hub events; never block open.
+        // "progress", not "events": "events" also relays every subagent
+        // `message_update` snapshot through the pipe, the parser and the WS
+        // fan-out, and nothing reads `subagent_event` (the Agents sheet
+        // polls get_subagents and reads the agents' files instead).
+        let progress = json!({ "level": "progress" });
+        if self
+            .rpc_on(
+                child,
+                "set_subagent_subscription",
+                progress,
+                SUBSCRIBE_TIMEOUT,
+            )
+            .await
+            .is_err()
+        {
+            warn!("set_subagent_subscription failed (non-fatal)");
+        }
+        Ok(())
+    }
+
+    /// The level that omp begins a chat with. The child has not opened one yet.
+    async fn default_thinking(&self, child: &Arc<Child>) -> Result<Option<String>, String> {
+        let state = self
+            .rpc_on(child, "get_state", Value::Null, GET_STATE_TIMEOUT)
+            .await?;
+        Ok(fresh::thinking_of(&state).map(str::to_string))
     }
 
     /// Opt extensions using `ui.askDialog` into one structured `ask` request
@@ -629,8 +688,7 @@ impl ChildManager {
         purpose: EphemeralPurpose,
     ) -> Result<(Arc<Child>, ephemeral::RequestScope), String> {
         let (scope, ended) = ephemeral::request_scope();
-        let child =
-            self.spawn_inner(cwd, String::new(), reserved, Some((ended, purpose)), false)?;
+        let child = self.spawn_inner(cwd, String::new(), reserved, Some((ended, purpose)))?;
         Ok((child, scope))
     }
 
@@ -640,16 +698,29 @@ impl ChildManager {
         session: String,
         reserved: Reservation,
     ) -> Result<Arc<Child>, String> {
-        self.spawn_inner(cwd, session, reserved, None, false)
+        self.spawn_inner(cwd, session, reserved, None)
     }
 
-    pub(super) fn spawn_director(
-        &self,
-        cwd: &str,
-        session: String,
-        reserved: Reservation,
-    ) -> Result<Arc<Child>, String> {
-        self.spawn_inner(cwd, session, reserved, None, true)
+    /// Where the sessions of a project are, or those of the Director.
+    ///
+    /// omp's per-project session directory (session-paths.ts
+    /// getDefaultSessionDirName). The old code passed the sessions ROOT
+    /// itself as --session-dir, which overrode omp's per-project
+    /// directory: every phone-created session landed DIRECTLY at the root,
+    /// where scan_sessions hides root-level files and omp's own listing
+    /// globs `*/*.jsonl` — invisible on BOTH surfaces (measured: 87 real
+    /// sessions stranded there, largest 8.5 MB). Passing the encoded
+    /// per-project directory files new sessions where every lister looks.
+    /// Director conversations live in their own hidden subdirectory so they
+    /// never clutter the regular session list while remaining resolvable
+    /// under sessions_root.
+    pub(super) fn session_dir(&self, cwd: &str, director: bool) -> std::path::PathBuf {
+        let root = &self.config.sessions_root;
+        if director {
+            crate::sessions::jsonl::director_session_dir(root)
+        } else {
+            crate::sessions::jsonl::project_session_dir(root, cwd, &self.config.home)
+        }
     }
 
     fn spawn_inner(
@@ -658,32 +729,9 @@ impl ChildManager {
         session: String,
         reserved: Reservation,
         ephemeral: Option<(oneshot::Receiver<()>, EphemeralPurpose)>,
-        explicit_director: bool,
     ) -> Result<Arc<Child>, String> {
-        let is_director = ephemeral.is_none()
-            && (explicit_director
-                || (!session.is_empty()
-                    && crate::sessions::jsonl::is_director_session(Path::new(&session))));
-        // omp's per-project session directory (session-paths.ts
-        // getDefaultSessionDirName). The old code passed the sessions ROOT
-        // itself as --session-dir, which overrode omp's per-project
-        // directory: every phone-created session landed DIRECTLY at the root,
-        // where scan_sessions hides root-level files and omp's own listing
-        // globs `*/*.jsonl` — invisible on BOTH surfaces (measured: 87 real
-        // sessions stranded there, largest 8.5 MB). Passing the encoded
-        // per-project directory files new sessions where every lister looks.
-        // Director conversations live in their own hidden subdirectory so they
-        // never clutter the regular session list while remaining resolvable
-        // under sessions_root.
-        let session_dir = if is_director {
-            crate::sessions::jsonl::director_session_dir(&self.config.sessions_root)
-        } else {
-            crate::sessions::jsonl::project_session_dir(
-                &self.config.sessions_root,
-                cwd,
-                &self.config.home,
-            )
-        };
+        let is_director = crate::sessions::jsonl::is_director_session(Path::new(&session));
+        let session_dir = self.session_dir(cwd, is_director);
         // Best-effort creation: an uncreatable directory must not fail the
         // spawn (a session the phone can reach is better than none) — fall
         // back to the root exactly like the old behaviour, and say so. The
@@ -845,6 +893,7 @@ impl ChildManager {
             stdin: Arc::new(AsyncMutex::new(stdin)),
             alive: AtomicBool::new(true),
             unrouted_work: AtomicBool::new(true),
+            tells_queue: AtomicBool::new(false),
             streaming: AtomicBool::new(false),
             compacting: AtomicBool::new(false),
             background_since: AtomicU64::new(0),
@@ -1000,7 +1049,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn disconnect_during_open_or_new_releases_the_writer_and_only_slot() {
+    async fn disconnect_during_open_releases_the_writer_and_only_slot() {
         use std::os::unix::fs::PermissionsExt;
 
         let mut manager = super::super::tests::fixture_manager();
@@ -1023,14 +1072,10 @@ mod tests {
         let path = root.join("existing.jsonl");
         std::fs::write(&path, b"{\"type\":\"session\"}\n").unwrap();
         let session = path.to_str().unwrap();
-        for existing in [true, false] {
-            let mut request = Box::pin(async {
-                if existing {
-                    super::super::tests::open(&manager, session).await
-                } else {
-                    manager.new_session(root.to_str().unwrap()).await
-                }
-            });
+        let home = root.canonicalize().unwrap();
+        let new = manager.name_chat(home.to_str().unwrap(), None, StartWith::default());
+        for session in [session, &new] {
+            let mut request = Box::pin(super::super::tests::open(&manager, session));
             let child = loop {
                 assert!(futures_util::poll!(&mut request).is_pending());
                 let started = lock_poisoned(&manager.work_children)
@@ -1042,17 +1087,15 @@ mod tests {
                     None => tokio::time::sleep(Duration::from_millis(5)).await,
                 }
             };
-            if existing {
-                assert_eq!(
-                    crate::authority::owner::lookup(session).unwrap().pid,
-                    child.pid
-                );
-            }
+            assert_eq!(
+                crate::authority::owner::lookup(session).unwrap().pid,
+                child.pid
+            );
             drop(request);
             assert!(lock_poisoned(&manager.opening).is_empty());
             assert!(await_reaped(&child, Duration::from_secs(3)).await);
             assert!(crate::authority::owner::lookup(session).is_none());
-            assert!(!root.join("existing.jsonl.owner").exists());
+            assert!(!Path::new(&format!("{session}.owner")).exists());
             assert_eq!(manager.occupied.load(Ordering::SeqCst), 0);
             assert!(!manager.any_busy());
         }

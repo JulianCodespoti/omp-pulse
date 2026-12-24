@@ -317,6 +317,8 @@ pub const MIN_CLIENT_PROTOCOL_VERSION: u32 =
 pub const CAPABILITIES: &[&str] = &[
     "commandReceipts",
     "receipt-session-binding-v1",
+    // `/api/new` names a chat at once, with what it starts with (src/omp/child/fresh.rs).
+    "named-chats-v1",
     "deviceAuth",
     "activityEvidence",
     "offlineRecovery",

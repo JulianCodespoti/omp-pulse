@@ -51,7 +51,8 @@ async fn a_silent_idle_agent_is_replaced_by_the_next_send() {
     assert!(omp.call("set_model").await.is_err());
     // No omp binary is installed here, so booting another one is as far as it
     // gets. What matters is that the send got that far.
-    omp.manager.note_fresh(&omp.session, "/");
+    omp.manager
+        .take_fresh(vec![(omp.session.clone(), "/".into())]);
     let refused = omp.sends("c1").await.unwrap_err();
     assert!(
         matches!(&refused, DispatchError::Unsent(why) if why.contains("failed to spawn")),

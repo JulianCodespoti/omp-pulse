@@ -41,6 +41,7 @@ import { appendPage, firstPageOnly, refreshPages, type DrawerPages } from "../se
 import { useDeletedPaths } from "../sessions/pending-delete";
 import { sessionSearchPresentation } from "../sessions/search-presentation";
 import { TranscriptSearch } from "../sessions/transcript-search";
+import { withWaitingChats } from "../sessions/waiting-chats";
 import { EmptyState } from "../ui/EmptyState";
 import { errorRecoveryAction } from "../ui/error-recovery";
 import { LazyMount } from "../ui/LazyMount";
@@ -57,6 +58,7 @@ import { fleetSubtitle, getDotAccent } from "../director/director-state";
 import { DrawerRowActions, type RowActionsTarget } from "./DrawerRowActions";
 import { DrawerSessionRow, markMatches } from "./DrawerSessionRow";
 import { warmTail } from "../../runtime/offline-cache";
+import { getSnapshot as readOutbox, subscribe as subscribeOutbox } from "../../runtime/offline-queue";
 import { openNewSession, openProjects, openSettings, openSwitcherProject, useSwitcherProject } from "./panels";
 import { usePerformance } from "../../platform/performance";
 import { PluginSlot } from "../plugins/PluginSlot";
@@ -458,10 +460,11 @@ export const SessionSwitcher = memo(function SessionSwitcher({
   const error = currentResult?.error ?? null;
   const deleted = useDeletedPaths();
   const listed = scopedGood?.sessions ?? unscopedFallback ?? NO_SESSIONS;
-  const sessions = useMemo(
-    () => (deleted.size ? listed.filter((session) => !deleted.has(session.path)) : listed),
-    [listed, deleted],
-  );
+  const outbox = useSyncExternalStore(subscribeOutbox, readOutbox);
+  const sessions = useMemo(() => {
+    const all = project === null ? withWaitingChats(listed, outbox) : listed;
+    return deleted.size ? all.filter((session) => !deleted.has(session.path)) : all;
+  }, [listed, outbox, project, deleted]);
   const pinnedVersion = useSyncExternalStore(subscribeLocalState, getLocalStateVersion, getLocalStateVersion);
   const pinnedSet = useMemo(() => getPinnedSet(), [pinnedVersion]);
 

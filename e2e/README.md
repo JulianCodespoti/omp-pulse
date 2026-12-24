@@ -29,7 +29,7 @@ needs everything the one above it needs.
 | Tier | Needs | In the gate |
 |---|---|---|
 | `daemon/` | what builds the daemon and the web client, `curl`, `python3` (with `websockets` for the smoke suite), Node.js | default |
-| `omp/` | also omp (`OMP_BIN` or `omp` on PATH). The two terminal handoff suites need a configured model provider; the rest use the scripted model below. Desktop control also needs Chromium and `npm ci` in `web/`; laptop handoff needs `herdr`; the Tern suite needs Linux, `tern`, `xvfb-run`, `Xvfb` and usable GL or software rendering | `--full` |
+| `omp/` | also omp (`OMP_BIN` or `omp` on PATH). The two terminal handoff suites need a configured model provider; the rest use the scripted model below. Desktop control also needs Chromium and `npm ci` in `web/`; both use the installed `herdr`, else one that is fetched for tests only (`scripts/test/herdr.sh`); the Tern suite needs Linux, `tern`, `xvfb-run`, `Xvfb` and usable GL or software rendering | `--full` |
 | `browser/` | omp, Chromium and `npm ci` in `web/` (provides puppeteer-core and vite). No model account | `--changed`, and `--group browser`: every pull request, and `--full` |
 | `android/` | also the Android SDK, an AVD and JDK 21; see the header of `e2e/with-emulator.sh` | `--full` |
 
@@ -282,6 +282,7 @@ failures.
 | `verify-stream-continuity.mjs` | browser | pause a real turn, join from another page, return via the drawer and keep both replies mounted through a tool call and commit, then accept the inline prediction with Space without sending it | own |
 | `verify-surfaces.mjs` | browser | search sessions and files, browse Tasks, stop a command after tab removal, edit a Git change and preview the saved HTML | no |
 | `verify-file-viewers.mjs` | browser | a reply lists the files its turn made; pictures, PDF, Word, Excel, CSV, STL and Markdown open drawn; a named file outside the project opens read-only and an unnamed one is refused; a watched chat stays in a corner through a drag and a reload | no |
+| `verify-new-chat.mjs` | browser | a new chat is on screen with its message at once, also without a connection; it is to omp what one of its own is, on the chosen model; the agent started while writing is the one that answers; an abandoned draft leaves no chat | scripted |
 | `verify-notice-room.mjs` | browser | no control of the terminal, the files, a full sheet, the chats or Settings lies under a notice, asked of the browser with one up; a chat that never named its model opens without a notice | no |
 | `verify-to-check.mjs` | browser | finished chats wait in one list with their reply and files; approving can be undone and is then kept by the computer; work sent back returns when the agent has answered | scripted |
 | `verify-under-reply.mjs` | browser | under a finished reply: which checks its turn ran and how they ended, also behind a pipe and above the page the chat opened on; a file a script made without naming it; no painted frame moves the text being read when either arrives, at the end, between two replies and as a real turn ends | scripted |

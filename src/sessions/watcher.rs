@@ -954,8 +954,11 @@ async fn native_task(this: Arc<Watcher>, mut cmd_rx: mpsc::UnboundedReceiver<Cmd
                             // Rate-limit: the tick retries every 250ms, and a
                             // path can legitimately be unwatchable for a long
                             // stretch (e.g. its file was deleted while a WS
-                            // client is connected).
-                            if nw.add_failed(&path) {
+                            // client is connected). A new chat has no file until
+                            // its first message has an agent.
+                            if nw.add_failed(&path)
+                                && !matches!(e.kind, notify::ErrorKind::PathNotFound)
+                            {
                                 warn!("native watch failed for {path}: {e}");
                             }
                         }

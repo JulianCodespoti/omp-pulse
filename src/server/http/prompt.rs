@@ -21,7 +21,7 @@ use axum::{
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    path::{Path as FsPath, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -37,15 +37,6 @@ pub(crate) use sending::{held_sends, sends_under_way};
 /// answers with the in-flight receipt (dispatch continues in the background).
 const PROMPT_ACK_WAIT: Duration = Duration::from_secs(5);
 
-/// File stem of a session path (the "name" fallback for a fresh session whose
-/// file has no header yet).
-fn basename(path: &str) -> String {
-    FsPath::new(path)
-        .file_stem()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
 pub(super) async fn open(
     State(state): State<Arc<AppState>>,
     Extension(context): Extension<AuthContext>,
@@ -55,35 +46,11 @@ pub(super) async fn open(
     let Some(raw) = session_path_from_body(&body) else {
         return err_status(StatusCode::BAD_REQUEST, "sessionPath required");
     };
-    let Some(path) = resolve_session_path(&state.cfg, raw) else {
+    let Some(path) = resolve_session_path(&state, raw) else {
         return err("invalid session path");
     };
-    // LAZY: no child spawn. Missing file → 404 UNLESS the session was just
-    // created by /api/new (its file materializes on the first write — open it
-    // as an empty session so "Start session in …" works immediately).
+    // LAZY: no child spawn.
     if !path.is_file() {
-        let Ok(session) = session_str(&path) else {
-            return err("invalid session path");
-        };
-        if state.children.is_fresh(&session) {
-            let authority = session_authority(&state, &session);
-            return ok(json!({
-                "sessionState": authority,
-                "ok": true,
-                "state": {
-                    "sessionFile": session,
-                    "sessionName": basename(&session),
-                    "model": "",
-                    "messageCount": 0,
-                    "streaming": match authority.turn {
-                        crate::authority::session_state::Turn::Running => Some(true),
-                        crate::authority::session_state::Turn::Idle => Some(false),
-                        crate::authority::session_state::Turn::Unknown => None,
-                    },
-                    "collabAttached": false,
-                }
-            }));
-        }
         return err_status(StatusCode::NOT_FOUND, "session file not found");
     }
     let Ok(session) = session_str(&path) else {
@@ -163,7 +130,7 @@ pub(super) async fn prewarm(
     let Some(raw) = session_path_from_body(&body) else {
         return err_status(StatusCode::BAD_REQUEST, "sessionPath required");
     };
-    let Some(path) = resolve_session_path(&state.cfg, raw) else {
+    let Some(path) = resolve_session_path(&state, raw) else {
         return err("invalid session path");
     };
     let Ok(session) = session_str(&path) else {
@@ -184,7 +151,7 @@ pub(super) async fn dismiss_interrupted(
     let Some(raw) = session_path_from_body(&body) else {
         return err_status(StatusCode::BAD_REQUEST, "sessionPath required");
     };
-    let Some(path) = resolve_session_path(&state.cfg, raw) else {
+    let Some(path) = resolve_session_path(&state, raw) else {
         return err("invalid session path");
     };
     let Ok(session) = session_str(&path) else {
@@ -206,7 +173,7 @@ pub(super) async fn prompt(
     let Some(raw) = session_path_from_body(&body) else {
         return err_status(StatusCode::BAD_REQUEST, "sessionPath required");
     };
-    let Some(path) = resolve_session_path(&state.cfg, raw) else {
+    let Some(path) = resolve_session_path(&state, raw) else {
         return err("invalid session path");
     };
     let command_id = body

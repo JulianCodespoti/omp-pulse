@@ -65,6 +65,14 @@ static CATALOGUE_INFLIGHT: std::sync::LazyLock<
     Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 > = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
+fn fetching(key: &str) -> Arc<tokio::sync::Mutex<()>> {
+    Arc::clone(
+        lock_poisoned(&CATALOGUE_INFLIGHT)
+            .entry(key.to_string())
+            .or_default(),
+    )
+}
+
 fn catalogue_file(dir: &Path, key: &str) -> std::path::PathBuf {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(key.as_bytes());
@@ -340,6 +348,48 @@ impl ChildManager {
         fingerprint.finish()
     }
 
+    fn command_inputs(&self, cwd: &str) -> u64 {
+        let agent = crate::paths::omp_agent_dir(&self.config.home).ok();
+        command_inputs(
+            &self.config.omp_bin,
+            agent.as_deref(),
+            Path::new(cwd),
+            self.config.sessions_root.parent(),
+        )
+    }
+
+    /// An agent for `cwd` starts and will say which commands there are. Whoever
+    /// wants them meanwhile waits for that, unless somebody is asking already.
+    pub(super) fn reserve_commands(&self, cwd: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        fetching(&command_key(cwd)).try_lock_owned().ok()
+    }
+
+    /// Ask an agent that has not opened a chat yet.
+    pub(super) async fn learn_commands(
+        &self,
+        child: &Arc<Child>,
+        cwd: &str,
+        _fetching: tokio::sync::OwnedMutexGuard<()>,
+    ) {
+        let command = "get_available_commands";
+        let cache = Catalogue {
+            dir: &self.catalogue_dir(),
+            key: &command_key(cwd),
+            inputs: Some(self.command_inputs(cwd)),
+        };
+        let revision = cache.revision();
+        let answer = async {
+            let data = self
+                .rpc_on(child, command, Value::Null, RPC_TIMEOUT)
+                .await?;
+            self.augment_catalogue(child, "", command, data).await
+        };
+        match answer.await {
+            Ok(answer) => drop(cache.accept(revision, answer)),
+            Err(error) => debug!(cwd, %error, "a new agent did not say its commands"),
+        }
+    }
+
     /// Non-spawning lookup of a fresh cached model catalogue for `cwd` (RAM or
     /// disk). Used by `/api/bootstrap` so initial hydration never boots a child.
     pub fn peek_cached_models(&self, cwd: &str) -> Option<Value> {
@@ -390,18 +440,9 @@ impl ChildManager {
             format!("{command}\u{0}v1\u{0}{cwd}")
         };
         let dir = self.catalogue_dir();
-        let inputs = || {
-            if commands {
-                let agent = crate::paths::omp_agent_dir(&self.config.home).ok();
-                Some(command_inputs(
-                    &self.config.omp_bin,
-                    agent.as_deref(),
-                    Path::new(cwd),
-                    self.config.sessions_root.parent(),
-                ))
-            } else {
-                models.then(|| self.model_inputs())
-            }
+        let inputs = || match commands {
+            true => Some(self.command_inputs(cwd)),
+            false => models.then(|| self.model_inputs()),
         };
         let mut cache = Catalogue {
             dir: &dir,
@@ -412,12 +453,7 @@ impl ChildManager {
             metrics::inc("catalogue_cache_hit");
             return Ok(hit);
         }
-        let gate = Arc::clone(
-            lock_poisoned(&CATALOGUE_INFLIGHT)
-                .entry(key.clone())
-                .or_default(),
-        );
-        let _fetching = gate.lock().await;
+        let _fetching = fetching(&key).lock_owned().await;
         cache.inputs = inputs();
         if let Some(hit) = cache.lookup(true, now_ms()) {
             metrics::inc("catalogue_cache_hit");
@@ -661,6 +697,7 @@ mod tests {
             admission: Mutex::new(()),
             retarget_lock: AsyncMutex::new(()),
             fresh: Mutex::new(Vec::new()),
+            spare: Mutex::default(),
             held: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(0),
             next_source_id: AtomicU64::new(1),
