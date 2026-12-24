@@ -805,6 +805,129 @@ pub fn default_config_toml() -> &'static str {
 "#
 }
 
+/// One row of the /api/sessions listing (wire shape is identical).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SessionInfo {
+    pub path: String,
+    /// A branch can return to its source only if it is still in this catalogue.
+    #[serde(rename = "parentSession", skip_serializing_if = "Option::is_none")]
+    pub parent_session: Option<String>,
+    /// omp made this file because it could not keep writing `parent_session`:
+    /// the same conversation, not a branch someone asked for.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub continued: bool,
+    /// The copy that holds the newer turns of this conversation.
+    #[serde(rename = "continuedIn", skip_serializing_if = "Option::is_none")]
+    pub continued_in: Option<String>,
+    pub id: String,
+    pub title: String,
+    pub cwd: String,
+    /// File modification time. NOT when the conversation was last active:
+    /// omp appends bookkeeping on exit (`session_exit` on SIGTERM), so
+    /// closing a pane that had a weeks-old conversation loaded bumps this.
+    pub mtime: f64,
+    /// When the conversation last had a real message (user, assistant,
+    /// command). What the list sorts, groups and labels by; falls back to
+    /// `mtime` only when no message is found in the tail.
+    #[serde(rename = "activeAt")]
+    pub active_at: f64,
+    pub size: u64,
+    /// True only when the daemon's own RPC child is streaming this session.
+    pub running: bool,
+    /// PID of a foreign omp process (e.g. a desktop TUI) holding this
+    /// session file open; `None` when no foreign owner exists.
+    #[serde(rename = "ownerPid")]
+    pub owner_pid: Option<i32>,
+    /// True when the session has a live writer (daemon child or desktop omp).
+    pub live: bool,
+}
+
+/// Events emitted by a child RPC process or the desktop bridge, fanned out to the router.
+#[derive(Debug, Clone)]
+pub enum ChildEvent {
+    Event {
+        session: String,
+        event: serde_json::Value,
+        source: Option<crate::authority::session_state::SourceStamp>,
+    },
+    BashResult {
+        session: String,
+        id: String,
+        command: String,
+        result: serde_json::Value,
+        source: Option<crate::authority::session_state::SourceStamp>,
+    },
+    /// New output from a running user bash command (the Terminal sheet's
+    /// live view), keyed by the stream id `/api/bash` was given. The final
+    /// `BashResult` carries the whole (capped) output regardless.
+    BashOutput {
+        session: String,
+        id: String,
+        text: String,
+        source: Option<crate::authority::session_state::SourceStamp>,
+    },
+    /// The conversation of `session` goes on in `file`, with work a person asked
+    /// for: in a copy, or, when it `moved`, in the same file in another folder.
+    /// Phones that show `session` go there, and a prompt already accepted is now
+    /// reported by `writer`. Without one a desktop omp has it.
+    Continued {
+        session: String,
+        file: String,
+        writer: Option<crate::authority::session_state::SourceIdentity>,
+        moved: bool,
+    },
+    Exited {
+        session: String,
+        message: String,
+        source: Option<crate::authority::session_state::SourceStamp>,
+    },
+    /// A child the daemon stopped on purpose while it was idle (idle or
+    /// unwatched reap, idle eviction, rss recycle, shutdown). A clean end, not
+    /// a failure: the session is left unowned and idle, with no error shown.
+    Stopped {
+        session: String,
+        why: String,
+        source: Option<crate::authority::session_state::SourceStamp>,
+    },
+    /// Everything sent before this has been dealt with once the router gets here.
+    Reached(std::sync::Arc<tokio::sync::Notify>),
+}
+
+/// Events emitted by the file watcher (inotify), fanned out to the router.
+#[derive(Debug, Clone)]
+pub enum WatchEvent {
+    Entries {
+        session: String,
+        entries: Vec<serde_json::Value>,
+        /// The file bytes these entries are: a client that holds everything
+        /// up to `from` holds everything up to `to` once it has them.
+        from: u64,
+        to: u64,
+    },
+    Partial {
+        session: String,
+        text: String,
+        offset: u64,
+    },
+    Poll {
+        session: String,
+    },
+}
+
+/// Result of a completed /api/bash command (wire shape).
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BashResult {
+    pub exit_code: Option<i32>,
+    pub output: String,
+    pub working_dir: String,
+    pub cancelled: bool,
+    pub truncated: bool,
+}
+
+/// Convenience alias so modules don't each import Arc+Config.
+pub type SharedConfig = Arc<Config>;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1366,126 +1489,3 @@ mod tests {
         assert!(with_address("\"port\" = 7681\n", None, Some(9000)).is_err());
     }
 }
-
-/// One row of the /api/sessions listing (wire shape is identical).
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct SessionInfo {
-    pub path: String,
-    /// A branch can return to its source only if it is still in this catalogue.
-    #[serde(rename = "parentSession", skip_serializing_if = "Option::is_none")]
-    pub parent_session: Option<String>,
-    /// omp made this file because it could not keep writing `parent_session`:
-    /// the same conversation, not a branch someone asked for.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub continued: bool,
-    /// The copy that holds the newer turns of this conversation.
-    #[serde(rename = "continuedIn", skip_serializing_if = "Option::is_none")]
-    pub continued_in: Option<String>,
-    pub id: String,
-    pub title: String,
-    pub cwd: String,
-    /// File modification time. NOT when the conversation was last active:
-    /// omp appends bookkeeping on exit (`session_exit` on SIGTERM), so
-    /// closing a pane that had a weeks-old conversation loaded bumps this.
-    pub mtime: f64,
-    /// When the conversation last had a real message (user, assistant,
-    /// command). What the list sorts, groups and labels by; falls back to
-    /// `mtime` only when no message is found in the tail.
-    #[serde(rename = "activeAt")]
-    pub active_at: f64,
-    pub size: u64,
-    /// True only when the daemon's own RPC child is streaming this session.
-    pub running: bool,
-    /// PID of a foreign omp process (e.g. a desktop TUI) holding this
-    /// session file open; `None` when no foreign owner exists.
-    #[serde(rename = "ownerPid")]
-    pub owner_pid: Option<i32>,
-    /// True when the session has a live writer (daemon child or desktop omp).
-    pub live: bool,
-}
-
-/// Events emitted by a child RPC process or the desktop bridge, fanned out to the router.
-#[derive(Debug, Clone)]
-pub enum ChildEvent {
-    Event {
-        session: String,
-        event: serde_json::Value,
-        source: Option<crate::authority::session_state::SourceStamp>,
-    },
-    BashResult {
-        session: String,
-        id: String,
-        command: String,
-        result: serde_json::Value,
-        source: Option<crate::authority::session_state::SourceStamp>,
-    },
-    /// New output from a running user bash command (the Terminal sheet's
-    /// live view), keyed by the stream id `/api/bash` was given. The final
-    /// `BashResult` carries the whole (capped) output regardless.
-    BashOutput {
-        session: String,
-        id: String,
-        text: String,
-        source: Option<crate::authority::session_state::SourceStamp>,
-    },
-    /// The conversation of `session` goes on in `file`, with work a person asked
-    /// for: in a copy, or, when it `moved`, in the same file in another folder.
-    /// Phones that show `session` go there, and a prompt already accepted is now
-    /// reported by `writer`. Without one a desktop omp has it.
-    Continued {
-        session: String,
-        file: String,
-        writer: Option<crate::authority::session_state::SourceIdentity>,
-        moved: bool,
-    },
-    Exited {
-        session: String,
-        message: String,
-        source: Option<crate::authority::session_state::SourceStamp>,
-    },
-    /// A child the daemon stopped on purpose while it was idle (idle or
-    /// unwatched reap, idle eviction, rss recycle, shutdown). A clean end, not
-    /// a failure: the session is left unowned and idle, with no error shown.
-    Stopped {
-        session: String,
-        why: String,
-        source: Option<crate::authority::session_state::SourceStamp>,
-    },
-    /// Everything sent before this has been dealt with once the router gets here.
-    Reached(std::sync::Arc<tokio::sync::Notify>),
-}
-
-/// Events emitted by the file watcher (inotify), fanned out to the router.
-#[derive(Debug, Clone)]
-pub enum WatchEvent {
-    Entries {
-        session: String,
-        entries: Vec<serde_json::Value>,
-        /// The file bytes these entries are: a client that holds everything
-        /// up to `from` holds everything up to `to` once it has them.
-        from: u64,
-        to: u64,
-    },
-    Partial {
-        session: String,
-        text: String,
-        offset: u64,
-    },
-    Poll {
-        session: String,
-    },
-}
-
-/// Result of a completed /api/bash command (wire shape).
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BashResult {
-    pub exit_code: Option<i32>,
-    pub output: String,
-    pub working_dir: String,
-    pub cancelled: bool,
-    pub truncated: bool,
-}
-
-/// Convenience alias so modules don't each import Arc+Config.
-pub type SharedConfig = Arc<Config>;
