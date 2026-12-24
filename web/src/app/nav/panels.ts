@@ -48,8 +48,6 @@ export interface PanelsState {
   settingsRequest: SettingsRequest | null;
   /** The pushed project list; false while closed. */
   projects: boolean;
-  /** The pushed list of finished work to check; false while closed. */
-  toCheck: boolean;
   /** The pushed plugin page (a plugin id); null while closed. */
   pluginPage: string | null;
 }
@@ -61,7 +59,6 @@ const CLOSED: PanelsState = {
   settings: false,
   settingsRequest: null,
   projects: false,
-  toCheck: false,
   pluginPage: null,
 };
 
@@ -79,7 +76,6 @@ function set(patch: Partial<PanelsState>): void {
     next.settings === state.settings &&
     next.settingsRequest === state.settingsRequest &&
     next.projects === state.projects &&
-    next.toCheck === state.toCheck &&
     next.pluginPage === state.pluginPage
   ) {
     return;
@@ -89,7 +85,6 @@ function set(patch: Partial<PanelsState>): void {
     screen: state.pluginPage !== null ? `plugin ${state.pluginPage}`
       : state.settings ? `settings ${state.settingsRequest?.page ?? "root"}`
         : state.projects ? "projects"
-          : state.toCheck ? "to check"
           : state.switcher ? "chats"
             : state.workspace ? `workspace ${state.workspace}`
               : activeSession !== null ? "chat" : "home",
@@ -147,17 +142,6 @@ export function openSettingsPage(page: SettingsPage): void {
 export function openProjects(): void {
   if (state.projects) return;
   navigate("push", () => set({ switcher: false, workspace: null, projects: true }));
-}
-
-/** Finished work to check, over whatever is open: Back returns there. */
-export function openToCheck(): void {
-  if (state.toCheck) return;
-  navigate("push", () => set({ switcher: false, workspace: null, toCheck: true }));
-}
-
-export function closeToCheck(): void {
-  if (!state.toCheck) return;
-  navigate("pop", () => set({ toCheck: false }));
 }
 
 /** A plugin's own page, pushed over whatever is open (Settings included); the drawers close behind it. */
@@ -231,7 +215,7 @@ export function useWorkspaceTab(): WorkspaceTab | null {
 // Read this at touchstart. Keeping the right drawer subscribed to every
 // left-drawer and Settings transition rebuilt all its tabs mid-gesture.
 export function canSwipeIntoWorkspace(): boolean {
-  return !state.switcher && !state.settings && !state.projects && !state.toCheck && state.pluginPage === null;
+  return !state.switcher && !state.settings && !state.projects && state.pluginPage === null;
 }
 
 export function isSwitcherOpen(): boolean {

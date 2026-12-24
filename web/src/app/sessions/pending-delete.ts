@@ -80,26 +80,19 @@ export function createPendingDeletes(delayMs = UNDO_WINDOW_MS, timers: DeleteTim
 }
 
 export const pendingDeletes = createPendingDeletes();
-/** Approvals that can still be taken back, by notification id (`check/ToCheckScreen.tsx`). */
-export const pendingApprovals = createPendingDeletes();
 
 // Best effort: a closed app may not finish the request, but a reply that
 // already left the page is more likely to land than one still on a timer.
 // A swiped-away Android WebView often never fires pagehide, so the delete
 // never ran and the row came back on the next launch; hidden fires first.
 if (typeof window !== "undefined") {
-  const flush = () => { pendingDeletes.flush(); pendingApprovals.flush(); };
-  window.addEventListener("pagehide", flush);
+  window.addEventListener("pagehide", () => pendingDeletes.flush());
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") flush();
+    if (document.visibilityState === "hidden") pendingDeletes.flush();
   });
 }
 
 /** Paths of sessions the owner deleted that every list must leave out. */
 export function useDeletedPaths(): ReadonlySet<string> {
   return useSyncExternalStore(pendingDeletes.subscribe, pendingDeletes.hiddenPaths, pendingDeletes.hiddenPaths);
-}
-
-export function useApprovedIds(): ReadonlySet<string> {
-  return useSyncExternalStore(pendingApprovals.subscribe, pendingApprovals.hiddenPaths, pendingApprovals.hiddenPaths);
 }
