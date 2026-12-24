@@ -60,6 +60,8 @@ async function open(t, { rows: held = rows(0, 10), view, pixels, recording = fal
     change: patch => w.fixture.change(state => ({ ...state, ...(typeof patch === 'function' ? patch(state) : patch) })),
     /** A paragraph changes height with nothing in the page changing: a picture loads, a font arrives. */
     grow: (id, by) => { const block = f.block(id); block.dataset.h = Number(block.dataset.h) + by },
+    /** The browser leaves a message out from now on, with `guess` for its height. */
+    leaveOut: (id, guess) => { const row = f.block(`${id}.0`).parentElement; row.dataset.guess = guess; row.style.contentVisibility = 'auto' },
     touch: (type, y, x) => w.fixture.act(async () => touch(w, f.content, type, y, x)),
     act: run => w.fixture.act(run),
   };
@@ -213,6 +215,34 @@ test('an older page that arrives in the very frame the reader jumps to the top l
   await f.change(state => ({ rows: [...rows(-20, 0), ...state.rows] }));
   await f.layout.frame();
   assert.equal(f.at('e0.0'), 0);
+});
+
+test('a reply above the one being read that is replaced by its saved copy moves nothing, not even within the frame', async t => {
+  const f = await open(t, { rows: rows(0, 20) });
+  await f.layout.scrollTo(1900);
+  assert.equal(f.at('e10.0'), 100);
+  // A write that is taken back in the same frame is not seen, but it stops a fling.
+  const writes = [];
+  const { get, set } = Object.getOwnPropertyDescriptor(f.w.HTMLElement.prototype, 'scrollTop');
+  Object.defineProperty(f.scroller, 'scrollTop', { configurable: true, get, set(value) { writes.push(value); set.call(this, value) } });
+  f.leaveOut('e9', 80);
+  await f.layout.frame();
+  assert.equal(f.at('e10.0'), 100);
+  assert.equal(f.block('e9.1').checkVisibility(), true);
+  assert.deepEqual(writes, []);
+});
+
+test('a row the browser leaves out is measured as it will be drawn, when a picture has loaded in it meanwhile', async t => {
+  const f = await open(t, { rows: [...rows(0, 5), { id: 'e5', parts: [200, 100, 50] }, ...rows(6, 12)] });
+  await f.layout.scrollTo(1000);
+  assert.equal(f.at('e5.1'), 200);
+  // The rows above go, the browser takes this one for far away, and a picture loads in it: all in one frame.
+  await f.change(state => ({ rows: state.rows.slice(3) }));
+  f.leaveOut('e5', 350);
+  f.grow('e5.2', 200);
+  await f.layout.frame();
+  assert.equal(f.at('e5.1'), 200, 'and not lower by as much as the paragraph over it had been squeezed');
+  assert.equal(f.block('e5.1').checkVisibility(), true);
 });
 
 test('inside a long reply it is the paragraph that stays, whatever loads above it in that reply', async t => {

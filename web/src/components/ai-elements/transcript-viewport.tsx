@@ -13,7 +13,7 @@ import { prefersReducedMotion } from "@/platform/appearance";
 import { tally, telemetryOn, track } from "@/platform/telemetry";
 
 import {
-  addressOf, blockAt, blockAtAddress, draw, findAgain, layoutScale, offsetOf, ROW, scrollsItself, takeBearings, type Address, type Bearings,
+  addressOf, blockAt, blockAtAddress, draw, drawOnScreen, findAgain, layoutScale, offsetOf, ROW, scrollsItself, takeBearings, type Address, type Bearings,
 } from "./scroll-anchor";
 
 /**
@@ -637,8 +637,6 @@ class ViewportEngine {
     const width = el.clientWidth;
     const box = el.getBoundingClientRect();
     const scale = layoutScale(el, box);
-    // Up to a whole pixel, like the scroll area, but not for the last digit of a fraction.
-    const end = Math.ceil((content.getBoundingClientRect().bottom - box.top) / scale + scrolled - 0.02);
     const first = this.height === 0;
     const turned = !first && width !== this.width;
     const taller = first ? 0 : height - this.height;
@@ -656,6 +654,9 @@ class ViewportEngine {
       from = Math.max(Math.min(from, ends[0]), Math.min(from, ends[1], scrolled));
     }
     const by = scrolled - from;
+    this.drawAround(content, el, by, scale);
+    // Up to a whole pixel, like the scroll area, but not for the last digit of a fraction.
+    const end = Math.ceil((content.getBoundingClientRect().bottom - box.top) / scale + scrolled - 0.02);
     /** The view goes where it was asked to, or the screen itself has changed: the text is meant to move. */
     let meant = first || turned || taller !== 0;
     // Nobody's finger, wheel or key: whoever was reading saw this as a jump.
@@ -815,6 +816,23 @@ class ViewportEngine {
       report(observer.takeRecords());
       observer.disconnect();
     };
+  }
+
+  /**
+   * Has the rows drawn that will be on the screen once the anchor is back where it was, before anything is measured. The browser
+   * goes by where they are now. A page that let go of the rows above left the rest far off until the position was put right,
+   * and the whole screen was blank for a frame.
+   *
+   * Then it is asked again where the anchor is. What is in a row that is left out is squeezed into the height that had: a
+   * picture had loaded in the row being read, the code over the text gave way, and the text was put back 120 px too low.
+   */
+  private drawAround(content: HTMLElement, el: HTMLElement, by: number, scale: number): void {
+    const anchor = this.anchored(content);
+    if (!anchor) return;
+    for (;;) {
+      const shift = offsetOf(anchor.node, el) - anchor.offset + by;
+      if (Math.abs(shift) < 1 || !drawOnScreen(content, shift * scale)) return;
+    }
   }
 
   /** `by` pixels of scrolling, all of it the reader's: a drag, a fling, the wheel, a key, find-in-page. */

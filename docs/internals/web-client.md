@@ -1151,6 +1151,11 @@ What a page does to the position is nobody's business but `settle`'s.
   asking where something inside it is lays it out. The anchor is therefore always
   a drawn row, and a row the view is about to jump to is drawn before the jump.
   Where nothing on the screen is drawn yet, it is the topmost row.
+  The browser picks the rows to draw by where they were before `settle` ran, and looks
+  again a frame later. A page that let go of the rows above left the screen blank for
+  that frame. So the rows that will be around the anchor are drawn first (`drawAround`),
+  and only then is anything measured: a row that is left out squeezes what is in it into
+  the height it had.
   Rows that arrived as the newest stay laid out: giving them
   `content-visibility: auto` later blanked the one being read for a frame.
 - **Dates and footers are never the anchor.** They come and go with the rows

@@ -62,24 +62,32 @@ function message(row: Element | null, way: "nextElementSibling" | "previousEleme
   return at;
 }
 
+/** What is in the message of `row`: the element around it can be the very one the browser leaves out. */
+function inside(row: Element): Element | null {
+  return (row.matches(MESSAGE) ? row : row.querySelector(MESSAGE))?.firstElementChild ?? null;
+}
+
 /**
  * Whether what is in `row` has been drawn. With `content-visibility: auto` a row coming from afar is an empty box of a
  * guessed height at first. Browsers without that have nothing to ask.
  */
 function isDrawn(row: Element): boolean {
-  const inside = (row.matches(MESSAGE) ? row : row.querySelector(MESSAGE))?.firstElementChild;
-  return inside?.checkVisibility?.({ contentVisibilityAuto: true }) ?? true;
+  return inside(row)?.checkVisibility?.({ contentVisibilityAuto: true }) ?? true;
 }
 
 /**
  * Has the row `node` is in drawn, whether or not it is near the screen. The browser draws a row once its guessed height
  * comes near. A place far down a long reply is outside the guess: the reply was never drawn, and the reader came back to
- * whatever stood after it.
+ * whatever stood after it. Returns whether there was anything to do.
  */
-export function draw(node: Element, content: Element): void {
+export function draw(node: Element, content: Element): boolean {
+  let changed = false;
   for (let at: Element | null = node; at && at !== content; at = at.parentElement) {
-    if (at instanceof HTMLElement && getComputedStyle(at).contentVisibility === "auto") at.style.contentVisibility = "visible";
+    if (!(at instanceof HTMLElement) || getComputedStyle(at).contentVisibility !== "auto") continue;
+    at.style.contentVisibility = "visible";
+    changed = true;
   }
+  return changed;
 }
 
 // ---- The block at a line ---------------------------------------------------
@@ -132,6 +140,24 @@ function rowAt(content: Element, y: number): Element | null {
   const gap = below ? below.getBoundingClientRect().top - y : Infinity;
   const above = gap > 0 ? search(start - 1, -1) : null;
   return above && y - above.getBoundingClientRect().bottom < gap ? above : below ?? undrawn;
+}
+
+/**
+ * Has the rows drawn that will be on the screen once it has moved on by `shift`. From the top down, because a row
+ * that turns out shorter than its guess brings up more of them. Returns whether there were any that the browser would have left
+ * out of this frame.
+ */
+export function drawOnScreen(content: Element, shift: number): boolean {
+  const { children } = content;
+  const { top, bottom } = (content.parentElement ?? content).getBoundingClientRect();
+  let changed = false;
+  for (let index = firstBelow(children, top + shift); index < children.length; index++) {
+    const row = children[index];
+    if (row.getBoundingClientRect().top >= bottom + shift) break;
+    const text = inFlow(row) && !isDrawn(row) ? inside(row) : null;
+    if (text && draw(text, content)) changed = true;
+  }
+  return changed;
 }
 
 /** An animation that has come to rest leaves the identity behind, and an open fold keeps its own for as long as it is open. */
