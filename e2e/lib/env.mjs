@@ -83,12 +83,15 @@ export function headlessShell() {
 /**
  * A Chromium with a profile of its own, which goes when it is closed. `args` are added to the flags every suite needs.
  *
+ * Every browser here is driven through a `pipe`, whose end it notices. Over a port it does not: one whose suite had been
+ * killed went on drawing its page for 15 hours, with 2 GB of memory.
+ *
  * @param {import("puppeteer-core").LaunchOptions} [options]
  */
 export async function launchBrowser({ args = [], ...options } = {}) {
   const puppeteer = await loadPuppeteer();
   return recordCoverage(await puppeteer.launch({
-    headless: true, executablePath: chromium(), ...options, args: ["--no-sandbox", "--disable-dev-shm-usage", ...recordingArgs, ...args],
+    headless: true, pipe: true, executablePath: chromium(), ...options, args: ["--no-sandbox", "--disable-dev-shm-usage", ...recordingArgs, ...args],
   }));
 }
 

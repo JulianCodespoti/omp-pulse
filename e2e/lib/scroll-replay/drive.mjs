@@ -23,6 +23,7 @@ export async function openPhone(url, { scale, hz, slower } = PHONES[0]) {
   const profile = mkdtempSync(join(tmpdir(), "omp-scroll-"));
   const browser = await puppeteer.launch({
     headless: shell ? "shell" : true,
+    pipe: true,
     executablePath: shell ?? chromium(),
     args: [
       "--no-sandbox", "--disable-dev-shm-usage", `--force-device-scale-factor=${scale}`, `--user-data-dir=${profile}`,

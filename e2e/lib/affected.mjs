@@ -104,7 +104,7 @@ async function trusted() {
   const known = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
   if (known.build === build) return known.keeps;
   const puppeteer = await loadPuppeteer();
-  const keeps = await keepsRecord((options) => puppeteer.launch({ executablePath: chromium(), ...options }));
+  const keeps = await keepsRecord((options) => puppeteer.launch({ pipe: true, executablePath: chromium(), ...options }));
   if (!keeps) console.log("  this browser forgets what ran before a reload, so --changed cannot leave out browser suites (e2e/lib/coverage.mjs)");
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, JSON.stringify({ build, keeps }));
