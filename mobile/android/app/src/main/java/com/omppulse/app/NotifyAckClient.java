@@ -12,7 +12,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 
-/** {@code POST /api/notifications/ack}: the HTTP half of {@link NotifyAcks}. */
+/** {@code POST /api/notifications/ack}: the HTTP half of {@link NotifyAcks}, and other short messages to a computer. */
 final class NotifyAckClient implements NotifyAcks.Transport {
     static final String PATH = "/api/notifications/ack";
     private static final int CONNECT_TIMEOUT_MS = 8_000;
@@ -29,7 +29,12 @@ final class NotifyAckClient implements NotifyAcks.Transport {
         } catch (JSONException e) {
             throw new IOException("ack body", e);
         }
-        HttpURLConnection connection = (HttpURLConnection) URI.create(scope.apiBase() + PATH).toURL().openConnection();
+        return post(scope, PATH, body);
+    }
+
+    /** Send one JSON body to {@code path} on the computer of {@code scope}. Returns the HTTP status. */
+    static int post(NotifyScope scope, String path, byte[] body) throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) URI.create(scope.apiBase() + path).toURL().openConnection();
         try {
             connection.setRequestMethod("POST");
             connection.setConnectTimeout(CONNECT_TIMEOUT_MS);

@@ -46,6 +46,9 @@
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <!-- Phone mode: Doze would otherwise suspend a running agent with the screen off. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- "Appear on top": lets another screen of yours open a chat here while
+         the app is in the background. Off until you allow it in Android's settings. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <!-- Native libraries are extracted to nativeLibraryDir by build.gradle

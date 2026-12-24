@@ -92,6 +92,7 @@ final class LoopFixture {
         }
         @Override public void cancel(NotifyScope scope, String daemonId, String notificationId) {}
         @Override public void progress(NotifyScope scope, JSONObject payload) {}
+        @Override public void show(NotifyScope scope, JSONObject payload) {}
         @Override public void rejected(String event, Throwable error) {}
     }
     private final FakeRandom jitter = new FakeRandom();

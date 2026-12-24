@@ -256,6 +256,8 @@ fn required_role(path: &str, method: &axum::http::Method) -> RequiredRole {
         || path == "/api/panes/answer"
         || path == "/api/desktop/open"
         || path == "/api/desktop/close"
+        || path == "/api/phone/show"
+        || path == "/api/phone/shown"
         || path == "/api/push/subscribe"
         || path == "/api/push/unsubscribe"
         || path == "/api/notifications/ack"

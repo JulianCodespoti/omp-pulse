@@ -3,7 +3,9 @@ package com.omppulse.app;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.util.Log;
 
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -21,6 +23,7 @@ final class NotifyInbox {
     static final String EXTRA_DAEMON = "inboxDaemonId";
     static final String EXTRA_ID = "inboxNotificationId";
 
+    private static final String TAG = "OmpNotifyInbox";
     private static final String PREFS = "omp_pulse_notify_inbox";
 
     private static NotifyInboxStore store;
@@ -94,6 +97,18 @@ final class NotifyInbox {
         WORKER.execute(() -> {
             NotifyScope scope = currentScope(app);
             if (scope != null) acks(app).flush(scope);
+        });
+    }
+
+    /** Tell the computer that pointed at a conversation what became of it. It waits for seconds only: one try. */
+    static void answerShow(NotifyScope scope, long id, String how) {
+        byte[] body = ("{\"id\":" + id + ",\"how\":\"" + how + "\"}").getBytes(StandardCharsets.UTF_8);
+        WORKER.execute(() -> {
+            try {
+                NotifyAckClient.post(scope, "/api/phone/shown", body);
+            } catch (Exception unreachable) {
+                Log.w(TAG, "show answer not sent", unreachable);
+            }
         });
     }
 

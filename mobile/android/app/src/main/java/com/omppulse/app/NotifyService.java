@@ -1,5 +1,7 @@
 package com.omppulse.app;
 
+import android.app.ActivityManager;
+import android.app.KeyguardManager;
 import android.app.Service;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -16,6 +18,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.util.Log;
 
 import androidx.core.app.ServiceCompat;
@@ -258,6 +261,36 @@ public class NotifyService extends Service {
         }
     }
 
+    /**
+     * Another screen points at a conversation. Android lets a service open one only while the app
+     * is on screen or may appear on top of others, and otherwise drops the start without a word.
+     * Then a notification puts the conversation one tap away. A computer may point at a
+     * conversation that another paired computer has.
+     */
+    private void onShowEvent(NotifyScope scope, JSONObject payload) {
+        String path = payload.optString("sessionPath", "");
+        String computer = payload.optString("computer", "");
+        NotifyScope owner = computer.isEmpty() ? scope
+                : NotifyScope.of(computer, TokenStore.getTokenForOrigin(this, NativeConfig.originOf(computer)));
+        if (path.isEmpty() || owner == null) return;
+        NotificationOrigin origin = new NotificationOrigin(owner.key(), null, null);
+        ActivityManager.RunningAppProcessInfo app = new ActivityManager.RunningAppProcessInfo();
+        ActivityManager.getMyMemoryState(app);
+        boolean allowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                || app.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+                || Settings.canDrawOverlays(this);
+        String how = "offered";
+        if (allowed) {
+            startActivity(NotificationHelper.conversationIntent(this, path, origin)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            KeyguardManager keyguard = getSystemService(KeyguardManager.class);
+            how = keyguard != null && keyguard.isKeyguardLocked() ? "locked" : "opened";
+        } else {
+            NotificationHelper.offerConversation(this, path, payload.optString("title", ""), origin);
+        }
+        NotifyInbox.answerShow(scope, payload.optLong("id"), how);
+    }
+
     // ---- SSE loop ----
 
     /**
@@ -298,6 +331,10 @@ public class NotifyService extends Service {
 
         @Override public void progress(NotifyScope scope, JSONObject payload) {
             onProgressEvent(scope, payload);
+        }
+
+        @Override public void show(NotifyScope scope, JSONObject payload) {
+            onShowEvent(scope, payload);
         }
 
         @Override public void rejected(String event, Throwable error) {
@@ -795,6 +832,10 @@ public class NotifyService extends Service {
                 }
                 @Override public void progress(NotifyScope s, JSONObject payload) {
                     // Omit ongoing progress bars for inactive machines to avoid shade clutter.
+                }
+                @Override public void show(NotifyScope s, JSONObject payload) {
+                    // The tap path switches to that computer first.
+                    onShowEvent(s, payload);
                 }
                 @Override public void rejected(String event, Throwable error) {
                     Log.w(TAG, "secondary notify event failed (" + hostLabel + "): " + event, error);
