@@ -85,8 +85,12 @@ const ANCHORS = globalThis.CSS?.supports?.("overflow-anchor", "auto") === true;
 const USUALLY_HOLDS_PX = 60;
 /** On the way down to the block that it is to hold on to. */
 const KEPT = "data-kept";
-/** For the scroller: nothing beside that way is a block to hold on to. */
-const HOLDS_ONLY = "[&_[data-kept]>:not([data-kept])]:[overflow-anchor:none]";
+/**
+ * For the scroller: nothing beside that way is a block to hold on to. Said of everything, with the way as the exception, and not
+ * of "what is beside a marked element": for that the browser worked out the styles of all that stands under a mark each time
+ * one moved, which made a long chat 12 ms slower to open on a phone's processor.
+ */
+const HOLDS_ONLY = "[&_*]:[overflow-anchor:none] [&_[data-kept]]:[overflow-anchor:auto]";
 /** Finger travel before a drag counts as intent rather than a tap's jitter. */
 const DRAG_ESCAPE_PX = 12;
 /** Vertical travel within one drag that sets (or reverses) the reader's heading. */
