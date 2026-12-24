@@ -14,6 +14,7 @@ export const RULES = {
   on: "Only the reader reaching the end, a tap on Down or their own send turns following on.",
   off: "Only the reader leaving the end, a fold they tap, a jump or a send turns following off; and leaving always works.",
   open: "A chat appears already in its place, the end or where the reader left it, and does not move by itself after that.",
+  fill: "A chat with older rows to come has enough of them above its newest message for a swipe, before anybody has touched it.",
   once: "The position has one owner: no write takes back another before the frame is painted.",
   resize: "The keyboard moves the text with it and puts it back; turning the phone keeps the text being read on screen.",
   latest: "A tap on Down arrives at the end within a second and stays there.",
@@ -43,6 +44,8 @@ const PAUSE_MS = 100;
  * closing the last few pixels by itself would be the view moving on its own.
  */
 const AT_END_PX = 24;
+/** As much above the end as a swipe needs (LoadEarlier's FILL_PX). */
+const SWIPE_PX = 120;
 /** Where a jump puts its row (message-navigation.ts), and a send its message (the transcript's top padding). */
 const RESTS_AT = { row: 12, sent: 72, arrow: 104 };
 /** A turned phone wraps every line anew. The paragraph being read may be up to three lines from where the eyes were. */
@@ -133,6 +136,8 @@ export function judge(frames) {
   let left = null; // what the reader was looking at when they left the chat
   let again = false; // this visit began on top of the last one, for the newest message
   let dragged = 0; // what a finger scrolled in a chat that is not on the screen yet
+  let untouched = true; // nobody has touched the chat on this visit
+  let filled = 0; // when there last was enough of it for a swipe, or more on its way
 
   // Another app in front ends a touch. The finger of the replay knows nothing of that and stays down.
   let cut = false;
@@ -155,7 +160,8 @@ export function judge(frames) {
       const [, how, on] = /^the finger lands (on|beside) (.+)/.exec(note) ?? [];
       // On a chat that is still opening it ends what the view was on its way to, as on any other.
       if (on && on !== "the transcript" && !c.shown) asked = null;
-      if (on) landed = { how, on: on.split(" or ").map((what) => what.replace("fold ", "")), at: p };
+      // Before the chat was shown there was nothing to aim at.
+      if (on) landed = { how, on: p?.shown ? on.split(" or ").map((what) => what.replace("fold ", "")) : ["the text"], at: p };
       const [, toggled] = /^fold (\S+) toggles/.exec(note) ?? [];
       if (toggled && !landed.on.includes(toggled)) report("tap", c, 0, `the finger was ${landed.how} ${landed.on.join(" or ")} and fold ${toggled} moved`, i);
       const [, given] = /^the browser gives the tap to (?:no )?fold ?(\S*)/.exec(note) ?? [];
@@ -187,11 +193,20 @@ export function judge(frames) {
       written = [];
       asked = latest = gesture = null;
       arrivedOnce = false;
+      untouched = true;
+      filled = now;
     }
+    if (c.finger) untouched = false;
     if (!arrivedOnce) dragged += c.reader;
     // The keyboard was up for some of the opening: the place was found for that screen, and a finger may hold it there.
     if (!arrivedOnce && left && c.visit !== left.frame.visit && c.ch !== left.frame.ch) left.other = true;
     const room = c.ch - c.composer >= ROOM_PX;
+    // Behind its curtain too: that waits for the screen to be full, and lifts without it when it has waited long enough.
+    if (!untouched || left || !c.follow || !c.rows || !c.more || c.sh > c.ch + SWIPE_PX) filled = now;
+    else if (now - filled > SIGHT_MS) {
+      report("fill", c, c.sh - c.ch, `${Math.round(now - filled)} ms with ${c.sh - c.ch} px to scroll, and nobody is reading the older rows`, i);
+      filled = now;
+    }
     if (!c.shown) continue;
     if (!c.blocks.length) {
       // Shown before anything has arrived: a slow computer, not a view that went somewhere empty.

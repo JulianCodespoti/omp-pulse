@@ -54,6 +54,9 @@ async function open(t, height) {
   const scroller = w.document.querySelector('.chat-scroll');
   Object.defineProperties(scroller, { scrollHeight: { get: () => height }, clientHeight: { get: () => 800 } });
   scroller.scrollTo = () => {};
+  // Opened at its end: until then the earlier loader asks for nothing.
+  scroller.scrollTop = height - 800;
+  await act(async () => { scroller.dispatchEvent(new w.Event('scroll')); });
   return {
     w, act, calls, idle, scroller,
     connect: (connected) => act(async () => mounted.render(h(Harness, { connected }))),

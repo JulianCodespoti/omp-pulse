@@ -63,6 +63,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Nothing moves under your finger. A reply being written, or a jump you had just asked for, waits until you lift it.
 - The steps of a long turn stay in view while you read them. They went behind the "N earlier steps" line each time older messages loaded.
 - A search result among those folded steps opens at that message. It opened at the end of the chat.
+- A chat you touch before it has appeared opens at its newest message. It could come up several screens above that, or open a step you had not seen.
+- A chat whose last steps are folded away opens with the older messages above them. It could take most of a second to appear, and then showed only that one screen until you touched it.
 - Tapping the notification of the chat you have open shows its newest message. It could take you to a place you had read earlier.
 - A picture you have seen before takes its own height straight away. It held a placeholder and slid open every time you came back to a chat, which moved the text under it.
 - A tap goes to what your finger came down on. If a step above it opened in that moment, the tap went to whatever had slid under your finger.

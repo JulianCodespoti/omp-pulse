@@ -1119,7 +1119,10 @@ What a page does to the position is nobody's business but `settle`'s.
 - **Nothing moves under a finger.** Not the follow, not the keyboard, not a jump
   the app was asked for a moment earlier. What arrived meanwhile is caught up with
   when the last finger that came down on the transcript lifts. One on the composer
-  holds nothing.
+  holds nothing, nor does one in a chat that is still behind its opening curtain:
+  there was nothing under it to see, and the chat came up 7,000 px from its newest
+  message when the computer's page had landed meanwhile. Its tap is for nothing
+  either (`CURTAINED`).
 - **Following** ends with an upward scroll, wheel, drag or key, a mouse
   selection, a tapped fold, a jump or a send. It returns when the reader's own
   scroll ends within 24 px of the end, or through `follow()`. The separate 70 px
@@ -1174,8 +1177,10 @@ since the last frame, or that everything on the screen had gone (`gone`). It doe
 go by where `settle` put the text, because that can be the mistake. There should be
 none. `scroll.fix` counts corrections, which nobody sees, and the browser's
 own layout-shift entries count those as well. To measure it from outside, look in the
-frame, after the app's own observers. A message posted from an animation frame can
-find a page that React has changed since and nobody has seen.
+frame, after the app's own observers. A message or a timer posted from an animation
+frame can find a page that React has changed since and nobody has seen: suites that
+looked there said a chat had opened 9,274 px from its end. `e2e/lib/painted.mjs`
+records what was painted.
 
 Known cases, all of which leave the line being read in its place unless it says so:
 
@@ -1216,15 +1221,20 @@ fills the screen, the viewport can pin the last message before the first
 paint. For rich content, the app waits for Markdown to load and the layout
 to stay stable across two frames. A following reader must be within 16 px
 of the end. Someone returning to an earlier message keeps their place.
+Until the chat is shown, the viewport goes to the end at once and never travels there.
 
 The skeleton appears after 120 ms. The usual wait ends at 800 ms even if the
 computer is unreachable. When restoring a reading position, `ReadingPosition`
 allows time to fetch the saved entry before showing the transcript.
 
 `LoadEarlier` fetches one older page while idle on Balanced and Max. It keeps
-the page offscreen until the reader scrolls up. If the opening page leaves
+the page offscreen until the reader scrolls up. While a reader at the end has
 120 px or less to scroll, it adds rows immediately so folded tool calls do
-not leave the reader with nowhere to swipe.
+not leave them with nowhere to swipe. It asks after every layout that changes
+the height of the transcript, never in an effect or an animation frame: rows
+that were not drawn yet have a guessed height there. A page of folded steps
+that fitted on the screen measured 1,488 px before its first layout, and
+nothing asked again until the first touch.
 
 ### Returning to a running reply
 
