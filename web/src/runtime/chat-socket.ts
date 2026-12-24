@@ -436,10 +436,10 @@ export class ChatSocket {
 
   /**
    * Tell the daemon whether this page is visible on every hide/show and on a
-   * hidden socket's open. Hidden pages keep their live events/notifications,
-   * but do not pin an idle child or keep its session file tailing. Showing a
-   * hidden-only audience restarts the tail with a resync; defer a hidden resync
-   * until restore so its history/feedback refresh cannot be lost.
+   * hidden socket's open. A hidden page still gets what only the socket tells,
+   * but does not pin an idle child, keep its session file tailing or have the
+   * reply streamed to it. Shown again, it is sent the lines and the reply it
+   * missed, and a resync only where some of that is lost.
    */
   reportVisibility(socket: WebSocket | null = this.socket): void {
     if (!socket || socket.readyState !== WebSocket.OPEN) return;

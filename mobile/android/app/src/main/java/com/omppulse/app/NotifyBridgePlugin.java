@@ -48,6 +48,15 @@ public class NotifyBridgePlugin extends Plugin {
     private static final int REQ_NOTIFICATIONS = 9001;
     private PluginCall pendingPermissionCall;
 
+    /** The daemon this plugin's page is from; null for the bundled app. A page speaks for no other computer. */
+    private String daemon() {
+        return getBridge().getServerUrl();
+    }
+
+    private String savedToken() {
+        return TokenStore.getTokenAt(getContext(), daemon());
+    }
+
     @PluginMethod
     public void clearNotifications(PluginCall call) {
         String sessionPath = call.getString("sessionPath");
@@ -57,7 +66,7 @@ public class NotifyBridgePlugin extends Plugin {
 
     @PluginMethod
     public void setForegroundConversation(PluginCall call) {
-        NotificationHelper.setForegroundConversation(call.getString("sessionPath"));
+        NotificationHelper.setForegroundConversation(this, call.getString("sessionPath"));
         call.resolve(new JSObject().put("ok", true));
     }
 
@@ -65,13 +74,13 @@ public class NotifyBridgePlugin extends Plugin {
     // a stale path would make its next finished-turn notification vanish unseen.
     @Override
     protected void handleOnPause() {
-        NotificationHelper.setForegroundConversation(null);
+        NotificationHelper.setForegroundConversation(this, null);
         super.handleOnPause();
     }
 
     @Override
     protected void handleOnDestroy() {
-        NotificationHelper.setForegroundConversation(null);
+        NotificationHelper.setForegroundConversation(this, null);
         super.handleOnDestroy();
     }
     @PluginMethod
@@ -82,18 +91,21 @@ public class NotifyBridgePlugin extends Plugin {
             return;
         }
         try {
-            TokenStore.saveToken(getContext(), token);
+            boolean known = token.equals(savedToken());
+            TokenStore.saveTokenAt(getContext(), daemon(), token);
             // Only acknowledge once the credential is really durable: the web
             // layer shows native readiness off this resolution, and a token
             // that failed to persist would leave the listener on a stale
             // credential until the next process start.
-            String persisted = TokenStore.getToken(getContext());
+            String persisted = savedToken();
             if (persisted == null || !persisted.equals(token)) {
                 call.reject("token could not be persisted");
                 return;
             }
-            // (Re)start service with new credential
-            NotifyService.startWithToken(getContext(), token);
+            // Every page hands over its credential as it loads, also one loaded out of sight:
+            // what the listener already uses is no reason to connect anew.
+            if (!known || !NotifyService.sAlive || daemon().equals(NativeConfig.serverUrl(getContext())))
+                NotifyService.startIfPaired(getContext());
             // Optionally ensure permission is prompted at pairing time if web layer asks.
             JSObject ret = new JSObject();
             ret.put("ok", true);
@@ -108,7 +120,7 @@ public class NotifyBridgePlugin extends Plugin {
     @PluginMethod
     public void getToken(PluginCall call) {
         try {
-            String t = TokenStore.getToken(getContext());
+            String t = savedToken();
             JSObject ret = new JSObject();
             ret.put("token", t);
             call.resolve(ret);
@@ -120,8 +132,10 @@ public class NotifyBridgePlugin extends Plugin {
     @PluginMethod
     public void clearToken(PluginCall call) {
         try {
-            TokenStore.clearToken(getContext());
+            TokenStore.clearTokenAt(getContext(), daemon());
             NotifyService.stop(getContext());
+            // The other computers are still paired.
+            NotifyService.startIfPaired(getContext());
             call.resolve(new JSObject().put("ok", true));
         } catch (Throwable e) {
             call.reject(e.getMessage());
@@ -131,7 +145,7 @@ public class NotifyBridgePlugin extends Plugin {
     @PluginMethod
     public void getStatus(PluginCall call) {
         try {
-            String t = TokenStore.getToken(getContext());
+            String t = savedToken();
             boolean hasToken = t != null && !t.isEmpty();
             JSObject ret = new JSObject();
             ret.put("hasToken", hasToken);
@@ -419,7 +433,7 @@ public class NotifyBridgePlugin extends Plugin {
             JSObject r = new JSObject();
             r.put("permission", permissionState(c));
             r.put("bubbles", bubbleState(c));
-            String token = TokenStore.getToken(c);
+            String token = savedToken();
             r.put("paired", token != null && !token.isEmpty());
             String listener;
             if (!NotificationPreferences.isBackgroundEnabled(c)) listener = "off";

@@ -4,6 +4,7 @@ import { ConversationContent, type ConversationContentProps } from "@/components
 import { useTranscriptViewport } from "@/components/ai-elements/transcript-viewport";
 import { cn } from "@/lib/utils";
 
+import { arrived } from "../../platform/arrival";
 import { useBlurComposerOnScroll } from "../composer/blur-on-scroll";
 import { ChatReadObserver, type ChatInboxStrip } from "../inbox/ChatInboxStrip";
 import { LoadEarlier } from "../LoadEarlier";
@@ -16,6 +17,7 @@ export function ChatOpening({ visit, isNew, children }: { visit: string; isNew: 
   // and composer. A delayed measurement cannot reveal a different visit.
   const [ready, setReady] = useState<{ visit: string; fade: boolean } | null>(null);
   const onReveal = useCallback((options?: { fade: boolean }) => {
+    arrived();
     setReady({ visit, fade: options?.fade === true });
   }, [visit]);
   const value = useMemo(() => ({

@@ -30,7 +30,7 @@ final class ShellLifecycleTest {
         shells.stop(main);
         check(shells.hiddenTimerView() != null, "duplicate start cannot leak an active reference");
         shells.start(bubble);
-        shells.rendererGone(bubble);
+        shells.destroy(bubble);
         shells.stop(bubble);
         check(shells.hiddenTimerView() == mainView, "dead last renderer still pauses a surviving hidden view");
         shells.start(main);
@@ -109,7 +109,7 @@ final class ShellLifecycleTest {
                 "only the current started owner can claim fallback recovery");
         recovery.stop(owner);
         recovery.start(owner);
-        recovery.rendererGone(owner);
+        recovery.destroy(owner);
         check(!recovery.ownsStartedView(owner, newView)
                         && !recovery.claimForegroundRetry(owner, newView, true),
                 "renderer loss invalidates pending navigation and foreground retry");

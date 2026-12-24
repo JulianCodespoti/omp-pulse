@@ -34,9 +34,9 @@ public class NativeUpgradePlugin extends Plugin {
         return result.toString();
     }
     private String scope(PluginCall call) throws Exception {
-        String token = call.getString("token"), stored = TokenStore.getToken(getContext());
+        String token = call.getString("token"), stored = TokenStore.getTokenAt(getContext(), getBridge().getServerUrl());
         if (token == null || token.isEmpty() || !token.equals(stored)) throw new IllegalStateException("Pairing changed during recovery");
-        String endpoint = NativeConfig.appUrl(getContext());
+        String endpoint = getBridge().getServerUrl();
         return endpoint + "\n" + token;
     }
     private String path(PluginCall call) {
@@ -78,7 +78,7 @@ public class NativeUpgradePlugin extends Plugin {
             JSONArray commands = new JSONArray();
             File dbFile = getContext().getDatabasePath("omp_native_outbox.db");
             if (dbFile.isFile()) {
-                Uri url = Uri.parse(NativeConfig.appUrl(getContext()));
+                Uri url = Uri.parse(getBridge().getServerUrl());
                 int port = url.getPort() == -1 ? ("https".equals(url.getScheme()) ? 443 : 80) : url.getPort();
                 String namespace = hash(url.getScheme() + "://" + url.getHost() + ":" + port + "\n" + call.getString("token"));
                 try (SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getPath(), null, SQLiteDatabase.OPEN_READONLY);

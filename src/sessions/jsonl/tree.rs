@@ -134,7 +134,7 @@ impl TurnStats {
     /// Output tokens per second of streaming, when there was any.
     pub fn tokens_per_second(&self) -> Option<f64> {
         (self.stream_ms >= 1.0 && self.output_tokens > 0)
-            .then(|| self.output_tokens as f64 * 1000.0 / self.stream_ms)
+            .then_some(self.output_tokens as f64 * 1000.0 / self.stream_ms)
     }
 }
 

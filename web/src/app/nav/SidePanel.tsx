@@ -6,6 +6,7 @@ import { Dialog, DialogPortal } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 
 import { prefersReducedMotion } from "../../platform/appearance";
+import { isArriving } from "../../platform/arrival";
 import {
   NOVA_BG_SCALE,
   NOVA_CONTENT_SHIFT,
@@ -311,7 +312,9 @@ export function SidePanel({
     const from = position(to === 0 ? width() : 0);
     stop();
     const popup = popupRef.current;
-    if (!popup || typeof popup.animate !== "function" || prefersReducedMotion() || Math.abs(from - to) < 0.5) {
+    // Out of sight an animation stands still, and would play when somebody comes back to the page.
+    const still = document.visibilityState === "hidden" || isArriving() || prefersReducedMotion();
+    if (!popup || typeof popup.animate !== "function" || still || Math.abs(from - to) < 0.5) {
       // Closing keeps the inline position until the dialog reports it closed,
       // so the panel does not flash open before the state change lands.
       motion.current = mode === "enter" ? 0 : mode === "abort" || to === 0 ? null : to;

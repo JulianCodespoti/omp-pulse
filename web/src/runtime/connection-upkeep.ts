@@ -6,7 +6,6 @@ import type { HistoryRecovery } from "./history-recovery";
 import { getLinkState, subscribeLink } from "./link-state";
 import type { ListingSocket } from "./listing-socket";
 import type { LiveReply } from "./live-reply";
-import { usesNativeOutbox } from "./native-outbox";
 import type { OmpStoreApi } from "./omp-store";
 import type { OpenChat } from "./open-chat";
 import type { OwnerState } from "./owner-state";
@@ -97,12 +96,11 @@ export class ConnectionUpkeep {
     this.networkChangedWhileHidden = false;
     this.revalidatedWhileHidden = false;
 
-    this.socket.reportVisibility();
     this.socket.syncOffline();
     this.live.flushHiddenStreamNow();
     void this.sends.flushQueue();
-    // Turns of other chats can have ended since. On Android the line above asks.
-    if (!usesNativeOutbox()) void this.sends.reconcileReceipts();
+    // Turns of other chats can have ended since.
+    void this.sends.reconcileReceipts();
     // Focus alone also comes here, with the socket still up.
     if (this.listing.listingOwed || !this.feed.isSessionsSocketOpen()) void this.listing.refreshSessions();
 
@@ -122,6 +120,10 @@ export class ConnectionUpkeep {
     // leave a readyState-OPEN socket that will never deliver another frame.
     // Foreground recovery gets one attempt even after the five-failure gate.
     this.socket.reviveSocket(forceReconnect, true);
+    // WHY after: said on a socket that was about to be replaced, the daemon
+    // brought it all that the page had missed, and ordered it to fetch the rest,
+    // for nobody to read. The daemon counts the new one as visible already.
+    this.socket.reportVisibility();
     this.recovery.recover(
       this.recovery.resyncPending ? "resync" : forceReconnect ? "visible-resume" : "visible",
     );

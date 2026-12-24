@@ -20,13 +20,10 @@
 //   then ran a shell command at the computer. An empty "Thinking" row stays
 //   under that command until the next message or reply.
 //
-// And two that no schedule here can bring about, known from the code alone:
+// And one that no schedule here can bring about, known from the code alone:
 //
 // - The computer's clock is set back. For as long as it was set back by, a new
 //   reply shows only once it is finished, not while it is written.
-// - With data saver on, a phone that fell behind can lack the beginning of the
-//   reply being written until the model writes on: `take_owed_live`
-//   (src/server/ws.rs) is asked only after a frame was sent.
 import { FakeWebSocket, clock, drained, freshPhone, network, prng } from "./browser.mjs";
 import { SimDaemon } from "./daemon.mjs";
 import { PROVIDERS, SimOmp, chip } from "./omp.mjs";

@@ -43,7 +43,7 @@ import java.nio.charset.StandardCharsets;
  * checks that the current document is one of ours — the bundled app (or its
  * offline page), the on-device daemon in phone mode, or the configured laptop
  * — and otherwise does nothing, returning "{}" / "[]". Methods run on the
- * WebView's JavaBridge thread, so the URL comes from the activity's tracked
+ * WebView's JavaBridge thread, so the URL comes from the page's tracked
  * main-frame URL; WebView.getUrl() may only be called on the UI thread.
  */
 public final class LocalModeBridge {
@@ -58,18 +58,32 @@ public final class LocalModeBridge {
     /** What each computer's page last said its reader has seen; see {@link #keepSeen}. */
     private static final String SEEN_PREFS = "omp_pulse_seen_chats";
     private static final int MAX_SEEN_CHARS = 64 * 1024;
-    // Of the process, not of the activity: a switch of computer restarts the activity.
+    private static final String SHARED_PREFS = "omp_pulse_shared";
+    /** Kept in step with SharedName in web/src/platform/shared.ts. */
+    private static final java.util.List<String> SHARED_NAMES = java.util.Arrays.asList("appearance", "computer", "pins", "new-chat");
+    // Of the process: every page of every window reads the same list.
     private static final OtherChats OTHER_CHATS =
             new OtherChats(OtherChats::fetch, android.os.SystemClock::elapsedRealtime);
 
+    /** The page that this object is given to. */
+    public interface Host {
+        /** Its main-frame URL, from any thread. */
+        String trackedPageUrl();
+
+        /** See {@link LocalModeBridge#settled}. */
+        void settled();
+    }
+
     private final OmpShellActivity activity;
+    private final Host page;
     private ProviderLoopback providerLoopback;
     private final ComputerProbe computerProbe = new ComputerProbe(
             ComputerProbe::fetchOnline, LocalModeBridge::canonicalComputerUrl,
             android.os.SystemClock::elapsedRealtime, ComputerProbe.SWEEP_GAP_MS);
 
-    public LocalModeBridge(OmpShellActivity activity) {
+    public LocalModeBridge(OmpShellActivity activity, Host page) {
         this.activity = activity;
+        this.page = page;
     }
 
     /** Release loopback OAuth socket and reachability sweep when the Activity destroys. */
@@ -163,13 +177,38 @@ public final class LocalModeBridge {
     }
 
     /**
-     * Switch to a computer this phone already connected to: make it active,
-     * enter computer mode and restart onto it. Its page still holds its own
-     * credential, so no pairing is repeated. Unknown URLs are refused.
+     * Go to a computer this phone already connected to. Its page still holds its own
+     * credential, so no pairing is repeated. Unknown URLs are refused. The main window brings
+     * that page to the front ({@link OmpShellActivity#showComputer}); from phone mode or a bubble
+     * a new main window starts on it.
      */
     @JavascriptInterface
     public String useComputer(String url) {
         return switchTo(url, null);
+    }
+
+    /** As {@link #useComputer}, with that computer's chats listed: a choice of the switcher. */
+    @JavascriptInterface
+    public String openListOn(String url) {
+        return switchTo(url, "#list=1");
+    }
+
+    /** As {@link #useComputer}, at a new chat. */
+    @JavascriptInterface
+    public String newChatOn(String url) {
+        return switchTo(url, "#new=1");
+    }
+
+    /** A finger is on a chat of that computer's: its page may begin to get it. */
+    @JavascriptInterface
+    public void expectChatOn(String url, String sessionPath) {
+        if (trusted() && url != null && sessionPath != null) activity.runOnUiThread(() -> activity.expectChat(url, sessionPath));
+    }
+
+    /** The page shows what it was last asked to go to, so the one that somebody came from may leave the screen. */
+    @JavascriptInterface
+    public void settled() {
+        if (trusted()) page.settled();
     }
 
     /** As {@link #useComputer}, onto one of that computer's chats: a row of the one list. */
@@ -184,6 +223,10 @@ public final class LocalModeBridge {
         try {
             if (url == null || !NativeConfig.computers(activity).contains(url)) {
                 return "{\"ok\":false,\"error\":\"That computer isn't saved on this phone.\"}";
+            }
+            if (activity.keepsPages()) {
+                activity.runOnUiThread(() -> activity.showComputer(url, hash));
+                return new JSONObject().put("ok", true).toString();
             }
             NativeConfig.saveLaptopUrl(activity, url);
             LocalRuntime.get(activity).setMode(LocalRuntime.Mode.LAPTOP);
@@ -238,7 +281,7 @@ public final class LocalModeBridge {
     public String otherChats(String known) {
         if (!trusted()) return "";
         try {
-            String here = NativeConfig.originOf(activity.trackedPageUrl());
+            String here = NativeConfig.originOf(page.trackedPageUrl());
             java.util.List<OtherChats.Computer> others = new java.util.ArrayList<>();
             for (String url : NativeConfig.computers(activity)) {
                 String origin = NativeConfig.originOf(url);
@@ -247,6 +290,10 @@ public final class LocalModeBridge {
                 if (token != null && !token.isEmpty()) others.add(new OtherChats.Computer(url, origin, token));
             }
             String revision = String.valueOf(OTHER_CHATS.refresh(others));
+            // Whoever reads this list may go to one of them.
+            java.util.List<String> online = new java.util.ArrayList<>();
+            for (OtherChats.Answer answer : OTHER_CHATS.answers()) if (OtherChats.ONLINE.equals(answer.state)) online.add(answer.url);
+            if (!online.isEmpty()) activity.runOnUiThread(() -> activity.keepWarm(online));
             if (revision.equals(known)) return "";
             SharedPreferences seen = activity.getSharedPreferences(SEEN_PREFS, Context.MODE_PRIVATE);
             org.json.JSONArray computers = new org.json.JSONArray();
@@ -266,6 +313,23 @@ public final class LocalModeBridge {
     }
 
     /**
+     * What the pages of all computers have in common: how the app looks, which chats the list
+     * holds. Each page has the storage of its own computer's address, and to its reader they are
+     * one app. A page looks here as it starts and each time it comes to the front. "" when unset.
+     */
+    @JavascriptInterface
+    public String shared(String name) {
+        if (!trusted() || name == null) return "";
+        return activity.getSharedPreferences(SHARED_PREFS, Context.MODE_PRIVATE).getString(name, "");
+    }
+
+    @JavascriptInterface
+    public void share(String name, String value) {
+        if (!trusted() || name == null || !SHARED_NAMES.contains(name) || value == null || value.length() > MAX_SEEN_CHARS) return;
+        activity.getSharedPreferences(SHARED_PREFS, Context.MODE_PRIVATE).edit().putString(name, value).apply();
+    }
+
+    /**
      * What the reader has seen of this page's chats (JSON of session path to marker), so that the
      * list on another computer can show which of them have something new. The page keeps its
      * markers in its own origin's storage, where no other computer's page can read them.
@@ -273,7 +337,7 @@ public final class LocalModeBridge {
     @JavascriptInterface
     public void keepSeen(String markers) {
         if (!trusted() || markers == null || markers.length() > MAX_SEEN_CHARS) return;
-        String here = NativeConfig.originOf(activity.trackedPageUrl());
+        String here = NativeConfig.originOf(page.trackedPageUrl());
         if (here == null) return;
         activity.getSharedPreferences(SEEN_PREFS, Context.MODE_PRIVATE).edit().putString(here, markers).apply();
     }
@@ -299,6 +363,7 @@ public final class LocalModeBridge {
         String origin = NativeConfig.originOf(url);
         OTHER_CHATS.forget(origin);
         activity.getSharedPreferences(SEEN_PREFS, Context.MODE_PRIVATE).edit().remove(origin).apply();
+        activity.runOnUiThread(() -> activity.forget(url));
         LocalRuntime runtime = LocalRuntime.get(activity);
         if (!activeChanged || runtime.mode() != LocalRuntime.Mode.LAPTOP) return;
         NotifyService.stop(activity);
@@ -359,7 +424,7 @@ public final class LocalModeBridge {
     /** Reserve the browser redirect before opening consent. Only the paired origin can receive it. */
     @JavascriptInterface
     public synchronized String openProviderLoopback(String authorizationUrl, String pairingToken) {
-        String origin = NativeConfig.originOf(activity.trackedPageUrl());
+        String origin = NativeConfig.originOf(page.trackedPageUrl());
         if (origin == null || !origin.equals(NativeConfig.originOf(NativeConfig.laptopUrl(activity)))
                 || LocalRuntime.get(activity).mode() != LocalRuntime.Mode.LAPTOP) {
             return "Open sign-in from your paired computer in Pulse.";
@@ -462,7 +527,7 @@ public final class LocalModeBridge {
     }
 
     private boolean trusted() {
-        String url = activity.trackedPageUrl();
+        String url = page.trackedPageUrl();
         if (url == null) return false;
         if (url.startsWith(BUNDLED_ASSETS)) return true;
         String origin = NativeConfig.originOf(url);

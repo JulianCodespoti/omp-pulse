@@ -27,11 +27,11 @@ const foldsTapped = (count, following) => (frames) => {
   return taps.length === count && taps[0] === following && toggles.length === count && new Set(toggles).size === 1;
 };
 
-/** Two pages within half a second, and the text put back by more than a line at least as often as in the recording's shortest burst. */
+/** Two pages within half a second, and the text pushed by more than a line at least as often as in the recording's shortest burst. */
 const twoPagesUnderAFinger = (frames) => {
   const landed = frames.filter((f) => f.finger && f.notes.some((note) => note.startsWith("older page"))).map((f) => f.t);
-  const putBack = frames.filter((f) => !f.follow && f.writes.some(([from, to]) => Math.abs(to - from) >= 24)).length;
-  return landed.some((t, i) => i > 0 && t - landed[i - 1] <= 500) && putBack >= 6;
+  const pushed = frames.filter((f) => !f.follow && (Math.abs(f.held) >= 24 || f.writes.some(([from, to]) => Math.abs(to - from) >= 24))).length;
+  return landed.some((t, i) => i > 0 && t - landed[i - 1] <= 500) && pushed >= 6;
 };
 
 /** Older pages went behind a line in place of a long turn's steps, `times` over. */
@@ -103,6 +103,8 @@ const all = SEEDS
 let site;
 const failed = [];
 let frames = 0;
+/** What a phone's recording of the same would hold: layouts the browser reports, and text put back by a line or more. */
+let shifts = 0, putBack = 0;
 
 /** Once in 700 schedules the browser that is drawn on demand stops answering, wherever it is. The same one again, in a new browser. */
 async function run(phone, schedule, again = true) {
@@ -139,6 +141,7 @@ async function shortest(phone, schedule, broken) {
 async function check(phone, { name, seed, schedule, happened }) {
   const played = await run(phone, schedule);
   frames += played.frames.length;
+  for (const frame of played.frames) { shifts += frame.shifts.length; putBack += frame.putBack.length; }
   const idle = happened && !happened(played.frames);
   const ok = !idle && played.broken.length === 0;
   if (ok && SEEDS) return;
@@ -172,5 +175,6 @@ export async function replay(phones) {
   }));
   site.stop();
   console.log(failed.length ? `\n${failed.length} of ${count} schedules moved the reader` : `\n${count} schedules, ${frames} painted frames, none moved the reader`);
+  console.log(`${shifts} layouts moved what was on the screen before it was put right, ${putBack} times by the app`);
   return failed.length ? 1 : 0;
 }

@@ -124,6 +124,14 @@ export function planStepFolds(timeline: readonly TimelineItem[], before: Steps =
   return { starts, hidden, steps };
 }
 
+/** The last row behind the closed line at `start`, or null when its steps are drawn. */
+export function foldedUntil({ starts, hidden }: StepFolds, start: number): number | null {
+  if (!hidden.has(start)) return null;
+  let last = start;
+  while (hidden.has(last + 1) && !starts.has(last + 1)) last++;
+  return last;
+}
+
 /** The steps after a tap on the line of a fold. */
 export function tapFold(steps: Steps, key: string): Steps {
   let tapped: StepFold | undefined;

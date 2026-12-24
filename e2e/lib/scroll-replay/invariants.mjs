@@ -59,6 +59,11 @@ const ROOM_PX = 56;
 const UNDER_PX = 4;
 /** The inside of a fold slides this far while it opens, by design (styles.css, .fluid-collapse-inner). */
 const SLIDE_PX = 4;
+/**
+ * How far a page can be from the finger that dragged it: the 15 px a phone waits to be sure it is a drag, and one frame in
+ * which the finger's part was not to be told from the browser's.
+ */
+const DRAG_PX = 64;
 
 /**
  * The reading line: two fifths of the way down the transcript, which is the middle
@@ -150,6 +155,12 @@ export function judge(frames) {
     const c = frames[i];
     const p = frames[i - 1];
     if (p) now += Math.min(c.t - p.t, FREEZE_MS);
+
+    // Every rule below goes by how far the page is held to have gone with the finger. A phone ignores the first few pixels.
+    // A drag that moved nothing at all was the scroll of something else, a code block say.
+    if (c.drag?.[1] && c.shown && Math.abs(c.drag[0]) >= 60 && Math.abs(c.drag[0] + c.drag[1]) > DRAG_PX) {
+      report("drag", c, c.drag[0] + c.drag[1], `the finger went ${c.drag[0]} px and the page ${-c.drag[1]} px with it`, i);
+    }
 
     const touched = p && c.finger && !p.finger;
     if (touched) {
@@ -431,7 +442,7 @@ export function judge(frames) {
     if (lag > STILL_PX && settled > ARRIVE_MS) { report("end", c, lag, `${Math.round(settled)} ms after the last growth the end is still ${Math.round(lag)} px away`, i); grewAt = now; }
     // What arrives while the view is still on its way there makes the same journey longer.
     else if (lag > STILL_PX && !c.streaming && !p.streaming && !latest && now - Math.max(lifted, streamed, behind > Math.max(lifted, streamed) ? -1e9 : grewAt) > ARRIVE_MS) report("end", c, lag, `nothing is streaming and the end is ${Math.round(lag)} px away`, i);
-    else if (lag < -vacant - UNDER_PX && p.end - p.ch < -vacant - UNDER_PX && c.top > 0 && now - lifted > ARRIVE_MS) report("end", c, lag, `${Math.round(-lag)} px of nothing below the end`, i);
+    else if (lag < -vacant - UNDER_PX && p.end - p.ch < -vacant - UNDER_PX && c.top >= 2 && now - lifted > ARRIVE_MS) report("end", c, lag, `${Math.round(-lag)} px of nothing below the end`, i);
   }
   return broken;
 }

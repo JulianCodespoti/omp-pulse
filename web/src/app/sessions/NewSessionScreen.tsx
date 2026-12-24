@@ -8,6 +8,7 @@ import {
   FolderIcon,
   FolderOpenIcon,
   MenuIcon,
+  MonitorIcon,
   SearchIcon,
   XIcon,
 } from "lucide-react";
@@ -19,6 +20,7 @@ import { cn } from "@/lib/utils";
 
 import { DIRP_HOME_KEY, DIRP_LAST_KEY, readPairingToken, readBrowserPreference as readStorage, writeBrowserPreference as writeStorage } from "../../platform/browser-storage";
 import { haptic } from "../../platform/haptic";
+import { onReturn, readShared, share } from "../../platform/shared";
 import { projectName, recentProjects, type RecentProject } from "../../domain/recent-projects";
 import type { OmpSessionSummary } from "../../domain/protocol";
 import { insertSkill } from "../../domain/skill-insertion";
@@ -51,6 +53,7 @@ import { VoiceButton } from "../composer/VoiceButton";
 import { useDictation } from "../composer/use-dictation";
 import { isPdfFile, isTextAttachableFile, pdfProblem, readTextFiles } from "../composer/file-intake";
 import { intakeFiles, MAX_IMAGES } from "../composer/image-intake";
+import { RunOnSwitcher } from "../RunOnSwitcher";
 import { activeTime, relativeTime, sessionTitle } from "../session-format";
 import { sessionStatus } from "../session-status";
 import { useStoreValue } from "../store-hooks";
@@ -83,6 +86,9 @@ function baseName(path: string): string {
   const trimmed = path.length > 1 ? path.replace(sep === "/" ? /\/+$/ : /\\+$/, "") : path;
   return trimmed.slice(trimmed.lastIndexOf(sep) + 1) || trimmed;
 }
+
+/** The menu that the chip triggers has the tap. */
+const noop = () => {};
 
 /** The last three segments of a project path, for telling equally named projects apart. */
 function pathTail(path: string): string {
@@ -461,6 +467,17 @@ export function NewSessionScreen({
   const choiceTouched = useRef(choice !== null);
   const textRef = useRef(text);
   textRef.current = text;
+  // What was typed on the page of another computer before this one was chosen.
+  useEffect(() => {
+    const take = () => {
+      const typed = readShared("new-chat");
+      if (!typed || document.visibilityState === "hidden") return;
+      share("new-chat", "");
+      setText(textRef.current.trim() ? `${textRef.current}\n${typed}` : typed);
+    };
+    take();
+    return onReturn(take);
+  }, [draft]);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const images = attachmentState.images;
   const [readingFiles, setReadingFiles] = useState(false);
@@ -819,6 +836,8 @@ export function NewSessionScreen({
   }, [sessions]);
 
   const projectLabel = project !== null ? baseName(project) : "Choose project";
+  // Photos stay, and their caption with them.
+  const carried = images.length === 0 ? text.trim() : "";
   return (
     <div data-testid="new-session-screen" className="flex h-full min-h-0 flex-col bg-background">
       <header className="box-content flex h-14 shrink-0 items-center gap-2 px-3 pt-[env(safe-area-inset-top)]">
@@ -983,6 +1002,24 @@ export function NewSessionScreen({
         {/* Keep the destination visible without taking width from the draft. */}
         {!dictating ? (
           <div className="mb-1 flex min-h-11 items-center gap-1">
+            <RunOnSwitcher
+              to="new"
+              // The words come along: they were typed before it was clear where the chat is to run.
+              beforeLeaving={() => share("new-chat", carried)}
+              onLeft={() => { if (carried) setText(""); }}
+              trigger={(switchable, name) => switchable ? (
+                <Chip
+                  testId="new-session-computer"
+                  leading={<MonitorIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
+                  aria-label={`On ${name}. Change computer`}
+                  disabled={sending || createdSessionPath !== null || transferredSessionPath !== null}
+                  onClick={noop}
+                  className="min-w-0 max-w-[40%] shrink bg-surface-3/60 px-2 font-medium text-foreground"
+                >
+                  {name}
+                </Chip>
+              ) : <></>}
+            />
             <Chip
               testId="new-session-project"
               leading={<FolderIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}

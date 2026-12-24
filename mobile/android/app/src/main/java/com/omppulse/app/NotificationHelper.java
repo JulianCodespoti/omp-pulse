@@ -74,10 +74,19 @@ public final class NotificationHelper {
     // The conversation the user is looking at, set by the web layer. Its
     // turn-finished notification still alerts but leaves the shade by itself.
     private static final long FOREGROUND_TIMEOUT_MS = 4000L;
-    private static volatile String foregroundConversation;
+    private static String foregroundConversation;
+    private static Object foregroundPage;
 
-    public static void setForegroundConversation(String sessionPath) {
-        foregroundConversation = (sessionPath == null || sessionPath.isEmpty()) ? null : sessionPath;
+    /** {@code page} shows this conversation now, or none. A page that has gone behind another one cannot clear the other's. */
+    static synchronized void setForegroundConversation(Object page, String sessionPath) {
+        boolean none = sessionPath == null || sessionPath.isEmpty();
+        if (none && foregroundPage != page) return;
+        foregroundConversation = none ? null : sessionPath;
+        foregroundPage = none ? null : page;
+    }
+
+    private static synchronized boolean inForeground(String sessionPath) {
+        return sessionPath.equals(foregroundConversation);
     }
 
     private NotificationHelper() {}
@@ -258,7 +267,7 @@ public final class NotificationHelper {
         // Never for needs_input: a question that vanishes after 4 s goes unanswered.
         // The notification still sounds and vibrates per its channel before it times out.
         if ("agent_end".equals(kind) && sessionPath != null && !sessionPath.isEmpty()
-                && sessionPath.equals(foregroundConversation)
+                && inForeground(sessionPath)
                 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             b.setTimeoutAfter(FOREGROUND_TIMEOUT_MS);
         }

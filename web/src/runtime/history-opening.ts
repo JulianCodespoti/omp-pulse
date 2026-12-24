@@ -252,7 +252,7 @@ export class HistoryOpening {
       this.store.getState().setConnection("open");
     this.socket.recordSuccess();
     this.pages.persistCurrentTail(opening.path);
-    void this.sends.reconcileReceipts(opening.path);
+    this.sends.reconcileOpened(opening.path);
     void this.sends.flushQueue();
     this.finishOpeningHistoryPage(opening);
     track("open.ready", () => ({

@@ -1,6 +1,17 @@
 #!/usr/bin/env bash
 # Shared, source-safe discovery for deployment and endpoint selection.
 
+# Wait before asking the daemon again, having asked $1 times: a tenth of a second
+# while a change is about to be done, then longer each time, up to five seconds. What
+# a change waits for can take 15 minutes, and ten questions a second for that long
+# filled the recording and kept the daemon awake. 29 questions fit in a minute.
+pulse_pause() {
+  local ms=100 n
+  for ((n = 10; n < $1 && ms < 5000; n++)); do ms=$((ms * 3 / 2)); done
+  [ "$ms" -le 5000 ] || ms=5000
+  sleep "$(printf '%d.%03d' $((ms / 1000)) $((ms % 1000)))"
+}
+
 pulse_target() {
   local unit=omp-pulse.service user_active=0 system_active=0 scope option exec_start exe argv token port port_count=0 i active_status
   local -a argv_words=()

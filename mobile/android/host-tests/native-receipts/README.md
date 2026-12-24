@@ -55,6 +55,11 @@ job-schedule and notification counts are captured at their synthetic boundaries.
 - Delivery follow-up starts at its floor and backs off with command age to a cap.
   Handed-off work older than the daemon's receipt watch stops polling and is left
   uncertain (never resent or settled); unsent saved work keeps retrying.
+- Whole passes of the sender (`drain`) with the production `ReceiptLookups`: a message is
+  asked about for news of it, a lost answer or a due follow-up, and not by the guard job or
+  for another message's news; the follow-up survives a pass that asks nothing; at most 28
+  answers per chat and minute in a storm of wakes, with every message getting its turn; a
+  new message, and one that waited out a dead link, goes out at once.
 - Strict POST `ok` handling; saved imports with old evidence never regain POST
   authority; 404 with prior evidence preserves no-replay behavior. Winning terminal
   applies notify locally; CAS losers and terminal rereads do not notify again;

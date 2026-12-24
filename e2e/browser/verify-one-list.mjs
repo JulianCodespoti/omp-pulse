@@ -66,6 +66,11 @@ await page.evaluateOnNewDocument((computers) => {
     keepSeen: (markers) => { window.toApp.push(["keepSeen", markers]); },
     openChatOn: (url, path) => { window.toApp.push(["openChatOn", url, path]); return '{"ok":true}'; },
     useComputer: (url) => { window.toApp.push(["useComputer", url]); return '{"ok":true}'; },
+    openListOn: (url) => { window.toApp.push(["openListOn", url]); return '{"ok":true}'; },
+    expectChatOn: () => {},
+    settled: () => { window.toApp.push(["settled"]); },
+    shared: () => "",
+    share: () => {},
   };
 }, all.map(({ url, token }) => ({ url, token })));
 
@@ -95,7 +100,7 @@ const tapRow = async (title) => {
   await atRest(page);
   await handle.tap();
 };
-/** The app starts again on another computer's page. */
+/** Another computer's page, as the app has one for each. */
 async function start(on, path) {
   await app();
   shownOn = on;
@@ -108,7 +113,7 @@ try {
   await showSessionsList(page);
   let now = await listed("the chats of both", (found) => found.length === 4);
   check("the chats of both computers stand in one list, newest first", order(now) === "Weekly report, Port the printer driver, Fix the checkout, Registry clean-up", order(now));
-  check("only those of the other computer say where they are", now.map((row) => row.label).join() === ",desk,,desk" && now[1].spoken.includes("on desk"), now[1].spoken);
+  check("those of one computer go without a name, the others say where they are", now.map((row) => row.label).join() === "studio,,studio," && now[0].spoken.includes("on studio"), now[0].spoken);
 
   // The tap goes to that chat, on that computer.
   await tapRow("Port the printer driver");
