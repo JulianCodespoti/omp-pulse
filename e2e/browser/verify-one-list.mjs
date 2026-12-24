@@ -1,0 +1,158 @@
+#!/usr/bin/env node
+// One chat list for all computers: two real daemons, and the page of one that shows the chats
+// of both. A tap on a chat of the other computer opens it there, and that computer's list then
+// shows the chats of the first.
+//
+// The Android app does the asking (bridge/OtherChats.java, checked by
+// mobile/android/host-tests/other-chats and, in the app itself, e2e/android/verify-computers.mjs).
+// Here this file stands in for it: it asks the daemons for the same answers and hands them over
+// in the same shape.
+//
+// Runs under e2e/with-test-daemon.sh and starts a second one for the other computer; no model.
+// Exit code = number of failures.
+
+import { appendFileSync } from "node:fs";
+import { showSessionsList } from "../lib/chat-nav.mjs";
+import { launchBrowser } from "../lib/env.mjs";
+import { chatOn, startSecondDaemon } from "../lib/second-daemon.mjs";
+import { atRest, until } from "../lib/wait.mjs";
+
+const { OMP_PULSE_TEST_BASE: BASE, OMP_PULSE_TEST_TOKEN: TOKEN, OMP_PULSE_TEST_SESSIONS: SESSIONS, OMP_PULSE_TEST_TMP: SCRATCH } = process.env;
+if (!BASE || !TOKEN || !SESSIONS || !SCRATCH) {
+  console.error("run through e2e/with-test-daemon.sh");
+  process.exit(2);
+}
+
+let failures = 0;
+const check = (name, ok, detail = "") => {
+  console.log(`${ok ? "ok  " : "FAIL"}  ${name}${detail ? ` (${detail})` : ""}`);
+  if (!ok) failures++;
+};
+
+// Names of their own, as two computers have: *.localhost is this machine.
+const computer = (name, daemon) => ({ ...daemon, name, url: `http://${name}.localhost:${new URL(daemon.base).port}/app/`, state: "online", seen: null });
+const second = await startSecondDaemon();
+const studio = computer("studio", { base: BASE, token: TOKEN, sessions: SESSIONS, scratch: SCRATCH }), desk = computer("desk", second);
+const all = [studio, desk];
+chatOn(studio, "Fix the checkout", 40);
+chatOn(studio, "Weekly report", 5);
+chatOn(desk, "Registry clean-up", 90);
+const driver = chatOn(desk, "Port the printer driver", 20);
+
+/** The answer of a computer to the app, as it is. */
+async function ask({ base, token }, path) {
+  const response = await fetch(base + path, { headers: { authorization: `Bearer ${token}` } });
+  if (!response.ok) throw new Error(`${path}: ${response.status}`);
+  return response.text();
+}
+
+const browser = await launchBrowser();
+const page = await browser.newPage();
+await page.setViewport({ width: 411, height: 840, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
+const pageErrors = [];
+page.on("pageerror", (error) => pageErrors.push(String(error).slice(0, 200)));
+await page.evaluateOnNewDocument((computers) => {
+  const mine = computers.find(({ url }) => new URL(url).origin === location.origin);
+  if (!mine) return;
+  localStorage.setItem("omp-remote-token", mine.token);
+  localStorage.getItem("omp-appearance") ?? localStorage.setItem("omp-appearance", JSON.stringify({ sessionTime: "relative" }));
+  window.fromApp = { revision: "", computers: [] };
+  window.toApp = [];
+  window.OmpLocal = {
+    state: () => JSON.stringify({ supported: false, mode: "laptop", phase: "idle", installed: false, progress: -1, appUrl: null, laptopUrl: mine.url, computers: computers.map(({ url }) => url), downloadBytes: 0, ompVersion: "" }),
+    access: () => "{}",
+    computerStatus: () => "{}",
+    otherChats: (known) => (window.fromApp.revision === known ? "" : JSON.stringify(window.fromApp)),
+    keepSeen: (markers) => { window.toApp.push(["keepSeen", markers]); },
+    openChatOn: (url, path) => { window.toApp.push(["openChatOn", url, path]); return '{"ok":true}'; },
+    useComputer: (url) => { window.toApp.push(["useComputer", url]); return '{"ok":true}'; },
+  };
+}, all.map(({ url, token }) => ({ url, token })));
+
+let shownOn = studio, revision = 0;
+/** What the app does while a page asks: read the other computer, and hand it over when it changed. */
+async function app() {
+  const other = all.find((one) => one !== shownOn);
+  const calls = await page.evaluate(() => (window.toApp ?? []).splice(0));
+  for (const [call, value] of calls) if (call === "keepSeen") shownOn.seen = value;
+  const answer = other.state === "online"
+    ? { url: other.url, state: "online", chats: await ask(other, "/api/sessions?limit=50"), awaiting: await ask(other, "/api/awaiting"), seen: other.seen }
+    : { url: other.url, state: other.state, chats: null, awaiting: null, seen: other.seen };
+  await page.evaluate((next, id) => {
+    if (JSON.stringify(window.fromApp?.computers) !== JSON.stringify(next)) window.fromApp = { revision: id, computers: next };
+  }, [answer], String(++revision));
+  return calls;
+}
+const LIST = "[data-testid='session-switcher'][data-open]";
+const rows = () => page.$$eval(`${LIST} [data-testid='session-row']`, (all) => all.map((row) => ({
+  title: row.querySelector("[data-testid='session-title']").textContent, computer: row.dataset.computer ?? null, state: row.dataset.state,
+  line: row.querySelector("[data-testid='session-line']")?.textContent ?? null, label: row.querySelector("[data-testid='session-computer']")?.textContent ?? null, spoken: row.getAttribute("aria-label"),
+})));
+const listed = (what, is) => until(what, async () => { await app(); const now = await rows(); return is(now) && now; }, { timeout: 20_000 });
+const order = (now) => now.map((row) => row.title).join(", ");
+const tapRow = async (title) => {
+  const handle = await page.waitForFunction((list, title) => [...document.querySelectorAll(`${list} [data-testid='session-row']`)].find((row) => row.textContent.includes(title)), {}, LIST, title);
+  await atRest(page);
+  await handle.tap();
+};
+/** The app starts again on another computer's page. */
+async function start(on, path) {
+  await app();
+  shownOn = on;
+  await page.goto(`${on.url}${path ? `#s=${encodeURIComponent(path)}` : ""}`, { waitUntil: "domcontentloaded" });
+}
+
+try {
+  await start(studio);
+  await page.waitForSelector("[data-testid='new-session-screen'], [data-testid='session-new-chat'], [data-testid='chat-message']", { timeout: 30_000 });
+  await showSessionsList(page);
+  let now = await listed("the chats of both", (found) => found.length === 4);
+  check("the chats of both computers stand in one list, newest first", order(now) === "Weekly report, Port the printer driver, Fix the checkout, Registry clean-up", order(now));
+  check("only those of the other computer say where they are", now.map((row) => row.label).join() === ",desk,,desk" && now[1].spoken.includes("on desk"), now[1].spoken);
+
+  // The tap goes to that chat, on that computer.
+  await tapRow("Port the printer driver");
+  const opened = await until("the app to be told", async () => (await app()).find(([call]) => call === "openChatOn"));
+  check("a tap asks for that chat on that computer", opened[1] === desk.url && opened[2] === driver, opened.join(" "));
+  const going = await until("the row to say so", async () => (await rows()).find((row) => row.line === "Opening on desk…"));
+  check("the row says that it is on its way", going.title === "Port the printer driver");
+  await start(desk, driver);
+  await page.waitForFunction(() => document.body.textContent.includes("Port the printer driver is done."), { timeout: 30_000 });
+  check("the chat is open on the other computer", true);
+  await showSessionsList(page);
+  now = await listed("the other way round", (found) => found.length === 4);
+  check("its list is the same, seen from there", order(now) === "Weekly report, Port the printer driver, Fix the checkout, Registry clean-up" && now.map((row) => row.label).join() === "studio,,studio,", order(now));
+
+  // Read on desk, then something new happens there while studio's page is open.
+  await until("desk to hand over what was read", async () => { await app(); return desk.seen?.includes("a0000002") || desk.seen?.includes(driver); });
+  await start(studio);
+  await page.waitForSelector("[data-testid='new-session-screen'], [data-testid='session-new-chat'], [data-testid='chat-message']", { timeout: 30_000 });
+  await showSessionsList(page);
+  now = await listed("both again", (found) => found.length === 4);
+  check("a chat that was read there is not news here", now[1].state === "idle", JSON.stringify(now[1]));
+  appendFileSync(driver, `${JSON.stringify({ type: "message", id: "a0000003", parentId: "a0000002", timestamp: new Date().toISOString(), message: { role: "assistant", content: [{ type: "text", text: "It prints. Two pages in a row." }], stopReason: "stop" } })}\n`);
+  now = await listed("the new reply", (found) => found[0]?.title === "Port the printer driver");
+  check("a new reply there is unread here, with what it says", now[0].state === "unread" && now[0].line === "It prints. Two pages in a row.", JSON.stringify(now[0]));
+
+  // A project is a folder of this computer.
+  await page.waitForSelector(`${LIST} [data-testid='switcher-project']`);
+  await atRest(page);
+  await (await page.$(`${LIST} [data-testid='switcher-project']`)).tap();
+  now = await listed("one project", (found) => found.length === 2);
+  check("a project's list holds this computer's chats alone", now.every((row) => row.label === null), order(now));
+  await (await page.$("[data-testid='switcher-clear-project']")).tap();
+  await listed("all of them", (found) => found.length === 4);
+
+  // Off: its chats cannot be opened, so they go, and the list says why.
+  desk.state = "offline";
+  now = await listed("only studio's", (found) => found.length === 2);
+  const note = await page.$eval("[data-testid='switcher-missing-note']", (node) => node.textContent);
+  check("a computer that is off takes its chats with it, and the list says so", note === "desk is offline" && now.every((row) => row.label === null), note);
+  check("no page errors", pageErrors.length === 0, pageErrors.join(" | "));
+} catch (error) {
+  check("the suite runs to its end", false, `${String(error).slice(0, 300)} ${JSON.stringify(await rows().catch(() => null))}`);
+} finally {
+  await browser.close();
+  await second.stop();
+}
+process.exit(failures);

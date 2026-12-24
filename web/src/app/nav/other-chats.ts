@@ -1,0 +1,182 @@
+import { useEffect, useMemo, useSyncExternalStore } from "react";
+
+import type { OmpSessionSummary } from "../../domain/protocol";
+import { getOmpLocal } from "../../platform/local-mode";
+import { track } from "../../platform/telemetry";
+import { startVisibleInterval } from "../../runtime/visible-interval";
+import { activeTime, computerName, getLocalStateVersion, seenMarkers, subscribeLocalState } from "../session-format";
+import { sessionStatus, type SessionState } from "../session-status";
+
+/**
+ * The chats of the other computers this phone is paired with, for the one chat list.
+ *
+ * WHY: to see how an agent on the other computer was doing, somebody had to go there, and the app
+ * starts again for that. 42 of 57 starts were such visits, and a quarter were over within 46
+ * seconds (one phone, 42 hours).
+ *
+ * The page cannot ask another computer itself: it is a page of the computer that served it. The
+ * Android app holds the credential of each, so it does the asking (bridge/OtherChats.java) and
+ * the credentials stay there.
+ */
+export interface OtherComputer {
+  url: string;
+  name: string;
+  state: "checking" | "online" | "offline" | "unpaired";
+  chats: readonly OmpSessionSummary[];
+  awaiting: ReadonlySet<string>;
+  /** What its own page said its reader had seen: session path to marker. */
+  seen: Readonly<Record<string, string>>;
+}
+
+const NONE: readonly OtherComputer[] = [];
+/** While the list is open. The app asks the computers themselves about every five seconds. */
+const POLL_MS = 1_000;
+/** Before anybody opens the list: long enough for a computer on a phone network to answer once. */
+const FIRST_READS = 12;
+/** One page of the listing, as the other computers send it. */
+const SEEN_LIMIT = 50;
+
+let revision = "";
+let computers = NONE;
+/** The markers the app has: a listing that moves says nothing new about what was seen. */
+let told = "";
+/** The states last recorded: a computer that comes and goes shows only here. */
+let recorded = "";
+const listeners = new Set<() => void>();
+
+function parsed(text: unknown): unknown {
+  if (typeof text !== "string") return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+/** One computer as the app hands it over; anything unreadable in it is left out. */
+function readComputer(raw: { url?: unknown; state?: unknown; chats?: unknown; awaiting?: unknown; seen?: unknown }): OtherComputer | null {
+  if (typeof raw.url !== "string") return null;
+  let host: string;
+  try {
+    host = new URL(raw.url).hostname;
+  } catch {
+    return null;
+  }
+  const { state } = raw;
+  if (state !== "checking" && state !== "online" && state !== "offline" && state !== "unpaired") return null;
+  const listing = parsed(raw.chats) as { sessions?: unknown } | null;
+  const waiting = parsed(raw.awaiting) as { sessions?: unknown } | null;
+  const seen = parsed(raw.seen);
+  return {
+    url: raw.url,
+    name: computerName(host),
+    state,
+    // Another computer can run another version of Pulse: what is no row at all is left out.
+    chats: Array.isArray(listing?.sessions)
+      ? (listing.sessions as (Partial<OmpSessionSummary> | null)[]).filter((row): row is OmpSessionSummary => typeof row?.path === "string")
+      : [],
+    awaiting: new Set(Array.isArray(waiting?.sessions) ? (waiting.sessions as string[]) : []),
+    seen: seen && typeof seen === "object" ? (seen as Record<string, string>) : {},
+  };
+}
+
+/** False when there is nobody to ask: a browser, or an Android app from before the one list. */
+function poll(): boolean {
+  const bridge = getOmpLocal();
+  if (!bridge) return false;
+  let answer: string;
+  try {
+    answer = bridge.otherChats(revision);
+  } catch {
+    // The app on the phone is updated by hand, some time after the computer that serves the page.
+    return false;
+  }
+  if (!answer) return true;
+  const next = parsed(answer) as { revision?: unknown; computers?: unknown } | null;
+  if (typeof next?.revision !== "string" || !Array.isArray(next.computers)) return true;
+  revision = next.revision;
+  computers = next.computers.flatMap((raw) => readComputer(raw) ?? []);
+  const states = computers.map((computer) => computer.state).join();
+  if (states !== recorded) track("others", { states, chats: computers.reduce((sum, computer) => sum + computer.chats.length, 0) });
+  recorded = states;
+  for (const listener of listeners) listener();
+  return true;
+}
+
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+};
+
+/**
+ * The other computers, read while the list is open (`active`). Asked once before that, as the app
+ * starts and each time somebody comes back to it, so that the list opens whole and not hours old.
+ */
+export function useOtherComputers(active: boolean, visible: boolean): readonly OtherComputer[] {
+  useEffect(() => {
+    if (!visible) return;
+    let left = active ? Infinity : FIRST_READS;
+    const step = () => {
+      if (!poll() || --left <= 0 || (!active && computers.every((computer) => computer.state !== "checking"))) stop();
+    };
+    const stop = startVisibleInterval(step, POLL_MS);
+    step();
+    return stop;
+  }, [active, visible]);
+  return useSyncExternalStore(subscribe, () => computers, () => NONE);
+}
+
+/** Tells the app what has been seen of this computer's chats, for the list on another one. */
+export function useKeptSeen(sessions: readonly OmpSessionSummary[]): void {
+  const version = useSyncExternalStore(subscribeLocalState, getLocalStateVersion, getLocalStateVersion);
+  useEffect(() => {
+    const bridge = getOmpLocal();
+    if (!bridge || sessions.length === 0) return;
+    const timer = window.setTimeout(() => {
+      const markers = JSON.stringify(seenMarkers(sessions.slice(0, SEEN_LIMIT)));
+      if (markers === told) return;
+      told = markers;
+      try {
+        bridge.keepSeen(markers);
+      } catch {
+        // As in poll(): an app from before the one list.
+      }
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [sessions, version]);
+}
+
+/** The chats of the computers that answer, each with the computer it is on. */
+export function useOtherChats(others: readonly OtherComputer[]): ReadonlyMap<OmpSessionSummary, OtherComputer> {
+  return useMemo(() => new Map(others.flatMap((computer) =>
+    computer.state === "online" || computer.state === "checking"
+      ? computer.chats.map((chat) => [chat, computer] as const)
+      : [])), [others]);
+}
+
+/** Why chats of another computer are missing from the list, or null when none are. */
+export function missingNote(others: readonly OtherComputer[]): string | null {
+  const names = (state: OtherComputer["state"]) => others.filter((computer) => computer.state === state).map((computer) => computer.name);
+  const off = names("offline"), refused = names("unpaired");
+  return [
+    off.length ? `${off.join(", ")} ${off.length > 1 ? "are" : "is"} offline` : null,
+    refused.length ? `${refused.join(", ")} ${refused.length > 1 ? "need" : "needs"} pairing again` : null,
+  ].filter(Boolean).join(" · ") || null;
+}
+
+/** `sessionStatus` for a row of either kind. */
+export function statusOn(session: OmpSessionSummary, computer: OtherComputer | undefined, awaiting: ReadonlySet<string> | undefined): SessionState {
+  return computer
+    ? sessionStatus(session, computer.awaiting, computer.seen[session.path] ?? null)
+    : sessionStatus(session, awaiting);
+}
+
+/**
+ * Which of the other computers' chats stand between this one's. A list of which more can be
+ * loaded ends somewhere: an older chat of another computer would stand right under that, and the
+ * chats loaded next above it.
+ */
+export function chatsBeside(own: readonly OmpSessionSummary[], hasMore: boolean, others: ReadonlyMap<OmpSessionSummary, OtherComputer>): OmpSessionSummary[] {
+  const from = hasMore ? Math.min(...own.map(activeTime)) : 0;
+  return [...others.keys()].filter((chat) => activeTime(chat) >= from || statusOn(chat, others.get(chat), undefined) === "needs-you" || statusOn(chat, others.get(chat), undefined) === "working");
+}

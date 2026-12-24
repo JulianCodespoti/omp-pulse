@@ -20,11 +20,14 @@ import { cn } from "@/lib/utils";
 import type { OmpSessionSummary } from "../../domain/protocol";
 import { projectName, recentProjects } from "../../domain/recent-projects";
 import { readPairingToken } from "../../platform/browser-storage";
+import { getOmpLocal, openChatOnComputer } from "../../platform/local-mode";
+import { track } from "../../platform/telemetry";
 import { probeLink } from "../../runtime/link-state";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
 import { DaemonApi, type MessageSearch, type SearchHit } from "../../runtime/rpc-client";
 import { useBackLayer } from "../back-layer";
 import { useLinkState, useOnLinkRecovered } from "../link-hooks";
+import { showToast } from "../Notices";
 import {
   activeTime,
   duplicateTitles,
@@ -35,7 +38,6 @@ import {
   sessionTitle,
   subscribeLocalState,
 } from "../session-format";
-import { sessionStatus } from "../session-status";
 import { resolveAnswerSession } from "../sessions/answer-session";
 import { appendPage, firstPageOnly, refreshPages, type DrawerPages } from "../sessions/drawer-pages";
 import { useDeletedPaths } from "../sessions/pending-delete";
@@ -57,9 +59,11 @@ import { DotOrb } from "../director/DotOrb";
 import { fleetSubtitle, getDotAccent } from "../director/director-state";
 import { DrawerRowActions, type RowActionsTarget } from "./DrawerRowActions";
 import { DrawerSessionRow, markMatches } from "./DrawerSessionRow";
+import { chatsBeside, missingNote, statusOn, useKeptSeen, useOtherChats, useOtherComputers, type OtherComputer } from "./other-chats";
 import { warmTail } from "../../runtime/offline-cache";
 import { getSnapshot as readOutbox, subscribe as subscribeOutbox } from "../../runtime/offline-queue";
 import { openNewSession, openProjects, openSettings, openSwitcherProject, useSwitcherProject } from "./panels";
+import { useMachineSwitch } from "../use-machine-switch";
 import { usePerformance } from "../../platform/performance";
 import { PluginSlot } from "../plugins/PluginSlot";
 
@@ -76,6 +80,10 @@ const NO_AWAITING: ReadonlySet<string> = new Set();
 // string is the IndexedDB cache hydration scope (omp-store.ts setSessions).
 const DEFAULT_UNSCOPED_SCOPE = '["",[],true,null]';
 const NOOP_SUBSCRIBE = () => () => {};
+
+/** Two computers can have a chat at the same path. */
+const rowKey = (session: OmpSessionSummary, computer: OtherComputer | undefined): string =>
+  computer ? `${computer.url} ${session.path}` : session.path;
 
 interface MessageHitRow {
   path: string;
@@ -468,31 +476,37 @@ export const SessionSwitcher = memo(function SessionSwitcher({
   const pinnedVersion = useSyncExternalStore(subscribeLocalState, getLocalStateVersion, getLocalStateVersion);
   const pinnedSet = useMemo(() => getPinnedSet(), [pinnedVersion]);
 
+  // The chats of the other computers this phone is paired with stand among these.
+  const others = useOtherComputers(active, visible);
+  const elsewhere = useOtherChats(others);
+  useKeptSeen(cachedUnscopedSessions);
+
   const trimmedQuery = searchOpen ? query.trim() : "";
   const searching = trimmedQuery !== "";
   const hasMoreLoaded = listed.length > RECENT_LIMIT;
 
   const shown = useMemo(() => {
-    const base = [...sessions]
+    // A path is a chat of this computer: another one can have a chat at the same path.
+    const isKept = (session: OmpSessionSummary) =>
+      !elsewhere.has(session) && (session.path === currentPath || pinnedSet.has(session.path));
+    const statusOf = (session: OmpSessionSummary) => statusOn(session, elsewhere.get(session), awaiting);
+    const beside = project === null ? chatsBeside(sessions, !searching && nextCursor !== null, elsewhere) : [];
+    const base = [...sessions, ...beside]
       .sort((a, b) => activeTime(b) - activeTime(a))
       .filter(
         (session) =>
           (!searching || matchesQuery(session, trimmedQuery)) &&
-          (!isUnsentChat(session) ||
-            session.path === currentPath ||
-            pinnedSet.has(session.path) ||
-            sessionStatus(session, awaiting) !== "idle"),
+          (!isUnsentChat(session) || isKept(session) || statusOf(session) !== "idle"),
       );
-    if (searching || project !== null || hasMoreLoaded) return base;
+    if (searching || project !== null || hasMoreLoaded || beside.length > 0) return base;
     return base.filter(
       (session, index) =>
         index < RECENT_LIMIT ||
-        session.path === currentPath ||
-        pinnedSet.has(session.path) ||
-        sessionStatus(session, awaiting) === "needs-you" ||
-        sessionStatus(session, awaiting) === "working",
+        isKept(session) ||
+        statusOf(session) === "needs-you" ||
+        statusOf(session) === "working",
     );
-  }, [sessions, searching, trimmedQuery, currentPath, pinnedSet, awaiting, project, hasMoreLoaded]);
+  }, [sessions, elsewhere, searching, trimmedQuery, currentPath, pinnedSet, awaiting, project, hasMoreLoaded, nextCursor]);
 
   const dupTitles = useMemo(() => duplicateTitles(sessions), [sessions]);
 
@@ -505,10 +519,11 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     const pinned: OmpSessionSummary[] = [];
     const recent: OmpSessionSummary[] = [];
     for (const session of shown) {
-      const status = sessionStatus(session, awaiting);
+      const computer = elsewhere.get(session);
+      const status = statusOn(session, computer, awaiting);
       if (status === "needs-you") needs.push(session);
       else if (status === "working") working.push(session);
-      else if (pinnedSet.has(session.path)) pinned.push(session);
+      else if (!computer && pinnedSet.has(session.path)) pinned.push(session);
       else recent.push(session);
     }
     return [
@@ -517,7 +532,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
       { label: "Pinned", sessions: pinned },
       { label: project ? projectName(project) : "Recent", sessions: recent },
     ].filter((section) => section.sessions.length > 0);
-  }, [searching, shown, awaiting, pinnedSet, project]);
+  }, [searching, shown, elsewhere, awaiting, pinnedSet, project]);
 
   const messageRows = useMemo((): MessageHitRow[] => {
     if (!searching || !transcript || transcript.q !== activeQuery || transcript.project !== project) return [];
@@ -573,15 +588,29 @@ export const SessionSwitcher = memo(function SessionSwitcher({
   // unchanged rows during search typing and live 5s roster polls.
   const openContextRef = useRef({ sessions, awaiting, onSwitch });
   openContextRef.current = { sessions, awaiting, onSwitch };
-  const handleOpenRow = useCallback((path: string) => {
+  // "url path" of the other computer's chat that the app is on its way to.
+  const [opening, setOpening] = useState<string | null>(null);
+  const changeMachine = useMachineSwitch();
+  const handleOpenRow = useCallback((session: OmpSessionSummary, computer?: OtherComputer) => {
     const { sessions: list, awaiting: wait, onSwitch: open } = openContextRef.current;
-    const hit = list.find((s) => s.path === path);
-    if (hit && sessionStatus(hit, wait) === "needs-you" && hit.pendingAsk) {
+    if (computer) {
+      const bridge = getOmpLocal();
+      if (!bridge) return;
+      track("open.elsewhere");
+      setOpening(rowKey(session, computer));
+      changeMachine(() => openChatOnComputer(bridge, computer.url, session.path), (refusal) => {
+        setOpening(null);
+        showToast(refusal, "error");
+      });
+      return;
+    }
+    const hit = list.find((s) => s.path === session.path);
+    if (hit && statusOn(hit, undefined, wait) === "needs-you" && hit.pendingAsk) {
       setAnswerSession(hit);
       return;
     }
-    open(path);
-  }, []);
+    open(session.path);
+  }, [changeMachine]);
   useEffect(() => {
     if (!active) {
       setActionTarget(null);
@@ -684,7 +713,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
         <NoticeRoom below={`calc(env(safe-area-inset-top) + ${searchOpen || project !== null ? 4.5 : 2.75}rem)`} />
         {!searchOpen && project === null ? (
           <nav aria-label="Shortcuts" className="flex flex-col">
-            <DrawerComputerRow className={computerRow} />
+            <DrawerComputerRow className={computerRow} note={missingNote(others)} />
             {director && (
               <button
                 type="button"
@@ -854,20 +883,26 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                     <h3 className={heading}>{displayLabel}</h3>
                   )}
                   {open
-                    ? section.sessions.map((session) => (
-                        <DrawerSessionRow
-                          key={session.path}
-                          session={session}
-                          awaiting={awaiting}
-                          selected={session.path === currentPath}
-                          pinned={section.label !== "Pinned" && pinnedSet.has(session.path)}
-                          ambiguousTitle={dupTitles.has(sessionTitle(session))}
-                          highlight={searching ? trimmedQuery : undefined}
-                          raised={actionTarget?.session.path === session.path}
-                          onOpen={handleOpenRow}
-                          onActions={openActions}
-                        />
-                      ))
+                    ? section.sessions.map((session) => {
+                        const computer = elsewhere.get(session);
+                        const key = rowKey(session, computer);
+                        return (
+                          <DrawerSessionRow
+                            key={key}
+                            session={session}
+                            awaiting={awaiting}
+                            selected={!computer && session.path === currentPath}
+                            pinned={!computer && section.label !== "Pinned" && pinnedSet.has(session.path)}
+                            ambiguousTitle={!computer && dupTitles.has(sessionTitle(session))}
+                            highlight={searching ? trimmedQuery : undefined}
+                            raised={!computer && actionTarget?.session.path === session.path}
+                            elsewhere={computer}
+                            opening={computer !== undefined && opening === key}
+                            onOpen={handleOpenRow}
+                            onActions={openActions}
+                          />
+                        );
+                      })
                     : null}
                 </section>
               );
