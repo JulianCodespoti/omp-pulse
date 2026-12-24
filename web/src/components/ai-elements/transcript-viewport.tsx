@@ -1044,7 +1044,10 @@ class ViewportEngine {
       // Blank room fills before the view moves on. Closing it would pull the conversation down. What a short chat leaves of the
       // screen is none: kept free while older rows came in above, it passed for text, and the chat was shown half empty.
       // A pixel down is the top too (`highest`).
-      return this.left < -1 && this.top >= 2 ? Math.max(bottom, still) : bottom;
+      // Nor is it opened to be closed again: the thought before folds as the agent begins the next, the end was up to 480 px
+      // higher, and what they were reading went down by that and back up with each line of the new one. It grows into the room.
+      const makesRoom = this.streaming === true && still > bottom;
+      return (this.left < -1 || makesRoom) && this.top >= 2 ? Math.max(bottom, still) : bottom;
     }
     // With nothing left of what was on the screen, not even a finger holds the view past the end.
     if (!anchor || (asked && !asked.room)) return Math.min(rest, Math.max(anchor ? still : 0, bottom));
