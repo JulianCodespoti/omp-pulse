@@ -320,6 +320,8 @@ class ViewportEngine {
   private travelling = false;
   /** `undefined` = unspecified (growth glides); `false` = idle, so growth is a late image or an older page and never glides. */
   streaming: boolean | undefined = undefined;
+  /** An agent is at work: words are coming in, or a command runs between two steps. */
+  working = false;
   earlier = false;
 
   // What the last frame left behind.
@@ -1046,7 +1048,7 @@ class ViewportEngine {
       // A pixel down is the top too (`highest`).
       // Nor is it opened to be closed again: the thought before folds as the agent begins the next, the end was up to 480 px
       // higher, and what they were reading went down by that and back up with each line of the new one. It grows into the room.
-      const makesRoom = this.streaming === true && still > bottom;
+      const makesRoom = this.working && still > bottom;
       return (this.left < -1 || makesRoom) && this.top >= 2 ? Math.max(bottom, still) : bottom;
     }
     // With nothing left of what was on the screen, not even a finger holds the view past the end.
@@ -1360,14 +1362,17 @@ const ViewportContext = createContext<TranscriptViewport | null>(null);
 export type TranscriptViewportRootProps = ComponentProps<"div"> & {
   /** Whether a live assistant turn is currently streaming tokens (`false` pins non-streaming layout shifts in 0 frames). */
   streaming?: boolean;
+  /** An agent is at work in this chat. What gets shorter meanwhile leaves its room to what comes next. */
+  working?: boolean;
   /** Whether older messages are still to come in above the first one. */
   earlier?: boolean;
 };
 
 /** The transcript's root: owns the viewport and provides it to everything inside. */
-export function TranscriptViewportRoot({ children, onClickCapture, onTouchStartCapture, streaming, earlier = false, ...props }: TranscriptViewportRootProps) {
+export function TranscriptViewportRoot({ children, onClickCapture, onTouchStartCapture, streaming, working = false, earlier = false, ...props }: TranscriptViewportRootProps) {
   const [engine] = useState(() => new ViewportEngine());
   engine.streaming = streaming;
+  engine.working = working;
   engine.earlier = earlier;
   const snapshot = useSyncExternalStore(engine.subscribe, engine.getSnapshot, engine.getSnapshot);
   const viewport = useMemo<TranscriptViewport>(
