@@ -38,8 +38,6 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use tracing::warn;
 
-use super::alerts::KIND_AGENT_END;
-
 #[cfg(test)]
 mod tests;
 
@@ -83,11 +81,6 @@ struct Record {
     /// Some browser may not have been sent the alert yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     unsent: bool,
-    /// A finished turn nobody has checked, the latest of its chat. Reading it is
-    /// not checking it: the reply says what was done, and the work itself may
-    /// still be wrong.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    to_check: bool,
     /// When it was recorded, or told if that came later (epoch ms). A file from
     /// before this was kept has none, which makes the record old.
     #[serde(default)]
@@ -123,7 +116,6 @@ impl Record {
             object.insert("notificationId".into(), json!(self.id));
             object.insert("read".into(), json!(self.read));
             object.insert("dismissed".into(), json!(self.dismissed));
-            object.insert("toCheck".into(), json!(self.to_check));
         }
         view
     }
@@ -171,8 +163,6 @@ pub struct Event {
 pub enum AckState {
     Read,
     Dismissed,
-    /// The work of a finished turn was approved.
-    Checked,
 }
 
 impl AckState {
@@ -180,7 +170,6 @@ impl AckState {
         match raw {
             "read" => Some(Self::Read),
             "dismissed" => Some(Self::Dismissed),
-            "checked" => Some(Self::Checked),
             _ => None,
         }
     }
@@ -412,7 +401,6 @@ impl Inbox {
                     quiet,
                     held_back: quiet,
                     unsent: true,
-                    to_check: payload["kind"] == KIND_AGENT_END,
                     at: now_millis(),
                     earlier: Vec::new(),
                     payload,
@@ -427,19 +415,9 @@ impl Inbox {
                     },
                     id: record.id.clone(),
                 };
-                if record.to_check {
-                    // This turn went on from the one before, so checking it checks both.
-                    let session = &record.payload["sessionPath"];
-                    for earlier in &mut next.records {
-                        earlier.to_check &= earlier.payload["sessionPath"] != *session;
-                    }
-                }
                 next.records.push_back(record);
                 while next.records.len() > INBOX_CAPACITY {
-                    // Work still to be checked outlives notifications that are only history:
-                    // on a busy day a chat finished in the morning was forgotten by the evening.
-                    let settled = next.records.iter().position(|r| !r.to_check);
-                    if let Some(evicted) = next.records.remove(settled.unwrap_or(0)) {
+                    if let Some(evicted) = next.records.pop_front() {
                         next.floor = next.floor.max(evicted.updated);
                     }
                 }
@@ -516,40 +494,6 @@ impl Inbox {
         .await
     }
 
-    /// Nothing the agent has finished in `session` so far needs checking. Its
-    /// notification stays as it is: it may not have been told yet, and an agent
-    /// in a loop goes on by itself at once. Without `tell`, clients hear with
-    /// the next change, which is on its way: each one is a request from every
-    /// phone that is on.
-    pub async fn settle(self: &Arc<Self>, session: &str, tell: bool) -> Result<(), String> {
-        let session = session.to_string();
-        self.commit(
-            move |next| {
-                let mut events = Vec::new();
-                let mut settled = false;
-                for record in &mut next.records {
-                    if !record.to_check || record.payload["sessionPath"] != session {
-                        continue;
-                    }
-                    settled = true;
-                    record.to_check = false;
-                    if tell {
-                        next.rev += 1;
-                        record.updated = next.rev;
-                        events.push(Event {
-                            rev: next.rev,
-                            kind: EventKind::State,
-                            id: record.id.clone(),
-                        });
-                    }
-                }
-                Ok(((), settled.then_some(events)))
-            },
-            std::convert::identity,
-        )
-        .await
-    }
-
     /// The ids of what was recorded quietly and never decided, because the
     /// daemon was killed first, and how long ago that was.
     pub fn held_back(&self) -> Vec<(String, Duration)> {
@@ -578,17 +522,7 @@ impl Inbox {
             .collect()
     }
 
-    /// The sessions whose finished turn is one of `ids` and not checked.
-    pub fn to_check(&self, ids: &[String]) -> Vec<String> {
-        let state = self.lock();
-        let open = |r: &&Record| r.to_check && ids.contains(&r.id);
-        let records = state.records.iter().filter(open);
-        records
-            .filter_map(|r| r.payload["sessionPath"].as_str().map(str::to_owned))
-            .collect()
-    }
-
-    /// Mark exact notification ids read, dismissed or checked. Unknown ids (never
+    /// Mark exact notification ids read or dismissed. Unknown ids (never
     /// existed, or evicted) are ignored and already-set flags are untouched,
     /// so the call is idempotent and a repeat creates no revision. Either the
     /// whole change is durable or none of it applies.
@@ -610,24 +544,19 @@ impl Inbox {
                     let Some(index) = next.records.iter().position(|r| &r.id == id) else {
                         continue;
                     };
-                    let Record {
-                        read,
-                        dismissed,
-                        to_check,
-                        ..
-                    } = next.records[index];
+                    let (read, dismissed) =
+                        (next.records[index].read, next.records[index].dismissed);
                     let after = match to {
-                        AckState::Read => (true, dismissed, to_check),
-                        AckState::Dismissed => (true, true, to_check),
-                        AckState::Checked => (true, dismissed, false),
+                        AckState::Read => (true, dismissed),
+                        AckState::Dismissed => (true, true),
                     };
-                    if (read, dismissed, to_check) == after {
+                    if (read, dismissed) == after {
                         continue;
                     }
                     next.rev += 1;
                     let rev = next.rev;
                     let record = &mut next.records[index];
-                    (record.read, record.dismissed, record.to_check) = after;
+                    (record.read, record.dismissed) = after;
                     record.updated = rev;
                     events.push(Event {
                         rev,
@@ -706,15 +635,10 @@ impl Inbox {
 }
 
 fn snapshot_of(state: &State) -> Value {
-    let listed = state.records.iter().map(|record| {
-        let mut view = record.view(&state.daemon_id);
-        view["at"] = json!(record.at);
-        view
-    });
     json!({
         "daemonId": state.daemon_id,
         "cursor": cursor_for(&state.daemon_id, state.rev),
-        "notifications": listed.collect::<Vec<_>>(),
+        "notifications": state.records.iter().map(|r| r.view(&state.daemon_id)).collect::<Vec<_>>(),
     })
 }
 

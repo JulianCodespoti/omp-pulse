@@ -585,14 +585,6 @@ export class DaemonApi {
     return Array.isArray(data.sessions) ? data.sessions as OmpSessionSummary[] : [];
   }
 
-  /** One page of a chat's entries, the newest or the ones before `before` (GET /api/history). `before` in the answer: null at the start of the chat. */
-  async historyPage(sessionPath: string, before?: number, signal?: AbortSignal): Promise<{ entries: OmpEntry[]; before: number | null }> {
-    const params = new URLSearchParams({ session: sessionPath, limit: "200" });
-    if (before !== undefined) params.set("before", String(before));
-    const page = await this.fetchJson<{ entries?: OmpEntry[]; nextBefore?: unknown }>(`/api/history?${params}`, { signal });
-    return { entries: page.entries ?? [], before: typeof page.nextBefore === "number" ? page.nextBefore : null };
-  }
-
   /**
    * The full text of the user message whose JSONL line starts at `offset`
    * (a search hit's anchor; `/api/search` cuts lines at 200 characters).

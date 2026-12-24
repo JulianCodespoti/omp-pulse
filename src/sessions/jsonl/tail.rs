@@ -210,64 +210,6 @@ pub(super) fn newest_turn(path: &Path) -> Option<(String, f64)> {
     Some((visible_entry_id(&entry)?, entry_time_ms(&entry)?))
 }
 
-/// Whether the newest turn left something to check besides its reply: it changed
-/// a file, handed work to another agent, or names a file somebody opens rather
-/// than reads as code.
-pub fn newest_turn_made_something(path: &Path) -> bool {
-    let mut made = false;
-    let stopped = newest_matching(path, |entry| {
-        if role(entry) == Some("user") || is_prompt_type(entry.get("customType")) {
-            return true;
-        }
-        made = role(entry) == Some("assistant") && makes_something(entry);
-        made
-    });
-    // Its start is further back than was read. A turn that long has done
-    // something, and one line too many on a list beats a missing one.
-    made || stopped.is_none()
-}
-
-fn makes_something(entry: &serde_json::Map<String, Value>) -> bool {
-    const MAKERS: &[&str] = &[
-        "write",
-        "edit",
-        "ast_edit",
-        "apply_patch",
-        "generate_image",
-        "task",
-    ];
-    const RESULTS: &[&str] = &[
-        ".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".xlsx", ".docx", ".pptx",
-        ".csv", ".stl", ".mp4", ".webm", ".mp3", ".wav", ".zip",
-    ];
-    let blocks = entry.get("message").and_then(|m| m.get("content"));
-    blocks
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .any(|block| match block["type"].as_str() {
-            Some("toolCall") => block["name"].as_str().is_some_and(|name| {
-                let name = name.rsplit(['.', ':', '/']).next().unwrap_or(name);
-                MAKERS.contains(&name)
-            }),
-            Some("text") => block["text"].as_str().is_some_and(|text| {
-                text.split(|c: char| {
-                    c.is_whitespace() || matches!(c, '`' | '(' | ')' | '"' | '<' | '>')
-                })
-                .map(|word| {
-                    word.trim_end_matches(['.', ',', ':', ';', '*'])
-                        .to_ascii_lowercase()
-                })
-                .any(|word| {
-                    RESULTS
-                        .iter()
-                        .any(|end| word.len() > end.len() && word.ends_with(end))
-                })
-            }),
-            _ => false,
-        })
-}
-
 /// Id of the newest message a person sent.
 pub(super) fn newest_request(path: &Path) -> Option<String> {
     let entry = newest_matching(path, |entry| role(entry) == Some("user"))?;
@@ -671,46 +613,6 @@ fn truncate_snippet(s: &str) -> String {
 mod tests {
     use super::*;
     use crate::sessions::jsonl::tests::scratch;
-
-    #[test]
-    fn a_turn_made_something_when_it_changed_a_file_or_names_a_result() {
-        let user = r#"{"type":"message","message":{"role":"user","content":"go"}}"#;
-        let says = |text: &str| {
-            let content = serde_json::json!([{"type": "text", "text": text}]);
-            serde_json::json!({"type": "message", "message": {"role": "assistant", "content": content}}).to_string()
-        };
-        let calls = |name: &str| {
-            let content =
-                serde_json::json!([{"type": "toolCall", "id": "1", "name": name, "arguments": {}}]);
-            serde_json::json!({"type": "message", "message": {"role": "assistant", "content": content}}).to_string()
-        };
-        let made = |entries: &[String]| {
-            let lines = std::iter::once(user.to_string()).chain(entries.iter().cloned());
-            let text: String = lines.map(|line| line + "\n").collect();
-            newest_turn_made_something(&scratch("turn-made", &text))
-        };
-        assert!(!made(&[
-            calls("bash"),
-            calls("read"),
-            says("Yes, `main` is pushed.")
-        ]));
-        assert!(made(&[calls("edit"), says("Done.")]));
-        assert!(made(&[
-            calls("bash"),
-            says("The chart is in `out/Chart.PNG`.")
-        ]));
-        assert!(
-            !made(&[says("Pictures end in .png.")]),
-            "an ending is no file"
-        );
-        // Only the newest turn counts.
-        assert!(!made(&[
-            calls("write"),
-            says("Done."),
-            user.to_string(),
-            says("You are welcome.")
-        ]));
-    }
 
     #[test]
     fn pending_ask_finds_unanswered_ask() {

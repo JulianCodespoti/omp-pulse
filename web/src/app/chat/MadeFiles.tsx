@@ -3,6 +3,7 @@ import { memo, useEffect, useMemo, useRef, useState, type RefObject } from "reac
 
 import { usePageOpener } from "@/app/parts/SessionResources";
 import { formatBytes } from "@/app/tools/format";
+import { mayMakeFiles } from "@/domain/checks";
 import { fileExtension, type FileKind } from "@/domain/file-kind";
 import { madeFileCandidates, madeFiles, type MadeFile } from "@/domain/made-files";
 import { slotOf, type UiMessage } from "@/domain/messages";
@@ -12,7 +13,6 @@ import { readPairingToken } from "@/platform/browser-storage";
 import { readFileInfo } from "@/runtime/file-info";
 import { fetchRawFile } from "@/runtime/raw-file";
 import { DaemonApi } from "@/runtime/rpc-client";
-import { makingCalls } from "./find-made-files";
 import { isFresh, madeBefore, madeKey, noteMade } from "./made-files-known";
 import { useAnswer, useHeld } from "./under-reply";
 
@@ -20,6 +20,12 @@ import { useAnswer, useHeld } from "./under-reply";
 const ROWS = 4;
 /** A full picture stands in for a thumbnail, so only one a phone would load anyway. */
 const THUMBNAIL_BYTES = 3 * 1024 * 1024;
+/** `MAX_CALLS` in src/server/http/files/changed.rs. The last of a long turn are the likeliest to have made its results. */
+const MAX_CALLS = 200;
+
+/** The calls of `turn` that could have made a file no one names. */
+const makingCalls = (turn: readonly UiMessage[]): string[] =>
+  turn.flatMap(({ parts }) => parts.flatMap((part) => part.kind === "tool" && mayMakeFiles(part) ? part.callId : [])).slice(-MAX_CALLS);
 
 const ICONS: Partial<Record<FileKind, LucideIcon>> = {
   image: ImageIcon, svg: ImageIcon, pdf: FileTextIcon, markdown: FileTextIcon, word: FileTextIcon,

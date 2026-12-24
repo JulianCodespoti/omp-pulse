@@ -633,10 +633,7 @@ async fn notify_records_one_notification_that_every_transport_shares() {
         .expect("the stream delivers it")
         .expect("stream open");
     assert_eq!(delivery.event, "notify");
-    // A list says when, too; an alert is always now.
-    let mut listed = retained[0].clone();
-    assert!(listed.as_object_mut().unwrap().remove("at").is_some());
-    assert_eq!(delivery.data, listed);
+    assert_eq!(delivery.data, retained[0]);
     let nothing_else = tokio::time::timeout(Duration::from_millis(100), live.next()).await;
     assert!(
         nothing_else.is_err(),
