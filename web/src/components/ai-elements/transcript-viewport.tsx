@@ -881,7 +881,7 @@ class ViewportEngine {
 
     // At rest where the reader had asked for it, it is as still as any other.
     if (anchor?.asked && Math.abs(anchor.offset - anchor.goal) >= 1) meant = true;
-    const target = this.destination(still, end, height);
+    const target = this.destination(still, end, height, now);
     const distance = target - still;
     const next = first || turned || !this.glides(distance, now) ? target : this.due ? still + this.step(distance, height) : still;
     const arrived = Math.abs(target - next) < 0.5;
@@ -1026,7 +1026,7 @@ class ViewportEngine {
   }
 
   /** Where the view should be, given where it would be if it stayed. */
-  private destination(still: number, end: number, height: number): number {
+  private destination(still: number, end: number, height: number, now: number): number {
     const { anchor } = this;
     const bottom = Math.max(this.highest, end - height);
     if (Math.abs(end - height - still - this.left) >= 1) this.resting = false;
@@ -1048,7 +1048,8 @@ class ViewportEngine {
       // A pixel down is the top too (`highest`).
       // Nor is it opened to be closed again: the thought before folds as the agent begins the next, the end was up to 480 px
       // higher, and what they were reading went down by that and back up with each line of the new one. It grows into the room.
-      const makesRoom = this.working && still > bottom;
+      // Not as the chat opens: a page that is shorter than the saved copy was is no thought that folded.
+      const makesRoom = this.working && still > bottom && !this.unseen && now >= this.openUntil;
       return (this.left < -1 || makesRoom) && this.top >= 2 ? Math.max(bottom, still) : bottom;
     }
     // With nothing left of what was on the screen, not even a finger holds the view past the end.
