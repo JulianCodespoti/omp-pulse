@@ -306,6 +306,23 @@ try {
       old.readyState === FakeWebSocket.CLOSED && FakeWebSocket.all.at(-1) !== old);
     controller.dispose();
   }
+  // The bug: the page said that it was shown on the socket it closed in the same moment. The daemon got the chat's news
+  // ready on it, and ordered a fetch, for nobody: 36 orders in one afternoon.
+  for (const [away, kept] of [[1_000, true], [60_000, false]]) {
+    const chat = await openChat({ running: false });
+    chat.ws.sent.length = 0;
+    document.visibilityState = "hidden";
+    document.dispatchEvent({ type: "visibilitychange" });
+    const now = Date.now;
+    Date.now = () => now() + away;
+    document.visibilityState = "visible";
+    document.dispatchEvent({ type: "visibilitychange" });
+    Date.now = now;
+    const said = chat.ws.sent.map((data) => JSON.parse(data)).filter((frame) => frame.type === "visibility").map((frame) => frame.visible);
+    check(`after ${away / 1000} s away the page says it is shown ${kept ? "on the socket it keeps" : "on no socket that it closes"}`,
+      (chat.ws.readyState === FakeWebSocket.OPEN) === kept && said.join() === (kept ? "false,true" : "false"), said.join());
+    chat.controller.dispose();
+  }
   for (const opened of [false, true]) {
     const controller = new OmpSessionController(createOmpStore(), "test-token", "http://daemon.test");
     controller.startSessionsPolling(20);

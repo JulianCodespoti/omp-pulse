@@ -1143,11 +1143,14 @@ is right as soon as the page shows; polls that already refresh on
 - `/ws/sessions` is closed on hide, and nothing polls for the list. Showing the page
   reads the list once and dials again.
 - The visibility frame goes out on every hide and show, and on every socket (re)open
-  while hidden (the daemon counts a new socket as visible).
-  The daemon stops tailing a session file when only hidden viewers remain and sends
-  one resync when the page reports visible again; a resync that meets a hidden page
-  (that one, or a full queue's) is owed to the visible resume, which runs it through
-  the resync path (coalesced with the cooldown, never dropped).
+  while hidden (the daemon counts a new socket as visible). A page that returns decides
+  first whether it keeps its socket: said on one that it is about to replace, the daemon
+  would bring that one up to date for nobody.
+  The daemon stops tailing a session file when only hidden viewers remain, and stops
+  sending the reply as it grows. When the page reports visible again it sends the lines
+  that were saved meanwhile as `entries` and the reply as `live`; where some of that was
+  lost, one resync. A resync that meets a hidden page is owed to the visible resume,
+  which runs it through the resync path (coalesced with the cooldown, never dropped).
 - The Android native outbox pushes `{"event":"outbox-changed"}` instead of being
   listed every second ([delivery](delivery.md#the-android-native-outbox)); the page
   lists again only while visible. Until a bridge reply carries `changeEvents` (an

@@ -111,7 +111,7 @@ fn pending_wait_cancellation_keeps_handle_for_later_poll() {
     let registry = Registry::new();
     let owner = owner(&registry, &slots);
     {
-        let mut wait = Box::pin(poll_fn(|cx| owner.poll_reap(cx, Process::poll)));
+        let mut wait = std::pin::pin!(poll_fn(|cx| owner.poll_reap(cx, Process::poll)));
         assert!(
             wait.as_mut()
                 .poll(&mut Context::from_waker(Waker::noop()))

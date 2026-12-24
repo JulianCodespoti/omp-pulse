@@ -20,10 +20,16 @@
 //!   is always valid, so every fallback is safe by construction.
 //! * **Hidden audiences** (battery): the web app keeps its socket open while
 //!   the phone is locked or the app is backgrounded, so the watcher's tail
-//!   and 250 ms stat loop stayed hot for a pocketed phone. [`WsHub::has_audience`]
-//!   counts only VISIBLE clients with headroom; a hidden client whose tail
-//!   was skipped is owed one resync order, delivered when it reports visible,
-//!   and the hub wakes the parked watcher whenever an audience can appear.
+//!   and 250 ms stat loop stayed hot for a pocketed phone, and the reply being
+//!   written streamed into a page nobody saw. [`WsHub::has_audience`] counts
+//!   only VISIBLE clients with headroom, and a hidden client is not sent what a
+//!   later frame says again. Shown again, it is brought what it was not sent
+//!   over the same socket ([`Outgoing::Tail`], [`Outgoing::Live`]). The hub
+//!   wakes the parked watcher whenever an audience can appear.
+//! * **Orders on top of orders**: a client that lost frames is ordered to fetch
+//!   again once, and is told nothing more until it has read everything sent
+//!   before ([`Outgoing::Ask`]). One phone was given 165 orders in two minutes,
+//!   each drained into a socket that nobody was reading.
 //!
 //! All hub methods are synchronous and lock-scoped; the only `.await` in the
 //! module is [`ClientRx::recv`], which touches nothing but the client's own
@@ -71,6 +77,25 @@ pub enum Collapse {
     /// at the same anchor is the same unterminated line grown further, and the
     /// client keeps only the latest text per offset. Never a delta chain.
     Partial(u64),
+}
+
+impl Collapse {
+    /// Whether the next frame of its chain, or the live cut, says all of this
+    /// again. A roster does not count: the last one may stay the last.
+    fn is_said_again(&self) -> bool {
+        matches!(self, Collapse::Update(_) | Collapse::Partial(_))
+    }
+}
+
+/// Entries of a chat's file as its clients are sent them, and the bytes that
+/// they are.
+pub fn entries_frame(from: u64, to: u64, entries: Vec<serde_json::Value>) -> Arc<str> {
+    // `Value::Array` moves the batch into the frame; `json!(entries)` deep-cloned
+    // every entry (tool outputs included) just to print it.
+    let entries = serde_json::Value::Array(entries);
+    Arc::from(format!(
+        r#"{{"type":"entries","from":{from},"to":{to},"entries":{entries}}}"#
+    ))
 }
 
 /// What a `lean` client (data saver) is sent for a frame, when that differs
@@ -192,6 +217,21 @@ pub struct ClientCaps {
     pub lean: bool,
 }
 
+/// What a client's socket does next.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outgoing {
+    /// Send this frame.
+    Frame(Arc<str>),
+    /// Ask whether the client reads, and report it with [`ClientRx::answered`].
+    /// A socket takes frames long after its phone has stopped reading them.
+    Ask,
+    /// Send what the chat's file holds from this offset on: the watcher passed
+    /// it by while nobody was looking.
+    Tail(u64),
+    /// Send the reply being written and the tools running, if there are any.
+    Live,
+}
+
 /// One pending frame plus whether a newer frame ever superseded it. `collapsed`
 /// entries MUST be delivered as full text — the delta's base frame was
 /// replaced before it was ever delivered (see [`resolve`]).
@@ -212,6 +252,17 @@ struct PushOutcome {
     len: usize,
 }
 
+/// Whether a client that lost frames has shown that it reads again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Proof {
+    /// It has not fallen behind.
+    NotNeeded,
+    /// It is to be asked.
+    Due,
+    /// It was, and has not answered.
+    Asked,
+}
+
 /// The entries and their EXACT canonical-byte total, owned by ONE mutex.
 ///
 /// The total IS the queue's memory bound (`budget`) and every frame can be
@@ -230,8 +281,25 @@ struct QueueState {
     bytes: usize,
     /// Frames were thrown away that no later one was sure to say again: the
     /// newest state of the reply being written, or of a running tool. See
-    /// [`ClientRx::take_owed_live`].
+    /// [`Outgoing::Live`].
     owes_live: bool,
+    /// A resync order is among `entries`.
+    ///
+    /// INVARIANT: there is never a second one. The phone fetches when it reads
+    /// the order, so one that has not gone out yet covers everything dropped
+    /// until it does.
+    ordered: bool,
+    /// While this is needed, `entries` is that order alone and every frame is
+    /// dropped: it goes out once the client has read all that was sent before.
+    proof: Proof,
+    /// The page reported itself hidden (backgrounded app, locked phone).
+    hidden: bool,
+    /// Frames that only the socket tells were thrown away while the page was
+    /// hidden. It is ordered to fetch when it is shown, not before: nobody is
+    /// looking, and a page that comes back over a new socket never needs it.
+    missed: bool,
+    /// The first offset of the chat's file that was passed by for this client.
+    skipped_from: Option<u64>,
 }
 
 impl QueueState {
@@ -266,29 +334,40 @@ impl QueueState {
         entry.collapsed = true;
     }
 
-    /// Drop the entry at `pos` and return it.
-    fn remove_at(&mut self, pos: usize) -> Queued {
+    /// Drop the entry at `pos`.
+    fn remove_at(&mut self, pos: usize) {
         self.owes_live = true;
         let entry = self.entries.remove(pos).expect("pos is in range");
         self.bytes -= entry.frame.text.len();
-        entry
     }
 
     fn pop_front(&mut self) -> Option<Queued> {
         let entry = self.entries.pop_front()?;
         self.bytes -= entry.frame.text.len();
+        if entry.frame.seq == 0 {
+            self.ordered = false;
+        }
         Some(entry)
     }
 
-    /// Discard every pending frame and leave exactly one (tiny) resync order.
-    fn reset_to(&mut self, frame: Arc<OutFrame>) {
+    /// Discard every pending frame.
+    fn clear(&mut self) {
         self.owes_live = true;
         self.entries.clear();
-        self.bytes = frame.text.len();
-        self.entries.push_back(Queued {
-            frame,
-            collapsed: false,
-        });
+        self.bytes = 0;
+        self.ordered = false;
+    }
+
+    /// Discard every pending frame and leave exactly one (tiny) resync order.
+    /// It covers a skipped tail as well. `false` when an order was waiting
+    /// already, which this one stands for.
+    fn reset_to_order(&mut self, reason: &'static str) -> bool {
+        let is_new = !self.ordered;
+        self.clear();
+        self.push_back(resync_frame(reason));
+        self.ordered = true;
+        self.skipped_from = None;
+        is_new
     }
 
     /// Sum of the queued canonical texts, recomputed from the entries. Test
@@ -314,13 +393,8 @@ struct ClientQueue {
     notify: Notify,
     closed: AtomicBool,
     cap: usize,
-    /// Set when this client is handed a resync order and cleared when it next
-    /// DRAINS a frame. Without it, back-pressure oscillates: overflow clears the
-    /// queue to one resync order, which restores headroom, so the producer
-    /// resumes immediately and overflows again — measured 123 resyncs and the
-    /// full +321 MiB during a 150 MiB append. A client holding an undelivered
-    /// resync order is by definition not consuming.
-    stalled: AtomicBool,
+    /// This client is on the data saver, so it is never sent `Lean::Progress`.
+    lean: bool,
     /// Byte budget across all pending frames, compared against
     /// [`QueueState::bytes`]. The frame COUNT is not a memory bound on its own:
     /// a watcher `entries`/`partial` frame can be megabytes, so a 64-frame
@@ -332,34 +406,50 @@ struct ClientQueue {
 }
 
 impl ClientQueue {
-    fn new(cap: usize, budget: usize) -> Self {
+    fn new(cap: usize, budget: usize, lean: bool) -> Self {
         Self {
             q: Mutex::new(QueueState {
                 entries: VecDeque::with_capacity(cap.min(16)),
                 bytes: 0,
                 owes_live: false,
+                ordered: false,
+                proof: Proof::NotNeeded,
+                hidden: false,
+                missed: false,
+                skipped_from: None,
             }),
             notify: Notify::new(),
             closed: AtomicBool::new(false),
-            stalled: AtomicBool::new(false),
             cap,
+            lean,
             budget,
         }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, QueueState> {
+        self.q.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn is_full(&self, state: &QueueState) -> bool {
+        state.len() >= self.cap || state.bytes >= self.budget
     }
 
     /// Can this queue accept another frame without tripping a ceiling? Used as
     /// back-pressure: a full queue means the client is not draining, so there is
     /// no point producing more for it. Reads the maintained total, so this is
     /// O(1) on the watcher's per-append path.
+    ///
+    /// Never while an order waits. Without that, back-pressure oscillates:
+    /// overflow clears the queue to one order, which restores headroom, so the
+    /// producer resumes immediately and overflows again — measured 123 resyncs
+    /// and the full +321 MiB during a 150 MiB append.
     fn has_headroom(&self) -> bool {
-        if self.stalled.load(Ordering::Relaxed) {
-            return false;
-        }
-        let state = match self.q.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        state.len() < self.cap && state.bytes < self.budget
+        let state = self.state();
+        !state.ordered && !self.is_full(&state)
+    }
+
+    fn is_hidden(&self) -> bool {
+        self.state().hidden
     }
 
     /// Turn a queue sitting AT a ceiling into a stalled one holding a resync
@@ -374,31 +464,40 @@ impl ClientQueue {
     /// ever telling it to refetch. This makes the premise true whenever the
     /// gate closes.
     fn resync_if_full(&self) -> bool {
-        if self.stalled.load(Ordering::Relaxed) {
+        let mut state = self.state();
+        if self.closed.load(Ordering::Relaxed) || state.ordered || !self.is_full(&state) {
             return false;
         }
-        let mut state = match self.q.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        if self.closed.load(Ordering::Relaxed)
-            || (state.len() < self.cap && state.bytes < self.budget)
-        {
-            return false;
-        }
-        state.reset_to(resync_frame("queue full"));
-        self.stalled.store(true, Ordering::Relaxed);
+        state.reset_to_order("queue full");
+        state.proof = Proof::Due;
         self.notify.notify_one();
         true
     }
 
     /// Push one frame. Conflates supersedable frames; never exceeds `cap`.
     fn push(&self, frame: Arc<OutFrame>) -> PushOutcome {
-        let mut state = match self.q.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
+        // WHY before anything is counted: a command's progress was queued for a
+        // phone on the data saver, which is never sent it. Each update was over
+        // the byte budget by itself, so each ordered that phone to fetch again:
+        // 165 orders in two minutes, for frames it would not have been sent.
+        if self.lean && frame.lean == Lean::Progress {
+            metrics::inc("ws_lean_skipped");
+            return PushOutcome::default();
+        }
+        let mut state = self.state();
         if self.closed.load(Ordering::Relaxed) {
+            return PushOutcome::default();
+        }
+        // The order that waits, or the one it gets when it is shown, is read
+        // later than this frame would have been, and covers it.
+        if state.proof != Proof::NotNeeded || state.missed {
+            state.owes_live = true;
+            return PushOutcome::default();
+        }
+        // Nobody sees the reply grow on a hidden page, and `hide` has noted that
+        // it is owed the newest state. What nothing says again still goes out:
+        // the page may come back over another socket, which could not tell it.
+        if state.hidden && frame.collapse.is_said_again() {
             return PushOutcome::default();
         }
         // Replacements can grow just as much as newly queued frames. Both paths
@@ -434,12 +533,21 @@ impl ClientQueue {
             // No safe eviction remains. Signal the gap rather than silently losing
             // lifecycle/agent state or retaining an oversized snapshot. An agent
             // observer must invalidate certainty on resync before recovering.
-            state.reset_to(resync_frame("queue overflow"));
-            self.stalled.store(true, Ordering::Relaxed);
+            // On a hidden page the signal waits until somebody looks at it.
+            if state.hidden && !state.ordered {
+                state.clear();
+                state.missed = true;
+                return PushOutcome {
+                    superseded,
+                    ..PushOutcome::default()
+                };
+            }
+            let resynced = state.reset_to_order("queue overflow");
+            state.proof = Proof::Due;
             self.notify.notify_one();
             return PushOutcome {
                 superseded,
-                resynced: true,
+                resynced,
                 len: 1,
             };
         }
@@ -458,44 +566,83 @@ impl ClientQueue {
         self.notify.notify_waiters();
     }
 
-    /// Recover a skipped tail without throwing away live-only frames that
-    /// were already queued. A pending recovery marker covers the same gap.
-    /// Only a real capacity overflow falls back to the single-marker queue.
-    fn request_resync(&self, reason: &'static str) -> Option<usize> {
-        let mut state = self.q.lock().unwrap_or_else(|p| p.into_inner());
-        if self.closed.load(Ordering::Relaxed)
-            || state.entries.iter().any(|entry| entry.frame.seq == 0)
-        {
-            return None;
+    /// The page is hidden. `false` when it already was.
+    fn hide(&self) -> bool {
+        let mut state = self.state();
+        // From now on the reply grows without it.
+        state.owes_live = true;
+        !std::mem::replace(&mut state.hidden, true)
+    }
+
+    /// The page is shown, and is brought what it was not sent.
+    fn show(&self) -> Shown {
+        let mut state = self.state();
+        if !std::mem::replace(&mut state.hidden, false) {
+            return Shown::default();
+        }
+        let ordered = std::mem::take(&mut state.missed);
+        if ordered {
+            // Without asking first: it has just spoken, so it reads.
+            state.reset_to_order("hidden");
+        }
+        self.notify.notify_one();
+        Shown {
+            changed: true,
+            ordered,
+        }
+    }
+
+    /// The watcher passed the file by from `from` on. A client that is, or will
+    /// be, ordered to fetch reads that with the rest.
+    fn skip_tail(&self, from: u64) {
+        let mut state = self.state();
+        if state.ordered || state.missed {
+            return;
+        }
+        state.skipped_from = Some(state.skipped_from.map_or(from, |first| first.min(from)));
+        self.notify.notify_one();
+    }
+
+    /// Put an order behind the frames that wait. `false` when one waits already.
+    fn order(&self, reason: &'static str) -> bool {
+        let mut state = self.state();
+        if self.closed.load(Ordering::Relaxed) || state.ordered {
+            return false;
         }
         let frame = resync_frame(reason);
         if state.len() >= self.cap || state.bytes.saturating_add(frame.text.len()) > self.budget {
-            state.reset_to(frame);
+            state.reset_to_order(reason);
         } else {
             state.push_back(frame);
+            state.ordered = true;
         }
-        self.stalled.store(true, Ordering::Relaxed);
         self.notify.notify_one();
-        Some(state.len())
+        true
     }
 
     /// Force the queue to a single `resync` order, discarding any stale
     /// pending frames. Used when the router lost broadcast events to
     /// `Lagged` — those events are gone forever, so every client must
     /// refetch history over HTTP (seq 0 clears per-chain delta positions
-    /// in `ClientRx::try_recv`). The frame is tiny so it always fits.
+    /// in `ClientRx::try_next`). The frame is tiny so it always fits.
     fn force_resync(&self, reason: &'static str) {
-        let mut state = match self.q.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
+        let mut state = self.state();
         if self.closed.load(Ordering::Relaxed) {
             return;
         }
-        state.reset_to(resync_frame(reason));
-        self.stalled.store(true, Ordering::Relaxed);
+        state.reset_to_order(reason);
+        state.missed = false;
         self.notify.notify_one();
     }
+}
+
+/// What became of a client whose page was shown.
+#[derive(Default)]
+struct Shown {
+    /// It was hidden until now.
+    changed: bool,
+    /// It was ordered to fetch: frames were lost that only the socket tells.
+    ordered: bool,
 }
 
 /// The one frame that must never be conflated or dropped: it orders the phone
@@ -503,7 +650,7 @@ impl ClientQueue {
 /// that overflowed a bounded queue can always recover.
 ///
 /// `seq` is 0, which `next_seq` never hands out (it increments first), so the
-/// only frames that can carry 0 are resyncs — [`ClientRx::try_recv`] uses that
+/// only frames that can carry 0 are resyncs — [`ClientRx::try_next`] uses that
 /// to reset the client's stream position after a resync.
 fn resync_frame(reason: &'static str) -> Arc<OutFrame> {
     Arc::new(OutFrame {
@@ -540,7 +687,6 @@ fn resolve(entry: &Queued, caps: ClientCaps, chains: &ChainPos) -> Option<Resolv
     };
     if caps.lean {
         match &entry.frame.lean {
-            Lean::Progress => return None,
             Lean::Thinking if !entry.collapsed => return None,
             Lean::Delta(lean) => {
                 if entry
@@ -555,7 +701,8 @@ fn resolve(entry: &Queued, caps: ClientCaps, chains: &ChainPos) -> Option<Resolv
                     });
                 }
             }
-            Lean::Same | Lean::Thinking => {}
+            // Progress never enters a lean client's queue: `ClientQueue::push`.
+            Lean::Same | Lean::Thinking | Lean::Progress => {}
         }
     }
     Some(
@@ -642,13 +789,13 @@ pub struct ClientRx {
 }
 
 impl ClientRx {
-    /// Next frame for THIS client, already resolved: delta when in step, full
-    /// text otherwise. Returns `None` once the client is detached (the hub
-    /// closes the queue and wakes any blocked receiver).
-    pub async fn recv(&mut self) -> Option<Arc<str>> {
+    /// What to do next for THIS client, a frame already resolved: delta when in
+    /// step, full text otherwise. Returns `None` once the client is detached
+    /// (the hub closes the queue and wakes any blocked receiver).
+    pub async fn recv(&mut self) -> Option<Outgoing> {
         loop {
-            if let Some(text) = self.try_recv() {
-                return Some(text);
+            if let Some(next) = self.try_next() {
+                return Some(next);
             }
             if self.queue.closed.load(Ordering::Relaxed) {
                 return None;
@@ -657,27 +804,55 @@ impl ClientRx {
         }
     }
 
-    /// Sync, non-blocking pop: resolve the front entry if one is pending. The
-    /// pop also gives the frame's bytes back to the queue's budget, so a
-    /// draining client regains headroom exactly as fast as it consumes.
-    fn try_recv(&mut self) -> Option<Arc<str>> {
+    /// The client answered [`Outgoing::Ask`]: it has read everything sent to it,
+    /// so the order goes out now, and every frame from here on follows it.
+    pub fn answered(&mut self) {
+        let mut state = self.queue.state();
+        if state.proof == Proof::Asked {
+            state.proof = Proof::NotNeeded;
+        }
+    }
+
+    /// Sync and non-blocking. A pop also gives the frame's bytes back to the
+    /// queue's budget, so a draining client regains headroom exactly as fast as
+    /// it consumes.
+    fn try_next(&mut self) -> Option<Outgoing> {
         loop {
             let (entry, audience_restored) = {
-                let mut state = match self.queue.q.lock() {
-                    Ok(g) => g,
-                    Err(p) => p.into_inner(),
+                let mut state = self.queue.state();
+                match state.proof {
+                    Proof::NotNeeded => {}
+                    Proof::Due => {
+                        state.proof = Proof::Asked;
+                        return Some(Outgoing::Ask);
+                    }
+                    Proof::Asked => return None,
+                }
+                if !state.hidden
+                    && let Some(from) = state.skipped_from.take()
+                {
+                    return Some(Outgoing::Tail(from));
+                }
+                let was_shut = state.ordered || self.queue.is_full(&state);
+                let Some(entry) = state.pop_front() else {
+                    // The queue threw frames away, or the page was hidden, and
+                    // nothing waits any more. History has every finished reply,
+                    // but the one being written is nowhere else, and a model that
+                    // goes quiet to think left the phone without it, or with half
+                    // of it, until it spoke again.
+                    if state.hidden || !self.caps.bundle || !std::mem::take(&mut state.owes_live) {
+                        return None;
+                    }
+                    // Every chain starts over, because the cut may be further on
+                    // than the last base.
+                    self.chains.clear();
+                    return Some(Outgoing::Live);
                 };
-                let was_full = state.len() >= self.queue.cap || state.bytes >= self.queue.budget;
-                let entry = state.pop_front()?;
-                let has_headroom = state.len() < self.queue.cap && state.bytes < self.queue.budget;
-                // Serialize clearing with resync insertion: a later recovery
-                // order must not have its stall erased by this earlier pop.
-                let unstalled = self.queue.stalled.load(Ordering::Relaxed)
-                    && self.queue.stalled.swap(false, Ordering::Relaxed);
-                (entry, unstalled || (was_full && has_headroom))
+                let is_shut = state.ordered || self.queue.is_full(&state);
+                (entry, was_shut && !is_shut)
             };
             // A full queue can drain between the watcher's headroom check and its
-            // resync insertion. Wake on that transition even without a stall marker,
+            // resync insertion. Wake on that transition even without an order,
             // or the watcher can park after the only available wake has passed.
             if audience_restored {
                 fire(&self.audience_wake);
@@ -703,24 +878,8 @@ impl ClientRx {
             } else {
                 self.counters.full_sent.fetch_add(1, Ordering::Relaxed);
             }
-            return Some(resolved.text);
+            return Some(Outgoing::Frame(resolved.text));
         }
-    }
-
-    /// Whether the live cut is due: the queue threw frames away since the last
-    /// one and has run dry. History has every finished reply, but the one being
-    /// written is nowhere else, and a model that goes quiet to think left the
-    /// phone without it, or with half of it, until it spoke again. Every chain
-    /// starts over, because the cut may be further on than the last base.
-    pub fn take_owed_live(&mut self) -> bool {
-        let owed = {
-            let mut state = self.queue.q.lock().unwrap_or_else(|p| p.into_inner());
-            state.entries.is_empty() && std::mem::take(&mut state.owes_live)
-        };
-        if owed {
-            self.chains.clear();
-        }
-        owed
     }
 
     /// The capability bits this client advertised on attach — the socket
@@ -730,13 +889,13 @@ impl ClientRx {
     }
 }
 
-/// Per-client registry entry: session path + bounded queue + caps.
-///
-/// There used to be a fourth `watching` flag here, flipped by the client's
-/// visibilitychange and read by an `agent_end` suppression gate that had been
-/// constant-false for some time: users wanted to be notified whether or not
-/// they were looking at the app, so the gate never suppressed anything and the
-/// flag was write-only. Nothing here decides buzzes now.
+/// Per-client registry entry: session path + bounded queue + caps. The queue
+/// knows whether the page is hidden. The child reaper reads that, so a pocketed
+/// phone with a chat open stops pinning a ~380 MB omp child for the full idle
+/// TTL, and so does the watcher's audience ([`WsHub::has_audience`]), so the
+/// same phone stops keeping the tail and its 250 ms stat loop awake. Never
+/// consulted for notifications: those come from the child/desktop link event
+/// stream.
 type ClientEntry = (String, Arc<ClientQueue>, ClientCaps);
 
 /// State guarded by a single mutex; every method holds it only for the
@@ -754,21 +913,6 @@ struct Inner {
     /// [`resolve`]). Pruned when a session's last client leaves, so
     /// never-revisited sessions cannot leak counters forever.
     seqs: HashMap<String, u64>,
-    /// Clients whose page reported itself hidden (backgrounded app, locked
-    /// phone). The child reaper reads this, so a pocketed phone with a chat
-    /// open stops pinning a ~380 MB omp child for the full idle TTL, and so
-    /// does the watcher's audience ([`WsHub::has_audience`]), so the same
-    /// phone stops keeping the tail and its 250 ms stat loop awake. Hidden
-    /// clients still receive every frame that IS produced (a visible laptop
-    /// on the same session keeps the tail running). Never consulted for
-    /// notifications: those come from the child/desktop link event stream.
-    hidden: HashSet<ClientId>,
-    /// Hidden clients that missed a tail the watcher skipped because nobody
-    /// visible could receive it. Each is owed ONE resync order, delivered
-    /// when it reports visible again ([`WsHub::set_visible`]); until then a
-    /// resync would only make a backgrounded page refetch history nobody is
-    /// looking at.
-    needs_resync: HashSet<ClientId>,
 }
 
 /// Hub-wide delivery counters shared between the hub (push side) and every
@@ -807,8 +951,6 @@ impl WsHub {
                 clients: HashMap::new(),
                 by_session: HashMap::new(),
                 seqs: HashMap::new(),
-                hidden: HashSet::new(),
-                needs_resync: HashSet::new(),
             }),
             next_id: AtomicU64::new(1),
             counters: Arc::new(HubCounters::default()),
@@ -925,7 +1067,11 @@ impl WsHub {
         caps: ClientCaps,
     ) -> (ClientId, ClientRx, Option<checkpoint::Snapshot>) {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let queue = Arc::new(ClientQueue::new(self.queue_cap, self.queue_bytes));
+        let queue = Arc::new(ClientQueue::new(
+            self.queue_cap,
+            self.queue_bytes,
+            caps.lean,
+        ));
         let rx = ClientRx {
             queue: Arc::clone(&queue),
             caps,
@@ -967,8 +1113,6 @@ impl WsHub {
         let mut left = None;
         {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            inner.hidden.remove(&id);
-            inner.needs_resync.remove(&id);
             if let Some((session, queue, _)) = inner.clients.remove(&id) {
                 if let Some(set) = inner.by_session.get_mut(&session) {
                     set.remove(&id);
@@ -1075,7 +1219,7 @@ impl WsHub {
     /// INVARIANT: `broadcast::Lagged` means `n` events are gone forever.
     /// Continuing from the hole would wedge the transcript (the phone would
     /// show a truncated conversation). The only safe recovery is a `resync`
-    /// (seq 0) which `ClientRx::try_recv` uses to clear per-chain delta
+    /// (seq 0) which `ClientRx::try_next` uses to clear per-chain delta
     /// positions — the next delivery per chain is then a full snapshot
     /// (`delta.rs` suffix-replacement keyed by `base_seq` always falls back
     /// to full text when the base is missing, so correctness is structural).
@@ -1107,58 +1251,63 @@ impl WsHub {
             .map_or(0, |ids| ids.len())
     }
 
-    /// Record a client's page visibility. Unknown ids are ignored, so a frame
-    /// racing its own socket's detach cannot leave a stale entry behind.
+    /// Record a client's page visibility. Unknown ids are ignored: a frame can
+    /// race its own socket's detach.
     ///
-    /// Becoming visible is an audience event: a hidden client that missed a
-    /// skipped tail ([`Self::tail_skipped`]) gets its one owed resync order
-    /// now — the same seq-0 frame `resync_if_full` and the router's `Lagged`
-    /// INVARIANT use, so the page refetches history over HTTP — and the
-    /// parked watcher is woken to tail for it again.
+    /// Becoming visible is an audience event: the parked watcher is woken to
+    /// tail for the client again, and its queue brings what it was not sent
+    /// while it was hidden. Only frames that were lost, and that the daemon can
+    /// not say again, cost it an order to fetch history over HTTP.
     pub fn set_visible(&self, id: ClientId, visible: bool) {
-        let (session, owed, changed) = {
-            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(session) = inner.clients.get(&id).map(|(s, _, _)| s.clone()) else {
-                return;
-            };
-            if !visible {
-                let newly_hidden = inner.hidden.insert(id);
-                (session, None, newly_hidden)
-            } else {
-                let shown = inner.hidden.remove(&id);
-                let owed = if inner.needs_resync.remove(&id) {
-                    inner
-                        .clients
-                        .get(&id)
-                        .map(|(_, queue, _)| Arc::clone(queue))
-                } else {
-                    None
-                };
-                (session, owed, shown)
-            }
+        let Some((session, queue)) = self.client(id) else {
+            return;
         };
         // Outside the hub lock, like every other wake.
-        if let Some(len) = owed.and_then(|queue| queue.request_resync("hidden")) {
-            self.note_resync(&session, "shown again");
-            self.counters
-                .queue_peak
-                .fetch_max(len as u64, Ordering::Relaxed);
-        }
-        if changed {
-            if visible {
-                fire(&self.audience_wake);
+        if !visible {
+            if queue.hide() {
+                self.viewers_changed(&session);
             }
+            return;
+        }
+        let shown = queue.show();
+        if shown.ordered {
+            self.note_resync(&session, "shown again");
+            self.counters.queue_peak.fetch_max(1, Ordering::Relaxed);
+        }
+        if shown.changed {
+            fire(&self.audience_wake);
             self.viewers_changed(&session);
         }
     }
 
+    /// What the watcher passed by for this client is too much to send, or cannot
+    /// be read: it fetches history instead.
+    pub(crate) fn order_instead_of_tail(&self, id: ClientId) {
+        let Some((session, queue)) = self.client(id) else {
+            return;
+        };
+        if queue.order("hidden") {
+            self.note_resync(&session, "shown again");
+        }
+    }
+
+    fn client(&self, id: ClientId) -> Option<(String, Arc<ClientQueue>)> {
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let (session, queue, _) = inner.clients.get(&id)?;
+        Some((session.clone(), Arc::clone(queue)))
+    }
+
     /// Clients attached to `session_path` whose page is visible: the child
-    /// reaper's notion of "someone is looking". Tailing uses
-    /// [`Self::has_audience`]; streaming and notifications ignore visibility.
+    /// reaper's notion of "someone is looking", and whether the reply being
+    /// written is encoded at all. Tailing uses [`Self::has_audience`];
+    /// notifications ignore visibility.
     pub fn visible_count(&self, session_path: &str) -> usize {
         let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         inner.by_session.get(session_path).map_or(0, |ids| {
-            ids.iter().filter(|id| !inner.hidden.contains(id)).count()
+            ids.iter()
+                .filter_map(|id| inner.clients.get(id))
+                .filter(|(_, queue, _)| !queue.is_hidden())
+                .count()
         })
     }
 
@@ -1189,8 +1338,8 @@ impl WsHub {
     /// * only hidden clients (locked phone, backgrounded app; the web app
     ///   keeps its socket open there): nobody can see the frames, yet the
     ///   tail and the watcher's 250 ms stat loop kept a pocketed phone awake.
-    ///   They are marked by [`Self::tail_skipped`] and resynced once on
-    ///   [`Self::set_visible`] instead.
+    ///   [`Self::tail_skipped`] notes from where, and they are brought it when
+    ///   they are shown.
     ///
     /// A visible laptop next to a hidden phone keeps the tail running, and
     /// the hidden phone still receives those frames (bounded by its caps).
@@ -1202,8 +1351,8 @@ impl WsHub {
             };
             let visible = ids
                 .iter()
-                .filter(|id| !inner.hidden.contains(id))
-                .filter_map(|id| inner.clients.get(id).map(|(_, queue, _)| queue));
+                .filter_map(|id| inner.clients.get(id).map(|(_, queue, _)| queue))
+                .filter(|queue| !queue.is_hidden());
             if visible.clone().any(|queue| queue.has_headroom()) {
                 return true;
             }
@@ -1221,46 +1370,35 @@ impl WsHub {
         false
     }
 
-    /// The watcher advanced past an undelivered tail. Hidden clients owe one
-    /// recovery on restore; clients now visible need it immediately. Visibility
-    /// may have changed since the audience check, so checking hidden clients
-    /// alone loses a tail when restore races the skip.
-    pub fn tail_skipped(&self, session_path: &str) {
-        let visible: Vec<Arc<ClientQueue>> = {
-            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            let Inner {
-                clients,
-                by_session,
-                hidden,
-                needs_resync,
-                ..
-            } = &mut *inner;
-            let Some(ids) = by_session.get(session_path) else {
-                return;
-            };
-            ids.iter()
-                .filter_map(|id| {
-                    if hidden.contains(id) {
-                        needs_resync.insert(*id);
-                        None
-                    } else {
-                        clients.get(id).map(|(_, queue, _)| Arc::clone(queue))
-                    }
-                })
-                .collect()
-        };
-        for queue in visible {
-            if let Some(len) = queue.request_resync("hidden") {
-                self.note_resync(session_path, "tail skipped");
-                self.counters
-                    .queue_peak
-                    .fetch_max(len as u64, Ordering::Relaxed);
-            }
+    /// The watcher advanced past a tail it did not deliver, which began at
+    /// `from`. A client brings itself up to date from there once it is visible.
+    /// One that already is, because it was shown between the audience check and
+    /// this, does so at once.
+    pub fn tail_skipped(&self, session_path: &str, from: u64) {
+        for queue in self.queues(session_path) {
+            queue.skip_tail(from);
         }
     }
 
-    /// (any, all) under one lock. A legacy receiver always needs the full
-    /// snapshot, so a mixed audience shouldn't pay for a counting pass.
+    /// The chat's file was rewritten, and its clients are told to read it again:
+    /// an offset noted before that means nothing now.
+    pub fn tail_rewritten(&self, session_path: &str) {
+        for queue in self.queues(session_path) {
+            queue.state().skipped_from = None;
+        }
+    }
+
+    /// The queues of everyone in a chat, for work outside the hub lock.
+    fn queues(&self, session_path: &str) -> Vec<Arc<ClientQueue>> {
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let ids = inner.by_session.get(session_path).into_iter().flatten();
+        ids.filter_map(|id| inner.clients.get(id).map(|(_, queue, _)| Arc::clone(queue)))
+            .collect()
+    }
+
+    /// (any, all) of the visible clients, under one lock. A legacy receiver
+    /// always needs the full snapshot, so a mixed audience shouldn't pay for a
+    /// counting pass.
     pub(crate) fn delta_audience(&self, session_path: &str) -> (bool, bool) {
         let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let Some(ids) = inner.by_session.get(session_path) else {
@@ -1269,7 +1407,13 @@ impl WsHub {
         let mut any = false;
         let mut all = true;
         for id in ids {
-            let delta = inner.clients.get(id).is_some_and(|(_, _, caps)| caps.delta);
+            let Some((_, queue, caps)) = inner.clients.get(id) else {
+                continue;
+            };
+            if queue.is_hidden() {
+                continue;
+            }
+            let delta = caps.delta;
             any |= delta;
             all &= delta;
             if any && !all {
@@ -1305,7 +1449,23 @@ impl WsHub {
 }
 
 #[cfg(test)]
-mod tests {
+impl ClientRx {
+    /// The next frame, for a client that reads everything at once. The live cut
+    /// is the hub's to make, so it is passed over.
+    pub(crate) fn try_recv(&mut self) -> Option<Arc<str>> {
+        loop {
+            match self.try_next()? {
+                Outgoing::Frame(text) => return Some(text),
+                Outgoing::Ask => self.answered(),
+                Outgoing::Live => {}
+                Outgoing::Tail(from) => panic!("the file is owed from {from}"),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
     use super::*;
     use crate::types::Config;
 
@@ -1330,7 +1490,7 @@ mod tests {
 
     fn queue(cap: usize) -> (Arc<ClientQueue>, Arc<HubCounters>) {
         (
-            Arc::new(ClientQueue::new(cap, 1 << 20)),
+            Arc::new(ClientQueue::new(cap, 1 << 20, false)),
             Arc::new(HubCounters::default()),
         )
     }
@@ -1470,7 +1630,7 @@ mod tests {
 
     #[test]
     fn agent_snapshot_byte_pressure_signals_resync_instead_of_silent_eviction() {
-        let q = ClientQueue::new(8, 128);
+        let q = ClientQueue::new(8, 128, false);
         q.push(frame(1, &"a".repeat(80), None, Collapse::Agents));
         let out = q.push(frame(2, &"b".repeat(80), None, Collapse::None));
         assert!(out.resynced);
@@ -1501,7 +1661,7 @@ mod tests {
 
     #[test]
     fn growing_agent_snapshot_fits_after_evicting_unrelated_update_by_bytes() {
-        let q = ClientQueue::new(8, 128);
+        let q = ClientQueue::new(8, 128, false);
         q.push(frame(1, &"a".repeat(40), None, Collapse::Agents));
         q.push(update("m1", 2, &"b".repeat(60), None));
         q.push(frame(3, "lifecycle", None, Collapse::None));
@@ -1517,7 +1677,7 @@ mod tests {
 
     #[test]
     fn growing_agent_snapshot_replacement_resyncs_with_exact_byte_accounting() {
-        let q = ClientQueue::new(8, 128);
+        let q = ClientQueue::new(8, 128, false);
         q.push(frame(1, "old agents", None, Collapse::Agents));
         q.push(frame(2, "lifecycle", None, Collapse::None));
         let out = q.push(frame(3, &"a".repeat(129), None, Collapse::Agents));
@@ -1665,6 +1825,18 @@ mod tests {
         })
     }
 
+    /// What the web app says it can take, on a phone without the data saver.
+    const PAGE: ClientCaps = ClientCaps {
+        delta: true,
+        deflate: true,
+        bundle: true,
+        lean: false,
+    };
+
+    fn sent(text: &str) -> Option<Outgoing> {
+        Some(Outgoing::Frame(Arc::from(text)))
+    }
+
     const LEAN_CAPS: ClientCaps = ClientCaps {
         delta: true,
         deflate: false,
@@ -1674,8 +1846,14 @@ mod tests {
 
     #[test]
     fn a_lean_client_is_not_sent_tool_progress_and_keeps_its_chains() {
-        let (q, _) = queue(8);
-        q.push(lean_update("tool:c1", 5, "PROGRESS", None, Lean::Progress));
+        // The bug: progress over the byte budget ordered the client to fetch the
+        // chat again, though it is never sent any.
+        let q = Arc::new(ClientQueue::new(8, 64, true));
+        let progress = "PROGRESS".repeat(64);
+        for seq in 1..=5 {
+            let out = q.push(lean_update("tool:c1", seq, &progress, None, Lean::Progress));
+            assert_eq!(out, PushOutcome::default());
+        }
         q.push(frame(6, "RESULT", None, Collapse::None));
         let mut lean = rx(Arc::clone(&q), LEAN_CAPS, None);
         assert_eq!(&*lean.try_recv().unwrap(), "RESULT");
@@ -1685,11 +1863,7 @@ mod tests {
             "a frame never sent moves no position"
         );
         assert!(lean.try_recv().is_none());
-        assert_eq!(
-            accounted_bytes(&q),
-            (0, 0),
-            "a skipped frame gives its bytes back"
-        );
+        assert_eq!(accounted_bytes(&q), (0, 0));
 
         let (q, _) = queue(8);
         q.push(lean_update("tool:c1", 5, "PROGRESS", None, Lean::Progress));
@@ -1722,7 +1896,7 @@ mod tests {
         let FullText::Deferred(lazy) = &frame.text.full else {
             panic!()
         };
-        let small = ClientQueue::new(8, expected.len() - 1);
+        let small = ClientQueue::new(8, expected.len() - 1, false);
         assert!(small.push(frame.clone()).resynced);
         assert_eq!(frame.text.len(), expected.len());
         let (q, _) = queue(8);
@@ -1851,7 +2025,7 @@ mod tests {
     fn a_queue_exactly_at_cap_gets_a_resync_before_the_gate_closes() {
         // `push` only acts PAST a ceiling, so a draining phone can sit at exactly
         // `cap` with no resync order while the watcher's gate skips the tail.
-        let q = Arc::new(ClientQueue::new(2, 1 << 20));
+        let q = Arc::new(ClientQueue::new(2, 1 << 20, false));
         q.push(frame(1, "lifecycle-1", None, Collapse::None));
         assert!(!q.resync_if_full(), "below the ceiling nothing changes");
         q.push(frame(2, "lifecycle-2", None, Collapse::None));
@@ -1885,7 +2059,7 @@ mod tests {
         // order restores depth and bytes, so without the stall flag the producer
         // resumes instantly and overflows again — 123 resyncs and the full
         // +321 MiB were measured that way during a 150 MiB append.
-        let q = Arc::new(ClientQueue::new(2, 1 << 20));
+        let q = Arc::new(ClientQueue::new(2, 1 << 20, false));
         assert!(q.has_headroom());
         for seq in 1..=4 {
             q.push(frame(seq, "lifecycle", None, Collapse::None));
@@ -1907,7 +2081,7 @@ mod tests {
 
     #[test]
     fn growing_collapsed_frame_resyncs_before_exceeding_budget() {
-        let q = Arc::new(ClientQueue::new(64, 4096));
+        let q = Arc::new(ClientQueue::new(64, 4096, false));
         q.push(update("m1", 1, "small", None));
         q.push(update("m1", 2, &"x".repeat(8192), None));
         let mut r = rx(Arc::clone(&q), ClientCaps::default(), None);
@@ -1921,7 +2095,7 @@ mod tests {
 
     #[test]
     fn oversized_frame_after_collapsible_update_still_resyncs() {
-        let q = Arc::new(ClientQueue::new(64, 4096));
+        let q = Arc::new(ClientQueue::new(64, 4096, false));
         q.push(update("m1", 1, "small", None));
         q.push(frame(2, &"x".repeat(8192), None, Collapse::None));
         let mut r = rx(q, ClientCaps::default(), None);
@@ -1936,7 +2110,7 @@ mod tests {
         // A watcher `entries`/`partial` frame can be megabytes, so a count-only
         // ceiling is not a memory bound. Budget 4 KiB here: a 16 KiB frame must
         // become a resync order, not a queued 16 KiB.
-        let q = Arc::new(ClientQueue::new(64, 4096));
+        let q = Arc::new(ClientQueue::new(64, 4096, false));
         let big: String = "x".repeat(16 * 1024);
         let out = q.push(frame(1, &big, None, Collapse::None));
         assert!(out.resynced, "an oversized frame must trigger resync");
@@ -1952,7 +2126,7 @@ mod tests {
     fn many_medium_frames_stay_inside_the_byte_budget() {
         // Under the count cap but over the byte budget: the queue must still
         // collapse to a resync rather than hold megabytes for one slow phone.
-        let q = Arc::new(ClientQueue::new(64, 8192));
+        let q = Arc::new(ClientQueue::new(64, 8192, false));
         let chunk: String = "y".repeat(2048);
         for seq in 1..=8 {
             q.push(frame(seq, &chunk, None, Collapse::None));
@@ -1972,7 +2146,7 @@ mod tests {
         // stalled client is charged the wrong amount and either outgrows its
         // memory bound or is resynced while nearly empty, so it is checked
         // after each step of a mixed operation sequence.
-        let q = Arc::new(ClientQueue::new(4, 512));
+        let q = Arc::new(ClientQueue::new(4, 512, false));
         let mut r = rx(Arc::clone(&q), ClientCaps::default(), None);
         // Deterministic xorshift: a failing step is reproducible.
         fn xorshift(seed: &mut u64) -> u64 {
@@ -2155,8 +2329,7 @@ mod tests {
         assert_eq!(q.push(update("m2", 3, "c", None)).superseded, 0);
     }
 
-    #[cfg(test)]
-    fn test_config() -> Config {
+    pub(crate) fn test_config() -> Config {
         let tmp = std::env::temp_dir();
         Config {
             // Speech-to-text is off in tests: no interpreter, no model.
@@ -2198,34 +2371,160 @@ mod tests {
     /// phone sat without the reply until it spoke.
     #[test]
     fn what_a_full_queue_threw_away_is_owed_once_it_runs_dry() {
-        let q = Arc::new(ClientQueue::new(2, 1 << 20));
-        let mut rx = rx_on(
-            Arc::clone(&q),
-            ClientCaps::default(),
-            Collapse::Update(Arc::from("m")),
-            None,
-        );
-        q.push(update("m", 1, "half a reply", None));
-        assert_eq!(rx.try_recv().as_deref(), Some("half a reply"));
-        assert!(!rx.take_owed_live(), "nothing was lost");
+        let q = Arc::new(ClientQueue::new(2, 1 << 20, false));
+        let mut rx = rx(Arc::clone(&q), PAGE, None);
+        q.push(update("m1", 1, "half a reply", None));
+        assert_eq!(rx.try_next(), sent("half a reply"));
+        assert_eq!(rx.try_next(), None, "nothing was lost");
 
         q.push(update(
-            "m",
+            "m1",
             2,
             "half a reply and more",
             Some((1, " and more")),
         ));
         q.push(frame(3, "tool", None, Collapse::None));
         q.push(frame(4, "tool", None, Collapse::None));
-        assert!(!rx.take_owed_live(), "the queue has yet to run dry");
-        assert_eq!(rx.try_recv().as_deref(), Some("tool"));
-        assert_eq!(rx.try_recv().as_deref(), Some("tool"));
-        assert!(rx.take_owed_live());
-        assert!(!rx.take_owed_live(), "once");
+        assert_eq!(rx.try_next(), sent("tool"));
+        assert_eq!(rx.try_next(), sent("tool"));
+        assert_eq!(rx.try_next(), Some(Outgoing::Live));
+        assert_eq!(rx.try_next(), None, "once");
 
         // The cut can be further on than the last frame delivered, so no delta may build on that one.
-        q.push(update("m", 5, "whole", Some((1, "tail"))));
-        assert_eq!(rx.try_recv().as_deref(), Some("whole"));
+        q.push(update("m1", 5, "whole", Some((1, "tail"))));
+        assert_eq!(rx.try_next(), sent("whole"));
+    }
+
+    /// The next token of the reply that is being written in `s1`.
+    fn word(hub: &WsHub, n: u64) {
+        let seq = hub.next_seq("s1");
+        hub.broadcast_frame(
+            "s1",
+            OutFrame {
+                seq,
+                text: Arc::<str>::from(format!("reply {n}")).into(),
+                delta: Some((seq - 1, Arc::from(format!("+{n}")))),
+                collapse: Collapse::Update(Arc::from("m1")),
+                lean: Lean::Same,
+            },
+        );
+    }
+
+    fn orders(hub: &WsHub) -> u64 {
+        hub.stats()["resyncs"].as_u64().unwrap()
+    }
+
+    /// A slow link takes a frame now and then while the reply grows. Everything
+    /// it missed is in the newest frame, so it is never told to fetch.
+    #[test]
+    fn a_slow_phone_under_a_streaming_reply_is_ordered_nothing() {
+        let hub = WsHub::new(Arc::new(test_config()));
+        let (_id, mut rx) = hub.attach("s1".into(), PAGE);
+        let mut last = None;
+        for n in 1..=500 {
+            word(&hub, n);
+            if n % 10 == 0 {
+                last = rx.try_next();
+            }
+        }
+        assert_eq!(last, sent("reply 500"));
+        assert_eq!(orders(&hub), 0);
+    }
+
+    /// The bug: an order that reached the socket gave a phone that was asleep a
+    /// clean slate, so its queue overflowed again and it was ordered again, for
+    /// as long as it slept. It is one gap, and it is told of it once.
+    #[test]
+    fn a_phone_that_reads_nothing_is_ordered_once_and_only_when_it_reads_again() {
+        let hub = WsHub::new(Arc::new(test_config()));
+        let (_id, mut rx) = hub.attach("s1".into(), PAGE);
+        // The socket takes one frame at a time, long after the phone has stopped
+        // reading what it takes.
+        let mut taken = Vec::new();
+        for n in 1..=500 {
+            word(&hub, n);
+            hub.broadcast("s1", "tool ended");
+            if n % 10 == 0 {
+                taken.extend(rx.try_next());
+            }
+        }
+        assert_eq!(taken.last(), Some(&Outgoing::Ask));
+        assert!(!hub.has_audience("s1"), "nothing is read for it meanwhile");
+        assert_eq!(orders(&hub), 1);
+
+        rx.answered();
+        assert_eq!(
+            rx.try_next(),
+            sent(r#"{"type":"resync","reason":"queue overflow"}"#)
+        );
+        assert_eq!(rx.try_next(), Some(Outgoing::Live));
+        assert_eq!(rx.try_next(), None);
+        assert!(hub.has_audience("s1"));
+        word(&hub, 501);
+        assert_eq!(rx.try_next(), sent("reply 501"), "whole: nothing to add to");
+        assert_eq!(orders(&hub), 1);
+    }
+
+    /// Nobody sees a reply grow in a pocket. The page is brought the newest of it
+    /// when it is shown, and what only the socket tells arrives at once.
+    #[test]
+    fn a_reply_that_grows_on_a_hidden_page_is_brought_when_it_is_shown() {
+        let hub = WsHub::new(Arc::new(test_config()));
+        let (id, mut rx) = hub.attach("s1".into(), PAGE);
+        word(&hub, 1);
+        assert_eq!(rx.try_next(), sent("reply 1"));
+        hub.set_visible(id, false);
+        for n in 2..=500 {
+            word(&hub, n);
+        }
+        hub.broadcast("s1", "command output");
+        assert_eq!(rx.try_next(), sent("command output"));
+        assert_eq!(rx.try_next(), None);
+        hub.tail_skipped("s1", 100);
+        hub.set_visible(id, true);
+        assert_eq!(rx.try_next(), Some(Outgoing::Tail(100)));
+        assert_eq!(rx.try_next(), Some(Outgoing::Live));
+        assert_eq!(rx.try_next(), None);
+        assert_eq!(orders(&hub), 0);
+    }
+
+    /// Frames that nothing says again were lost while nobody looked: one order,
+    /// and not before somebody does.
+    #[test]
+    fn a_hidden_page_that_lost_frames_is_ordered_once_when_it_is_shown() {
+        let hub = WsHub::new(Arc::new(test_config()));
+        let (id, mut rx) = hub.attach("s1".into(), PAGE);
+        hub.set_visible(id, false);
+        for _ in 0..100 {
+            hub.broadcast("s1", "command output");
+        }
+        hub.tail_skipped("s1", 100);
+        assert_eq!(rx.try_next(), None);
+        assert_eq!(orders(&hub), 0);
+        hub.set_visible(id, true);
+        assert_eq!(
+            rx.try_next(),
+            sent(r#"{"type":"resync","reason":"hidden"}"#),
+            "which brings the skipped tail as well"
+        );
+        assert_eq!(rx.try_next(), Some(Outgoing::Live));
+        assert_eq!(rx.try_next(), None);
+        hub.set_visible(id, false);
+        hub.set_visible(id, true);
+        assert_eq!(rx.try_next(), Some(Outgoing::Live));
+        assert_eq!(orders(&hub), 1);
+    }
+
+    /// An offset noted before the file was rewritten may be anywhere in it now.
+    #[test]
+    fn a_rewritten_file_is_not_brought_from_an_old_offset() {
+        let hub = WsHub::new(Arc::new(test_config()));
+        let (id, mut rx) = hub.attach("s1".into(), ClientCaps::default());
+        hub.set_visible(id, false);
+        hub.tail_skipped("s1", 100);
+        hub.tail_rewritten("s1");
+        hub.set_visible(id, true);
+        assert_eq!(rx.try_next(), None);
     }
 
     #[test]
@@ -2254,18 +2553,16 @@ mod tests {
         hub.set_visible(a, false);
         hub.set_visible(b, false);
         assert_eq!(hub.visible_count("s1"), 0);
-        // Delivery is untouched by visibility: a frame that IS produced
-        // reaches a hidden page too.
+        // What only the socket tells reaches a hidden page too.
         assert_eq!(hub.client_count("s1"), 2);
         hub.broadcast("s1", r#"{"type":"event"}"#);
         assert_eq!(ra.try_recv().as_deref(), Some(r#"{"type":"event"}"#));
         hub.set_visible(b, true);
         assert_eq!(hub.visible_count("s1"), 1);
-        // A detached hidden client leaves no stale entry for a reused id.
+        // A detached client is not one that can be hidden or shown.
         hub.detach(a);
-        hub.set_visible(a, false);
-        let inner = hub.inner.lock().unwrap_or_else(|p| p.into_inner());
-        assert!(inner.hidden.is_empty());
+        hub.set_visible(a, true);
+        assert_eq!(hub.visible_count("s1"), 1);
     }
 
     /// Counts audience wakes, so tests can see exactly when the hub would
@@ -2308,8 +2605,10 @@ mod tests {
         hub.detach(phone);
     }
 
+    /// The bug: a phone that was put away for a moment was ordered to fetch the
+    /// chat again, over HTTP, for a few lines the daemon could have sent it.
     #[test]
-    fn set_visible_after_a_skipped_tail_enqueues_exactly_one_resync() {
+    fn a_page_shown_again_is_brought_what_was_skipped_and_ordered_nothing() {
         let hub = WsHub::new(Arc::new(test_config()));
         let wakes = counted_wakes(&hub);
         let (id, mut r) = hub.attach("s1".into(), ClientCaps::default());
@@ -2318,33 +2617,27 @@ mod tests {
         // Asking alone owes nothing: the tick asks without skipping.
         assert!(!hub.has_audience("s1"));
         hub.set_visible(id, true);
-        assert!(r.try_recv().is_none(), "no skip, no resync");
+        assert_eq!(r.try_next(), None, "no skip, nothing to bring");
         assert_eq!(
             wakes.load(Ordering::Relaxed),
             2,
             "visible wakes the watcher"
         );
-        // A skipped tail while hidden owes exactly one resync, however many
-        // tails were skipped, delivered only once the page is visible.
+        // However many tails were skipped, they are brought at once, from the
+        // first, and only when the page is visible.
         hub.set_visible(id, false);
         assert!(!hub.has_audience("s1"));
-        hub.tail_skipped("s1");
-        hub.tail_skipped("s1");
-        assert!(r.try_recv().is_none(), "a hidden page is not resynced");
+        hub.tail_skipped("s1", 100);
+        hub.tail_skipped("s1", 250);
+        assert_eq!(r.try_next(), None, "a hidden page is brought nothing");
         hub.set_visible(id, true);
         assert_eq!(wakes.load(Ordering::Relaxed), 3);
-        assert_eq!(
-            r.try_recv().as_deref(),
-            Some(r#"{"type":"resync","reason":"hidden"}"#)
-        );
-        assert!(r.try_recv().is_none());
-        // Draining the resync clears its stall, which wakes once more.
-        assert_eq!(wakes.load(Ordering::Relaxed), 4);
-        // Repeated visible reports neither resync again nor wake again.
+        assert_eq!(r.try_next(), Some(Outgoing::Tail(100)));
+        // Repeated visible reports neither bring it again nor wake again.
         hub.set_visible(id, true);
-        assert!(r.try_recv().is_none());
-        assert_eq!(wakes.load(Ordering::Relaxed), 4);
-        assert_eq!(hub.stats()["resyncs"].as_u64(), Some(1));
+        assert_eq!(r.try_next(), None);
+        assert_eq!(wakes.load(Ordering::Relaxed), 3);
+        assert_eq!(orders(&hub), 0);
     }
 
     #[test]
@@ -2355,14 +2648,11 @@ mod tests {
         assert!(!hub.has_audience("s1"));
         // The exact race: restore observes no debt, then the drainer skips.
         hub.set_visible(id, true);
-        assert!(r.try_recv().is_none());
-        hub.tail_skipped("s1");
-        hub.tail_skipped("s1");
-        assert_eq!(
-            r.try_recv().as_deref(),
-            Some(r#"{"type":"resync","reason":"hidden"}"#)
-        );
-        assert!(r.try_recv().is_none(), "one recovery covers both skips");
+        assert_eq!(r.try_next(), None);
+        hub.tail_skipped("s1", 100);
+        hub.tail_skipped("s1", 250);
+        assert_eq!(r.try_next(), Some(Outgoing::Tail(100)));
+        assert_eq!(r.try_next(), None, "one recovery covers both skips");
     }
 
     #[test]
@@ -2370,43 +2660,34 @@ mod tests {
         let hub = WsHub::new(Arc::new(test_config()));
         let (id, mut r) = hub.attach("s1".into(), ClientCaps::default());
         hub.set_visible(id, false);
-        hub.broadcast(
-            "s1",
-            r#"{"type":"event","event":{"type":"command_output","text":"late output"}}"#,
-        );
-        hub.broadcast("s1", r#"{"type":"event","event":{"type":"extension_ui_response_ack","id":"q","phase":"handoff"}}"#);
-        hub.tail_skipped("s1");
+        hub.broadcast("s1", "command output");
+        hub.broadcast("s1", "dialog acknowledgement");
+        hub.tail_skipped("s1", 100);
         hub.set_visible(id, true);
-        assert!(
-            r.try_recv()
-                .expect("command output retained")
-                .contains("late output")
-        );
-        assert!(
-            r.try_recv()
-                .expect("dialog acknowledgement retained")
-                .contains("handoff")
-        );
-        assert_eq!(
-            r.try_recv().as_deref(),
-            Some(r#"{"type":"resync","reason":"hidden"}"#)
-        );
-        assert!(r.try_recv().is_none());
-        let stats = hub.stats();
-        assert_eq!(stats["resyncs"].as_u64(), Some(1));
+        assert_eq!(r.try_next(), Some(Outgoing::Tail(100)));
+        assert_eq!(r.try_next(), sent("command output"));
+        assert_eq!(r.try_next(), sent("dialog acknowledgement"));
+        assert_eq!(r.try_next(), None);
+        assert_eq!(orders(&hub), 0);
     }
 
+    /// A tail too long to be brought is fetched, in its turn behind what waits.
     #[test]
-    fn catchup_marker_obeys_queue_caps_and_byte_budget() {
-        let q = Arc::new(ClientQueue::new(1, 64));
+    fn an_order_instead_of_a_tail_is_one_and_obeys_the_ceilings() {
+        let hub = WsHub::new(Arc::new(test_config()));
+        let (id, mut r) = hub.attach("s1".into(), ClientCaps::default());
+        hub.broadcast("s1", "live");
+        hub.order_instead_of_tail(id);
+        hub.order_instead_of_tail(id);
+        assert_eq!(r.try_next(), sent("live"));
+        assert_eq!(r.try_next(), sent(r#"{"type":"resync","reason":"hidden"}"#));
+        assert_eq!(r.try_next(), None);
+        assert_eq!(orders(&hub), 1);
+
+        let q = ClientQueue::new(1, 64, false);
         q.push(frame(1, "live", None, Collapse::None));
-        assert_eq!(q.request_resync("hidden"), Some(1));
-        assert_eq!(
-            q.request_resync("hidden"),
-            None,
-            "pending markers deduplicate"
-        );
-        let state = q.q.lock().unwrap_or_else(|p| p.into_inner());
+        assert!(q.order("hidden"));
+        let state = q.state();
         assert_eq!(state.len(), 1);
         assert!(state.bytes <= 64);
         assert_eq!(state.entries.front().expect("recovery").frame.seq, 0);
@@ -2482,7 +2763,7 @@ mod tests {
                 lean: Lean::Same,
             },
         );
-        assert_eq!(r.recv().await.as_deref(), Some("hello"));
+        assert_eq!(r.recv().await, sent("hello"));
         hub.detach(id);
         assert_eq!(r.recv().await, None);
     }
@@ -2510,8 +2791,8 @@ mod tests {
                 lean: Lean::Same,
             },
         );
-        assert_eq!(r_delta.recv().await.as_deref(), Some("F1"));
-        assert_eq!(r_plain.recv().await.as_deref(), Some("F1"));
+        assert_eq!(r_delta.recv().await, sent("F1"));
+        assert_eq!(r_plain.recv().await, sent("F1"));
         // In-step delta client gets the increment; the legacy client gets the
         // full snapshot — byte-identical to yesterday's protocol.
         hub.broadcast_frame(
@@ -2524,8 +2805,8 @@ mod tests {
                 lean: Lean::Same,
             },
         );
-        assert_eq!(r_delta.recv().await.as_deref(), Some("F2"));
-        assert_eq!(r_plain.recv().await.as_deref(), Some("F1F2"));
+        assert_eq!(r_delta.recv().await, sent("F2"));
+        assert_eq!(r_plain.recv().await, sent("F1F2"));
         let stats = hub.stats();
         assert_eq!(stats["delta_sent"].as_u64(), Some(1));
         assert_eq!(stats["full_sent"].as_u64(), Some(3));

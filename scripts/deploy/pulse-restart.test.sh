@@ -42,6 +42,7 @@ case "$url $*" in
   else cat "${started:-$PULSE_TEST_EXE}" >daemon; echo 2 >instance; fi
   printf '{"ok":true}\n202' ;;
 */api/swap*)
+  echo >>questions
   [ ! -e before-swaps ] || { printf 'not found\n404'; exit; }
   printf '{"swap":%s,"daemonInstanceId":"%s"}\n200' "$(cat swap)" "$(cat instance)"
   if [ ! -e waits-on-us ] && grep -q waiting swap; then cat "$PULSE_TEST_EXE" >daemon; echo 2 >instance; echo '{"state":"none"}' >swap; fi ;;
@@ -94,7 +95,7 @@ die() {
 new="$fixture/built/omp-pulse-new"
 stand_in "$new" <<<new
 fresh() {
-  (cd "$fixture" && rm -f ran down refuse waits waits-on-us breaks stays before-swaps phone-stale out)
+  (cd "$fixture" && rm -f questions ran down refuse waits waits-on-us breaks stays before-swaps phone-stale out)
   : >"$fixture/ran"
   printf '%s\n' old >"$fixture/daemon"
   echo 1 >"$fixture/instance"
@@ -147,9 +148,26 @@ says 'as soon as that is over'
 says "$state/logs/restart.log"
 installs new && runs new && tidy
 grep -q 'daemon new is live' "$state/logs/restart.log" || die "nobody saw it through"
+[ "$(wc -l <"$fixture/questions")" -lt 25 ] || die "asked $(wc -l <"$fixture/questions") times within seconds"
 fresh
 touch "$fixture/waits-on-us" "$fixture/breaks"
 restart "$new" || die "waited for itself"
+
+# Quickly while it may be done any moment, and never often enough to be a nuisance:
+# with what else a deploy asks, under 40 times in any minute.
+(
+  source "$tree/scripts/deploy/pulse-target.sh"
+  slept=0 at=()
+  sleep() { slept=$((slept + 10#${1/./})); }
+  for ((asked = 0; slept < 900000; )); do
+    at+=("$slept")
+    pulse_pause $((asked += 1))
+  done
+  [ "${at[8]}" -le 1000 ] || die "the first second has ${at[8]} ms between nine questions"
+  for ((i = 30; i < ${#at[@]}; i++)); do
+    [ $((at[i] - at[i - 30])) -ge 60000 ] || die "30 questions within $((at[i] - at[i - 30])) ms"
+  done
+)
 
 # ── what does not work leaves both as they were ──────────────────────────────
 for case in refuse:'it is broken' stays:'still on daemon old: cannot start it' breaks:'the old one goes on: no port' down:'does not answer' before-swaps:'before updates in place'; do

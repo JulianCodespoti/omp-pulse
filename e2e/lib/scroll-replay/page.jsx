@@ -16,7 +16,7 @@ import { scrollToTarget } from "@/app/chat/message-navigation";
 import { CURTAINED } from "@/app/chat/OpenReveal";
 import { placeLeft, ReadingPosition } from "@/app/chat/ReadingPosition";
 import { SendAnchor } from "@/app/chat/SendAnchor";
-import { useStepFolds } from "@/app/chat/step-folds";
+import { foldedUntil, useStepFolds } from "@/app/chat/step-folds";
 import { ThumbNav } from "@/app/chat/ThumbNav";
 import { useBlurComposerOnScroll } from "@/app/composer/blur-on-scroll";
 import { Conversation, ConversationContent } from "@/components/ai-elements/conversation";
@@ -197,7 +197,7 @@ const RowView = memo(function RowView({ row, nearTail }) {
         data-entry-id={row.live ? undefined : row.id}
         data-testid="chat-message"
       >
-        <div data-message-box="" className="flex w-fit min-w-0 max-w-full flex-col gap-2 overflow-hidden" style={{ width: user ? undefined : "100%", gap: 12 }}>{body}</div>
+        <div data-message-box="" className="flex w-fit min-w-0 max-w-full flex-col gap-2 group-[.is-user]:overflow-hidden" style={{ width: user ? undefined : "100%", gap: 12 }}>{body}</div>
       </div>
     </div>
   );
@@ -251,7 +251,14 @@ function spared() {
     const r = blockElements.get(row.parts[0].id)?.closest("[data-testid='chat-message']")?.getBoundingClientRect();
     return r && r.bottom > box.top && r.top < box.bottom;
   });
-  return on.length ? [on[0].n, on.at(-1).n] : null;
+  // The steps behind a line are on the screen where the line is (viewport-report.ts, onScreen).
+  const folded = [...watched.querySelectorAll("[data-folded-from]")].filter((line) => {
+    const r = line.getBoundingClientRect();
+    return r.bottom > box.top && r.top < box.bottom;
+  });
+  const first = [...on.slice(0, 1).map((row) => row.n), ...folded.slice(0, 1).map((line) => Number(line.dataset.foldedTo))];
+  const last = [...on.slice(-1).map((row) => row.n), ...folded.slice(-1).map((line) => Number(line.dataset.foldedFrom))];
+  return first.length ? [Math.min(...first), Math.max(...last)] : null;
 }
 
 function setWindow(from, to) {
@@ -313,10 +320,10 @@ function timelineOf(rows) {
 }
 
 /** The line in place of a turn's older steps (TranscriptRows.tsx, FoldedSteps). */
-function StepsLine({ fold, onToggle }) {
+function StepsLine({ fold, from, to, onToggle }) {
   const id = `steps-${fold.key}`;
   return (
-    <div style={{ marginTop: 12 }}>
+    <div data-folded-from={from} data-folded-to={to} style={{ marginTop: 12 }}>
       <button data-b={id} data-fold={id} type="button" aria-expanded={fold.open} onClick={() => { note(`fold ${id} toggles`); onToggle(fold.key); }} style={{ height: 28, display: "block", width: "100%", textAlign: "left" }}>
         {fold.open ? "Hide earlier steps" : `${fold.count} earlier steps`}
       </button>
@@ -348,7 +355,8 @@ function Chat() {
     const { row } = item;
     if (item.kind === "day") return <Day key={item.key} n={dayOf(row)} />;
     const fold = folds.starts.get(i);
-    const line = fold ? [<StepsLine key={`fold:${fold.key}`} fold={fold} onToggle={toggle} />] : [];
+    const last = fold ? foldedUntil(folds, i) : null;
+    const line = fold ? [<StepsLine key={`fold:${fold.key}`} fold={fold} from={last === null ? undefined : row.n} to={last === null ? undefined : timeline[last].row.n} onToggle={toggle} />] : [];
     if (folds.hidden.has(i)) return line;
     return [...line, (
       <Fragment key={row.key ?? row.id}>
@@ -359,7 +367,7 @@ function Chat() {
   }), [timeline, folds, toggle]);
   return (
     <main className="relative flex h-[calc(100dvh-var(--kb,0px))] flex-col overflow-hidden bg-background">
-      {s.visit === null ? null : <Conversation key={s.visit} streaming={s.streaming} className="relative min-h-0 flex-1">
+      {s.visit === null ? null : <Conversation key={s.visit} streaming={s.streaming} earlier={s.hasEarlier} className="relative min-h-0 flex-1">
         <ReadingPosition controller={controller} target={target} drawn={drawn} sessionPath={s.sessionPath} rowsReady={s.ready} plainRows={0} hasEarlier={s.hasEarlier} revealed={shown} onReveal={onReveal}>
           <ConversationContent
             className="mx-auto flex w-full max-w-[48rem] flex-col justify-start pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[calc(env(safe-area-inset-top)+4.5rem)] relative pb-[calc(var(--composer-height,7rem)+1rem)]"
@@ -394,7 +402,7 @@ let watched = null;
 let recording = null;
 
 /** Everything seen since the last painted frame. */
-const fresh = () => ({ reader: 0, clamped: 0, writes: [], notes: [], smooth: 0 });
+const fresh = () => ({ reader: 0, clamped: 0, held: 0, writes: [], notes: [], smooth: 0 });
 let since = fresh();
 /** The scroller's position as last seen by anyone: what a scroll event is measured from. */
 let known = 0;
@@ -402,11 +410,34 @@ let fingers = 0;
 
 const note = (text) => { since.notes.push(text); };
 
+// The browser moves the position itself to keep a block where it is (scroll anchoring), as part of laying out a change to the page.
+/** What the browser holds on to, and how far down the content that was when it was last looked at. */
+let holding = null;
+function holds() {
+  const at = (node) => node.getBoundingClientRect().top - watched.getBoundingClientRect().top + nativeTop(watched);
+  // The row under it, when the block itself has gone.
+  const still = holding?.find(({ node }) => node.isConnected);
+  const went = still ? at(still.node) - still.at : 0;
+  holding = [[...watched.querySelectorAll('[data-kept=""]')].at(-1), watched.querySelector('[data-kept="under"]')].flatMap((node) => (node ? [{ node, at: at(node) }] : []));
+  return went;
+}
+/** How far the finger last went in a frame, and when. A phone skips one now and then, which is not a finger at rest. */
+let pace = 0;
+let pacedAt = -Infinity;
+/** Whether anybody has touched the chat on this visit. */
+let touched = false;
+/** The finger on the text, and how far the page is held to have gone with it. Null when it can't go with it all the way. */
+let drag = null;
+
 function watch(el) {
   if (watched) delete watched.scrollTop;
   watched = el;
   // A finger that came down on a chat that is gone holds nothing in this one: the browser keeps sending its moves to the old one.
   fingers = 0;
+  holding = null;
+  pace = 0;
+  drag = null;
+  touched = false;
   if (!el) return;
   known = nativeTop(el);
   // Counted at the element: nothing that writes a position can go around it.
@@ -419,6 +450,8 @@ function watch(el) {
       const after = nativeTop(this);
       // A position the browser moved by itself (a clamp) between the last look and this write is not the write's.
       since.writes.push([round(before), round(after)]);
+      // The view does not stay at the very top while older rows are to come. A finger that pulls there gets that pixel back.
+      if (before === 0 && after < 2) since.reader += after;
       known = after;
     },
   });
@@ -447,8 +480,20 @@ function byReader() {
   const lowest = Math.min(seen.area, watched.scrollHeight) - watched.clientHeight;
   const clamped = watched.clientWidth !== seen.width ? top - known : watched.clientHeight > seen.height ? Math.min(0, Math.max(top, lowest) - known) : 0;
   since.clamped += clamped;
-  since.reader += top - known - clamped;
+  // Asking lays the page out, so what a scroll event finds can be both: the finger, and the browser holding on to what a page
+  // that has landed pushed away. A finger, or a page it has thrown, goes on much as it did.
+  const by = top - known - clamped, pushed = holds();
+  // It can't go past either end, and hardly ever does not hold on.
+  const from = known + clamped;
+  const held = pushed > 0 ? Math.min(pushed, Math.max(0, watched.scrollHeight - watched.clientHeight - from)) : Math.max(pushed, -from);
+  const expected = performance.now() - pacedAt < 100 ? pace : 0;
+  const share = !touched ? by : Math.abs(by - held - expected) < Math.abs(by - expected) + 60 ? held : 0;
+  since.held += share;
+  since.reader += pace = by - share;
+  pacedAt = performance.now();
   known = top;
+  if (drag) drag.read += by - share;
+  if (top < 1 || watched.scrollHeight - watched.clientHeight - top < 1) drag = null;
 }
 window.addEventListener("scroll", (event) => { if (event.target === watched) byReader(); }, { capture: true, passive: true });
 /** The scroller's size in the last painted frame, and that of what it scrolls. */
@@ -461,6 +506,7 @@ window.addEventListener("touchstart", (event) => {
   byReader();
   // One on the composer or a button holds no text.
   if (!watched?.contains(event.target)) return note("the finger lands beside the transcript");
+  touched = true;
   const onText = (touches) => [...touches].filter(({ target }) => watched?.contains(target));
   fingers = onText(event.touches).length;
   // What was painted there. The event's own target is what is there now: the page can have changed since, and not been put right yet.
@@ -474,7 +520,24 @@ window.addEventListener("touchstart", (event) => {
   const [hit] = folds.filter(within(0));
   note(`the finger lands ${hit || !folds.length ? "on" : "beside"} ${(hit ? [hit] : folds).map(([id]) => `fold ${id}`).join(" or ") || "the text"}`);
   // On the touched node itself: a row can be replaced under a finger, and its later events then never reach the window.
-  const up = (e) => { fingers = onText(e.touches).length; };
+  // What it scrolls inside a code block moves no page.
+  const nested = (at) => at !== watched && (at.scrollHeight > at.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(at).overflowY) || nested(at.parentElement));
+  const down = event.touches[0].clientY;
+  let moved = event.timeStamp;
+  drag = null;
+  let first = event.touches.length === 1 && !nested(event.target);
+  event.target.addEventListener("touchmove", (e) => {
+    moved = e.timeStamp;
+    // Not before: a page that was coasting as the finger came down goes on for a frame.
+    if (first) drag = { read: 0, travel: null, frames: 0 };
+    first = false;
+  }, { passive: true });
+  const up = (e) => {
+    fingers = onText(e.touches).length;
+    // Lifted at rest, it leaves the page no way to go on.
+    if (drag && e.type === "touchend" && e.timeStamp - moved > 100) drag.travel = e.changedTouches[0].clientY - down;
+    else drag = null;
+  };
   event.target.addEventListener("touchend", up, { once: true, passive: true });
   event.target.addEventListener("touchcancel", up, { once: true, passive: true });
 }, { capture: true, passive: true });
@@ -511,6 +574,12 @@ function onScreen(el) {
   return visible;
 }
 
+/** The browser's own report of what a layout moved, as telemetry-recorder.ts keeps it. */
+const shifts = [];
+new PerformanceObserver((list) => {
+  for (const { value, hadRecentInput } of list.getEntries()) if (value >= 0.05 && !hadRecentInput) shifts.push(round(value));
+}).observe({ type: "layout-shift" });
+
 /** What was on screen in the frame that has just been painted. */
 function sample(frameTime) {
   const el = watched;
@@ -520,18 +589,27 @@ function sample(frameTime) {
   const content = el.firstElementChild;
   const visible = onScreen(el);
   const lastRow = state.rows.length ? blockElements.get(state.rows.at(-1).parts.at(-1).id) : null;
+  const { rows } = takeRows();
+  // A busy page hears of the last bit after the finger has gone.
+  if (drag && drag.travel !== null && ++drag.frames > 3) {
+    since.drag = [round(drag.travel), round(drag.read)];
+    drag = null;
+  }
   recording.frames.push({
     t: round(frameTime - recording.start), top: round(top), sh: el.scrollHeight, ch: el.clientHeight, cw: el.clientWidth,
     end: round(content.getBoundingClientRect().bottom - box.top), last: lastRow ? round(lastRow.getBoundingClientRect().bottom - box.top) : null,
     follow: probe.viewport.isFollowing(), near: probe.viewport.nearBottom, shown: probe.revealed === true, visit: state.visit, composer: state.composer,
-    finger: fingers > 0, reader: round(since.reader), drift: round(top - known + since.clamped), writes: since.writes, smooth: since.smooth, notes: since.notes,
+    finger: fingers > 0, reader: round(since.reader), held: round(since.held), drag: since.drag, drift: round(top - known + since.clamped), writes: since.writes, smooth: since.smooth, notes: since.notes,
     // What the app has recorded about the frame before this one: that the text was painted out of place.
-    seen: takeRows().rows.flatMap(({ k, px, gone }) => (k === "scroll.seen" ? [{ px, gone }] : [])),
+    seen: rows.flatMap(({ k, px, gone }) => (k === "scroll.seen" ? [{ px, gone }] : [])),
+    // What a phone's recording would hold of it (scripts/telemetry/report.mjs): layouts that moved the text, put right or not.
+    putBack: rows.flatMap(({ k, px }) => (k === "scroll.fix" ? [px] : [])), shifts: shifts.splice(0),
     // Older rows that nobody is reading.
     more: state.hasEarlier && !state.loadingEarlier,
     streaming: state.streaming, evicted: state.evictedBottom, rows: state.ready || state.sentId ? state.rows.length : 0, blocks: visible,
   });
   known = top;
+  holds();
   seen.width = el.clientWidth;
   seen.height = el.clientHeight;
   seen.area = el.scrollHeight;
@@ -731,7 +809,8 @@ const ACTIONS = {
     if (since.goto) return "the reader has only just gone to a row";
     const before = state;
     // What the finger did since the last frame is part of where the reader leaves the chat, and is never painted.
-    recording.frames.at(-1).after = round(since.reader + nativeTop(watched) - known);
+    byReader();
+    recording.frames.at(-1).after = round(since.reader);
     since.reader = 0;
     commit(() => set({ visit: null, streaming: false, live: false, sentId: null, loadingEarlier: false }));
     for (let i = before.newest; i < before.newest + arrived; i++) added.set(i, { ...rowSpec(config.seed ^ 77, i), footer: true });

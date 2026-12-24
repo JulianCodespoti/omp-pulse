@@ -27,6 +27,8 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.HashSet;
@@ -93,6 +95,7 @@ public final class NativeOutbox {
         ScheduledFuture<?> future = DEADLINES.schedule(task, delayMs, TimeUnit.MILLISECONDS);
         return () -> future.cancel(false);
     });
+    private static final ReceiptLookups LOOKUPS = new ReceiptLookups();
     private static final AtomicBoolean DRAIN_ACTIVE = new AtomicBoolean();
     private static final AtomicBoolean DRAIN_AGAIN = new AtomicBoolean();
     private static final AtomicBoolean MIGRATING_NOTIFICATION_REPLIES = new AtomicBoolean();
@@ -1004,6 +1007,16 @@ public final class NativeOutbox {
         return (long) (length / 4) * 3 - padding;
     }
 
+    /**
+     * The page heard something of these messages, or doubts that they arrived: ask about them
+     * now. Null is a page of an older daemon, which cannot say which ones it means.
+     */
+    static void wakeFor(Collection<String> commandIds) {
+        LOOKUPS.heardOf(commandIds);
+        wake();
+    }
+
+    /** There may be something to send, or a way to send it. What is with an agent already waits for its follow-up. */
     public static void wake() {
         Context context = app;
         if (context == null) return;
@@ -1089,11 +1102,14 @@ public final class NativeOutbox {
      * chat on another computer is one tap away, sooner than a send is through.
      */
     private static void drain(Context context) {
-        for (String endpoint : NativeConfig.daemons(context)) drain(context, endpoint);
+        Set<String> unfinished = new HashSet<>();
+        for (String endpoint : NativeConfig.daemons(context)) drain(context, endpoint, unfinished);
+        // Once all of them are known: a pass over one computer's messages knows nothing of another's.
+        LOOKUPS.keep(unfinished, SystemClock.elapsedRealtime());
         prune(context);
     }
 
-    private static void drain(Context context, String endpoint) {
+    private static void drain(Context context, String endpoint, Set<String> unfinished) {
         String token = TokenStore.getTokenAt(context, endpoint);
         if (token == null || token.isEmpty()) return;
         String namespace;
@@ -1119,7 +1135,9 @@ public final class NativeOutbox {
                 ("saved".equals(rows.getString(1)) ? commandIds : reconcileIds).add(rows.getString(0));
             }
         }
+        Collections.sort(reconcileIds, (a, b) -> Long.compare(LOOKUPS.askedAt(a), LOOKUPS.askedAt(b)));
         commandIds.addAll(reconcileIds);
+        unfinished.addAll(commandIds);
         for (String commandId : commandIds) {
             JSONObject command = null;
             try {
@@ -1127,9 +1145,21 @@ public final class NativeOutbox {
                 if (command == null) continue;
                 String state = command.optString("state");
                 if (isTerminal(state)) continue;
+                boolean unsent = "saved".equals(state);
+                long createdAt = command.getLong("createdAt");
+                long wait = LOOKUPS.take(commandId, command.getString("sessionPath"), unsent,
+                        SystemClock.elapsedRealtime(), followUpDelay(createdAt, 30_000));
+                if (wait > 0) {
+                    // This pass can be the job that guarded the last one, so what that one
+                    // had scheduled is gone: the follow-up is this pass's to schedule.
+                    if (unsent || System.currentTimeMillis() - createdAt < FOLLOW_UP_GIVE_UP_MS)
+                        NativeOutboxJob.schedule(context, wait);
+                    continue;
+                }
                 deliver(context, token, endpoint, namespace, command);
             } catch (Exception error) {
                 Log.w(TAG, "Native command delivery deferred: " + commandId, error);
+                LOOKUPS.heardOf(Collections.singleton(commandId));
                 // A transient failure on a slow link should retry in seconds,
                 // not half a minute: the user is watching this message. Older
                 // work backs off; work already handed to the daemon stops
@@ -1299,6 +1329,7 @@ public final class NativeOutbox {
         HttpURLConnection connection = http.open(new URL(origin + "/api/receipts/" + encoded
                 + "?session=" + scopedPath), "GET");
         int status = responseCode(http, connection);
+        LOOKUPS.answered(sessionPath, SystemClock.elapsedRealtime());
         if (status == 404) return null;
         JSONObject response = parseResponse(http, connection, status);
         if (status == 401 || status == 403) {

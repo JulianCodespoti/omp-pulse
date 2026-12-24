@@ -65,6 +65,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Text you are reading no longer jumps when older messages load above it, not even when you have flung all the way to the top. The phone now holds the text in place itself, instead of the app putting it back afterwards.
+- A line such as “12 earlier steps” no longer disappears while you look at it in a long chat, taking the text under it along.
+- The scroll position is right sooner in a long chat. A note of one line was taken to be up to fourteen lines tall until you came near it.
+- A chat no longer loads again, many times a minute, while its agent runs a long script or takes screenshots. The phone was sent omp's own record of every command each time a line came out, and told to start over when that grew too big.
+- Coming back to a chat after a moment in another app brings what was written meanwhile at once. The computer told the phone to fetch the chat again instead.
+- A phone in your pocket is no longer sent every word of a reply as it is written. It gets the whole of it when you look, which saves data and battery.
 - A message sent from the Android app just before you go to another computer still goes out. It waited until you came back to the first one.
 - Adding a second computer to the Android app no longer hands it the first one's pairing.
 - Your bubbles in Director take the colour chosen for it. Blue came out plum.
@@ -113,6 +119,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Older messages that failed to load when the connection dropped load by themselves once it is back.
 - A chat stays up to date when omp rewrites its file, for example after a failed attempt.
 - Pulse uses less battery while an agent works. The phone asked your computer every second about each message you had sent, for as long as the turn ran.
+- Opening chats and sending messages on Android wakes the phone's radio less. Each time, Pulse asked your computer again about every message an agent was still working on, in every chat. Works best with the new Android app.
 - Opening an agent in the **Agents** tab shows its newest messages at once, also for an agent that has worked for hours. Pulse used to have omp read its whole conversation each time, which could stop every agent in the chat for a second or more, and a finished agent showed its oldest messages first.
 - Android stops saying "Thinking" about a chat where only a background job, such as a dev server, is still running.
 - The background service finds omp's files where your terminal does when you have moved them with `XDG_*` variables or chosen an omp profile. omp could not see that a chat was open in the other place, so both could write to it. To pick this up, run `omp-pulse service install`, then `omp-pulse service restart` when no agent is working. Your phones stay paired, and the service keeps its address and anything you added to it.

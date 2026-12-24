@@ -152,8 +152,10 @@ else
 fi
 
 said=
-tries=0
-waits=0
+since=$SECONDS
+patience=$((SECONDS + 5))
+# Whoever follows a change that waits has no hurry.
+if [ "$FOLLOWING" -eq 1 ]; then asked=20; else asked=0; fi
 while :; do
   if read_live; then
     [ -z "$INSTANCE" ] || [ "$INSTANCE" = "$was" ] || break
@@ -161,16 +163,16 @@ while :; do
     failed) put_back "still on daemon $DAEMON: $(field .swap.error "$SWAP")" ;;
     waiting)
       # Up to 15 minutes, and only for things that a change would cut off.
-      tries=0
+      since=$SECONDS
       for="$(field .swap.for "$SWAP")"
       [ "$for" = "$said" ] || [ "$for" = "its turn" ] || echo "waiting for $for"
       said="$for"
-      [ "$FOLLOWING" -eq 1 ] || [ $((waits += 1)) -le 50 ] || hand_on
+      [ "$FOLLOWING" -eq 1 ] || [ "$SECONDS" -lt "$patience" ] || hand_on
       ;;
     esac
   fi
-  [ $((tries += 1)) -le 600 ] || put_back "no daemon came up within a minute; see the log of $PULSE_UNIT"
-  sleep 0.1
+  [ $((SECONDS - since)) -lt 60 ] || put_back "no daemon came up within a minute; see the log of $PULSE_UNIT"
+  pulse_pause $((asked += 1))
 done
 # The new one is running, unless it is the old one put back in place.
 error="$(field .swap.error "$SWAP")"

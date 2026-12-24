@@ -10,9 +10,12 @@ import androidx.webkit.JavaScriptReplyProxy;
 import androidx.webkit.WebMessageCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import java.net.URL;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -148,9 +151,13 @@ public final class NativeOutboxBridge {
                 NativeOutbox.clear(context, namespace, origin,
                         request.has("sessionPath") ? request.getString("sessionPath") : null, deadline);
                 return null;
-            case "wake":
-                NativeOutbox.wake();
+            case "wake": {
+                JSONArray named = request.optJSONArray("commandIds");
+                Set<String> commandIds = named == null ? null : new HashSet<>();
+                if (named != null) for (int i = 0; i < named.length(); i++) commandIds.add(named.getString(i));
+                NativeOutbox.wakeFor(commandIds);
                 return null;
+            }
             default:
                 throw new IllegalArgumentException("Unsupported outbox operation");
         }

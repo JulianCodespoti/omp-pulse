@@ -52,20 +52,24 @@ stopChat();
 
 // The probe is the only request made for the link; it must name the cause and
 // recover on the first answer.
-let reply = 502;
+let reply = 502, refused = 0;
 const server = createServer((req, res) => {
   if (req.url !== '/api/version') { res.writeHead(404).end(); return; }
+  // As the daemon does: a caller it does not know is refused, and the refusal recorded.
+  if (req.headers.authorization !== 'Bearer paired') { refused++; res.writeHead(401).end(); return; }
   if (reply === 0) { req.socket.destroy(); return; }
   res.writeHead(reply, { 'content-type': reply === 200 ? 'application/json' : 'text/plain' }).end(reply === 200 ? '{}' : 'Bad Gateway');
 });
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-link.setLinkOrigin(`http://127.0.0.1:${server.address().port}`);
+link.setLinkOrigin(`http://127.0.0.1:${server.address().port}`, 'replaced');
+link.setLinkOrigin(`http://127.0.0.1:${server.address().port}`, 'paired');
 try {
   check('a probe answered by a bare 502 names the daemon', (await link.probeLink(true)) === 'daemon-down');
   reply = 0;
   check('a probe the connection drops on says nothing answered', (await link.probeLink(true)) === 'unreachable');
   reply = 200;
   check('a probe that is answered recovers the link', (await link.probeLink(true)) === 'live');
+  check('the daemon never has to refuse a probe of a phone it knows', refused === 0);
   const gap = await link.probeLink();
   check('an unforced probe inside the gap reuses the verdict', gap === 'live');
   link.reportLinkError(new DOMException('timed out', 'TimeoutError'));
@@ -80,7 +84,7 @@ try {
     link.reportLinkOk();
     pending.shift().reject(new TypeError('late probe'));
     check('newer socket traffic supersedes an old failed probe', await probe === 'live');
-    link.setLinkOrigin('http://localhost:12345');
+    link.setLinkOrigin('http://localhost:12345', 'paired');
     const slow = fetchWithDeadline('/api/rpc', { method: 'POST' });
     link.reportLinkOk();
     timers.shift()();

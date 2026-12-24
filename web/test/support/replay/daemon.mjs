@@ -65,36 +65,51 @@ function mark(omp, offset) {
 
 // ---- src/server/ws.rs: one client's queue ----------------------------------------
 
+/** src/server/http/socket.rs TAIL_BATCHES. */
+const TAIL_BATCHES = 5;
+
 class Viewer {
   visible = true;
-  /** A tail was skipped while hidden: one resync is owed on return. */
-  owed = false;
-  /** Sent ahead of the queue, in order: the bundle, replays, heartbeats. */
+  /** Sent ahead of the queue, in order: the bundle, replays, heartbeats, a tail that was skipped. */
   direct = [];
   greeted = false;
   #queue = [];
   #bytes = 0;
-  #stalled = false;
   #chains = [];
-
-  /** Something was thrown away, and nothing may say it again for a while: `take_owed_live`. */
+  /** An order to refetch waits: there is never a second one. */
+  #ordered = false;
+  /** Until the phone answers that it reads, everything is dropped and the order stays. */
+  #isAsked = false;
+  /** Something nobody says again was lost while the page was hidden. */
+  #missed = false;
+  /** Where the lines begin that were passed by while nobody looked. */
+  #skipped = null;
+  /** Something was thrown away, and nothing may say it again for a while: `Outgoing::Live`. */
   #owesLive = false;
   #live;
+  #tail;
 
-  constructor(path, cap, cut, limit, live) {
+  constructor(path, cap, cut, limit, { live, tail }) {
     this.path = path;
     this.#live = live;
+    this.#tail = tail;
     this.cap = cap;
     this.cut = cut;
     this.limit = limit;
   }
-  get headroom() {
-    return !this.#stalled && this.#queue.length < this.cap && this.#bytes < QUEUE_BYTES;
+  get #isFull() {
+    return this.#queue.length >= this.cap || this.#bytes >= QUEUE_BYTES;
   }
-  get waiting() {
-    return this.direct.length + this.#queue.length + (this.greeted ? 0 : 1) + (this.#owesLive && this.#live() ? 1 : 0);
+  get headroom() {
+    return !this.#ordered && !this.#isFull;
   }
   push(frame) {
+    if (this.#isAsked || this.#missed) {
+      this.#owesLive = true;
+      return;
+    }
+    // Nobody sees the reply grow.
+    if (!this.visible && frame.key !== null) return;
     const at = frame.key === null ? -1 : this.#queue.findIndex((entry) => entry.frame.key === frame.key);
     if (at >= 0) {
       this.#bytes += frame.text.length - this.#queue[at].frame.text.length;
@@ -106,49 +121,97 @@ class Viewer {
     }
     while (this.#queue.length > this.cap || this.#bytes > QUEUE_BYTES) {
       const drop = this.#queue.findIndex((entry) => entry.frame !== frame && entry.frame.key !== null);
-      if (drop < 0) return this.resync("queue overflow");
+      if (drop < 0) {
+        if (this.visible || this.#ordered) return this.#overflow("queue overflow");
+        this.#clear();
+        this.#missed = true;
+        return;
+      }
       this.#bytes -= this.#queue[drop].frame.text.length;
       this.#queue.splice(drop, 1);
       this.#owesLive = true;
     }
   }
-  /** Everything pending is gone; one order to refetch is left in its place. */
-  resync(reason) {
-    const frame = resyncFrame(reason);
-    this.#queue = [{ frame, collapsed: false }];
-    this.#bytes = frame.text.length;
-    this.#stalled = true;
+  #clear() {
+    this.#queue = [];
+    this.#bytes = 0;
+    this.#ordered = false;
     this.#owesLive = true;
   }
-  /** The skipped-tail recovery keeps what was queued and adds its order behind it. */
-  requestResync(reason) {
-    if (this.#queue.some((entry) => entry.frame.seq === 0)) return;
-    if (this.#queue.length >= this.cap) return this.resync(reason);
+  /** Everything pending is gone; one order to refetch is left in its place. */
+  resync(reason) {
+    this.#clear();
+    this.#missed = false;
+    this.#skipped = null;
+    this.#order(reason);
+  }
+  #order(reason) {
     const frame = resyncFrame(reason);
     this.#queue.push({ frame, collapsed: false });
     this.#bytes += frame.text.length;
-    this.#stalled = true;
+    this.#ordered = true;
+  }
+  #overflow(reason) {
+    this.resync(reason);
+    this.#isAsked = true;
   }
   fullToResync() {
-    if (!this.#stalled) this.resync("queue full");
+    if (!this.#ordered) this.#overflow("queue full");
+  }
+  hide() {
+    this.visible = false;
+    this.#owesLive = true;
+  }
+  show() {
+    this.visible = true;
+    if (this.#missed) this.resync("hidden");
+  }
+  /** The watcher passed the file by from here on. */
+  skip(from) {
+    if (!this.#ordered && !this.#missed) this.#skipped = Math.min(from, this.#skipped ?? from);
+  }
+  /** Lines moved, and the order to read them again is on its way. */
+  rewritten() {
+    this.#skipped = null;
+  }
+  /** What was skipped, a batch to a frame; one that is too long is ordered instead. */
+  #bringTail() {
+    let from = this.#skipped;
+    this.#skipped = null;
+    for (let batch = 0; batch < TAIL_BATCHES; batch++) {
+      const { entries, endOffset } = this.#tail(from);
+      if (entries.length > 0) this.direct.push(JSON.stringify({ type: "entries", from, to: endOffset, entries }));
+      if (entries.length < FORWARD_LIMIT) return;
+      from = endOffset;
+    }
+    if (this.#ordered) return;
+    if (this.#queue.length < this.cap) this.#order("hidden");
+    else this.resync("hidden");
   }
   /** The next frame as this client gets it: a delta only on the exact text it extends. */
   take() {
     if (this.direct.length > 0) return this.direct.shift();
+    // Here a phone reads each frame as it is sent, so it answers at once.
+    this.#isAsked = false;
+    if (this.visible && this.#skipped !== null) {
+      this.#bringTail();
+      if (this.direct.length > 0) return this.direct.shift();
+    }
     const entry = this.#queue.shift();
     if (!entry) {
-      const live = this.#owesLive ? this.#live() : null;
+      if (!this.visible || !this.#owesLive) return null;
       this.#owesLive = false;
-      if (live) this.#chains = [];
-      return live;
+      this.#chains = [];
+      return this.#live();
     }
     const { frame, collapsed } = entry;
     this.#bytes -= frame.text.length;
-    this.#stalled = false;
     const at = this.#chains.findIndex(([key]) => key === frame.key);
     const inStep = frame.delta && !collapsed && at >= 0 && this.#chains[at][1] === frame.delta.base;
-    if (frame.seq === 0) this.#chains = [];
-    else if (frame.key !== null && !frame.key.startsWith("partial:")) {
+    if (frame.seq === 0) {
+      this.#chains = [];
+      this.#ordered = false;
+    } else if (frame.key !== null && !frame.key.startsWith("partial:")) {
       if (at >= 0) this.#chains[at][1] = frame.seq;
       else {
         if (this.#chains.length === CHAIN_SLOTS) this.#chains.shift();
@@ -308,7 +371,9 @@ export class SimDaemon {
     this.#sequence += 1;
     this.#observe(event);
     this.#record(event);
-    if (this.#watchers(this.#here).length > 0) this.#broadcast(this.#encode(event));
+    // A reply that grows where nobody looks is not even encoded.
+    const grows = event.type === "message_update" || event.type === "tool_execution_update";
+    if (this.#watchers(this.#here).some((viewer) => !grows || viewer.visible)) this.#broadcast(this.#encode(event));
     else if (event.type === "message_end" || event.type === "agent_end") this.#chains.clear();
     if (event.type === "agent_start" || event.type === "agent_end")
       this.#broadcast(this.#plain({ type: "activity", path: this.#here, ...this.#turnFields() }));
@@ -476,20 +541,18 @@ export class SimDaemon {
     // Lines moved: the end of another one stands before the offset, or nothing does.
     if (extent < tail.offset || tail.mark !== mark(omp, tail.offset)) {
       Object.assign(tail, { offset: newline, size: extent, version: omp.version, mark: mark(omp, newline) });
-      return this.#broadcast(this.#plain({ type: "poll" }), path);
+      return this.#poll(path);
     }
     if (extent === tail.size && omp.version === tail.version) return;
     const rewritten = extent === tail.size;
     Object.assign(tail, { size: extent, version: omp.version });
-    if (rewritten) return this.#broadcast(this.#plain({ type: "poll" }), path);
+    if (rewritten) return this.#poll(path);
     for (; ;) {
       if (!this.#hasAudience(path)) {
+        const from = tail.offset;
         tail.offset = newline;
         tail.mark = mark(omp, newline);
-        for (const viewer of this.#watchers(path)) {
-          if (viewer.visible) viewer.requestResync("hidden");
-          else viewer.owed = true;
-        }
+        for (const viewer of this.#watchers(path)) viewer.skip(from);
         return;
       }
       const from = tail.offset, { entries, endOffset } = readForward(omp, from);
@@ -501,6 +564,10 @@ export class SimDaemon {
     }
     if (omp.torn && tail.offset === newline)
       this.#broadcast(this.#plain({ type: "partial", text: omp.lines.at(-1).text.slice(0, extent - newline), offset: newline }, `partial:${newline}`), path);
+  }
+  #poll(path) {
+    for (const viewer of this.#watchers(path)) viewer.rewritten();
+    this.#broadcast(this.#plain({ type: "poll" }), path);
   }
   #hasAudience(path) {
     const looking = this.#watchers(path).filter((viewer) => viewer.visible);
@@ -521,7 +588,7 @@ export class SimDaemon {
       const live = path === this.#here ? this.#live(this.#cut) : null;
       return live && JSON.stringify({ type: "live", live });
     };
-    const viewer = new Viewer(path, this.#cap, path === this.#here ? this.#cut : null, Number(socket.url.searchParams.get("limit") ?? 50), live);
+    const viewer = new Viewer(path, this.#cap, path === this.#here ? this.#cut : null, Number(socket.url.searchParams.get("limit") ?? 50), { live, tail: (from) => readForward(this.file(path), from) });
     this.viewers.set(socket, viewer);
     if (!this.#tails.has(path)) {
       const { extent, newline } = fileView(omp);
@@ -542,11 +609,8 @@ export class SimDaemon {
   setVisible(socket, visible) {
     const viewer = this.viewers.get(socket);
     if (!viewer || viewer.visible === visible) return;
-    viewer.visible = visible;
-    if (visible && viewer.owed) {
-      viewer.owed = false;
-      viewer.requestResync("hidden");
-    }
+    if (visible) viewer.show();
+    else viewer.hide();
     this.#audience();
   }
   /** The next frame for this socket, or null. The bundle is read when it is sent, after the queue began to fill. */
