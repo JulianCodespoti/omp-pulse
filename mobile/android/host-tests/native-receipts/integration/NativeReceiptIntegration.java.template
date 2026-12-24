@@ -874,6 +874,11 @@ final class NativeOutbox {
         insert(CONTEXT,ORIGIN,namespace,command("new one"),false,false,Long.MAX_VALUE); status=404; postResponse=envelope("new one",CANONICAL,"received",100,100,true);
         check("sending a message asks about that one only",passAt(1_100)==1 && posts==1 && get(CONTEXT,namespace,ORIGIN,"new one").getString("state").equals("received"));
 
+        reset(); otherTokens.put("https://other.invalid",TOKEN); insert(CONTEXT,ORIGIN,namespace,command("here"),false,false,Long.MAX_VALUE); insert(CONTEXT,"https://other.invalid",namespace,command("there"),false,false,Long.MAX_VALUE);
+        for(Map<String,Object> row:DB.tables.get("commands")) { row.put("state","running"); row.put("may_post",0); }
+        response=envelope("somebody else",CANONICAL,"running",100,100,true);
+        check("messages on two computers are asked about once each",passAt(1_000)==2 && passAt(1_100)==0);
+
         // A storm: news of everything, five times a second for five minutes.
         for(int messages:new int[]{1,4,50}) {
             reset(); working(messages);

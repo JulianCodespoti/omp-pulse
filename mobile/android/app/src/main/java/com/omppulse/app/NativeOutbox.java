@@ -1102,11 +1102,14 @@ public final class NativeOutbox {
      * chat on another computer is one tap away, sooner than a send is through.
      */
     private static void drain(Context context) {
-        for (String endpoint : NativeConfig.daemons(context)) drain(context, endpoint);
+        Set<String> unfinished = new HashSet<>();
+        for (String endpoint : NativeConfig.daemons(context)) drain(context, endpoint, unfinished);
+        // Once all of them are known: a pass over one computer's messages knows nothing of another's.
+        LOOKUPS.keep(unfinished, SystemClock.elapsedRealtime());
         prune(context);
     }
 
-    private static void drain(Context context, String endpoint) {
+    private static void drain(Context context, String endpoint, Set<String> unfinished) {
         String token = TokenStore.getTokenAt(context, endpoint);
         if (token == null || token.isEmpty()) return;
         String namespace;
@@ -1134,7 +1137,7 @@ public final class NativeOutbox {
         }
         Collections.sort(reconcileIds, (a, b) -> Long.compare(LOOKUPS.askedAt(a), LOOKUPS.askedAt(b)));
         commandIds.addAll(reconcileIds);
-        LOOKUPS.keep(commandIds, SystemClock.elapsedRealtime());
+        unfinished.addAll(commandIds);
         for (String commandId : commandIds) {
             JSONObject command = null;
             try {
