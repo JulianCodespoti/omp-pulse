@@ -19,18 +19,19 @@ window.fixture={act,registerDraftAttachmentFlusher,panels,reportLinkError,report
   mountDrawer(){const r=createRoot(document.getElementById('root'));r.render(h('div',null,h(DrawerComputerRow,{className:'row'}),h(PanelProbe)));return{unmount:()=>r.unmount()}}};
 `);
 const STUDIO = 'https://studio.example-tailnet.ts.net/app/', DESK = 'https://desk.example-tailnet.ts.net/app/';
-async function fixture(t, state, { drawer = false, statuses = {}, useReply = '{"ok":true}' } = {}) {
-  const dom = createDomFixture(code), w = dom.window, { act } = w.fixture, calls = [], statusCalls = [];
+async function fixture(t, state, { drawer = false, statuses = {}, useReply = '{"ok":true}', pages = false } = {}) {
+  const dom = createDomFixture(code), w = dom.window, { act } = w.fixture, calls = [], statusCalls = [], shared = {};
   w.fixture.resetPanels(); w.fixture.reportLinkOk();
   if (state) w.OmpLocal = {
     state: () => JSON.stringify({ phase: 'ready', progress: -1, downloadBytes: 0, ...state }), setMode: m => calls.push(['setMode', m]),
     computerStatus: active => { statusCalls.push(active); return active ? JSON.stringify(statuses) : '{}' },
-    useComputer: u => { calls.push(['useComputer', u]); return useReply }
+    useComputer: u => { calls.push(['useComputer', u]); return useReply },
+    ...(pages ? { shared: name => shared[name] ?? '', share: (name, value) => { shared[name] = value }, openListOn: u => { calls.push(['openListOn', u]); return useReply } } : {})
   };
   let mounted; await act(async () => { mounted = drawer ? w.fixture.mountDrawer() : w.fixture.mount() });
   t.after(async () => { try { await act(async () => mounted.unmount()); assert.deepEqual(dom.blocked, []) } finally { dom.close() } });
   const q = s => w.document.querySelector(s), all = s => [...w.document.querySelectorAll(s)];
-  return { w, f: w.fixture, act, calls, statusCalls, q, all };
+  return { w, f: w.fixture, act, calls, statusCalls, shared, q, all };
 }
 
 test('hidden in a browser and with only one place to run', async t => {
@@ -112,5 +113,30 @@ test('switching machines waits for attachments, refuses a failed save and permit
   await f.act(async () => pending.reject(new Error('Unsaved photo')));
   assert.deepEqual(f.calls, []);
   remove(); await pick();
+  assert.deepEqual(f.calls, [['useComputer', DESK]]);
+});
+
+const TWO = { mode: 'laptop', supported: false, installed: false, laptopUrl: STUDIO, computers: [STUDIO, DESK] };
+test('over the list, the choice is whose chats it holds: all of them, or one computer\'s on its own page', async t => {
+  const f = await fixture(t, TWO, { drawer: true, pages: true });
+  await f.act(async () => f.q('[data-testid="switcher-computer"]').click());
+  assert.ok(f.q('[data-testid="run-on-switcher-all"] [aria-label="Selected"]') ?? f.q('[data-testid="run-on-switcher-all"][aria-checked="true"]'), f.q('[data-testid="run-on-switcher-all"]').outerHTML);
+  await f.act(async () => f.all('[data-testid="run-on-switcher-option"]').find(o => o.textContent.includes('desk')).click());
+  assert.deepEqual(f.calls, [['openListOn', DESK]]);
+  assert.equal(f.shared.computer, new URL(DESK).origin, 'desk\'s page finds the list narrowed to it');
+});
+
+test('a refusal to go there leaves every chat in the list', async t => {
+  const f = await fixture(t, TWO, { drawer: true, pages: true, useReply: '{"ok":false,"error":"Refused by shell"}' });
+  await f.act(async () => f.q('[data-testid="switcher-computer"]').click());
+  await f.act(async () => f.all('[data-testid="run-on-switcher-option"]').find(o => o.textContent.includes('desk')).click());
+  assert.equal(f.shared.computer, '');
+});
+
+test('an app from before pages has no list of all computers to choose', async t => {
+  const f = await fixture(t, TWO, { drawer: true });
+  await f.act(async () => f.q('[data-testid="switcher-computer"]').click());
+  assert.equal(f.q('[data-testid="run-on-switcher-all"]'), null);
+  await f.act(async () => f.all('[data-testid="run-on-switcher-option"]').find(o => o.textContent.includes('desk')).click());
   assert.deepEqual(f.calls, [['useComputer', DESK]]);
 });

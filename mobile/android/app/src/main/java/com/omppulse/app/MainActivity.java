@@ -16,4 +16,9 @@ public class MainActivity extends OmpShellActivity {
         SplashScreen.installSplashScreen(this);
         super.onCreate(savedInstanceState);
     }
+
+    @Override
+    protected boolean canKeepPages() {
+        return true;
+    }
 }

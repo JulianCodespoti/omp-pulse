@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Director writes your next message for a chat and shows it as an unsent bubble: send it with one tap, open it in that chat to edit, or say what is wrong with it.
 - Director remembers. Tell it to remember something and it holds in every later conversation. When you correct it, it may suggest a rule, which counts only once you agree. Swipe left in Director to see its rules, why each is there and how it changed, to edit or undo any of them, and to see how many of its drafts you sent as first written.
-- One chat list for all your computers, in the Android app. Chats on another computer you have paired stand among the rest with that computer's name: what their agents are doing, what they ask, and new replies. Tap one and the app switches there with the chat open. A computer that is off is named under the one you are on. Needs the new Android app.
+- One chat list for all your computers, in the Android app. Chats on another computer you have paired stand among the rest with that computer's name: what their agents are doing, what they ask, and new replies. Tap one and it opens as fast as a chat on this computer: the app keeps every computer ready instead of starting again to switch. The switcher over the list now chooses whose chats it holds, **All computers** or one, and a new chat has its own choice of computer beside the project. Pinned chats and how Pulse looks are the same on all of them. A computer that is off is named over the list. Needs the new Android app, and Pulse updated on each computer.
 - `omp-pulse setup` does the whole job on your computer. It asks once, then starts Pulse in the background, gives it a private HTTPS address through Tailscale and prints a QR code your phone can use. If Tailscale is missing, signed out or has HTTPS turned off, setup says which and what to do. Run it again at any time: it only does what is still missing. `--yes`, `--no-service` and `--no-tailscale` skip the question or a step.
 - Pairing a phone ends with an offer to turn on notifications.
 - `omp-pulse service restart` puts an update to work. On Linux and macOS agents that are working go on through it, and an open chat on your phone notices nothing. On Windows it refuses while an agent is working.
@@ -65,9 +65,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Text you are reading no longer jumps when older messages load above it, not even when you have flung all the way to the top. The phone now holds the text in place itself, instead of the app putting it back afterwards.
+- The scroll position is right sooner in a long chat. A note of one line was taken to be up to fourteen lines tall until you came near it.
 - A chat no longer loads again, many times a minute, while its agent runs a long script or takes screenshots. The phone was sent omp's own record of every command each time a line came out, and told to start over when that grew too big.
 - Coming back to a chat after a moment in another app brings what was written meanwhile at once. The computer told the phone to fetch the chat again instead.
 - A phone in your pocket is no longer sent every word of a reply as it is written. It gets the whole of it when you look, which saves data and battery.
+- A message sent from the Android app just before you go to another computer still goes out. It waited until you came back to the first one.
+- Adding a second computer to the Android app no longer hands it the first one's pairing.
 - Your bubbles in Director take the colour chosen for it. Blue came out plum.
 - The first tap after you flick a picture away works. It did nothing, and a sideways swipe on a picture opened the chat list behind it.
 - A step with nothing behind it (no command, no result) no longer opens to an empty space.

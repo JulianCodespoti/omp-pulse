@@ -4,15 +4,15 @@ import type { OmpSessionSummary } from "../../domain/protocol";
 import { getOmpLocal } from "../../platform/local-mode";
 import { track } from "../../platform/telemetry";
 import { startVisibleInterval } from "../../runtime/visible-interval";
-import { activeTime, computerName, getLocalStateVersion, seenMarkers, subscribeLocalState } from "../session-format";
+import { activeTime, computerName, getLocalStateVersion, pinnedOn, seenMarkers, subscribeLocalState } from "../session-format";
 import { sessionStatus, type SessionState } from "../session-status";
 
 /**
  * The chats of the other computers this phone is paired with, for the one chat list.
  *
- * WHY: to see how an agent on the other computer was doing, somebody had to go there, and the app
- * starts again for that. 42 of 57 starts were such visits, and a quarter were over within 46
- * seconds (one phone, 42 hours).
+ * WHY: to see how an agent on the other computer was doing, somebody had to go there. 42 of 57
+ * starts of the app were such visits, and a quarter were over within 46 seconds (one phone, 42
+ * hours).
  *
  * The page cannot ask another computer itself: it is a page of the computer that served it. The
  * Android app holds the credential of each, so it does the asking (bridge/OtherChats.java) and
@@ -26,6 +26,7 @@ export interface OtherComputer {
   awaiting: ReadonlySet<string>;
   /** What its own page said its reader had seen: session path to marker. */
   seen: Readonly<Record<string, string>>;
+  pinned: ReadonlySet<string>;
 }
 
 const NONE: readonly OtherComputer[] = [];
@@ -77,6 +78,7 @@ function readComputer(raw: { url?: unknown; state?: unknown; chats?: unknown; aw
       : [],
     awaiting: new Set(Array.isArray(waiting?.sessions) ? (waiting.sessions as string[]) : []),
     seen: seen && typeof seen === "object" ? (seen as Record<string, string>) : {},
+    pinned: pinnedOn(new URL(raw.url).origin),
   };
 }
 
@@ -178,5 +180,5 @@ export function statusOn(session: OmpSessionSummary, computer: OtherComputer | u
  */
 export function chatsBeside(own: readonly OmpSessionSummary[], hasMore: boolean, others: ReadonlyMap<OmpSessionSummary, OtherComputer>): OmpSessionSummary[] {
   const from = hasMore ? Math.min(...own.map(activeTime)) : 0;
-  return [...others.keys()].filter((chat) => activeTime(chat) >= from || statusOn(chat, others.get(chat), undefined) === "needs-you" || statusOn(chat, others.get(chat), undefined) === "working");
+  return [...others.keys()].filter((chat) => activeTime(chat) >= from || others.get(chat)?.pinned.has(chat.path) || statusOn(chat, others.get(chat), undefined) === "needs-you" || statusOn(chat, others.get(chat), undefined) === "working");
 }

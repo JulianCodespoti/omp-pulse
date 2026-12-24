@@ -2,15 +2,20 @@ import { useCallback, useLayoutEffect, useRef } from "react";
 import { currentDraftGeneration, getDraftNamespace } from "./composer/use-draft";
 import { prepareForReload } from "../runtime/prepare-for-reload";
 
-// All entry points restart the same WebView. Don't race another screen's
-// switch, or let a late attachment write switch machines after cancellation.
+// Every entry point leaves this page, for that of another computer or as the app
+// starts again. Don't race another screen's switch, or let a late attachment
+// write switch machines after cancellation.
 let active: object | null = null;
 
+/**
+ * `left`: the other computer is on screen, and this page stays behind it. What said that a switch
+ * was under way has to be gone by the time somebody comes back.
+ */
 export function useMachineSwitch() {
   const cancel = useRef<(() => void) | null>(null);
   useLayoutEffect(() => () => cancel.current?.(), []);
 
-  return useCallback((switchNow: () => string | null | void, failed: (message: string) => void) => {
+  return useCallback((switchNow: () => string | null | void, failed: (message: string) => void, left?: () => void) => {
     if (cancel.current) return;
     if (active) {
       failed("Another switch is in progress.");
@@ -28,7 +33,14 @@ export function useMachineSwitch() {
     const timeout = window.setTimeout(() => {
       refuse("The switch hasn’t finished. Check your connection before trying again.");
     }, 8_000);
+    const onHidden = () => {
+      if (document.visibilityState !== "hidden") return;
+      cancel.current?.();
+      left?.();
+    };
+    document.addEventListener("visibilitychange", onHidden);
     cancel.current = () => {
+      document.removeEventListener("visibilitychange", onHidden);
       window.clearTimeout(timeout);
       active = null;
       cancel.current = null;

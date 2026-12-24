@@ -18,7 +18,7 @@ public class BackNavigationPlugin extends Plugin {
         boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
         getActivity().runOnUiThread(() -> {
             if (getActivity() instanceof OmpShellActivity) {
-                ((OmpShellActivity) getActivity()).setWebBackEnabled(enabled);
+                ((OmpShellActivity) getActivity()).setWebBackEnabled(getBridge(), enabled);
             }
             call.resolve();
         });

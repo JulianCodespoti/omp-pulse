@@ -69,8 +69,23 @@ export interface OmpLocalBridge {
    * The only way a computer is added: a typed address is never accepted.
    */
   connectLaptop(link: string): string;
-  /** Switch to a saved computer (restarts onto it). JSON `{"ok":…}`. */
+  /**
+   * Go to a saved computer. The app keeps a page for each: this one stays, out of sight. From
+   * phone mode, a bubble, or in an app from before that ({@link keepsPages}) it starts again on
+   * the other one. JSON `{"ok":…}`.
+   */
   useComputer(url: string): string;
+  /** As {@link useComputer}, with that computer's chats listed. */
+  openListOn?(url: string): string;
+  /** As {@link useComputer}, at a new chat. */
+  newChatOn?(url: string): string;
+  /** A finger is on that chat: its computer's page may start to get it. */
+  expectChatOn?(url: string, sessionPath: string): void;
+  /** This page shows what it was last opened for (platform/arrival.ts). */
+  settled?(): void;
+  /** What the pages of all computers have in common (platform/shared.ts); "" when unset. */
+  shared?(name: string): string;
+  share?(name: string, value: string): void;
   /** As {@link useComputer}, onto one of that computer's chats. JSON `{"ok":…}`. */
   openChatOn(url: string, sessionPath: string): string;
   /**
@@ -207,9 +222,17 @@ export function connectLaptop(bridge: OmpLocalBridge, link: string): string | nu
   return refusalOf(bridge.connectLaptop(link), "Couldn\u2019t connect to that computer.");
 }
 
-/** Switches to a saved computer. Returns the refusal wording, else null. */
-export function switchComputer(bridge: OmpLocalBridge, url: string): string | null {
-  return refusalOf(bridge.useComputer(url), "Couldn\u2019t switch to that computer.");
+/** Whether the app has a page for every computer. One from before that starts again to go to another. */
+export function keepsPages(bridge: OmpLocalBridge): boolean {
+  return typeof bridge.openListOn === "function";
+}
+
+/** Goes to a saved computer, `at` its chats or a new one. Returns the refusal wording, else null. */
+export function switchComputer(bridge: OmpLocalBridge, url: string, at?: "list" | "new"): string | null {
+  const answer = at === "list" && bridge.openListOn ? bridge.openListOn(url)
+    : at === "new" && bridge.newChatOn ? bridge.newChatOn(url)
+      : bridge.useComputer(url);
+  return refusalOf(answer, "Couldn\u2019t switch to that computer.");
 }
 
 /** Opens a chat of another saved computer. Returns the refusal wording, else null. */

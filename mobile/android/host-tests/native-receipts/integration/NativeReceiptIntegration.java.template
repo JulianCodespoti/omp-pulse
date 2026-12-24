@@ -60,6 +60,8 @@ final class NativeOutbox {
     private static final SQLiteDatabase DB=new SQLiteDatabase();
     private static String token=TOKEN;
     private static String endpoint=ORIGIN;
+    /** The other computers this phone is paired with: origin to credential. */
+    private static final Map<String,String> otherTokens=new LinkedHashMap<>();
     private static String namespace;
     private static int assertions, gets, posts, wakes, jobs, rearms, claims, versions, notifications, closed, logs;
     private static int status=200, postStatus=200;
@@ -85,11 +87,12 @@ final class NativeOutbox {
         public abstract void onUpgrade(SQLiteDatabase db,int oldVersion,int newVersion);
     }
     private static final class TokenStore {
-        static String getToken(Context context) { if(onTokenRead!=null) { Runnable run=onTokenRead; onTokenRead=null; run.run(); } return token; }
+        static String getTokenAt(Context context, String url) { if(!url.startsWith(endpoint)) return otherTokens.get(url); if(onTokenRead!=null) { Runnable run=onTokenRead; onTokenRead=null; run.run(); } return token; }
     }
     private static final class NativeConfig {
         static final int MIN_CLIENT_PROTOCOL_VERSION=3, PROTOCOL_VERSION=3;
         static String appUrl(Context context) { return endpoint; }
+        static List<String> daemons(Context context) { List<String> all=new ArrayList<>(); all.add(endpoint); all.addAll(otherTokens.keySet()); return all; }
     }
     private static final class Log { static void w(String tag,String text,Throwable error) { logs++; } }
     private static final class SystemClock { static long now; static long elapsedRealtime() { return now; } }
@@ -358,7 +361,7 @@ final class NativeOutbox {
         token=TOKEN; endpoint=ORIGIN; namespace=namespace(TOKEN); gets=posts=wakes=jobs=rearms=claims=versions=notifications=closed=logs=0;
         status=postStatus=200; response=envelope("completed"); postResponse=envelope("completed");
         onResponse=onBegin=beforeUpdate=onTokenRead=beforeClaim=beforeRearm=null; failTransport=failNotification=false; connections.clear(); deletedFiles.clear(); SystemClock.now=0;
-        imageFiles.clear(); LOOKUPS=new ReceiptLookups(); NativeOutboxJob.delay=Long.MAX_VALUE;
+        imageFiles.clear(); otherTokens.clear(); LOOKUPS=new ReceiptLookups(); NativeOutboxJob.delay=Long.MAX_VALUE;
         versionVerifiedOrigin="status-must-preserve-version-cache"; versionVerifiedAt=3456;
     }
     private static InsertResult seed(String state,boolean mayPost,boolean legacy) throws Exception {
@@ -441,7 +444,9 @@ final class NativeOutbox {
         reset(); seed("uncertain",false,false); enqueue(CONTEXT,namespace,ORIGIN,command(ID),false,Long.MAX_VALUE); token="changed"; STATUS.runAll();
         check("token change before execution blocks I/O and cleans key",gets==0 && STATUS_KEYS.isEmpty()); noDelivery("stale token");
         reset(); seed("uncertain",false,false); enqueue(CONTEXT,namespace,ORIGIN,command(ID),false,Long.MAX_VALUE); endpoint="https://other.invalid"; STATUS.runAll();
-        check("origin change before execution blocks I/O",gets==0 && STATUS_KEYS.isEmpty()); noDelivery("stale origin");
+        check("a computer that was forgotten before execution blocks I/O",gets==0 && STATUS_KEYS.isEmpty()); noDelivery("stale origin");
+        reset(); seed("uncertain",false,false); enqueue(CONTEXT,namespace,ORIGIN,command(ID),false,Long.MAX_VALUE); endpoint="https://other.invalid"; otherTokens.put(ORIGIN,TOKEN); STATUS.runAll();
+        check("another computer in front: the one the message was for is asked, and no other",gets==1 && connections.stream().allMatch(c->c.url.startsWith(ORIGIN+"/")) && STATUS_KEYS.isEmpty());
         reset(); seed("uncertain",false,false); StoredIntent expected=intent(); row().put("receipt_revision",1L); requestStatus(CONTEXT,expected); STATUS.runAll();
         check("changed revision before execution prevents stale network work",gets==0 && STATUS_KEYS.isEmpty()); noDelivery("stale revision");
     }
