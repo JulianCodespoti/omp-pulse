@@ -283,8 +283,10 @@ class ViewportEngine {
   private following = true;
   private anchor: Anchor | null = null;
   private back: Return | null = null;
-  /** A finger is on the glass: nothing under it may move. */
+  /** A finger is on the glass: nothing under it may move, once there is something to see there (`held`). */
   private finger = false;
+  /** Nothing has been painted yet, or only behind the opening curtain. */
+  private unseen = true;
   /** Following, but where the reader stopped, up to RELOCK_PX short of the end. The next thing to arrive takes the view along. */
   private resting = false;
   /** On the way to the end, to be seen going there: `follow`, or a finger lifted from a view that fell behind. */
@@ -605,6 +607,15 @@ class ViewportEngine {
     });
   }
 
+  /**
+   * What is under the finger stays where it is. Not in a chat that is still behind its opening curtain: a reader who put a
+   * finger down before it was shown got it 7,000 px from its newest message, because the computer's page had landed on top of
+   * the saved copy meanwhile.
+   */
+  private get held(): boolean {
+    return this.finger && !this.unseen;
+  }
+
   private readonly settle = (): void => {
     const el = this.scrollRef.current;
     const { content } = this;
@@ -668,7 +679,7 @@ class ViewportEngine {
           if (anchor.asked) anchor.offset *= height / this.height;
           else anchor.offset = reshaped(anchor.offset, anchor.height, tall, this.height, height);
           anchor.goal = anchor.offset;
-        } else if (!this.finger) {
+        } else if (!this.held) {
           // The keyboard, or a composer growing: chat apps move the conversation with it, once it has covered what blank room
           // there is. Not under a finger, though. The drag that puts the keyboard away had the text jump 320 px beneath it.
           const blank = Math.max(0, -this.left);
@@ -729,7 +740,7 @@ class ViewportEngine {
     if (anchor && rect) {
       anchor.offset = at - (next - scrolled);
       anchor.height = rect.height / scale;
-      if (arrived && !this.finger) anchor.goal = anchor.offset;
+      if (arrived && !this.held) anchor.goal = anchor.offset;
     }
     const changed = this.relook || end !== this.end || !this.anchor;
     this.relook = false;
@@ -743,11 +754,12 @@ class ViewportEngine {
       this.nextFrame();
     } else {
       this.velocity = 0;
-      if (!this.finger) {
+      if (!this.held) {
         this.travelling = false;
         this.arrive(true);
       }
     }
+    this.unseen &&= getComputedStyle(el).opacity === "0";
     this.tell();
     this.settling = false;
     this.sayWhere();
@@ -826,7 +838,7 @@ class ViewportEngine {
     const { anchor } = this;
     const bottom = Math.max(0, end - height);
     if (Math.abs(end - height - still - this.left) >= 1) this.resting = false;
-    if (this.finger && anchor) return still;
+    if (this.held && anchor) return still;
     const rest = anchor ? Math.max(0, still + anchor.offset - anchor.goal) : still;
     const asked = anchor?.asked;
     if (anchor && asked?.thenFollow) {
@@ -849,7 +861,8 @@ class ViewportEngine {
   }
 
   private glides(distance: number, now: number): boolean {
-    if (Math.abs(distance) <= 1) return false;
+    // Behind the curtain there is nobody to see where the view went, and it may lift on the way.
+    if (this.unseen || Math.abs(distance) <= 1) return false;
     if (!this.following) {
       if (!this.anchor?.asked?.glide) return false;
     } else if (distance < 0) {
@@ -1126,6 +1139,7 @@ class ViewportEngine {
     this.end = 0;
     this.left = 0;
     this.populated = false;
+    this.unseen = true;
     this.openUntil = 0;
   }
 }

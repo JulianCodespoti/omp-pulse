@@ -26,7 +26,7 @@ const code = await bundleDomFixture(`
  // What the app shows above the chat to someone who has left its end.
  function Hint(){return h('div',{'data-h':useTranscriptViewport().following?0:230})}
  function Chat({first}){const [state,set]=useState(first);change=set;
-  return h(TranscriptViewportRoot,{streaming:state.streaming},h(TranscriptViewportContent,{scrollClassName:'chat-scroll'},
+  return h(TranscriptViewportRoot,{streaming:state.streaming},h(TranscriptViewportContent,{scrollClassName:state.curtain?'chat-scroll curtain':'chat-scroll'},
    state.hint?h(Hint,{key:'hint'}):null,
    state.rows.map(row=>[state.date===row.id?h('div',{key:'date','data-h':40}):null,h('div',{key:row.key??row.id},h(Row,{row}))]),
    state.working?h('div',{key:'working','data-h':30}):null,h(Probe)))}
@@ -46,6 +46,7 @@ async function open(t, { rows: held = rows(0, 10), view, pixels, recording = fal
     return add.call(this, type, listener, options);
   };
   const layout = layOut(w, { view, pixels });
+  w.document.head.innerHTML = '<style>.curtain { opacity: 0 }</style>';
   let mounted;
   await w.fixture.act(async () => { mounted = w.fixture.mount({ rows: held, streaming: false, ...state }) });
   await layout.frame();
@@ -75,6 +76,13 @@ test('a chat opens at its newest message, and stays there while its first rows s
   f.grow('e9.1', 300);
   await f.layout.frame();
   assert.equal(f.layout.left, 0, 'a late picture does not send the view gliding');
+});
+
+test('a chat whose reply is being written is at its end in every frame behind the curtain, which can lift in any', async t => {
+  const f = await open(t, { curtain: true, streaming: true });
+  await f.change({ rows: rows(0, 15) });
+  await f.layout.frame();
+  assert.equal(f.layout.left, 0);
 });
 
 test('rows that arrive long after the chat opened are at the end in the frame they arrive in', async t => {
@@ -351,6 +359,21 @@ test('between two messages the nearer one is held', async t => {
 });
 
 // ---- The finger ------------------------------------------------------------
+
+test('a finger holds nothing in a chat that is not shown yet', async t => {
+  // The computer's page landed on top of the saved copy meanwhile, and the chat appeared 7,000 px from its newest message.
+  const f = await open(t, { curtain: true });
+  await f.touch('touchstart', 300);
+  await f.change({ rows: rows(0, 15) });
+  await f.layout.frame();
+  assert.equal(f.layout.left, 0);
+  await f.change({ curtain: false });
+  await f.layout.frame();
+  assert.equal(f.layout.left, 0, 'shown at its newest message');
+  await f.change({ rows: rows(0, 16) });
+  await f.layout.frame();
+  assert.equal(f.layout.left, 200, 'from now on there is text under the finger');
+});
 
 test('nothing moves under a finger: not the end, not the keyboard, not a jump', async t => {
   const f = await open(t, { streaming: true });
