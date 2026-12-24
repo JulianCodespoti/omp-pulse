@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Swipe sideways in an open picture for the next one of that reply, also those behind "+3". The viewer says where you are ("2 of 8"). The pictures an agent looked at are nearly twice as high in the chat, and a wide one shows whole.
 - The button beside the microphone is **Send** or **Stop**. While a reply runs and the message box is empty, it stops the reply. Once you type, it sends, and **Stop** moves above the box. After a message goes out it rests for a moment, so tapping twice does not stop the reply.
 - For contributors: `scripts/ci.sh --quick` runs the tests that say the most about an edit, browser suites included, in about 25 seconds, and `scripts/ci.sh --changed` every check that it can reach. Browser suites and unit tests run as many at a time as the machine has room for, and build what they need themselves.
 - If you run Pulse from its source, `scripts/deploy/pulse-deploy.sh` builds only what changed: a new web page is live in a few seconds and a new daemon in about ten, while your chats go on working. `--rollback` undoes the last deploy.
@@ -58,6 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The first tap after you flick a picture away works. It did nothing, and a sideways swipe on a picture opened the chat list behind it.
+- A step with nothing behind it (no command, no result) no longer opens to an empty space.
 - Pulse on your computer no longer takes gigabytes of memory while an agent runs a command that prints a lot, and gives back what it did take. It kept the last thousand messages of all agents whole, whatever their size: once 19 GB.
 - A notice no longer covers the buttons under it, such as **Run** in the terminal or **Close** on a full-height sheet: the page makes room while it shows. A chat whose model was never recorded no longer opens with a notice about "incomplete model details".
 - A queued message in a chat you came back to has its **Edit**, **Remove** and **Send now** buttons again. Only chats begun since the agent started had them.

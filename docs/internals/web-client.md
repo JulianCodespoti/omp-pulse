@@ -712,6 +712,20 @@ glides to its own height once it has loaded, usually before it is on the screen.
 `image-sizes.ts` remembers the size of the last 500: from then on tile and picture have
 the final box from the first frame, and nothing under them moves.
 
+**The pictures of a run** stand under its head in a grid of three, each in a box of 144 px
+whatever its shape: a phone's screen fills it from its top, a wide one shows whole. Six fit,
+and past that five and a "+N" box. A strip's height is known before any picture loads.
+
+**One viewer per chat.** `PictureSet` holds the viewer for every `ImagePart` inside it, and a
+sideways swipe (or an arrow key) goes to the next picture of the same turn, also to those
+behind "+N": they stand in the page as `hidden` rows, and load as the reader comes near. A
+picture goes by its `src`, not by its row, so one that the reply shows again counts once, and
+the viewer stays open when its row gets a new key. A picture from a live event is a `data:`
+URI and the saved one a `blob:sha256:`: those are two, and the viewer closes between them. An
+`ImagePart` outside a set (a file, a plugin) is a set of one. The viewer takes `touchmove` for
+itself: with `touch-action: none` alone, Chromium took a flick that closed it for a scroll
+still running, and spent the next tap on stopping that.
+
 ## Files an agent made
 
 An agent's results are files: a report, a spreadsheet, a chart, a model. The
@@ -1221,8 +1235,8 @@ Known cases, all of which leave the line being read in its place unless it says 
 
 - **A picture that has never been drawn before and loads while it is on the screen.** It
   holds a 4:3 tile until then, so what is on one side of it moves, once: 251 px for a
-  phone's screenshot, 86 px when a strip of a run's pictures takes another line. Those
-  were 2 of the 3 frames that moved backwards in 13,519 of flinging through chats nobody
+  phone's screenshot, and 86 px when a strip of a run's pictures took another line (its
+  boxes have one size since). Those were 2 of the 3 frames that moved backwards in 13,519 of flinging through chats nobody
   had opened on that phone; the third, by 28 px, has no known cause. The cure is a size
   that comes from the computer with the picture.
 - **A picture above that grows in the frame in which a fling covers more than a screen.**

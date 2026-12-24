@@ -11,7 +11,7 @@ const code=await bundleDomFixture(`
  import {noteDaemonReachable} from ${JSON.stringify(resolve(root,'web/src/runtime/daemon-reachability.ts'))};
  let r;const render=src=>r.render(Array.isArray(src) ? src.map((value,key)=>h(ImagePart,{key,src:value,alt:'Synthetic screenshot',mimeType:'image/png'})) : h(ImagePart,{src,alt:'Synthetic screenshot',mimeType:'image/png'}));
  window.fixture={act,render,reachable:noteDaemonReachable,mount:src=>{r=createRoot(document.getElementById('root'));render(src);return r}};
-`,[{name:'viewer-shell',resolveId:(id,importer)=>importer?.endsWith('/ImagePart.tsx')&&id==='@/app/parts/ImageViewer'?'\0viewer':null,
+`,[{name:'viewer-shell',resolveId:(id,importer)=>importer?.endsWith('/PictureSet.tsx')&&id==='./ImageViewer'?'\0viewer':null,
  load:id=>id==='\0viewer'?`import {createElement as h} from ${JSON.stringify(require.resolve('react'))};export const ImageViewer=({src,open})=>open?h('div',{'data-testid':'viewer','data-src':src}):null;`:null}]);
 const A='blob:sha256:aaaaaaaa',B='blob:sha256:bbbbbbbb';
 async function fixture(t,src=A,{observer=false}={}){

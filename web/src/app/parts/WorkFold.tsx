@@ -46,7 +46,7 @@ import { pendingQuickQuestion, type PendingAsk } from "./run-summary";
 import { countLines, firstErrorLine } from "./tool-summary";
 import { LiveTail } from "./tools/BashOutput";
 import { parseBashOutput } from "./tools/bash-output";
-import { commandFromArgs, toolFace, toolKind } from "./tools/describe";
+import { commandFromArgs, toolFace, toolKind, type ToolUiPart } from "./tools/describe";
 import { actionText, describeShell, presentTense, shellKind, shellSummary, type ShellAction, type ShellActionKind } from "./tools/shell-describe";
 import { PluginBackButton, PluginCard, ToolCardsSuppressed, usePluginClaims } from "../plugins/PluginCard";
 import { PluginFlowCards } from "../plugins/PluginFlowCards";
@@ -183,8 +183,8 @@ function ThoughtRail({ text, live = false, open = false, trailing }: { text: str
   );
 }
 
-/** Pictures a run's gallery shows before a "+N" box. */
-const PHOTO_CAP = 8;
+/** Two rows of three: a run's gallery shows this many pictures, and all but the last of them beside a "+N" box. */
+const PHOTO_CAP = 6;
 
 const THOUGHT_TEXT =
   "min-w-0 break-words [overflow-wrap:anywhere] italic text-[12.5px] leading-[1.55] text-muted-foreground/75 " +
@@ -307,6 +307,14 @@ function LiveStepClock({ startedAt }: { startedAt: number }) {
  * active tail step (`.sf-work-now`) streams its live command output tail right
  * under the row.
  */
+/** A finished step with nothing behind its row: no arguments, no result, no picture. A tap on one opened a gap. */
+function isBare(part: ToolUiPart): boolean {
+  const said = part.output?.trim();
+  return (!said || said === "(no output)") && !part.images?.length && !part.edits?.length && !part.todo?.length
+    && !part.search && !part.presentation && !part.pruned
+    && Object.values((part.args ?? {}) as Record<string, unknown>).every((value) => value === undefined || value === null || value === "");
+}
+
 export const WorkToolStepRow = memo(function WorkToolStepRow({
   step,
   open,
@@ -390,6 +398,7 @@ export const WorkToolStepRow = memo(function WorkToolStepRow({
   const { views, onAction } = usePluginKey("transcript.tool", claimed ? part.callId : null, pluginContext);
   const pluginEntry = claimed ? views[0] : undefined;
   const showPluginCard = pluginEntry !== undefined && !original;
+  const bare = state === "ok" && !interrupted && !pluginEntry && isBare(part);
 
   const actionKind = readable ? shellKind(actions) : null;
   const Icon = failed ? TriangleAlertIcon : actionKind ? SHELL_ACTION_ICON[actionKind] : face.icon;
@@ -406,8 +415,9 @@ export const WorkToolStepRow = memo(function WorkToolStepRow({
     >
       <button
         type="button"
+        disabled={bare}
         onClick={() => onToggle(step.key)}
-        aria-expanded={open}
+        aria-expanded={bare ? undefined : open}
         data-testid="tool-row"
         data-state={interrupted ? "interrupted" : state}
         className={cn(
@@ -416,7 +426,7 @@ export const WorkToolStepRow = memo(function WorkToolStepRow({
             ? "bg-danger-tint px-2.5 py-1.5 text-foreground"
             : open
               ? "text-foreground"
-              : "text-muted-foreground hover:text-foreground",
+              : bare ? "text-muted-foreground" : "text-muted-foreground hover:text-foreground",
           failed && errorLine && "items-start",
         )}
       >
@@ -518,7 +528,7 @@ export const WorkToolStepRow = memo(function WorkToolStepRow({
           <span aria-hidden className="flex size-4 shrink-0 items-center justify-center">
             <Spinner size={14} label={null} />
           </span>
-        ) : (
+        ) : bare ? null : (
           <ChevronRightIcon
             aria-hidden
             className={cn(
@@ -927,29 +937,32 @@ export const WorkFold = memo(function WorkFold({
     directorSteps.length > 0 && directorSteps.length === visibleSteps.length;
 
   // Tern's run gallery: every picture the run looked at, as boxes of one size over its head; the
-  // first PHOTO_CAP show and a "+N" box opens the rest. Each opens whole on tap. As wide as its
-  // picture, a box was narrow until that had loaded, then put its neighbours on another line.
-  const shownPhotos = photosOpen ? inlinePhotos : inlinePhotos.slice(0, PHOTO_CAP);
+  // first PHOTO_CAP show and a "+N" box opens the rest. Each opens whole on tap, and the others,
+  // hidden ones too, are a swipe away (`PictureSet`). As wide as its picture, a box was narrow
+  // until that had loaded, then put its neighbours on another line. Three share the width: at
+  // 96 by 80 px nothing in a screenshot could be told, so each had to be opened.
+  const cut = photosOpen || inlinePhotos.length <= PHOTO_CAP ? inlinePhotos.length : PHOTO_CAP - 1;
   const photosStrip = inlinePhotos.length ? (
-    <div className="mt-1.5 flex flex-wrap gap-1.5" data-testid="work-shots">
-      {shownPhotos.map((photo) => (
+    <div className="mt-1.5 grid max-w-[27rem] grid-cols-3 gap-1.5" data-testid="work-shots">
+      {inlinePhotos.map((photo, index) => (
         <figure
           key={photo.key}
-          className="m-0 h-20 w-24 overflow-hidden rounded-lg bg-surface-1 ring-1 ring-hairline [&_button]:my-0 [&_img]:h-20 [&_img]:w-24 [&_img]:object-cover"
+          hidden={index >= cut}
+          className="m-0 h-36 overflow-hidden rounded-lg bg-surface-1 ring-1 ring-hairline [&_button]:my-0 [&_button]:size-full [&_img]:size-full [&_img]:max-h-none [&_img]:object-cover [&_img]:object-top [&_[data-wide]_img]:object-contain [&_[data-wide]_img]:object-center"
           data-testid="run-photo"
           title={photo.caption || undefined}
         >
           <ImagePart thumbnail src={photo.src} mimeType={photo.mimeType} alt={photo.caption || "Agent screenshot"} />
         </figure>
       ))}
-      {shownPhotos.length < inlinePhotos.length ? (
+      {cut < inlinePhotos.length ? (
         <button
           type="button"
           data-testid="work-shots-more"
           onClick={() => setPhotosOpen(true)}
-          className="grid h-20 w-14 place-items-center rounded-lg bg-surface-1 text-meta tabular-nums text-muted-foreground ring-1 ring-hairline"
+          className="grid h-36 place-items-center rounded-lg bg-surface-1 text-meta tabular-nums text-muted-foreground ring-1 ring-hairline"
         >
-          +{inlinePhotos.length - shownPhotos.length}
+          +{inlinePhotos.length - cut}
         </button>
       ) : null}
     </div>
