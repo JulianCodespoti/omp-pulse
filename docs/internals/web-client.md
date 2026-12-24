@@ -81,6 +81,8 @@ native editing behaviour. omp has no event for the keywords, so
 `runtime/prompt-config.ts` reads them once and again when something they depend on
 has changed: omp's settings (`omp:config` on `/ws/sessions`), the model, the command
 or tool set, plan mode, the owner, the end of a turn, or a return to the app.
+A chat without an agent is answered with what the project's last agent said
+([session-state.md](session-state.md#the-child-pool)); asking starts none.
 
 Typing `^` offers the owner's scoped model selectors. Arrow keys, Enter, Tab and
 touch insert only the selector at the caret, preserving surrounding text. This

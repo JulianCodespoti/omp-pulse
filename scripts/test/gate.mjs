@@ -10,9 +10,11 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { digest, ROOT } from "./digest.mjs";
+import { useScratch } from "./scratch.mjs";
 import { Passed } from "./unchanged.mjs";
 
 process.chdir(ROOT);
+useScratch();
 const { env } = process;
 // An identity left exported by an earlier manual build makes build.rs refuse
 // every cargo step in 0 s, which reads like a regression.

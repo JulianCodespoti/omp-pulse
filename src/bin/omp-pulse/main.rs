@@ -1264,6 +1264,13 @@ fn handle_child_event(
             // watching, so the next listing has the current count. A message
             // inside the turn only moves the row's preview.
             let kind = event.get("type").and_then(|t| t.as_str()).unwrap_or("");
+            if kind == "available_commands_update"
+                && source.identity.kind == omp_pulse::authority::session_state::SourceKind::Child
+            {
+                let children = Arc::clone(&state.children);
+                let session = session.clone();
+                omp_pulse::task::spawn(async move { children.relearn_commands(&session).await });
+            }
             if roster_changed
                 || matches!(
                     kind,

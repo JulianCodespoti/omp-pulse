@@ -29,10 +29,12 @@ import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Affected } from "./affected.mjs";
 import { nextWithin, ranked } from "../../scripts/test/rank.mjs";
+import { useScratch } from "../../scripts/test/scratch.mjs";
 import { capacity, takeSlots } from "../../scripts/test/slots.mjs";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 process.chdir(ROOT);
+useScratch();
 const { env } = process;
 /** A suite waiting for something that never comes held the whole tier for 15 minutes. */
 const LIMIT = Number(env.OMP_PULSE_SUITE_LIMIT || 300);

@@ -256,6 +256,7 @@ failures.
 | `verify-lazy-recovery.mjs` | browser | failed screen downloads recover through a draft-safe reload; Back and failed storage preserve unsent input | no |
 | `verify-live-agents.mjs` | browser | the Agents tab shows desktop-agent messages and tool activity | no |
 | `verify-markdown.mjs` | browser | the lazily loaded markdown layer and restricted grammar set | no |
+| `verify-looking.mjs` | browser | opening chats starts no agent for them, a project never seen is asked about once, a tap on the message box does start one, and coloured words keep their colour; prints how many agents and how long | scripted |
 | `verify-model-picker.mjs` | browser | `/model` opens a searchable picker fed by a live child | no |
 | `verify-nav-paging.mjs` | browser | history paging and the way back to the live edge | no |
 | `verify-nav.mjs` | browser | the jump control's "latest" gesture lands accurately | no |
@@ -288,7 +289,6 @@ failures.
 | `verify-one-list.mjs` | browser | two daemons as two computers: the page of one lists the chats of both, a tap opens a chat on the other, whose list shows the first's; read and unread follow; a project stays this computer's; one that is off takes its chats with it. The suite stands in for the Android app | no |
 | `verify-new-chat.mjs` | browser | a new chat is on screen with its message at once, also without a connection; it is to omp what one of its own is, on the chosen model; the agent started while writing is the one that answers; an abandoned draft leaves no chat | scripted |
 | `verify-notice-room.mjs` | browser | no control of the terminal, the files, a full sheet, the chats or Settings lies under a notice, asked of the browser with one up; a chat that never named its model opens without a notice | no |
-| `verify-to-check.mjs` | browser | finished chats wait in one list with their reply and files; approving can be undone and is then kept by the computer; work sent back returns when the agent has answered | scripted |
 | `verify-under-reply.mjs` | browser | under a finished reply: which checks its turn ran and how they ended, also behind a pipe and above the page the chat opened on; a file a script made without naming it; no painted frame moves the text being read when either arrives, at the end, between two replies and as a real turn ends | scripted |
 | `verify-result-comments.mjs` | browser | comment on a picture (zoomed too), a PDF page, a cell and a paragraph, collect, change and remove some, send once; the text and the marked pictures are read back from omp's session file, with the marks where the finger was. Back leaves commenting first, and a read-only device is offered none | scripted |
 | `verify-svg-preview.mjs` | browser | an `.svg` in the Files sheet and a ```` ```svg ```` fence preview as pictures; an absolute-path SVG loads through `/api/image` (sandbox headers, 403 when not embedded) | no |

@@ -7,6 +7,7 @@ afterwards. Releases for other people are in [releasing.md](releasing.md).
 
 ```sh
 scripts/deploy/pulse-deploy.sh               # whatever differs from what is live
+scripts/deploy/pulse-deploy.sh --daemon      # the daemon alone, while a change to the screens waits
 scripts/deploy/pulse-deploy.sh --apk         # and the Android app, changed or not
 scripts/deploy/pulse-deploy.sh --build-only  # build it; nothing goes live
 scripts/deploy/pulse-deploy.sh --rollback    # go back to what the last deploy replaced

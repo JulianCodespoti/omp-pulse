@@ -179,6 +179,7 @@ const INTERACTIONS = [
 const puppeteer = await loadPuppeteer();
 const browser = await puppeteer.launch({
   headless: true,
+  pipe: true,
   executablePath: chromium(),
   // Fail a stuck tap in a minute rather than Puppeteer's three.
   protocolTimeout: 60_000,

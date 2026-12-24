@@ -806,6 +806,25 @@ async fn run_rpc(state: Arc<AppState>, body: Value) -> Response {
     {
         return response;
     }
+    // Looking at a chat asks this, so it must not be what starts an agent. One
+    // that is on its way is waited for: it says this for itself.
+    if cmd == "get_prompt_config" {
+        state.children.settle_open(&session).await;
+        if !state.children.has_agent(&chat) {
+            let cwd = match files::project_cwd(&path) {
+                Ok(cwd) => cwd,
+                Err(response) => return *response,
+            };
+            return match state
+                .children
+                .prompt_config_at_rest(&cwd.to_string_lossy())
+                .await
+            {
+                Ok(data) => ok(json!({ "ok": true, "data": data })),
+                Err(e) => child_error(&e),
+            };
+        }
+    }
     if let Some(control) = phone_control_for(cmd) {
         return phone_control_rpc(&state, &chat, control, &params).await;
     }
