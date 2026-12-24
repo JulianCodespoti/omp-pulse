@@ -358,8 +358,14 @@ try {
     }
     await page.waitForFunction(() => !document.querySelector("[data-testid='settings-screen']"), { timeout: WAIT });
   };
+  // Once a plugin is on, its buttons and options are behind its row; one opened before stays open.
+  const unfold = async () => {
+    await page.waitForSelector(`${ROW("enabled")} [data-testid='plugin-details-toggle']`, { timeout: WAIT });
+    await click(`${ROW("enabled")} [data-testid='plugin-details-toggle'][aria-expanded='false']`);
+  };
   // The plugin's page, opened from its Settings row; Back returns to Settings.
   const openProbePage = async () => {
+    await unfold();
     // Buttons on the row are disabled while a save is pending; the daemon can report the
     // new value before the app's save promise settles, so wait for an enabled Open.
     await tap(`${ROW("enabled")} [data-testid='plugin-open']:not([disabled])`);
@@ -427,9 +433,7 @@ try {
 
   // 2. Options: saved from Settings, reported by the daemon, picked up live.
   try {
-    // Enabling the plugin folds the review. Options live behind Details
-    // from then on, including after returning from the plugin page.
-    await tap(`${ROW("enabled")} [data-testid='plugin-details-toggle'][aria-expanded='false']`);
+    await unfold();
     const input = `${ROW()} [data-testid='plugin-option'][data-option='label_prefix'] input`;
     await page.waitForSelector(input, { timeout: WAIT });
     await page.focus(input);

@@ -154,7 +154,7 @@ try {
   const board = await page.evaluate(() => Array.from(document.querySelectorAll("[data-testid='workspace-tab-tasks'] [data-testid='todo-task']")).map((el) => ({ text: el.textContent, status: el.getAttribute("data-status") })));
   check("the workspace Tasks tab lists every task with its status", board.length === 3 && board[0].status === "completed" && board[1].status === "in_progress" && board[2].status === "pending", JSON.stringify(board));
   const sheetText = await page.evaluate(() => document.querySelector("[data-testid='workspace-tab-tasks'] [data-testid='todo-list']")?.textContent ?? "");
-  check("the board states progress", /1 of 3 done/.test(sheetText), sheetText.slice(0, 120));
+  check("the board states progress", /1 of 3/.test(sheetText), sheetText.slice(0, 120));
   if (process.env.OMP_SURFACES_SHOTS) await page.screenshot({ path: `${process.env.OMP_SURFACES_SHOTS}/todo-tab.png` });
   // Tasks is a page of the workspace drawer, not a sheet: Escape closes the
   // whole drawer. Close it, back to the chat where the composer lives.

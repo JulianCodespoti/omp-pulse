@@ -3,7 +3,7 @@ import { haptic } from "@/platform/haptic";
 
 /** Shared pill style for empty-chat and home-screen prompt suggestions. */
 export const SUGGESTION_CHIP =
-  "press-bounce min-h-10 rounded-full bg-surface-2 px-4 py-2 text-ui text-muted-foreground outline-none transition-transform duration-[var(--dur-fast)] active:scale-[0.96] active:bg-surface-3 focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none";
+  "press-bounce min-h-11 rounded-full bg-surface-2 px-4 py-2 text-ui text-muted-foreground outline-none transition-transform duration-[var(--dur-fast)] active:scale-[0.96] active:bg-surface-3 focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none";
 
 /** Starting points that make sense in any repo; each fills the composer, never sends. */
 export const SUGGESTIONS = [

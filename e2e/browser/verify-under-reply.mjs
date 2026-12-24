@@ -196,7 +196,7 @@ try {
     held.get("e2").continue();
     await until("the file a script made is listed", async () => (await files()).length === 1);
   }));
-  check("and says how it was found", (await files())[0]?.startsWith("week-2.pngChanged while a command ran · "), (await files()).join(" | "));
+  check("and says how it was found", (await files())[0]?.startsWith("week-2.pngChanged by a command · "), (await files()).join(" | "));
   await shot("file");
 
   // ── the same for a reader further up, between two replies ─────────────────

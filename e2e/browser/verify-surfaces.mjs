@@ -304,7 +304,7 @@ try {
   // ── files ─────────────────────────────────────────────────────────────────
   check("the Files tab is offered in the chat's tab row", await openTab("files"));
   await page
-    .waitForFunction(() => /README\.md|package\.json|no folder for this session|empty folder/i.test(document.querySelector("[data-testid='workspace-tab-files'] [data-testid='files-tab']")?.textContent || ""), { timeout: 15000 })
+    .waitForFunction(() => /README\.md|package\.json|no folder for this chat|empty folder/i.test(document.querySelector("[data-testid='workspace-tab-files'] [data-testid='files-tab']")?.textContent || ""), { timeout: 15000 })
     .catch(() => undefined);
   const files = await page.evaluate(() => {
     const el = document.querySelector("[data-testid='workspace-tab-files'] [data-testid='files-tab']");
@@ -312,7 +312,7 @@ try {
     const text = (el.textContent || "").trim();
     return {
       open: true,
-      empty: /no folder for this session|empty folder/i.test(text),
+      empty: /no folder for this chat|empty folder/i.test(text),
       hasFixture: /README\.md|package\.json|src/.test(text),
       text: text.slice(0, 90),
     };
