@@ -41,7 +41,7 @@ pub(in crate::server::http) async fn story(
     Query(query): Query<StoryQuery>,
 ) -> Response {
     let path = query.session.as_deref();
-    let Some(path) = path.and_then(|raw| resolve_session_path(&state.cfg, raw)) else {
+    let Some(path) = path.and_then(|raw| resolve_session_path(&state, raw)) else {
         return err("invalid session path");
     };
     let limit = query.limit.unwrap_or(STORY_TURNS).clamp(1, STORY_TURNS);
@@ -107,7 +107,7 @@ pub(in crate::server::http) async fn change_memory(
     let talk = current_director_session(&state);
     let other = match request.session.as_deref() {
         Some(raw) if Some(raw) != talk.as_deref() => {
-            let Some(path) = resolve_session_path(&state.cfg, raw) else {
+            let Some(path) = resolve_session_path(&state, raw) else {
                 return err("invalid session path");
             };
             Some(path)
@@ -260,7 +260,7 @@ pub(in crate::server::http) async fn add_draft(
         Ok(request) => request,
         Err(error) => return err_status(StatusCode::BAD_REQUEST, &error.to_string()),
     };
-    if resolve_session_path(&state.cfg, &request.session_path).is_none() {
+    if resolve_session_path(&state, &request.session_path).is_none() {
         return err("invalid session path");
     }
     let dir = state.cfg.state_dir.clone();
@@ -289,13 +289,16 @@ pub(in crate::server::http) async fn add_draft(
 
 /// `GET /api/director/drafts`: the recent drafts and what came of each.
 pub(in crate::server::http) async fn get_drafts(State(state): State<Arc<AppState>>) -> Response {
-    let cfg = state.cfg.clone();
     let read = off_runtime(move || {
-        drafts::review(&cfg.state_dir, crate::telemetry::now_ms(), |session| {
-            resolve_session_path(&cfg, session)
-                .map(|path| jsonl::read_story(&path))
-                .unwrap_or_default()
-        })
+        drafts::review(
+            &state.cfg.state_dir,
+            crate::telemetry::now_ms(),
+            |session| {
+                resolve_session_path(&state, session)
+                    .map(|path| jsonl::read_story(&path))
+                    .unwrap_or_default()
+            },
+        )
     });
     match read.await {
         Some((drafts, score)) => ok(json!({ "ok": true, "drafts": drafts, "score": score })),

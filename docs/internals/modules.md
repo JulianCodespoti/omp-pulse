@@ -101,7 +101,7 @@ Last verified: 2026-12-24
 | `server/http/desktop.rs` | 126 | Desktop handoff endpoints: opening a conversation in a laptop terminal tab or closing an idle desktop owner through its link. |
 | `server/http/dialog.rs` | 236 | Pending dialogs: which sessions wait for an answer, and answering one from the phone. |
 | `server/http/director.rs` | 365 | Persistent Director conversation endpoints: session lookup/bootstrap, reset, and compact fleet overview across all coding chats. |
-| `server/http/director/knowledge.rs` | 400 | Endpoints for what Director learns: a chat told turn by turn, the rules it remembers, and the messages it drafted. |
+| `server/http/director/knowledge.rs` | 403 | Endpoints for what Director learns: a chat told turn by turn, the rules it remembers, and the messages it drafted. |
 | `server/http/export.rs` | 292 | Session export: omp writes an HTML export into a daemon-named file that is served once and unlinked, and a sweeper removes leftovers. |
 | `server/http/files.rs` | 885 | Confined project-file and read-only session-resource endpoints: listing, search, changes, browsing, previews, raw downloads and project-file saves. |
 | `server/http/files/changed.rs` | 219 | The result files a turn's own commands left in the chat's folder. |
@@ -188,7 +188,7 @@ Last verified: 2026-12-24
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1479 | Shared types for the omp-pulse daemon. |
 
-Totals: 179 module files, 101627 lines (test-only files excluded).
+Totals: 179 module files, 101630 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive
