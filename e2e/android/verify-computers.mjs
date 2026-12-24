@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// One chat list for all computers, in the Android app itself: two real daemons, the phone paired
-// with both. The app reads the one it is not showing (bridge/OtherChats.java) and a tap on a chat
-// there starts it again on that computer with the chat open.
+// One app for all computers, in the Android app itself: two real daemons, the phone paired with
+// both. The app reads the one it is not showing (bridge/OtherChats.java) and keeps that one's page
+// loaded behind the one in front (OmpShellActivity), so a chat there opens without a start.
 //
 //   e2e/with-test-daemon.sh e2e/with-emulator.sh node e2e/android/verify-computers.mjs
 //
@@ -33,45 +33,70 @@ const other = { ...second, url: `http://localhost:${port}/app/` };
 chatOn(first, "Weekly report", 5);
 const driver = chatOn(other, "Port the printer driver", 20);
 
-let forward = null, socket = null, calls = 0;
-const waiting = new Map();
+/** The app's page of each computer, by address: a socket into it. Hidden ones answer too. */
+const pages = new Map();
+let calls = 0;
 function hangUp() {
-  socket?.close();
-  socket = null;
-  if (forward) try { adb("forward", "--remove", `tcp:${forward}`); } catch {}
-  forward = null;
+  for (const page of pages.values()) page.socket.close();
+  pages.clear();
+  try { adb("forward", "--remove-all"); } catch {}
 }
 process.once("exit", hangUp);
-/** The app's page once it is `url`'s. Every switch of computer starts the app again, with a new page. */
-const pageOf = (url) => until(`a page of ${url}`, async () => {
-  hangUp();
-  try {
-    const pid = adb("shell", "pidof", "com.omppulse.app").trim().split(/\s+/)[0];
-    forward = Number(adb("forward", "tcp:0", `localabstract:webview_devtools_remote_${pid}`).trim());
-    const targets = await (await fetch(`http://127.0.0.1:${forward}/json/list`, { signal: AbortSignal.timeout(2_000) })).json();
-    const target = targets.find((one) => one.type === "page" && one.url?.startsWith(url));
-    if (!target) return false;
-    const next = new WebSocket(target.webSocketDebuggerUrl);
-    await new Promise((resolve, reject) => { next.onopen = resolve; next.onerror = reject; });
-    next.onmessage = ({ data }) => { const reply = JSON.parse(data); waiting.get(reply.id)?.(reply); waiting.delete(reply.id); };
-    socket = next;
-    return await evaluate(`location.href.startsWith(${JSON.stringify(url)}) && document.readyState === "complete"`);
-  } catch {
-    return false; // Between two pages there is none.
+async function targets() {
+  const pid = adb("shell", "pidof", "com.omppulse.app").trim().split(/\s+/)[0];
+  const port = Number(adb("forward", "tcp:0", `localabstract:webview_devtools_remote_${pid}`).trim());
+  const all = await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2_000) })).json();
+  return all.filter((one) => one.type === "page");
+}
+/** Runs in the page of `url`, whether it is in front or not. */
+async function inPage(url, expression) {
+  let page = pages.get(url);
+  if (!page || page.socket.readyState !== WebSocket.OPEN) {
+    const target = (await targets()).find((one) => one.url?.startsWith(url));
+    if (!target) throw new Error(`no page of ${url}`);
+    page = { socket: new WebSocket(target.webSocketDebuggerUrl), waiting: new Map() };
+    await new Promise((resolve, reject) => { page.socket.onopen = resolve; page.socket.onerror = reject; });
+    page.socket.onmessage = ({ data }) => { const reply = JSON.parse(data); page.waiting.get(reply.id)?.(reply); page.waiting.delete(reply.id); };
+    pages.set(url, page);
   }
-}, { timeout: 90_000, every: 500 });
-function evaluate(expression) {
   return new Promise((resolve) => {
-    const id = ++calls, timer = setTimeout(() => { waiting.delete(id); resolve(undefined); }, 10_000);
-    waiting.set(id, (reply) => { clearTimeout(timer); resolve(reply.result?.result?.value); });
-    socket.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true } }));
+    const id = ++calls, timer = setTimeout(() => { page.waiting.delete(id); resolve(undefined); }, 10_000);
+    page.waiting.set(id, (reply) => { clearTimeout(timer); resolve(reply.result?.result?.value); });
+    page.socket.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true } }));
   });
 }
-const sees = (what, expression, timeout = 45_000) => until(what, () => evaluate(expression), { timeout, every: 200 });
+let shown = first.url;
+const evaluate = (expression) => inPage(shown, expression);
+const sees = (what, expression, timeout = 45_000, url = shown) => until(what, () => inPage(url, expression).catch(() => { pages.delete(url); }), { timeout, every: 50 });
+/** `url`'s page is the one in front, and loaded. */
+async function pageOf(url) {
+  shown = url;
+  await sees(`the page of ${url} in front`, `location.href.startsWith(${JSON.stringify(url)}) && document.readyState === "complete" && document.visibilityState === "visible"`, 90_000);
+}
 /** As a pairing leaves it: the page has its credential, and gives it to the app as it loads. */
 async function pair(computer) {
   await evaluate(`localStorage.setItem("omp-remote-token", ${JSON.stringify(computer.token)}); window.before = true; location.replace(${JSON.stringify(computer.url)}); location.reload()`);
   await sees("the paired app", `!window.before && document.querySelector('[data-testid="session-back"], [data-testid="new-session-menu"]') !== null`);
+}
+/** Taps the chat `title` in the list, and says how long it took until `to` had it on screen and nothing over it. */
+async function tapAcross(to, title) {
+  const from = shown;
+  // Frames come only once a page is in front, and the clock is the phone's own for both pages.
+  await inPage(to, `window.shownAt = 0; (function look() {
+    if (document.visibilityState === "visible" && [...document.querySelectorAll(".chat-scroll:not(.opacity-0)")].some((node) => node.textContent.includes(${JSON.stringify(`${title} is done.`)}))) window.shownAt = Date.now();
+    else requestAnimationFrame(look);
+  })()`);
+  await inPage(from, `window.goneAt = 0; document.addEventListener("visibilitychange", () => { window.goneAt = Date.now(); }, { once: true });
+    window.tappedAt = 0; (() => {
+      const row = [...document.querySelectorAll('[data-testid="session-row"][data-computer]')].find((row) => row.textContent.includes(${JSON.stringify(title)}));
+      row.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+      setTimeout(() => { window.tappedAt = Date.now(); row.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 })); row.click(); }, 80);
+    })()`);
+  await pageOf(to);
+  const at = await sees("the chat", "window.shownAt");
+  const gone = await sees("the other page behind", "window.goneAt", 5_000, from);
+  const tapped = await inPage(from, "window.tappedAt");
+  return { drawn: at - tapped, alone: gone - tapped };
 }
 const ROWS = `[...document.querySelectorAll('[data-testid="session-switcher"] [data-testid="session-row"]')].map((row) => (row.dataset.computer ? "elsewhere: " : "") + row.querySelector('[data-testid="session-title"]').textContent)`;
 const openList = () => sees("the open list", `(() => {
@@ -89,7 +114,9 @@ try {
 
   // Another computer, as a scanned link adds one. Its code is not a real one: the page is paired by hand.
   await evaluate(`window.OmpLocal.connectLaptop(${JSON.stringify(`${other.url}#pair=not-a-code`)})`);
+  hangUp();
   await pageOf(other.url);
+  check("a new computer is not handed the credential of the first", await evaluate(`localStorage.getItem("omp-remote-token")`) !== first.token);
   await pair(other);
   await openList();
   const there = await sees("the chats of both", `(() => { const rows = ${ROWS}; return rows.length === 2 && rows.join(); })()`);
@@ -97,27 +124,71 @@ try {
   const told = await evaluate(`window.OmpLocal.otherChats("")`);
   check("and gives the page no credential", told.includes("Weekly report") && !told.includes(first.token));
 
-  await evaluate(`window.OmpLocal.useComputer(${JSON.stringify(first.url)})`);
-  await pageOf(first.url);
+  await sees("the first computer's page", `document.visibilityState === "hidden" && document.querySelector('[data-testid="session-back"], [data-testid="new-session-menu"]') !== null`, 60_000, first.url);
+  check("its page is ready behind this one", true);
+  await inPage(first.url, "window.sameAsBefore = true");
+
+  // There and back, as somebody goes who looks after an agent on each.
+  const times = [];
+  for (let round = 0; round < 5; round++) {
+    await openList();
+    await sees("the chats of both", `${ROWS}.length === 2`);
+    times.push(await tapAcross(first.url, "Weekly report"));
+    await openList();
+    await sees("the chats of both", `${ROWS}.length === 2`);
+    times.push(await tapAcross(other.url, "Port the printer driver"));
+  }
+  const middle = (all) => [...all].sort((a, b) => a - b)[all.length >> 1];
+  const drawn = middle(times.map((time) => time.drawn)), alone = middle(times.map((time) => time.alone));
+  check("a tap opens that chat on its own computer, on the page that was ready", drawn < 3_000 && alone < 6_000, `drawn after ${drawn} ms, alone on screen after ${alone} ms; ${times.map((time) => `${time.drawn}/${time.alone}`).join(" ")}`);
+  check("nothing was loaded again for it", await inPage(first.url, "window.sameAsBefore === true"));
+  const leftOpen = await inPage(first.url, `document.querySelector('[data-testid="session-switcher"][data-open]') !== null`);
+  check("the list is not left open on the page behind", !leftOpen);
+
+  // The switcher over the list narrows it. It is not a place to be in.
+  const choose = async (name) => {
+    await evaluate(`document.querySelector('[data-testid="switcher-computer"]').click()`);
+    await sees("the choices", `(() => {
+      const choice = [...document.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent.includes(${JSON.stringify(name)}));
+      choice?.click();
+      return choice !== undefined;
+    })()`);
+  };
   await openList();
-  const here = await sees("the chats of both", `(() => { const rows = ${ROWS}; return rows.length === 2 && rows.join(); })()`);
-  check("the first computer's list shows the second's", here === "Weekly report,elsewhere: Port the printer driver", here);
-  const began = Date.now();
-  await evaluate(`document.querySelector('[data-testid="session-row"][data-computer]').click()`);
-  await pageOf(other.url);
-  await sees("the chat", `document.body.textContent.includes("Port the printer driver is done.") && decodeURIComponent(location.hash + JSON.stringify(history.state)).includes(${JSON.stringify(driver)})`);
-  check("a tap opens that chat on its own computer", true, `${Date.now() - began} ms`);
+  await sees("the chats of both", `${ROWS}.length === 2`);
+  await choose(`localhost:${new URL(first.url).port}`);
+  await pageOf(first.url);
+  await sees("the first computer's list alone", `document.querySelector('[data-testid="session-switcher"][data-open]') !== null && ${ROWS}.join() === "Weekly report"`);
+  check("choosing a computer lists its chats alone", true);
+  await choose("All computers");
+  const all = await sees("the chats of both", `${ROWS}.length === 2 && ${ROWS}.join()`);
+  check("and all of them again, on the same page", all === "Weekly report,elsewhere: Port the printer driver", all);
+
+  // The app looks one way, whichever computer's page it is.
+  await evaluate(`window.OmpLocal.share("appearance", '{"background":"light"}')`);
+  await tapAcross(other.url, "Port the printer driver");
+  check("the pages look the same", await sees("the light page", `!document.documentElement.classList.contains("dark")`, 5_000).then(() => true, () => false));
+  await evaluate(`window.OmpLocal.share("appearance", "{}")`);
+
+  // The system takes the memory back.
+  adb("shell", "am", "send-trim-memory", "com.omppulse.app", "RUNNING_CRITICAL");
+  await until("the page behind to go", async () => (await targets()).every((target) => !target.url.startsWith(first.url)), { timeout: 10_000, every: 200 });
+  pages.delete(first.url);
+  await openList();
+  await sees("the chats of both", `${ROWS}.length === 2`);
+  await evaluate(`[...document.querySelectorAll('[data-testid="session-row"][data-computer]')][0].click()`);
+  await pageOf(first.url);
+  await sees("the chat", `document.body.textContent.includes("Weekly report is done.")`);
+  check("without a page behind, one is loaded for the tap", true);
 
   // Off.
-  await evaluate(`window.OmpLocal.useComputer(${JSON.stringify(first.url)})`);
-  await pageOf(first.url);
   await openList();
   await sees("the chats of both", `${ROWS}.length === 2`);
   await second.stop();
   const note = await sees("a word about it", `document.querySelector('[data-testid="switcher-missing-note"]')?.textContent`, 60_000);
   check("a computer that is off takes its chats with it, and the list says so", /offline/.test(note) && await evaluate(`${ROWS}.join()`) === "Weekly report", note);
 } catch (error) {
-  check("the suite runs to its end", false, `${String(error).slice(0, 300)} ${JSON.stringify(socket && await evaluate(ROWS))}`);
+  check("the suite runs to its end", false, `${String(error).slice(0, 300)} ${JSON.stringify(await evaluate(ROWS).catch(() => null))}`);
 } finally {
   hangUp();
   await second.stop();

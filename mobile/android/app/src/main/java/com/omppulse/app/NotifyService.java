@@ -66,9 +66,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class NotifyService extends Service {
     private static final String TAG = "OmpNotifyService";
 
-    public static final String ACTION_SET_TOKEN = "com.omppulse.app.action.SET_TOKEN";
+    public static final String ACTION_LISTEN = "com.omppulse.app.action.LISTEN";
     public static final String ACTION_STOP = "com.omppulse.app.action.STOP";
-    public static final String EXTRA_TOKEN = "extra_token";
 
     // ?inbox=1 asks a computer that has the shared notification inbox for its versioned events
     // (snapshot / notify / state); one that does not ignores it and streams as it always did.
@@ -138,11 +137,6 @@ public class NotifyService extends Service {
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         latestStartId = startId;
         String action = intent != null ? intent.getAction() : null;
-        String tokenExtra = intent != null ? intent.getStringExtra(EXTRA_TOKEN) : null;
-
-        if (tokenExtra != null && !tokenExtra.isEmpty()) {
-            TokenStore.saveToken(this, tokenExtra);
-        }
         if (ACTION_STOP.equals(action) || !NotificationPreferences.isBackgroundEnabled(this) || !hasDaemon(this)) {
             return stopStartRequest();
         }
@@ -151,11 +145,9 @@ public class NotifyService extends Service {
         if (!startAsForeground()) return START_NOT_STICKY;
         if (sseThread == null || !sseThread.isAlive()) {
             startSseThread();
-        } else if (tokenExtra != null) {
-            reconnectNow("token-changed");
-        } else if (activeScope != null && !activeScope.equals(currentScope())) {
-            // A start with no new token still means a different computer or pairing now.
-            reconnectNow("scope-changed");
+        } else if (ACTION_LISTEN.equals(action)) {
+            // The app was opened, another computer came in front, or a pairing changed.
+            reconnectNow("asked");
         }
         syncSecondaryStreams();
         return START_STICKY;
@@ -215,7 +207,7 @@ public class NotifyService extends Service {
 
     /**
      * Declines a start request. On API 26+ every start is a foreground start:
-     * {@link #startWithToken} uses startForegroundService, and the system
+     * {@link #startIfPaired} uses startForegroundService, and the system
      * requires startForeground() before such a service stops, else it throws
      * ForegroundServiceDidNotStartInTimeException / RemoteServiceException
      * ("did not then call Service.startForeground()") and kills the app.
@@ -351,8 +343,8 @@ public class NotifyService extends Service {
             if (scope == null) {
                 // Unpaired, or the pairing was cleared under a running service.
                 // This used to sleep 5 s and poll forever, waking an unpaired
-                // phone for nothing. Every way a token arrives (setToken, and
-                // startIfPaired at boot, launch and in settings) starts the
+                // phone for nothing. Every way a token arrives (setToken, boot,
+                // launch and settings) starts the
                 // service again with it.
                 Log.i(TAG, "no token, stopping until paired");
                 final Thread exiting = Thread.currentThread();
@@ -950,40 +942,24 @@ public class NotifyService extends Service {
     }
 
     /**
-     * Starts the paired listener when background delivery is enabled and a daemon is configured.
-     * The native activity calls this after pairing; Android may also call it
-     * when the service recovers. Repeated starts are safe.
-     * Pairing remains stored independently when background delivery is off.
-     *
+     * Starts the listener, or has a running one connect anew, when background delivery is on and
+     * the app has a paired daemon. It reads which computers and credentials there are by itself:
+     * a start that carried a credential could arrive after another computer had come in front,
+     * and file it under that one. Repeated starts are safe.
      */
     public static void startIfPaired(Context ctx) {
         try {
-            if (!NotificationPreferences.isBackgroundEnabled(ctx) || !hasDaemon(ctx)) return;
+            if (ctx == null || !NotificationPreferences.isBackgroundEnabled(ctx) || !hasDaemon(ctx)) return;
             String token = TokenStore.getToken(ctx);
-            if (token != null && !token.isEmpty()) startWithToken(ctx, token);
-        } catch (Throwable e) {
-            sLastError = "Could not start notification service: " + e.getClass().getSimpleName();
-            Log.w(TAG, "startIfPaired failed", e);
-        }
-    }
-
-
-    public static void startWithToken(Context ctx, String token) {
-        if (ctx == null || token == null || token.isEmpty()) return;
-        try {
-            // Persist pairing independently from the user's background-delivery choice.
-            TokenStore.saveToken(ctx, token);
-            if (!NotificationPreferences.isBackgroundEnabled(ctx) || !hasDaemon(ctx)) return;
-            Intent i = new Intent(ctx, NotifyService.class);
-            i.setAction(ACTION_SET_TOKEN);
-            i.putExtra(EXTRA_TOKEN, token);
+            if (token == null || token.isEmpty()) return;
+            Intent i = new Intent(ctx, NotifyService.class).setAction(ACTION_LISTEN);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i);
             else ctx.startService(i);
             sLastError = null;
             sLastHttpStatus = 0;
         } catch (Throwable e) {
             sLastError = "Could not start notification service: " + e.getClass().getSimpleName();
-            Log.w(TAG, "startWithToken failed", e);
+            Log.w(TAG, "startIfPaired failed", e);
         }
     }
 

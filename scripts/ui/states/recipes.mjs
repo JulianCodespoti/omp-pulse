@@ -1081,7 +1081,7 @@ export const RECIPES = [
       ], "C:/there");
       const url = (name) => `https://${name}.example-tailnet.ts.net/app/`;
       return {
-        ompLocal: { ...PHONE({ mode: "laptop", computers: [url("studio"), url("desk-pc"), url("attic")] }), otherChats: [
+        ompLocal: { ...PHONE({ mode: "laptop", computers: [url("attic"), url("desk-pc"), env.appUrl] }), otherChats: [
           { url: url("desk-pc"), state: "online", sessions: there, awaiting: [there[0].path], seen: Object.fromEntries(there.map(({ path }, i) => [path, i === 2 ? "r:1" : "r:2"])) },
           { url: url("attic"), state: "offline", sessions: [] },
         ] },
@@ -1090,6 +1090,17 @@ export const RECIPES = [
       };
     },
     run: async (ui) => { await openDrawer(ui); await ui.text("Comparing the two spoolers"); await ui.text("attic is offline"); }
+  },
+  {
+    id: "sessions-one-computer", group: "Sessions", title: "The list narrowed to one computer", note: "chosen over the list; the others are a choice away",
+    setup: (env) => ({ ompLocal: PHONE({ mode: "laptop", computers: ["https://desk-pc.example-tailnet.ts.net/app/", env.appUrl], shared: { computer: new URL(env.appUrl).origin },
+      otherChats: [{ url: "https://desk-pc.example-tailnet.ts.net/app/", state: "online", sessions: [] }] }) }),
+    run: async (ui) => { await openDrawer(ui); await ui.click("[data-testid='switcher-computer']"); await ui.el("[data-testid='run-on-switcher-all']"); }
+  },
+  {
+    id: "new-session-two-computers", group: "New session", title: "A new chat, and which computer it is for",
+    setup: (env) => ({ ompLocal: PHONE({ mode: "laptop", computers: ["https://desk-pc.example-tailnet.ts.net/app/", env.appUrl] }) }),
+    run: async (ui) => { await ui.newSession(); await ui.el("[data-testid='new-session-computer']"); }
   },
   {
     id: "sessions-over-chat", group: "Sessions", title: "NovaSidebar over busy chat", note: "verifies background blur and smoked glass legibility over dense transcript content",

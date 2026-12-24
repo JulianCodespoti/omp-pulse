@@ -37,13 +37,13 @@ import {
 import { onSpeechFailure, stopSpeaking } from "../platform/speech";
 import { OmpSessionController } from "../runtime/omp-session-controller";
 import { createOmpStore, selectSessionTurn } from "../runtime/omp-store";
-import { prewarmRecentTails } from "../runtime/offline-cache";
+import { prewarmRecentTails, warmTail } from "../runtime/offline-cache";
 import { hydrateFromBootstrap, hydrateResourceCacheFromDisk } from "../runtime/resource-cache";
 import { DaemonApi, sendPromptDurably } from "../runtime/rpc-client";
 import { launchTarget } from "../domain/launch-target";
 import { pluginPromptRefusal } from "../domain/composer-route";
 import { getNewSessionDraft } from "../runtime/new-session-draft";
-import { consumeNewChatLink, readDeepLink, readNewChatLink } from "./deep-link";
+import { consumeListLink, consumeNewChatLink, readDeepLink, readListLink, readNewChatLink } from "./deep-link";
 import { DirectorScope, type DirectorScopeProps } from "./director/DirectorScope";
 import { nativeCallPlugin } from "../platform/native-call";
 import { voiceCall } from "../runtime/voice-call";
@@ -58,6 +58,7 @@ import { Notices, showToast } from "./Notices";
 import { humanizeDaemonError } from "./ui/OwnedBySession";
 import { updateClientNow } from "./update-client";
 import { importChatScreen, preloadChat } from "./chat-chunk";
+import { arrived, arriving } from "../platform/arrival";
 import { getPerformance } from "../platform/performance";
 import { useStoreValue } from "./store-hooks";
 import { NativeUpgradeBoundary } from "./NativeUpgradeBoundary";
@@ -546,8 +547,11 @@ export function App() {
     // waits out a cold 527 KB parse having already told us exactly where they
     // want to be.
     preloadChat();
-    void controller.openSession(sessionPath);
+    // Opened already: coming back to it only takes away what lies over it.
+    const there = store.getState().sessionPath === sessionPath;
+    if (!there) void controller.openSession(sessionPath);
     resetPanels();
+    if (there) arrived();
     closePalette();
     setLaunching(false);
     setScreen("chat");
@@ -565,10 +569,11 @@ export function App() {
     } catch {
       // history unavailable in some embedded contexts — ignore
     }
-  }, [controller]);
+  }, [controller, store]);
 
   const receiveDeepLink = useCallback((link: { sessionPath: string; kind?: string; notificationId?: string } | null) => {
     if (!link?.sessionPath) return;
+    arriving();
     repairRestore.current = null;
     pendingSwitch.current = null;
     // Retain the newest intent even during pairing/native credential hand-off.
@@ -734,19 +739,39 @@ export function App() {
     return () => setNewChatHandler(null);
   }, [goHome]);
 
-  // The widget's "New chat" (`#new=1`), whether it was the boot URL or arrives
+  // The widget's "New chat" (`#new=1`) and this computer's chats, chosen on the
+  // page of another one (`#list=1`), whether it was the boot URL or arrives
   // as a hashchange. Consumed at once so the next tap changes the hash again,
   // and it ends the launch decision: that would otherwise reopen the last chat.
   useEffect(() => {
     const open = () => {
+      if (consumeListLink()) {
+        arriving();
+        setLaunching(false);
+        openSwitcher();
+        arrived();
+        return;
+      }
       if (!consumeNewChatLink()) return;
+      arriving();
       setLaunching(false);
       goHome();
+      arrived();
     };
     open();
     window.addEventListener("hashchange", open);
     return () => window.removeEventListener("hashchange", open);
   }, [goHome]);
+
+  // A finger on a chat of this computer in the list of another one's page: the tap follows.
+  useEffect(() => {
+    const onExpected = (event: Event) => {
+      preloadChat();
+      warmTail((event as CustomEvent<string>).detail);
+    };
+    window.addEventListener("omp-chat-expected", onExpected);
+    return () => window.removeEventListener("omp-chat-expected", onExpected);
+  }, []);
 
   // Back from a chat lands on the drawer, the way a chat app's Back lands on
   // its chat list. The chat's back layer then stands down, so the Back after
@@ -780,7 +805,7 @@ export function App() {
     const onPopState = () => {
       // A fragment change fires popstate first. Clearing the hash below would
       // erase `#new=1` before its hashchange, and Back would open the drawer.
-      if (readNewChatLink()) return;
+      if (readNewChatLink() || readListLink()) return;
       deepLinkHandledRef.current = true;
       repairRestore.current = null;
       pendingSwitch.current = null;

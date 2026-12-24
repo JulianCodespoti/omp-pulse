@@ -19,7 +19,6 @@ final class ShellLifecycle<K, V> {
     void stop(K shell) {
         if (started.remove(shell)) returning.add(shell);
     }
-    void rendererGone(K shell) { views.remove(shell); returning.remove(shell); }
     void destroy(K shell) { started.remove(shell); views.remove(shell); returning.remove(shell); }
 
     boolean ownsView(K shell, V view) {

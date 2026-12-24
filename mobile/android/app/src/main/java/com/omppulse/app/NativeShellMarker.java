@@ -3,14 +3,13 @@ package com.omppulse.app;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
-import android.graphics.Color;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Base64;
 import android.util.Log;
 import android.webkit.JavascriptInterface;
 import androidx.core.content.FileProvider;
-import androidx.core.view.WindowCompat;
-import androidx.core.view.WindowInsetsControllerCompat;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -19,10 +18,18 @@ import java.io.FileOutputStream;
 public final class NativeShellMarker {
     private static final String TAG = "OmpNativeShell";
     private static final int MAX_EXPORT_BYTES = 20 * 1024 * 1024;
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private final Context context;
+    private final Bars bars;
 
-    public NativeShellMarker(Context context) {
+    /** The system bars, as the page wants them. Called on the main thread. */
+    interface Bars {
+        void show(boolean light);
+    }
+
+    NativeShellMarker(Context context, Bars bars) {
         this.context = context;
+        this.bars = bars;
     }
 
     @JavascriptInterface public boolean senderRequired() { return true; }
@@ -39,21 +46,7 @@ public final class NativeShellMarker {
 
     /** Switch Android status/navigation bar icon ink when the user toggles Light vs Dark backgrounds. */
     @JavascriptInterface public void setLightSystemBars(boolean light) {
-        if (!(context instanceof Activity)) return;
-        Activity activity = (Activity) context;
-        activity.runOnUiThread(() -> {
-            try {
-                WindowInsetsControllerCompat controller =
-                        WindowCompat.getInsetsController(activity.getWindow(), activity.getWindow().getDecorView());
-                if (controller != null) {
-                    controller.setAppearanceLightStatusBars(light);
-                    controller.setAppearanceLightNavigationBars(light);
-                }
-                if (activity instanceof OmpShellActivity) {
-                    ((OmpShellActivity) activity).setShellBackgroundColor(light ? Color.rgb(250, 250, 250) : Color.BLACK);
-                }
-            } catch (Exception ignored) {}
-        });
+        MAIN.post(() -> bars.show(light));
     }
 
     /** Return and clear any content shared into the app via Android ACTION_SEND. */

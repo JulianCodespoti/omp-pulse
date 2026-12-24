@@ -158,35 +158,39 @@ public final class NativeConfig {
         return new String[] {normalizeLaptopUrl(uri.getScheme() + "://" + uri.getRawAuthority() + "/app/"), code};
     }
 
+    /** The daemons this phone sends to: the one it shows, then the other saved computers. None while stopped. */
+    public static List<String> daemons(Context context) {
+        List<String> urls = new ArrayList<>();
+        String shown = serverUrl(context);
+        if (shown == null) return urls;
+        urls.add(shown);
+        for (String url : computers(context)) if (!urls.contains(url)) urls.add(url);
+        return urls;
+    }
+
     /**
      * Persist an already-normalized laptop URL as the active computer and
-     * remember it in the computer list. A different origin means a different
-     * server: drop the old laptop pairing so its token is never sent to the
-     * new host. (Each computer's page keeps its own credential in its own
-     * origin's storage and hands it back on load, so switching back to a
-     * computer needs no new pairing.)
+     * remember it in the computer list, where a computer keeps its place. Each
+     * computer keeps its own credential ({@link TokenStore}), so going back to
+     * one needs no new pairing.
      *
      * @return true when the laptop origin changed.
      */
     public static boolean saveLaptopUrl(Context context, String normalized) {
         String previous = laptopUrl(context);
+        TokenStore.adoptLegacy(context);
         List<String> list = computers(context);
-        list.remove(normalized);
-        list.add(0, normalized);
+        if (!list.contains(normalized)) list.add(0, normalized);
         shellPrefs(context).edit()
                 .putString(KEY_LAPTOP_URL, normalized)
                 .putString(KEY_COMPUTERS, new JSONArray(list).toString())
-                .commit();
+                .apply();
         String before = previous == null ? null : originOf(previous);
-        boolean changed = before == null || !before.equals(originOf(normalized));
-        // Tokens are keyed per origin in TokenStore, so switching computers keeps
-        // every saved computer's credential intact for instant switches and
-        // background notifications across machines.
-        return changed;
+        return before == null || !before.equals(originOf(normalized));
     }
 
     /**
-     * The computers this phone knows, most recent first. Installs from before
+     * The computers this phone knows, newest first. Installs from before
      * the list existed contribute their single saved (or baked) address.
      */
     public static List<String> computers(Context context) {
@@ -229,17 +233,16 @@ public final class NativeConfig {
     }
 
     /**
-     * Capacitor configuration for the current run mode. Capacitor injects its
+     * Capacitor configuration for a page of {@code serverUrl}. Capacitor injects its
      * JS bridge (and so every plugin) only into documents under server.url, so
-     * the URL must match the mode the activity loads; it is derived here at
+     * the URL must match what the page loads; it is derived here at
      * startup instead of being baked into the asset, which a public build
-     * cannot know. No server.url means Capacitor serves the bundled app.
+     * cannot know. Null means Capacitor serves the bundled app.
      *
      * @return null if the derived file cannot be written; Capacitor then falls
      *         back to the asset, i.e. the bundled app.
      */
-    public static CapConfig capConfig(Context context) {
-        String serverUrl = serverUrl(context);
+    public static CapConfig capConfig(Context context, String serverUrl) {
         try (InputStream in = context.getAssets().open("capacitor.config.json")) {
             JSONObject root = new JSONObject(new String(readAll(in), StandardCharsets.UTF_8));
             JSONObject server = root.optJSONObject("server");
@@ -319,13 +322,13 @@ public final class NativeConfig {
 
     /**
      * Register a one-document migration before the WebView app executes. The
-     * script is restricted to the configured app origin and never overwrites
+     * script is restricted to the page's own origin and never overwrites
      * an existing browser credential; callers remove the handler after load.
      */
-    public static ScriptHandler installPairingTokenBootstrap(Context context, WebView webView) {
+    public static ScriptHandler installPairingTokenBootstrap(Context context, WebView webView, String pageUrl) {
         if (webView == null) return null;
-        String script = pairingTokenMigrationScript(context);
-        String origin = context == null ? null : originOf(serverUrl(context));
+        String script = pairingTokenMigrationScript(context, pageUrl);
+        String origin = originOf(pageUrl);
         if (script == null || origin == null
                 || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return null;
         try {
@@ -342,10 +345,10 @@ public final class NativeConfig {
      * registers a worker during load, so stale-client cleanup must not treat
      * that new worker as stale. Callers remove the handler with the WebView.
      */
-    public static ScriptHandler installServiceWorkerProbe(Context context, WebView webView) {
+    public static ScriptHandler installServiceWorkerProbe(WebView webView, String pageUrl) {
         if (webView == null) return null;
-        String origin = context == null ? null : originOf(serverUrl(context));
-        if (origin == null
+        String origin = originOf(pageUrl);
+        if (origin == null || BUNDLED_APP_URL.equals(pageUrl)
                 || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return null;
         String script = "(function(){try{window.__ompHadController="
                 + "!!(navigator.serviceWorker&&navigator.serviceWorker.controller);"
@@ -360,13 +363,13 @@ public final class NativeConfig {
 
     /**
      * Script used as a reload-on-success fallback on older Android WebViews.
-     * Null while the bundled app is the app: it talks to no daemon, so it has
-     * no business holding a daemon credential.
+     * Null for the bundled app: it talks to no daemon, so it has no business
+     * holding a daemon credential.
      */
-    public static String pairingTokenMigrationScript(Context context) {
-        if (context == null || serverUrl(context) == null) return null;
+    public static String pairingTokenMigrationScript(Context context, String pageUrl) {
+        if (context == null || BUNDLED_APP_URL.equals(pageUrl)) return null;
         try {
-            String token = TokenStore.getToken(context);
+            String token = TokenStore.getTokenAt(context, pageUrl);
             if (token == null || token.trim().isEmpty()) return null;
             return "(function(){try{"
                     + "var k='omp-remote-token',t=" + JSONObject.quote(token) + ";"
@@ -391,11 +394,11 @@ public final class NativeConfig {
             return null;
         }
     }
-    /** Return the conversation path only when the WebView is on this app's configured document. */
-    public static String conversationPathFromTrustedUrl(Context context, String pageUrl) {
-        if (context == null || pageUrl == null) return null;
+    /** Return the conversation path only when the WebView is on the document it was made for. */
+    public static String conversationPathFromTrustedUrl(String appUrl, String pageUrl) {
+        if (appUrl == null || pageUrl == null) return null;
         try {
-            Uri configured = Uri.parse(appUrl(context));
+            Uri configured = Uri.parse(appUrl);
             Uri page = Uri.parse(pageUrl);
             String scheme = configured.getScheme();
             String host = configured.getHost();
