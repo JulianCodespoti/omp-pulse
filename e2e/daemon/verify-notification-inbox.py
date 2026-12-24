@@ -2,6 +2,7 @@
 import json
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -50,6 +51,15 @@ def frame(conn):
     raise AssertionError('notification stream closed before delivery')
 
 
+def shown(conn):
+    """The next `show` event, which has no id to resume from."""
+    while line := conn.readline().decode():
+        assert not line.startswith('id:'), 'a wish is not a position'
+        if line.strip() == 'event: show':
+            return json.loads(conn.readline().decode().partition(':')[2])
+    raise AssertionError('notification stream closed before the chat was shown')
+
+
 assert Path(api('status', OWNER)['sessionsRoot']).resolve() == ROOT, 'not the isolated daemon'
 phone, reader = pair('control'), pair('read')
 session = str(ROOT / 'inbox-fixture.jsonl')
@@ -93,4 +103,29 @@ with stream(phone, start['cursor']) as returning:
         if kind == 'notify':
             assert item['notificationId'] == second['notificationId'], 'already-read reply alerted on reconnect'
             break
-print('Two clients: silent initial sync, exact read, role checks and no repeat alert on resume passed.')
+# Another screen points a phone at a chat. What the phone says it did is the answer, and a stream
+# whose phone is gone is none, however long it takes the daemon to notice.
+wish = {'sessionPath': session, 'title': 'A chat'}
+assert api('phone/show', OWNER, wish) == {'ok': False, 'how': None}, 'nobody was listening'
+# This computer cannot judge a path of another one the phone is paired with.
+elsewhere = {'sessionPath': r'C:\chats\a.jsonl', 'title': 'B', 'computer': 'https://pc.example'}
+with stream(phone) as watching, ThreadPoolExecutor() as asking:
+    assert frame(watching)[0] == 'snapshot'
+    for asked, how in ((wish, 'opened'), (elsewhere, 'locked')):
+        answer = asking.submit(api, 'phone/show', OWNER, asked)
+        event = shown(watching)
+        assert {k: v for k, v in event.items() if k != 'id'} == asked, event
+        assert api('phone/shown', phone, {'id': event['id'], 'how': how}) == {'ok': True}
+        assert answer.result() == {'ok': True, 'how': how}
+        assert api('phone/shown', phone, {'id': event['id'], 'how': how}) == {'ok': False}, 'answered twice'
+for path, token, body, status in (
+        ('show', reader, wish, 403), ('show', OWNER, {}, 400), ('show', OWNER, {'sessionPath': '/etc/passwd'}, 400),
+        ('show', OWNER, {**wish, 'computer': 'javascript:1'}, 400),
+        ('shown', reader, {'id': 1, 'how': 'opened'}, 403), ('shown', phone, {'id': 1, 'how': 'eaten'}, 400)):
+    try:
+        api('phone/' + path, token, body)
+    except HTTPError as exc:
+        assert exc.code == status, (path, body, exc.code)
+    else:
+        raise AssertionError(f'{path} {body} was accepted')
+print('Two clients: silent initial sync, exact read, role checks and no repeat alert on resume, and a chat shown on request passed.')

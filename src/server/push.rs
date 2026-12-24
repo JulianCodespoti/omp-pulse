@@ -33,6 +33,7 @@ mod alerts;
 mod inbox;
 mod policy;
 pub mod progress;
+pub mod show;
 mod turns;
 mod webpush;
 

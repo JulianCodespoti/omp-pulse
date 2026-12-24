@@ -102,7 +102,7 @@ fn progress_sse(payload: &Value) -> String {
 
 /// `GET /api/notify/stream` — Server-Sent Events for native Android: `event:
 /// notify` per new notification and `event: ping` every 25s, plus `progress`
-/// ticks. With `?inbox=1` it also sends `snapshot` (a new or unhonourable
+/// ticks and `show` (another screen points at a chat). With `?inbox=1` it also sends `snapshot` (a new or unhonourable
 /// cursor; silent) and `state` (a read/dismissed change; silent), and every
 /// `id:` is a cursor naming the inbox at that event. Without it the stream is
 /// the pre-inbox contract: numeric ids and only `notify`. Either way the stream
@@ -144,6 +144,7 @@ pub(super) async fn notify_stream(
     // replay cursor. Subscribed BEFORE the snapshot so no change falls between.
     let mut progress = crate::server::push::progress::subscribe();
     let running = crate::server::push::progress::snapshot();
+    let mut shows = crate::server::push::show::subscribe();
 
     // Use an mpsc channel as the bridge between the broadcast + timer task
     // and the HTTP body stream. The task drops cleanly when the client
@@ -210,6 +211,17 @@ pub(super) async fn notify_stream(
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 },
+                // Only the newest wish counts, so a lagged one is not missed.
+                result = shows.recv() => match result {
+                    Ok(payload) => {
+                        let sse = format!("event: show\ndata: {payload}\n\n");
+                        if body_tx.send(Ok(sse)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                },
             }
         }
     });
@@ -256,6 +268,52 @@ pub(super) async fn notify_stream(
         .body(body)
         .unwrap()
         .into_response()
+}
+
+/// `POST /api/phone/show` `{sessionPath, title?, computer?}`: show this chat on
+/// the phone now. `computer` is the address of another computer the phone is
+/// paired with, when the chat is there; only that one can judge the path.
+/// `how` is what the phone did: `opened`, `locked` (open, behind its lock) or
+/// `offered` (in a notification). `ok` is false when none answered.
+pub(super) async fn phone_show(
+    State(state): State<Arc<AppState>>,
+    body: Option<Json<Value>>,
+) -> Response {
+    let body = body_value(body);
+    let Some(raw) = session_path_from_body(&body) else {
+        return err_status(StatusCode::BAD_REQUEST, "sessionPath required");
+    };
+    if raw.len() > crate::server::push::MAX_SESSION_PATH_BYTES {
+        return err_status(StatusCode::BAD_REQUEST, "session path too long");
+    }
+    let title = body.get("title").and_then(Value::as_str).unwrap_or("");
+    let computer = body.get("computer").and_then(Value::as_str);
+    let how = if let Some(computer) = computer {
+        if computer.len() > 256 || !computer.starts_with("https://") {
+            return err_status(StatusCode::BAD_REQUEST, "invalid computer");
+        }
+        crate::server::push::show::show(raw, Some(computer), title).await
+    } else {
+        let Some(path) = resolve_session_path(&state, raw) else {
+            return err_status(StatusCode::BAD_REQUEST, "invalid session path");
+        };
+        let Ok(session) = session_str(&path) else {
+            return err("invalid session path");
+        };
+        crate::server::push::show::show(&session, None, title).await
+    };
+    ok(json!({ "ok": how.is_some(), "how": how }))
+}
+
+/// `POST /api/phone/shown` `{id, how}`: a phone's answer to a `show` event.
+pub(super) async fn phone_shown(body: Option<Json<Value>>) -> Response {
+    let body = body_value(body);
+    let id = body.get("id").and_then(Value::as_u64);
+    let how = body.get("how").and_then(Value::as_str);
+    let (Some(id), Some(how @ ("opened" | "locked" | "offered"))) = (id, how) else {
+        return err_status(StatusCode::BAD_REQUEST, "id and how required");
+    };
+    ok(json!({ "ok": crate::server::push::show::shown(id, how) }))
 }
 
 pub(super) async fn debug_notify(

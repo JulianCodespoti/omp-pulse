@@ -873,21 +873,34 @@ public final class NotificationHelper {
         }
     }
 
+    /** What opens a conversation, from a tap or because another screen pointed at it. */
+    static Intent conversationIntent(Context ctx, String sessionPath, NotificationOrigin origin) {
+        Intent i = new Intent(ctx, MainActivity.class);
+        i.setAction(Intent.ACTION_VIEW);
+        i.putExtra("sessionPath", sessionPath != null ? sessionPath : "");
+        if (origin != null) origin.put(i);
+        i.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        return i;
+    }
+
+    /** A conversation another screen pointed at, when Android does not let us open it. One at a time. */
+    static void offerConversation(Context ctx, String sessionPath, String title, NotificationOrigin origin) {
+        post(ctx, "show", title.isEmpty() ? "Open this chat" : title,
+                "Tap to open it here. Allow Pulse to appear on top and it opens by itself.",
+                sessionPath, "omp-show", null, null, false, origin);
+    }
+
     private static PendingIntent buildContentPendingIntent(Context ctx, String sessionPath,
                                                            Long reqId, String kind, String tag,
                                                            String title, String body,
                                                            NotificationOrigin origin) {
-        Intent i = new Intent(ctx, MainActivity.class);
-        i.setAction(Intent.ACTION_VIEW);
-        i.putExtra("sessionPath", sessionPath != null ? sessionPath : "");
+        Intent i = conversationIntent(ctx, sessionPath, origin);
         if (reqId != null) i.putExtra("reqId", reqId.longValue());
         i.putExtra("kind", kind != null ? kind : "");
         i.putExtra("tag", tag != null ? tag : "");
         i.putExtra("body", body != null ? body : "");
         i.putExtra("title", title != null ? title : "omp-pulse");
         i.putExtra("action", "needs_input".equals(kind) ? "question" : "open");
-        if (origin != null) origin.put(i);
-        i.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
         int rc = tag != null ? tag.hashCode() : (sessionPath != null ? sessionPath.hashCode() : 0);
