@@ -185,6 +185,14 @@ test('late handoff is fenced after expiry; a valid original POST receipt may sti
  assert.equal((await f.get()).state,'completed');assert.equal(sends,1);assert.equal(f.calls.length,0);
 });
 
+for(const waiting of [false,true])test('storage that does not answer is told of only with a message waiting: '+waiting,async t=>{
+ const {w,f}=await fixture(t,{indexedDB:true});if(waiting){await f.seed();await f.dispatch();w.now=deadline(plain(f.raw()[0]))+1}
+ else{f.queue.setOfflineQueueNamespace('temporary');f.queue.setOfflineQueueNamespace(f.namespace)}
+ let asked=0;Object.defineProperty(w.navigator,'locks',{value:{request(){asked++;return Promise.reject(new Error('Local storage is busy'))}},configurable:true});
+ await f.controller.sends.maintainLocalPendingSends();
+ assert.ok(asked>0);assert.equal(/saved prompt was kept/.test(f.store.getState().error??''),waiting);
+});
+
 test('native local maintenance is a strict no-op without native wake or storage write',async t=>{
  const {w,f}=await fixture(t,{indexedDB:true});await f.seed();await f.dispatch();const before=plain(f.raw()[0]);w.now=deadline(before)+1;
  const nativeCalls=[];w.OmpNative={senderRequired:()=>true};w.OmpOutbox={postMessage:value=>{nativeCalls.push(value);throw Error('Native bridge prohibited')}};

@@ -206,7 +206,10 @@ export class DurableSends {
       await maintainPendingSends(namespace, isCurrent);
       if (isCurrent()) this.syncQueuedCount();
     } catch {
-      if (isCurrent()) this.store.getState().setError("Local send status couldn't be updated. Your saved prompt was kept.");
+      // With slow storage as the app starts this said "Your saved prompt was kept" to somebody who had not sent anything.
+      if (isCurrent() && pendingAll(this.namespace).length > 0) {
+        this.store.getState().setError("Local send status couldn't be updated. Your saved prompt was kept.");
+      }
     } finally {
       this.maintainingPendingSends = false;
     }
