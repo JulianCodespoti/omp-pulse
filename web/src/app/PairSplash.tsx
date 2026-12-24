@@ -1,5 +1,5 @@
 import { useEffect, useState, type JSX, type ReactNode } from "react";
-import { MonitorSmartphoneIcon, RotateCwIcon } from "lucide-react";
+import { MonitorSmartphoneIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -9,9 +9,7 @@ import { Spinner } from "@/components/ui/spinner";
 // real screen has no visual jump.
 export function PairHeader(): JSX.Element {
   return (
-    <div className="grid size-12 place-items-center rounded-xl bg-surface-2 text-foreground" aria-hidden>
-      <MonitorSmartphoneIcon className="size-6" />
-    </div>
+    <MonitorSmartphoneIcon aria-hidden className="size-8 text-foreground" strokeWidth={1.5} />
   );
 }
 
@@ -61,14 +59,13 @@ export function PairSplash(): JSX.Element {
               </h1>
               <p className="text-body text-muted-foreground" role="status">
                 {phase === "stalled"
-                  ? "Still loading the pairing screen. Check your connection or reload."
-                  : "Loading pairing screen\u2026"}
+                  ? "Check your connection"
+                  : "One moment"}
               </p>
             </div>
           </header>
           {phase === "stalled" ? (
             <Button variant="primary" className="w-full" onClick={() => window.location.reload()}>
-              <RotateCwIcon data-icon="inline-start" />
               Reload
             </Button>
           ) : (
@@ -112,14 +109,14 @@ export function NativeHandoff({
               </h1>
               <p className="text-body text-muted-foreground" role={failed ? "alert" : "status"}>
                 {failed
-                  ? "Couldn\u2019t hand your pairing to this phone\u2019s notifications. Your pairing is saved."
+                  ? "You\u2019re paired. Notifications aren\u2019t ready yet."
                   : "Getting notifications ready\u2026"}
               </p>
             </div>
           </header>
           {failed ? (
             <Button variant="primary" className="w-full" onClick={onRetry} disabled={retrying}>
-              {retrying ? <Spinner data-icon="inline-start" label={null} /> : <RotateCwIcon data-icon="inline-start" />}
+              {retrying ? <Spinner data-icon="inline-start" label={null} /> : null}
               {retrying ? "Trying again\u2026" : "Try again"}
             </Button>
           ) : (

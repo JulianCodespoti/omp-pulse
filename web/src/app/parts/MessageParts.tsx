@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ChevronDownIcon, InfoIcon } from "lucide-react";
+import { ChevronDownIcon } from "lucide-react";
 
 import { prefersReducedMotion, useAppearance } from "@/platform/appearance";
 
@@ -239,12 +239,11 @@ function CustomMessageNote({
             onClick={() => setExpanded((open) => !open)}
             className="flex min-h-11 min-w-0 items-center gap-2 rounded-lg text-left outline-none active:bg-surface-1 focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <InfoIcon aria-hidden className="size-4 shrink-0 text-tertiary" />
-            <span className="min-w-0 flex-1 truncate">{summary}</span>
+            <span className="min-w-0 truncate">{summary}</span>
             <ChevronDownIcon aria-hidden className={cn("size-3.5 shrink-0 transition-transform duration-[var(--dur-fast)] motion-reduce:transition-none", expanded && "rotate-180")} />
           </button>
           {expanded ? (
-            <div className="mt-2 min-w-0 border-t border-hairline pt-2 text-meta text-muted-foreground">
+            <div className="mt-1 min-w-0 text-meta text-muted-foreground">
               <MagicKeywordProvider text={text} keywords={keywords ?? null}>
                 <MessageResponse onOpenPath={onOpenPath}>{text}</MessageResponse>
               </MagicKeywordProvider>
@@ -253,7 +252,6 @@ function CustomMessageNote({
         </>
       ) : (
         <div className="flex min-w-0 items-start gap-2">
-          <InfoIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-tertiary" />
           <div className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
             <MagicKeywordProvider text={text} keywords={keywords ?? null}>
               <MessageResponse onOpenPath={onOpenPath}>{text}</MessageResponse>
@@ -679,13 +677,13 @@ function BubbleWrap({ bubbles, message, children }: { bubbles: boolean; message:
 
 /** Redesign copy for the two labels people hit most; the rest read as classified. */
 function turnErrorTitle(view: TurnErrorView): string {
-  if (view.label === "Provider error") return "Couldn't get a reply";
-  if (view.label === "Context limit") return "Context window full";
+  if (view.label === "Provider error") return "Couldn’t get a reply";
+  if (view.label === "Context limit") return "Out of context";
   return view.label;
 }
 
 const NOTICE_BUTTON =
-  "min-h-11 min-w-11 rounded-sm font-medium outline-none active:opacity-85 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
+  "min-h-11 min-w-11 rounded-sm text-left text-meta font-medium outline-none active:opacity-85 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
 
 /**
  * A failed turn: the provider's own sentence as the summary, its raw text one
@@ -705,7 +703,7 @@ export function TurnError({ view, raw, onRetry, retryDisabled }: { view: TurnErr
   const expandable = raw.length > 0 && raw !== summary && (view.tone === "danger" || view.summary !== undefined || view.hint !== undefined);
   const danger = view.tone === "danger";
   return (
-    <Notice tone={danger ? "danger" : "info"} title={cause === "model" ? "Model needed" : cause === "provider-auth" ? "Provider sign-in required" : turnErrorTitle(view)} className="not-prose mt-3" testId="turn-error">
+    <Notice tone={danger ? "danger" : "info"} title={cause === "model" ? "Model needed" : cause === "provider-auth" ? "Sign in to the provider" : turnErrorTitle(view)} className="not-prose mt-3" testId="turn-error">
       {summary ? <span className="block text-meta">{summary}</span> : null}
       {view.hint ? <span className="block text-meta text-muted-foreground">{view.hint}</span> : null}
       {open ? (
@@ -718,7 +716,7 @@ export function TurnError({ view, raw, onRetry, retryDisabled }: { view: TurnErr
               {recovery.label}
             </button>
           ) : onRetry ? (
-            <button type="button" data-testid="retry-turn" disabled={retryDisabled} onClick={onRetry} className={cn(NOTICE_BUTTON, danger ? "text-danger" : "text-primary-text")}>
+            <button type="button" data-testid="retry-turn" disabled={retryDisabled} onClick={onRetry} className={cn(NOTICE_BUTTON, "text-primary-text")}>
               Retry
             </button>
           ) : null}

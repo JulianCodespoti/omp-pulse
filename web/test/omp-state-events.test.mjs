@@ -81,7 +81,7 @@ test('auto-compaction shows while it runs and says how it ended', () => {
   const done = reduceStateEvent(store.getState(), PATH, { type: 'auto_compaction_end', action: 'context-full', aborted: false, willRetry: false, result: {} });
   assert.equal(store.getState().compacting, null);
   assert.equal(done.notice.tone, 'info');
-  assert.equal(done.notice.message, 'Conversation compacted');
+  assert.equal(done.notice.message, 'Chat compacted');
   reduceStateEvent(store.getState(), PATH, { type: 'auto_compaction_start', reason: 'overflow', action: 'context-full' });
   const failed = reduceStateEvent(store.getState(), PATH, { type: 'auto_compaction_end', action: 'context-full', aborted: false, willRetry: false, errorMessage: 'provider refused' });
   assert.equal(failed.notice.tone, 'error');

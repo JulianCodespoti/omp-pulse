@@ -1,8 +1,9 @@
 import { agentDiscussionReference, type AgentDiscussionReference } from "@/domain/agent-discussion";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX } from "react";
-import { ArrowLeftIcon, BotIcon, CornerUpLeftIcon } from "lucide-react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX } from "react";
+import { ArrowLeftIcon, ArrowUpIcon, BotIcon, CornerDownRightIcon, CornerUpLeftIcon, SquareIcon, XIcon } from "lucide-react";
 import { fetchWithDeadline } from "@/runtime/request";
 
+import { IconAction } from "@/app/ui/IconAction";
 import { Notice } from "@/app/ui/Notice";
 import { EmptyState } from "@/app/ui/EmptyState";
 import { Row, RowGroup, RowSkeleton } from "@/app/ui/Row";
@@ -32,25 +33,20 @@ import { DesktopAgentReply } from "./DesktopAgentReply";
 import { useBackLayer } from "@/app/back-layer";
 import type { AgentTranscriptReader, AgentTranscriptSource } from "@/runtime/agent-transcript-reader";
 import {
-  AGENT_ROW_CLASS,
   AGENT_STATE_LABEL,
   AgentSummary,
   AgentStatusGlyph,
   AgentTile,
   AgentTitle,
   AgentTrailing,
-  activeAgentCardClass,
   agentRing,
-  agentRowClass,
   agentStateFromStatus,
   derivedAgentState,
   desktopAgentState,
-  isActiveAgentState,
   runningAgentsFirst,
 } from "./agent-status";
 import { formatTokens } from "@/app/ui/ContextMeter";
 import { shortModel } from "@/app/session-format";
-import { cn } from "@/lib/utils";
 import { formatAgo, formatDuration } from "./format";
 import { useWorkspaceHost } from "./workspace-host";
 
@@ -143,7 +139,7 @@ function hubSnapshotList(data: unknown): AgentRow[] {
 export function AgentsTab({ sessionPath, active, focused }: { sessionPath: string; active: boolean; focused: boolean }): JSX.Element {
   const host = useWorkspaceHost();
   if (!host) {
-    return <EmptyState icon={<BotIcon />} title="No chat open" description="Open a chat to see its agents." />;
+    return <EmptyState icon={<BotIcon />} title="No chat open" />;
   }
   return (
     <AgentsPanel
@@ -674,7 +670,7 @@ function AgentsPanel({
   useLayoutEffect(() => {
     if (conversation && conversation.visit.sourceKey !== listVisit.sourceKey
       && conversation.visit.sessionPath === listVisit.sessionPath) {
-      setSourceNotice("The session connection or ownership changed. Reopen the agent from the current list to continue reading.");
+      setSourceNotice("This agent moved. Open it again.");
     } else setSourceNotice(null);
     closeTranscript();
     setLastSelection(null);
@@ -683,7 +679,7 @@ function AgentsPanel({
   useLayoutEffect(() => {
     if (conversation && !activeConversation) {
       if (conversation.visit === listVisit && open) {
-        setSourceNotice("This agent’s transcript identity or availability changed. Reopen it from the current list.");
+        setSourceNotice("This agent moved. Open it again.");
       }
       closeTranscript();
     }
@@ -729,7 +725,7 @@ function AgentsPanel({
     if (activeConversation.source === "desktop" && !activeConversation.connectionId) return;
     const state = store.getState();
     if (state.sessionPath !== sessionPath || sourceIdentity(state) !== sourceKey || state.liveAgents !== liveAgents) {
-      setPrepareError("The session or agent list changed. Reopen this agent and try again.");
+      setPrepareError("The chat or agent list changed. Reopen this agent and try again.");
       return;
     }
     const name = currentAgent && "displayName" in currentAgent && currentAgent.displayName ? currentAgent.displayName : currentAgent && "name" in currentAgent && currentAgent.name ? currentAgent.name : activeConversation.name;
@@ -803,7 +799,6 @@ function AgentsPanel({
       {derivedRows.map(({ agent: a, state }) => {
         const entryId = callIdToEntryId[a.id.split(":")[0] ?? ""] ?? callIdToEntryId[a.id];
         const ring = agentRing(state);
-        const tappable = Boolean(a.agentId || entryId);
         const time = a.startedAt
           ? state === "working" && liveNow >= a.startedAt.getTime()
             ? formatDuration(liveNow - a.startedAt.getTime())
@@ -813,7 +808,6 @@ function AgentsPanel({
           <Row
             key={a.id}
             data-ring={ring}
-            className={agentRowClass(state)}
             aria-current={a.agentId && lastSelection?.visit === listVisit && lastSelection.source === "file" && lastSelection.id === a.agentId ? "true" : undefined}
             // omp keeps every agent's own transcript beside the chat: open it,
             // live or finished. Older calls that named no agent id still jump
@@ -822,11 +816,9 @@ function AgentsPanel({
               ? (event) => openConversation({ id: a.agentId! }, "file", a.name, AGENT_STATE_LABEL[state], event.currentTarget)
               : entryId ? () => handleDerivedTap(a) : undefined}
             leading={<AgentTile kind={a.agentType ?? a.name} state={state} />}
-            leadingSize="tile"
             title={<AgentTitle name={a.name} role={a.agentType} />}
             subtitle={a.intent}
             trailing={<AgentTrailing state={state} time={time} />}
-            chevron={tappable}
           />
         );
       })}
@@ -842,8 +834,8 @@ function AgentsPanel({
   else if (awaitingFirstRows) {
     body = (
       <div aria-busy className="-mx-4 flex flex-col" data-testid="agents-loading">
-        <RowSkeleton leading="tile" subtitle />
-        <RowSkeleton leading="tile" subtitle />
+        <RowSkeleton leading subtitle />
+        <RowSkeleton leading subtitle />
       </div>
     );
   } else if (isOwned) {
@@ -852,7 +844,6 @@ function AgentsPanel({
         {derived.length > 0 ? derivedList : (
           <EmptyState
             title="No agents yet"
-            description="This chat hasn’t started any."
             icon={<BotIcon />}
           />
         )}
@@ -862,13 +853,12 @@ function AgentsPanel({
     // The transcript's own list still answers the question; the failed live
     // read only matters when there is nothing else to show.
     body = derived.length ? derivedList : (
-      <Notice tone="danger" title="Couldn’t load agents." action={errorRecoveryAction(error) ?? { label: "Retry", onClick: retry }}>{error}</Notice>
+      <Notice tone="danger" title="Couldn’t load agents" action={errorRecoveryAction(error) ?? { label: "Retry", onClick: retry }}>{error}</Notice>
     );
   } else if (agents.length === 0 && derived.length === 0) {
     body = (
       <EmptyState
         title="No agents yet"
-        description={listVisit.source === "desktop" ? "Your computer reports no agents for this chat." : "Agents this chat starts appear here."}
         icon={<BotIcon />}
       />
     );
@@ -882,7 +872,6 @@ function AgentsPanel({
           const name = getAgentName(a);
           const line = progressLine(a);
           const ring = agentRing(state);
-          const isCard = isActiveAgentState(state);
           const canControl = state === "working" && !isOwned && !desktopSource && listVisit.source === "rpc" && canUseRpc();
           const isSteering = steerId === id && canControl;
           const time = a.durationMs !== undefined
@@ -894,96 +883,75 @@ function AgentsPanel({
               : undefined;
           const detail = rpcMetricDetail(a);
           return (
-            // The row and its controls are one agent inside a stable RowGroup so
-            // running->done transitions keep DOM identity and focus intact.
-            <div key={id} data-ring={ring} className={activeAgentCardClass(state)}>
+            // The row stays one element from running to done, and so keeps focus.
+            <Fragment key={id}>
               <Row
-                className={isCard ? "min-h-16 [&_[data-slot=row-body]]:border-transparent" : AGENT_ROW_CLASS}
+                data-ring={ring}
                 data-rpc-agent={id}
-                aria-label={`Open ${name} conversation`}
+                aria-label={`Open ${name} chat`}
                 aria-current={lastSelection?.visit === listVisit && lastSelection.source === "rpc" && lastSelection.id === id && lastSelection.createdAt === a.createdAt ? "true" : undefined}
                 onClick={(event) => openConversation(a, "rpc", name, AGENT_STATE_LABEL[state], event.currentTarget)}
                 leading={<AgentTile kind={a.agent ?? name} state={state} />}
-                leadingSize="tile"
                 title={<AgentTitle name={name} role={a.agent} />}
                 subtitle={line || undefined}
                 trailing={<AgentTrailing state={state} time={time} detail={detail} />}
-                chevron
+                actions={canControl ? (
+                  <>
+                    <IconAction
+                      Icon={CornerDownRightIcon}
+                      label="Redirect"
+                      aria-pressed={isSteering}
+                      disabled={actionPending}
+                      onClick={() => { setSteerId(isSteering ? null : id); setSteerText(""); }}
+                    />
+                    <IconAction Icon={SquareIcon} label="Stop agent" className="-mr-1.5" disabled={actionPending} onClick={() => void handleStop(id)} />
+                  </>
+                ) : null}
               />
-              {canControl ? (
-                <div className={cn("flex gap-1.5 pb-2.5 pr-4", isCard ? "border-t border-hairline/70 pt-2 pl-4" : "pl-16")}>
-                  {isSteering ? (
-                    <div className="flex flex-1 items-center gap-1.5">
-                      <Input
-                        autoFocus
-                        value={steerText}
-                        onChange={(e) => setSteerText(e.target.value)}
-                        placeholder="Redirect the agent…"
-                        aria-label={`Redirect ${name}`}
-                        disabled={actionPending}
-                        className="h-11 flex-1 rounded-md border-0 bg-surface-2"
-                        onKeyDown={(e) => {
-                          if (
-                            e.key === "Enter" &&
-                            !e.repeat &&
-                            !e.nativeEvent.isComposing &&
-                            e.nativeEvent.keyCode !== 229
-                          ) void handleSteerSend(id);
-                          if (e.key === "Escape") {
-                            setSteerId(null);
-                            setSteerText("");
-                          }
-                        }}
-                      />
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        onClick={() => void handleSteerSend(id)}
-                        disabled={!steerText.trim() || actionPending}
-                        className="shrink-0"
-                      >
-                        Send
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={actionPending}
-                        onClick={() => {
-                          setSteerId(null);
-                          setSteerText("");
-                        }}
-                        className="shrink-0"
-                      >
-                        Cancel
-                      </Button>
-                    </div>
-                  ) : (
-                    <>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        disabled={actionPending}
-                        onClick={() => {
-                          setSteerId(id);
-                          setSteerText("");
-                        }}
-                      >
-                        Redirect
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="text-danger"
-                        disabled={actionPending}
-                        onClick={() => void handleStop(id)}
-                      >
-                        Stop agent
-                      </Button>
-                    </>
-                  )}
+              {isSteering ? (
+                <div className="flex items-center gap-3 pb-3 pl-12 pr-4">
+                  <Input
+                    autoFocus
+                    value={steerText}
+                    onChange={(e) => setSteerText(e.target.value)}
+                    placeholder="Tell it what to do"
+                    aria-label={`Redirect ${name}`}
+                    disabled={actionPending}
+                    className="flex-1"
+                    onKeyDown={(e) => {
+                      if (
+                        e.key === "Enter" &&
+                        !e.repeat &&
+                        !e.nativeEvent.isComposing &&
+                        e.nativeEvent.keyCode !== 229
+                      ) void handleSteerSend(id);
+                      if (e.key === "Escape") {
+                        setSteerId(null);
+                        setSteerText("");
+                      }
+                    }}
+                  />
+                  <Button
+                    variant="primary"
+                    size="icon-sm"
+                    aria-label="Send"
+                    onClick={() => void handleSteerSend(id)}
+                    disabled={!steerText.trim() || actionPending}
+                  >
+                    <ArrowUpIcon aria-hidden />
+                  </Button>
+                  <IconAction
+                    Icon={XIcon}
+                    label="Cancel"
+                    disabled={actionPending}
+                    onClick={() => {
+                      setSteerId(null);
+                      setSteerText("");
+                    }}
+                  />
                 </div>
               ) : null}
-            </div>
+            </Fragment>
           );
         })}
       </RowGroup>
@@ -1011,31 +979,26 @@ function AgentsPanel({
   return (
     <div data-testid="agents-tab" className="flex min-h-0 flex-1 flex-col">
       {activeConversation && conversationState ? (
-        <div className="flex min-h-11 shrink-0 items-center gap-1.5 border-b border-hairline px-1.5 py-1">
+        <div className="flex min-h-11 shrink-0 items-center gap-1.5 px-1.5 py-1">
           <Button ref={backRef} type="button" variant="ghost" size="icon" onClick={backToAgents} aria-label="Back to agents">
             <ArrowLeftIcon className="size-5" aria-hidden />
           </Button>
           <span className="flex min-w-0 flex-1 flex-col">
-            <span className="truncate text-ui font-medium">{conversationName}</span>
-            <span className="flex items-center gap-1.5 text-meta text-muted-foreground">
+            <span className="truncate text-ui">{conversationName}</span>
+            <span className="flex items-center gap-1.5 text-meta text-tertiary">
               <AgentStatusGlyph state={conversationState} />
-              {AGENT_STATE_LABEL[conversationState]} · Read only
+              {AGENT_STATE_LABEL[conversationState]}
             </span>
           </span>
           {onPrepareResponse ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
+            <IconAction
+              Icon={CornerUpLeftIcon}
+              label="Discuss in main chat"
+              className="mr-1.5"
               onClick={prepareResponse}
               disabled={activeConversation.source === "desktop" && !activeConversation.connectionId}
               data-testid="agent-prepare-response"
-              aria-label="Discuss in main chat"
-              title="Discuss in main chat"
-              className="shrink-0 rounded-full text-muted-foreground hover:text-foreground"
-            >
-              <CornerUpLeftIcon className="size-[18px]" aria-hidden />
-            </Button>
+            />
           ) : null}
         </div>
       ) : null}
@@ -1072,7 +1035,7 @@ function AgentsPanel({
         <div className="flex shrink-0 flex-col gap-1.5 px-3 pb-[max(env(safe-area-inset-bottom),0.5rem)] pt-1.5 empty:hidden">
           {activeConversation.source === "desktop" && !activeConversation.connectionId ? (
             <Notice tone="warning" action={loading ? undefined : { label: "Back to agents", onClick: backToAgents }}>
-              {loading ? "Waiting for your computer…" : "Couldn’t identify this agent on your computer."}
+              {loading ? "Waiting for your computer…" : "This agent isn’t on your computer any more"}
             </Notice>
           ) : null}
           {prepareError ? <Notice tone="danger" action={errorRecoveryAction(prepareError) ?? { label: "Back to agents", onClick: backToAgents }}>{prepareError}</Notice> : null}
@@ -1082,7 +1045,6 @@ function AgentsPanel({
             target={replyTarget}
             name={conversationName ?? activeConversation.name}
             isCurrent={replyIsCurrent}
-            onBackToAgents={backToAgents}
             readout={readout}
           /> : null}
         </div>

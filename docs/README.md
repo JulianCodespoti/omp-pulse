@@ -23,6 +23,7 @@ a phone. Everything else is here, by reader.
 - [Releasing](contributing/releasing.md): release builds, release identity, licences, forks.
 - [Benchmarks](contributing/benchmarks.md): the bench harness, corpus, running each suite.
 - [Brand](contributing/brand.md): the name, colours, type and icon, and how to change a token.
+- [Design](contributing/design.md): how every screen looks and speaks, and which component does each job.
 - [UI review](contributing/ui-review.md): photographing every UI state, the review daemon, README media.
 
 Directory guides:

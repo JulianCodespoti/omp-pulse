@@ -73,8 +73,8 @@ export function PluginNodeView({ node, onAction }: { node: PluginNode; onAction:
           className={cn(
             "min-w-0 whitespace-pre-wrap break-words text-ui",
             TEXT_TONE[tone(p.tone) ?? "neutral"],
-            p.strong === true && "font-semibold",
-            p.mono === true && "font-mono",
+            p.strong === true && "font-medium",
+            p.mono === true && "font-mono text-code",
           )}
         >
           {str(p.text) ?? ""}
@@ -99,8 +99,8 @@ export function PluginNodeView({ node, onAction }: { node: PluginNode; onAction:
     case "card": {
       const title = str(p.title);
       return (
-        <section className="flex min-w-0 flex-col gap-2 rounded-lg bg-surface-1 p-3">
-          {title ? <h4 className={cn("m-0 break-words text-ui font-semibold", TEXT_TONE[tone(p.tone) ?? "neutral"])}>{title}</h4> : null}
+        <section className="flex min-w-0 flex-col gap-2 border-t border-hairline pt-3 first:border-t-0 first:pt-0">
+          {title ? <h4 className={cn("m-0 break-words text-meta font-medium", TEXT_TONE[tone(p.tone) ?? "neutral"])}>{title}</h4> : null}
           {children}
         </section>
       );
@@ -110,8 +110,8 @@ export function PluginNodeView({ node, onAction }: { node: PluginNode; onAction:
         <dl className="m-0 grid min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-3 gap-y-1.5 text-meta">
           {records(p.items).map((item, index) => (
             <div key={index} className="contents">
-              <dt className="min-w-0 break-words text-muted-foreground">{str(item.key) ?? ""}</dt>
-              <dd className={cn("m-0 min-w-0 break-words [overflow-wrap:anywhere]", TEXT_TONE[tone(item.tone) ?? "neutral"])}>{str(item.value) ?? ""}</dd>
+              <dt className="min-w-0 break-words text-tertiary">{str(item.key) ?? ""}</dt>
+              <dd className={cn("m-0 min-w-0 break-words text-right tabular-nums [overflow-wrap:anywhere]", TEXT_TONE[tone(item.tone) ?? "neutral"])}>{str(item.value) ?? ""}</dd>
             </div>
           ))}
         </dl>
@@ -119,7 +119,7 @@ export function PluginNodeView({ node, onAction }: { node: PluginNode; onAction:
     case "list": {
       const action = click(p);
       return (
-        <ul className="m-0 flex min-w-0 list-none flex-col p-0">
+        <ul className="m-0 flex min-w-0 list-none flex-col divide-y divide-hairline p-0">
           {records(p.items).map((item, index) => {
             const id = str(item.id);
             const detail = str(item.detail);
@@ -128,7 +128,7 @@ export function PluginNodeView({ node, onAction }: { node: PluginNode; onAction:
               <>
                 <span className="flex min-w-0 flex-1 flex-col text-left">
                   <span className="break-words text-ui text-foreground">{str(item.label) ?? ""}</span>
-                  {detail ? <span className="break-words text-meta text-muted-foreground">{detail}</span> : null}
+                  {detail ? <span className="break-words text-meta text-tertiary">{detail}</span> : null}
                 </span>
                 {value ? (
                   <span className={cn("max-w-[50%] shrink-0 break-words text-right text-meta [overflow-wrap:anywhere]", TEXT_TONE[tone(item.tone) ?? "muted"])}>{value}</span>
@@ -140,13 +140,13 @@ export function PluginNodeView({ node, onAction }: { node: PluginNode; onAction:
                 {action ? (
                   <button
                     type="button"
-                    className="press-bounce flex min-h-11 w-full min-w-0 items-center gap-3 rounded-lg px-2 py-1.5 outline-none focus-visible:ring-2 focus-visible:ring-ring hover:bg-surface-2"
+                    className="press-bounce flex min-h-11 w-full min-w-0 items-center gap-3 py-2 outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-surface-2"
                     onClick={() => onAction(action, id)}
                   >
                     {body}
                   </button>
                 ) : (
-                  <div className="flex min-h-11 w-full min-w-0 items-center gap-3 px-2 py-1.5">{body}</div>
+                  <div className="flex min-h-11 w-full min-w-0 items-center gap-3 py-2">{body}</div>
                 )}
               </li>
             );
@@ -161,14 +161,14 @@ export function PluginNodeView({ node, onAction }: { node: PluginNode; onAction:
       const label = str(p.label);
       return (
         <div className="flex min-w-0 flex-col gap-1">
-          {label ? <span className="break-words text-meta text-muted-foreground">{label}</span> : null}
+          {label ? <span className="break-words text-meta text-tertiary">{label}</span> : null}
           <div
             role="progressbar"
             aria-label={label}
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={percent}
-            className="h-1.5 w-full overflow-hidden rounded-full bg-surface-3"
+            className="h-1 w-full overflow-hidden rounded-full bg-surface-3"
           >
             <div className={cn("h-full rounded-full", BAR_TONE[tone(p.tone) ?? "accent"])} style={{ width: `${percent}%` }} />
           </div>
@@ -183,7 +183,7 @@ export function PluginNodeView({ node, onAction }: { node: PluginNode; onAction:
           type="button"
           data-testid="plugin-button"
           variant={variant}
-          className="min-h-11 max-w-full"
+          className="max-w-full"
           disabled={!action}
           onClick={action ? () => onAction(action) : undefined}
         >

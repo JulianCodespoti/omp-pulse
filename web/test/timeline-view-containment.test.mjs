@@ -159,7 +159,7 @@ test('the todo list comes from the host controller and stays above the timeline'
   await f.respond(0);
   const list = f.get('[data-testid="todo-list"]');
   assert.ok(list);
-  assert.ok(list.textContent.includes('1 of 2 done'));
+  assert.ok(list.textContent.includes('1 of 2'));
   assert.deepEqual([...list.querySelectorAll('[data-testid="todo-task"]')].map(e => e.dataset.status), ['completed', 'in_progress']);
   assert.ok(f.text().includes('Timeline'));
   assert.equal(list.compareDocumentPosition(f.get('[data-timeline-row-id="u1"]')) & f.w.Node.DOCUMENT_POSITION_FOLLOWING, f.w.Node.DOCUMENT_POSITION_FOLLOWING);
@@ -203,7 +203,7 @@ test('the current plan shows legacy blocked work as pending without a blocker', 
   await f.act(() => f.x.setMessages([todoMessage([{ content: 'Release', status: 'blocked', blocker: 'Waiting for signing access' }, { content: 'Review', status: 'pending' }])]));
   await f.respond(0);
   const list = f.get('[data-testid="todo-list"]');
-  assert.match(list.textContent, /0 of 2 done/);
+  assert.match(list.textContent, /0 of 2/);
   assert.doesNotMatch(list.textContent, /Blocked|Waiting for signing access/);
   assert.equal(list.querySelectorAll('[data-status="pending"]').length, 2);
 });

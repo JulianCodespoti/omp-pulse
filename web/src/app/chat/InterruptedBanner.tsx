@@ -3,9 +3,7 @@ import { useState } from "react";
 
 import type { OmpInterruption } from "@/domain/protocol";
 import { interruptionText } from "@/app/session-format";
-
-const iconButton =
-  "pressable flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-surface-2 active:bg-surface-3 disabled:opacity-50";
+import { IconAction } from "@/app/ui/IconAction";
 
 /**
  * A turn the app (or the agent) was cut off in the middle of. Says so once,
@@ -49,21 +47,12 @@ export function InterruptedBanner({
           data-testid="interrupted-continue"
           disabled={busy}
           onClick={() => void run(onContinue)}
-          className="pressable min-h-11 shrink-0 rounded-full px-3 text-ui font-medium text-primary-text hover:bg-surface-2 active:bg-surface-3 disabled:opacity-50"
+          className="pressable min-h-11 shrink-0 rounded-full px-3 text-meta font-medium text-primary-text hover:bg-surface-2 active:bg-surface-3 disabled:opacity-50"
         >
           Continue
         </button>
       ) : null}
-      <button
-        type="button"
-        data-testid="interrupted-dismiss"
-        aria-label="Dismiss"
-        disabled={busy}
-        onClick={() => void run(onDismiss)}
-        className={iconButton}
-      >
-        <XIcon aria-hidden className="size-5" />
-      </button>
+      <IconAction Icon={XIcon} label="Dismiss" data-testid="interrupted-dismiss" disabled={busy} onClick={() => void run(onDismiss)} />
     </div>
   );
 }

@@ -104,7 +104,7 @@ async function fixture(t, options = {}) {
   await act(() => { mounted = options.diff !== undefined ? api.mountDiff(options.diff, options.annotated) : api.mount(options); });
   t.after(async () => { try { await api.act(async () => mounted.unmount()); assert.deepEqual(dom.blocked, []); } finally { dom.close(); } });
   const all = selector => [...w.document.querySelectorAll(selector)];
-  const button = text => all('button').find(node => node.textContent.trim() === text);
+  const button = text => all('button').find(node => (node.getAttribute('aria-label') ?? node.textContent.trim()) === text);
   const click = target => act(() => { const node = typeof target === 'string' ? button(target) : target; assert.equal(Boolean(node),true,`Missing button: ${target}`); node.click(); });
   const select = async value => {
     const trigger = w.document.querySelector('[data-testid="diff-annotate-line"]');
@@ -118,7 +118,7 @@ async function fixture(t, options = {}) {
   const expand = path => click(all('button[aria-expanded]').find(node => node.getAttribute('aria-label')?.includes(` ${path},`)));
   const openNotes = () => click(all('button').find(node => /^Notes(?: \(\d+\))?$/.test(node.getAttribute('aria-label') ?? '')));
   const savedRows = () => all('section[aria-label="Saved review notes"] button');
-  const addFileNote = async text => { await openNotes(); await expand(options.files?.[0]?.path ?? 'a.ts'); await click('Add file note'); await type(text); await click('Save note'); };
+  const addFileNote = async text => { await openNotes(); await expand(options.files?.[0]?.path ?? 'a.ts'); await click('Add note to the file'); await type(text); await click('Save'); };
   return {w,api,act,all,button,click,select,type,expand,openNotes,savedRows,addFileNote,requests,
     response:body => {response=body;}, defer:() => {deferred=true;},
     render:next => act(() => mounted.render(next)),
@@ -136,7 +136,7 @@ test('line annotations capture old/new coordinates across hunks without annotati
   assert.equal(optionValues.length,6);
   // Close the menu before iterating through selections.
   await f.click(trigger);
-  for (const value of optionValues) { await f.select(value); await f.click('Add line note'); }
+  for (const value of optionValues) { await f.select(value); await f.click('Add note to the line'); }
   assert.deepEqual(plain(f.api.anchors),[
     {hunkHeader:'@@ -10,3 +20,3 @@ heading',lineText:'context',oldLine:10,newLine:20},
     {hunkHeader:'@@ -10,3 +20,3 @@ heading',lineText:"old 'quoted'",oldLine:11},
@@ -146,8 +146,8 @@ test('line annotations capture old/new coordinates across hunks without annotati
     {hunkHeader:'@@ -40,0 +50,2 @@',lineText:'second',newLine:51},
   ]);
   await f.render('@@ -1 +1 @@\n-other\n+replacement\n');
-  assert.match(f.w.document.querySelector('[data-testid="diff-annotate-line"]').textContent, /Choose a line/);
-  assert.equal(f.button('Add line note').disabled,true,'refresh cannot silently retarget the chosen index');
+  assert.match(f.w.document.querySelector('[data-testid="diff-annotate-line"]').textContent, /Pick a line/);
+  assert.equal(f.button('Add note to the line').disabled,true,'refresh cannot silently retarget the chosen index');
 });
 
 test('read-only transcript diffs have no annotation controls', async t => {
@@ -158,18 +158,18 @@ test('read-only transcript diffs have no annotation controls', async t => {
 
 test('add, edit, cancel and remove preserve exact saved note text and captured line context', async t => {
   const f = await fixture(t);
-  await f.openNotes(); await f.expand('a.ts'); await f.select(2); await f.click('Add line note');
+  await f.openNotes(); await f.expand('a.ts'); await f.select(2); await f.click('Add note to the line');
   const text = "  Don't normalize \\ this\nsecond line  ";
-  await f.type(text); await f.click('Save note');
+  await f.type(text); await f.click('Save');
   assert.equal(f.api.notes()[0].text,text);
   assert.deepEqual(plain(f.api.notes()[0].line),{hunkHeader:'@@ -10,3 +20,3 @@ heading',lineText:"old 'quoted'",oldLine:11});
   await f.expand('a.ts'); await f.expand('a.ts');
-  await f.click(f.savedRows()[0]); await f.type('discard this edit'); await f.click('Cancel');
+  await f.click(f.savedRows()[0]); await f.type('discard this edit'); await f.click('Close');
   assert.equal(f.api.notes()[0].text,text);
-  await f.click(f.savedRows()[0]); await f.type('edited\nexact'); await f.click('Save note');
+  await f.click(f.savedRows()[0]); await f.type('edited\nexact'); await f.click('Save');
   assert.equal(f.api.notes()[0].text,'edited\nexact');
   await f.remount(); assert.equal(f.savedRows().length,1);
-  await f.click(f.savedRows()[0]); await f.click('Remove');
+  await f.click(f.savedRows()[0]); await f.click('Remove note');
   assert.equal(f.api.notes().length,0); assert.equal(f.savedRows().length,0);
 });
 
@@ -193,15 +193,15 @@ test('refresh marks changed or missing snapshots stale and opens their old conte
   const f = await fixture(t); await f.addFileNote('Check original');
   f.response(changes([{...file,patch:'@@ -1 +1 @@\n-other\n+replacement\n'}]));
   await f.click(f.all('button').find(node => node.getAttribute('aria-label') === 'Refresh changes'));
-  assert.match(f.savedRows()[0].textContent,/Stale/);
+  assert.match(f.savedRows()[0].textContent,/Out of date/);
   assert.equal(f.button('Prepare review').disabled,true);
   await f.click(f.savedRows()[0]);
   const sheet = f.w.document.querySelector('[data-testid="review-note-editor"]');
-  assert.match(sheet.textContent,/snapshot changed or is missing/);
+  assert.match(sheet.textContent,/has changed since/);
   assert.equal(sheet.querySelector('details [data-testid="diff-line-content"]').textContent,'@@ -10,3 +20,3 @@ heading');
-  await f.click('Cancel');
+  await f.click('Close');
   f.response(changes([])); await f.click(f.all('button').find(node => node.getAttribute('aria-label') === 'Refresh changes'));
-  assert.match(f.savedRows()[0].textContent,/Stale/);
+  assert.match(f.savedRows()[0].textContent,/Out of date/);
   assert.equal(f.api.notes()[0].file.patch,patch);
 });
 
@@ -228,7 +228,7 @@ test('preparation discovers stale changes before touching the prepared inbox', a
   assert.equal(f.api.prepared(),null);
   assert.equal(f.api.panel.workspace,'changes');
   assert.equal(f.api.notes().length,1);
-  assert.match(f.savedRows()[0].textContent,/Stale/);
+  assert.match(f.savedRows()[0].textContent,/Out of date/);
 });
 
 test('late preparation is fenced after session, credential or active-view changes', async t => {
@@ -244,26 +244,26 @@ test('late preparation is fenced after session, credential or active-view change
 });
 
 test('persistence failures keep typed note recoverable and no-host preparation stays unavailable', async t => {
-  const f=await fixture(t,{host:false}); await f.openNotes(); await f.expand('a.ts'); await f.click('Add file note');
+  const f=await fixture(t,{host:false}); await f.openNotes(); await f.expand('a.ts'); await f.click('Add note to the file');
   await f.type('Keep this unsaved note');
   const set=f.w.Storage.prototype.setItem;
   f.w.Storage.prototype.setItem=function(){throw new Error('Synthetic quota failure');};
-  await f.click('Save note');
+  await f.click('Save');
   assert.equal(f.w.document.querySelector('textarea[aria-label="Note"]').value,'Keep this unsaved note');
   assert.equal(f.api.notes().length,0);
   f.w.Storage.prototype.setItem=set;
-  await f.click('Save note'); assert.equal(f.api.notes().length,1);
+  await f.click('Save'); assert.equal(f.api.notes().length,1);
   assert.equal(f.button('Prepare review').disabled,true);
 });
 
 test('oversized note errors preserve typed text and oversized preparation preserves all saved notes', async t => {
   const f=await fixture(t);
-  await f.openNotes(); await f.expand('a.ts'); await f.click('Add file note');
+  await f.openNotes(); await f.expand('a.ts'); await f.click('Add note to the file');
   const text='n'.repeat(32_769);
-  await f.type(text); await f.click('Save note');
+  await f.type(text); await f.click('Save');
   assert.equal(f.w.document.querySelector('textarea[aria-label="Note"]').value,text);
   assert.equal(f.api.notes().length,0);
-  await f.type('Shorter note'); await f.click('Save note');
+  await f.type('Shorter note'); await f.click('Save');
   assert.equal(f.api.notes()[0].text,'Shorter note');
   const large={...file,patch:'@@ -1 +1 @@\n-before\n+'+'x'.repeat(70_000)+'\n'};
   const oversized=await fixture(t,{files:[large]});

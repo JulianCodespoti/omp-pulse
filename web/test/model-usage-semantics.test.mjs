@@ -142,7 +142,7 @@ test('compaction and branch changes alter the current-context footnote, never th
   for (const contextCost of [3, 0.75, 0.25]) {
     const { cost } = usageOf(f.sessionUsageReport({ cost: contextCost, tokens: { input: 10, output: 2, total: 12 } }, whole));
     assert.equal(cost.value, '$12.00');
-    assert.ok(cost.scope.includes(`$${contextCost.toFixed(2)} of it is in the current context`));
+    assert.ok(cost.scope.includes(`$${contextCost.toFixed(2)} in the current context`));
   }
 });
 
@@ -150,7 +150,7 @@ test('desktop loaded pages never masquerade as the whole session or active conte
   const derived = f.deriveStats([assistant('before-compaction', 3), assistant('current-page', 0.25, { promptTokens: 100, compactionEpoch: 1 })]);
   const result = rows(f.sessionUsageReport(derived, 12));
   const { cost } = usageOf(f.sessionUsageReport(derived, 12));
-  assert.deepEqual({ ...cost }, { value: '$12.00', scope: 'Whole conversation.' });
+  assert.deepEqual({ ...cost }, { value: '$12.00', scope: '' });
   assert.equal(result['Loaded messages cost (partial)'], '$3.25');
   const sectionNames = f.formatCommandResult('/usage', f.sessionUsageReport(derived, 12)).sections.map(section => section.title);
   assert.ok(sectionNames.includes('Loaded tokens (partial)'));

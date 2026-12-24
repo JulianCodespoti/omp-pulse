@@ -155,10 +155,8 @@ test('DrawerSessionRow applies deep-purple wash on working sessions and stays fl
   });
   const rows = host.querySelectorAll('[data-testid="session-row"]');
   assert.equal(rows[0].dataset.state, 'working');
-  assert.match(rows[0].className, /--working-wash/, 'working row gets deep-purple gradient wash');
   assert.match(rows[1].className, /bg-foreground\/\[0\.08\]/, 'selected working row keeps frosted selection fill');
-  assert.match(rows[1].className, /--working-wash/, 'selected working row keeps deep-purple wash');
-  assert.doesNotMatch(rows[2].className, /--working-wash|--needs-wash|--desktop-wash/, 'idle row stays flat');
+  for (const row of rows) assert.doesNotMatch(row.className, /gradient|-wash/, 'a state is a dot, never a coloured row');
 });
 
 test('NovaSidebar drawer physics match ChatGPT 1.2026.328 m571/c571/j7m1 constants with zero overshoot', async (t) => {

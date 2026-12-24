@@ -1,4 +1,3 @@
-import { CpuIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { cn } from "@/lib/utils";
@@ -8,6 +7,7 @@ import {
   type ModelMentionToken,
 } from "../../domain/model-mention";
 import type { DaemonApi } from "../../runtime/rpc-client";
+import { COMPOSER_POPOVER_CLASS } from "./composer-card";
 
 type Listing = { key: string; entries: ModelMentionEntry[] | null };
 
@@ -60,7 +60,7 @@ export function ModelMentionPicker({
       data-testid="model-mention-picker"
       role="listbox"
       aria-label="Models"
-      className="mb-2 origin-bottom overflow-hidden rounded-xl bg-surface-2 shadow-[var(--shadow-float)] motion-safe:animate-[slide-up_var(--dur-base)_var(--ease-spring)] motion-reduce:animate-none"
+      className={COMPOSER_POPOVER_CLASS}
     >
       <div className="max-h-[min(20rem,40dvh)] overflow-auto overscroll-contain py-2">
         {entries.map((entry, i) => (
@@ -80,10 +80,9 @@ export function ModelMentionPicker({
               i === selected && "bg-surface-3",
             )}
           >
-            <CpuIcon aria-hidden className="size-5 shrink-0 text-muted-foreground" />
             <span className="min-w-0 flex-1">
               <span className="block truncate text-ui text-foreground">{entry.selector}</span>
-              {entry.name ? <span className="block truncate text-meta text-muted-foreground">{entry.name}</span> : null}
+              {entry.name ? <span className="block truncate text-meta text-tertiary">{entry.name}</span> : null}
             </span>
           </button>
         ))}

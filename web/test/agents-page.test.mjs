@@ -119,7 +119,7 @@ test("Agents shows compact rows, switches between Agents and Roles tabs, and hon
   const x = await fixture(t);
   assert.match(x.text(agentRow), /reviewer.*@slow.*Low/);
   await x.tab("roles");
-  assert.match(x.text(roleRow), /Thinking.*@slow/);
+  assert.match(x.text(roleRow), /^Thinking.*Base/);
   assert.match(x.text('[data-testid="role-setting-custom"]'), /Custom role.*Automatic/);
 
   await x.chooseScope("project");
@@ -127,7 +127,7 @@ test("Agents shows compact rows, switches between Agents and Roles tabs, and hon
   assert.equal(x.query(roleRow)?.tagName, "BUTTON");
 
   await x.tab("agents");
-  assert.match(x.text('[data-testid="agents-page"]'), /Switch scope to All projects/);
+  assert.match(x.text('[data-testid="agents-page"]'), /Change these under All projects/);
   assert.equal(x.query(agentRow)?.tagName, "DIV");
 });
 

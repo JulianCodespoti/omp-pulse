@@ -154,7 +154,7 @@ The state directory holds:
 | `daemon.json` | written while the daemon runs, so `doctor` and `pair` can find it whatever flags it was started with |
 | `commands.json`, `command-receipts/` | the command ledger and archived delivery receipts |
 | `turns-in-flight.json` | turns running when the daemon stopped, so the phone can say they were interrupted |
-| `telemetry.json`, `telemetry/` | whether **Record how Pulse behaves** is on, and what it recorded (at most 200 MB, 30 days) |
+| `telemetry.json`, `telemetry/` | whether **Record problems** is on, and what it recorded (at most 200 MB, 30 days) |
 | `director/` | the rules Director remembers and the messages it drafted |
 | `child-extension/`, `queue-recovery/` | the child extension the daemon's omp children load, and the withdrawn-queue recovery journal |
 | `logs/` | service logs on macOS and Windows; on Linux, run `journalctl --user -u omp-pulse.service` |
@@ -376,7 +376,7 @@ location are optional. Location needs a secure connection and permission.
 Approximate rounds coordinates to 0.1° before attaching; Precise includes the
 reported accuracy. Pulse requests a single fix, not a background feed.
 
-Review the exact text, then tap **Attach snapshot**. Tap the chip to review or
+Review the exact text, then tap **Attach**. Tap the chip to review or
 refresh the time, or **×** to remove it. Unsent snapshots are not restored after
 reload. Sending puts the preview in that user message, including the offline
 outbox and conversation history. Retries reuse it unchanged. Nothing is added
@@ -465,12 +465,12 @@ does not automatically resend the message. If delivery is uncertain, use
 **Pair this device** repairs a rejected pairing without silently discarding its
 saved work. After a successful repair, **View saved work** opens read-only draft
 and queued-message copies, original saved attachments, and later browser draft
-changes. Select a conversation row to read its saved content, then use
-**Copy text**, the attachment controls, **Open conversation** or **Open new draft**
+changes. Select a chat to read its saved content, then use
+**Copy text**, the attachment controls, **Open chat** or **Open new draft**
 as needed. **Source details** reveals the original path. Nothing in this archive is automatically sent,
 and some saved content may already have reached the computer. The archive is
 local to the browser's storage, not a cloud backup; clearing that storage removes
-it. In **Run on PC** settings, **Unpair this phone** revokes its credential on the
+it. **Unpair this phone**, in Settings, revokes its credential on the
 computer, stops its notifications and removes its access to its recovery archive.
 Phone mode instead offers **Stop phone mode**, which preserves its conversations,
 files and sign-ins; see [phone mode](phone-mode.md#settings-and-stopping-phone-mode).

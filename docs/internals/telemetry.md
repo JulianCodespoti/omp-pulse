@@ -2,7 +2,7 @@
 
 Pulse can record how it behaves so that a problem can be read afterwards
 instead of remembered. It is off until someone turns on **Settings →
-Diagnostics → Record how Pulse behaves**. The choice belongs to the computer
+Diagnostics → Record problems**. The choice belongs to the computer
 (`telemetry.json` in the state directory) and covers every device connected to
 it. Nothing leaves that computer.
 

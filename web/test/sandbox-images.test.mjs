@@ -157,7 +157,7 @@ test('a picture the computer does not have is said so, honestly, and can be retr
   assert.equal(m.viewer(), null);
   assert.equal(JSON.stringify(m.toasts()), JSON.stringify([["Sandbox image isn't available.", 'warn']]));
   assert.equal(m.links()[0].getAttribute('data-link-state'), 'unavailable');
-  assert.match(m.links()[0].getAttribute('aria-label'), /Full scrolling phone mockup.*isn't available/);
+  assert.match(m.links()[0].getAttribute('aria-label'), /Full scrolling phone mockup.*not available/);
   await m.click(m.links()[0]);
   assert.equal(m.requests.length, 2);
 });
@@ -173,7 +173,7 @@ test('outside a conversation a link explains itself and asks the daemon nothing'
   const m = await mount(t, REPLY, { session: null });
   await m.click(m.links()[0]);
   assert.equal(m.requests.length, 0);
-  assert.equal(m.toasts()[0][0], 'This image can only be shown inside its conversation.');
+  assert.equal(m.toasts()[0][0], 'This image can only be shown inside its chat.');
 });
 
 test('a link whose text is the address is labelled with the file name; a percent-encoded space is decoded for display only', async (t) => {

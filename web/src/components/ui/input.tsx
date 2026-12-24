@@ -3,13 +3,17 @@ import { Input as InputPrimitive } from "@base-ui/react/input"
 
 import { cn } from "@/lib/utils"
 
+/**
+ * The one text field: the words themselves on the page or sheet over a
+ * hairline, not a box inside it. 16px text, or iOS zooms in on focus.
+ */
 function Input({ className, type, ...props }: React.ComponentProps<"input">) {
   return (
     <InputPrimitive
       type={type}
       data-slot="input"
       className={cn(
-        "h-8 w-full min-w-0 rounded-md border border-control bg-transparent px-2.5 py-1 text-body transition-colors outline-none file:inline-flex file:h-6 file:border-0 file:bg-transparent file:text-ui file:font-medium file:text-foreground placeholder:text-muted-foreground focus-visible:border-ring disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-control/50 disabled:opacity-50 aria-invalid:border-danger md:text-body dark:bg-control/30 dark:disabled:bg-control/80",
+        "h-12 w-full min-w-0 rounded-none border-0 border-b border-hairline bg-transparent px-0 text-body text-foreground caret-primary outline-none transition-colors placeholder:text-tertiary focus-visible:border-foreground/40 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-danger",
         className
       )}
       {...props}

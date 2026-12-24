@@ -37,7 +37,7 @@ export interface CommandResult {
 
 const tokenCount = new Intl.NumberFormat("en-US");
 
-/** omp's `/context` breakdown: labelled context meter card + bordered category card. */
+/** omp's `/context` breakdown: the whole window, then what fills it. */
 function ContextBreakdown({ report }: { report: ContextReport }) {
   const usedTokens = Math.round((report.percent / 100) * report.contextWindow);
   const usedLabel = formatTokens(usedTokens);
@@ -46,32 +46,29 @@ function ContextBreakdown({ report }: { report: ContextReport }) {
     ? `${usedLabel} / ${totalLabel} · ${report.percent}%`
     : `${report.percent}%`;
   return (
-    <div data-testid="context-breakdown" className="space-y-5">
-      <RowGroup inset="sheet" title="Context window">
-        <MeterBlock
-          label="Used"
-          detail={detail}
-          percent={report.percent}
-          ariaLabel={`Context usage ${report.percent} percent`}
-          className="px-4 py-3.5"
-        />
-      </RowGroup>
+    <div data-testid="context-breakdown" className="space-y-6">
+      <MeterBlock
+        label="Context"
+        detail={detail}
+        percent={report.percent}
+        ariaLabel={`Context usage ${report.percent} percent`}
+      />
       {report.categories.length > 0 ? (
-        <RowGroup inset="sheet" title="Breakdown">
+        <RowGroup aria-label="What fills it">
           {report.categories.map((category) => {
             const isFree = category.label.toLowerCase() === "free";
             return (
               <div key={category.label} data-testid="context-category" className="flex flex-col gap-2 px-4 py-3">
                 <div className="flex items-baseline justify-between gap-3">
                   <span className="flex min-w-0 items-baseline gap-1.5">
-                    <span className="min-w-0 truncate text-ui font-medium text-foreground">{category.label}</span>
-                    <span className="shrink-0 font-mono text-meta tabular-nums text-muted-foreground">{category.percent}%</span>
+                    <span className="min-w-0 truncate text-ui text-foreground">{category.label}</span>
+                    <span className="shrink-0 text-ui tabular-nums text-tertiary">{category.percent}%</span>
                   </span>
-                  <span className="shrink-0 font-mono text-meta tabular-nums text-foreground">
+                  <span className="shrink-0 text-meta tabular-nums text-tertiary">
                     {tokenCount.format(category.tokens)}
                   </span>
                 </div>
-                <div aria-hidden className="h-1.5 w-full overflow-hidden rounded-full bg-foreground/12">
+                <div aria-hidden className="h-1 w-full overflow-hidden rounded-full bg-foreground/12">
                   <div
                     className={cn("h-full rounded-full", isFree ? "bg-muted-foreground/45" : "bg-primary-text")}
                     style={{ width: `${Math.min(100, Math.max(category.percent >= 1 ? 2 : 0, category.percent))}%` }}
@@ -83,7 +80,7 @@ function ContextBreakdown({ report }: { report: ContextReport }) {
         </RowGroup>
       ) : null}
       {report.notes.length > 0 ? (
-        <p className="whitespace-pre-wrap break-words px-1 text-meta text-muted-foreground">{report.notes.join("\n")}</p>
+        <p className="whitespace-pre-wrap break-words text-meta text-tertiary">{report.notes.join("\n")}</p>
       ) : null}
     </div>
   );
@@ -95,7 +92,7 @@ function ContextBreakdown({ report }: { report: ContextReport }) {
 const REFUSAL = /^nothing to\b|too small|already\b|no changes\b/i;
 
 function refusalText(message: string): string {
-  if (/nothing to compact/i.test(message)) return "Nothing to compact yet: the session is still small.";
+  if (/nothing to compact/i.test(message)) return "Nothing to compact yet.";
   return message;
 }
 
@@ -161,13 +158,13 @@ export function CommandResultSheet({
     content = context ? (
       <ContextBreakdown report={context} />
     ) : /^\s*```/.test(result.output) ? (
-      <div data-testid="command-output" className="overflow-hidden rounded-lg border border-hairline bg-surface-2">
+      <div data-testid="command-output" >
         <Markdown>{result.output}</Markdown>
       </div>
     ) : /[█░▓▒]/.test(result.output) ? (
-      <pre data-testid="command-output" className="overflow-x-auto rounded-lg border border-hairline bg-surface-2 px-4 py-3.5 font-mono text-meta text-foreground">{result.output}</pre>
+      <pre data-testid="command-output" className="overflow-x-auto font-mono text-meta text-foreground">{result.output}</pre>
     ) : (
-      <p data-testid="command-output" className="whitespace-pre-wrap break-words rounded-lg border border-hairline bg-surface-2 px-4 py-3.5 text-ui text-foreground">{result.output}</p>
+      <p data-testid="command-output" className="whitespace-pre-wrap break-words text-ui text-foreground">{result.output}</p>
     );
   } else {
     const formatted = formatCommandResult(result.command, result.data);
@@ -194,12 +191,12 @@ export function CommandResultSheet({
     const hasJson = !!formatted.rawJson && !formatted.rows.length && !hasProgress;
 
     const kv = (list: { label: string; value: React.ReactNode }[], title?: string) => (
-      <RowGroup inset="sheet" title={title}>
+      <RowGroup title={title}>
         {list.map((r) => (
           <Row
             key={r.label}
             title={r.label}
-            trailing={<span className="font-mono text-meta tabular-nums text-foreground">{r.value}</span>}
+            trailing={r.value}
           />
         ))}
       </RowGroup>
@@ -213,25 +210,16 @@ export function CommandResultSheet({
     content = formatted.usage || result.limits ? (
       <UsagePanel formatted={formatted} limits={result.limits} provenance={result.provenance} onRetryLimits={onRetryLimits} />
     ) : (
-      <div className="space-y-5">
+      <div className="space-y-6">
         {p ? (
-          <RowGroup inset="sheet" title="Context">
             <MeterBlock
               label="Context"
               detail={pDetail}
               percent={p.percent}
               ariaLabel={`Context ${pRounded}% used`}
               testId="usage-context"
-              className="px-4 py-3.5"
-              secondary={
-                p.tint === "red"
-                  ? "Context is almost full. Compaction may run soon."
-                  : p.tint === "amber"
-                    ? "Context is getting full."
-                    : undefined
-              }
+              secondary={p.tint === "red" ? "Almost full. It may be compacted soon." : undefined}
             />
-          </RowGroup>
         ) : null}
 
         {hasSections ? (
@@ -243,7 +231,7 @@ export function CommandResultSheet({
         {hasJson ? <Markdown>{`\`\`\`json\n${formatted.rawJson}\n\`\`\``}</Markdown> : null}
 
         {!hasRows && !hasSections && !hasProgress && !hasJson ? (
-          <EmptyState icon={<InboxIcon />} title="No data returned." className="py-2" />
+          <EmptyState icon={<InboxIcon />} title="Nothing to show" className="py-2" />
         ) : null}
       </div>
     );

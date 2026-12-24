@@ -180,7 +180,7 @@ for (const rpc of ['owned', 'empty']) test(`${rpc}: desktop roster is flat, qual
   assert.equal(f.w.document.querySelector('dl, [data-desktop-status], [data-testid="desktop-agent-details"]') === null, true);
   for (const b of f.rowButtons()) {
     assert.equal(b.tagName, 'BUTTON'); assert.equal(b.type, 'button');
-    assert.match(b.getAttribute('aria-label'), /^Open .* conversation, (?:Idle|Stopped|Unknown|Running|Parked)$/);
+    assert.match(b.getAttribute('aria-label'), /^Open .* chat, (?:Idle|Stopped|Unknown|Running|Parked)$/);
     assert.equal(b.hasAttribute('aria-expanded'), false);
     assert.ok(b.className.includes('focus-visible:'));
   }
@@ -197,7 +197,7 @@ test('roster groups by actual parent, retains orphans and cycles, and searches b
     ]
   });
   const ids = () => f.rowButtons().map(b => b.dataset.desktopAgent);
-  await f.act(async () => [...f.roster().querySelectorAll('button')].find(b => b.textContent === 'By parent').click());
+  await f.act(async () => [...f.roster().querySelectorAll('button')].find(b => b.getAttribute('aria-label') === 'Group by parent').click());
   assert.deepEqual(ids(), ['orphan', 'p', 'child', 'a', 'b']);
   const input = f.w.document.querySelector('[data-testid=agent-search]');
   await f.act(async () => {
@@ -213,7 +213,7 @@ test('parked workers stay neutral in the roster and conversation header, then re
   const f = await fixture(t, { rows: [agent({ status: 'parked' })] });
   const assertParked = () => {
     const row = f.button('agent-one');
-    assert.match(row.getAttribute('aria-label'), /conversation, Parked$/);
+    assert.match(row.getAttribute('aria-label'), /chat, Parked$/);
     assert.equal(row.querySelector('[data-slot="agent-tile"]').dataset.state, 'parked');
     assert.equal(row.hasAttribute('data-ring'), false);
     assert.equal(row.querySelector('.text-warning, .text-running, .text-success'), null);
@@ -222,10 +222,10 @@ test('parked workers stay neutral in the roster and conversation header, then re
   assertParked();
   await f.click();
   const header = () => f.w.document.querySelector('button[aria-label="Back to agents"]').parentElement;
-  assert.match(header().textContent, /Parked · Read only/);
+  assert.match(header().textContent, /Parked/);
   assert.equal(header().querySelector('.text-warning'), null);
   await f.setRows([agent()]);
-  assert.match(header().textContent, /Running · Read only/);
+  assert.match(header().textContent, /Running/);
   await f.back();
   assert.equal(f.button('agent-one').dataset.ring, 'live');
   await f.setRows([agent({ status: 'parked' })]);
@@ -256,13 +256,13 @@ test('RPC lifecycle states are neutral; only explicit input waits need attention
     const row = f.w.document.querySelector(`button[data-rpc-agent="rpc-${index}"]`);
     assert.ok(row, `RPC row ${index}`);
     assert.equal(row.querySelector('[data-slot="agent-tile"]').dataset.state, state);
-    assert.equal(row.parentElement.dataset.ring, ring);
+    assert.equal(row.dataset.ring, ring);
     assert.ok(row.textContent.includes(label), label);
     assert.equal(Boolean(row.querySelector('.text-warning')), state === 'needsYou');
     if (state === 'needsYou' || state === 'parked') {
       await f.act(async () => row.click());
       const header = f.w.document.querySelector('button[aria-label="Back to agents"]').parentElement;
-      assert.ok(header.textContent.includes(`${label} · Read only`), label);
+      assert.ok(header.textContent.includes(`${label}`), label);
       assert.equal(Boolean(header.querySelector('.text-warning')), state === 'needsYou');
       await f.back();
     }
@@ -294,7 +294,7 @@ test('whole row opens real normalized user/assistant messages and a tool call wi
   await f.click();
   assert.equal(f.roster().hidden, true);
   assert.equal(f.title(), 'Check session reconnects');
-  assert.match(f.text(), /Running · Read only/);
+  assert.match(f.text(), /Running/);
   for (const selector of ['button[aria-label="Back to agents"]']) {
     assert.equal(f.w.document.querySelector(selector).closest('[aria-hidden="true"]') === null, true, selector + ' must remain accessible');
   }
@@ -484,7 +484,7 @@ test('status and name updates retain content, cursor, an open tool sheet and con
   await f.setRows([agent({ status: 'idle', displayName: 'Updated worker name', lastActivity: Date.now() })]);
   assert.equal(f.transcript() === panel, true); assert.equal(f.button('agent-one') === row, true); assert.ok(f.sheet(), 'open inline tool detail survives settle');
   assert.equal(viewport.scrollTop, 194); assert.deepEqual(f.lines(), ['keep this conversation']);
-  assert.equal(f.requests.length, 1); assert.match(f.text(), /Idle · Read only/);
+  assert.equal(f.requests.length, 1); assert.match(f.text(), /Idle/);
   assert.equal(f.title(), 'Updated worker name');
   await f.tick(); assert.equal(f.requests[1].fromByte, initialCursor);
 });
@@ -526,7 +526,7 @@ test('literal long names remain accessible and IDs are passed byte-for-byte with
 for (const status of ['RUNNING', '', null, 1, ['running']]) test(`unrecognized status ${JSON.stringify(status)} stays honest in roster and header`, async t => {
   const f = await fixture(t, { rows: [agent({ status })] });
   assert.match(f.button('agent-one').textContent, /Unknown/); await f.click();
-  assert.match(f.text(), /Unknown · Read only/);
+  assert.match(f.text(), /Unknown/);
 });
 
 test('run info shows the agent model, reasoning and newest context, not the parent session', async t => {
@@ -622,11 +622,11 @@ test('a missing tool result is explicitly unknown without a live clock, shimmer 
   }
   assert.equal(f.transcript().querySelector('[data-testid="live-tool-output"]') === null, true);
   await f.openTool(rows[1]);
-  assert.match(f.sheet().textContent, /This transcript has no result for this call\./);
+  assert.match(f.sheet().textContent, /No result was saved/);
   await f.closeTool();
   await f.openTool(rows[0]);
   const detail = () => f.sheet().querySelector('[data-testid="tool-detail"]');
-  assert.match(detail().textContent, /This transcript has no result for this call\./);
+  assert.match(detail().textContent, /No result was saved/);
   assert.equal(f.sheet().querySelector('[data-testid="stop-command"]') === null, true);
   assert.equal([...f.intervals.values()].some(({ ms }) => ms === 1000), false, 'no live elapsed clock for passive history');
   assert.equal([...f.transcript().querySelectorAll('button')].some(b => /^Stop\b/.test(b.textContent.trim())), false);
@@ -637,7 +637,7 @@ test('a missing tool result is explicitly unknown without a live clock, shimmer 
   ]);
   assert.equal(f.transcript().querySelectorAll('[data-agent-message], [data-agent-run]').length, 1, 'results attach to their calls');
   assert.match(detail().textContent, /bash recorded result/, 'the open sheet follows its result');
-  assert.doesNotMatch(detail().textContent, /no result for this call|Stopped before/);
+  assert.doesNotMatch(detail().textContent, /No result was saved|Stopped before/);
   await f.closeTool();
   await f.openTool(f.toolRows()[1]);
   assert.match(detail().textContent, /widget recorded result/);
@@ -855,8 +855,7 @@ for (const code of ['host_unavailable', 'session_not_found', 'invalid_request'])
     const allowed = code === 'host_unavailable';
     assert.equal(f.calls.filter(c => c.method === 'getSubagents').length, allowed ? 1 : 0);
     assert.equal(Boolean(f.w.document.querySelector('button[data-rpc-agent="rpc-id"]')), allowed);
-    if (allowed) { assert.match(f.text(), /Redirect/); assert.match(f.text(), /Stop agent/); }
-    else assert.doesNotMatch(f.text(), /Redirect|Stop agent/);
+    assert.equal(f.w.document.querySelectorAll('[aria-label="Redirect"], [aria-label="Stop agent"]').length, allowed ? 2 : 0);
   });
 }
 
@@ -1006,7 +1005,7 @@ for (const [name, neutralLabel, completedLabel] of [
   assert.ok(row.textContent.startsWith(neutralLabel + ' '), row.textContent); assert.equal(row.dataset.state, 'ok');
   assert.doesNotMatch(row.textContent, /\b(?:Read|Wrote|Edited|Reading|Writing|Editing)\b/);
   await f.openTool(row);
-  assert.match(f.sheet().textContent, /This transcript has no result for this call\./);
+  assert.match(f.sheet().textContent, /No result was saved/);
   assert.doesNotMatch(f.sheet().textContent, /\b(?:Wrote|Edited|Reading|Writing|Editing)\b/);
   await f.closeTool();
   await f.tick(); await f.respond(1, [{
@@ -1016,7 +1015,7 @@ for (const [name, neutralLabel, completedLabel] of [
   }]);
   assert.ok(f.toolRows()[0].textContent.startsWith(completedLabel + ' '), f.toolRows()[0].textContent);
   await f.openTool(f.toolRows()[0]);
-  assert.doesNotMatch(f.sheet().textContent, /no result for this call/);
+  assert.doesNotMatch(f.sheet().textContent, /No result was saved/);
   assert.equal(f.calls.length, 0);
 });
 
@@ -1048,7 +1047,7 @@ test('passive search never invents no matches before a recorded result confirms 
   assert.match(row.textContent, /^Search /); assert.doesNotMatch(row.textContent, /Searched|Searching/);
   await f.openTool(row);
   const detail = () => f.sheet().querySelector('[data-testid="tool-detail"]');
-  assert.match(detail().textContent, /This transcript has no result for this call\./);
+  assert.match(detail().textContent, /No result was saved/);
   assert.doesNotMatch(detail().textContent, /no matches|0 matches/i);
   assert.equal(detail().querySelector('[data-testid="search-result-summary"]') === null, true);
   await f.tick(); await f.respond(1, [{
@@ -1057,7 +1056,7 @@ test('passive search never invents no matches before a recorded result confirms 
     }
   }]);
   assert.match(f.toolRows()[0].textContent, /^Searched /);
-  assert.match(detail().textContent, /No matches for/); assert.doesNotMatch(detail().textContent, /no result for this call/);
+  assert.match(detail().textContent, /No matches for/); assert.doesNotMatch(detail().textContent, /No result was saved/);
 });
 
 for (const [name, args, neutral] of [
@@ -1119,7 +1118,7 @@ test('normal chat keeps live and completed File, Bash, Search and Generic labels
   rows().forEach((row, index) => { assert.match(row.textContent, liveLabels[index]); assert.equal(row.dataset.state, 'running'); });
   await f.act(async () => rows()[4].click());
   assert.ok(w.document.querySelector('[data-testid="work-step-detail"] [data-testid="stop-command"]'), 'normal live Bash retains its Stop action');
-  assert.doesNotMatch(w.document.body.textContent, /no result for this call/);
+  assert.doesNotMatch(w.document.body.textContent, /No result was saved/);
   await f.act(async () => rows()[4].click());
   await f.act(async () => mounted.render(message('ok'), { sessionPath: '/synthetic/normal' }));
   assert.equal(rows().length, 0, 'settled, the work folds into its group');
@@ -1154,7 +1153,7 @@ for (const status of ['running', 'idle', 'parked']) test(`direct desktop follow-
   assert.equal(f.replyWrites[0].text, 'Please review the second patch');
   assert.equal(f.calls.length, 0, 'no parent prompt, child steering, attach or restart');
   await f.act(async () => f.replyWrites[0].resolve({ delivery: 'handoff' }));
-  assert.match(f.text(), /Handed to the desktop connection/);
+  assert.match(f.text(), /Sent/);
   assert.equal(input.value, '', 'a delivered follow-up leaves the composer empty for the next one');
 });
 
@@ -1185,7 +1184,7 @@ for (const status of [409, 504]) test(`desktop follow-up ${status} preserves tex
   await f.act(async () => { const error = new f.w.Error('Synthetic refusal'); error.status = status; f.replyWrites[0].reject(error) });
   assert.equal(input.value, 'Keep this reply');
   assert.equal(f.w.document.querySelector('[data-testid="desktop-agent-reply"] [data-testid="composer-send-btn"]').disabled, true, 'a refused or unconfirmed follow-up cannot be sent again');
-  if (status === 504) assert.match(f.text(), /Delivery is unconfirmed/);
+  if (status === 504) assert.match(f.text(), /may not have arrived/);
   await f.clickButton('[data-testid="desktop-agent-reply"] [data-testid="composer-send-btn"]');
   assert.equal(f.replyWrites.length, 1);
 });
@@ -1205,6 +1204,6 @@ test('late direct follow-up completion cannot publish into a reopened conversati
   await f.act(async () => f.replyWrites[0].resolve({ delivery: 'handoff' }));
   const newInput = f.w.document.querySelector('[data-testid="desktop-agent-reply"] textarea');
   assert.equal(newInput.value, '', 'the delivered message is consumed, not left to be sent twice');
-  assert.doesNotMatch(f.text(), /Handed to the desktop connection/, 'the old visit cannot publish its status into the new one');
+  assert.doesNotMatch(f.text(), /Sent/, 'the old visit cannot publish its status into the new one');
   assert.equal(f.replyWrites.length, 1);
 });

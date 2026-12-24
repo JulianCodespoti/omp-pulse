@@ -122,16 +122,14 @@ test('same-turn ordinary Enter still respects the pending mutation guard', async
   assert.equal(f.calls.length, 1);
 });
 
-for (const cancel of ['Escape', 'Cancel']) {
-  test(`${cancel}: cancels editing and ignores a late rename result`, async t => {
-    const f = await fixture(t);
-    await f.key('Enter');
-    if (cancel === 'Escape') await f.key('Escape'); else await f.click('rename-back');
-    assert.equal(f.el('rename-input') === null, true);
-    assert.ok(f.el('action-rename'));
-    assert.deepEqual(Array.from(f.closed), cancel === 'Escape' ? [false] : []);
-    await f.finish();
-    assert.deepEqual(Array.from(f.closed), cancel === 'Escape' ? [false] : []);
-    assert.equal(f.changed.length, 0);
-  });
-}
+test('Escape cancels editing and ignores a late rename result', async t => {
+  const f = await fixture(t);
+  await f.key('Enter');
+  await f.key('Escape');
+  assert.equal(f.el('rename-input') === null, true);
+  assert.ok(f.el('action-rename'));
+  assert.deepEqual(Array.from(f.closed), [false]);
+  await f.finish();
+  assert.deepEqual(Array.from(f.closed), [false]);
+  assert.equal(f.changed.length, 0);
+});

@@ -29,7 +29,7 @@ export async function redoTurn(
   if (kind === "branch") {
     const copy = await api.branch(sessionPath, entryId);
     if (!current()) return null;
-    if (copy.cancelled) throw new Error("omp kept this conversation as it was.");
+    if (copy.cancelled) throw new Error("omp kept this chat as it was.");
     if (!copy.sessionPath || copy.sessionPath === sessionPath) throw new Error("Couldn’t confirm the new branch.");
     await controller.sendPrompt(text, images, copy.sessionPath);
     if (!current()) return null;
@@ -37,14 +37,14 @@ export async function redoTurn(
     return copy.sessionPath;
   }
   const moved = await api.treeGoto(sessionPath, entryId, { summarize: false });
-  if (moved.cancelled || moved.aborted) throw new Error(moved.error || "omp kept this conversation as it was.");
+  if (moved.cancelled || moved.aborted) throw new Error(moved.error || "omp kept this chat as it was.");
   // The old turn is off the branch now; reload before the echo of the new one.
   if (!current()) return null;
   const refreshed = await controller.reloadBranch();
   if (!current()) return null;
   if (!refreshed) {
     controller.prepareEditorDraft(sessionPath, text);
-    throw new Error("The conversation moved, but couldn’t reload. Check the saved prompt before resending.");
+    throw new Error("The chat moved but didn’t reload. Check it before sending again.");
   }
   try {
     await controller.sendPrompt(text, images, sessionPath);

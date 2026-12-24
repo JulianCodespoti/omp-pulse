@@ -145,15 +145,15 @@ export const LIVE_COMMAND: OmpCommand = {
 // through its alias "worktree" and Enter opened that sheet, and `/fork` and
 // `/settings` were refused as unknown. Each runs the phone's own surface.
 export const TUI_ONLY_COMMANDS: readonly OmpCommand[] = [
-  { name: "tree", description: "Browse this conversation's timeline and branches", source: "builtin", shape: "pick", picker: "timeline", native: true },
-  { name: "agents", description: "See the agents working in this conversation", source: "builtin", shape: "pick", picker: "agents", native: true },
-  { name: "settings", description: "This conversation's settings: thinking, plan mode, queueing, compaction", source: "builtin", shape: "pick", picker: "settings", native: true },
+  { name: "tree", description: "Browse this chat's timeline and branches", source: "builtin", shape: "pick", picker: "timeline", native: true },
+  { name: "agents", description: "See the agents working in this chat", source: "builtin", shape: "pick", picker: "agents", native: true },
+  { name: "settings", description: "This chat's settings: thinking, plan mode, queueing, compaction", source: "builtin", shape: "pick", picker: "settings", native: true },
   // omp's `/fork` copies the whole conversation and continues in the copy;
   // rewinding to an earlier message is `/branch` and each message's actions.
-  { name: "fork", description: "Fork this conversation into a new one and continue there", source: "builtin", shape: "rpc", rpc: "fork", native: true },
-  { name: "clear", description: "Clear conversation context without starting a new chat", source: "builtin", shape: "rpc", rpc: "clear_context", native: true },
-  { name: "new", description: "Start a new conversation in this project's folder", source: "builtin", shape: "pick", picker: "new-session", native: true },
-  { name: "resume", description: "Switch to a recent conversation", source: "builtin", shape: "pick", picker: "recent", native: true },
+  { name: "fork", description: "Fork this chat into a new one and continue there", source: "builtin", shape: "rpc", rpc: "fork", native: true },
+  { name: "clear", description: "Clear chat context without starting a new chat", source: "builtin", shape: "rpc", rpc: "clear_context", native: true },
+  { name: "new", description: "Start a new chat in this project's folder", source: "builtin", shape: "pick", picker: "new-session", native: true },
+  { name: "resume", description: "Switch to a recent chat", source: "builtin", shape: "pick", picker: "recent", native: true },
 ];
 /**
  * Phone surfaces represent TUI-owned command names. Reserve them before

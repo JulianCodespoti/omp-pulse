@@ -43,7 +43,7 @@ export class AgentTranscriptReader {
   async read(retry = false): Promise<void> {
     if (this.disposed || this.pending || (this.snapshot.error && !(retry && this.snapshot.retryable))) return;
     if (this.selection.unavailable) {
-      this.snapshot = { ...this.snapshot, error: "This agent has no conversation transcript available.", retryable: false };
+      this.snapshot = { ...this.snapshot, error: "This agent has no transcript.", retryable: false };
       this.publish(this.snapshot);
       return;
     }
@@ -103,12 +103,12 @@ export class AgentTranscriptReader {
       const unavailable = code === "agent_changed" || code === "transcript_unavailable" || code === "host_error" || code === "session_not_found" || isOwnershipError(error) || /no transcript available/i.test(message);
       const terminal = unavailable || code === "invalid_request" || code === "invalid_host_response" || /invalid (?:record|cursor|response)|too large/i.test(message);
       this.snapshot = { ...this.snapshot, loading: false, retryable: !terminal, error: isOwnershipError(error)
-        ? "This conversation is no longer available from this owner. Session ownership changed; go back and reopen the agent."
-        : code === "agent_changed" ? "This agent’s conversation is no longer available under its previous identity. Go back and reopen the current agent."
-          : unavailable ? "This agent’s conversation is no longer available from its host."
+        ? "This agent moved. Go back and open it again."
+        : code === "agent_changed" ? "This agent moved. Go back and open it again."
+          : unavailable ? "This agent’s transcript is no longer available."
           : code === "transcript_timeout" || (error instanceof Error && error.name === "TimeoutError")
-            ? "The transcript request timed out. Retry to continue from the last received message."
-            : code === "host_unavailable" ? "The desktop connection is unavailable or has changed. Go back and reopen this agent after reconnecting." : message };
+            ? "The transcript took too long to load."
+            : code === "host_unavailable" ? "Your computer isn’t connected. Go back and open this agent again once it is." : message };
       this.publish(this.snapshot);
     } finally {
       this.pending = false;

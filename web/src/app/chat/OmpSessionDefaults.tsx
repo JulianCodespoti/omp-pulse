@@ -7,6 +7,7 @@ import { Switch } from "@/components/ui/switch";
 import { readPairingToken } from "@/platform/browser-storage";
 import { listOmpConfig, writeOmpConfig, type OmpJson, type OmpSetting } from "@/runtime/omp-admin";
 import { DaemonApi } from "@/runtime/rpc-client";
+import { IconAction } from "../ui/IconAction";
 import { Notice } from "../ui/Notice";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
 import { Row, RowGroup, SwitchRow } from "../ui/Row";
@@ -145,7 +146,6 @@ function DefaultRow({ editor, name, label, kind, description, value }: {
       <Row
         title={label}
         disabled={editor.busy}
-        chevron
         testId={`default-${name}`}
         onClick={() => { setDraft(value); setError(null); setOpen(true); }}
         trailing={
@@ -161,24 +161,13 @@ function DefaultRow({ editor, name, label, kind, description, value }: {
         title={label}
         description={description}
         headerActions={overridden ? (
-          <Button
-            type="button"
-            size="icon"
-            variant="ghost"
-            disabled={editor.busy}
-            aria-label={`Reset ${label}`}
-            className="text-muted-foreground hover:text-foreground"
-            onClick={() => { setError(null); editor.write(name, { reset: true }); setOpen(false); }}
-          >
-            <RotateCcwIcon aria-hidden className="size-[18px]" />
-          </Button>
+          <IconAction Icon={RotateCcwIcon} label={`Reset ${label}`} className="mr-1.5" disabled={editor.busy} onClick={() => { setError(null); editor.write(name, { reset: true }); setOpen(false); }} />
         ) : undefined}
         footer={(
           <SheetFooter>
             <Button
               type="button"
               variant="primary"
-              className="w-full rounded-full"
               disabled={editor.busy || !dirty}
               onClick={submit}
             >
@@ -198,10 +187,10 @@ function DefaultRow({ editor, name, label, kind, description, value }: {
             placeholder={placeholder}
             disabled={editor.busy}
             aria-invalid={Boolean(error)}
-            className="h-10 w-full rounded-full border-border-subtle bg-surface-2 px-4 text-ui"
+            aria-label={label}
             onChange={(event) => { setDraft(event.currentTarget.value); setError(null); }}
           />
-          {error ? <p role="alert" className="px-1 text-meta text-danger">{error}</p> : null}
+          {error ? <p role="alert" className="text-meta text-danger">{error}</p> : null}
         </form>
       </BottomSheet>
     </>
@@ -215,7 +204,7 @@ function MethodOrder({ editor }: { editor: Editor }) {
   const active = setting.value.filter((method): method is Method => typeof method === "string" && METHODS.some((choice) => choice === method));
   const order = [...active, ...METHODS.filter((method) => !active.includes(method))];
   return (
-    <RowGroup inset="sheet" title="Method order" footer="omp tries the included methods in this order. A method that doesn’t fit the current model is skipped.">
+    <RowGroup title="Tried in this order">
       {order.map((method, index) => {
         const label = METHOD_LABELS[method];
         const included = index < active.length;
@@ -230,15 +219,11 @@ function MethodOrder({ editor }: { editor: Editor }) {
             key={method}
             title={<label htmlFor={`method-${method}`}>{label}</label>}
             trailing={
-              <span className="flex items-center gap-1.5">
+              <span className="flex items-center gap-3">
                 {included ? (
                   <>
-                    <Button size="icon-sm" variant="ghost" aria-label={`Move ${label} up`} disabled={editor.busy || index === 0} onClick={() => move(-1)}>
-                      <ArrowUpIcon />
-                    </Button>
-                    <Button size="icon-sm" variant="ghost" aria-label={`Move ${label} down`} disabled={editor.busy || index === active.length - 1} onClick={() => move(1)}>
-                      <ArrowDownIcon />
-                    </Button>
+                    <IconAction Icon={ArrowUpIcon} label={`Move ${label} up`} disabled={editor.busy || index === 0} onClick={() => move(-1)} />
+                    <IconAction Icon={ArrowDownIcon} label={`Move ${label} down`} disabled={editor.busy || index === active.length - 1} onClick={() => move(1)} />
                   </>
                 ) : null}
                 <Switch
@@ -253,7 +238,7 @@ function MethodOrder({ editor }: { editor: Editor }) {
         );
       })}
       {setting.source !== "default" ? (
-        <Row title="Reset method order" onClick={() => editor.write(key, { reset: true })} disabled={editor.busy} />
+        <Row title="Reset order" onClick={() => editor.write(key, { reset: true })} disabled={editor.busy} />
       ) : null}
     </RowGroup>
   );
@@ -263,13 +248,13 @@ export function CompactionDefaults() {
   return (
     <DefaultsEditor>
       {(editor) => (
-        <div className="space-y-4">
-          <RowGroup inset="sheet" title="Auto-compaction defaults">
+        <div className="space-y-6">
+          <RowGroup title="Every chat">
             <DefaultToggle editor={editor} name="compaction.enabled" label="Compact automatically" />
-            <DefaultField editor={editor} name="compaction.thresholdPercent" label="Threshold (%)" kind="percent" description="Percentage of context window used when no token threshold is set." />
-            <DefaultField editor={editor} name="compaction.thresholdTokens" label="Threshold (tokens)" kind="tokens" description="Fixed token threshold; overrides the percentage when set." />
+            <DefaultField editor={editor} name="compaction.thresholdPercent" label="When this full" kind="percent" />
+            <DefaultField editor={editor} name="compaction.thresholdTokens" label="At this many tokens" kind="tokens" description="Used instead of the percentage" />
             <DefaultField editor={editor} name="compaction.keepRecentTokens" label="Recent tokens to keep" kind="tokens" />
-            <DefaultToggle editor={editor} name="compaction.autoContinue" label="Continue after compaction" />
+            <DefaultToggle editor={editor} name="compaction.autoContinue" label="Carry on afterwards" />
           </RowGroup>
           <MethodOrder editor={editor} />
         </div>
@@ -282,9 +267,9 @@ export function SpendingDefaults() {
   return (
     <DefaultsEditor>
       {(editor) => (
-        <RowGroup inset="sheet" title="Spending defaults">
-          <DefaultField editor={editor} name="session.warnCost" label="Warn at (USD)" kind="usd" />
-          <DefaultField editor={editor} name="session.maxCost" label="Stop at (USD)" kind="usd" />
+        <RowGroup title="Every chat">
+          <DefaultField editor={editor} name="session.warnCost" label="Warn at" kind="usd" />
+          <DefaultField editor={editor} name="session.maxCost" label="Stop at" kind="usd" />
         </RowGroup>
       )}
     </DefaultsEditor>
@@ -297,9 +282,9 @@ export function AdvisorPrewalkDefaults() {
       {(editor) => {
         const auto = editor.setting("prewalk.auto");
         return (
-          <RowGroup inset="sheet" title="Advisor and prewalk defaults">
+          <RowGroup title="Every chat">
             <DefaultToggle editor={editor} name="advisor.enabled" label="Advisor" />
-            <DefaultToggle editor={editor} name="prewalk.enabled" label="Enable prewalk on startup" />
+            <DefaultToggle editor={editor} name="prewalk.enabled" label="Prewalk" />
             <DefaultField editor={editor} name="prewalk.from" label="Planning model" kind="selector" />
             <DefaultField editor={editor} name="prewalk.into" label="Handoff model" kind="selector" />
             {auto && typeof auto.value === "string" ? (

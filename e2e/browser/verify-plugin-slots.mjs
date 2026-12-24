@@ -386,8 +386,8 @@ try {
     await page.waitForSelector(ROW("needs_review"), { timeout: WAIT });
     const sees = (await text(`${ROW()} [data-testid='plugin-review-sees']`)) ?? "";
     check(
-      "review says the plugin sees conversation titles and names its claims",
-      /conversation titles/i.test(sees) && sees.includes("probe_tool") && sees.includes("probe:card"),
+      "review says the plugin sees chat titles and names its claims",
+      /Every chat’s title/.test(sees) && sees.includes("probe_tool") && sees.includes("probe:card"),
       sees.slice(0, 240),
     );
     const can = (await text(`${ROW()} [data-testid='plugin-review-can']`)) ?? "";

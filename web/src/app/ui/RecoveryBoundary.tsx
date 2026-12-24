@@ -1,7 +1,8 @@
 import { Component, Suspense, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { ChevronLeftIcon } from "lucide-react";
+import { ArrowLeftIcon, TriangleAlertIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 import { prepareForReload } from "../../runtime/prepare-for-reload";
 import { LazyModuleError } from "./retryable-lazy";
 
@@ -50,12 +51,11 @@ export function RecoveryMessage({ onRetry, error, visible = true }: { onRetry: (
     }
   };
   return (
-    <div role="alert" className="flex flex-col items-start gap-4 p-4">
-      <p className="text-ui text-muted-foreground">{reloadRequired
-        ? "Couldn’t load this view. Check your connection, then reload the app. Your drafts will be saved first."
-        : "Couldn’t open this view. Try again or go back."}</p>
-      {saveError ? <p className="text-ui text-danger">Couldn’t save your drafts. The app was not reloaded. Keep this window open and try again.</p> : null}
-      <Button disabled={saving} onClick={() => { void recover(); }}>{saving ? "Saving drafts…" : reloadRequired ? "Reload app" : "Retry"}</Button>
+    <div role="alert" className="flex flex-1 flex-col items-center justify-center gap-1 px-4 py-10 text-center">
+      <TriangleAlertIcon aria-hidden className="mb-2 size-6 text-tertiary" strokeWidth={1.5} />
+      <p className="text-ui font-medium text-foreground">Couldn’t open this</p>
+      {saveError ? <p className="max-w-sm text-meta text-danger">Couldn’t save your drafts. Keep this window open and try again.</p> : null}
+      <Button className="mt-4" disabled={saving} onClick={() => { void recover(); }}>{saving ? "Saving drafts…" : reloadRequired ? "Reload" : "Retry"}</Button>
     </div>
   );
 }
@@ -68,11 +68,11 @@ function ScreenFallback({ title, onBack, onRetry, error }: {
 }) {
   return (
     <main className="flex h-dvh flex-col bg-background">
-      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-hairline px-2 pt-[env(safe-area-inset-top)] box-content">
-        {onBack ? <Button aria-label="Back" size="icon" variant="ghost" onClick={onBack}><ChevronLeftIcon className="size-6" /></Button> : null}
+      <header className="flex h-14 shrink-0 items-center gap-2 px-2 pt-[env(safe-area-inset-top)] box-content">
+        {onBack ? <Button aria-label="Back" size="icon" variant="ghost" onClick={onBack}><ArrowLeftIcon /></Button> : null}
         <h1 className="text-title font-medium">{title}</h1>
       </header>
-      {onRetry ? <RecoveryMessage onRetry={onRetry} error={error} /> : <p role="status" aria-busy="true" className="p-4 text-ui text-muted-foreground">Loading…</p>}
+      {onRetry ? <RecoveryMessage onRetry={onRetry} error={error} /> : <div role="status" aria-busy="true" className="flex flex-1 items-center justify-center"><Spinner size={20} className="text-muted-foreground" label="Loading" /></div>}
     </main>
   );
 }

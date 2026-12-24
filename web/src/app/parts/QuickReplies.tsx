@@ -13,7 +13,7 @@ import type { QuickQuestion } from "./run-summary";
 
 /**
  * The agent's single-choice question, answered in place: the question in
- * plain foreground text, the options as a radio list in one quiet card, and
+ * plain foreground text, the options as a radio list under it, and
  * "Other…" for a free answer. A tap sends; the chosen row shows the send.
  */
 export function QuickReplies({ question, sessionPath, onOther, onSent }: {
@@ -52,7 +52,7 @@ export function QuickReplies({ question, sessionPath, onOther, onSent }: {
       if (lifetimeRef.current !== lifetime) return;
       const status = typeof err === "object" && err !== null && "status" in err ? err.status : undefined;
       const uncertain = typeof status !== "number" || status >= 500;
-      setError(`${uncertain ? "Delivery is unknown. Your answer is kept. " : ""}${humanizeDaemonError(err)}`);
+      setError(`${uncertain ? "Your answer may not have arrived. " : ""}${humanizeDaemonError(err)}`);
       if (uncertain || status === 409) {
         setPhase(status === 409 ? "stale" : "uncertain");
       } else {
@@ -64,15 +64,15 @@ export function QuickReplies({ question, sessionPath, onOther, onSent }: {
   }
   const busy = sending !== null;
   return (
-    <div className="overflow-hidden rounded-lg bg-surface-1" data-testid="quick-replies" aria-busy={busy}>
-      <p className="px-4 pb-1 pt-3 text-body text-foreground [overflow-wrap:anywhere]" id={`question-${question.callId}`}>{question.question}</p>
-      <div role="radiogroup" aria-labelledby={`question-${question.callId}`}>
+    <div data-testid="quick-replies" aria-busy={busy}>
+      <p className="pb-1 text-body text-foreground [overflow-wrap:anywhere]" id={`question-${question.callId}`}>{question.question}</p>
+      <div role="radiogroup" aria-labelledby={`question-${question.callId}`} className="-mx-4">
         {question.options.map((option, index) => (
           <Row
             key={index}
             role="radio"
             aria-checked={sending === index}
-            leading={sending === index && phase === "sending" ? <Spinner size={16} label={null} /> : <CircleIcon aria-hidden className="size-4" />}
+            leading={sending === index && phase === "sending" ? <Spinner size={16} label={null} /> : <CircleIcon aria-hidden />}
             title={option}
             disabled={busy}
             onClick={() => void send(index)}
@@ -80,15 +80,15 @@ export function QuickReplies({ question, sessionPath, onOther, onSent }: {
           />
         ))}
         <Row
-          leading={<PencilLineIcon aria-hidden className="size-4" />}
+          leading={<PencilLineIcon aria-hidden />}
           title={<span className="text-muted-foreground">Other…</span>}
           disabled={busy}
           onClick={onOther}
           testId="quick-reply-other"
         />
       </div>
-      {error ? <Notice tone="danger" className="mx-3 mb-3">{error}</Notice> : null}
-      {phase === "handoff" ? <p role="status" className="px-4 pb-3 text-meta text-muted-foreground">Handed to the session. Waiting for the question to close.</p> : null}
+      {error ? <Notice tone="danger" className="mb-3">{error}</Notice> : null}
+      {phase === "handoff" ? <p role="status" className="text-meta text-tertiary">Sent</p> : null}
     </div>
   );
 }

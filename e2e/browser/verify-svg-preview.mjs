@@ -174,7 +174,7 @@ try {
   const big = await page.evaluate(() => ({
     note: (document.querySelector("[data-testid='file-svg-unavailable']")?.textContent ?? "").trim(),
     images: document.querySelectorAll("[data-testid='file-svg-preview'] img").length,
-    truncated: (document.body.textContent || "").includes("Showing the first 1 MB"),
+    truncated: (document.body.textContent || "").includes("The first 1 MB"),
   }));
   check("a .svg past the 1 MB preview is never drawn from its prefix", /Only the start/.test(big.note) && big.images === 0 && big.truncated, big.note);
 

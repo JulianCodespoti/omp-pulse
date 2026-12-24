@@ -410,7 +410,7 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
         }));
         if (!attempt.current()) return;
         if (!trimmed && images.length === 0) { showToast("Nothing to send", "warn"); return; }
-        if (!sessionPath) { showToast("No session", "error"); return; }
+        if (!sessionPath) { showToast("No chat", "error"); return; }
         await (onSendPrompt ?? sendPromptDurably)(sessionPath, trimmed, images, {
           token,
           onSaved: () => {
@@ -448,7 +448,7 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
       return;
     }
     if (!sessionPath) {
-      showToast("No session", "error");
+      showToast("No chat", "error");
       return;
     }
     const attempt = beginAction("branch");
@@ -671,7 +671,7 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
             onKeyDown={onMenuKeyDown}
             data-testid="message-menu"
             className={cn(
-              "fixed z-sheet w-64 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain rounded-xl border border-border-subtle bg-surface-1 text-foreground shadow-[var(--shadow-float)] transition-[opacity,transform] duration-150 motion-reduce:transition-none",
+              "fixed z-sheet w-64 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain rounded-xl bg-surface-2 text-foreground shadow-[var(--shadow-float)] transition-[opacity,transform] duration-150 motion-reduce:transition-none",
               lifted ? "scale-100 opacity-100" : "scale-95 opacity-0",
             )}
             style={{
@@ -682,7 +682,7 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
             }}
           >
             {description ? (
-              <p data-testid="sheet-description" className="px-4 pb-1 pt-3 text-meta text-muted-foreground">{description}</p>
+              <p data-testid="sheet-description" className="px-4 pb-1 pt-3 text-meta text-tertiary">{description}</p>
             ) : null}
             <div role="menu" aria-label="Message actions" className="py-1">
               {items.map((item) => (
@@ -695,7 +695,7 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
                     haptic("light");
                     item.onClick();
                   }}
-                  className="flex h-12 w-full items-center gap-3 px-4 text-left text-body outline-none transition-transform duration-[var(--dur-fast)] active:scale-[0.98] active:bg-surface-3 focus-visible:bg-surface-3 disabled:opacity-50 motion-reduce:transition-none [&_svg]:size-5 [&_svg]:shrink-0 [&_svg]:text-muted-foreground"
+                  className="flex h-12 w-full items-center gap-3 px-4 text-left text-ui outline-none transition-transform duration-[var(--dur-fast)] active:scale-[0.98] active:bg-surface-3 focus-visible:bg-surface-3 focus-visible:-outline-offset-2 disabled:opacity-50 motion-reduce:transition-none [&_svg]:size-5 [&_svg]:shrink-0 [&_svg]:stroke-[1.75] [&_svg]:text-muted-foreground"
                 >
                   {item.icon}
                   <span className="min-w-0 truncate">{item.label}</span>
@@ -713,8 +713,8 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
           <ConfirmSheet
             open={pendingConfirm === "send"}
             onOpenChange={(next) => { if (!next) setPendingConfirm(null); }}
-            title="Send this message again?"
-            description="The same text and photos are sent to this session as a new prompt."
+            title="Send again?"
+            description="The same text and photos go in as a new message."
             confirmLabel="Send"
             tone="primary"
             onConfirm={() => void handleSendAgain()}
@@ -724,8 +724,8 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
           <ConfirmSheet
             open={pendingConfirm === "branch"}
             onOpenChange={(next) => { if (!next) setPendingConfirm(null); }}
-            title="Branch from this turn?"
-            description="A new session opens, branched from this turn."
+            title="Branch from here?"
+            description="A copy of the chat up to here opens."
             confirmLabel="Branch"
             tone="primary"
             onConfirm={() => void handleBranch()}

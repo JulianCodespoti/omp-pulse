@@ -1,4 +1,4 @@
-import { CheckIcon, ChevronRightIcon, MinusIcon, TriangleAlertIcon, XIcon } from "lucide-react";
+import { CheckIcon, MinusIcon, TriangleAlertIcon, XIcon } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { cn } from "@/lib/utils";
@@ -89,7 +89,7 @@ function TextAction({ children, onClick, testId }: { children: ReactNode; onClic
 function TimelineSheet({ narration, open, onOpenChange }: { narration: NarrationData; open: boolean; onOpenChange: (open: boolean) => void }) {
   const entries = [...narration.entries].reverse();
   return (
-    <BottomSheet open={open} onOpenChange={onOpenChange} title="What's going on" description={narration.project || undefined} testId="narration-sheet">
+    <BottomSheet open={open} onOpenChange={onOpenChange} title="What’s going on" description={narration.project || undefined} testId="narration-sheet">
       <ol className="space-y-5 pb-3 pt-1">
         {entries.map((entry: NarrationEntry, i) => (
           <li key={`${entry.at}-${i}`} data-testid="narration-entry" data-state={entry.state} className="space-y-1">
@@ -114,7 +114,6 @@ function TimelineRow({ narration }: { narration: NarrationData }) {
       <button type="button" onClick={() => setOpen(true)} aria-haspopup="dialog" aria-label={`${latest.now}. Open the summary`} className={ROW} data-testid="narration-card" data-state={latest.state}>
         {warn ? <NewDot /> : null}
         <span className="min-w-0 truncate">{latest.now}</span>
-        <ChevronRightIcon aria-hidden className="size-3.5 shrink-0" />
       </button>
       <TimelineSheet narration={narration} open={open} onOpenChange={setOpen} />
     </>
@@ -169,7 +168,7 @@ function BriefSheet({ narration, b, seenAt, open, onOpenChange }: { narration: N
   const steer = (text: string) => {
     const placed = host && narration.session ? host.controller.prepareEditorDraft(narration.session, text) : false;
     if (!placed) {
-      showToast("Open this conversation to steer it.", "info");
+      showToast("Open this chat to steer it.", "info");
       return;
     }
     onOpenChange(false);
@@ -177,18 +176,18 @@ function BriefSheet({ narration, b, seenAt, open, onOpenChange }: { narration: N
   const isNew = (at: number) => seenAt > 0 && at > seenAt;
   const description = [narration.project, `as of ${clock(b.updatedAt)}`].filter(Boolean).join(" · ");
   return (
-    <BottomSheet open={open} onOpenChange={onOpenChange} title="What's going on" description={description} testId="narration-sheet">
-      <div className="space-y-7 pb-4 pt-1">
+    <BottomSheet open={open} onOpenChange={onOpenChange} title="What’s going on" description={description} testId="narration-sheet">
+      <div className="space-y-8 pb-4 pt-1">
         {b.needsYou ? (
-          <div role="note" className="rounded-2xl bg-warning-tint px-4 py-3" data-testid="narration-needs-you">
-            <p className="text-meta font-medium text-warning">Needs you</p>
-            <p className="mt-1 text-ui leading-6 text-foreground">{b.needsYou}</p>
+          <div role="note" data-testid="narration-needs-you">
+            <p className="mb-2 flex items-center gap-2 text-meta font-medium text-muted-foreground"><NewDot />Needs you</p>
+            <p className="text-ui leading-6 text-foreground">{b.needsYou}</p>
           </div>
         ) : null}
         {b.drift ? (
-          <div role="note" className="rounded-2xl bg-surface-2 px-4 py-3" data-testid="narration-drift">
-            <p className="text-meta font-medium text-warning">Off course?</p>
-            <p className="mt-1 text-ui leading-6 text-foreground">{b.drift}</p>
+          <div role="note" data-testid="narration-drift">
+            <p className="mb-2 flex items-center gap-2 text-meta font-medium text-muted-foreground"><NewDot />Off course?</p>
+            <p className="text-ui leading-6 text-foreground">{b.drift}</p>
           </div>
         ) : null}
 
@@ -198,16 +197,16 @@ function BriefSheet({ narration, b, seenAt, open, onOpenChange }: { narration: N
         </section>
 
         <section data-testid="narration-stages">
-          <Label action={p.total > 1 ? <span className="text-meta text-muted-foreground">{p.done} of {p.total} done</span> : undefined}>Progress</Label>
+          <Label action={p.total > 1 ? <span className="text-meta tabular-nums text-tertiary">{p.done} of {p.total}</span> : undefined}>Progress</Label>
           <ol className="space-y-3">
             {b.stages.map((s, i) => (
               <li key={`${i}-${s.text}`} className="flex gap-3" data-status={s.status}>
                 <span className="mt-[3px]" title={STAGE_LABEL[s.status]}><StageMark status={s.status} /></span>
                 <div className="min-w-0 flex-1">
-                  <p className={cn("text-ui leading-6", s.status === "active" ? "font-medium text-foreground" : s.status === "done" ? "text-foreground/70" : "text-muted-foreground", s.status === "dropped" && "line-through")}>
+                  <p className={cn("text-ui leading-6", s.status === "active" ? "text-foreground" : s.status === "done" ? "text-muted-foreground" : "text-tertiary", s.status === "dropped" && "line-through")}>
                     <span className="sr-only">{STAGE_LABEL[s.status]}: </span>{s.text}
                   </p>
-                  {s.status === "active" ? <p className="mt-0.5 text-meta leading-5 text-muted-foreground" data-testid="narration-now">{b.now}</p> : null}
+                  {s.status === "active" ? <p className="mt-0.5 text-meta leading-5 text-tertiary" data-testid="narration-now">{b.now}</p> : null}
                 </div>
               </li>
             ))}
@@ -224,7 +223,7 @@ function BriefSheet({ narration, b, seenAt, open, onOpenChange }: { narration: N
 
         {decisions.length ? (
           <section data-testid="narration-decisions">
-            <Label>Decided without you</Label>
+            <Label>Decisions</Label>
             <ul className="space-y-4">
               {decisions.map((d, i) => (
                 <li key={`${d.at}-${i}`} className="flex items-start gap-3" data-testid="narration-decision" data-new={isNew(d.at) || undefined}>
@@ -233,7 +232,7 @@ function BriefSheet({ narration, b, seenAt, open, onOpenChange }: { narration: N
                       {isNew(d.at) ? <span className="relative -top-px"><NewDot label="New" /></span> : null}
                       <span>{d.chose}</span>
                     </p>
-                    {d.over ? <p className="text-meta leading-5 text-muted-foreground">instead of {lower(d.over)}</p> : null}
+                    {d.over ? <p className="text-meta leading-5 text-tertiary">instead of {lower(d.over)}</p> : null}
                   </div>
                   <span className="pt-0.5"><TextAction testId="narration-change" onClick={() => steer(`About your decision: "${d.chose}". Instead, `)}>Change</TextAction></span>
                 </li>
@@ -243,7 +242,7 @@ function BriefSheet({ narration, b, seenAt, open, onOpenChange }: { narration: N
         ) : null}
 
         <section data-testid="narration-checks">
-          <Label>Checked</Label>
+          <Label>Checks</Label>
           {checks.length ? (
             <ul className="space-y-3">
               {checks.map((c, i) => (
@@ -251,13 +250,13 @@ function BriefSheet({ narration, b, seenAt, open, onOpenChange }: { narration: N
                   <CheckMark result={c.result} />
                   <div className="min-w-0 flex-1">
                     <p className="text-ui leading-6 text-foreground">{c.what}</p>
-                    {c.detail ? <p className="line-clamp-2 text-meta leading-5 text-muted-foreground">{c.detail}</p> : null}
+                    {c.detail ? <p className="line-clamp-2 text-meta leading-5 text-tertiary">{c.detail}</p> : null}
                   </div>
                 </li>
               ))}
             </ul>
           ) : (
-            <p className="text-ui leading-6 text-muted-foreground">No tests, builds or live checks yet.</p>
+            <p className="text-ui leading-6 text-tertiary">None yet</p>
           )}
         </section>
       </div>
@@ -301,16 +300,15 @@ function BriefRow({ narration, b }: { narration: NarrationData; b: NarrationBrie
         type="button"
         onClick={() => onOpenChange(true)}
         aria-haspopup="dialog"
-        aria-label={`${spoken}. Open what's going on`}
+        aria-label={`${spoken}. Open what’s going on`}
         className={ROW}
         data-testid="narration-card"
         data-state={needs ? "waiting" : b.state}
       >
-        {needs || stuck ? <TriangleAlertIcon aria-hidden className="size-3.5 shrink-0 text-warning" /> : <Segments stages={b.stages} live={live} />}
-        {lead ? <span className="shrink-0 font-medium text-warning">{lead}</span> : null}
-        <span className={cn("min-w-0 truncate", needs || stuck ? "text-foreground" : "text-foreground/90")}>{text}</span>
+        {needs || stuck ? <NewDot /> : <Segments stages={b.stages} live={live} />}
+        {lead ? <span className="shrink-0 font-medium text-foreground">{lead}</span> : null}
+        <span className="min-w-0 truncate">{text}</span>
         {unseen && !needs ? <span data-testid="narration-new" className="flex"><NewDot /></span> : null}
-        <ChevronRightIcon aria-hidden className="size-3.5 shrink-0" />
       </button>
       <BriefSheet narration={narration} b={b} seenAt={sheetSeenAt} open={open} onOpenChange={onOpenChange} />
     </>

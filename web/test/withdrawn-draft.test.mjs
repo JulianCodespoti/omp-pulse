@@ -579,7 +579,7 @@ for(const photoOnly of [false,true])test('native acknowledged text/photo save re
   assert.equal(c.exportStorage().some(([key])=>key.startsWith('omp-native-save-attempt:')),false);
   const row=[...c.nativeRows.values()][0],id=row.commandId;
   const retained=()=>c.w.document.querySelector('[data-command-id="'+id+'"]');
-  assert.ok(retained());assert.match(retained().textContent,/Saved on device/);
+  assert.ok(retained());assert.match(retained().textContent,/Saved/);
   await c.act(()=>c.f.switch('/b'));assert.equal(retained(),null);
   await c.act(()=>c.f.switch('/a'));assert.ok(retained());assert.equal(c.input().value,'');
   await c.click('Try again');

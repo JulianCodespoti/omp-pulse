@@ -77,18 +77,18 @@ export function OmpSettingsState<T>({ load, reload, loadingLabel, children }: {
   switch (load.state) {
     case "ready": return children(load.data);
     case "error":
-      return <Notice tone="danger" action={{ label: "Try again", onClick: reload }}>{load.message}</Notice>;
+      return <Notice tone="danger" action={{ label: "Retry", onClick: reload }}>{load.message}</Notice>;
     case "loading":
       return (
-        <RowGroup inset aria-label={loadingLabel} aria-busy="true">
-          <RowSkeleton subtitle /><RowSkeleton subtitle />
+        <RowGroup aria-label={loadingLabel} aria-busy="true">
+          <RowSkeleton /><RowSkeleton />
         </RowGroup>
       );
   }
 }
 
 export function OmpReadOnly({ subject }: { subject: string }) {
-  return <p className="text-meta text-muted-foreground" data-testid="omp-read-only">Only an admin device can change {subject}.</p>;
+  return <p className="text-meta text-tertiary" data-testid="omp-read-only">Only an admin device can change {subject}.</p>;
 }
 
 /** One change at a time: omp stores settings for a scope in the same file. */

@@ -1,4 +1,4 @@
-import { SmartphoneIcon, XIcon } from "lucide-react";
+import { RefreshCwIcon, SmartphoneIcon, XIcon } from "lucide-react";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -7,7 +7,8 @@ import {
   deviceBattery, deviceClock, deviceLocation, devicePlatform, formatDeviceContext,
   type DeviceSnapshot, type LocationPrecision,
 } from "../../platform/device-context";
-import { SwitchRow } from "../ui/Row";
+import { IconAction } from "../ui/IconAction";
+import { RowGroup, SwitchRow } from "../ui/Row";
 import { Segmented } from "../ui/Segmented";
 import { BottomSheet, SheetFooter } from "../ui/Sheet";
 
@@ -39,7 +40,7 @@ function DeviceContextEditor({ initial, onClose, onAttach }: {
       const location = await deviceLocation(precision);
       if (request.current === ticket) setDraft(previous => ({ ...previous, location }));
     } catch (error) {
-      if (request.current === ticket) setProblem(error instanceof Error ? error.message : "Location unavailable.");
+      if (request.current === ticket) setProblem(error instanceof Error ? error.message : "Couldn’t find your location");
     } finally {
       if (request.current === ticket) setLocating(null);
     }
@@ -52,7 +53,7 @@ function DeviceContextEditor({ initial, onClose, onAttach }: {
       const battery = checked ? await deviceBattery() : undefined;
       setDraft(previous => ({ ...previous, battery }));
     } catch {
-      setProblem("Battery information isn’t available on this device.");
+      setProblem("This device won’t share its battery level");
     } finally {
       setReadingBattery(false);
     }
@@ -60,28 +61,30 @@ function DeviceContextEditor({ initial, onClose, onAttach }: {
 
   return (
     <BottomSheet open onOpenChange={open => { if (!open) onClose(); }} title="Device context" testId="device-context-sheet"
-      description="One snapshot, for this message only. Sent details stay in the conversation."
+      description="For this message only"
       footer={<SheetFooter>
         <Button type="button" data-testid="device-context-attach" disabled={!preview || !!locating || readingBattery}
-          className="min-h-12" onClick={() => onAttach(draft)}>{initial ? "Update snapshot" : "Attach snapshot"}</Button>
+          variant="primary" className="w-full" onClick={() => onAttach(draft)}>{initial ? "Update" : "Attach"}</Button>
       </SheetFooter>}
     >
-      <SwitchRow title="Local date and time" checked={!!draft.time} onCheckedChange={on => setDraft({ ...draft, time: on ? deviceClock().time : undefined })} />
-      <SwitchRow title="Time zone" checked={!!draft.zone} onCheckedChange={on => setDraft({ ...draft, zone: on ? deviceClock().zone : undefined })} />
-      <SwitchRow title="Device platform" checked={!!draft.device} onCheckedChange={on => setDraft({ ...draft, device: on ? devicePlatform() : undefined })} />
-      {"getBattery" in navigator ? <SwitchRow title="Battery" checked={readingBattery || !!draft.battery} disabled={readingBattery} onCheckedChange={chooseBattery} /> : null}
+      <RowGroup>
+        <SwitchRow title="Date and time" checked={!!draft.time} onCheckedChange={on => setDraft({ ...draft, time: on ? deviceClock().time : undefined })} />
+        <SwitchRow title="Time zone" checked={!!draft.zone} onCheckedChange={on => setDraft({ ...draft, zone: on ? deviceClock().zone : undefined })} />
+        <SwitchRow title="Device" checked={!!draft.device} onCheckedChange={on => setDraft({ ...draft, device: on ? devicePlatform() : undefined })} />
+        {"getBattery" in navigator ? <SwitchRow title="Battery" checked={readingBattery || !!draft.battery} disabled={readingBattery} onCheckedChange={chooseBattery} /> : null}
+      </RowGroup>
       <div className="space-y-2 py-3">
-        <p className="text-ui font-medium">Location</p>
+        <p className="text-ui">Location</p>
         <Segmented aria-label="Location" options={locations} value={locating ?? draft.location?.precision ?? "off"} onChange={chooseLocation} testId="device-context-location" />
-        <p role="status" className="text-meta text-muted-foreground">{locating ? "Finding your location…" : "Approximate rounds coordinates to 0.1°. Precise shares up to five decimal places."}</p>
+        <p role="status" className="text-meta text-tertiary">{locating ? "Finding your location…" : draft.location?.precision === "approximate" ? "Within about 10 km" : null}</p>
         {problem ? <p role="alert" className="text-meta text-warning">{problem}</p> : null}
       </div>
-      <div className="mb-3 rounded-xl bg-surface-1 px-3 pb-3">
-        <div className="flex min-h-11 items-center justify-between text-meta font-medium">
-          Message preview
-          {draft.time ? <button type="button" className="min-h-11 text-primary-text" onClick={() => setDraft({ ...draft, time: deviceClock().time })}>Refresh time</button> : null}
+      <div className="py-3">
+        <div className="flex min-h-11 items-center justify-between text-meta font-medium text-muted-foreground">
+          What omp gets
+          {draft.time ? <IconAction Icon={RefreshCwIcon} label="Refresh time" onClick={() => setDraft({ ...draft, time: deviceClock().time })} /> : null}
         </div>
-        <pre data-testid="device-context-preview" className="whitespace-pre-wrap break-words text-meta text-muted-foreground">{preview || "Select a detail to attach."}</pre>
+        <pre data-testid="device-context-preview" className="whitespace-pre-wrap break-words font-sans text-meta text-tertiary">{preview || "Nothing yet"}</pre>
       </div>
     </BottomSheet>
   );
@@ -113,7 +116,7 @@ export function useDeviceContext(namespace: string, path: string | null, text: s
           </button>
           <button type="button" className="grid size-11 shrink-0 place-items-center" disabled={disabled} aria-label="Remove device context" onClick={clear}><XIcon aria-hidden className="size-4" /></button>
         </div>
-        {conflict ? <span role="alert" className="text-warning">Remove context to run a command.</span> : null}
+        {conflict ? <span role="alert" className="text-warning">Remove this to run a command</span> : null}
       </div>
     ) : null,
     sheet: open && !disabled ? <DeviceContextEditor initial={snapshot} onClose={() => setOpen(false)} onAttach={next => { setSnapshot(next); setOpen(false); }} /> : null,

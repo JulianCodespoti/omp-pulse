@@ -107,7 +107,7 @@ test('a saved copy is shown without contacting the original host or the role end
  const f=await fixture(t,REMOTE);await f.reply(0);
  assert.equal(f.img().getAttribute('src'),'blob:synthetic-0');
  assert.equal(f.img().hasAttribute('referrerpolicy'),false);
- assert.equal(f.q('[data-testid="image-host"]').textContent,'Saved to conversation · From images.example.com');
+ assert.equal(f.q('[data-testid="image-host"]').textContent,'Saved to chat · From images.example.com');
  assert.equal(f.q('[data-testid="image-source"]').getAttribute('data-image-state'),'saved');
  assert.equal(f.q('[data-testid="image-save"]')===null,true);
  await f.unmount();assert.deepEqual(f.revoked,['blob:synthetic-0']);
@@ -116,7 +116,7 @@ test('a saved copy is shown without contacting the original host or the role end
 for (const role of ['admin','control']) test(`${role} saves explicitly, then reads the saved copy`,async t=>{
  const f=await fixture(t,REMOTE,{role});await f.reply(0,404);
  const save=f.q('[data-testid="image-save"]');
- assert.equal(save.textContent,'Save image to conversation');
+ assert.equal(save.textContent,'Save image to chat');
  assert.equal(f.q('[data-testid="image-source"]').getAttribute('data-can-save'),'true');
  await f.act(async()=>save.click());
  const post=f.requests[1];
@@ -162,7 +162,7 @@ test('an image the conversation does not embed is refused with its own reason',a
  const f=await fixture(t,REMOTE);await f.reply(0,404);
  await f.act(async()=>f.q('[data-testid="image-save"]').click());
  await f.reply(1,403,{ok:false,code:'not_embedded'});
- assert.ok(f.q('[data-testid="image-save-error"]').textContent.includes("doesn't contain"));
+ assert.ok(f.q('[data-testid="image-save-error"]').textContent.includes("isn’t in this chat"));
  assert.ok(f.q('[data-testid="image-save"]'));
 });
 
@@ -263,7 +263,7 @@ test('when the phone cannot load the host, the computer can be asked to save it'
  const tile=f.q('[data-testid="image-tile"]');
  assert.equal(tile.getAttribute('data-image-state'),'remote-failed');
  assert.ok(tile.textContent.includes("Couldn't load image from 100.64.0.7:8080"));
- await f.act(async()=>f.button('Save image to conversation').click());
+ await f.act(async()=>f.button('Save image to chat').click());
  assert.equal(JSON.parse(f.requests[1].options.body).url,'https://100.64.0.7:8080/shot.png');
  await f.reply(1,200,{ok:true});await f.reply(2);
  assert.equal(f.img().getAttribute('src'),'blob:synthetic-0');assert.equal(f.q('[data-testid="image-tile"]')===null,true);

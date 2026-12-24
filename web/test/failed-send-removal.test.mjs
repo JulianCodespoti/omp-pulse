@@ -54,7 +54,7 @@ async function fixture(t, { mode = 'static' } = {}) {
   let mounted;
   await f.act(async () => { mounted = f.mount(mode); });
   t.after(async () => { try { await f.act(async () => mounted.unmount()); assert.deepEqual(dom.blocked, []); } finally { dom.close(); } });
-  const button = label => w.document.querySelector(`button[aria-label="${label}"]`);
+  const button = label => w.document.querySelector(`button[aria-label^="${label}"]`);
   return {
     w, f, button,
     row: () => w.document.querySelector('[data-command-id="failed-hello"]'),
@@ -124,7 +124,7 @@ test('an Edit that could not remove the send keeps the row and says the draft is
   assert.ok(f.row());
   assert.ok(await f.f.entry());
   assert.deepEqual(f.echoIds(), ['local:failed-hello']);
-  assert.ok(f.toasts().some(text => text.startsWith('Your message is back in the composer')), f.toasts().join('|'));
+  assert.ok(f.toasts().some(text => text.startsWith('Your message is ready to edit')), f.toasts().join('|'));
 });
 
 test('an Edit that removes the send drops its echo', async t => {

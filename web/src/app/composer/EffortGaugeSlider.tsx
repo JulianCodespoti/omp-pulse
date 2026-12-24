@@ -22,7 +22,7 @@ export function effortRatio(choices: readonly string[], current: string | undefi
  * ChatGPT 1.2026.328's `ComposerModelGaugeView`: a compact 240° speedometer arc
  * with a rotating needle that springs smoothly to the active thinking effort.
  */
-export function EffortGaugeIcon({
+function EffortGaugeIcon({
   ratio,
   size = 16,
   className,
@@ -237,25 +237,24 @@ export function EffortGaugeSlider({
     >
       <div className="flex items-center justify-between gap-2 pb-2">
         <span className="inline-flex min-w-0 items-center gap-1.5 text-meta">
-          <span className="font-medium text-muted-foreground">Thinking</span>
+          <span className="text-ui text-foreground">Thinking</span>
           {activeChoice ? (
             <>
-              <span aria-hidden className="text-tertiary">·</span>
-              <span className="font-semibold text-foreground">{thinkingButtonLabel(activeChoice)}</span>
+              <span className="text-ui text-tertiary">{thinkingButtonLabel(activeChoice)}</span>
             </>
           ) : null}
         </span>
         {headerTrailing}
       </div>
 
-      {/* ChatGPT l6p0 40px full-capsule slider rail with 4px inset */}
+      {/* A 40px rail with a 4px inset. */}
       <div
         ref={railRef}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={(event) => finishDrag(event, true)}
         onPointerCancel={(event) => finishDrag(event, false)}
-        className="relative h-10 min-w-0 touch-none rounded-full bg-surface-2/90 p-1 ring-1 ring-inset ring-border-subtle shadow-[inset_0_1px_2px_oklch(0_0_0/0.28)]"
+        className="relative h-10 min-w-0 touch-none rounded-full bg-surface-2 p-1"
       >
         {/* Floating scrub callout popup (ModelPickerSliderPopup) */}
         {scrubbing && activeChoice ? (
@@ -282,7 +281,7 @@ export function EffortGaugeSlider({
                 width: fillWidthExpr,
                 opacity: isOff ? 0 : Math.max(0.45, Math.min(1, 0.38 + visualRatio * 0.62)),
                 backgroundImage:
-                  "linear-gradient(90deg, oklch(0.68 0.14 250 / 0.32) 0%, oklch(0.64 0.16 292 / 0.56) 100%)",
+                  "linear-gradient(90deg, color-mix(in oklch, var(--primary-text) 24%, transparent), color-mix(in oklch, var(--primary-text) 56%, transparent))",
               }}
             />
           ) : null}

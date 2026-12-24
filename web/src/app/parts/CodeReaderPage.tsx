@@ -5,6 +5,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import { createPortal } from "react-dom";
 
 import { useBackLayer } from "@/app/back-layer";
+import { IconAction } from "@/app/ui/IconAction";
 import { cn } from "@/lib/utils";
 import { getAppearance } from "@/platform/appearance";
 
@@ -113,7 +114,7 @@ function buildRows(
         if (file.patch.trim()) {
           appendDiffLines(parsePatch(file.patch), file);
         } else {
-          out.push({ kind: "file-note", text: "No diff was recorded for this change." });
+          out.push({ kind: "file-note", text: "No diff was saved" });
         }
         if (file.note) {
           out.push({ kind: "file-note", text: file.note });
@@ -221,8 +222,6 @@ function HighlightedText({
   return <>{text || "\u00A0"}</>;
 }
 
-const readerButton = "press-bounce flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none hover:bg-surface-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-35";
-
 // Keep the scroll position and active change out of the tree that renders
 // thousands of lines. Only explicit navigation scrolls the reader.
 function ChangeNavigator({ body, rows, indices }: {
@@ -279,13 +278,13 @@ function ChangeNavigator({ body, rows, indices }: {
     return () => heading?.removeAttribute("aria-current");
   }, [active, body, indices]);
   return (
-    <div className="flex items-center gap-1 border-t border-hairline bg-background pl-4 pr-2 pt-1 pb-[max(.25rem,env(safe-area-inset-bottom))]" data-testid="change-nav">
+    <div className="flex items-center gap-3 border-t border-hairline bg-background px-4 pt-1 pb-[max(.25rem,env(safe-area-inset-bottom))]" data-testid="change-nav">
       <div className="flex min-w-0 flex-1 flex-col" role="status">
-        {path ? <span className="truncate text-ui font-medium" title={path}>{path}</span> : null}
-        <span className="text-meta tabular-nums text-muted-foreground">Change {active + 1} of {indices.length}</span>
+        {path ? <span className="truncate text-ui" title={path}>{path}</span> : null}
+        <span className="text-meta tabular-nums text-tertiary">{active + 1} of {indices.length}</span>
       </div>
-      <button type="button" aria-label="Previous change" className={readerButton} onClick={() => step(-1)}><ChevronUpIcon aria-hidden className="size-5" /></button>
-      <button type="button" aria-label="Next change" className={readerButton} onClick={() => step(1)}><ChevronDownIcon aria-hidden className="size-5" /></button>
+      <IconAction Icon={ChevronUpIcon} label="Previous change" onClick={() => step(-1)} />
+      <IconAction Icon={ChevronDownIcon} label="Next change" onClick={() => step(1)} />
     </div>
   );
 }
@@ -462,16 +461,16 @@ export function CodeReaderPage({
       onClick={event => event.stopPropagation()}
       className="sf-page fixed inset-0 z-sheet flex flex-col bg-background text-foreground"
     >
-      <header className="flex min-h-14 shrink-0 items-center gap-2 border-b border-hairline bg-background pb-1.5 pl-4 pr-2 pt-[max(0.375rem,env(safe-area-inset-top))]">
+      <header className="flex min-h-14 shrink-0 items-center gap-2 bg-background pb-1.5 pl-4 pr-3 pt-[max(0.375rem,env(safe-area-inset-top))]">
         <div className="flex min-w-0 flex-1 flex-col">
           <span
             data-testid="code-reader-title"
-            className="truncate text-[15px] font-medium leading-5 text-foreground"
+            className="truncate text-ui text-foreground"
             title={title}
           >
             {displayTitle}
           </span>
-          <span className="flex min-w-0 items-center gap-1.5 truncate text-[12px] leading-4 text-muted-foreground tabular-nums">
+          <span className="flex min-w-0 items-center gap-1.5 truncate text-meta text-tertiary tabular-nums">
             {diffTotals ? (
               <ChangeCounts added={diffTotals.added} removed={diffTotals.removed} />
             ) : null}
@@ -480,10 +479,11 @@ export function CodeReaderPage({
           </span>
         </div>
 
-        <div className="flex shrink-0 items-center">
-          <button
-            type="button"
-            aria-label="Find in text"
+        <div className="flex shrink-0 items-center gap-3">
+          <IconAction
+            Icon={SearchIcon}
+            label="Find in text"
+            tone={findOpen ? "accent" : "quiet"}
             aria-pressed={findOpen}
             data-testid="code-reader-find-toggle"
             onClick={() => {
@@ -493,30 +493,17 @@ export function CodeReaderPage({
                 requestAnimationFrame(() => findInputRef.current?.focus());
               }
             }}
-            className={cn(readerButton, findOpen && "text-primary-text")}
-          >
-            <SearchIcon aria-hidden className="size-5" />
-          </button>
+          />
           {copyPayload ? (
             <CopyButton
               text={copyPayload}
               label={copyLabel ?? (mode === "diff" ? "Copy diff" : "Copy output")}
-              className="mx-0.5 text-muted-foreground"
+              size="icon-sm"
+              className="text-tertiary"
             />
           ) : null}
-          <button
-            type="button"
-            aria-pressed={wrap}
-            aria-label="Wrap lines"
-            data-testid="code-reader-wrap"
-            onClick={() => setWrap((prev) => !prev)}
-            className={cn(readerButton, wrap && "bg-surface-2 text-primary-text")}
-          >
-            <WrapTextIcon aria-hidden className="size-5" />
-          </button>
-          <button type="button" aria-label="Close reader" data-testid="code-reader-done" onClick={close} className={readerButton}>
-            <XIcon aria-hidden className="size-5" />
-          </button>
+          <IconAction Icon={WrapTextIcon} label="Wrap lines" tone={wrap ? "accent" : "quiet"} aria-pressed={wrap} data-testid="code-reader-wrap" onClick={() => setWrap((prev) => !prev)} />
+          <IconAction Icon={XIcon} label="Close reader" data-testid="code-reader-done" onClick={close} />
         </div>
       </header>
 
@@ -550,9 +537,9 @@ export function CodeReaderPage({
                     return (
                       <div
                         key={rowIndex}
-                        className="sticky left-0 top-0 z-[2] flex min-h-10 w-screen items-center gap-2 border-b border-hairline bg-surface-1 px-4 py-2 font-sans text-meta"
+                        className="sticky left-0 top-0 z-[2] flex min-h-10 w-screen items-center gap-2 bg-background px-4 py-2 font-sans text-meta"
                       >
-                        <span className="min-w-0 flex-1 truncate font-medium text-foreground" title={row.text}>{row.text}</span>
+                        <span className="min-w-0 flex-1 truncate text-foreground" title={row.text}>{row.text}</span>
                         {row.added !== undefined && row.removed !== undefined ? (
                           <ChangeCounts added={row.added} removed={row.removed} />
                         ) : null}
@@ -561,7 +548,7 @@ export function CodeReaderPage({
                   }
                   if (row.kind === "file-note") {
                     return (
-                      <div key={rowIndex} className="px-4 py-2 font-sans text-meta text-muted-foreground">
+                      <div key={rowIndex} className="px-4 py-2 font-sans text-meta text-tertiary">
                         {row.text}
                       </div>
                     );
@@ -593,7 +580,7 @@ export function CodeReaderPage({
                             }}
                           >
                             {changes.length === 1 ? "Ask omp" : <span className="hidden group-aria-[current=step]/change:inline">Ask omp</span>}
-                            <MessageSquareQuoteIcon className="size-4" aria-hidden />
+                            {changes.length === 1 ? null : <MessageSquareQuoteIcon className="size-4 group-aria-[current=step]/change:hidden" aria-hidden />}
                           </button>
                         ) : null}
                       </div>
@@ -617,7 +604,7 @@ export function CodeReaderPage({
                         data-line={mode === "diff" ? undefined : row.lineNo}
                         style={mode === "diff" ? { gridTemplateColumns: `repeat(2, ${gutterDigits}ch)` } : undefined}
                         className={cn(
-                          "sticky left-0 z-[1] shrink-0 select-none bg-surface-1 text-right text-xs leading-5 text-muted-foreground",
+                          "sticky left-0 z-[1] shrink-0 select-none bg-background text-right text-xs leading-5 text-tertiary",
                           mode === "diff" ? "grid gap-2 px-2" : "mr-2 min-w-11 px-2 before:content-[attr(data-line)]",
                           row.kind === "add" && "shadow-[inset_2px_0_0_var(--success)]",
                           row.kind === "del" && "shadow-[inset_2px_0_0_var(--danger)]",
@@ -663,7 +650,7 @@ export function CodeReaderPage({
       {findOpen ? (
         <div
           data-testid="code-reader-find-bar"
-          className="fixed inset-x-2 bottom-[max(10px,env(safe-area-inset-bottom))] z-10 mx-auto flex h-12 max-w-xl items-center rounded-full bg-surface-2 pl-4 pr-1 shadow-[var(--shadow-card)] ring-1 ring-hairline"
+          className="fixed inset-x-2 bottom-[max(10px,env(safe-area-inset-bottom))] z-10 mx-auto flex h-12 max-w-xl items-center gap-3 rounded-full glass-toast pl-4 pr-2"
         >
           <SearchIcon aria-hidden className="size-4 shrink-0 text-tertiary" />
           <input
@@ -680,46 +667,20 @@ export function CodeReaderPage({
                 stepMatch(event.shiftKey ? -1 : 1);
               }
             }}
-            placeholder="Find…"
+            placeholder="Search"
             aria-label="Find in text"
             data-testid="code-reader-find-input"
-            className="min-w-0 flex-1 bg-transparent px-2 text-[16px] text-foreground placeholder:text-tertiary outline-none"
+            className="min-w-0 flex-1 bg-transparent text-[16px] [&::-webkit-search-cancel-button]:hidden text-foreground placeholder:text-tertiary outline-none"
           />
           <span
             data-testid="code-reader-find-count"
-            className="shrink-0 font-mono text-[12px] tabular-nums text-muted-foreground"
+            className="shrink-0 text-meta tabular-nums text-tertiary"
           >
             {query.trim() ? (hits.length > 0 ? `${clampedActive + 1}/${hits.length}` : "0/0") : ""}
           </span>
-          <button
-            type="button"
-            aria-label="Previous match"
-            data-testid="code-reader-find-prev"
-            disabled={hits.length === 0}
-            onClick={() => stepMatch(-1)}
-            className={readerButton}
-          >
-            <ChevronUpIcon aria-hidden className="size-4" />
-          </button>
-          <button
-            type="button"
-            aria-label="Next match"
-            data-testid="code-reader-find-next"
-            disabled={hits.length === 0}
-            onClick={() => stepMatch(1)}
-            className={readerButton}
-          >
-            <ChevronDownIcon aria-hidden className="size-4" />
-          </button>
-          <button
-            type="button"
-            aria-label="Close find"
-            data-testid="code-reader-find-close"
-            onClick={closeFind}
-            className={readerButton}
-          >
-            <XIcon aria-hidden className="size-4" />
-          </button>
+          <IconAction Icon={ChevronUpIcon} label="Previous match" data-testid="code-reader-find-prev" disabled={hits.length === 0} onClick={() => stepMatch(-1)} />
+          <IconAction Icon={ChevronDownIcon} label="Next match" data-testid="code-reader-find-next" disabled={hits.length === 0} onClick={() => stepMatch(1)} />
+          <IconAction Icon={XIcon} label="Close find" data-testid="code-reader-find-close" onClick={closeFind} />
         </div>
       ) : null}
     </div>,

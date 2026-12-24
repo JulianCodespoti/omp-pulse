@@ -32,11 +32,10 @@ function JobScope({ cwd }: { cwd: string }) {
   const [all, setAll] = useState(false);
   const [busy, setBusy] = useState(false);
   return (
-    <div className="min-w-0 space-y-3">
-      <RowGroup inset="sheet">
+    <div className="min-w-0 space-y-6">
+      <RowGroup>
         <SwitchRow
           title="All projects"
-          subtitle="Include jobs from other projects and chats"
           checked={all}
           disabled={busy}
           onCheckedChange={setAll}
@@ -65,7 +64,7 @@ function formatJobState(state: string): string {
 }
 
 function JobList({ api, cwd, all, setBusy }: JobListProps) {
-  const [logsId, setLogsId] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
   const [kill, setKill] = useState<KillTarget | null>(null);
   const load = useCallback(async (signal: AbortSignal) => (await listOmpJobs(api, cwd, all, signal)).jobs, [api, cwd, all]);
   const list = useOpsRead(load, JOB_REFRESH_MS);
@@ -106,9 +105,9 @@ function JobList({ api, cwd, all, setBusy }: JobListProps) {
             {opsErrorText(rows.error)}
           </Notice>
         ) : rows.value.length === 0 ? (
-          <EmptyState icon={<TerminalIcon />} title="No background jobs or services" description={all ? undefined : "None are listed for this project."} />
+          <EmptyState icon={<TerminalIcon />} title="Nothing running" />
         ) : (
-          <RowGroup inset="sheet" aria-label="Jobs and services">
+          <RowGroup aria-label="Jobs and services">
             {[...rows.value]
               .sort((a, b) => {
                 const rank = jobRank(a.state) - jobRank(b.state);
@@ -123,7 +122,7 @@ function JobList({ api, cwd, all, setBusy }: JobListProps) {
               const lowState = job.state.toLowerCase();
               // A refresh can show another launch of this unit before the user confirms.
               const confirmKill = mayStop && kill !== null && kill.id === job.id && kill.startedAt === job.startedAt;
-              const showLogs = logsId === job.id;
+              const opened = openId === job.id;
               return (
                 <div key={job.id}>
                   <Row
@@ -133,38 +132,28 @@ function JobList({ api, cwd, all, setBusy }: JobListProps) {
                       job.startedAt !== undefined && Number.isFinite(job.startedAt) ? formatAgo(job.startedAt) : undefined,
                       all ? job.scope : undefined,
                     ].filter(Boolean).join(" · ")}
-                    trailing={
-                      <span className={
-                        lowState === "running" || lowState === "starting"
-                          ? "font-medium text-running"
-                          : lowState === "failed"
-                            ? "font-medium text-danger"
-                            : undefined
-                      }>
-                        {formatJobState(job.state)}
-                      </span>
-                    }
+                    trailing={<span className={lowState === "failed" ? "text-danger" : undefined}>{formatJobState(job.state)}</span>}
+                    expanded={opened}
+                    onClick={() => setOpenId(opened ? null : job.id)}
                   />
-                  <div role="group" aria-label={`${job.label} actions`} className="flex flex-wrap items-center gap-x-2 gap-y-2 px-4 pb-3">
-                    <Button type="button" size="sm" variant="ghost" aria-expanded={showLogs} onClick={() => setLogsId(showLogs ? null : job.id)}>
-                      {showLogs ? "Hide logs" : "Logs"}
-                    </Button>
-                    <Button type="button" size="sm" variant="ghost" disabled={locked || !mayStop} onClick={() => void run(job, "stop")}>Stop</Button>
-                    <Button type="button" size="sm" variant="ghost" aria-expanded={confirmKill} disabled={locked || !mayStop} onClick={() => setKill(confirmKill ? null : { id: job.id, startedAt: job.startedAt })}>Kill</Button>
-                    <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => void run(job, "restart")}>Restart</Button>
-                  </div>
-                  {confirmKill ? (
+                  {opened ? (
+                    <div role="group" aria-label={`${job.label} actions`} className="flex flex-wrap items-center gap-3 px-4 pb-3">
+                      <Button type="button" size="sm" disabled={locked} onClick={() => void run(job, "restart")}>Restart</Button>
+                      <Button type="button" size="sm" disabled={locked || !mayStop} onClick={() => void run(job, "stop")}>Stop</Button>
+                      <Button type="button" size="sm" aria-expanded={confirmKill} disabled={locked || !mayStop} onClick={() => setKill(confirmKill ? null : { id: job.id, startedAt: job.startedAt })}>Kill</Button>
+                    </div>
+                  ) : null}
+                  {opened && confirmKill ? (
                     <div role="group" aria-label="Confirm kill" className="space-y-2 px-4 pb-3">
-                      <p className="text-ui font-medium [overflow-wrap:anywhere]">Kill {job.label}?</p>
-                      <p className="text-meta text-muted-foreground">This forcibly stops the process. Work in progress may be lost.</p>
-                      <div className="flex flex-wrap gap-2">
-                        <Button type="button" onClick={() => setKill(null)}>Cancel</Button>
-                        <Button type="button" variant="danger" disabled={locked} onClick={() => void run(job, "kill")}>Kill job</Button>
+                      <p className="text-ui [overflow-wrap:anywhere]">Kill {job.label}? It may lose unsaved work.</p>
+                      <div className="flex flex-wrap gap-3">
+                        <Button type="button" size="sm" variant="danger" aria-label={`Kill ${job.label}`} disabled={locked} onClick={() => void run(job, "kill")}>Kill</Button>
+                        <Button type="button" size="sm" onClick={() => setKill(null)}>Cancel</Button>
                       </div>
                     </div>
                   ) : null}
                   {job.id === feedbackId ? <div className="px-4 pb-3">{feedback}</div> : null}
-                  {showLogs ? <div className="px-4 pb-3"><JobLogs target={{ api, cwd, id: job.id }} label={job.label} /></div> : null}
+                  {opened ? <div className="px-4 pb-3"><JobLogs target={{ api, cwd, id: job.id }} label={job.label} /></div> : null}
                 </div>
               );
             })}
@@ -179,6 +168,6 @@ function JobFeedback({ state }: { state: OpsActionState<JobOperation, void> }) {
   const text = ACTION_TEXT[state.request.action];
   const label = state.request.job.label;
   if (state.kind === "pending") return <Notice tone="info">{text.pending} {label}…</Notice>;
-  if (state.kind === "done") return <Notice tone="success">{text.done} {label}.</Notice>;
+  if (state.kind === "done") return <Notice tone="success">{text.done} {label}</Notice>;
   return <Notice tone="danger" title={`Couldn’t ${state.request.action} ${label}`}>{opsErrorText(state.error)}</Notice>;
 }

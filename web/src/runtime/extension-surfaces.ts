@@ -171,7 +171,7 @@ export class ExtensionSurfaces {
   async answerExtensionDialog(id: string, response: ExtensionDialogResponse, expectedSession = this.chat.path): Promise<void> {
     const sessionPath = this.chat.path;
     const generation = this.chat.generation;
-    if (!sessionPath || sessionPath !== expectedSession) throw new Error("That question belongs to another session.");
+    if (!sessionPath || sessionPath !== expectedSession) throw new Error("That question belongs to another chat.");
     const close = (): void => {
       if (this.chat.isCurrent(generation, sessionPath))
         this.store.getState().setExtensionDialogs((state) => closeExtensionDialog(state, id));

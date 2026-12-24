@@ -10,7 +10,7 @@ const TONE: Record<NoticeTone, { icon: string; Icon: LucideIcon }> = {
   info: { icon: "text-muted-foreground", Icon: InfoIcon },
   success: { icon: "text-success", Icon: CircleCheckIcon },
   warning: { icon: "text-warning", Icon: TriangleAlertIcon },
-  danger: { icon: "text-muted-foreground", Icon: CircleAlertIcon },
+  danger: { icon: "text-danger", Icon: CircleAlertIcon },
 };
 
 /**
@@ -19,9 +19,13 @@ const TONE: Record<NoticeTone, { icon: string; Icon: LucideIcon }> = {
  * save that worked) renders this, so it looks and reads the same everywhere.
  * Transient messages that belong to no place use `showToast` instead.
  *
+ * Text on the page, not a box: the icon carries the tone, the message says what
+ * happened, and at most one action is the way out. Fixed-pixel 48px targets
+ * keep the chrome from growing with larger text. `details` is folded supporting
+ * detail: never fold a consequence away because its copy is long.
+ *
  * Copy must already be human: pass daemon or exception text through
- * `humanizeDaemonError` first. One action at most ("Couldn't <verb>
- * <object>." + one way out).
+ * `humanizeDaemonError` first.
  */
 export function Notice({
   tone,
@@ -31,6 +35,7 @@ export function Notice({
   icon,
   details,
   onDismiss,
+  floating = false,
   className,
   testId,
 }: {
@@ -41,6 +46,8 @@ export function Notice({
   icon?: LucideIcon;
   details?: ReactNode;
   onDismiss?: () => void;
+  /** Over other content (the transcript) rather than on the page: it brings its own surface. */
+  floating?: boolean;
   className?: string;
   testId?: string;
 }): JSX.Element {
@@ -54,36 +61,45 @@ export function Notice({
       data-slot="notice"
       data-tone={tone}
       data-testid={testId}
-      className={cn("flex min-w-0 items-start gap-2.5 rounded-xl bg-surface-2 py-2 pl-3 text-left text-meta text-foreground", onDismiss ? "pr-0" : "pr-3", className)}
+      className={cn("flex min-h-[48px] min-w-0 flex-wrap items-start gap-x-3 text-left text-ui text-foreground", floating && "pointer-events-auto w-full rounded-xl glass-toast px-4", className)}
     >
-      <Icon aria-hidden className={cn("mt-0.5 size-[20px] shrink-0", t.icon)} strokeWidth={1.5} />
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        {title ? <p className="text-ui font-medium">{title}</p> : null}
-        <div className="min-w-0 break-words [overflow-wrap:anywhere]">{children}</div>
-        {action || details ? <div className="flex min-w-0 flex-wrap items-start gap-x-3">
+      <Icon aria-hidden className={cn("mt-3 size-[20px] shrink-0", t.icon)} strokeWidth={1.75} />
+      {/* At a large font on a narrow phone the message wraps beside the
+          action; only below 120px of room does the action drop to its own
+          line, end-aligned, rather than squeezing the message to one syllable
+          per line. */}
+      <div className="flex min-w-[120px] flex-1 flex-col gap-0.5 py-3 [overflow-wrap:anywhere]">
+        {title ? <p>{title}</p> : null}
+        <div className={cn("min-w-0 break-words", title && "text-meta text-tertiary")}>{children}</div>
+      </div>
+      {action || onDismiss ? (
+        <div className="ml-auto flex max-w-full items-center">
           {action ? (
             <button
               type="button"
               onClick={action.onClick}
-              className="-ml-2 inline-flex min-h-[48px] max-w-full items-center gap-2 self-start whitespace-normal break-words rounded-lg px-2 py-2 text-left font-medium text-foreground underline underline-offset-4 outline-none active:bg-surface-3 focus-visible:ring-2 focus-visible:ring-ring [overflow-wrap:anywhere]"
+              className={cn(
+                "pressable flex min-h-[48px] max-w-full items-center gap-2 whitespace-nowrap rounded-full px-[12px] py-2 text-ui font-medium text-primary-text active:bg-surface-3 focus-visible:outline-2 focus-visible:outline-ring",
+                !onDismiss && "-mr-[12px]",
+              )}
             >
-              {ActionIcon ? <ActionIcon aria-hidden className="size-4 shrink-0" strokeWidth={1.5} /> : null}
+              {ActionIcon ? <ActionIcon aria-hidden className="size-4 shrink-0" strokeWidth={1.75} /> : null}
               {action.label}
             </button>
           ) : null}
-          {details ? <NoticeDetails className="open:basis-full">{details}</NoticeDetails> : null}
-        </div> : null}
-      </div>
-      {onDismiss ? (
-        <button
-          type="button"
-          aria-label="Dismiss"
-          onClick={onDismiss}
-          className="-my-2 flex size-[48px] shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none active:bg-surface-3 focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <XIcon aria-hidden className="size-4" />
-        </button>
+          {onDismiss ? (
+            <button
+              type="button"
+              aria-label="Dismiss"
+              onClick={onDismiss}
+              className="pressable -mr-[12px] flex size-[48px] shrink-0 items-center justify-center rounded-full text-tertiary active:bg-surface-3 focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              <XIcon aria-hidden className="size-[17px]" strokeWidth={1.75} />
+            </button>
+          ) : null}
+        </div>
       ) : null}
+      {details ? <NoticeDetails className="basis-full pl-[32px]">{details}</NoticeDetails> : null}
     </div>
   );
 }
@@ -91,7 +107,7 @@ export function Notice({
 /** Keep causes and safety consequences visible; disclose only supporting detail. */
 export function NoticeDetails({ children, summary = "Details", className }: { children: ReactNode; summary?: string; className?: string }): JSX.Element {
   return (
-    <details className={cn("group/notice-details min-w-0 text-meta text-muted-foreground", className)}>
+    <details className={cn("group/notice-details min-w-0 text-meta text-tertiary", className)}>
       <summary className="flex min-h-[48px] w-fit max-w-full cursor-pointer list-none items-center gap-2 rounded-md py-2 outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
         <ChevronDownIcon aria-hidden className="size-4 shrink-0 transition-transform group-open/notice-details:rotate-180" strokeWidth={1.5} />
         <span className="min-w-0 break-words">{summary}</span>

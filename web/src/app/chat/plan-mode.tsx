@@ -18,7 +18,7 @@ export function usePlanMode(controller: OmpSessionController, store: OmpStoreApi
   // toggles through the daemon's `plan_mode`, never as text the model reads.
   // The tap-time session is captured so a reply cannot land on another chat.
   const setPlanMode = useCallback(async (enabled: boolean): Promise<PlanModeState> => {
-    if (!sessionPath) throw new Error("Open the conversation first.");
+    if (!sessionPath) throw new Error("Open the chat first.");
     const target = sessionPath;
     const state = await new DaemonApi(readPairingToken() ?? "").setPlanMode(target, enabled);
     controller.applyPlanModeReply(target, state);
@@ -28,7 +28,7 @@ export function usePlanMode(controller: OmpSessionController, store: OmpStoreApi
   const [planAskPath, setPlanAskPath] = useState<string | null>(null);
   const togglePlanMode = useCallback(async (enabled?: boolean): Promise<void> => {
     if (!sessionPath) {
-      showToast("No session open", "error");
+      showToast("No chat open", "error");
       return;
     }
     const target = planToggleTarget(store.getState().planMode, enabled);
@@ -49,23 +49,19 @@ export function usePlanMode(controller: OmpSessionController, store: OmpStoreApi
       open={planAskPath !== null && planAskPath === sessionPath}
       onOpenChange={(open) => { if (!open) setPlanAskPath(null); }}
       title="Plan mode"
-      hideClose
       footer={
         <SheetFooter>
           <Button variant="primary" data-testid="plan-ask-on" onClick={() => { setPlanAskPath(null); void togglePlanMode(true); }}>
-            Turn plan mode on
+            Turn on
           </Button>
           <Button variant="secondary" data-testid="plan-ask-off" onClick={() => { setPlanAskPath(null); void togglePlanMode(false); }}>
-            Turn plan mode off
-          </Button>
-          <Button variant="ghost" onClick={() => setPlanAskPath(null)}>
-            Cancel
+            Turn off
           </Button>
         </SheetFooter>
       }
     >
       <p className="pb-2 text-ui text-muted-foreground">
-        The phone hasn't read far enough back in this conversation to know whether plan mode is on.
+        Pulse can’t tell if it’s on.
       </p>
     </BottomSheet>
   );

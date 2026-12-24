@@ -6,7 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { ChevronLeftIcon } from "lucide-react";
+import { ArrowLeftIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -376,7 +376,7 @@ export function App() {
         compose: async (sessionId, text) => {
           // False when that conversation is not the open one.
           if (!controllerRef.current.prepareEditorDraft(sessionId, text)) {
-            throw new Error("Open the conversation to put text in its message box");
+            throw new Error("Open the chat to put text in its message box");
           }
         },
         prompt: async (sessionId, text) => {
@@ -1331,7 +1331,7 @@ export function App() {
   // 8dp unblur and a critically-damped k=440 spring.
   const switcher = (
     <SidePanel
-      label="Sessions"
+      label="Chats"
       testId="session-switcher"
       variant="nova"
       background={inChat ? chatSurfaceRef : homeSurfaceRef}
@@ -1380,7 +1380,7 @@ export function App() {
         onSend={(path, text) => controller.sendPrompt(text, [], path)}
       >
         <Notices />
-        <ScreenBoundary title="Conversation" onBack={backFromChat}
+        <ScreenBoundary title="Chat" onBack={backFromChat}
           loading={
             // The chat's frame without its content: header and composer
             // outline hold their places, so the chunk landing fills the
@@ -1388,16 +1388,16 @@ export function App() {
             // mock transcript: a skeleton that flashes away reads as flicker.
             <main
               aria-busy="true"
-              aria-label="Loading conversation"
+              aria-label="Loading chat"
               className="flex h-dvh flex-col bg-background"
             >
-              <div className="flex h-14 shrink-0 items-center border-b border-hairline px-1 pt-[env(safe-area-inset-top)] box-content">
+              <div className="flex h-14 shrink-0 items-center px-1 pt-[env(safe-area-inset-top)] box-content">
                 <Button aria-label="Back" size="icon" variant="ghost" onClick={handleBack}>
-                  <ChevronLeftIcon className="size-6" />
+                  <ArrowLeftIcon />
                 </Button>
               </div>
               <div className="flex-1" />
-              <div aria-hidden className="mx-3 mb-[max(0.75rem,env(safe-area-inset-bottom))] h-12 shrink-0 rounded-xl border border-hairline bg-surface-1" />
+              <div aria-hidden className="mx-3 mb-[max(0.75rem,env(safe-area-inset-bottom))] h-12 shrink-0 rounded-xl bg-surface-1" />
             </main>
           }
         >

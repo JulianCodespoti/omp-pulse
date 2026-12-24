@@ -2,7 +2,6 @@ import { BookOpenIcon, Trash2Icon } from "lucide-react";
 import { useCallback, useState } from "react";
 
 import { Markdown } from "@/components/markdown";
-import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { readPairingToken } from "../../platform/browser-storage";
 import {
@@ -23,9 +22,10 @@ import {
 import type { DaemonApi } from "../../runtime/rpc-client";
 import { showToast } from "../Notices";
 import { EmptyState } from "../ui/EmptyState";
+import { IconAction } from "../ui/IconAction";
 import { Notice } from "../ui/Notice";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
-import { Row, RowGroup, RowTile, SwitchRow } from "../ui/Row";
+import { Row, RowGroup, SwitchRow } from "../ui/Row";
 import { SearchField } from "../ui/SearchField";
 import { BottomSheet, ConfirmSheet, SheetError, SheetLoading } from "../ui/Sheet";
 import { OmpReadOnly, OmpSettingsState, useCachedOmpSettingsData, useOmpToggleChange, type OmpSettingsPageProps } from "./omp-settings-data";
@@ -101,7 +101,7 @@ export function SkillsPage({ api, cwd, canManage }: OmpSettingsPageProps) {
       <SearchField
         value={query}
         onChange={setQuery}
-        placeholder="Search skills"
+        placeholder="Search"
         ariaLabel="Search skills"
         testId="omp-skills-search"
       />
@@ -120,34 +120,18 @@ export function SkillsPage({ api, cwd, canManage }: OmpSettingsPageProps) {
               <EmptyState
                 icon={<BookOpenIcon />}
                 title={search ? "No matching skills" : "No skills found"}
-                description={search ? `Nothing matched “${query.trim()}”.` : "Skills installed in ~/.omp/agent/skills appear here."}
+                description={search ? undefined : "They live in ~/.omp/agent/skills"}
                 action={search ? { label: "Clear search", onClick: () => setQuery("") } : undefined}
               />
             );
           }
           return (
-            <RowGroup inset>
+            <RowGroup>
               {matches.map((skill) => (
                 <div key={skill.name} data-testid={`omp-skill-${skill.name}`} className="flex items-stretch">
                   <Row
                     className="min-w-0 flex-1"
-                    leadingSize="sm-tile"
-                    leading={
-                      <RowTile tone="page" className={skill.enabled ? undefined : "opacity-55"}>
-                        <BookOpenIcon aria-hidden />
-                      </RowTile>
-                    }
-                    title={
-                      <span className="inline-flex max-w-full items-center gap-1.5">
-                        <span className={skill.enabled ? "truncate font-medium" : "truncate font-medium text-muted-foreground"}>
-                          {skill.name}
-                        </span>
-                        <span className="shrink-0 rounded-full bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-                          {formatSkillSource(skill.source)}
-                        </span>
-                      </span>
-                    }
-                    subtitle={skill.description}
+                    title={<span className={skill.enabled ? undefined : "text-tertiary"}>{skill.name}</span>}
                     onPointerDown={() => prefetchSkill(skill)}
                     onClick={() => setSelected(skill)}
                   />
@@ -266,55 +250,50 @@ function SkillDetailSheet({
         testId="omp-skill-detail"
         headerActions={
           removable ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
+            <IconAction
+              Icon={Trash2Icon}
+              label="Delete skill"
               data-testid="omp-skill-delete"
-              aria-label="Delete skill"
-              title="Delete skill"
+              className="mr-1.5"
               disabled={busy || deleting}
               onClick={() => { setDeleteError(null); setConfirmDelete(true); }}
-              className="size-[44px] text-danger hover:bg-danger-tint hover:text-danger"
-            >
-              <Trash2Icon aria-hidden className="size-4.5" strokeWidth={1.6} />
-            </Button>
+            />
           ) : undefined
         }
       >
         <div className="flex flex-col gap-4">
-          <RowGroup inset="sheet">
+          {skill.description ? <p className="text-ui text-muted-foreground">{skill.description}</p> : null}
+          <RowGroup>
             {canManage ? (
               <SwitchRow
-                title="Enabled"
+                title="On"
                 checked={skill.enabled}
                 disabled={busy || deleting}
                 ariaLabel={`Enable ${skill.name}`}
                 onCheckedChange={onToggle}
               />
             ) : (
-              <Row title="Status" trailing={skill.enabled ? "On" : "Off"} />
+              <Row title="On" trailing={skill.enabled ? "Yes" : "No"} />
             )}
+            <Row title="From" trailing={formatSkillSource(skill.source)} />
           </RowGroup>
 
-          <RowGroup inset="sheet">
+          <>
             {showLoading ? (
               <SheetLoading label="Loading skill…" />
             ) : loading ? null : loadError ? (
-              <div className="px-4 py-2">
-                <SheetError message={loadError} onRetry={reloadDetail} />
-              </div>
+              <SheetError message={loadError} onRetry={reloadDetail} />
             ) : bodyMarkdown.trim() ? (
-              <div className="px-4 py-3 text-body" data-testid="omp-skill-markdown">
+              <div className="text-body" data-testid="omp-skill-markdown">
                 <Markdown>{bodyMarkdown}</Markdown>
                 {detail?.truncated ? (
-                  <p className="mt-3 text-meta text-muted-foreground">Showing the first 256 KB of SKILL.md.</p>
+                  <p className="mt-3 text-meta text-tertiary">First 256 KB</p>
                 ) : null}
               </div>
             ) : (
-              <p className="px-4 py-3 text-meta text-muted-foreground">No instructions.</p>
+              <p className="text-meta text-tertiary">No instructions</p>
             )}
-          </RowGroup>
+          </>
         </div>
       </BottomSheet>
 
@@ -322,7 +301,7 @@ function SkillDetailSheet({
         open={confirmDelete}
         onOpenChange={(open) => { if (!open && !deleting) setConfirmDelete(false); }}
         title={`Delete ${skill.name}?`}
-        description="This permanently removes the skill folder from your computer."
+        description="Its folder is deleted from your computer. This can’t be undone."
         confirmLabel="Delete"
         busy={deleting}
         busyLabel="Deleting…"

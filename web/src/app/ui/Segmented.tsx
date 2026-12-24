@@ -67,8 +67,7 @@ export function Segmented<T extends string>({
       onKeyDown={onKeyDown}
       data-size={size}
       className={cn(
-        "relative flex min-w-0 items-stretch gap-0.5 p-0.5 ring-1 ring-inset",
-        variant === "card" ? "bg-surface-2/85 ring-border-subtle" : "bg-surface-1 ring-border-subtle",
+        "relative flex min-w-0 items-stretch gap-0.5 bg-surface-2 p-0.5",
         trackRadius,
         size === "compact" ? "h-7" : "h-8",
         className,
@@ -79,7 +78,7 @@ export function Segmented<T extends string>({
           aria-hidden
           data-testid="segmented-indicator"
           className={cn(
-            "pointer-events-none absolute inset-y-0.5 left-0.5 shadow-[0_1px_2px_oklch(0_0_0/0.35)] transition-transform duration-[200ms] ease-[var(--ease-position)]",
+            "pointer-events-none absolute inset-y-0.5 left-0.5 transition-transform duration-[200ms] ease-[var(--ease-position)]",
             itemRadius,
             accent ? "bg-primary" : "bg-surface-3",
           )}

@@ -87,7 +87,7 @@ test('offline sign-out still stops browser delivery', async t => {
   assert.equal(f.state.local, false);
   assert.equal(f.state.signedOut, true);
   assert.equal(f.state.revoked, null);
-  assert.match(String(f.state.toasts.at(-1)?.[0]), /couldn.t be reached.*Settings › Devices/, 'an unreachable computer is named, not silently skipped');
+  assert.match(String(f.state.toasts.at(-1)?.[0]), /couldn.t be reached.*Settings › Computer/, 'an unreachable computer is named, not silently skipped');
 });
 
 test('failed local unsubscribe keeps pairing available for retry', async t => {

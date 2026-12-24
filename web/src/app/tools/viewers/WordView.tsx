@@ -23,7 +23,7 @@ function Blocks({ blocks, document }: { blocks: readonly DocBlock[]; document: W
   return blocks.map((block, index) => (block.kind === "paragraph"
     ? <Paragraph key={index} block={block} document={document} />
     : (
-      <div key={index} className="overflow-x-auto rounded-lg border border-hairline [overscroll-behavior-x:contain]" data-swipe-ignore>
+      <div key={index} className="overflow-x-auto [overscroll-behavior-x:contain]" data-swipe-ignore>
         <table className="w-full border-collapse text-ui">
           <tbody>
             {block.rows.map((row, at) => (

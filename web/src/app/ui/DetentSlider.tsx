@@ -8,14 +8,12 @@ import { haptic } from "@/platform/haptic";
 export interface DetentOption<T extends string = string> {
   value: T;
   label: string;
-  icon?: ReactNode;
 }
 
 /**
- * Reusable tactile liquid-capsule detent slider matching `EffortGaugeSlider`
- * (`ChatGPT 1.2026.328`'s `l6p0` capsule rail): continuous luminous fill,
- * 4px snap-stop dots, 28px gliding pill thumb, floating scrub callout,
- * haptics on every stop, and full radiogroup accessibility.
+ * A slider with named stops, the same rail as `EffortGaugeSlider`: a continuous
+ * fill, a dot per stop, a gliding thumb, a callout while scrubbing, haptics on
+ * every stop, and a radio group to a screen reader.
  */
 export function DetentSlider<T extends string>({
   label,
@@ -27,7 +25,6 @@ export function DetentSlider<T extends string>({
   testId,
   optionTestId,
   headerTrailing,
-  showLabels = true,
   className,
 }: {
   label?: ReactNode;
@@ -39,7 +36,6 @@ export function DetentSlider<T extends string>({
   testId?: string;
   optionTestId?: string;
   headerTrailing?: ReactNode;
-  showLabels?: boolean;
   className?: string;
 }): JSX.Element {
   const railRef = useRef<HTMLDivElement | null>(null);
@@ -159,12 +155,6 @@ export function DetentSlider<T extends string>({
         <div className="flex items-center justify-between gap-2 pb-2">
           <span className="inline-flex min-w-0 items-center gap-1.5 text-ui text-foreground">
             <span className="truncate">{label}</span>
-            {activeOption ? (
-              <>
-                <span aria-hidden className="text-tertiary">·</span>
-                <span className="shrink-0 text-meta text-muted-foreground">{activeOption.label}</span>
-              </>
-            ) : null}
           </span>
           {headerTrailing}
         </div>
@@ -176,12 +166,12 @@ export function DetentSlider<T extends string>({
         onPointerMove={handlePointerMove}
         onPointerUp={(event) => finishDrag(event, true)}
         onPointerCancel={(event) => finishDrag(event, false)}
-        className="relative h-8 min-w-0 touch-none rounded-full bg-surface-2/90 p-[3px] ring-1 ring-inset ring-border-subtle shadow-[inset_0_1px_2px_oklch(0_0_0/0.28)]"
+        className="relative h-8 min-w-0 touch-none rounded-full bg-surface-2 p-[3px]"
       >
         {scrubbing && activeOption ? (
           <div
             aria-hidden
-            className="pointer-events-none absolute bottom-full z-raised mb-2 -translate-x-1/2 whitespace-nowrap rounded-full bg-foreground px-2.5 py-1 text-meta font-semibold text-background shadow-[var(--shadow-float)] animate-in fade-in-0 zoom-in-90 duration-150"
+            className="pointer-events-none absolute bottom-full z-raised mb-2 -translate-x-1/2 whitespace-nowrap rounded-full bg-foreground px-2.5 py-1 text-meta font-medium text-background shadow-[var(--shadow-float)] animate-in fade-in-0 zoom-in-90 duration-150"
             style={{ left: thumbCenterExpr }}
           >
             {activeOption.label}
@@ -199,7 +189,7 @@ export function DetentSlider<T extends string>({
                 width: fillWidthExpr,
                 opacity: Math.max(0.45, Math.min(1, 0.38 + visualRatio * 0.62)),
                 backgroundImage:
-                  "linear-gradient(90deg, oklch(0.68 0.14 250 / 0.32) 0%, oklch(0.64 0.16 292 / 0.56) 100%)",
+                  "linear-gradient(90deg, color-mix(in oklch, var(--primary-text) 24%, transparent), color-mix(in oklch, var(--primary-text) 56%, transparent))",
               }}
             />
           ) : null}
@@ -224,14 +214,14 @@ export function DetentSlider<T extends string>({
           {activeIndex >= 0 ? (
             <span
               className={cn(
-                "pointer-events-none absolute top-1/2 flex h-[26px] w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-foreground text-background shadow-[0_2px_6px_oklch(0_0_0/0.35),inset_0_1px_0_oklch(1_0_0/0.4)] [&_svg]:size-3.5",
+                "pointer-events-none absolute top-1/2 flex h-[26px] w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-foreground text-background shadow-[0_2px_6px_oklch(0_0_0/0.35),inset_0_1px_0_oklch(1_0_0/0.4)] ",
                 scrubbing
                   ? "scale-x-[1.12] scale-y-[1.06] transition-transform duration-[180ms] ease-[cubic-bezier(0.22,1.25,0.36,1)]"
                   : "scale-100 transition-[left,transform] duration-[220ms] ease-[cubic-bezier(0.22,1.08,0.36,1)] motion-reduce:transition-none",
               )}
               style={{ left: thumbCenterExpr }}
             >
-              {activeOption?.icon ?? <span className="size-1.5 rounded-full bg-background" />}
+              <span className="size-1.5 rounded-full bg-background" />
             </span>
           ) : null}
         </div>
@@ -262,21 +252,22 @@ export function DetentSlider<T extends string>({
         </div>
       </div>
 
-      {showLabels ? (
-        <div aria-hidden className="mt-2 grid text-center text-meta" style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}>
-          {options.map((option, idx) => (
-            <span
-              key={option.value}
-              className={cn(
-                "truncate transition-colors duration-[var(--dur-fast)]",
-                idx === activeIndex ? "font-medium text-foreground" : "text-tertiary",
-              )}
-            >
-              {option.label}
-            </span>
-          ))}
-        </div>
-      ) : null}
+      {/* Each word stands under its own stop; the outer two keep to the edges. */}
+      <div aria-hidden className="relative mt-2 h-[1lh] text-meta">
+        {options.map((option, idx) => (
+          <span
+            key={option.value}
+            className={cn(
+              "absolute top-0 whitespace-nowrap transition-colors duration-[var(--dur-fast)]",
+              idx > 0 && idx < maxStep && "-translate-x-1/2",
+              idx === activeIndex ? "text-foreground" : "text-tertiary",
+            )}
+            style={idx === 0 ? { left: 0 } : idx === maxStep ? { right: 0 } : { left: `calc(18px + (100% - 36px) * ${(idx / maxStep).toFixed(4)})` }}
+          >
+            {option.label}
+          </span>
+        ))}
+      </div>
     </div>
   );
 }

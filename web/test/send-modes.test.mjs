@@ -317,7 +317,7 @@ test('the error notice offers Retry with a 44px hit area, disabled while a turn 
   assert.equal(notice?.getAttribute('role'), 'alert');
   assert.equal(notice.getAttribute('data-tone'), 'danger');
   // A known provider failure reads as a sentence; the raw 529 JSON stays behind Details.
-  assert.equal(notice.textContent.includes("Couldn't get a reply"), true);
+  assert.equal(notice.textContent.includes("Couldn’t get a reply"), true);
   assert.equal(notice.textContent.includes('The model is busy right now'), true);
   assert.equal(notice.textContent.includes('"type":"error"'), false);
   assert.equal(offered.textContent.includes('Provider error'), false);

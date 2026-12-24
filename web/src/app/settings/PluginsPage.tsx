@@ -6,7 +6,7 @@ import { fetchOmpPluginsConditional, writeOmpPlugin, type OmpPlugin } from "../.
 import { mutateResourceOptimistic, resourceKeys } from "../../runtime/resource-cache";
 import { EmptyState } from "../ui/EmptyState";
 import { Notice } from "../ui/Notice";
-import { Row, RowGroup, RowTile, SwitchRow } from "../ui/Row";
+import { Row, RowGroup, SwitchRow } from "../ui/Row";
 import { Segmented } from "../ui/Segmented";
 import { OmpReadOnly, OmpSettingsState, useCachedOmpSettingsData, useOmpToggleChange, type OmpSettingsPageProps } from "./omp-settings-data";
 
@@ -80,25 +80,17 @@ export function PluginsPage({ api, cwd, canManage }: OmpSettingsPageProps) {
             return (
               <EmptyState
                 icon={<PuzzleIcon />}
-                title="No plugins installed"
-                description={scope === "project" ? "This project doesn’t declare any omp plugins." : "Plugins installed in omp appear here."}
+                title="No plugins"
               />
             );
           }
           return (
-            <RowGroup inset>
+            <RowGroup>
               {visible.map((plugin) => (
                 <div key={plugin.name} data-testid={`omp-plugin-${plugin.name}`}>
                   {canManage ? (
                     <SwitchRow
-                      leadingSize="sm-tile"
-                      leading={<RowTile tone="page"><PuzzleIcon aria-hidden /></RowTile>}
-                      title={
-                        <span className="inline-flex max-w-full items-baseline gap-1.5">
-                          <span className="truncate font-medium">{plugin.name}</span>
-                          {plugin.version ? <span className="shrink-0 font-mono text-code text-tertiary">{plugin.version}</span> : null}
-                        </span>
-                      }
+                      title={<>{plugin.name}{plugin.version ? <span className="ml-1.5 text-meta text-tertiary">{plugin.version}</span> : null}</>}
                       subtitle={plugin.description}
                       checked={plugin.enabled}
                       disabled={pending !== null}
@@ -107,14 +99,7 @@ export function PluginsPage({ api, cwd, canManage }: OmpSettingsPageProps) {
                     />
                   ) : (
                     <Row
-                      leadingSize="sm-tile"
-                      leading={<RowTile tone="page"><PuzzleIcon aria-hidden /></RowTile>}
-                      title={
-                        <span className="inline-flex max-w-full items-baseline gap-1.5">
-                          <span className="truncate font-medium">{plugin.name}</span>
-                          {plugin.version ? <span className="shrink-0 font-mono text-code text-tertiary">{plugin.version}</span> : null}
-                        </span>
-                      }
+                      title={<>{plugin.name}{plugin.version ? <span className="ml-1.5 text-meta text-tertiary">{plugin.version}</span> : null}</>}
                       subtitle={plugin.description}
                       trailing={plugin.enabled ? "On" : "Off"}
                     />
@@ -123,7 +108,7 @@ export function PluginsPage({ api, cwd, canManage }: OmpSettingsPageProps) {
                     canManage && scope === "user" ? (
                       <SwitchRow
                         key={feature.name}
-                        className="pl-12"
+                        className="pl-8"
                         title={<span className="text-muted-foreground">{feature.name}</span>}
                         checked={feature.enabled}
                         disabled={pending !== null}
@@ -133,7 +118,7 @@ export function PluginsPage({ api, cwd, canManage }: OmpSettingsPageProps) {
                     ) : (
                       <Row
                         key={feature.name}
-                        className="pl-12"
+                        className="pl-8"
                         title={<span className="text-muted-foreground">{feature.name}</span>}
                         trailing={feature.enabled ? "On" : "Off"}
                       />

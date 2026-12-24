@@ -150,12 +150,12 @@ test("one letter searches titles only", async (t) => {
   assert.equal(f.el("message-results"), null);
 });
 
-test("nothing anywhere: one No sessions match", async (t) => {
+test("nothing anywhere: one No results", async (t) => {
   const f = await fixture(t);
   assert.equal(f.el("empty-no-search"), null);
   await f.finish(0, []);
   assert.equal(f.all("empty-no-search").length, 1);
-  assert.match(f.el("empty-no-search").textContent, /No sessions match/);
+  assert.match(f.el("empty-no-search").textContent, /No results/);
   assert.equal(f.el("message-results"), null);
 });
 

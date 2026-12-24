@@ -1,4 +1,4 @@
-import { ChevronDownIcon, ChevronsUpDownIcon } from "lucide-react";
+import { ChevronDownIcon } from "lucide-react";
 import type { JSX, ReactNode } from "react";
 
 import {
@@ -24,7 +24,6 @@ export interface ChoiceOption<T extends string = string> {
  */
 export function ChoiceRow<T extends string>({
   leading,
-  leadingSize,
   title,
   subtitle,
   value,
@@ -39,7 +38,6 @@ export function ChoiceRow<T extends string>({
   ...rest
 }: {
   leading?: ReactNode;
-  leadingSize?: "icon" | "tile" | "sm-tile";
   title: ReactNode;
   subtitle?: ReactNode;
   value: T | "" | null | undefined;
@@ -61,7 +59,6 @@ export function ChoiceRow<T extends string>({
         render={
           <Row
             leading={leading}
-            leadingSize={leadingSize}
             title={title}
             subtitle={subtitle}
             disabled={disabled}
@@ -69,12 +66,7 @@ export function ChoiceRow<T extends string>({
             className={className}
             onClick={() => {}}
             {...rest}
-            trailing={
-              <span className="inline-flex min-w-0 items-center gap-1.5 text-meta text-muted-foreground">
-                <span className="truncate" data-slot="choice-value" data-choice={current?.value}>{display}</span>
-                <ChevronsUpDownIcon aria-hidden className="size-3.5 shrink-0 text-tertiary" />
-              </span>
-            }
+            trailing={<span className="min-w-0 truncate" data-slot="choice-value" data-choice={current?.value}>{display}</span>}
           />
         }
       />
@@ -138,14 +130,14 @@ export function ChoiceChip<T extends string>({
             aria-label={ariaLabel}
             disabled={disabled}
             className={cn(
-              "press-bounce inline-flex min-h-8 min-w-0 items-center gap-1.5 rounded-full bg-surface-2/85 px-3 text-meta font-medium text-foreground ring-1 ring-inset ring-border-subtle outline-none transition-[background-color,color,transform] duration-[var(--dur-fast)] active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
+              "press-bounce inline-flex min-h-8 min-w-0 items-center gap-1.5 rounded-full bg-surface-2 px-3 text-meta text-foreground outline-none transition-[background-color,color,transform] duration-[var(--dur-fast)] active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
               className,
             )}
           />
         }
       >
         <span className="min-w-0 truncate">{display}</span>
-        <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 text-tertiary" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align={align} sideOffset={6} className="max-h-72 min-w-44">
         {options.map((option) => (

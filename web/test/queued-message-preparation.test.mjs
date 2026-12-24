@@ -171,7 +171,7 @@ test('taken steering immediately loses Edit and Remove while identical held rows
     await c.update(actionableQueue(0));assert.equal(rows(c.w)[0].querySelectorAll('button').length,2);
     await c.update(actionableQueue(1));
     assert.equal(rows(c.w)[0].querySelectorAll('button').length,0);
-    assert.match(rows(c.w)[0].textContent,/Taken into response/);
+    assert.match(rows(c.w)[0].textContent,/Read by omp/);
     assert.equal(rows(c.w)[1].querySelectorAll('button').length,2);
     await c.update(actionableQueue(null));
     for(const row of rows(c.w).slice(0,3))assert.equal(row.querySelectorAll('button').length,0);
@@ -186,7 +186,7 @@ test('taken owner IDs lock steering and follow-up rows but leave identical held 
     const actions=row=>[...row.querySelectorAll('button')].map(button=>button.getAttribute('aria-label'));
     for(const row of [takenSteering,takenFollowUp]){
       assert.deepEqual(actions(row),[]);
-      assert.match(row.textContent,/Taken into response/);
+      assert.match(row.textContent,/Read by omp/);
     }
     assert.deepEqual(actions(heldSteering),['Edit','Remove queued message']);
     assert.deepEqual(actions(heldFollowUp),['Edit','Send now','Remove queued message']);
@@ -321,7 +321,7 @@ test('queued promotion follows confirmed owner transitions; bridge and child can
       assert.equal(!!follow().querySelector('button[aria-label="Send now"]'),canPromote);
       assert.equal(!!follow().querySelector('button[aria-label="Edit"]'),true);
       assert.equal(!!follow().querySelector('button[aria-label="Remove queued message"]'),true);
-      if(!canPromote)await assert.rejects(c.controller.promoteQueuedMessage('later','held-follow-up'),/cannot send queued/);
+      if(!canPromote)await assert.rejects(c.controller.promoteQueuedMessage('later','held-follow-up'),/can’t be sent right now/);
     }
     assert.equal(c.commands().length,0);
   });

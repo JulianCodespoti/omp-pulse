@@ -1,5 +1,4 @@
-import { Row, RowTile } from "../ui/Row";
-import { sourceIcon } from "./command-order";
+import { Row } from "../ui/Row";
 
 /**
  * A command's help as a short human phrase for a list row. omp writes
@@ -22,44 +21,36 @@ export function displayDescription(text?: string): string | undefined {
 
 /**
  * One slash command, shared by the palette and the inline slash menu so a
- * command reads the same in both. Built on the list Row: a source icon leads
- * (so commands sit on the same text column as the palette's panel and action
- * rows), the name is the title, the description its subtitle, and a live
- * value (the current model, context used) sits trailing as a row value does.
+ * command reads the same in both: the name, what it does, and a live value (the
+ * current model, context used) where a row's value goes. No icon: a group of
+ * commands shares one source, so every row would draw the same picture.
  */
 export function CommandRow({
-  title, aliases, description, detail, drill, selected, source, framed = false, onClick,
+  title, aliases, description, detail, selected, framed = false, onClick,
 }: {
   title: string;
   aliases?: string;
   description?: string;
   detail?: string;
-  drill?: boolean;
   selected?: boolean;
-  /** The command's source (builtin, tasks, skill, file, mcp). */
-  source?: string;
-  /** Renders the leading icon in a rounded tile and mono command name inside sheet cards. */
+  /** In a sheet of commands the name is code: it is what you would type. */
   framed?: boolean;
   onClick: () => void;
 }) {
-  const Icon = sourceIcon(source);
   return (
     <Row
       testId="command-row"
       aria-label={[title, aliases, description, detail].filter(Boolean).join(". ")}
       selected={selected}
       onClick={onClick}
-      chevron={drill}
-      leadingSize={framed ? "sm-tile" : "icon"}
-      leading={framed ? <RowTile><Icon aria-hidden /></RowTile> : <Icon aria-hidden />}
       title={
         <>
-          <span data-testid="command-name" className={framed ? "font-mono font-medium" : undefined}>{title}</span>
-          {aliases ? <span data-testid="command-aliases" className="ml-2 font-mono text-meta text-muted-foreground">{aliases}</span> : null}
+          <span data-testid="command-name" className={framed ? "font-mono text-code" : undefined}>{title}</span>
+          {aliases ? <span data-testid="command-aliases" className="ml-2 text-meta text-tertiary">{aliases}</span> : null}
         </>
       }
       subtitle={description ? <span data-testid="command-description">{description}</span> : undefined}
-      trailing={detail ? <span data-testid="command-detail" className="font-mono tabular-nums">{detail}</span> : undefined}
+      trailing={detail ? <span data-testid="command-detail">{detail}</span> : undefined}
     />
   );
 }

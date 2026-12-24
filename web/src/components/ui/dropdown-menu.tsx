@@ -107,7 +107,7 @@ function DropdownMenuItem({
         onClick?.(event)
       }}
       className={cn(
-        "group/dropdown-menu-item relative flex min-h-12 cursor-default items-center gap-3 rounded-xl px-3 py-0 text-body outline-hidden select-none transition-[background-color,transform] duration-[var(--dur-fast)] active:scale-[0.98] focus:bg-surface-2 focus:text-foreground not-data-[variant=danger]:focus:**:text-foreground data-inset:pl-7 data-[variant=danger]:text-danger data-[variant=danger]:focus:bg-danger-tint data-[variant=danger]:focus:text-danger dark:data-[variant=danger]:focus:bg-danger/20 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-5 data-[variant=danger]:*:[svg]:text-danger",
+        "group/dropdown-menu-item relative flex min-h-12 cursor-default items-center gap-3 rounded-lg px-3 py-0 text-ui outline-hidden select-none transition-[background-color,transform] duration-[var(--dur-fast)] active:scale-[0.98] focus:bg-surface-2 focus:text-foreground not-data-[variant=danger]:focus:**:text-foreground data-inset:pl-7 data-[variant=danger]:text-danger data-[variant=danger]:focus:bg-danger-tint data-[variant=danger]:focus:text-danger dark:data-[variant=danger]:focus:bg-danger/20 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-5 data-[variant=danger]:*:[svg]:text-danger",
         className
       )}
       {...props}
@@ -116,28 +116,32 @@ function DropdownMenuItem({
 }
 
 /**
- * A menu row: icon, label, an optional detail line, and a check on the one
- * in use when the menu picks one of several.
+ * A menu row: icon, label, the value it stands at, an optional detail line, and
+ * a check on the one in use when the menu picks one of several.
  */
 function DropdownMenuChoice({
   icon,
   title,
   subtitle,
+  value,
   selected = false,
   ...props
 }: Omit<MenuPrimitive.Item.Props, "title"> & {
   icon?: React.ReactNode
   title: React.ReactNode
   subtitle?: React.ReactNode
+  /** What the row stands at now, on the right as in a list row. */
+  value?: React.ReactNode
   selected?: boolean
 }) {
   return (
     <DropdownMenuItem {...props}>
-      {icon ? <span aria-hidden className="shrink-0 text-muted-foreground">{icon}</span> : null}
+      {icon ? <span aria-hidden className="shrink-0 text-muted-foreground [&_svg]:stroke-[1.75]">{icon}</span> : null}
       <span className="flex min-w-0 flex-1 flex-col py-1.5">
         <span className="truncate">{title}</span>
-        {subtitle ? <span className="truncate text-meta text-muted-foreground">{subtitle}</span> : null}
+        {subtitle ? <span className="truncate text-meta text-tertiary">{subtitle}</span> : null}
       </span>
+      {value ? <span className="min-w-0 max-w-[55%] shrink truncate text-tertiary tabular-nums">{value}</span> : null}
       {selected ? <CheckIcon aria-label="Selected" className="shrink-0" /> : null}
     </DropdownMenuItem>
   )

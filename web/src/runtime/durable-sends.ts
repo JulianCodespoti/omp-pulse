@@ -358,7 +358,7 @@ export class DurableSends {
     if (getOfflineQueueNamespace() !== this.namespace)
       throw new Error("Pairing changed. This message wasn't sent and your draft was kept.");
     if (selectSessionCapability(this.store.getState(), sessionPath, "send") === false)
-      throw new Error("This session does not currently allow sending.");
+      throw new Error("This chat can’t take messages right now.");
 
     // Always attempt delivery. The outbox already owns the prompt durably, and
     // a transient failure keeps it queued; short-circuiting on the platform's

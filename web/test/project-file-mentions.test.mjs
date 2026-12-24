@@ -74,13 +74,13 @@ test('bare directory navigation leads to a project search and incomplete or fail
  const f=await fixture(t);await f.type('@');await f.act(()=>f.rows()[0].click());
  await f.act(()=>new Promise(resolve=>f.w.setTimeout(resolve,160)));
  await f.answer(0,[file('src/deep/result.ts')],true);
- assert.match(f.w.document.querySelector('[role="status"]').textContent,/More matches/);
+ assert.match(f.w.document.querySelector('[role="status"]').textContent,/Keep typing for more/);
  await f.key('Tab');assert.equal(f.input().value,'@src/deep/result.ts ');
  await f.type('@broken');await f.act(()=>f.f.searches[1].reject(new Error('Synthetic failure')));
  assert.equal(f.rows().length,0);assert.equal(f.input().value,'@broken');assert.equal(f.f.sends.length,0);
  assert.equal(f.input().hasAttribute('aria-activedescendant'),false);
  await f.type('@absent');await f.answer(2,[]);
- assert.match(f.w.document.querySelector('[role="status"]').textContent,/No matching files/);
+ assert.match(f.w.document.querySelector('[role="status"]').textContent,/No results/);
 });
 
 test('bare mentions report the unavailable project without suggesting home files and recover after reopening',async t=>{

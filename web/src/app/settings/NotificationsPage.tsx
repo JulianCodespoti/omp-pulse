@@ -29,39 +29,34 @@ type Summary = { reaching: boolean; text: string; fix?: { label: string; run: Fi
  * fix first. Ordered by what blocks delivery outright, then what only delays it.
  */
 export function summarizeNativeNotifications({ prefs, status }: NativeState): Summary {
-  if (!status.paired) return { reaching: false, text: "Pair this phone to get notifications." };
+  if (!status.paired) return { reaching: false, text: "Pair this phone first" };
   if (status.permission === "ask") {
-    return { reaching: false, text: "Android hasn\u2019t been allowed to show them yet.", fix: { label: "Allow notifications", run: "permission" } };
+    return { reaching: false, text: "Not allowed yet", fix: { label: "Allow", run: "permission" } };
   }
   if (status.permission === "blocked") {
-    return { reaching: false, text: "Android is blocking them for this app.", fix: { label: "Open Android settings", run: "settings" } };
+    return { reaching: false, text: "Blocked by Android", fix: { label: "Android settings", run: "settings" } };
   }
-  if (!prefs.enabled) return { reaching: false, text: "Turned off. Nothing will alert you." };
+  if (!prefs.enabled) return { reaching: false, text: "" };
   if (!prefs.background) {
     return {
       reaching: false,
-      text: "Background delivery is off, so alerts only arrive while the app is open.",
-      fix: { label: "Turn on background delivery", run: "background" },
+      text: "Only while the app is open",
+      fix: { label: "Deliver in the background", run: "background" },
     };
   }
   if (status.batteryUnrestricted === false) {
-    return { reaching: false, text: "Android may delay them to save battery.", fix: { label: "Change battery usage", run: "battery" } };
+    return { reaching: false, text: "Android may delay them", fix: { label: "Battery settings", run: "battery" } };
   }
   const phoneMode = isPhoneMode();
   if (status.listener !== "connected") {
     return {
       reaching: false,
       text: phoneMode
-        ? "Can\u2019t reach the local service right now. Alerts resume when it\u2019s back."
-        : "Can\u2019t reach your computer right now. Alerts resume when it\u2019s back.",
+        ? "Can\u2019t reach omp on this phone"
+        : "Can\u2019t reach your computer",
     };
   }
-  return {
-    reaching: true,
-    text: phoneMode
-      ? "Reaching this phone. Connected to phone mode."
-      : "Reaching this phone. Connected to your computer.",
-  };
+  return { reaching: true, text: "" };
 }
 
 /** The Android shell's switches and health, re-read whenever the app returns from Android settings. */
@@ -187,7 +182,6 @@ function TimeRow({
   return (
     <Row
       title={title}
-      chevron
       className="focus-within:bg-surface-2"
       trailing={
         <>
@@ -220,7 +214,7 @@ function AndroidNotifications(): JSX.Element {
     ) : (
       <div className="flex flex-col gap-6" aria-busy>
         {[1, 3, 2, 4].map((rows, group) => (
-          <RowGroup key={group} inset>
+          <RowGroup key={group}>
             {Array.from({ length: rows }, (_, row) => <RowSkeleton key={row} subtitle />)}
           </RowGroup>
         ))}
@@ -248,20 +242,20 @@ function AndroidNotifications(): JSX.Element {
 
   return (
     <div className="flex flex-col gap-6">
-      <RowGroup inset>
+      <RowGroup>
         <SwitchRow
           leading={summary.reaching ? <BellIcon /> : <BellOffIcon />}
           title="Notifications"
-          subtitle={summary.reaching ? undefined : summary.text}
+          subtitle={summary.text || undefined}
           checked={prefs.enabled}
           onChange={(enabled) => void update({ enabled })}
         />
         {summary.fix ? (
-          <Row leading={<TriangleAlertIcon />} title={summary.fix.label} chevron onClick={() => void fix(summary.fix!.run)} />
+          <Row leading={<TriangleAlertIcon />} title={summary.fix.label} onClick={() => void fix(summary.fix!.run)} />
         ) : null}
       </RowGroup>
 
-      <RowGroup title="Notify me when" inset>
+      <RowGroup title="Notify me when">
         <SwitchRow
           title="An agent finishes"
           checked={prefs.agentEnd}
@@ -283,8 +277,6 @@ function AndroidNotifications(): JSX.Element {
       </RowGroup>
 
       <RowGroup
-        title="Quiet hours"
-        inset
         footer={
           prefs.quietEnabled && prefs.quietStart === prefs.quietEnd
             ? "Start and end are the same time."
@@ -304,7 +296,7 @@ function AndroidNotifications(): JSX.Element {
         ) : null}
       </RowGroup>
 
-      <RowGroup title="Delivery" inset>
+      <RowGroup aria-label="Delivery">
         <SwitchRow
           title="Background delivery"
           checked={prefs.background}
@@ -314,17 +306,15 @@ function AndroidNotifications(): JSX.Element {
           <Row
             title="Bubbles"
             trailing={status.bubbles === "on" ? "On" : "Off"}
-            chevron
             onClick={open("bubbles")}
           />
         )}
         <Row
           title="Battery"
           trailing={status.batteryUnrestricted === undefined ? undefined : status.batteryUnrestricted ? "Unrestricted" : "Restricted"}
-          chevron
           onClick={open("battery")}
         />
-        <Row title="Sound and vibration" chevron onClick={open("notifications")} />
+        <Row title="Sound and vibration" onClick={open("notifications")} />
       </RowGroup>
     </div>
   );
@@ -335,11 +325,11 @@ function BrowserNotifications(): JSX.Element {
   const canToggle = push.supported && !push.denied;
   return (
     <div className="flex flex-col gap-6">
-      <RowGroup inset>
+      <RowGroup>
         <Row
           leading={push.checked ? <BellIcon /> : <BellOffIcon />}
           title="Notifications"
-          subtitle={push.subtitle}
+          subtitle={push.subtitle || undefined}
           trailing={
             // No switch when it cannot do anything: a disabled toggle beside
             // "blocked" reads as a control to try. The subtitle says why.
@@ -354,12 +344,12 @@ function BrowserNotifications(): JSX.Element {
           }
         />
         {push.denied ? (
-          <Notice tone="warning" action={{ label: "Check again", onClick: () => void push.refresh() }}>
-            Allow notifications for this site in your browser’s settings, then check again.
+          <Notice tone="warning" className="px-4" action={{ label: "Retry", onClick: () => void push.refresh() }}>
+            Allow them in your browser’s settings
           </Notice>
         ) : null}
         {push.error ? (
-          <Notice tone="danger" action={{ label: "Check again", onClick: () => void push.refresh() }}>
+          <Notice tone="danger" className="px-4" action={{ label: "Retry", onClick: () => void push.refresh() }}>
             {push.error}
           </Notice>
         ) : null}

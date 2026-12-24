@@ -4,14 +4,13 @@ import type { JSX, ReactNode, Ref } from "react";
 import { usePerformance } from "../../platform/performance";
 import {
   ArrowUpIcon,
+  ChevronDownIcon,
   CornerDownRightIcon,
   GitForkIcon,
-  InfoIcon,
   Maximize2Icon,
   Minimize2Icon,
   PlayIcon,
   SquareIcon,
-  TerminalIcon,
 } from "lucide-react";
 import {
   useCallback,
@@ -424,13 +423,13 @@ export function Composer({
     if (getAttachmentOwner().getSnapshot().error === COMPACT_COMMAND_ERROR) setInlineError(null);
   }, [currentProjection, endProjection, getAttachmentOwner, preserveSelection, setInlineError]);
   const referenceProblem = useCallback((target: string | null) => {
-    if (!target || target !== sessionPathRef.current || getDraftNamespace() !== persistenceNamespaceRef.current) return "The conversation changed. Open it again and try again.";
+    if (!target || target !== sessionPathRef.current || getDraftNamespace() !== persistenceNamespaceRef.current) return "The chat changed. Open it again and try again.";
     // Appending a reference to `!` could turn the next line into a shell command.
     if (leadsWithCommand(textRef.current)) return "Your draft starts with a command. Finish or clear it before adding a reference.";
     return null;
   }, []);
   const addReference = useCallback((target: string, context: DraftReference) => {
-    const problem = context.text && context.identity ? referenceProblem(target) : "The conversation changed. Open it again and try again.";
+    const problem = context.text && context.identity ? referenceProblem(target) : "The chat changed. Open it again and try again.";
     if (problem) return problem;
     const current = textRef.current;
     const active = currentProjection();
@@ -463,7 +462,7 @@ export function Composer({
     };
     return getAttachmentOwner().attachTextRestorer((payload, recoveryId, references) => {
       if (sessionPathRef.current !== sessionPath || getDraftNamespace() !== persistenceNamespaceRef.current) {
-        if (!sessionPath) throw new Error("Open the conversation to restore this message.");
+        if (!sessionPath) throw new Error("Open the chat to restore this message.");
         restoreSavedDraft(sessionPath, payload, persistenceNamespaceRef.current, recoveryId, references);
         return;
       }
@@ -607,7 +606,7 @@ export function Composer({
       flushDraft();
       onConsumeExtensionDraft?.(extensionDraft.id);
     } catch {
-      setInlineError("Could not save the prepared text. Keep this conversation open and try again.");
+      setInlineError("Could not save the prepared text. Keep this chat open and try again.");
     }
   }, [currentProjection, extensionDraft, extensionReady, flushDraft, getAttachmentOwner, onConsumeExtensionDraft, sessionPath, setDraftText, setInlineError]);
   useEffect(() => {
@@ -719,7 +718,7 @@ export function Composer({
       return null;
     },
     placeForEdit(target, payload) {
-      if (target !== sessionPathRef.current || getDraftNamespace() !== persistenceNamespaceRef.current) return "The conversation changed. Open it again to edit this message.";
+      if (target !== sessionPathRef.current || getDraftNamespace() !== persistenceNamespaceRef.current) return "The chat changed. Open it again to edit this message.";
       const node = getEditor();
       if (node) setVisibleDraftText(node.value);
       const next = restoredDraftText(payload, textRef.current);
@@ -1565,23 +1564,25 @@ export function Composer({
           scrolling under the pills and the Down button is the worse failure. Styled in styles.css. */}
         {agent ? null : <div aria-hidden className="composer-scrim pointer-events-none absolute inset-x-0 bottom-0 top-0 -z-10" />}
         {above ? <div className="-mx-3 flex flex-col pt-2">{above}</div> : null}
-        {extensionDraft ? <details key={extensionDraft.id} className="mb-2 rounded-md bg-surface-2 px-3 py-2 text-meta" data-testid="extension-editor-draft">
-          <summary className="min-h-12 cursor-pointer py-3 leading-6 text-muted-foreground">Extension prepared {extensionDraft.text === "" ? "an editor clear" : "text"} · Review</summary>
-          <p className="mt-2 text-muted-foreground">Your draft is kept unless you choose to replace it. Photos stay attached. Nothing is sent.</p>
-          {extensionDraft.text !== "" ? <pre className="my-2 max-h-40 overflow-y-auto whitespace-pre-wrap break-words font-sans">{extensionDraft.text}</pre> : null}
-          <div className="mt-2 flex flex-wrap gap-2">
-            {extensionDraft.text !== "" ? <Button type="button" size="sm" className="min-h-12" variant="secondary" disabled={!extensionReady} onClick={() => applyExtensionDraft("append")}>Add to draft</Button> : null}
-            <Button type="button" size="sm" className="min-h-12" variant="ghost" disabled={!extensionReady} onClick={() => applyExtensionDraft("replace")}>{extensionDraft.text === "" ? "Clear my text" : "Replace my text"}</Button>
-            <Button type="button" size="sm" className="min-h-12" variant="ghost" onClick={() => {
+        {extensionDraft ? <details key={extensionDraft.id} className="group/extension-draft mb-2 rounded-xl bg-surface-2 px-4 text-meta" data-testid="extension-editor-draft">
+          <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 text-muted-foreground [&::-webkit-details-marker]:hidden">
+            {extensionDraft.text === "" ? "An extension wants to clear your draft" : "An extension wrote a draft"}
+            <ChevronDownIcon aria-hidden className="size-4 shrink-0 text-tertiary transition-transform group-open/extension-draft:rotate-180" strokeWidth={1.5} />
+          </summary>
+          {extensionDraft.text !== "" ? <pre className="mb-2 max-h-40 overflow-y-auto whitespace-pre-wrap break-words font-sans text-ui">{extensionDraft.text}</pre> : null}
+          <div className="flex flex-wrap gap-3 pb-3">
+            {extensionDraft.text !== "" ? <Button type="button" size="sm" disabled={!extensionReady} onClick={() => applyExtensionDraft("append")}>Add</Button> : null}
+            <Button type="button" size="sm" disabled={!extensionReady} onClick={() => applyExtensionDraft("replace")}>{extensionDraft.text === "" ? "Clear" : "Replace"}</Button>
+            <Button type="button" size="sm" variant="ghost" onClick={() => {
               try { onConsumeExtensionDraft?.(extensionDraft.id); }
-              catch { setInlineError("Could not save your dismissal. Try again before closing this conversation."); }
-            }}>Dismiss prepared text</Button>
+              catch { setInlineError("Couldn’t dismiss that. Try again."); }
+            }}>Dismiss</Button>
           </div>
         </details> : null}
         {storageError ? (
           <Notice tone="warning" testId="draft-storage-warning" className="mb-2"
             action={{
-              label: "Retry save", onClick: () => {
+              label: "Retry", onClick: () => {
                 try { flushDraft(); } catch { /* The warning stays until the write succeeds. */ }
               }
             }}>
@@ -1596,7 +1597,7 @@ export function Composer({
               ? { label: "Choose image", onClick: () => fileRef.current?.click() }
               : /fewer photos|remove one to add another/i.test(inlineError) && images.length
                 ? { label: "Review images", onClick: () => formRef.current?.querySelector<HTMLButtonElement>('[data-testid="attachment-remove"]')?.focus() }
-                : inlineError === COMPACT_COMMAND_ERROR ? { label: "Edit full draft", onClick: editFullDraft }
+                : inlineError === COMPACT_COMMAND_ERROR ? { label: "Edit as text", onClick: editFullDraft }
                   : errorRecoveryAction(inlineError, onOpenModelPicker)}
             onDismiss={() => setInlineError(null)}
             testId="composer-error"
@@ -1619,7 +1620,7 @@ export function Composer({
             }}
           />
         ) : null}
-        {compactCommand && !inlineError ? <Notice tone="warning" className="mb-2" testId="compact-reference-command-warning" action={{ label: "Edit full draft", onClick: editFullDraft }}>{COMPACT_COMMAND_ERROR}</Notice> : null}
+        {compactCommand && !inlineError ? <Notice tone="warning" className="mb-2" testId="compact-reference-command-warning" action={{ label: "Edit as text", onClick: editFullDraft }}>{COMPACT_COMMAND_ERROR}</Notice> : null}
 
         {mention && mentionEntries !== null ? (
           <MentionPicker id={mentionListId} entries={mentionEntries} selected={Math.min(mentionSelected, mentionEntries.length - 1)} onPick={pickMention} truncated={mentionListing.truncated} error={mentionListing.error} />
@@ -1667,9 +1668,8 @@ export function Composer({
         />
 
         {sendBlockedReason ? (
-          <p data-testid="composer-send-blocked" className="mb-1.5 flex items-start gap-1.5 px-2 text-meta text-muted-foreground">
-            <InfoIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-            <span>{sendBlockedReason}</span>
+          <p data-testid="composer-send-blocked" className="mb-1.5 px-2 text-meta text-tertiary">
+            {sendBlockedReason}
           </p>
         ) : null}
         {showSendModes || (stopVisible && !stopInSlot) ? (
@@ -1745,9 +1745,7 @@ export function Composer({
             onEditFullDraft={editFullDraft}
             getEditor={getReferenceEditor}
           />
-          {!dictating && action.description && !(compactCommand && hasExcerpt) ? <p role="status" data-testid="composer-action" className="px-4 pt-2.5 text-meta text-muted-foreground">
-            <strong>{action.label === "Run" ? "Run command. " : action.label === "Ask" ? "Side question. " : ""}</strong>{action.description}
-          </p> : null}
+          {!dictating && action.description && !(compactCommand && hasExcerpt) ? <p role="status" data-testid="composer-action" className="px-4 pt-2.5 text-meta text-tertiary">{action.description}</p> : null}
           {activePrediction ? (
             <div className="flex items-center px-3 pt-2">
               <button
@@ -1756,10 +1754,10 @@ export function Composer({
                 onPointerDown={(event) => event.preventDefault()}
                 onClick={acceptPrediction}
                 aria-label={`Insert suggestion ${activePrediction.suggestion}`}
-                className="relative inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-full border border-border-subtle bg-surface-2 px-3 py-1 text-meta text-muted-foreground after:absolute after:-inset-y-1.5 after:inset-x-0 after:content-[''] active:bg-surface-3"
+                className="relative inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-full bg-surface-3 px-3 py-1 text-meta text-muted-foreground after:absolute after:-inset-y-1.5 after:inset-x-0 after:content-[''] active:opacity-70"
               >
                 <CornerDownRightIcon aria-hidden className="size-3.5 shrink-0 text-primary-text" />
-                <span className="truncate font-medium text-foreground">{activePrediction.suggestion}</span>
+                <span className="truncate text-foreground">{activePrediction.suggestion}</span>
               </button>
             </div>
           ) : null}
@@ -1854,12 +1852,12 @@ export function Composer({
                         ? "Can’t send from here"
                         : directorMode
                           ? linkDown
-                            ? "Message Director (sent when online)"
+                            ? "Sent when you’re online"
                             : busy && canQueue && sendMode === "queue"
                               ? "Queue for Director"
                               : "Message Director"
                           : linkDown
-                            ? "Message omp (sent when online)"
+                            ? "Sent when you’re online"
                             : busy && canQueue && sendMode === "queue"
                               ? "Queue a message"
                               : resultComments.comments.length
@@ -1949,7 +1947,7 @@ export function Composer({
                   {sendPending || intakePending ? (
                     <Spinner size={20} label={null} />
                   ) : action.label === "Run" ? (
-                    <><TerminalIcon aria-hidden className="size-4" />Run</>
+                    "Run"
                   ) : action.label === "Ask" ? (
                     "Ask"
                   ) : (
@@ -1967,7 +1965,6 @@ export function Composer({
               data-testid="stop-and-send"
               icon={<SquareIcon className="!size-4 fill-current" />}
               title="Stop and send"
-              subtitle="Ends this reply, then sends yours"
               onClick={() => {
                 void handleSend(true);
               }}

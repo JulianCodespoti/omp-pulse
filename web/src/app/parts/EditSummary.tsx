@@ -3,7 +3,7 @@
 import { ChevronRightIcon, FilePenLineIcon, WrapTextIcon } from "lucide-react";
 import { memo, useMemo, useState } from "react";
 
-import { Button } from "@/components/ui/button";
+import { IconAction } from "@/app/ui/IconAction";
 import { getAppearance } from "@/platform/appearance";
 import type { UiMessage } from "@/domain/messages";
 import { cn } from "@/lib/utils";
@@ -38,10 +38,10 @@ function EditedFileDiffs({ file, wrap, preview }: { file: EditedFile; wrap: bool
             >
               <DiffView patch={change.diff} wrap={wrap} path={file.path} />
             </div>
-            {change.truncated ? <p className="pt-1 text-meta text-muted-foreground">Diff shortened; the counts cover the whole change.</p> : null}
+            {change.truncated ? <p className="pt-1 text-meta text-muted-foreground">Cut short</p> : null}
           </div>
         ) : (
-          <p key={index} className="text-meta text-muted-foreground">No diff was recorded for this change.</p>
+          <p key={index} className="text-meta text-muted-foreground">No diff was saved</p>
         ))}
       </div>
     </section>
@@ -57,23 +57,13 @@ function EditedFiles({ files, preview, onShowAll }: { files: EditedFile[]; previ
   const capped = preview && files.some((file) => file.changes.some((change) => countLines(change.diff) > INLINE_LINES));
   return (
     <div className="flex min-w-0 flex-col gap-4 pb-2" data-testid="edit-summary-files">
-      <div className="-mt-1 flex min-h-8 items-center justify-end gap-1">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Wrap lines"
-          aria-pressed={wrap}
-          onClick={() => setWrap((value) => !value)}
-          className={cn("text-muted-foreground", wrap && "bg-surface-3 text-foreground")}
-        >
-          <WrapTextIcon aria-hidden className="size-4" />
-        </Button>
-        {allDiffs ? <CopyButton text={allDiffs} label="Copy all diffs" size="icon-sm" className="text-muted-foreground" /> : null}
+      <div className="-mt-1 flex min-h-8 items-center justify-end gap-3">
+        <IconAction Icon={WrapTextIcon} label="Wrap lines" tone={wrap ? "accent" : "quiet"} aria-pressed={wrap} onClick={() => setWrap((value) => !value)} />
+        {allDiffs ? <CopyButton text={allDiffs} label="Copy all diffs" size="icon-sm" className="text-tertiary" /> : null}
       </div>
       {files.map((file) => <EditedFileDiffs key={file.path} file={file} wrap={wrap} preview={preview} />)}
       <div className="flex min-w-0 items-center gap-3">
-        <p className="min-w-0 flex-1 text-meta text-muted-foreground" data-testid="edit-summary-total">
+        <p className="min-w-0 flex-1 text-meta text-tertiary" data-testid="edit-summary-total">
           {plural(files.length)} · <ChangeCounts added={added} removed={removed} />
         </p>
         {capped && onShowAll ? (
@@ -102,7 +92,7 @@ export const EditSummary = memo(function EditSummary({ messages }: { messages: r
         removed: file.removed,
         patch: file.changes.map((change) => change.diff).filter(Boolean).join("\n"),
         note: file.changes.some((change) => change.truncated)
-          ? "Diff shortened; the counts cover the whole change."
+          ? "Cut short"
           : undefined,
       })),
     [files, reader],

@@ -7,7 +7,6 @@ import {
   FolderIcon,
   LayoutGridIcon,
   MessageSquarePlusIcon,
-  MessageSquareTextIcon,
   SearchIcon,
   SettingsIcon,
   SquarePenIcon,
@@ -49,15 +48,17 @@ import { EmptyState } from "../ui/EmptyState";
 import { errorRecoveryAction } from "../ui/error-recovery";
 import { LazyMount } from "../ui/LazyMount";
 import { LinkBanner } from "../ui/LinkBanner";
+import { RowSkeleton } from "../ui/Row";
 import { NoticeRoom } from "../ui/NoticeRoom";
 import { Notice } from "../ui/Notice";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
 import { retryableLazy as lazy } from "../ui/retryable-lazy";
 import { SearchField } from "../ui/SearchField";
+import { StatusDot } from "../ui/Status";
 import { DrawerComputerRow } from "./DrawerComputerRow";
 import { useDirector } from "../director/DirectorScope";
 import { DotOrb } from "../director/DotOrb";
-import { fleetSubtitle, getDotAccent } from "../director/director-state";
+import { fleetSubtitle } from "../director/director-state";
 import { DrawerRowActions, type RowActionsTarget } from "./DrawerRowActions";
 import { DrawerSessionRow, markMatches } from "./DrawerSessionRow";
 import { useListedAlone } from "./list-scope";
@@ -110,18 +111,17 @@ interface MessageHitRow {
   entryId?: string;
 }
 
-const computerRow =
-  "pressable mx-3.5 flex min-h-[52px] w-[calc(100%-1.75rem)] items-center gap-4 rounded-[14px] px-3.5 py-2 text-left outline-none transition-colors duration-[var(--dur-fast)] active:bg-foreground/[0.07] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
-
-const featureNavRow =
-  "pressable mx-3.5 flex min-h-[52px] w-[calc(100%-1.75rem)] items-center gap-4 rounded-[14px] px-3.5 py-2 text-left text-[1.25rem] font-medium tracking-[-0.015em] text-foreground outline-none transition-colors duration-[var(--dur-fast)] active:bg-foreground/[0.07] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
+// Every line of the drawer, a chat (`DrawerSessionRow`) or a way somewhere: the
+// same height, inset and size of text, so the drawer reads as one list.
+const navRow =
+  "pressable mx-2 flex min-h-12 w-[calc(100%-1rem)] items-center gap-3 rounded-xl px-4 py-2 text-left text-ui text-foreground outline-none transition-colors duration-[var(--dur-fast)] active:bg-foreground/[0.07] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
+const navIcon = "size-5 shrink-0 text-muted-foreground";
+const heading = "m-0 mt-6 flex min-h-8 items-center px-6 text-meta font-medium text-muted-foreground";
 
 /**
- * The app's left drawer, ported directly from ChatGPT 1.2026.328's NovaSidebar
- * (j7m1.java + b4q + ne6 + qj3 + s1s + t571 + uu60):
- * clean open top canvas with scroll-reactive top/bottom elevatedContentGradient,
- * spacious borderless rows floating on full-screen frosted glass (with deep-purple
- * glow behind working sessions), and bottom-anchored SidebarActions ([New] + Search + Settings).
+ * The app's left drawer: the computer, Director and the projects, then the
+ * chats, on frosted glass. New, Search and Settings stay at the bottom edge,
+ * where a thumb is.
  */
 export const SessionSwitcher = memo(function SessionSwitcher({
   controller,
@@ -570,7 +570,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
       const known = byPath.get(hit.path);
       return {
         path: hit.path,
-        title: hit.title || (known ? sessionTitle(known) : "Untitled session"),
+        title: hit.title || (known ? sessionTitle(known) : "Untitled chat"),
         line: count > 1 ? `${count} matches · ${hit.line}` : hit.line,
         entryId: hit.entryId,
       };
@@ -678,8 +678,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
 
   return (
     <div ref={setRoot} className="relative flex min-h-0 flex-1 flex-col">
-      {/* ChatGPT NovaSidebar elevatedContentGradient (uu60.java):
-          top 56dp + status bar fades 90% -> 75% -> 0% ONLY once you scroll away from top. */}
+      {/* Rows dissolve under the status bar, only once the list has scrolled. */}
       <div
         ref={topFadeRef}
         aria-hidden
@@ -691,7 +690,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
       />
 
       {/* Only render a floating top header when actively searching or scoped to a project;
-          default NovaSidebar browsing starts cleanly with open frosted glass at the top. */}
+          browsing starts with the first row at the top. */}
       {searchOpen || project !== null ? (
         <header className="pointer-events-none absolute inset-x-0 top-0 z-raised flex shrink-0 items-center gap-2.5 px-5 pb-2 pt-[calc(env(safe-area-inset-top)+0.75rem)]">
           {searchOpen ? (
@@ -752,41 +751,22 @@ export const SessionSwitcher = memo(function SessionSwitcher({
         <NoticeRoom below={`calc(env(safe-area-inset-top) + ${searchOpen || project !== null ? 4.5 : 2.75}rem)`} />
         {!searchOpen && project === null ? (
           <nav aria-label="Shortcuts" className="flex flex-col">
-            <DrawerComputerRow className={computerRow} note={missingNote(others)} />
+            <DrawerComputerRow className={navRow} note={missingNote(others)} />
             {director && (
               <button
                 type="button"
                 data-testid="switcher-director"
                 aria-current={director.active ? "page" : undefined}
-                className={cn(
-                  "pressable mx-3.5 my-0.5 flex min-h-[56px] w-[calc(100%-1.75rem)] items-center gap-3.5 rounded-[16px] px-3.5 py-2 text-left outline-none transition-colors duration-[var(--dur-fast)] active:bg-foreground/[0.07] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
-                  director.active && "bg-foreground/[0.08] ring-1 ring-inset ring-border-subtle",
-                )}
+                className={cn(navRow, director.active && "bg-foreground/[0.08]")}
                 onClick={() => director.open()}
               >
-                <DotOrb size="md" accent={director.accent} working={director.working} />
-                <span className="flex min-w-0 flex-1 flex-col leading-tight">
-                  <span className="truncate text-[1.125rem] font-semibold tracking-[-0.015em] text-foreground">
-                    Director
-                  </span>
-                  <span className="mt-0.5 flex items-center gap-1.5 truncate text-[0.78rem] text-muted-foreground">
-                    <span
-                      aria-hidden
-                      className={cn(
-                        "size-1.5 shrink-0 rounded-full",
-                        director.working && "animate-pulse",
-                      )}
-                      style={{
-                        backgroundColor:
-                          director.fleet.awaiting > 0 && !director.working
-                            ? "var(--warning)"
-                            : getDotAccent(director.accent).accent,
-                      }}
-                    />
-                    <span className="truncate">
-                      {fleetSubtitle(director.fleet, director.working)}
-                    </span>
-                  </span>
+                <span className="flex size-5 shrink-0 items-center justify-center">
+                  <DotOrb size="sm" accent={director.accent} working={director.working} />
+                </span>
+                <span className="min-w-0 truncate">Director</span>
+                <span className="ml-auto flex min-w-0 items-center gap-2 text-meta text-tertiary">
+                  {director.fleet.awaiting > 0 && !director.working ? <StatusDot tone="warning" size={6} /> : null}
+                  <span className="truncate">{fleetSubtitle(director.fleet, director.working)}</span>
                 </span>
               </button>
             )}
@@ -798,10 +778,10 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                     type="button"
                     data-testid="switcher-project"
                     data-cwd={item.cwd}
-                    className={featureNavRow}
+                    className={navRow}
                     onClick={() => openSwitcherProject(item.cwd)}
                   >
-                    <FolderIcon aria-hidden className="size-[22px] shrink-0 text-foreground" strokeWidth={1.85} />
+                    <FolderIcon aria-hidden className={navIcon} strokeWidth={1.75} />
                     <span className="min-w-0 truncate">{item.label}</span>
                   </button>
                 ))}
@@ -809,11 +789,11 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                   type="button"
                   data-testid="switcher-projects"
                   aria-label="All projects"
-                  className={featureNavRow}
+                  className={navRow}
                   onClick={openProjects}
                 >
-                  <LayoutGridIcon aria-hidden className="size-[22px] shrink-0 text-foreground" strokeWidth={1.85} />
-                  <span className="min-w-0 truncate">Projects</span>
+                  <LayoutGridIcon aria-hidden className={navIcon} strokeWidth={1.75} />
+                  <span className="min-w-0 truncate">All projects</span>
                 </button>
               </section>
             ) : null}
@@ -821,7 +801,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
         ) : null}
 
         {!searchOpen && project === null ? (
-          <PluginSlot slot="drawer" active={active} className="mb-1 px-7" />
+          <PluginSlot slot="drawer" active={active} className="mb-1 px-6" />
         ) : null}
 
         <LinkBanner onRetry={refresh} className="mx-6 my-2" />
@@ -831,22 +811,18 @@ export const SessionSwitcher = memo(function SessionSwitcher({
           </Notice>
         ) : null}
 
-        {!loaded && shown.length === 0 && !error ? (
-          link.kind !== "live" || waitedLong ? (
+        {/* With the link down the banner above has said it, and holds the retry. */}
+        {link.kind !== "live" && shown.length === 0 && !searching && (!loaded || error) ? null : !loaded && shown.length === 0 && !error ? (
+          waitedLong ? (
             <EmptyState
               icon={<CloudOffIcon />}
-              title={link.kind !== "live" ? "Chats unavailable" : "Taking longer than usual"}
-              description={
-                link.kind !== "live" ? "They load once your computer answers." : "Your computer is slow to respond."
-              }
+              title="Taking longer than usual"
               action={{ label: "Retry", onClick: retry }}
               testId="switcher-slow"
             />
           ) : (
-            <div aria-busy="true" aria-label="Loading sessions" className="flex flex-col gap-1 px-3">
-              {Array.from({ length: 5 }, (_, i) => (
-                <div key={i} className="h-12 rounded-lg bg-surface-2/60" />
-              ))}
+            <div aria-busy="true" aria-label="Loading chats" className="px-2 pt-6">
+              {Array.from({ length: 5 }, (_, i) => <RowSkeleton key={i} />)}
             </div>
           )
         ) : error && shown.length === 0 ? (
@@ -860,34 +836,23 @@ export const SessionSwitcher = memo(function SessionSwitcher({
         ) : searchState.empty ? (
           <EmptyState
             icon={<SearchIcon />}
-            title="No sessions match"
-            description={<>Nothing found for &ldquo;{trimmedQuery}&rdquo;.</>}
-            action={{
-              label: "Clear search",
-              onClick: () => {
-                setQuery("");
-                setDebouncedQuery("");
-              },
-            }}
+            title="No results"
             testId="empty-no-search"
           />
         ) : shown.length === 0 && !searching ? (
           <EmptyState
             icon={<MessageSquarePlusIcon />}
-            title={project ? `No chats in ${projectName(project)} yet` : "No chats yet"}
-            description="Start one here, or on your computer."
+            title="No chats yet"
             testId="switcher-empty"
           />
         ) : (
-          <div data-testid="switcher-sessions" role="group" aria-label="Sessions">
+          <div data-testid="switcher-sessions" role="group" aria-label="Chats">
             {searchState.titlesPending ? (
-              <p className="flex min-h-11 items-center gap-2 px-4 text-meta text-muted-foreground" data-testid="search-loading" role="status">
-                <Spinner size={14} label={null} />
-                Searching…
+              <p className="flex min-h-11 items-center px-6" data-testid="search-loading" role="status">
+                <Spinner size={14} label="Searching" />
               </p>
             ) : null}
             {sections.map((section) => {
-              const heading = "m-0 mt-7 mb-1 flex min-h-8 items-center px-7 text-[0.9375rem] font-semibold tracking-[-0.01em] text-foreground";
               const displayLabel =
                 section.label === "Needs you" || section.label === "Working"
                   ? `${section.label} · ${section.sessions.length}`
@@ -905,21 +870,22 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                       aria-expanded={pinnedOpen}
                       className={cn(
                         heading,
-                        "w-full justify-between gap-2 pr-7 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+                        "w-full justify-between gap-2 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
                       )}
                       onClick={() => setPinnedOpen((value) => !value)}
                     >
-                      Pinned ({section.sessions.length})
+                      Pinned · {section.sessions.length}
                       <ChevronDownIcon
                         aria-hidden
                         className={cn(
-                          "size-4 shrink-0 transition-transform duration-[var(--dur-fast)] motion-reduce:transition-none",
+                          "size-4 shrink-0 text-tertiary transition-transform duration-[var(--dur-fast)] motion-reduce:transition-none",
                           pinnedOpen && "rotate-180",
                         )}
                       />
                     </button>
                   ) : (
-                    <h3 className={heading}>{displayLabel}</h3>
+                    // A project's own page has its name at the top.
+                    <h3 className={cn(heading, project !== null && section.label === projectName(project) && "sr-only")}>{displayLabel}</h3>
                   )}
                   {open
                     ? section.sessions.map((session) => {
@@ -950,11 +916,9 @@ export const SessionSwitcher = memo(function SessionSwitcher({
 
             {searchState.showMessages ? (
               <section aria-label="Messages" data-testid="message-results">
-                <h3 className="m-0 mt-3 flex min-h-10 items-center px-4 text-meta font-medium text-muted-foreground">
-                  Messages
-                </h3>
+                <h3 className={heading}>Messages</h3>
                 {messageSearchFailed ? (
-                  <div className="px-4 py-2">
+                  <div className="px-6 py-2">
                     <Notice
                       tone="danger"
                       action={
@@ -970,16 +934,15 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                   </div>
                 ) : messagesPending && messageRows.length === 0 ? (
                   <p
-                    className="flex min-h-12 items-center gap-2 px-4 text-meta text-muted-foreground"
+                    className="flex min-h-12 items-center px-6"
                     data-testid="message-search-loading"
                     role="status"
                   >
-                    <Spinner size={14} label={null} />
-                    Searching messages…
+                    <Spinner size={14} label="Searching messages" />
                   </p>
                 ) : messageRows.length === 0 ? (
-                  <p className="flex min-h-12 items-center px-4 text-meta text-muted-foreground" data-testid="message-search-empty">
-                    No messages match
+                  <p className="flex min-h-12 items-center px-6 text-meta text-tertiary" data-testid="message-search-empty">
+                    None
                   </p>
                 ) : (
                   messageRows.map((hit) => (
@@ -989,14 +952,13 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                       data-testid="message-hit"
                       data-session-path={hit.path}
                       onClick={() => onSwitch(hit.path, hit.entryId)}
-                      className="pressable mx-2 my-0.5 flex min-h-14 w-[calc(100%-1rem)] items-start gap-3 rounded-lg px-2 py-2.5 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring active:bg-surface-2"
+                      className={navRow}
                     >
-                      <MessageSquareTextIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-ui text-foreground">
                           {markMatches(hit.title, trimmedQuery)}
                         </span>
-                        <span className="line-clamp-2 text-meta text-muted-foreground">
+                        <span className="line-clamp-2 text-meta text-tertiary">
                           {markMatches(hit.line, trimmedQuery)}
                         </span>
                       </span>
@@ -1004,7 +966,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                   ))
                 )}
                 {transcript?.truncated && !messageSearchFailed && !messagesPending ? (
-                  <p className="px-4 pt-1 text-meta text-muted-foreground" data-testid="message-search-truncated">
+                  <p className="px-6 pt-1 text-meta text-tertiary" data-testid="message-search-truncated">
                     Recent messages only
                   </p>
                 ) : null}
@@ -1031,9 +993,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
 
       </div>
 
-      {/* ChatGPT 1.2026.328 NovaSidebar SidebarActions (j7m1.c + ne6 + b4q + qj3 + s1s):
-          Soft bottom elevatedContentGradient (uu60.java) dims scrolled rows cleanly
-          behind the compact accent "New" pill and unified frosted-glass capsule. */}
+      {/* The way to a new chat, search and settings, over rows that fade out below. */}
       {!searchOpen ? (
         <>
           <div
@@ -1053,19 +1013,19 @@ export const SessionSwitcher = memo(function SessionSwitcher({
               aria-label="New chat"
               data-testid={project ? "project-new-chat" : "switcher-new-chat"}
               onClick={() => openNewSession(project ?? undefined)}
-              className="pressable pointer-events-auto inline-flex h-12 shrink-0 items-center justify-center gap-2.5 rounded-full bg-[var(--nova-new-bg)] px-6 text-[0.96875rem] font-semibold text-[var(--nova-new-fg)] shadow-[0_8px_24px_-8px_oklch(0_0_0/0.5)] outline-none transition-transform duration-[var(--dur-fast)] active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
+              className="press-bounce pointer-events-auto inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-full bg-primary px-5 text-ui font-medium text-primary-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <SquarePenIcon className="size-5 shrink-0" strokeWidth={2.1} aria-hidden />
+              <SquarePenIcon className="size-[18px] shrink-0" strokeWidth={1.75} aria-hidden />
               <span>New</span>
             </button>
-            <div className="nova-action-capsule pointer-events-auto flex h-12 shrink-0 items-center gap-1 rounded-full p-1">
+            <div className="nova-action-capsule pointer-events-auto flex h-11 shrink-0 items-center gap-1 rounded-full p-1">
               <Button
                 aria-label="Search chats"
                 aria-expanded={false}
                 data-testid="switcher-search-toggle"
                 variant="ghost"
                 size="icon"
-                className="size-11 shrink-0 rounded-full text-foreground hover:bg-foreground/[0.08] active:scale-[0.92] transition-transform duration-[var(--dur-fast)] motion-reduce:transition-none"
+                className="size-9 shrink-0 rounded-full text-foreground after:-inset-1 active:scale-[0.92] transition-transform duration-[var(--dur-fast)] motion-reduce:transition-none"
                 onClick={event => {
                   // The trigger unmounts on open. If it still owns focus, the
                   // dialog restores focus to the popup one frame later, stealing
@@ -1076,17 +1036,17 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                   setSearchOpen(true);
                 }}
               >
-                <SearchIcon className="size-[21px]" strokeWidth={2} aria-hidden />
+                <SearchIcon className="size-5" strokeWidth={1.75} aria-hidden />
               </Button>
               <Button
                 aria-label="Settings"
                 data-testid="switcher-settings"
                 variant="ghost"
                 size="icon"
-                className="size-11 shrink-0 rounded-full text-foreground hover:bg-foreground/[0.08] active:scale-[0.92] transition-transform duration-[var(--dur-fast)] motion-reduce:transition-none"
+                className="size-9 shrink-0 rounded-full text-foreground after:-inset-1 active:scale-[0.92] transition-transform duration-[var(--dur-fast)] motion-reduce:transition-none"
                 onClick={openSettings}
               >
-                <SettingsIcon className="size-[21px]" strokeWidth={1.9} aria-hidden />
+                <SettingsIcon className="size-5" strokeWidth={1.75} aria-hidden />
               </Button>
             </div>
           </footer>

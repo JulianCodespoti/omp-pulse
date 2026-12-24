@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { bundleDomFixture, createDomFixture, root } from './support/react-dom.mjs';
@@ -311,7 +310,7 @@ test('6 & 8. DraftModelPicker closes on model tap, ModelChip keeps thinking effo
   assert.equal(folded.workHidden.size, 1, 'prose message hides its pre-prose thinking once merged into the leading group');
 });
 
-test('5 & 9. Markdown table renders inside a bordered surface card with edge-fade-x defined in styles.css, and SessionRow stretches to full row height', async (t) => {
+test('5 & 9. Markdown table lies flat on the page, and SessionRow stretches to full row height', async (t) => {
   const { w, f, reactRoot, act } = mount(t);
   await act(async () => {
     reactRoot.render(f.h(f.Markdown, { readableTables: true }, '| A | B |\n| --- | --- |\n| 1 | 2 |\n'));
@@ -319,11 +318,7 @@ test('5 & 9. Markdown table renders inside a bordered surface card with edge-fad
   const scroller = w.document.querySelector('.markdown-table-scroll');
   assert.ok(scroller);
   const shell = scroller.parentElement;
-  assert.match(shell.className, /bg-surface-1/, 'table sits inside a clean surface-1 card like code blocks');
-  assert.match(shell.className, /border-hairline/, 'table card has a crisp hairline border so right-edge scroll boundary is unmistakable');
-
-  const css = readFileSync(resolve(root, 'web/src/styles.css'), 'utf8');
-  assert.match(css, /\.edge-fade-x\b|@utility edge-fade-x\b/, 'styles.css actually defines edge-fade-x');
+  assert.doesNotMatch(shell.className, /bg-surface|border/, 'no card around a table');
 
   await act(async () => {
     reactRoot.render(f.h(f.DrawerSessionRow, {

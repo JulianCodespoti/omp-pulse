@@ -266,10 +266,9 @@ function TableCopy({ scroller, disabled }: { scroller: React.RefObject<HTMLDivEl
       onClick={() => void copy()}
       aria-label={copied ? "Copied" : "Copy table"}
       data-testid="table-copy"
-      className="press-bounce relative flex h-8 items-center gap-1.5 rounded-md px-2 text-meta outline-none after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
+      className="press-bounce relative -mr-2 flex size-8 items-center justify-center rounded-full outline-none after:absolute after:-inset-1.5 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
     >
-      {copied ? <CheckIcon aria-hidden className="size-4 text-success" /> : <CopyIcon aria-hidden className="size-4" />}
-      {copied ? "Copied" : "Copy"}
+      {copied ? <CheckIcon aria-hidden className="size-4 text-success" /> : <CopyIcon aria-hidden className="size-4" strokeWidth={1.75} />}
     </button>
   );
 }
@@ -294,17 +293,17 @@ function TableWrapper({ children, node, charts = false, ...rest }: {
   const [chosen, setChosen] = React.useState<"chart" | "table" | null>(null);
   const view = chart ? chosen ?? (chart.complete ? "chart" : "table") : "table";
   return (
-    <div className="my-3 w-full min-w-0 max-w-full overflow-hidden rounded-[var(--radius-lg)] border border-hairline bg-surface-1">
-      <div className={cn("flex items-center justify-between border-b border-hairline px-3 text-meta text-muted-foreground", chart ? "h-12" : "h-9")}>
+    <div className="my-3 w-full min-w-0 max-w-full">
+      <div className={cn("flex items-center justify-end text-meta text-tertiary", chart ? "h-11 justify-between" : "h-8")}>
         {chart ? (
-          <Segmented aria-label="Show as" testId="table-view" size="compact" options={TABLE_VIEWS} value={view} onChange={setChosen} className="-ml-1.5 w-36" />
-        ) : <span>Table</span>}
+          <Segmented aria-label="Show as" testId="table-view" size="compact" options={TABLE_VIEWS} value={view} onChange={setChosen} className="w-36" />
+        ) : null}
         <TableCopy scroller={scroller} disabled={streaming} />
       </div>
       {chart && view === "chart" ? <TableChart chart={chart} /> : null}
-      <div ref={scroller} hidden={view === "chart"} role="region" aria-label="Table" tabIndex={0} className="markdown-table-scroll edge-fade-x w-full min-w-0 max-w-full overflow-x-auto [scrollbar-width:thin] touch-auto [overscroll-behavior-x:contain] focus-visible:outline-2 focus-visible:outline-ring">
+      <div ref={scroller} hidden={view === "chart"} role="region" aria-label="Table" tabIndex={0} className="markdown-table-scroll w-full min-w-0 max-w-full overflow-x-auto [scrollbar-width:thin] touch-auto [overscroll-behavior-x:contain] focus-visible:outline-2 focus-visible:outline-ring">
         <table
-          className="w-max min-w-full border-collapse text-ui"
+          className="w-max min-w-full border-collapse text-ui [&_:is(td,th):first-child]:!pl-0 [&_:is(td,th):last-child]:!pr-0 [&_th]:!font-medium [&_th]:!text-meta [&_th]:!text-tertiary [&_thead]:!bg-transparent"
           {...(rest as Record<string, unknown>)}
         >
           {processChildren(children) as React.ReactNode}

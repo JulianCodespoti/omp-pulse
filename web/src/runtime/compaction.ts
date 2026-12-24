@@ -71,7 +71,7 @@ export class CompactionOperation {
     if (this.explicit) {
       if (phase?.kind === "uncertain" && Date.now() - phase.startedAt >= CONFIRMATION_WINDOW_MS &&
         (state.isCompacting === false || state.source === "file")) {
-        this.publish({ phase: { kind: "refused", path: this.path, text: "Couldn’t confirm whether compaction finished. Check the conversation before trying again." }, state });
+        this.publish({ phase: { kind: "refused", path: this.path, text: "Couldn’t confirm whether compaction finished. Check the chat before trying again." }, state });
       }
       return;
     }
@@ -117,7 +117,7 @@ export class CompactionOperation {
     }
   }
   run = (before: number | null, choice: CompactionChoice = { style: "auto", focus: "" }, baseline?: SessionState, journal?: { keys: ReadonlySet<string>; clockShift: number }): Promise<CompactOutcome> => {
-    if (!this.path || !this.authorized()) return Promise.resolve({ kind: "failed", path: this.path, error: new Error("The session changed before compaction started.") });
+    if (!this.path || !this.authorized()) return Promise.resolve({ kind: "failed", path: this.path, error: new Error("The chat changed before compaction started.") });
     if (this.request) return this.request;
     if (this.snapshot.phase?.kind === "uncertain") return Promise.resolve(this.snapshot.phase);
     const generation = ++this.generation;

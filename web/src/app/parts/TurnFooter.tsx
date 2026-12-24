@@ -1,6 +1,6 @@
 "use client";
 
-import { GaugeIcon, RotateCcwIcon, SparklesIcon, SquareIcon, TimerIcon, Volume2Icon } from "lucide-react";
+import { RotateCcwIcon, SquareIcon, Volume2Icon } from "lucide-react";
 import { useEffect, useRef, useState, type JSX, type ReactNode } from "react";
 
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -24,7 +24,7 @@ import { spokenDuration, useNow } from "./duration";
 // a polymorphic trigger with focus-management hooks for every saved reply.
 const footerButton = cn(
   buttonVariants({ variant: "ghost", size: "icon-sm" }),
-  "text-muted-foreground transition-transform duration-[var(--dur-fast)] active:scale-[0.92] motion-reduce:transition-none",
+  "text-tertiary transition-transform duration-[var(--dur-fast)] active:scale-[0.92] motion-reduce:transition-none",
 );
 
 function FooterCopy({ onCopy }: { onCopy: () => unknown }) {
@@ -69,7 +69,7 @@ function FooterSpeak({ text }: { text: string }) {
         else speak(text);
       }}
     >
-      {speaking ? <SquareIcon aria-hidden className="size-4" /> : <Volume2Icon aria-hidden className="size-4" />}
+      {speaking ? <SquareIcon aria-hidden className="size-4" /> : <Volume2Icon aria-hidden className="size-4" strokeWidth={1.75} />}
     </button>
   );
 }
@@ -170,7 +170,7 @@ export function TurnFooter({
             {action.label}
           </button>
         ) : null}
-        {elapsed ? <Metric icon={TimerIcon} value={elapsed} label="Elapsed" live className="shrink-0" testId="turn-elapsed" /> : null}
+        {elapsed ? <Metric value={elapsed} label="Elapsed" live className="shrink-0" testId="turn-elapsed" /> : null}
       </div>
     );
   }
@@ -187,9 +187,9 @@ export function TurnFooter({
       ) : null}
       {/* Compact keeps Copy and ⋯: the menu is the reliable way into a reply's actions. */}
       {!compact && (duration || tokensPerSecond) ? (
-        <MetricRow className="min-w-0 pl-2 pr-1 font-mono text-[11.5px] tabular-nums text-tertiary">
-          {duration ? <Metric icon={TimerIcon} value={duration} label="Duration" testId="turn-duration" /> : null}
-          {tokensPerSecond ? <Metric icon={GaugeIcon} value={formatTokenRate(tokensPerSecond)} label="Speed" testId="turn-speed" /> : null}
+        <MetricRow className="min-w-0 pl-2 pr-1">
+          {duration ? <Metric value={duration} label="Duration" testId="turn-duration" /> : null}
+          {tokensPerSecond ? <Metric value={formatTokenRate(tokensPerSecond)} label="Speed" testId="turn-speed" /> : null}
         </MetricRow>
       ) : null}
       {onCopy ? <FooterCopy onCopy={onCopy} /> : null}
@@ -206,16 +206,16 @@ export function TurnFooter({
                 size="icon-sm"
                 aria-label="Try again"
                 data-testid="turn-try-again"
-                className="text-muted-foreground"
+                className="text-tertiary"
               />
             }
           >
-            <RotateCcwIcon aria-hidden className="size-4" />
+            <RotateCcwIcon aria-hidden className="size-4" strokeWidth={1.75} />
           </DropdownMenuTrigger>
           <DropdownMenuContent side="top" align="start" sideOffset={8} data-testid="turn-try-again-menu">
-            <DropdownMenuChoice data-testid="turn-try-again-same" icon={<RotateCcwIcon className="size-5" />} title="Try again" onClick={onTryAgain} />
+            <DropdownMenuChoice data-testid="turn-try-again-same" title="Try again" onClick={onTryAgain} />
             {onTryAnotherModel ? (
-              <DropdownMenuChoice data-testid="turn-try-again-model" icon={<SparklesIcon className="size-5" />} title="Try with another model…" onClick={onTryAnotherModel} />
+              <DropdownMenuChoice data-testid="turn-try-again-model" title="Another model" onClick={onTryAnotherModel} />
             ) : null}
           </DropdownMenuContent>
         </DropdownMenu>

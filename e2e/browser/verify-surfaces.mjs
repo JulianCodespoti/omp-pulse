@@ -199,7 +199,7 @@ try {
 
   // Files and the timeline are pages of the chat's pinned tab row (Files, and
   // Tasks: the todo list, then one row per turn), NOT behind slash commands or
-  // the header's "Session actions" sheet. /files is not a command at all and
+  // the header's "Chat actions" sheet. /files is not a command at all and
   // /tree is not in the daemon's list, so reaching for the palette tested a
   // path that does not exist and reported the surfaces as broken.
   const press = selector => page.locator(selector).setTimeout(10000).click();

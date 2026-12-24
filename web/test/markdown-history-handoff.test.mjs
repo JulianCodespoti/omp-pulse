@@ -118,7 +118,7 @@ test('final source changes, tool results and errors survive eager history handof
  const notice = f.d.querySelector('[data-history] [data-testid="turn-error"]');
  assert.ok(notice, 'provider failure survives handoff as the turn-error notice');
  assert.equal(notice.getAttribute('role'), 'alert');
- assert.ok(notice.textContent.includes("Couldn't get a reply"));
+ assert.ok(notice.textContent.includes("Couldn’t get a reply"));
  assert.ok(notice.textContent.includes('Synthetic provider failure'));
  const result = f.store.getState().messages[0];
  assert.equal(result.text, finalText);

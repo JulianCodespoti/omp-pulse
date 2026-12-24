@@ -8,14 +8,13 @@ import { cn } from "@/lib/utils";
 
 type PillTone = "info" | "success" | "warn" | "error";
 
-// The tone lives in the chip, never in the pill: a solid red or amber slab
-// shouted over the transcript for what is usually a transient hiccup. The
-// chip is the status colour at about 15% with the glyph in full colour.
-const TONE: Record<PillTone, { Icon: LucideIcon; chip: string }> = {
-  info: { Icon: InfoIcon, chip: "bg-foreground/10 text-muted-foreground" },
-  success: { Icon: CircleCheckIcon, chip: "bg-success/15 text-success" },
-  warn: { Icon: TriangleAlertIcon, chip: "bg-warning/15 text-warning" },
-  error: { Icon: CircleAlertIcon, chip: "bg-danger/15 text-danger" },
+// The tone lives in the glyph, never in the pill: a solid red or amber slab
+// shouted over the transcript for what is usually a transient hiccup.
+const TONE: Record<PillTone, { Icon: LucideIcon; ink: string }> = {
+  info: { Icon: InfoIcon, ink: "text-muted-foreground" },
+  success: { Icon: CircleCheckIcon, ink: "text-success" },
+  warn: { Icon: TriangleAlertIcon, ink: "text-warning" },
+  error: { Icon: CircleAlertIcon, ink: "text-danger" },
 };
 
 const FOCUS = "focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none";
@@ -42,7 +41,7 @@ function DrainLine({ startedAt, durationMs }: { startedAt: number; durationMs: n
 
 /**
  * The one floating notice: toasts, the banner and the chat's connection
- * indicator all render it. Anatomy, left to right: a 28px tone chip, the text
+ * indicator all render it. Anatomy, left to right: the tone glyph, the text
  * (optional title line, body clamped at two lines), an optional action and an
  * optional dismiss. Fully opaque: a translucent blur let the transcript show
  * through the text.
@@ -82,7 +81,7 @@ export function NoticePill({
   /** Extra data-* attributes on the pill, for tests and styling hooks. */
   data?: Record<`data-${string}`, string>;
 }): JSX.Element {
-  const { Icon: ToneGlyph, chip } = TONE[tone];
+  const { Icon: ToneGlyph, ink } = TONE[tone];
   const Glyph = icon === undefined ? ToneGlyph : icon;
   const bodyRef = useRef<HTMLDivElement>(null);
   const [clamped, setClamped] = useState(false);
@@ -116,14 +115,14 @@ export function NoticePill({
       {...data}
       onClick={tap}
       className={cn(
-        "relative flex min-h-12 w-fit max-w-[min(100%,calc(100vw-2rem))] min-w-0 items-center gap-3 overflow-hidden rounded-xl glass-toast py-2 pl-2.5 text-foreground",
-        action || onDismiss ? "pr-2" : "pr-3",
+        "relative flex min-h-12 w-fit max-w-[min(100%,calc(100vw-2rem))] min-w-0 items-center gap-3 overflow-hidden rounded-xl glass-toast py-2 pl-4 text-foreground",
+        action || onDismiss ? "pr-2" : "pr-4",
         interactive && "cursor-pointer",
         className,
       )}
     >
-      <span aria-hidden className={cn("flex size-7 shrink-0 items-center justify-center rounded-full", chip)}>
-        {Glyph === "spinner" ? <Spinner size={16} label={null} /> : <Glyph className="size-4" />}
+      <span aria-hidden className={cn("flex size-[18px] shrink-0 items-center justify-center", ink)}>
+        {Glyph === "spinner" ? <Spinner size={16} label={null} /> : <Glyph className="size-[18px]" strokeWidth={1.75} />}
       </span>
       <div className="min-w-0 flex-1">
         {title ? <div className="truncate text-ui font-medium text-foreground">{title}</div> : null}
@@ -154,7 +153,7 @@ export function NoticePill({
           <button
             type="button"
             data-testid={action.testId}
-            className={cn("-my-2 flex min-h-11 max-w-[50%] shrink-0 items-center gap-2 rounded-full px-3 text-ui font-medium text-primary-text active:bg-surface-3", FOCUS)}
+            className={cn("-my-2 flex min-h-11 max-w-[50%] shrink-0 items-center gap-2 rounded-full px-3 text-meta font-medium text-primary-text active:bg-surface-3", FOCUS)}
             onClick={(event) => { event.stopPropagation(); action.onClick(); }}
           >
             {action.icon ? <action.icon aria-hidden className="size-4 shrink-0" /> : null}

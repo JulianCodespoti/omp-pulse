@@ -1,4 +1,4 @@
-import { BoxIcon, ChevronRightIcon, FileIcon, FileTextIcon, FilmIcon, GlobeIcon, ImageIcon, SheetIcon, type LucideIcon } from "lucide-react";
+import { BoxIcon, FileIcon, FileTextIcon, FilmIcon, GlobeIcon, ImageIcon, SheetIcon, type LucideIcon } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { usePageOpener } from "@/app/parts/SessionResources";
@@ -91,7 +91,7 @@ export const MadeFiles = memo(function MadeFiles({ session, reply, turn, waiting
   return (
     <>
       {files.length ? (
-        <div className="overflow-hidden rounded-[var(--radius-lg)] border border-hairline bg-surface-1" data-testid="made-files" aria-label="Files from this reply" role="group">
+        <div className="divide-y divide-hairline" data-testid="made-files" aria-label="Files from this reply" role="group">
           {shown.map((file) => {
             const page = file.kind === "page" && openPage ? pageLinkFromHref(file.path) : null;
             return (
@@ -101,22 +101,21 @@ export const MadeFiles = memo(function MadeFiles({ session, reply, turn, waiting
                 data-testid="made-file"
                 aria-label={`Open ${file.name}`}
                 onClick={() => (page && openPage ? openPage(page) : onOpen(file.path))}
-                className="flex min-h-14 w-full min-w-0 items-center gap-3 border-b border-hairline px-3 py-2 text-left outline-none transition-colors duration-[var(--dur-fast)] last:border-b-0 active:bg-surface-2 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                className="flex min-h-14 w-full min-w-0 items-center gap-3 py-2 text-left outline-none transition-colors duration-[var(--dur-fast)] active:bg-surface-2 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
               >
                 <FileTile session={session} file={file} />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-ui text-foreground">{file.name}</span>
-                  <span className="block truncate text-meta text-muted-foreground tabular-nums">
-                    {[...(file.guess ? ["Changed while a command ran"] : [fileExtension(file.name).toUpperCase(), formatBytes(file.size)]), file.folder].filter(Boolean).join(" · ")}
+                  <span className="block truncate text-meta text-tertiary tabular-nums">
+                    {[...(file.guess ? ["Changed by a command"] : [fileExtension(file.name).toUpperCase(), formatBytes(file.size)]), file.folder].filter(Boolean).join(" · ")}
                   </span>
                 </span>
-                <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-tertiary" />
               </button>
             );
           })}
           {more ? (
             <button type="button" onClick={() => setAll(true)} data-testid="made-files-all"
-              className="min-h-14 w-full px-3 text-left text-meta font-medium text-primary-text outline-none active:bg-surface-2 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+              className="min-h-14 w-full text-left text-meta font-medium text-primary-text outline-none active:bg-surface-2 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
               Show {shown.length ? "all " : ""}{files.length} files
             </button>
           ) : null}
@@ -124,9 +123,9 @@ export const MadeFiles = memo(function MadeFiles({ session, reply, turn, waiting
       ) : null}
       {spare > 0 ? (
         // Rows like the ones above, so that they are as high at every text size.
-        <div aria-hidden data-testid="made-files-place" className={cn("invisible", !files.length && "border")}>
+        <div aria-hidden data-testid="made-files-place" className="invisible divide-y">
           {Array.from({ length: spare }, (_, row) => (
-            <div key={row} className="flex min-h-14 flex-col justify-center border-b px-3 py-2 last:border-b-0">
+            <div key={row} className="flex min-h-14 flex-col justify-center py-2">
               <span className="text-ui">&nbsp;</span>
               <span className="text-meta">&nbsp;</span>
             </div>
@@ -166,8 +165,8 @@ function FileTile({ session, file }: { session: string; file: MadeFile }) {
   }, [pictured, session, file.path]);
   const Icon = ICONS[file.kind] ?? FileIcon;
   return (
-    <span ref={tile} className={cn("flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-md bg-surface-3/70 text-muted-foreground", url && "bg-surface-2")}>
-      {url ? <img src={url} alt="" decoding="async" onError={() => setUrl(null)} className="size-full object-cover" /> : <Icon aria-hidden className="size-5" strokeWidth={1.5} />}
+    <span ref={tile} className={cn("flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-md bg-surface-2 text-muted-foreground")}>
+      {url ? <img src={url} alt="" decoding="async" onError={() => setUrl(null)} className="size-full object-cover" /> : <Icon aria-hidden className="size-5" strokeWidth={1.75} />}
     </span>
   );
 }

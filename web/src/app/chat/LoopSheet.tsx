@@ -2,12 +2,13 @@
 
 import { useEffect, useState } from "react";
 import type { JSX } from "react";
-import { PauseIcon, XIcon } from "lucide-react";
+import { PauseIcon, RepeatIcon, XIcon } from "lucide-react";
 
 import { useStoreValue } from "@/app/store-hooks";
 import { LOOP_STATE_LABEL, loopLimitLabel } from "@/runtime/loop-state";
 import type { OmpStoreApi } from "@/runtime/omp-store";
 
+import { EmptyState } from "../ui/EmptyState";
 import { Row, RowGroup } from "../ui/Row";
 import { BottomSheet } from "../ui/Sheet";
 import { ErrorNotice } from "../ui/ErrorNotice";
@@ -41,24 +42,22 @@ export function LoopSheet({ open, onOpenChange, store, onPause, onEnd }: {
         {loop ? (
           <>
             <div className="flex flex-col gap-1">
-              <p className="text-body font-medium text-foreground">{LOOP_STATE_LABEL[loop.state]}{limit ? ` · ${limit}` : ""}</p>
+              <p className="text-ui text-foreground">{LOOP_STATE_LABEL[loop.state]}{limit ? ` · ${limit}` : ""}</p>
               {loop.condition ? (
-                <p className="text-meta text-muted-foreground [overflow-wrap:anywhere]">
-                  Repeats {loop.condition.until ? "until" : "while"} <code className="font-mono">{loop.condition.command}</code> succeeds.
+                <p className="text-meta text-tertiary [overflow-wrap:anywhere]">
+                  {loop.condition.until ? "Until" : "While"} <code className="font-mono">{loop.condition.command}</code> succeeds
                 </p>
               ) : null}
-              <p className="text-meta text-muted-foreground">
-                {loop.state === "running" ? "omp sends the same message again after each reply." : "Your next message becomes the one that repeats."}
-              </p>
+              {loop.state === "running" ? null : <p className="text-meta text-tertiary">Your next message is the one that repeats</p>}
             </div>
-            <RowGroup inset="sheet">
+            <RowGroup>
               {loop.state === "running" ? (
-                <Row leading={<PauseIcon aria-hidden />} title="Pause" subtitle="Stops the current turn too" disabled={busy} testId="loop-pause" onClick={() => void run(onPause)} />
+                <Row leading={<PauseIcon aria-hidden />} title="Pause" disabled={busy} testId="loop-pause" onClick={() => void run(onPause)} />
               ) : null}
-              <Row leading={<XIcon aria-hidden />} title="End loop" subtitle={loop.state === "running" ? "The current turn finishes" : undefined} disabled={busy} testId="loop-end" onClick={() => void run(onEnd)} />
+              <Row leading={<XIcon aria-hidden />} title="End loop" disabled={busy} testId="loop-end" onClick={() => void run(onEnd)} />
             </RowGroup>
           </>
-        ) : <p className="text-body text-muted-foreground">No loop is running.</p>}
+        ) : <EmptyState icon={<RepeatIcon />} title="No loop" />}
         {error ? <ErrorNotice message={error} /> : null}
       </div>
     </BottomSheet>

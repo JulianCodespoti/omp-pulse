@@ -53,7 +53,7 @@ export function CloseOnLaptopDialog({
       const result = await new DaemonApi(readPairingToken()).closeOnLaptop(sessionPath);
       if (!current()) return;
       if (!result.ok) {
-        setError(humanizeDaemonError(result.error ?? "Your computer couldn\u2019t confirm this session is idle, so nothing was closed."));
+        setError(humanizeDaemonError(result.error ?? "This chat may be busy, so it stayed open"));
         return;
       }
       showToast("Closed on your computer", "success");
@@ -75,15 +75,15 @@ export function CloseOnLaptopDialog({
         onOpenChange(next);
       }}
       title="Close on your computer?"
-      description="Only this idle session exits; its conversation stays saved, and your computer refuses if the session is busy."
-      confirmLabel="Close on computer"
+      description="The chat stays saved."
+      confirmLabel="Close"
       onConfirm={() => void confirmClose()}
       busy={closing}
       busyLabel="Closing…"
     >
       <div className="flex min-w-0 flex-col gap-0.5">
         <p className="truncate text-ui text-foreground">{title}</p>
-        {project ? <p className="truncate text-meta text-muted-foreground">{project}</p> : null}
+        {project ? <p className="truncate text-meta text-tertiary">{project}</p> : null}
       </div>
       {error ? <Notice tone="danger">{error}</Notice> : null}
     </ConfirmSheet>

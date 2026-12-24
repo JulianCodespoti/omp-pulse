@@ -33,7 +33,7 @@ export function PluginBody({ slot, pluginId, active }: { slot: "page" | "workspa
   if (view) return <PluginNodeView node={view.view} onAction={(action, item) => onAction(pluginId, action, item)} />;
   if (haltedAfterCrash) return <PluginsHaltedNotice />;
   return (
-    <RowGroup inset>
+    <RowGroup>
       <RowSkeleton />
       <RowSkeleton />
     </RowGroup>

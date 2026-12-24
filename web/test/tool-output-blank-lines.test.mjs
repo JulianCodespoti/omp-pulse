@@ -79,7 +79,8 @@ async function fixture(t, kind, output, { state = "ok" } = {}) {
   };
   return {
     w, act, writes, frames, click, button, chunks, lines, tick,
-    expand: () => click(button("Show all")),
+    showAll: () => button("Show less") ? undefined : w.document.querySelector('[data-testid="show-all"]') ?? undefined,
+    expand() { return click(this.showAll()); },
     less: () => click(button("Show less")),
     copy: () => click(copyButton()),
     async settle() {
@@ -134,7 +135,7 @@ for (const kind of ["bash", "file"]) {
         assertLines(expanded, output);
         await f.less();
         assert.deepEqual(f.lines(), clamped, "Show less restores the original clamp");
-        assert.ok(f.button("Show all"));
+        assert.ok(f.showAll());
       });
     }
   }
@@ -187,7 +188,7 @@ for (const kind of ["bash", "file"]) {
       test(`${kind} ${state}: ${name} output has no invented lines or copy action`, async t => {
         const f = await fixture(t, kind, output, { state });
         assert.deepEqual(f.lines(), []);
-        assert.equal(f.button("Show all") === undefined, true);
+        assert.equal(f.showAll() === undefined, true);
         assert.equal(f.w.document.querySelector('button[aria-label="Copy output"], button[aria-label="Copy error"]') === null, true);
         // A command keeps its own head and Copy; a file read with nothing returned shows no block.
         assert.equal(f.w.document.querySelector('button[aria-label="Copy command"]') !== null, kind === "bash");

@@ -1,4 +1,4 @@
-import { ChevronDownIcon, ChevronRightIcon, CircleAlertIcon, XIcon } from "lucide-react";
+import { ChevronDownIcon, XIcon } from "lucide-react";
 import { memo, useMemo, useState, type JSX } from "react";
 
 import { cn } from "@/lib/utils";
@@ -9,7 +9,7 @@ import { runningAgentsText } from "../session-format";
 import { useStoreValue } from "../store-hooks";
 import { useRunningAgents } from "./session-tracking";
 import { BottomSheet } from "../ui/Sheet";
-import { StatusRing } from "../ui/Status";
+import { StatusDot, StatusRing } from "../ui/Status";
 
 export interface ComposerSubagentTarget {
   id: string;
@@ -69,11 +69,10 @@ export const ActiveAgentsPill = memo(function ActiveAgentsPill({
           data-state={needsYou ? "needs-you" : "running"}
           aria-label={`${needsYou && runningLabel ? `${runningLabel}, ` : ""}${label}. Open agents`}
           onClick={onOpenAgents}
-          className={cn(action, needsYou ? "text-warning" : "text-muted-foreground")}
+          className={cn(action, needsYou ? "text-foreground" : "text-muted-foreground")}
         >
-          {needsYou ? <CircleAlertIcon aria-hidden className="size-4 shrink-0" /> : <StatusRing />}
+          {needsYou ? <StatusDot tone="warning" size={8} /> : <StatusRing />}
           <span className="truncate tabular-nums">{label}</span>
-          <ChevronRightIcon aria-hidden className="size-3.5 shrink-0" />
         </button>
       ) : null}
       {targetAgent || steerable.length ? (
@@ -104,9 +103,9 @@ export const ActiveAgentsPill = memo(function ActiveAgentsPill({
               className="flex min-h-12 w-full flex-col justify-center gap-0.5 rounded-lg py-2.5 text-left text-ui [overflow-wrap:anywhere] active:bg-surface-3 focus-visible:ring-2 focus-visible:ring-ring"
             >
               <span>{agent.name}</span>
-              {agent.name !== agent.id ? <span className="text-meta text-muted-foreground">{agent.id}</span> : null}
+              {agent.name !== agent.id ? <span className="text-meta text-tertiary">{agent.id}</span> : null}
             </button>
-          )) : <p className="py-3 text-ui text-muted-foreground">No running agents to message.</p>}
+          )) : <p className="py-3 text-center text-ui text-tertiary">No agents running</p>}
         </BottomSheet>
       ) : null}
     </div>

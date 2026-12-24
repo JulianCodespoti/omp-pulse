@@ -196,7 +196,7 @@ export function restoreSavedDraft(sessionPath: string, payload: string, namespac
   const offset = payload ? payload.length + (saved.text ? 2 : 0) : 0;
   if (!writeDraft(sessionPath, recoveredDraftText(payload, saved.text), namespace, [recoveryId],
     [...references, ...saved.references.map(reference => ({ ...reference, start: reference.start + offset, end: reference.end + offset }))]))
-    throw new Error("Could not save the recovered text. Keep this conversation open and try again.");
+    throw new Error("Could not save the recovered text. Keep this chat open and try again.");
 }
 export function removedDraftImages(sessionPath: string, namespace: string): string[] {
   return readTextDraft(sessionPath, namespace, true).removedImages;
@@ -458,7 +458,7 @@ export function useDraft(sessionPath: string | null) {
 
   const restoreText = useCallback((payload: string, recoveryId: string, current: string, references: readonly DraftImageReference[] = []) => {
     const state = stateRef.current;
-    if (!state.path) throw new Error("Open the conversation to restore this message.");
+    if (!state.path) throw new Error("Open the chat to restore this message.");
     let saved: SavedTextDraft;
     try { saved = readTextDraft(state.path, namespace); }
     catch { saved = { format: "omp-recovered-draft-v1", text: "", recoveries: [], references: [], removedImages: [] }; }

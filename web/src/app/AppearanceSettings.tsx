@@ -1,5 +1,5 @@
-import { useState, type JSX, type ReactNode } from "react";
-import { ArrowUpIcon, CheckIcon, ChevronRightIcon, RotateCcwIcon } from "lucide-react";
+import { useState, type JSX } from "react";
+import { ArrowUpIcon, ChevronRightIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 
@@ -84,7 +84,7 @@ export function AppearanceSettings(): JSX.Element {
     );
   };
   const slide = <K extends keyof Appearance>(key: K, label: string, options: readonly Choice<Appearance[K] & string>[]) => (
-    <div className="px-4 py-3.5">
+    <div className="px-4 py-3">
       <DetentSlider
         label={label}
         ariaLabel={label}
@@ -105,7 +105,7 @@ export function AppearanceSettings(): JSX.Element {
     />
   );
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-8">
       <div className="sticky top-0 z-10 -mx-4 -mt-2 flex flex-col gap-3 bg-background px-4 pb-3 pt-2">
         <AppearancePreview appearance={appearance} />
         <Segmented aria-label="Appearance section" testId="appearance-tabs" options={TABS} value={tab} onChange={setTab} />
@@ -113,8 +113,17 @@ export function AppearanceSettings(): JSX.Element {
 
       {tab === "look" ? (
         <>
-          <PresetPicker appearance={appearance} />
-          <RowGroup title="Colour" inset>
+          <RowGroup title="Colour">
+            {/* Named for the one that is exactly current; any other mix is the reader's own. */}
+            <ChoiceRow
+              title="Preset"
+              testId="appearance-presets"
+              optionTestIdPrefix="appearance-presets"
+              options={PRESETS}
+              value={matchingPreset(appearance)}
+              placeholder="Custom"
+              onChange={(value) => { const preset = PRESETS.find((entry) => entry.value === value); if (preset) setAppearance(preset.patch); }}
+            />
             <FieldRow label="Accent">
               <AccentPicker value={appearance.accent} hue={appearance.accentHue} onChange={(accent) => setAppearance({ accent })} />
             </FieldRow>
@@ -127,7 +136,7 @@ export function AppearanceSettings(): JSX.Element {
             {choose("contrast", "Contrast", CONTRASTS)}
             {toggle("colourMarkdown", "Coloured markdown")}
           </RowGroup>
-          <RowGroup title="Shape" inset>
+          <RowGroup title="Shape">
             {slide("corners", "Corners", CORNERS)}
             {choose("messageStyle", "Message style", MESSAGE_STYLES)}
             {choose("userBubble", "Your messages", USER_BUBBLES)}
@@ -136,7 +145,7 @@ export function AppearanceSettings(): JSX.Element {
       ) : null}
 
       {tab === "text" ? (
-        <RowGroup title="Text" inset>
+        <RowGroup>
           {slide("textSize", "Text size", TEXT_SIZES)}
           {choose("font", "Font", FONTS)}
           {slide("lineSpacing", "Line spacing", LINE_SPACING)}
@@ -147,7 +156,7 @@ export function AppearanceSettings(): JSX.Element {
       ) : null}
 
       {tab === "chat" ? (
-        <RowGroup title="Conversation" inset>
+        <RowGroup>
           {choose("streaming", "Streaming", STREAMING)}
           {choose("autoScroll", "Auto-scroll", AUTO_SCROLL)}
           {toggle("foldWork", "Fold work")}
@@ -159,24 +168,23 @@ export function AppearanceSettings(): JSX.Element {
 
       {tab === "controls" ? (
         <>
-          <RowGroup title="Composer" inset>
+          <RowGroup title="Composer">
             {choose("enterKey", "Enter key", ENTER_KEY)}
           </RowGroup>
-          <RowGroup title="Sessions" inset>
+          <RowGroup title="Chats">
             {choose("sessionTime", "Last active", SESSION_TIME)}
-            {toggle("sessionLine", "Status line", "What a chat asks, does or found, under its title")}
+            {toggle("sessionLine", "Status line")}
           </RowGroup>
-          <RowGroup title="Motion & feel" inset>
+          <RowGroup title="Motion">
             {choose("motion", "Reduce motion", MOTION)}
             {toggle("haptics", "Haptics")}
           </RowGroup>
         </>
       ) : null}
 
-      <RowGroup inset>
+      <RowGroup>
         <Row
-          leading={<RotateCcwIcon />}
-          title="Reset everything to defaults"
+          title="Reset appearance"
           disabled={isDefault}
           onClick={() => setConfirmReset(true)}
           testId="appearance-reset"
@@ -186,7 +194,7 @@ export function AppearanceSettings(): JSX.Element {
         open={confirmReset}
         onOpenChange={setConfirmReset}
         title="Reset appearance?"
-        description="Every choice on this page goes back to its default. Your conversations are untouched."
+        description="Every choice on this page goes back to its default."
         confirmLabel="Reset"
         onConfirm={() => {
           resetAppearance();
@@ -195,38 +203,6 @@ export function AppearanceSettings(): JSX.Element {
         testId="appearance-reset-confirm"
       />
     </div>
-  );
-}
-
-/** Presets set the look in one tap; the tick follows whichever one is exactly current. */
-function PresetPicker({ appearance }: { appearance: Appearance }): JSX.Element {
-  const current = matchingPreset(appearance);
-  return (
-    <RowGroup title="Presets" inset>
-      <div role="radiogroup" aria-label="Preset" data-testid="appearance-presets" className="grid grid-cols-2 gap-2 p-3">
-        {PRESETS.map((preset) => {
-          const checked = preset.value === current;
-          return (
-            <button
-              key={preset.value}
-              type="button"
-              role="radio"
-              aria-checked={checked}
-              data-value={preset.value}
-              onClick={() => setAppearance(preset.patch)}
-              className={cn(
-                "pressable flex min-h-12 items-center justify-between gap-2 rounded-lg bg-surface-2/65 px-3.5 py-2 text-left text-ui outline-none transition-[background-color,box-shadow] duration-[var(--dur-fast)] [-webkit-tap-highlight-color:transparent]",
-                "focus-visible:ring-2 focus-visible:ring-ring",
-                checked ? "bg-surface-2 font-medium ring-1.5 ring-foreground/85" : "ring-1 ring-border-subtle",
-              )}
-            >
-              <span className="min-w-0 truncate">{preset.label}</span>
-              {checked ? <CheckIcon aria-hidden className="size-4 shrink-0 text-primary-text" /> : null}
-            </button>
-          );
-        })}
-      </div>
-    </RowGroup>
   );
 }
 
@@ -281,7 +257,7 @@ function AccentPicker({ value, hue, onChange }: { value: Accent; hue: number; on
             className={cn(
               "flex size-11 items-center justify-center rounded-full outline-none [-webkit-tap-highlight-color:transparent]",
               "focus-visible:ring-2 focus-visible:ring-ring",
-              checked ? "ring-2 ring-foreground" : "ring-1 ring-hairline",
+              checked && "ring-2 ring-foreground",
             )}
           >
             <span aria-hidden className="size-8 rounded-full" style={{ background: accent.value === "custom" && value === "custom" ? customAccentTokens(hue).primary : SWATCH[accent.value] }} />
@@ -303,14 +279,14 @@ function AppearancePreview({ appearance }: { appearance: Appearance }): JSX.Elem
     // Pinned (by its parent) so each change shows while its control is on
     // screen; capped so Larger text cannot crowd out the controls it previews.
     <div aria-hidden data-testid="appearance-preview">
-      <div className="flex max-h-[40vh] flex-col overflow-hidden rounded-lg bg-background p-4 ring-1 ring-hairline" style={gap}>
+      <div className="flex max-h-[40vh] flex-col overflow-hidden bg-background pb-2" style={gap}>
         <p className={cn("ml-auto max-w-[85%] px-4 py-2.5 text-body", bubbles ? "rounded-[calc(1.125rem*var(--radius-scale,1))] rounded-br-md bg-user-bubble" : "rounded-xl bg-user-bubble")}>Can you check the failing test?</p>
         {bubbles ? (
-          <span className="-mb-2 pl-8 text-meta text-muted-foreground">omp · Opus 4.5</span>
+          <span className="-mb-2 pl-8 text-meta text-tertiary">omp · Opus 4.5</span>
         ) : null}
         <div className={cn("flex flex-col", bubbles && AGENT_THREAD)} style={gap}>
         {appearance.thinking === "hidden" ? null : (
-          <div className="flex flex-col gap-1 text-meta text-muted-foreground">
+          <div className="flex flex-col gap-1 text-meta text-tertiary">
             <span className="flex items-center gap-1">
               Thought for 12s
               <ChevronRightIcon className={cn("size-3.5", appearance.thinking === "latest" && "rotate-90")} />
@@ -321,7 +297,7 @@ function AppearancePreview({ appearance }: { appearance: Appearance }): JSX.Elem
           </div>
         )}
         {appearance.foldWork ? (
-          <span className="flex items-center gap-1 text-meta text-muted-foreground">
+          <span className="flex items-center gap-1 text-meta text-tertiary">
             Worked for 12s · Read 1 file, ran 1 command
             <ChevronRightIcon className="size-3.5" />
           </span>
@@ -347,10 +323,10 @@ function AppearancePreview({ appearance }: { appearance: Appearance }): JSX.Elem
         </p>
         )}
         {appearance.turnFooter === "full" ? (
-          <span className="-mt-1 text-meta text-muted-foreground">Worked for 12s · 48 tok/s</span>
+          <span className="-mt-1 text-meta text-tertiary">Worked for 12s · 48 tok/s</span>
         ) : null}
         <div className="flex items-center gap-2 rounded-full bg-surface-2 py-1 pl-4 pr-1">
-          <span className="min-w-0 flex-1 text-meta text-muted-foreground">Message</span>
+          <span className="min-w-0 flex-1 text-meta text-tertiary">Message</span>
           <span className="flex size-7 items-center justify-center rounded-full bg-primary text-primary-foreground">
             <ArrowUpIcon className="size-4" />
           </span>

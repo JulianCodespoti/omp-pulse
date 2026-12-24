@@ -50,7 +50,7 @@ test('close/reopen keeps draft and in-flight lock instead of dispatching again',
  const initial=session(),f=await fixture(t,initial);await f.type('Keep my draft');await f.click('answer-send-button');
  await f.act(async()=>f.mounted.render(initial,false));await f.act(async()=>f.mounted.render(initial,true));
  assert.equal(f.el('answer-text-input').value,'Keep my draft');assert.equal(f.el('answer-send-button').disabled,true);await f.click('answer-send-button');assert.equal(f.requests.length,1);
- await f.act(async()=>f.requests[0].reject(new Error('Network lost')));assert.equal(f.el('answer-text-input').value,'Keep my draft');assert.equal(f.el('answer-send-button').disabled,true);assert.ok(f.el('answer-error').textContent.includes('Delivery is unknown'));
+ await f.act(async()=>f.requests[0].reject(new Error('Network lost')));assert.equal(f.el('answer-text-input').value,'Keep my draft');assert.equal(f.el('answer-send-button').disabled,true);assert.ok(f.el('answer-error').textContent.includes('may have arrived'));
 });
 test('session and question changes isolate drafts and stale completions',async t=>{
  const initial=session(),f=await fixture(t,initial);await f.type('First answer');await f.click('answer-send-button');

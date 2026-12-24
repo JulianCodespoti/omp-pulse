@@ -1,42 +1,17 @@
-import { GaugeIcon, LeafIcon, SparklesIcon, ZapIcon } from "lucide-react";
-import type { JSX, ReactNode } from "react";
+import type { JSX } from "react";
 
-import {
-  PERFORMANCE_MODES,
-  setPerformanceMode,
-  usePerformance,
-  type PerformanceLevel,
-  type PerformanceMode,
-} from "../platform/performance";
+import { PERFORMANCE_MODES, setPerformanceMode, usePerformance, type PerformanceMode } from "../platform/performance";
 import { DetentSlider, type DetentOption } from "./ui/DetentSlider";
 import { RowGroup } from "./ui/Row";
 
-const MODE_ICON: Record<PerformanceMode, ReactNode> = {
-  auto: <SparklesIcon aria-hidden />,
-  saver: <LeafIcon aria-hidden />,
-  balanced: <GaugeIcon aria-hidden />,
-  max: <ZapIcon aria-hidden />,
-};
-
-const LEVEL_LABEL: Record<PerformanceLevel, string> = {
-  saver: "Saver",
-  balanced: "Balanced",
-  max: "Max",
-};
-
-const OPTIONS: readonly DetentOption<PerformanceMode>[] = PERFORMANCE_MODES.map((choice) => ({
-  value: choice.value,
-  label: choice.label,
-  icon: MODE_ICON[choice.value],
-}));
+const OPTIONS: readonly DetentOption<PerformanceMode>[] = PERFORMANCE_MODES;
 
 export function PerformanceSettings(): JSX.Element {
   const state = usePerformance();
-
   return (
-    <div className="flex flex-col gap-6" data-testid="performance-settings">
-      <RowGroup inset>
-        <div className="px-4 py-4">
+    <div className="flex flex-col gap-8" data-testid="performance-settings">
+      <RowGroup>
+        <div className="px-4 py-3">
           <DetentSlider
             label="Mode"
             ariaLabel="Performance"
@@ -44,14 +19,8 @@ export function PerformanceSettings(): JSX.Element {
             options={OPTIONS}
             value={state.mode}
             onChange={setPerformanceMode}
-            headerTrailing={
-              state.mode === "auto" ? (
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-2 px-2.5 py-0.5 text-meta text-muted-foreground">
-                  <span aria-hidden className="size-1.5 rounded-full bg-dot-success" />
-                  {LEVEL_LABEL[state.level]}
-                </span>
-              ) : null
-            }
+            // What Auto settled on for this connection; it is the only choice that does not say.
+            headerTrailing={state.mode === "auto" ? <span className="text-ui text-tertiary">Now {PERFORMANCE_MODES.find((mode) => mode.value === state.level)?.label}</span> : null}
           />
         </div>
       </RowGroup>

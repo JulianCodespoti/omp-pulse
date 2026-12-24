@@ -2,6 +2,7 @@ import { Trash2Icon } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 
 import { useBackLayer } from "@/app/back-layer";
+import { IconAction } from "@/app/ui/IconAction";
 import { Notice } from "@/app/ui/Notice";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -53,7 +54,7 @@ export function CommentEditor({ note: saved = "", placeholder = "What should cha
         aria-label="Comment"
         placeholder={placeholder}
         data-testid="comment-note"
-        className="max-h-32 min-h-16 resize-none bg-background"
+        className="max-h-32 min-h-16 resize-none"
         onChange={(event) => { setNote(event.target.value); setProblem(null); }}
         onKeyDown={(event) => {
           if (event.key === "Escape") {
@@ -69,13 +70,11 @@ export function CommentEditor({ note: saved = "", placeholder = "What should cha
       {problem ? <Notice tone="warning" testId="comment-problem">{problem}</Notice> : null}
       <div className="flex items-center gap-2">
         {onRemove ? (
-          <Button type="button" variant="ghost" size="icon" aria-label="Remove comment" data-testid="comment-remove" disabled={saving} onClick={onRemove}>
-            <Trash2Icon aria-hidden />
-          </Button>
+          <IconAction Icon={Trash2Icon} label="Remove comment" data-testid="comment-remove" disabled={saving} onClick={onRemove} />
         ) : null}
         <Button type="button" variant="ghost" className="ml-auto" data-testid="comment-cancel" disabled={saving} onClick={onCancel}>Cancel</Button>
         <Button type="button" variant="primary" disabled={!ready} aria-busy={saving} data-testid="comment-save" onClick={() => void save()}>
-          {saving ? "Saving…" : onRemove ? "Save" : "Add comment"}
+          {onRemove ? "Save" : "Add"}
         </Button>
       </div>
     </div>

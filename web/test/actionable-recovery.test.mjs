@@ -123,7 +123,7 @@ for(const phone of [false,true]) test(`missing computer protocol opens the compu
  await f.f.act(async()=>f.f.protocolMismatch());
  const banner=f.w.document.querySelector('[data-testid="app-banner"]');
  assert.equal(Boolean(banner),true);
- await f.f.act(async()=>[...banner.querySelectorAll('button')].find(b=>b.textContent.trim()==='Update guide').click());
+ await f.f.act(async()=>[...banner.querySelectorAll('button')].find(b=>b.textContent.trim()==='How').click());
  assert.equal(opened.length,1);
  assert.match(opened[0][0],/#on-your-computer$/);
  assert.equal(f.f.calls.retry,0);assert.equal(f.f.calls.cancel,0);assert.equal(f.f.draft(),'Different unsent draft');

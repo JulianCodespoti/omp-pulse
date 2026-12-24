@@ -65,7 +65,7 @@ export function useStopAndFork(
       open={forkConfirm?.visit === runVisit && forkConfirm.current()}
       onOpenChange={(open) => { if (!open) setForkConfirm(null); }}
       title="Stop and fork?"
-      description="This stops the current response and opens a copy of the conversation."
+      description="The current reply stops, and a copy of the chat opens."
       confirmLabel="Stop and fork"
       tone="primary"
       confirmTestId="stop-and-fork-confirm"

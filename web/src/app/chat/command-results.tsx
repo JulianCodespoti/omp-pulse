@@ -47,7 +47,7 @@ export function useCommandResults({ controller, sessionPath, captureVisit, agent
         if (run.output.trim()) setCommandResult({ command, title: command, ok: true, output: run.output });
         // Native background handlers acknowledge admission before printing a
         // result. Their late output is retained in this session's feedback.
-        else showToast(run.agentInvoked ? "Sent to the agent" : `${command} started. Results appear in this conversation.`);
+        else showToast(run.agentInvoked ? "Sent to the agent" : `${command} started. Results appear in this chat.`);
       } catch (e) {
         if (!current()) return;
         // The breakdown only prints in the daemon's own agent. A desktop

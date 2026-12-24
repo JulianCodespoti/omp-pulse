@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type JSX } from "react";
-import { ArrowLeftIcon, KeyboardIcon, SettingsIcon } from "lucide-react";
+import { ArrowLeftIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { getOmpLocal } from "@/platform/local-mode";
@@ -180,33 +180,29 @@ export function QrScanner({
         playsInline
         aria-hidden
       />
-      <div className="relative flex items-center gap-2 px-2 pt-[max(0.5rem,env(safe-area-inset-top))]">
+      {/* Above the scrim, which the frame's shadow casts over everything before it. */}
+      <div className="relative z-10 flex items-center gap-2 px-2 pt-[max(0.5rem,env(safe-area-inset-top))]">
         <Button variant="ghost" size="icon" aria-label="Back" onClick={onCancel}>
           <ArrowLeftIcon />
         </Button>
-        <span className="text-title font-medium">Scan QR code</span>
+        <span className="text-title font-medium">Scan code</span>
       </div>
       <div className="relative flex flex-1 items-center justify-center px-8">
         {/* The frame is guidance only: the decoder reads the whole picture. */}
-        <div className="aspect-square w-full max-w-64 rounded-xl border-2 border-foreground/80 shadow-[0_0_0_100vmax_oklch(0_0_0/0.45)]" aria-hidden />
+        <div className="aspect-square w-full max-w-64 rounded-xl border border-foreground/80 shadow-[0_0_0_100vmax_oklch(0_0_0/0.45)]" aria-hidden />
       </div>
       <div className="relative flex flex-col gap-3 px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
         <p className="text-center text-ui text-foreground" role="status">
-          {error ?? (rejected ? "That isn\u2019t a pairing code. Scan the one your computer shows." : hint)}
+          {error ?? (rejected ? "That isn\u2019t a pairing code" : hint)}
         </p>
         {canOpenPermissions ? (
-          <Button variant="primary" className="min-h-[48px] w-full" onClick={() => getOmpLocal()?.openAppSettings?.()}>
-            <SettingsIcon aria-hidden data-icon="inline-start" />
+          <Button variant="primary" className="w-full" onClick={() => getOmpLocal()?.openAppSettings?.()}>
             Camera settings
           </Button>
         ) : permissionBlocked ? (
-          <details className="text-meta text-muted-foreground">
-            <summary className="min-h-[48px] cursor-pointer py-3 focus-visible:outline-2 focus-visible:outline-ring">Camera permissions</summary>
-            <p>{isNativeShell() ? "This version cannot open permissions directly. Open Android Settings → Apps → omp-pulse → Permissions and allow Camera." : "Allow Camera in this site's browser permissions. If device settings also block it, allow camera access for this browser in system settings."}</p>
-          </details>
+          <p className="text-center text-meta text-muted-foreground">{isNativeShell() ? "Android Settings → Apps → omp-pulse → Permissions → Camera" : "Allow the camera for this site in your browser"}</p>
         ) : null}
-        <Button variant={canOpenPermissions ? "secondary" : "primary"} className="min-h-[48px] w-full" onClick={onCancel}>
-          <KeyboardIcon data-icon="inline-start" />
+        <Button variant={canOpenPermissions ? "secondary" : "primary"} className="w-full" onClick={onCancel}>
           Enter code instead
         </Button>
       </div>

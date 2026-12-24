@@ -812,7 +812,7 @@ code stays in "Edited N files".
 A file that a script made is found by its time. `POST /api/changed-files` names
 the result files in the chat's folder that changed while one of the turn's own
 commands ran, by the transcript's times and not the phone's. That is a guess
-unless a command names the file, so its row says "Changed while a command ran",
+unless a command names the file, so its row says "Changed by a command",
 and when another chat of the same folder was at work in those minutes only named
 files are reported. The phone asks once for each reply, when it has been near the
 screen for a moment, and only when a command could have made something
@@ -1382,7 +1382,7 @@ reads "Showing a saved copy" with Retry.
 An outage visible for at least 3 s ends with "Back online" for 1.5 s; a
 connecting blip does not produce that success notice.
 
-Unsent bubbles read "Waiting for connection" with a clock while the computer
+Unsent bubbles read "Waiting" with a clock while the computer
 cannot be reached. The composer uses the steady placeholder "Message omp
 (sent when online)" for unreachable, offline and stopped-server states.
 `LinkBanner` appears in drawers, above the Chats search field even with cached
@@ -1541,7 +1541,7 @@ controls because transcript bottom padding depends on it.
 ## Notification permission in context
 
 `web/src/app/chat/NotificationNudge.tsx` sits first above the composer. It asks
-"Get notified when this finishes?" only after the open turn has run for 20 s,
+"Notify you when this is done?" only after the open turn has run for 20 s,
 when notifications are available but not enabled and permission is not blocked
 or denied. `web/src/platform/notification-nudge.ts` owns the decline record:
 one decline suppresses the ask for 14 days, two suppress it permanently.

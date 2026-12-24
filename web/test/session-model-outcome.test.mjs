@@ -228,8 +228,8 @@ test('picker: a refused thinking change is not reported as a failed model change
   await f.settle();
   await f.click('[data-value="max"]');
   await f.reject(0, 'thinking level was not applied');
-  assert.ok(f.text().includes('Couldn’t change the thinking level.'));
-  assert.equal(f.text().includes('Couldn’t change the model.'), false);
+  assert.ok(f.text().includes('Couldn’t change the thinking level'));
+  assert.equal(f.text().includes('Couldn’t change the model'), false);
   assert.equal(f.model().thinkingLevel, 'low', 'a refusal leaves the held level alone');
 });
 
@@ -239,7 +239,7 @@ test('picker: a refused model change is labelled as the model', async (t) => {
   await f.settle();
   await f.click('button[data-model="p/model-two"]');
   await f.reject(0, 'requested model is not available');
-  assert.ok(f.text().includes('Couldn’t change the model.'));
+  assert.ok(f.text().includes('Couldn’t change the model'));
   assert.equal(f.model().model, 'model-one');
 });
 
@@ -318,7 +318,7 @@ test('settings sheet: reading the session never moves a configured Auto to the e
   await f.answerRead(0, { model: { id: 'model-one', provider: 'p' }, thinkingLevel: 'high', fastModeEnabled: false });
   assert.equal(f.model().thinkingLevel, 'auto');
   assert.equal(f.model().effectiveThinkingLevel, 'high');
-  assert.ok(f.$('[data-testid="settings-model"]').textContent.includes('Thinking auto'), 'the row agrees with the composer chip');
+  assert.ok(f.$('[data-testid="settings-model"]').textContent.includes('Auto'), 'the row agrees with the composer chip');
   // Any switch in the sheet re-reads the session.
   await f.click('#fast-mode');
   await f.ack(0);
@@ -332,7 +332,7 @@ test('settings sheet: a model row without a held model shows what the session re
   const f = await fixture(t, 'settings');
   await f.answerRead(0, { model: { id: 'model-two', provider: 'p' }, thinkingLevel: 'high' });
   const row = f.$('[data-testid="settings-model"]').textContent;
-  assert.ok(row.includes('Model Two') && row.includes('Thinking high'));
+  assert.ok(row.includes('Model Two') && row.includes('High'));
 });
 
 test('chip: tapping opens the unified model picker directly and reflects store model/level changes', async (t) => {

@@ -36,7 +36,7 @@ test('shared lists are flat with native button semantics without replacement exp
  assert.doesNotMatch(w.document.body.textContent, /Last received|Status may have changed/);
  const agent = w.document.querySelector('[data-desktop-agent]');
  // An aborted desktop agent reads as the shared status word "Stopped".
- assert.match(agent.getAttribute('aria-label'), /^Open Long agent name .* conversation, Stopped$/);
+ assert.match(agent.getAttribute('aria-label'), /^Open Long agent name .* chat, Stopped$/);
 assert.match(agent.querySelector('[data-slot="row-body"]').textContent, /Stopped/);
  assert.ok(agent.querySelector('[title]').getAttribute('title').length > 100);
  const input = w.document.querySelector('input');

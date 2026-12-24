@@ -84,21 +84,12 @@ export function EditMessageSheet({ open, onOpenChange, message, sessionPath, onB
       onOpenChange={next => { if (!next) close(); }}
       title="Edit message"
       footer={
-        <div className="flex items-center justify-end gap-2">
-          <Button variant="ghost" data-testid="edit-message-cancel" onClick={close} disabled={busy}>
-            Cancel
-          </Button>
-          <Button variant="primary" data-testid="edit-message-send" onClick={() => void handleSend()} disabled={!canSend}>
-            {phase === "sending" ? "Sending…" : "Send"}
-          </Button>
-        </div>
+        <Button variant="primary" className="w-full" data-testid="edit-message-send" onClick={() => void handleSend()} disabled={!canSend}>
+          {phase === "sending" ? "Sending…" : "Send"}
+        </Button>
       }
     >
       <div className="flex flex-col gap-3">
-        <p id="edit-message-help" className="text-meta text-muted-foreground">
-          Send from this point in a new branch. Later messages stay in the original chat.
-        </p>
-        {imageCount > 0 ? <p className="text-meta text-muted-foreground">{imageCount} {imageCount === 1 ? "photo" : "photos"} included</p> : null}
         <Textarea
           ref={input}
           data-testid="edit-message-input"
@@ -109,10 +100,13 @@ export function EditMessageSheet({ open, onOpenChange, message, sessionPath, onB
           onCompositionStart={() => { composing.current = true; }}
           onCompositionEnd={() => { composing.current = false; }}
           onChange={e => { if (!pending.current) setText(e.target.value); }}
-          placeholder="Edit your message…"
-          className="min-h-30 max-h-[32dvh] resize-none rounded-lg border-0 bg-surface-2 px-4 py-3 text-body shadow-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          placeholder="Message"
+          className="min-h-30 max-h-[32dvh] border-b-0 pt-0"
           autoFocus
         />
+        <p id="edit-message-help" className="text-meta text-tertiary">
+          {imageCount > 0 ? `${imageCount} ${imageCount === 1 ? "photo" : "photos"} included. ` : ""}Opens as a new chat. This one keeps its later messages.
+        </p>
       </div>
     </BottomSheet>
   );

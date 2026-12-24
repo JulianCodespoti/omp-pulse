@@ -10,9 +10,7 @@ import {
 import type { JSX, ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
-import { LIST_ROW } from "./card-field";
 
-import { Chip } from "@/app/ui/Chip";
 import { StatusDot, StatusRing } from "@/app/ui/Status";
 import { deriveAgents, humanizeAgentName, type AgentContext, type DerivedAgent } from "@/domain/agents-from-transcript";
 import { desktopAgentsFromSnapshot, type DesktopAgentStatus } from "@/domain/desktop-agents";
@@ -27,10 +25,6 @@ import type { UiMessage } from "@/domain/messages";
 export type AgentState = "working" | "needsYou" | "done" | "failed" | "stopped" | "idle" | "parked" | "recorded" | "unknown";
 
 /** Stable partition: active workers lead; within each group newest comes first when timestamps exist. */
-export function isActiveAgentState(state: AgentState): boolean {
-  return state === "working" || state === "needsYou";
-}
-
 export function runningAgentsFirst<T>(
   agents: readonly T[],
   stateOf: (agent: T) => AgentState,
@@ -147,16 +141,6 @@ export function AgentStatusGlyph({ state, fallback = null }: { state: AgentState
   return <>{fallback}</>;
 }
 
-/**
- * The state word's colour: only the states that need a look (running, needs
- * you, failed) are tinted; routine ones stay grey.
- */
-export const AGENT_STATE_TONE: Partial<Record<AgentState, string>> = {
-  working: "text-running",
-  needsYou: "text-warning",
-  failed: "text-danger",
-};
-
 // First match wins: "security-reviewer" is a reviewer, "research" a search.
 const KIND_ICON: readonly (readonly [RegExp, LucideIcon])[] = [
   [/review|audit|critic/i, ScanSearchIcon],
@@ -166,15 +150,14 @@ const KIND_ICON: readonly (readonly [RegExp, LucideIcon])[] = [
 ];
 
 const TILE_TONE: Partial<Record<AgentState, string>> = {
-  working: "bg-running-tint text-running",
-  needsYou: "bg-warning-tint text-warning",
-  failed: "bg-danger-tint text-danger",
+  working: "text-primary-text",
+  needsYou: "text-warning",
+  failed: "text-danger",
 };
 
 /**
- * The 36px leading tile of an agent row: what kind of agent it is (from its
- * type or name), tinted by what it is doing so a working or stuck agent
- * stands out of the list before its words are read. Decorative; the row
+ * The leading icon of an agent row: what kind of agent it is, from its type or
+ * name, coloured only when it works or wants something. Decorative; the row
  * names the agent and its state.
  */
 export function AgentTile({ kind, state }: { kind: string | undefined; state: AgentState }): JSX.Element {
@@ -185,38 +168,18 @@ export function AgentTile({ kind, state }: { kind: string | undefined; state: Ag
       data-slot="agent-tile"
       data-state={state}
       className={cn(
-        "flex size-9 items-center justify-center rounded-md transition-colors duration-[var(--dur-base)]",
-        TILE_TONE[state] ?? "bg-surface-2 text-muted-foreground",
+        "flex size-5 items-center justify-center transition-colors duration-[var(--dur-base)]",
+        TILE_TONE[state] ?? "text-muted-foreground",
       )}
     >
-      <Icon className="size-4.5" />
+      <Icon className="size-5" />
     </span>
   );
 }
 
 /**
- * The one muted line under an agent's name: state word (coloured only when it
- * matters, with a pulsing dot while it runs) · age or run time · what it is
- * doing or was asked. Every row says its state; a task with no known outcome
- * says "Started". `time` is an age ("21m ago") or a run time ("4m 12s").
- */
-export function agentMeta(state: AgentState, time?: string, snippet?: string): JSX.Element {
-  const dot = <span aria-hidden className="shrink-0">·</span>;
-  return (
-    <span className="flex min-w-0 items-center gap-1.5 whitespace-nowrap">
-      <span className={cn("flex shrink-0 items-center gap-1.5", AGENT_STATE_TONE[state])}>
-        {state === "working" ? <StatusRing /> : null}
-        {AGENT_STATE_LABEL[state]}
-      </span>
-      {time ? <>{dot}<span className="shrink-0">{time}</span></> : null}
-      {snippet ? <>{dot}<span className="min-w-0 truncate">{snippet}</span></> : null}
-    </span>
-  );
-}
-
-/**
- * Title line for an agent row: humanized display name plus a compact role chip
- * (e.g. `scout`, `worker`, `reviewer`) when distinct from the name.
+ * Title line for an agent row: its name, then its role (`scout`, `reviewer`)
+ * when that says something else.
  */
 export function AgentTitle({ name, role }: { name: string; role?: string }): JSX.Element {
   const shown = humanizeAgentName(agentDisplayName(name));
@@ -226,11 +189,11 @@ export function AgentTitle({ name, role }: { name: string; role?: string }): JSX
   );
   return (
     <span className="flex min-w-0 items-center gap-1.5">
-      <span title={name} className="min-w-0 truncate font-medium text-foreground">
+      <span title={name} className="min-w-0 truncate text-foreground">
         {shown}
       </span>
       {showRole ? (
-        <span className="shrink-0 rounded-full bg-surface-2 px-2 py-0.5 text-meta font-normal leading-tight text-muted-foreground">
+        <span className="shrink-0 text-meta text-tertiary">
           {cleanRole}
         </span>
       ) : null}
@@ -238,11 +201,11 @@ export function AgentTitle({ name, role }: { name: string; role?: string }): JSX
   );
 }
 
-/**
- * Right-aligned telemetry stack on every agent row: status pill/label on top,
- * live duration / age and optional token/model figure underneath. Fills the
- * right side of wide phone screens with glanceable signal instead of dead space.
- */
+// States where nothing is asked of the reader and nothing went wrong: when it
+// was says enough, so the word is left to a screen reader.
+const QUIET: ReadonlySet<AgentState> = new Set(["done", "recorded", "idle", "parked", "unknown"]);
+
+/** The right side of an agent row, on one line: its state when that matters, how long, and what it runs on. */
 export function AgentTrailing({
   state,
   time,
@@ -252,52 +215,15 @@ export function AgentTrailing({
   time?: string;
   detail?: string;
 }): JSX.Element {
-  const metaParts = [time, detail].filter(Boolean);
+  const meta = [time, detail].filter(Boolean).join(" · ");
+  const silent = meta !== "" && (QUIET.has(state) || state === "working");
   return (
-    <span className="flex shrink-0 flex-col items-end justify-center gap-0.5 text-right tabular-nums">
-      {state === "working" ? (
-        <Chip tone="running" leading={<StatusRing />} className="font-medium">
-          {AGENT_STATE_LABEL[state]}
-        </Chip>
-      ) : state === "needsYou" ? (
-        <Chip tone="warning" leading={<CircleAlertIcon aria-hidden />} className="font-medium">
-          {AGENT_STATE_LABEL[state]}
-        </Chip>
-      ) : state === "failed" ? (
-        <Chip tone="danger" className="font-medium">
-          {AGENT_STATE_LABEL[state]}
-        </Chip>
-      ) : state === "done" ? (
-        <span className="inline-flex items-center gap-1.5 text-meta font-medium text-success">
-          <StatusDot tone="success" size={6} />
-          {AGENT_STATE_LABEL[state]}
-        </span>
-      ) : (
-        <span className="text-meta text-muted-foreground">{AGENT_STATE_LABEL[state]}</span>
-      )}
-      {metaParts.length > 0 ? (
-        <span className="max-w-[9.5rem] truncate text-meta leading-tight text-tertiary">
-          {metaParts.join(" · ")}
-        </span>
-      ) : null}
+    <span className="flex min-w-0 max-w-[10rem] items-center gap-1.5 text-meta tabular-nums text-tertiary">
+      {state === "working" ? <StatusRing /> : state === "needsYou" ? <StatusDot tone="warning" size={6} /> : null}
+      <span className={cn("shrink-0", silent && "sr-only", state === "failed" && "text-danger")}>{AGENT_STATE_LABEL[state]}</span>
+      {meta ? <span className="min-w-0 truncate">{meta}</span> : null}
     </span>
   );
-}
-
-/** Highlighted row styling for running / needs-you agents inside a stable RowGroup (no DOM remount on state change). */
-export function agentRowClass(state: AgentState): string {
-  if (state === "working" || state === "needsYou") {
-    return cn(AGENT_ROW_CLASS, "my-1.5 min-h-16 rounded-lg border border-hairline bg-surface-1 [&_[data-slot=row-body]]:border-transparent");
-  }
-  return AGENT_ROW_CLASS;
-}
-
-/** Card wrapper styling for RPC agent blocks (row + inline Redirect/Stop controls) inside a stable RowGroup. */
-export function activeAgentCardClass(state: AgentState): string {
-  if (state === "working" || state === "needsYou") {
-    return "my-1.5 overflow-hidden rounded-lg border border-hairline bg-surface-1";
-  }
-  return "border-transparent!";
 }
 
 /**
@@ -322,7 +248,7 @@ export function AgentSummary({ states }: { states: readonly AgentState[] }): JSX
   const parts = agentSummaryParts(states);
   if (parts.length === 0) return null;
   return (
-    <p data-testid="agents-summary" className="flex flex-wrap items-baseline gap-x-1.5 pb-2 text-meta font-medium text-muted-foreground">
+    <p data-testid="agents-summary" className="flex flex-wrap items-baseline gap-x-1.5 pb-2 text-meta text-tertiary">
       {parts.map((part, index) => (
         <span key={part.text} className="whitespace-nowrap">
           {index > 0 ? <span aria-hidden className="pr-1.5">·</span> : null}
@@ -337,9 +263,6 @@ export function AgentSummary({ states }: { states: readonly AgentState[] }): JSX
 export function agentRing(state: AgentState): "live" | "attention" | undefined {
   return state === "working" ? "live" : state === "needsYou" ? "attention" : undefined;
 }
-
-/** An agent Row's classes: the shared list row, a touch taller for its two lines. */
-export const AGENT_ROW_CLASS = `${LIST_ROW} min-h-15`;
 
 /**
  * A live owner count, including zero, supersedes transcript estimates.

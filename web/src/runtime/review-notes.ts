@@ -15,7 +15,7 @@ function storageKey(namespace: string): string {
 function validateScope(scope: ReviewNotesScope): void {
   storageKey(scope.namespace);
   if (!scope.sessionPath || scope.sessionPath.length > 16_384)
-    throw new Error("Review notes require a valid conversation path.");
+    throw new Error("Review notes need a chat.");
 }
 function readEntries(namespace: string): StoredEntry[] {
   const key = storageKey(namespace);

@@ -67,7 +67,7 @@ test('a leading question mark asks a side question and advertises that before se
   for (const text of ['?why is it slow', '  ?  why is it slow  ']) {
     assert.deepEqual(routeComposerText(text, []), { kind: 'side-question', question: 'why is it slow' });
     assert.equal(composerAction(text, []).label, 'Ask');
-    assert.match(composerAction(text, []).description, /stays out of this conversation/i);
+    assert.match(composerAction(text, []).description, /stays out of the chat/i);
   }
   assert.deepEqual(routeComposerText('?', catalogue), { kind: 'side-question', question: '' });
   assert.deepEqual(routeComposerText('Why?', catalogue), { kind: 'prompt' });
@@ -222,13 +222,12 @@ test('templates cannot shadow native command names or aliases, independent of di
 
 test('composer intent uses the same shell/prompt route and names output context before submission', () => {
   assert.equal(composerAction('!echo hi', catalogue).label, 'Run');
-  assert.match(composerAction('!echo hi', catalogue).description, /Output enters model context/);
-  assert.match(composerAction('!!echo hi', catalogue).description, /Output stays out of model context/);
-  assert.match(composerAction('!echo hi', catalogue).description, /configured user shell.*no terminal PTY/);
+  assert.match(composerAction('!echo hi', catalogue).description, /^omp sees the output$/);
+  assert.match(composerAction('!!echo hi', catalogue).description, /^omp won’t see the output$/);
   for (const [images, reference] of [[true, false], [false, true], [true, true]]) {
     const intent = composerAction('!!echo hi', catalogue, images, reference);
     assert.equal(intent.label, 'Send');
-    assert.match(intent.description, /Nothing runs directly/);
+    assert.match(intent.description, /sent as a message, not run/);
     assert.deepEqual(routeComposerText('!!echo hi', catalogue, images, reference), { kind: 'prompt' });
   }
   assert.equal(composerAction('!!', catalogue).label, 'Send');

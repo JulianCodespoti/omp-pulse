@@ -256,7 +256,7 @@ async function runColdBoot(strict, options={}) {
       text:w.document.body.textContent,storedToken:w.localStorage.getItem('omp-remote-token'),nativeCalls,
       tokenAttemptCount:tokenAttempts.length,
       chatScreen:!!w.document.querySelector('[data-screen="chat"]'),
-      conversationLoading:!!w.document.querySelector('[aria-label="Loading conversation"]'),
+      conversationLoading:!!w.document.querySelector('[aria-label="Loading chat"]'),
       listSocketStates:list.map(s=>({id:s.id,readyState:s.readyState,closeCalls:s.closeCalls})),
       events:[...events],calls:f.calls.map(({method,controller,args,stack})=>({method,controller,args,stack})),requests:[...requests],
       unexpected:[...unexpected],promptAttempts:requests.filter(r=>r.path==='/api/prompt').length,
@@ -438,7 +438,7 @@ test('StrictMode ignores the cancelled native acknowledgement and consumes the s
 
 test('pairing preserves a captured enrollment-plus-session target', {timeout:10_000},async()=>{
   const result=await runColdBoot(false,{token:false,hash:'#pair=SYNTHETIC&s='+encodeURIComponent(TARGET)+'&k=message',scenario:async c=>{
-    assert.equal(c.sockets.length,0);assert.match(c.w.document.body.textContent,/Connect to your computer/);
+    assert.equal(c.sockets.length,0);assert.match(c.w.document.body.textContent,/Connect your computer/);
     assert.equal(new URLSearchParams(c.w.location.hash.slice(1)).has('pair'),false);
     assert.equal(new URLSearchParams(c.w.location.hash.slice(1)).get('s'),TARGET);
     await c.act(()=>c.w.document.querySelector('form').dispatchEvent(new c.w.Event('submit',{bubbles:true,cancelable:true})));
@@ -493,7 +493,7 @@ test('readiness withdrawal and rejected credential cannot let the old token open
     await c.act(()=>{void c.controller().http.request('/api/sessions').catch(()=>undefined)});
     await c.act(()=>c.deferredFetches.find(row=>row.path==='/api/sessions').resolve(401));
     await c.act(()=>c.tokenAttempts[0].resolve({ok:true}));
-  }});safety(result);assert.equal(result.storedToken === null, true);assert.match(result.text,/Connect to your computer/);assert.equal(result.chatConstructors,0);assert.equal(result.openSessionInvocations,0);
+  }});safety(result);assert.equal(result.storedToken === null, true);assert.match(result.text,/Connect your computer/);assert.equal(result.chatConstructors,0);assert.equal(result.openSessionInvocations,0);
 });
 
 test('Back opens the drawer once; another link and repeated Back never replay the boot target', {timeout:10_000},async()=>{
@@ -552,7 +552,7 @@ test('unresolved HTTP and history do not delay the chat route or change its fall
 
 test('held lazy chunk shows the existing loading surface', {timeout:10_000},async()=>{
   const result=await runColdBoot(false,{holdChatChunk:true,scenario:async c=>{
-    assert.ok(c.w.document.querySelector('[aria-label="Loading conversation"]'));assert.equal(c.counts().opens.length,1);
+    assert.ok(c.w.document.querySelector('[aria-label="Loading chat"]'));assert.equal(c.counts().opens.length,1);
     await c.act(()=>c.w.releaseChatChunk());
   }});onlyBoot(result);assert.equal(result.chatScreen,true);
 });
@@ -615,7 +615,7 @@ for(const strict of [false,true])test(`eligible queued boot is retired by explic
   assert.deepEqual(result.domBlocked,[]);assert.deepEqual(result.cleanup.domBlocked,[]);
   assert.equal(result.promptAttempts,0);assert.equal(result.realNetworkAdmissions,0);
   assert.equal(result.cleanup.afterControllerSweep.activeSockets,0);
-  assert.equal(result.storedToken === null, true);assert.match(result.text,/Connect to your computer/);
+  assert.equal(result.storedToken === null, true);assert.match(result.text,/Connect your computer/);
   assert.equal(result.scenario.invokedAfterRejection,queuedBeforeRejection,'queued callbacks ran after retirement');
   assert.equal(result.liveLists,0,'the list socket goes with the credential');
   assert.equal(result.chatConstructors,0,'no old chat socket from cancelled callback');
@@ -635,7 +635,7 @@ for(const strict of [false,true])test(`re-pair after queued boot retirement list
     c.f.controllers[actualIndex].getStore().getState().setAuthRejected(true);
   },scenario:async c=>{
     beforePair=plain(c.counts());assert.deepEqual(beforePair,{list:0,chat:0,opens:[],pushes:0});
-    assert.equal(c.w.localStorage.getItem('omp-remote-token') === null, true);assert.match(c.w.document.body.textContent,/Connect to your computer/);
+    assert.equal(c.w.localStorage.getItem('omp-remote-token') === null, true);assert.match(c.w.document.body.textContent,/Connect your computer/);
     await c.act(()=>c.w.document.querySelector('form').dispatchEvent(new c.w.Event('submit',{bubbles:true,cancelable:true})));
     await c.settle();return {beforePair,afterPair:plain(c.counts())};
   }});
@@ -655,7 +655,7 @@ for(const strict of [false,true])for(const handled of ['consumed','Back-cancelle
   };
   const result=await runColdBoot(strict,{allowPair:true,hash:'#pair=SYNTHETIC&s='+encodeURIComponent(TARGET),beforeBoot:handled==='Back-cancelled'?c=>{c.pop();reject(c)}:undefined,scenario:async c=>{
     if(handled==='consumed'){assert.deepEqual(plain(c.counts()),{list:1,chat:1,opens:[TARGET],pushes:1});await c.act(()=>reject(c));await c.settle()}
-    assert.equal(c.w.localStorage.getItem('omp-remote-token') === null, true);assert.match(c.w.document.body.textContent,/Connect to your computer/);
+    assert.equal(c.w.localStorage.getItem('omp-remote-token') === null, true);assert.match(c.w.document.body.textContent,/Connect your computer/);
     const beforePair=plain(c.counts());
     await c.act(()=>c.w.document.querySelector('form').dispatchEvent(new c.w.Event('submit',{bubbles:true,cancelable:true})));
     await c.settle();return {handled,beforePair,afterPair:plain(c.counts())};

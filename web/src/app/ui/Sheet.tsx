@@ -921,7 +921,6 @@ export function ConfirmSheet({
           <Button
             variant={tone === "danger" ? "danger" : "primary"}
             disabled={busy}
-            className="rounded-full"
             data-testid={confirmTestId}
             onClick={() => {
               haptic(tone === "danger" ? "warning" : "light");
@@ -933,7 +932,6 @@ export function ConfirmSheet({
           <Button
             variant="secondary"
             disabled={busy}
-            className="rounded-full"
             onClick={() => {
               haptic("selection");
               onOpenChange(false);

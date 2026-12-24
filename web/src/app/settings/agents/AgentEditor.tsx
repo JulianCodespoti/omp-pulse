@@ -10,6 +10,7 @@ import { EffortGaugeSlider } from "../../composer/EffortGaugeSlider";
 import { shortModel } from "../../session-format";
 import { ModelPicker, modelKey, useModelCatalogue } from "../../sessions/ModelPicker";
 import { thinkingChoices } from "../../sessions/thinking-levels";
+import { IconAction } from "../../ui/IconAction";
 import { Notice } from "../../ui/Notice";
 import { humanizeDaemonError } from "../../ui/OwnedBySession";
 import { ProviderLogo } from "../../ui/ProviderLogo";
@@ -149,19 +150,14 @@ export function AgentEditor({ api, target, editing, onBusyChange, onClose, onSav
         description={role ? `@${role.role}` : undefined}
         headerActions={
           allowClear ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
+            <IconAction
+              Icon={RotateCcwIcon}
+              label="Reset to default"
               data-testid={agent ? "agent-clear-override" : "role-clear-model"}
-              aria-label="Reset to default"
-              title="Reset to default"
+              className="mr-1.5"
               disabled={busy || (model === null && thinking === null)}
               onClick={() => { setModel(null); setThinking(null); }}
-              className="size-[44px] text-muted-foreground hover:text-foreground"
-            >
-              <RotateCcwIcon aria-hidden className="size-4.5" strokeWidth={1.6} />
-            </Button>
+            />
           ) : undefined
         }
         footer={(
@@ -175,7 +171,7 @@ export function AgentEditor({ api, target, editing, onBusyChange, onClose, onSav
         <div className="flex flex-col gap-3.5" aria-busy={busy}>
           {error ? <Notice tone="danger" testId="agent-settings-error">{error}</Notice> : null}
 
-          <RowGroup inset="sheet">
+          <RowGroup>
             {hasPicker ? (
               <Row
                 testId={agent ? "agent-choose-model" : "role-choose-model"}
@@ -188,15 +184,13 @@ export function AgentEditor({ api, target, editing, onBusyChange, onClose, onSav
                     <span className="truncate">{displayedModel}</span>
                   </span>
                 }
-                chevron
                 disabled={busy}
                 onClick={() => { requestCatalogue(true); setChoosing(true); }}
               />
             ) : null}
             {roleEditor ? (
-              <label className="flex flex-col gap-1.5 px-4 py-3 text-ui">
-                Model
                 <Input
+                  aria-label="Model"
                   value={model ?? ""}
                   placeholder={originalModel ?? "provider/model"}
                   autoCapitalize="none"
@@ -205,18 +199,17 @@ export function AgentEditor({ api, target, editing, onBusyChange, onClose, onSav
                   disabled={busy}
                   aria-invalid={!validModel}
                   data-testid="role-model-selector"
-                  className="h-10 rounded-full border-border-subtle bg-surface-3/60 px-3.5 font-mono text-code"
+                  className="font-mono text-code"
                   onChange={(event) => setModel(event.target.value.trim() || null)}
                 />
-              </label>
             ) : null}
             {agent && selected ? <ThinkingSliderField model={selected} value={thinking} disabled={busy} onChange={setThinking} /> : null}
           </RowGroup>
 
           {agent ? (
-            <RowGroup inset="sheet">
+            <RowGroup>
               <SwitchRow
-                title="Enabled"
+                title="On"
                 checked={!disabled}
                 disabled={busy}
                 ariaLabel={`Enable ${agent.name}`}

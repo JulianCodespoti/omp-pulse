@@ -137,7 +137,7 @@ export function SheetGrid({ data, sheet }: { data: SheetData; sheet?: string }) 
       ) : null}
       {data.cut ? (
         <p className="text-meta text-muted-foreground">
-          Showing the first {MAX_ROWS.toLocaleString("en-GB")} rows and {MAX_COLUMNS} columns.
+          The first {MAX_ROWS.toLocaleString("en-GB")} rows and {MAX_COLUMNS} columns
         </p>
       ) : null}
     </div>

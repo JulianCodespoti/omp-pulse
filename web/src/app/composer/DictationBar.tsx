@@ -1,6 +1,6 @@
 "use client";
 
-import { CheckIcon, XIcon } from "lucide-react";
+import { XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -138,7 +138,7 @@ export function DictationBar({ dictation }: { dictation: UseDictationReturn }) {
             dictation.stop();
           }}
         >
-          <CheckIcon aria-hidden />Done
+          Done
         </Button>
       ) : null}
     </div>

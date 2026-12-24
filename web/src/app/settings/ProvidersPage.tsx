@@ -72,14 +72,14 @@ export function ProvidersPage({ controller }: { controller: OmpSessionController
 
   if (roleError) {
     return (
-      <Notice tone="danger" action={{ label: "Try again", onClick: () => setRoleAttempt((n) => n + 1) }}>
+      <Notice tone="danger" action={{ label: "Retry", onClick: () => setRoleAttempt((n) => n + 1) }}>
         {roleError}
       </Notice>
     );
   }
   if (canManage === null) {
     return (
-      <RowGroup inset>
+      <RowGroup>
         <RowSkeleton leading />
         <RowSkeleton leading />
       </RowGroup>

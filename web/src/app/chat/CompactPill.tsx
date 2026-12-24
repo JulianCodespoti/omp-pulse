@@ -14,6 +14,7 @@ export type { CompactPhase } from "../../runtime/compaction";
 import { useStoreValue } from "../store-hooks";
 import { ShimmerText } from "../parts/ShimmerText";
 import { contextFill } from "../ui/ContextMeter";
+import { IconAction } from "../ui/IconAction";
 
 // The header already shows usage and opens Compact at any fill. A second
 // prompt at 40% occupied the input area for most of a long conversation.
@@ -69,7 +70,7 @@ export function useCompaction(store: OmpStoreApi, sessionPath: string | null) {
   const run = useCallback((choice?: CompactionChoice, journal?: { keys: ReadonlySet<string>; clockShift: number }) => {
     const current = store.getState();
     if (!sessionPath || current.sessionPath !== sessionPath || currentScope.current !== scope) {
-      return Promise.resolve<CompactOutcome>({ kind: "failed", path: sessionPath ?? "", error: new Error("The session changed before compaction started.") });
+      return Promise.resolve<CompactOutcome>({ kind: "failed", path: sessionPath ?? "", error: new Error("The chat changed before compaction started.") });
     }
     setAutoPhase(null);
     return operation.run(selectContextPercent(current) ?? null, choice, undefined, journal);
@@ -205,21 +206,21 @@ export function CompactPill({
     body = (
       <div role="status" aria-live="polite" className={cn(shell, "px-1")} data-testid="compact-pill" data-state="compacting">
         <Condense />
-        <ShimmerText className="font-medium text-foreground">{phase.kind === "uncertain" ? "Checking compaction" : "Compacting context"}</ShimmerText>
+        <ShimmerText className="text-foreground">{phase.kind === "uncertain" ? "Checking" : "Compacting"}</ShimmerText>
         {/* `now` is stale until the first tick; a fresh start must read 0s. */}
-        <span className="text-muted-foreground">{seconds(Math.max(now, Date.now()) - phase.startedAt)}</span>
+        <span className="text-tertiary">{seconds(Math.max(now, Date.now()) - phase.startedAt)}</span>
       </div>
     );
   } else if (phase?.kind === "done") {
     const { before, after } = phase;
     body = (
       <div role="status" aria-live="polite" className={cn(shell, "px-1")} data-testid="compact-pill" data-state="done">
-        <CheckIcon aria-hidden className="size-4 shrink-0 text-success" />
+        <CheckIcon aria-hidden className="size-4 shrink-0 text-tertiary" />
         {after !== null ? <Gauge percent={after} /> : null}
-        <span className="font-medium text-foreground">{phase.shake ? "Context trimmed" : "Compacted"}</span>
+        <span className="text-foreground">{phase.shake ? "Trimmed" : "Compacted"}</span>
         {before !== null && after !== null ? (
-          <span className="text-muted-foreground">
-            {Math.round(before)}% → <span className="text-foreground">{Math.round(after)}%</span>
+          <span className="text-tertiary">
+            {Math.round(before)}% → {Math.round(after)}%
           </span>
         ) : null}
       </div>
@@ -233,17 +234,9 @@ export function CompactPill({
         data-testid="compact-pill"
         data-state={phase.kind}
       >
-        <span className="min-w-0 truncate">{phase.kind === "refused" ? phase.text : "Couldn’t compact context"}</span>
+        <span className="min-w-0 truncate">{phase.kind === "refused" ? phase.text : "Couldn’t compact"}</span>
         {onDismissOutcome ? (
-          <button
-            type="button"
-            onClick={onDismissOutcome}
-            className="flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground outline-none active:bg-surface-1 focus-visible:ring-2 focus-visible:ring-ring"
-            aria-label="Dismiss"
-            data-testid="compact-pill-dismiss"
-          >
-            <XIcon aria-hidden className="size-4" />
-          </button>
+          <IconAction Icon={XIcon} label="Dismiss" data-testid="compact-pill-dismiss" onClick={onDismissOutcome} />
         ) : null}
       </div>
     );
@@ -261,15 +254,7 @@ export function CompactPill({
           <span className={tone}>Context {Math.round(offer.percent)}% full</span>
           <span className="font-medium text-primary-text">Compact</span>
         </button>
-        <button
-          type="button"
-          onClick={offer.dismiss}
-          className="flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground outline-none active:bg-surface-1 focus-visible:ring-2 focus-visible:ring-ring"
-          aria-label="Not now"
-          data-testid="compact-pill-dismiss"
-        >
-          <XIcon aria-hidden className="size-4" />
-        </button>
+        <IconAction Icon={XIcon} label="Not now" data-testid="compact-pill-dismiss" onClick={offer.dismiss} />
       </div>
     );
   }

@@ -1,4 +1,4 @@
-import { MessageCircleQuestionMarkIcon, RefreshCwIcon } from "lucide-react";
+import { MessageCircleQuestionMarkIcon, MessageSquareIcon, RefreshCwIcon } from "lucide-react";
 import { useCallback, useEffect, useState, type JSX } from "react";
 
 import { Spinner } from "@/components/ui/spinner";
@@ -6,6 +6,8 @@ import { cn } from "@/lib/utils";
 import { readPairingToken } from "@/platform/browser-storage";
 import { haptic } from "@/platform/haptic";
 import { relativeTime } from "../session-format";
+import { EmptyState } from "../ui/EmptyState";
+import { Notice } from "../ui/Notice";
 import { BottomSheet } from "../ui/Sheet";
 import { StatusDot } from "../ui/Status";
 import { useDirector } from "./DirectorScope";
@@ -77,11 +79,9 @@ export function DirectorFleetSheet({
             <Spinner size={20} label="Loading chats" />
           </div>
         ) : error ? (
-          <div className="rounded-xl bg-danger/10 px-3.5 py-3 text-ui text-danger">{error}</div>
+          <Notice tone="danger" action={{ label: "Retry", onClick: () => void load() }}>{error}</Notice>
         ) : sections.length === 0 ? (
-          <div className="py-8 text-center text-ui text-muted-foreground">
-            No chats yet
-          </div>
+          <EmptyState icon={<MessageSquareIcon />} title="No chats yet" />
         ) : (
           sections.map((section) => (
             <section key={section.key} aria-label={section.label} className="flex flex-col gap-1.5">

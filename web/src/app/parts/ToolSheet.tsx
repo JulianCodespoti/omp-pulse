@@ -109,8 +109,8 @@ export function ToolDetail({ part: rawPart, sessionPath, live, resultUnknown = f
   const kind = toolKind(part.name);
   return (
     <div className="flex min-w-0 flex-col gap-3" data-testid="tool-detail">
-      {interrupted ? <DetailNote>Stopped before it finished.</DetailNote> : null}
-      {resultUnknown && part.state === "running" ? <DetailNote>This transcript has no result for this call.</DetailNote> : null}
+      {interrupted ? <DetailNote>Stopped before it finished</DetailNote> : null}
+      {resultUnknown && part.state === "running" ? <DetailNote>No result was saved</DetailNote> : null}
       {kind === "bash" ? (
         <BashTool part={part} sessionPath={sessionPath} live={live && !resultUnknown} />
       ) : kind === "file" ? (
@@ -120,7 +120,7 @@ export function ToolDetail({ part: rawPart, sessionPath, live, resultUnknown = f
       ) : (
         <GenericTool part={part} />
       )}
-      {loading ? <DetailNote>Loading full output…</DetailNote> : null}
+      {loading ? <DetailNote>Loading the rest…</DetailNote> : null}
       {took ? <DetailNote>Took {took}</DetailNote> : null}
       {images ? part.images?.map((image, index) => (
         <ImagePart key={`${part.callId}:${index}`} src={image.src} mimeType={image.mimeType} />

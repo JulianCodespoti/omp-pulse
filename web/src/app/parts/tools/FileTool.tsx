@@ -33,12 +33,12 @@ export function FileTool({ part }: { part: ToolUiPart }) {
               path={edit.path}
               added={edit.added}
               removed={edit.removed}
-              note={edit.truncated ? "Diff shortened; the counts cover the whole change." : undefined}
+              note={edit.truncated ? "Cut short" : undefined}
             />
           ) : (
             <>
               <p className="whitespace-pre-wrap break-words text-meta text-foreground [overflow-wrap:anywhere]" data-testid="tool-path">{edit.path}</p>
-              {edit.error ? <OutputBlock text={edit.error} failed copyLabel="Copy error" /> : <DetailNote>No diff was recorded for this change.</DetailNote>}
+              {edit.error ? <OutputBlock text={edit.error} failed copyLabel="Copy error" /> : <DetailNote>No diff was saved</DetailNote>}
             </>
           )}
         </section>
@@ -47,7 +47,7 @@ export function FileTool({ part }: { part: ToolUiPart }) {
       ) : output ? (
         <OutputBlock text={output} failed={failed} copyLabel={failed ? "Copy error" : "Copy output"} />
       ) : null}
-      {part.pruned ? <DetailNote>Output removed from the transcript to save space.</DetailNote> : null}
+      {part.pruned ? <DetailNote>Output removed to save space</DetailNote> : null}
       <ArgsDetails args={part.args} />
     </div>
   );

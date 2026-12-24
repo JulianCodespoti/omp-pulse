@@ -1,13 +1,14 @@
 "use client";
 
 import { useCallback, useContext, useEffect, useReducer, useRef, useState } from "react";
-import { CircleAlertIcon, ClockIcon, PencilIcon, RotateCwIcon, SearchIcon, Trash2Icon, XIcon } from "lucide-react";
+import { CircleAlertIcon, ClockIcon, XIcon } from "lucide-react";
 
 import { Spinner } from "@/components/ui/spinner";
 import { showErrorToast, showToast } from "@/app/Notices";
 import { useLinkIndicator } from "@/app/link-hooks";
 import { EDIT_KEPT_NOTICE, UNCERTAIN_HINT, UNCERTAIN_LABEL } from "@/app/send-copy";
 import { humanizeReceiptError } from "@/app/ui/OwnedBySession";
+import { IconAction } from "@/app/ui/IconAction";
 import { ConfirmSheet } from "@/app/ui/Sheet";
 import { errorRecoveryAction } from "@/app/ui/error-recovery";
 import { haptic } from "@/platform/haptic";
@@ -29,7 +30,7 @@ const SLOW_SAVED_MS = 6_000;
 export const UNDO_MS = 5_000;
 
 const textButton =
-  "inline-flex min-h-[48px] max-w-full items-center gap-2 whitespace-normal break-words rounded-lg px-2 py-2 text-left font-medium text-primary-text outline-none active:bg-surface-3 focus-visible:ring-2 focus-visible:ring-ring [overflow-wrap:anywhere]";
+  "inline-flex min-h-11 max-w-full items-center whitespace-normal break-words rounded-lg px-2 py-2 text-left font-medium text-primary-text outline-none active:bg-surface-3 focus-visible:ring-2 focus-visible:ring-ring [overflow-wrap:anywhere]";
 
 /** The link states in which no send can reach the computer. */
 export function useSendLinkDown(): boolean {
@@ -234,7 +235,6 @@ export function QueuedMessage({
   const recovery = entry.state === "failed"
     ? errorRecoveryAction({ message: entry.error ?? entry.receipt?.error, code: entry.receipt?.code }, transcriptActions?.switchModel)
     : undefined;
-  const RecoveryIcon = recovery?.icon;
   // Pill labels stay short; the hint says what to do about them. Failed rows
   // offer no Try again (the command ID is spent): Edit puts the message back in
   // the composer, Discard can be undone. The label already says the message was
@@ -243,9 +243,7 @@ export function QueuedMessage({
   // says what is happening, so no hint competes.
   const hint = entry.state === "uncertain" ? UNCERTAIN_HINT
     : entry.state === "failed" ? (why || undefined)
-      : waiting ? undefined
-        : slow ? "This message wasn’t sent. Try again, or remove it."
-          : undefined;
+      : undefined;
   return (
     <div
       className="mt-2 flex min-w-0 flex-wrap items-center gap-1.5 text-meta"
@@ -265,8 +263,8 @@ export function QueuedMessage({
         <CircleAlertIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
       )}
       <span className="text-muted-foreground">
-        {busy ? "Waiting for a free agent"
-          : waiting ? "Waiting for connection"
+        {busy ? "Waiting for an agent"
+          : waiting ? "Waiting"
             : phase === "retrying" ? "Trying again…"
               : sending ? "Sending…"
                 : entry.state === "uncertain" ? UNCERTAIN_LABEL
@@ -274,7 +272,6 @@ export function QueuedMessage({
       </span>
       {entry.state === "failed" ? (
         <button type="button" className={textButton} aria-label="Edit" onClick={() => void onEdit()}>
-          <PencilIcon aria-hidden className="size-4 shrink-0" />
           Edit
         </button>
       ) : null}
@@ -282,37 +279,27 @@ export function QueuedMessage({
         // An uncertain send asks the computer whether it arrived and resends
         // nothing; only a saved one sends again. The label says which.
         <button type="button" className={textButton} aria-label={entry.state === "uncertain" ? "Check" : "Try again"} onClick={onRetry}>
-          {entry.state === "uncertain" ? <SearchIcon aria-hidden className="size-4 shrink-0" /> : <RotateCwIcon aria-hidden className="size-4 shrink-0" />}
           {entry.state === "uncertain" ? "Check" : "Try again"}
         </button>
       ) : null}
       {recovery ? (
         <button type="button" className={textButton} aria-label={recovery.label} onClick={recovery.onClick}>
-          {RecoveryIcon ? <RecoveryIcon aria-hidden className="size-4 shrink-0" strokeWidth={1.5} /> : null}
           {recovery.label}
         </button>
       ) : null}
       {entry.state === "failed" ? (
         <button type="button" className={textButton} aria-label="Discard" onClick={onDiscard}>
-          <Trash2Icon aria-hidden className="size-4 shrink-0" />
           Discard
         </button>
       ) : entry.state !== "dispatching" && !busy ? (
-        <button
-          type="button"
-          aria-label="Remove"
-          onClick={() => entry.state === "uncertain" ? setDiscard({ cancel: onCancel }) : onCancel()}
-          className="relative -my-3 -mr-2 ml-auto flex size-[48px] shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none active:bg-surface-3 focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <XIcon aria-hidden className="size-4" />
-        </button>
+        <IconAction Icon={XIcon} label="Remove" className="-my-1 ml-auto" onClick={() => entry.state === "uncertain" ? setDiscard({ cancel: onCancel }) : onCancel()} />
       ) : null}
       {hint ? <p className="basis-full break-words text-muted-foreground">{hint}</p> : null}
       <ConfirmSheet
         open={discard !== null}
         onOpenChange={(open) => { if (!open) setDiscard(null); }}
-        title="Remove unconfirmed message?"
-        description="Delivery is unconfirmed. Removing this device’s copy does not cancel work already accepted by the computer."
+        title="Remove this message?"
+        description="Your computer may already have it. This only removes the copy here."
         confirmLabel="Remove"
         onConfirm={() => { const held = discard; setDiscard(null); held?.cancel(); }}
       />

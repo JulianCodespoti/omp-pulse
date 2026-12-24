@@ -26,8 +26,8 @@ test('an unnamed computer is capitalised at the start of a sentence and lower-ca
 
 test('Tailscale is named only for a tailnet host', t => {
   const { linkAdvice } = fixture(t);
-  const tailscale = 'Check that Tailscale is on and that the computer is awake.';
-  const lan = 'Check that the computer is awake and on the same network.';
+  const tailscale = 'Is Tailscale on, and the computer awake?';
+  const lan = 'Is it awake, and on the same network?';
   assert.equal(linkAdvice('studio.tail1234.ts.net'), tailscale);
   assert.equal(linkAdvice('100.64.0.1'), tailscale);
   assert.equal(linkAdvice('100.127.255.254'), tailscale);
@@ -35,5 +35,5 @@ test('Tailscale is named only for a tailnet host', t => {
   assert.equal(linkAdvice('100.128.0.1'), lan, 'just above 100.64.0.0/10');
   assert.equal(linkAdvice('192.168.1.20'), lan);
   assert.equal(linkAdvice('studio.local'), lan);
-  assert.equal(linkAdvice('127.0.0.1', true), 'Open Settings › Run on to restart it.');
+  assert.equal(linkAdvice('127.0.0.1', true), 'Restart it in Settings › Run on');
 });

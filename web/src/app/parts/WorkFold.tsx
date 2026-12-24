@@ -292,7 +292,7 @@ function LiveStepClock({ startedAt }: { startedAt: number }) {
   const value = spokenDuration(ms);
   return value ? (
     <span
-      className="shrink-0 font-mono text-meta tabular-nums text-tertiary"
+      className="shrink-0 text-meta tabular-nums text-tertiary"
       aria-label={`Running for ${value}`}
       data-testid="tool-duration"
     >
@@ -423,7 +423,7 @@ export const WorkToolStepRow = memo(function WorkToolStepRow({
         className={cn(
           "group relative flex min-h-8 w-full min-w-0 items-center gap-2 rounded-lg py-0.5 text-left text-[13.5px] leading-5 outline-none transition-colors duration-[var(--dur-fast)] after:absolute after:inset-x-0 after:-inset-y-1 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring",
           alarming
-            ? "bg-danger-tint px-2.5 py-1.5 text-foreground"
+            ? "text-foreground"
             : open
               ? "text-foreground"
               : bare ? "text-muted-foreground" : "text-muted-foreground hover:text-foreground",
@@ -521,7 +521,7 @@ export const WorkToolStepRow = memo(function WorkToolStepRow({
         {running && part.startedAt !== undefined ? (
           <LiveStepClock startedAt={part.startedAt} />
         ) : took ? (
-          <span className="shrink-0 font-mono text-meta tabular-nums text-tertiary">{took}</span>
+          <span className="shrink-0 text-meta tabular-nums text-tertiary">{took}</span>
         ) : null}
 
         {running ? (
@@ -642,7 +642,7 @@ const WorkThoughtStepRow = memo(function WorkThoughtStepRow({
   if (thinking === "hidden" || (!text && !step.thought.redacted)) return null;
 
   const took = step.ms !== undefined && step.ms >= 1000
-    ? <span className="font-mono text-meta tabular-nums text-tertiary" data-testid="thought-duration">{spokenDuration(step.ms)}</span>
+    ? <span className="text-meta tabular-nums text-tertiary" data-testid="thought-duration">{spokenDuration(step.ms)}</span>
     : null;
   return (
     <div
@@ -951,7 +951,7 @@ export const WorkFold = memo(function WorkFold({
         <figure
           key={photo.key}
           hidden={index >= cut}
-          className="m-0 h-36 overflow-hidden rounded-lg bg-surface-1 ring-1 ring-hairline [&_button]:my-0 [&_button]:size-full [&_img]:size-full [&_img]:max-h-none [&_img]:object-cover [&_img]:object-top [&_[data-wide]_img]:object-contain [&_[data-wide]_img]:object-center"
+          className="m-0 h-36 overflow-hidden rounded-lg bg-surface-1 [&_button]:my-0 [&_button]:size-full [&_img]:size-full [&_img]:max-h-none [&_img]:object-cover [&_img]:object-top [&_[data-wide]_img]:object-contain [&_[data-wide]_img]:object-center"
           data-testid="run-photo"
           title={photo.caption || undefined}
         >
@@ -963,7 +963,7 @@ export const WorkFold = memo(function WorkFold({
           type="button"
           data-testid="work-shots-more"
           onClick={() => setPhotosOpen(true)}
-          className="grid h-36 place-items-center rounded-lg bg-surface-1 text-meta tabular-nums text-muted-foreground ring-1 ring-hairline"
+          className="grid h-36 place-items-center rounded-lg bg-surface-1 text-meta tabular-nums text-muted-foreground"
         >
           +{inlinePhotos.length - cut}
         </button>
@@ -1142,7 +1142,7 @@ export const WorkFold = memo(function WorkFold({
               <span
                 aria-hidden
                 data-testid="work-group-elapsed"
-                className="shrink-0 font-mono text-[12px] tabular-nums text-tertiary"
+                className="shrink-0 text-meta tabular-nums text-tertiary"
               >
                 · {elapsed}
               </span>
@@ -1169,7 +1169,7 @@ export const WorkFold = memo(function WorkFold({
             type="button"
             data-testid="live-diagnostic"
             onClick={toggleHead}
-            className="min-h-11 rounded-xl bg-surface-1 px-3 py-2 text-left text-ui text-foreground active:bg-surface-2"
+            className="min-h-11 py-2 text-left text-ui text-foreground active:opacity-70"
           >
             <span className="line-clamp-3 [overflow-wrap:anywhere]">{diagnostic}</span>
           </button>

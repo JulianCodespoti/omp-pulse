@@ -2,7 +2,7 @@ import { useMachineSwitch } from "./use-machine-switch";
 import { useState } from "react";
 import type { JSX } from "react";
 import { createPortal } from "react-dom";
-import { CheckIcon, CopyIcon, KeyboardIcon, QrCodeIcon } from "lucide-react";
+import { CheckIcon, CopyIcon, QrCodeIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,6 +15,27 @@ import { canScanQr, QrScanner } from "./QrScanner";
 import { ErrorNotice } from "./ui/ErrorNotice";
 
 const PAIR_COMMAND = "omp-pulse pair";
+
+/** Where a code comes from: the one line to run on the computer, a tap from the clipboard. */
+export function PairCommand(): JSX.Element {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="flex flex-col items-start gap-2">
+      <p className="text-ui text-muted-foreground">On your computer, run</p>
+      <button
+        type="button"
+        className="press-bounce inline-flex min-h-11 items-center gap-3 rounded-full bg-surface-2 px-4 font-mono text-code text-foreground"
+        aria-label={`Copy ${PAIR_COMMAND}`}
+        onClick={() => {
+          void navigator.clipboard?.writeText(PAIR_COMMAND).then(() => setCopied(true), () => undefined);
+        }}
+      >
+        {PAIR_COMMAND}
+        {copied ? <CheckIcon aria-hidden className="size-4 text-success" strokeWidth={1.75} /> : <CopyIcon aria-hidden className="size-4 text-tertiary" strokeWidth={1.75} />}
+      </button>
+    </div>
+  );
+}
 
 /**
  * Connecting this phone to a computer in one scan. `omp-pulse pair` on the
@@ -30,13 +51,12 @@ export function ConnectComputer({ bridge }: { bridge: OmpLocalBridge }): JSX.Ele
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [copied, setCopied] = useState(false);
 
   const changeMachine = useMachineSwitch();
   const submit = (value: string) => {
     const trimmed = value.trim();
     if (!isPairingLink(trimmed)) {
-      setError("That isn’t a pairing link. Copy the link omp-pulse pair prints, or scan its code.");
+      setError("That isn’t the link omp-pulse pair prints.");
       return;
     }
     setError(null);
@@ -52,7 +72,7 @@ export function ConnectComputer({ bridge }: { bridge: OmpLocalBridge }): JSX.Ele
     // scanner's `fixed inset-0` to the sheet instead of the screen.
     return createPortal(
       <QrScanner
-        hint={`Point the camera at the code from ${PAIR_COMMAND} on your computer.`}
+        hint={`The code from ${PAIR_COMMAND}`}
         onCancel={() => {
           setScanning(false);
           setTyping(true);
@@ -70,28 +90,12 @@ export function ConnectComputer({ bridge }: { bridge: OmpLocalBridge }): JSX.Ele
   }
 
   return (
-    <div className="flex flex-col gap-5" data-testid="connect-computer">
-      <ol className="flex flex-col gap-3 text-ui text-muted-foreground">
-        <li className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span>1. On your computer, run</span>
-          <button
-            type="button"
-            className="press-bounce inline-flex min-h-11 items-center gap-2 rounded-full bg-surface-2 px-3 font-mono text-code text-foreground"
-            aria-label={`Copy ${PAIR_COMMAND}`}
-            onClick={() => {
-              void navigator.clipboard?.writeText(PAIR_COMMAND).then(() => setCopied(true), () => undefined);
-            }}
-          >
-            {PAIR_COMMAND}
-            {copied ? <CheckIcon aria-hidden className="size-3.5 text-success" /> : <CopyIcon aria-hidden className="size-3.5 text-muted-foreground" />}
-          </button>
-        </li>
-        <li>2. Scan the code it shows. That&rsquo;s it.</li>
-      </ol>
+    <div className="flex flex-col gap-6" data-testid="connect-computer">
+      <PairCommand />
       {error ? <ErrorNotice message={error} /> : null}
       {typing ? (
         <form
-          className="flex flex-col gap-3"
+          className="flex flex-col gap-6"
           onSubmit={(event) => {
             event.preventDefault();
             submit(text);
@@ -99,14 +103,13 @@ export function ConnectComputer({ bridge }: { bridge: OmpLocalBridge }): JSX.Ele
         >
           <Input
             aria-label="Pairing link"
-            placeholder="Paste the link it prints"
+            placeholder="Paste the link"
             type="url"
             inputMode="url"
             autoComplete="off"
             autoCapitalize="none"
             spellCheck={false}
             autoFocus
-            className="h-12 rounded-full border border-hairline bg-surface-1 px-4 text-body md:text-body"
             value={text}
             disabled={busy}
             onChange={(event) => {
@@ -138,8 +141,7 @@ export function ConnectComputer({ bridge }: { bridge: OmpLocalBridge }): JSX.Ele
               setError(null);
             }}
           >
-            {typing ? <QrCodeIcon data-icon="inline-start" /> : <KeyboardIcon data-icon="inline-start" />}
-            {typing ? "Scan the code instead" : "Paste the link instead"}
+            {typing ? "Scan the code" : "Paste the link"}
           </Button>
         </div>
       ) : null}

@@ -98,7 +98,7 @@ test("an agent of our own omp is read from the file its list named, never anothe
   await pending;
   assert.deepEqual(texts(f.latest()), ["Original completed conversation"]);
   assert.equal(f.latest().retryable, false);
-  assert.match(f.latest().error, /previous identity/);
+  assert.match(f.latest().error, /This agent moved/);
   await f.reader.read(true);
   assert.equal(f.requests.length, 2);
 });
@@ -460,9 +460,9 @@ for (const source of ["desktop", "file"]) {
 
   for (const [name, error, match] of [
     ["transport failure", new Error("synthetic disconnect"), /synthetic disconnect/],
-    ["host disconnect", codedError("host_unavailable"), /connection is unavailable/i],
-    ["host timeout", codedError("transcript_timeout"), /timed out/i],
-    ["request deadline", Object.assign(new Error("deadline expired"), { name: "TimeoutError" }), /timed out/i],
+    ["host disconnect", codedError("host_unavailable"), /isn’t connected/i],
+    ["host timeout", codedError("transcript_timeout"), /took too long/i],
+    ["request deadline", Object.assign(new Error("deadline expired"), { name: "TimeoutError" }), /took too long/i],
   ]) {
     test(`${source}: ${name} preserves content and retries the same server cursor only on request`, async (t) => {
       const f = fixture(t, source);
@@ -508,7 +508,7 @@ for (const source of ["desktop", "file"]) {
       assert.equal(f.latest().nextByte, cursor);
       assert.equal(f.latest().loading, false);
       assert.equal(f.latest().retryable, false);
-      assert.match(f.latest().error, /no longer available/i);
+      assert.match(f.latest().error, /This agent moved|no longer available/);
       await f.reader.read();
       await f.reader.read(true);
       assert.equal(f.requests.length, 2);
@@ -520,7 +520,7 @@ for (const source of ["desktop", "file"]) {
     await f.reader.read();
     assert.equal(f.requests.length, 0);
     assert.equal(f.latest().retryable, false);
-    assert.match(f.latest().error, /no conversation transcript available/i);
+    assert.match(f.latest().error, /has no transcript/i);
     await f.reader.read(true);
     assert.equal(f.snapshots.length, 1);
   });
@@ -912,7 +912,7 @@ test("agent_changed HTTP 409 is terminal through the actual desktop transport", 
   t.after(() => reader.dispose());
   await reader.read();
   assert.equal(snapshots.at(-1).retryable, false);
-  assert.match(snapshots.at(-1).error, /no longer available/i);
+  assert.match(snapshots.at(-1).error, /This agent moved/);
   await reader.read(true);
   assert.equal(requests, 1);
 });
@@ -951,7 +951,7 @@ for (const source of ["desktop", "file"]) {
       assert.equal(snapshot.loading, false);
       assert.equal(snapshot.retryable, true);
       assert.equal(snapshot.nextByte, 0);
-      assert.match(snapshot.error, /timed out/i);
+      assert.match(snapshot.error, /took too long/i);
       await reader.read();
       assert.equal(requests.length, 1, "timeout requires explicit retry");
     });

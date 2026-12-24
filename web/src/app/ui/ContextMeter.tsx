@@ -19,7 +19,7 @@ export function formatTokens(tokens: number | null | undefined): string {
 const TRACK = {
   row: "h-1 w-10",
   compact: "h-1 w-7",
-  full: "h-1.5 w-full min-w-0 flex-1",
+  full: "h-1 w-full min-w-0 flex-1",
 } as const;
 
 /**
@@ -117,16 +117,14 @@ export function ContextMeter({
 }
 
 /**
- * Full-width labelled meter block for elevated cards (Usage, Session settings,
- * Model picker): title + optional inline value on the left, mono telemetry or
- * reset countdown on the right, and a crisp full-width semantic bar below.
+ * A labelled full-width meter (Usage, Session settings, Model picker): title and
+ * value on the left, the count or the reset on the right, the bar below.
  */
 export function MeterBlock({
   label,
   percent,
   valueText,
   detail,
-  detailMono = true,
   secondary,
   ariaLabel,
   className,
@@ -136,10 +134,8 @@ export function MeterBlock({
   percent: number;
   /** Optional inline readout next to label (e.g. "62%"). */
   valueText?: ReactNode;
-  /** Right-aligned mono readout or reset countdown above the bar. */
+  /** Right-aligned readout or reset countdown above the bar. */
   detail?: ReactNode;
-  /** Use monospace for `detail` (token figures). Set false for prose like "Resets in 2h". */
-  detailMono?: boolean;
   /** Optional helper copy below the bar. */
   secondary?: ReactNode;
   ariaLabel: string;
@@ -149,7 +145,7 @@ export function MeterBlock({
   const value = Number.isFinite(percent) ? Math.min(100, Math.max(0, percent)) : 0;
   const rounded = Math.round(value);
   const { fill, tone, tier } = contextFill(value);
-  const emphasis = tier ? tone : "text-foreground";
+  const emphasis = tier ? tone : "text-tertiary";
   return (
     <div
       role="meter"
@@ -164,20 +160,20 @@ export function MeterBlock({
     >
       <div className="flex min-w-0 items-baseline justify-between gap-2">
         <span className="flex min-w-0 items-baseline gap-1.5">
-          <span className="min-w-0 truncate text-ui font-medium text-foreground">{label}</span>
+          <span className="min-w-0 truncate text-ui text-foreground">{label}</span>
           {valueText !== undefined && valueText !== null && valueText !== false ? (
-            <span className={cn("shrink-0 font-mono text-meta font-semibold tabular-nums", emphasis)}>
+            <span className={cn("shrink-0 text-ui tabular-nums", emphasis)}>
               {valueText}
             </span>
           ) : null}
         </span>
         {detail !== undefined && detail !== null && detail !== false ? (
-          <span className={cn("shrink-0 whitespace-nowrap text-meta tabular-nums text-muted-foreground", detailMono && "font-mono")}>
+          <span className="shrink-0 whitespace-nowrap text-meta tabular-nums text-tertiary">
             {detail}
           </span>
         ) : null}
       </div>
-      <span aria-hidden className="relative h-1.5 w-full overflow-hidden rounded-full bg-foreground/12">
+      <span aria-hidden className="relative h-1 w-full overflow-hidden rounded-full bg-foreground/12">
         <span
           className={cn(
             "absolute inset-y-0 left-0 w-full origin-left rounded-full transition-[scale,background-color] duration-[400ms] ease-[var(--ease-position)]",
@@ -186,7 +182,7 @@ export function MeterBlock({
           style={{ scale: String(Math.max(value >= 1 ? 0.02 : 0, Math.min(100, value) / 100)) }}
         />
       </span>
-      {secondary ? <div className="text-meta text-muted-foreground">{secondary}</div> : null}
+      {secondary ? <div className="text-meta text-tertiary">{secondary}</div> : null}
     </div>
   );
 }

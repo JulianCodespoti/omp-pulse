@@ -59,7 +59,7 @@ async function fixture(t, runtime = {}, statuses = {}) {
     Object.defineProperty(w.document, 'visibilityState', { configurable: true, value });
     w.document.dispatchEvent(new w.Event('visibilitychange'));
   });
-  const retry = () => act(async () => w.document.querySelector('[data-testid="onboarding-computer-error"] button[aria-label="Retry"]').click());
+  const retry = () => act(async () => w.document.querySelector('[data-testid="onboarding-computer-error"] button').click());
   return { w, has, click, text, tick, polling, visibility, retry, stop, statusCalls: () => Array.from(w.calls.status), uses: () => Array.from(w.calls.use) };
 }
 

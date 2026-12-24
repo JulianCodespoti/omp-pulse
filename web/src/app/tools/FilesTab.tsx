@@ -5,13 +5,14 @@ import { fetchWithDeadline } from "@/runtime/request";
 import { useBackLayer } from "@/app/back-layer";
 import { relativeTime } from "@/app/session-format";
 import { EmptyState } from "@/app/ui/EmptyState";
+import { IconAction } from "@/app/ui/IconAction";
 import { Notice } from "@/app/ui/Notice";
 import { humanizeDaemonError } from "@/app/ui/OwnedBySession";
 import { errorRecoveryAction } from "@/app/ui/error-recovery";
 import { Row, RowGroup, RowSkeleton } from "@/app/ui/Row";
+import { SheetLoading } from "@/app/ui/Sheet";
 import { SearchField } from "@/app/ui/SearchField";
 import { useProjectFiles } from "@/app/composer/MentionPicker";
-import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { readPairingToken } from "@/platform/browser-storage";
 import type { BrowseDirEntry, FileEntry } from "@/runtime/api-types";
@@ -20,7 +21,6 @@ import { DaemonApi } from "@/runtime/rpc-client";
 
 import { FileViewer } from "./FileViewer";
 import { formatBytes } from "./format";
-import { LIST_ROW } from "./card-field";
 
 function basename(p: string): string {
   const trimmed = p.replace(/\/+$/, "");
@@ -202,17 +202,16 @@ export function FilesTab({ sessionPath, active, focused }: { sessionPath: string
   const retryAction = errorRecoveryAction(error) ?? { label: "Retry", onClick: () => void (failed ? load(failed.rel, failed.browse, failed.quiet) : navigate(rel)) };
   if (query) {
     if (results.error) body = <Notice tone="danger" action={errorRecoveryAction(results.error)}>{results.error}</Notice>;
-    else if (!results.entries) body = <p role="status" className="text-meta text-muted-foreground">Searching the project…</p>;
+    else if (!results.entries) body = <SheetLoading label="Searching" />;
     else body = (
       <div data-testid="project-file-results">
-        <p role="status" className="pb-1 text-meta text-muted-foreground">
-          {results.entries.length === 1 ? "1 file" : results.entries.length + " files"}
-          {results.truncated ? " · Partial results. Try a longer path." : ""}
+        <p role="status" className="sr-only">
+          {results.entries.length}{results.truncated ? "+" : ""} {results.entries.length === 1 ? "result" : "results"}
         </p>
         {results.entries.length ? <RowGroup>{results.entries.map(file => (
-          <Row key={file.path} className={LIST_ROW} leading={<FileIcon />} title={file.name}
+          <Row key={file.path} leading={<FileIcon />} title={file.name}
             subtitle={parentOf(file.path) || undefined} onClick={() => { setViewerPath(file.path); setViewerOpen(true); }} />
-        ))}</RowGroup> : <EmptyState title="No matching files" description="Try part of a file name or path." icon={<FileIcon />} />}
+        ))}</RowGroup> : <EmptyState title="No results" icon={<FileIcon />} />}
       </div>
     );
   } else if (listLoading) {
@@ -226,8 +225,8 @@ export function FilesTab({ sessionPath, active, focused }: { sessionPath: string
   } else if (!refreshFailed && (missingProject || (error instanceof Error ? error.message : error) === "invalid session path")) {
     body = (
       <EmptyState
-        title={missingProject ? "Project folder unavailable" : "No folder for this session"}
-        description={missingProject ? error ? humanizeDaemonError(error) : undefined : "This session has no folder on your computer. Browse your home folder instead."}
+        title={missingProject ? "Project folder unavailable" : "No folder for this chat"}
+        description={missingProject && error ? humanizeDaemonError(error) : undefined}
         icon={<FolderIcon />}
         action={{ label: "Browse home", onClick: () => void load("", "") }}
       />
@@ -241,11 +240,8 @@ export function FilesTab({ sessionPath, active, focused }: { sessionPath: string
       </Notice>
     );
   } else if (!entries || entries.length === 0) {
-    body = <EmptyState title="Empty folder" description="This folder has no files or subfolders." icon={<FolderIcon />} />;
+    body = <EmptyState title="Empty folder" icon={<FolderIcon />} />;
   } else {
-    const folders = entries.filter((e) => e.type === "dir").length;
-    const files = entries.length - folders;
-    const counts = [folders ? `${folders} ${folders === 1 ? "folder" : "folders"}` : "", files ? `${files} ${files === 1 ? "file" : "files"}` : ""].filter(Boolean).join(" · ");
     body = (
       <>
         {refreshFailed ? (
@@ -253,7 +249,6 @@ export function FilesTab({ sessionPath, active, focused }: { sessionPath: string
             Couldn’t refresh
           </Notice>
         ) : null}
-        <p data-testid="files-summary" className="pb-1 text-meta font-medium text-muted-foreground">{counts}</p>
         <RowGroup>
           {[...entries]
             .sort((a, b) => {
@@ -269,18 +264,13 @@ export function FilesTab({ sessionPath, active, focused }: { sessionPath: string
               return (
                 <Row
                   key={e.path}
-                  className={LIST_ROW}
                   leading={isDir ? <FolderIcon /> : <FileIcon />}
-                  title={<span className="block min-w-0 truncate font-medium">{e.name}</span>}
+                  title={<span className="block min-w-0 truncate">{e.name}</span>}
                   trailing={
                     size || age ? (
-                      <span className="flex shrink-0 flex-col items-end justify-center text-right tabular-nums">
-                        {size ? <span className="text-meta text-muted-foreground">{size}</span> : null}
-                        {age ? <span className="text-meta leading-tight text-tertiary">{age}</span> : null}
-                      </span>
+                      <span className="shrink-0 text-meta">{size || age}</span>
                     ) : undefined
                   }
-                  chevron={isDir}
                   onClick={() => {
                     if (isDir) {
                       void navigate(e.path);
@@ -301,16 +291,14 @@ export function FilesTab({ sessionPath, active, focused }: { sessionPath: string
     <div data-testid="files-tab" className="flex min-h-0 flex-1 flex-col">
       <nav aria-label="File location" className="flex shrink-0 items-center gap-2 px-4 pt-3 text-meta">
         {canGoUp ? (
-          <Button variant="secondary" size="icon-sm" className="shrink-0 text-muted-foreground" aria-label="Parent folder" onClick={goUp}>
-            <ArrowLeftIcon className="size-4" />
-          </Button>
+          <IconAction Icon={ArrowLeftIcon} label="Parent folder" className="-ml-1.5" onClick={goUp} />
         ) : null}
         <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1">
           {crumbs.map((c, i) => (
             <span key={`${c.rel}-${i}`} className="inline-flex min-w-0 max-w-full items-center gap-1">
               {i > 0 ? <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-tertiary" /> : null}
               {i === crumbs.length - 1 ? (
-                <span aria-current="location" title={c.name} className="min-w-0 max-w-full rounded-full bg-surface-2 px-3 py-1 font-medium text-foreground [overflow-wrap:anywhere]">
+                <span aria-current="location" title={c.name} className="min-w-0 max-w-full py-1 text-foreground [overflow-wrap:anywhere]">
                   {c.name}
                 </span>
               ) : (
@@ -320,21 +308,21 @@ export function FilesTab({ sessionPath, active, focused }: { sessionPath: string
                   title={c.name}
                   className="press-bounce inline-flex min-h-11 max-w-full items-center text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
                 >
-                  <span className="min-w-0 break-words rounded-full bg-surface-2 px-3 py-1 text-muted-foreground">{c.name}</span>
+                  <span className="min-w-0 break-words py-1 text-tertiary">{c.name}</span>
                 </button>
               )}
             </span>
           ))}
         </span>
       </nav>
-      {canSearch && <SearchField value={search} onChange={setSearch} testId="project-file-search" placeholder="Find a file in this project" className="mx-4 mt-3 shrink-0" />}
+      {canSearch && <SearchField value={search} onChange={setSearch} testId="project-file-search" placeholder="Search" className="mx-4 mt-3 shrink-0" />}
       <ScrollArea className="min-h-0 flex-1">
         {/* Keyed on loading, so content that replaces the skeleton fades in
             while a quiet re-read of the same folder swaps rows in place. */}
         <div key={listLoading ? "loading" : "ready"} className="px-4 pb-6 pt-3 motion-safe:animate-fade-in">
           {fallbackBrowsePath !== null ? (
             <Notice tone="warning" className="mb-3" testId="files-browse-location">
-              Browsing {fallbackBrowsePath}, not this conversation’s project folder.
+              This is {fallbackBrowsePath}, not the chat’s folder.
             </Notice>
           ) : null}
           {body}

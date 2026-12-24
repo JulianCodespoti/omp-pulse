@@ -70,8 +70,8 @@ try {
     await page.waitForFunction(() => !document.documentElement.dataset.nav);
   };
   const clickReload = () => page.evaluate(() => {
-    const button = [...document.querySelectorAll('[data-screen="home"] button')].find(node => node.textContent === "Reload app");
-    if (!button) throw Error("Reload app action is missing");
+    const button = [...document.querySelectorAll('[data-screen="home"] button')].find(node => node.textContent === "Reload");
+    if (!button) throw Error("Reload action is missing");
     button.click();
   });
   // New chat is the home base screen: opening it leaves the chat, and the failed

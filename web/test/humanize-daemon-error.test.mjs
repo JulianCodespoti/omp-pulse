@@ -71,11 +71,11 @@ test('git and session errors from /api/changes become sentences', () => {
   assert.equal(h("git status failed: fatal: detected dubious ownership in repository at '/srv/x'"), 'Git doesn’t trust this folder. Mark it as a safe directory on your computer.');
   assert.equal(h('git rev-parse failed: fatal: not a git repository (or any of the parent directories): .git'), 'This folder isn’t a git repository.');
   assert.equal(h('git diff failed: error: unable to read tree'), 'Git couldn’t read this repository.');
-  assert.equal(h('working directory no longer exists'), 'This conversation’s folder no longer exists.');
-  assert.equal(h('session has no working directory'), 'This conversation has no project folder.');
-  assert.equal(h('session has not started yet'), 'This conversation hasn’t started yet.');
-  assert.equal(h('{"ok":false,"error":"session file not found"}'), 'That conversation no longer exists.');
-  assert.equal(h('invalid session path'), 'That conversation no longer exists.');
+  assert.equal(h('working directory no longer exists'), 'This chat’s folder no longer exists.');
+  assert.equal(h('session has no working directory'), 'This chat has no project folder.');
+  assert.equal(h('session has not started yet'), 'This chat hasn’t started yet.');
+  assert.equal(h('{"ok":false,"error":"session file not found"}'), 'That chat no longer exists.');
+  assert.equal(h('invalid session path'), 'That chat no longer exists.');
 });
 
 test('the fallback never echoes a stack, JSON, status line or script fault', () => {
@@ -96,7 +96,7 @@ test('the fallback never echoes a stack, JSON, status line or script fault', () 
 
 test('human daemon sentences pass through, sentence-cased and punctuated', () => {
   assert.equal(h('invalid cwd'), 'That folder isn’t on your computer anymore.');
-  assert.equal(h('child pool saturated: every child is busy'), 'Your computer is busy with other sessions. Try again in a moment.');
+  assert.equal(h('child pool saturated: every child is busy'), 'Your computer is busy with other chats. Try again in a moment.');
   assert.equal(h('Write refused'), 'Write refused.');
   assert.equal(h('index unavailable'), 'Search is unavailable right now.');
   assert.equal(h('some_code: the pool is saturated'), 'The pool is saturated.');
@@ -114,9 +114,9 @@ test('a cost cap stop tells the user where to raise it, with or without the type
     { code: 'cost_cap' },
     'Cost cap reached: this session spent $3.02 of its $3.00 cap (--max-cost / session.maxCost), so the next model request was not sent.',
   ]) {
-    assert.match(h(error), /Raise the cap.*Session settings/i);
+    assert.match(h(error), /Raise it.*Chat settings/i);
   }
-  assert.match(w.receipt('cost_cap'), /Raise the cap.*Session settings/i);
+  assert.match(w.receipt('cost_cap'), /Raise it.*Chat settings/i);
 });
 
 test('nested provider JSON and HTML bodies surface the provider message instead of a generic failure', () => {

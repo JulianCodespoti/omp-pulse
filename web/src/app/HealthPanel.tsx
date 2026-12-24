@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useState, type JSX } from "react";
 import { RefreshCwIcon } from "lucide-react";
 
-import { Spinner } from "@/components/ui/spinner";
+import { cn } from "@/lib/utils";
 
+import { IconAction } from "./ui/IconAction";
 import { Notice } from "./ui/Notice";
 import { Row, RowGroup } from "./ui/Row";
 import { StatusDot } from "./ui/Status";
 import { humanizeDaemonError } from "./ui/OwnedBySession";
-import { Button } from "@/components/ui/button";
 import { streamSmoothness } from "@/domain/stream-pacing";
 import type { OmpSessionSummary } from "@/domain/protocol";
 import { readPairingToken } from "@/platform/browser-storage";
@@ -202,7 +202,7 @@ export function HealthPanel({
       data-testid="connection-health"
     >
       {error ? (
-        <Notice tone="danger" action={{ label: "Check again", onClick: () => void refresh() }}>
+        <Notice tone="danger" action={{ label: "Retry", onClick: () => void refresh() }}>
           {error}
         </Notice>
       ) : latestProblem ? (
@@ -215,7 +215,7 @@ export function HealthPanel({
             : "Your last message didn\u2019t go through."}
         </Notice>
       ) : null}
-      <RowGroup inset footer={`Checked ${new Date(sampleAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`}>
+      <RowGroup>
         <Row
           title="Connection"
           trailing={
@@ -224,32 +224,28 @@ export function HealthPanel({
               {connection.text}
               {/* One retry control: on error the Notice above owns it. */}
               {error ? null : (
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  className="-mr-2 text-muted-foreground"
-                  aria-label="Check again"
+                <IconAction
+                  Icon={RefreshCwIcon}
+                  label="Check again"
+                  className={cn("-my-1.5 -mr-1.5", busy && "[&_svg]:animate-spin")}
                   disabled={busy}
                   onClick={() => void refresh()}
-                >
-                  {busy ? <Spinner size={16} label={null} /> : <RefreshCwIcon />}
-                </Button>
+                />
               )}
             </span>
           }
         />
         <Row title="Last update" trailing={lastUpdate ?? "Not yet"} />
         <Row
-          title="Messages waiting to send"
+          title="Waiting to send"
           trailing={sample.queuedCount === 0 ? "None" : String(sample.queuedCount)}
         />
-        <Row title="Notifications" trailing={notifications} chevron onClick={onNotifications} testId="diagnostics-notifications" />
+        <Row title="Notifications" trailing={notifications} onClick={onNotifications} testId="diagnostics-notifications" />
       </RowGroup>
       <RecordingSettings />
-      <RowGroup inset footer="The download leaves out messages, attachments, credentials and folder paths.">
+      <RowGroup footer="Without messages, attachments, credentials or folder names.">
         <Row
           title="Technical details"
-          chevron
           onClick={onTechnicalDetails}
           testId="diagnostics-technical"
         />
@@ -279,8 +275,8 @@ export function HealthDetails({ controller }: { controller: OmpSessionController
   const selected = sample.selected;
   const route = server?.session?.controlRoute;
   const rows: { label: string; value: string | null }[] = [
-    { label: "Conversation stream", value: sample.sessionOpen ? sample.connection : "No chat open" },
-    { label: "Session list refreshed", value: ageLabel(sample.sessionsUpdatedAt, sampleAt) },
+    { label: "Chat stream", value: sample.sessionOpen ? sample.connection : "No chat open" },
+    { label: "Chat list refreshed", value: ageLabel(sample.sessionsUpdatedAt, sampleAt) },
     {
       label: "Control route",
       value: server
@@ -313,7 +309,7 @@ export function HealthDetails({ controller }: { controller: OmpSessionController
     },
     { label: "Outbox", value: `${sample.queuedCount} command${sample.queuedCount === 1 ? "" : "s"}` },
     {
-      label: "Cached conversation",
+      label: "Cached chat",
       value: sample.cachedAt !== null ? `Offline copy · ${ageLabel(sample.cachedAt, sampleAt) ?? "saved"}` : "None",
     },
     { label: "Credential source", value: server?.credentials.effectiveSource ?? null },
@@ -330,15 +326,14 @@ export function HealthDetails({ controller }: { controller: OmpSessionController
   return (
     <section className="flex min-w-0 flex-col gap-6" aria-label="Technical details" data-testid="diagnostics-details">
       {error ? (
-        <Notice tone="danger" action={{ label: "Check again", onClick: () => void refresh() }}>
+        <Notice tone="danger" action={{ label: "Retry", onClick: () => void refresh() }}>
           {error}
         </Notice>
       ) : null}
       <RowGroup
-        inset
         footer={
           missing.length
-            ? `Not observed yet: ${missing.join(", ").toLowerCase()}.`
+            ? `Not seen yet: ${missing.join(", ").toLowerCase()}`
             : undefined
         }
       >
@@ -351,7 +346,7 @@ export function HealthDetails({ controller }: { controller: OmpSessionController
         ))}
       </RowGroup>
       {server?.session?.receipts.length ? (
-        <RowGroup inset title="Recent command receipts" footer="Identifiers are redacted hashes.">
+        <RowGroup title="Recent commands">
           {server.session.receipts.slice(-4).map((receipt) => (
             <Row
               key={receipt.commandIdHash}
@@ -368,14 +363,12 @@ export function HealthDetails({ controller }: { controller: OmpSessionController
       ) : null}
       {server?.credentials.environmentKeys.length ? (
         <RowGroup
-          inset
           title="Credential overrides"
           footer={
             <>
-              If this phone and your computer behave differently, check these
-              first. Values are never shown.
+              Set on the computer, ahead of your sign-ins.
               {server.credentials.brokerEnvironmentConfigured
-                ? " Your computer also signs in to model providers through a sign-in service."
+                ? " It also signs in through a sign-in service."
                 : ""}
             </>
           }
@@ -398,7 +391,7 @@ export function HealthDetails({ controller }: { controller: OmpSessionController
           ))}
         </RowGroup>
       ) : server?.credentials.brokerEnvironmentConfigured ? (
-        <p className="px-4 text-meta text-muted-foreground">
+        <p className="text-meta text-tertiary">
           Your computer signs in to model providers through a sign-in service.
         </p>
       ) : null}

@@ -149,7 +149,7 @@ export function DirectorProfileSheet({
         open={confirmReset}
         onOpenChange={setConfirmReset}
         title="Start fresh?"
-        description="Director keeps its rules. This conversation stays in your files."
+        description="Director keeps its rules. This chat stays in your files."
         confirmLabel={resetting ? "Starting…" : "Start fresh"}
         tone="primary"
         confirmTestId="director-reset-confirm"

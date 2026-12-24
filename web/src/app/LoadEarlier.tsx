@@ -278,7 +278,7 @@ export function LoadEarlier({
     return () => element.removeEventListener("scroll", update);
   }, [messageCount, scrollRef]);
 
-  const pill = "absolute left-1/2 top-2 z-raised -translate-x-1/2 whitespace-nowrap rounded-full border border-hairline bg-surface-1 px-3 py-1.5 text-meta text-muted-foreground shadow-[var(--shadow-float)]";
+  const pill = "absolute left-1/2 top-2 z-raised -translate-x-1/2 whitespace-nowrap rounded-full glass-toast px-3 py-1.5 text-meta text-muted-foreground shadow-[var(--shadow-float)]";
   // Zero-height host: the spinner and the retry pill float over the top edge
   // instead of pushing the thread down, so loading never shifts what is read.
   return (

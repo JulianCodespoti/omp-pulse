@@ -30,7 +30,7 @@ function Bar({ value, row, tone }: { value: number | null; row: ChartRow; tone: 
  */
 export function TableChart({ chart }: { chart: Chart }): ReactNode {
   return (
-    <div data-testid="table-chart" role="group" aria-label={`Chart${chart.label ? ` by ${chart.label}` : ""}`} className="flex flex-col gap-5 px-3 py-3 text-ui">
+    <div data-testid="table-chart" role="group" aria-label={`Chart${chart.label ? ` by ${chart.label}` : ""}`} className="flex flex-col gap-5 py-2 text-ui">
       {chart.panels.map((panel, index) => {
         const single = panel.series.length === 1;
         const tones = panel.series.length === 2 ? PAIR : SERIES;

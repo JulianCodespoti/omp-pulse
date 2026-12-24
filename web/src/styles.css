@@ -207,14 +207,6 @@
  --hairline: oklch(1 0 0 / 0.09);
  --border-strong: oklch(1 0 0 / 0.18);
  --control: oklch(0.55 0.01 285);
- /* Active session row washes in the drawer, grounded in ChatGPT 1.2026.328's
-    deep tint palette (#3F226A purple, #4A2206 amber, #013566 Codex blue). */
- --working-wash: oklch(0.32 0.125 300 / 0.52);
- --working-ring: oklch(0.70 0.16 300 / 0.28);
- --needs-wash: oklch(0.303 0.072 51 / 0.56);
- --needs-ring: oklch(0.788 0.133 47 / 0.30);
- --desktop-wash: oklch(0.31 0.085 250 / 0.44);
- --desktop-ring: oklch(0.718 0.154 248 / 0.24);
  /* Generated status family: one lightness and one relative chroma (60% of
      the sRGB gamut at that hue) for text, so no state shouts louder than
      another. Running is blue at hue 250, 35° clear of brand violet (285):
@@ -402,12 +394,6 @@ html[data-background="light"] .dark {
  --hairline: oklch(0 0 0 / 0.09);
  --border-strong: oklch(0 0 0 / 0.16);
  --control: oklch(0.56 0.01 285);
- --working-wash: oklch(0.935 0.042 300 / 0.88);
- --working-ring: oklch(0.55 0.18 300 / 0.22);
- --needs-wash: oklch(0.94 0.055 72 / 0.88);
- --needs-ring: oklch(0.55 0.15 55 / 0.24);
- --desktop-wash: oklch(0.93 0.035 250 / 0.82);
- --desktop-ring: oklch(0.48 0.14 250 / 0.20);
  --success: oklch(0.47 0.14 155);
  --warning: oklch(0.5 0.14 55);
  --danger: oklch(0.5 0.19 25);
@@ -788,11 +774,11 @@ html[data-font="mono"] .dark {
  min-width: 0;
  margin-block: 0.75rem;
  padding: 0 0.75rem 0.75rem;
- border: 1px solid var(--hairline);
+ border: 0;
  border-radius: calc(0.75rem * var(--radius-scale, 1));
  background: var(--surface-1);
 }
-/* A 32px hairline header bar (Tern Reader): language label on left, actions on right. */
+/* A 32px header (Tern Reader): language label on left, actions on right. */
 .assistant-code-reader [data-streamdown="code-block"]:not([data-language="mermaid"]) > [data-streamdown="code-block-header"] {
  grid-column: 1;
  grid-row: 1;
@@ -847,9 +833,8 @@ html[data-font="mono"] .dark {
  grid-column: 1 / -1;
  min-width: 0;
  margin-inline: -0.75rem;
- padding: 0.625rem 0.75rem 0;
+ padding: 0.125rem 0.75rem 0;
  border: 0;
- border-top: 1px solid var(--hairline);
  border-radius: 0;
  background: transparent;
  overflow: auto;
@@ -1544,22 +1529,6 @@ html[data-hidden] *::after {
 /* ChatGPT 1.2026.328 NovaSidebar (c571.f + j7m1.a + ne6 + b4q):
    Full-screen smoked frosted glass over the 0.95-scaled, blurred screen behind
    it, letting blurred light glow softly through without ever showing sharp text. */
-:root {
- --nova-new-bg: #0285ff;
- --nova-new-fg: #ffffff;
-}
-html[data-accent="violet"] {
- --nova-new-bg: var(--primary);
- --nova-new-fg: var(--primary-foreground);
-}
-html[data-accent="magenta"] {
- --nova-new-bg: var(--primary);
- --nova-new-fg: var(--primary-foreground);
-}
-html[data-accent="cyan"] {
- --nova-new-bg: var(--primary);
- --nova-new-fg: var(--primary-foreground);
-}
 .nova-scrim {
  background-color: color-mix(in oklch, var(--surface-1) 64%, transparent);
  backdrop-filter: blur(24px) saturate(145%);
@@ -1749,21 +1718,6 @@ html[data-background="light"] .nova-action-circle {
 }
 @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
  .composer-scrim { display: none; }
-}
-
-/* Horizontal scroll cue for wide tables and unwrapped diffs: subtle inward
-   surface shadows that appear only when content extends past the left/right
-   edges, disappearing automatically as the reader reaches either end. */
-.edge-fade-x {
- background-image:
-  linear-gradient(to right, var(--surface-1), var(--surface-1)),
-  linear-gradient(to right, var(--surface-1), var(--surface-1)),
-  linear-gradient(to right, oklch(0 0 0 / 0.36), transparent),
-  linear-gradient(to left, oklch(0 0 0 / 0.36), transparent);
- background-position: left center, right center, left center, right center;
- background-repeat: no-repeat;
- background-size: 18px 100%, 18px 100%, 14px 100%, 14px 100%;
- background-attachment: local, local, scroll, scroll;
 }
 
 /* The session header's working edge: an accent highlight sweeping left to

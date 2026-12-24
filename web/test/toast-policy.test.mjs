@@ -4,7 +4,7 @@ import { admit, dragOffsetY, dropUndo, expire, isToastPaused, swipeOutcome, toas
 
 // A toast as showToast builds it. `action`/`kind` decide who may displace whom.
 const input = (message, extra = {}) => ({ message, tone: 'info', durationMs: 2200, ...extra });
-const undo = (message = 'Conversation deleted', extra = {}) =>
+const undo = (message = 'Chat deleted', extra = {}) =>
   input(message, { action: { label: 'Undo', onClick() {} }, kind: 'undo', durationMs: 5000, ...extra });
 const open = (message, extra = {}) => input(message, { action: { label: 'Open', onClick() {} }, durationMs: null, ...extra });
 
@@ -21,9 +21,9 @@ test('toast time grows with the text: 4 s error and 2.2 s info base, +40 ms per 
 
 test('an Undo survives a later passive toast, which shows below it', () => {
   const stack = run(undo(), input('Copied', { tone: 'success' }));
-  assert.deepEqual(messages(stack), ['Conversation deleted', 'Copied']);
+  assert.deepEqual(messages(stack), ['Chat deleted', 'Copied']);
   // Even with the stack full, a passive newcomer takes the passive slot.
-  assert.deepEqual(messages(admit(stack, input('Saved', { tone: 'success' }), 9, 9)), ['Conversation deleted', 'Saved']);
+  assert.deepEqual(messages(admit(stack, input('Saved', { tone: 'success' }), 9, 9)), ['Chat deleted', 'Saved']);
 });
 
 test('a toast of the same group, or the same message and tone, updates in place and restarts', () => {
@@ -41,7 +41,7 @@ test('a toast of the same group, or the same message and tone, updates in place 
 });
 
 test('two deletions never merge: each keeps its own Undo', () => {
-  const stack = run(undo('Conversation deleted'), undo('Conversation deleted'));
+  const stack = run(undo('Chat deleted'), undo('Chat deleted'));
   assert.equal(stack.length, 2);
   assert.equal(stack[0].action !== stack[1].action, true);
 });
@@ -55,10 +55,10 @@ test('passive confirmations share one line without displacing an action', () => 
 
 test('two action toasts plus an Undo keep the Undo', () => {
   // Both visible have actions: the oldest that is not an undo goes.
-  assert.deepEqual(messages(run(open('A1'), undo(), open('A2'))), ['Conversation deleted', 'A2']);
-  assert.deepEqual(messages(run(open('A1'), open('A2'), undo())), ['A2', 'Conversation deleted']);
+  assert.deepEqual(messages(run(open('A1'), undo(), open('A2'))), ['Chat deleted', 'A2']);
+  assert.deepEqual(messages(run(open('A1'), open('A2'), undo())), ['A2', 'Chat deleted']);
   // A passive toast cannot displace either action.
-  assert.deepEqual(messages(run(open('A1'), undo(), input('Copied'))), ['A1', 'Conversation deleted']);
+  assert.deepEqual(messages(run(open('A1'), undo(), input('Copied'))), ['A1', 'Chat deleted']);
   // With two Undos only a new Undo can replace one, and it replaces the older.
   const two = run(undo('first'), undo('second'));
   assert.deepEqual(messages(admit(two, input('Copied'), 9, 9)), ['first', 'second']);

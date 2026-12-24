@@ -1,7 +1,6 @@
 "use client";
 
 import { useContext, useEffect, useMemo, useState } from "react";
-import { SquareIcon, WrenchIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -42,15 +41,14 @@ function StopCommand({ running }: { running: boolean }) {
         data-testid="stop-command"
         onClick={() => setConfirming(true)}
       >
-        {stopping ? <Spinner size={14} label={null} /> : <SquareIcon aria-hidden className="size-3.5 fill-current" />}
-        {stopping ? "Stopping…" : "Stop"}
+        {stopping ? "Stopping" : "Stop"}
       </Button>
       <ConfirmSheet
         open={confirming}
         onOpenChange={setConfirming}
-        title="Stop the agent?"
-        description="A command can’t be stopped on its own. This stops everything the agent is doing now."
-        confirmLabel="Stop agent"
+        title="Stop omp?"
+        description="Everything it’s doing now stops too."
+        confirmLabel="Stop"
         cancelLabel="Keep running"
         onConfirm={() => {
           setConfirming(false);
@@ -85,7 +83,6 @@ function FixCommand({ command, output }: { command: string; output: string }) {
         transcriptActions.editPrompt(draft);
       }}
     >
-      <WrenchIcon aria-hidden className="size-3.5" />
       Ask to fix
     </Button>
   );
@@ -126,7 +123,7 @@ export function BashTool({ part, sessionPath, live }: {
         actions={canStop ? <StopCommand running={running} /> : canFix ? <FixCommand command={command} output={output} /> : null}
       />
       {isDiff ? <DiffPart text={output} /> : null}
-      {part.pruned ? <DetailNote>Output removed from the transcript to save space.</DetailNote> : null}
+      {part.pruned ? <DetailNote>Output removed to save space</DetailNote> : null}
       <ArgsDetails args={part.args} omit={["command", "cmd"]} />
     </div>
   );

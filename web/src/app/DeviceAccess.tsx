@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from "react";
-import { ChevronDownIcon, ChevronUpIcon, CopyIcon, MonitorIcon, PlusIcon, SmartphoneIcon, TabletIcon } from "lucide-react";
+import { CopyIcon, MonitorIcon, PlusIcon, SmartphoneIcon, TabletIcon, XIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { readPairingToken } from "@/platform/browser-storage";
 import { copyText } from "@/platform/clipboard";
 import { peekResource, resourceKeys, seedResource, type ResourceDevice } from "@/runtime/resource-cache";
@@ -13,6 +12,7 @@ import { showToast } from "./Notices";
 import { BecomeAdmin, ROLE_DETAIL, ROLE_LABEL, type DeviceRole } from "./device-roles";
 import { pairingLink } from "./pairing-link";
 import { QrCode } from "./QrCode";
+import { IconAction } from "./ui/IconAction";
 import { Notice } from "./ui/Notice";
 import { daemonErrorCause, humanizeDaemonError } from "./ui/OwnedBySession";
 import { errorRecoveryAction } from "./ui/error-recovery";
@@ -157,17 +157,18 @@ export function DeviceAccess({ onPairAnother }: { onPairAnother: () => void }): 
           ROLE_LABEL[device.role],
           device.lastSeenAt && !self ? usedLabel(device.lastSeenAt, now) : null,
         ].filter(Boolean).join(" · ")}
-        // The word is the affordance; red lives only in the confirmation.
-        trailing={removable ? "Remove" : undefined}
-        onClick={
-          removable
-            ? () => {
-                setError(null);
-                setRevokeTarget(device);
-              }
-            : undefined
-        }
-        aria-label={removable ? `${device.name}, remove access` : undefined}
+        trailing={removable ? (
+          <IconAction
+            Icon={XIcon}
+            label={`Remove ${device.name}`}
+            className="-mr-1.5"
+            data-testid="remove-device"
+            onClick={() => {
+              setError(null);
+              setRevokeTarget(device);
+            }}
+          />
+        ) : undefined}
       />
     );
   }
@@ -178,26 +179,21 @@ export function DeviceAccess({ onPairAnother }: { onPairAnother: () => void }): 
         <Notice
           tone="danger"
           title="Couldn’t load devices."
-          action={(daemonErrorCause(error) === "access" ? undefined : errorRecoveryAction(error)) ?? { label: "Try again", onClick: () => void load() }}
+          action={(daemonErrorCause(error) === "access" ? undefined : errorRecoveryAction(error)) ?? { label: "Retry", onClick: () => void load() }}
           testId="device-access-error"
         >
           {humanizeDaemonError(error)}
         </Notice>
       ) : null}
       <RowGroup
-        inset
-        title="Devices"
-        headingId="device-access-heading"
-        aria-labelledby="device-access-heading"
+        aria-label="Devices"
         data-testid="device-access"
         footer={
           current && !isAdmin ? (
             <>
-              {ROLE_DETAIL[current.role]} <BecomeAdmin />
+              {ROLE_DETAIL[current.role]}. <BecomeAdmin />
             </>
-          ) : (
-            "A removed device needs a new code to connect again."
-          )
+          ) : undefined
         }
       >
         {loading && !current && !error ? (
@@ -206,20 +202,17 @@ export function DeviceAccess({ onPairAnother }: { onPairAnother: () => void }): 
           </div>
         ) : null}
         {active.map(deviceRow)}
-      </RowGroup>
-      {isAdmin ? (
-        <RowGroup inset>
+        {isAdmin ? (
           <Row
             leading={<PlusIcon />}
             title="Pair another device"
-            chevron
             onClick={onPairAnother}
             testId="pair-another-device"
           />
-        </RowGroup>
-      ) : null}
+        ) : null}
+      </RowGroup>
       {revoked.length ? (
-        <RowGroup title="Removed" inset>{revoked.map(deviceRow)}</RowGroup>
+        <RowGroup title="Removed">{revoked.map(deviceRow)}</RowGroup>
       ) : null}
 
       <ConfirmSheet
@@ -228,7 +221,7 @@ export function DeviceAccess({ onPairAnother }: { onPairAnother: () => void }): 
           if (!open && !busy) setRevokeTarget(null);
         }}
         title={`Remove ${revokeTarget?.name ?? "this device"}?`}
-        description="It loses access right away and needs a new code to connect again."
+        description="It needs a new code to connect again."
         confirmLabel="Remove"
         onConfirm={() => void revoke()}
         busy={busy}
@@ -303,10 +296,7 @@ export function PairAnotherDevice(): JSX.Element {
           void createCode();
         }}
       >
-        <div className="flex flex-col gap-2">
-          <span className="px-4 text-meta font-medium text-muted-foreground" aria-hidden>
-            Access
-          </span>
+        <div className="flex flex-col gap-3">
           <Segmented
             aria-label="Access"
             options={ROLE_OPTIONS.map((option) => ({ ...option, disabled: busy }))}
@@ -314,24 +304,19 @@ export function PairAnotherDevice(): JSX.Element {
             onChange={(next) => { if (!pending.current) setRole(next); }}
             testId="new-device-role"
           />
-          <p className="px-4 text-meta text-muted-foreground" aria-live="polite">
+          <p className="text-meta text-tertiary" aria-live="polite">
             {ROLE_DETAIL[role]}
           </p>
         </div>
-        <div className="flex flex-col gap-2">
-          <Label htmlFor="new-device-name" className="px-4 text-meta font-medium text-muted-foreground">
-            Name (optional)
-          </Label>
-          <Input
+        <Input
             id="new-device-name"
-            className="h-12 rounded-md border border-control bg-surface-1 px-4 text-body md:text-body"
+            aria-label="Name"
             value={name}
             maxLength={80}
             onChange={(event) => setName(event.target.value)}
             disabled={busy}
-            placeholder="For example, work phone"
+            placeholder="Name"
           />
-        </div>
         {error ? <Notice tone="danger">{error}</Notice> : null}
         <Button variant="primary" className="w-full" type="submit" disabled={busy}>
           {busy ? "Creating code\u2026" : "Create pairing code"}
@@ -352,8 +337,8 @@ export function PairAnotherDevice(): JSX.Element {
         testId="pairing-qr"
       />
       <div className="flex flex-col items-center gap-1 text-center">
-        <p className="text-ui">On the new phone, tap Scan QR code, or open the link there.</p>
-        <p className="text-meta text-muted-foreground tabular-nums" role="status">
+        <p className="text-ui">Scan it in Pulse on the new device</p>
+        <p className="text-meta tabular-nums text-tertiary" role="status">
           {[
             ROLE_LABEL[pairing.role],
             pairing.name || null,
@@ -381,26 +366,17 @@ export function PairAnotherDevice(): JSX.Element {
             aria-expanded={showCode}
             onClick={() => setShowCode((v) => !v)}
           >
-            {showCode ? <ChevronUpIcon data-icon="inline-start" /> : <ChevronDownIcon data-icon="inline-start" />}
-            Enter code instead
+            {showCode ? "Hide code" : "Show code"}
           </Button>
           {showCode ? (
-            <div className="flex w-full items-start gap-2 rounded-md bg-surface-1 py-2 pl-4 pr-1 motion-safe:animate-fade-in">
+            <div className="flex w-full items-start gap-3 motion-safe:animate-fade-in">
               <span
                 className="min-w-0 flex-1 select-all break-all py-1.5 text-ui tabular-nums text-muted-foreground"
                 data-testid="pairing-code"
               >
                 {pairing.code}
               </span>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className="shrink-0 text-muted-foreground"
-                aria-label="Copy code"
-                onClick={() => void copy(pairing.code, "code")}
-              >
-                <CopyIcon />
-              </Button>
+              <IconAction Icon={CopyIcon} label="Copy code" onClick={() => void copy(pairing.code, "code")} />
             </div>
           ) : null}
         </div>

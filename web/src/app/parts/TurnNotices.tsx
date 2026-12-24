@@ -1,7 +1,6 @@
 "use client";
 
 import { createContext, useContext, useEffect, useState } from "react";
-import { PencilIcon, Settings2Icon } from "lucide-react";
 import type { UiMessage } from "@/domain/messages";
 import { isNetworkError, NETWORK_HINT, REFUSAL_NOTE, retryCaption } from "@/domain/turn-errors";
 import { humanizeProviderError, retryCountdown, type RetryStatus } from "@/domain/run-status";
@@ -27,14 +26,13 @@ export interface TranscriptActions {
 export const TranscriptActionsContext = createContext<TranscriptActions | null>(null);
 
 const noticeAction =
-  "inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-meta font-medium text-muted-foreground hover:bg-surface-2 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring";
+  "inline-flex min-h-11 items-center rounded-lg px-2 text-meta font-medium text-primary-text focus-visible:outline-2 focus-visible:outline-ring";
 
 export function SwitchModelButton() {
   const actions = useContext(TranscriptActionsContext);
   if (!actions) return null;
   return (
     <button type="button" className={noticeAction} onClick={actions.switchModel}>
-      <Settings2Icon aria-hidden className="size-3.5 shrink-0" />
       Switch model
     </button>
   );
@@ -54,7 +52,6 @@ export function RefusalNote({ onEdit }: { onEdit?: () => void }) {
           <SwitchModelButton />
           {onEdit ? (
             <button type="button" className={noticeAction} onClick={onEdit}>
-              <PencilIcon aria-hidden className="size-3.5 shrink-0" />
               Edit
             </button>
           ) : null}
@@ -116,7 +113,7 @@ export function RetryNotice({ messages, recovered, live, onCancel }: {
     }
   };
   return (
-    <div className="flex min-h-11 min-w-0 flex-col justify-center text-meta tabular-nums text-muted-foreground" data-testid="retry-notice" role="status">
+    <div className="flex min-h-11 min-w-0 flex-col justify-center text-meta tabular-nums text-tertiary" data-testid="retry-notice" role="status">
       <div className="flex min-w-0 items-center gap-3">
         {detail ? (
           <button type="button" aria-expanded={errorOpen} data-testid="retry-error-toggle" onClick={() => setErrorOpenFor(errorOpen ? null : detailKey)}

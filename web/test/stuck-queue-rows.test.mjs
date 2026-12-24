@@ -221,7 +221,7 @@ test('a message the computer already has never says Sending…', async t => {
     ['received', {}, 'Queued'],
     ['running', {}, 'Delivered'],
     ['forwarded', {}, 'Queued'],
-    ['accepted', busy, 'Waiting for a free agent'],
+    ['accepted', busy, 'Waiting for an agent'],
     ['dispatching', { createdAt: Date.now() }, 'Sending…'],
   ]) {
     const f = await mountBar(t, [entry('c1', state, extra)]);
@@ -235,7 +235,7 @@ test('delivered messages without a transcript row collapse to one expandable lin
     entry(`d${index}`, state, { createdAt: NOW + index }));
   const failed = entry('f1', 'failed', { createdAt: NOW + 10, error: 'agent_rejected: nope' });
   const f = await mountBar(t, [...delivered, failed]);
-  assert.equal(f.summary().textContent, '4 messages delivered');
+  assert.equal(f.summary().textContent, '4 delivered');
   // The summary and the one failed row: two lines, not five.
   assert.equal(f.rows().length, 1);
   assert.equal(f.rows()[0].getAttribute('data-command-id'), 'f1', 'actionable rows are never folded away');
@@ -261,8 +261,8 @@ test('a held send keeps its own row beside the delivered summary', async t => {
   const held = entry('h1', 'accepted', { createdAt: NOW + 5, receipt: { code: 'agents_busy', error: 'Waiting' } });
   const delivered = [entry('d0', 'running'), entry('d1', 'received', { createdAt: NOW + 1 })];
   const f = await mountBar(t, [...delivered, held]);
-  assert.equal(f.summary().textContent, '2 messages delivered');
-  assert.deepEqual(f.labels(), ['Waiting for a free agent']);
+  assert.equal(f.summary().textContent, '2 delivered');
+  assert.deepEqual(f.labels(), ['Waiting for an agent']);
 });
 
 test('a message goes from the bar only on word of the queue that is newer than the message', t => {

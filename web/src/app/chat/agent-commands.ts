@@ -80,7 +80,7 @@ export function useAgentCommands(
       if (effective.shape === "rpc" && effective.rpc) {
         if (!sessionPath) {
           // Two words say nothing — tell the user what is missing.
-          showToast("No session open", "error");
+          showToast("No chat open", "error");
           return;
         }
         const rpcName = effective.rpc;
@@ -141,7 +141,7 @@ export function useAgentCommands(
               data: res,
               message: `Opened ${res.sessionPath}`,
             });
-            showToast("Branched, opening new session");
+            showToast("Branched, opening new chat");
             void controller.openSession(res.sessionPath);
             return;
           }

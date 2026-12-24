@@ -170,7 +170,7 @@ export class HistoryRecovery {
       return isNewest;
     } catch (error) {
       if (this.chat.isCurrent(gen, sessionPath))
-        this.store.getState().setError(errorMessage(error, "Could not refresh conversation"));
+        this.store.getState().setError(errorMessage(error, "Couldn’t refresh this chat"));
       return false;
     }
   }
@@ -336,7 +336,7 @@ export class HistoryRecovery {
       if (ejected) return false;
       this.store
         .getState()
-        .setError(errorMessage(error, "Could not refresh conversation"));
+        .setError(errorMessage(error, "Couldn’t refresh this chat"));
       // A healthy OPEN socket may keep heartbeating forever after this failed
       // read. Retry actual missing-history recovery once, not generic requests.
       // The same timer is canceled on hide/close/dispose, leaving truthful debt

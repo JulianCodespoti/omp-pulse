@@ -67,7 +67,7 @@ test('delivery failures keep their reason and offer Edit and Discard',async t=>{
   for(const [code,error,expected] of [
     ['session_owned_by_terminal','session_owned_by_terminal: Auto-sharing is temporarily unavailable.','Auto-sharing is temporarily unavailable.'],
     ['agent_rejected','agent_rejected: Agent is already processing.','Agent is already processing.'],
-    ['agents_busy','child pool saturated: every child is busy','Your computer is busy with other sessions. Try again in a moment.'],
+    ['agents_busy','child pool saturated: every child is busy','Your computer is busy with other chats. Try again in a moment.'],
     ['agent_rejected','agent_rejected: 403 {\n "error": {"message": "Forbidden for this plan"}}','Forbidden for this plan'],
   ]){
     const f=await fixture(t,'failed',{code,error});
@@ -149,7 +149,7 @@ test('with the link down an unsent message says it is waiting for the connection
   ]){
     const f=await fixture(t,state,extra);
     await f.w.fixture.act(async()=>f.w.fixture.linkDown());
-    assert.equal(f.status().querySelector('span').textContent,'Waiting for connection');
+    assert.equal(f.status().querySelector('span').textContent,'Waiting');
     assert.equal(f.w.document.querySelector('[data-slot="spinner"]'),null,'a clock, not a spinner');
     assert.deepEqual(f.labels(),labels);
   }
@@ -158,7 +158,7 @@ test('with the link down an unsent message says it is waiting for the connection
 test('an unconfirmed send has one label, one sentence, and a button that checks',async t=>{
   const f=await fixture(t,'uncertain');
   assert.equal(f.status().querySelector('span').textContent,'Not confirmed');
-  assert.equal(f.status().querySelector('p').textContent,'We couldn’t confirm this message arrived. Check the conversation before sending again.');
+  assert.equal(f.status().querySelector('p').textContent,'This may not have arrived. Check the chat before you send it again.');
   assert.deepEqual(f.labels(),['Check','Remove']);await f.click('Check');
   assert.equal(f.calls.retry[0],'fixture-command');
 });
@@ -177,7 +177,7 @@ test('accepted and finished commands do not add receipt noise',async t=>{
 test('a send the daemon holds for a free agent says so, in its own words, with no actions',async t=>{
   const error='Waiting for a free agent. 3 agents are working; this sends when one finishes.';
   const f=await fixture(t,'accepted',{receipt:{code:'agents_busy',error},error});
-  assert.equal(f.text(),'Waiting for a free agent');
+  assert.equal(f.text(),'Waiting for an agent');
   // Held, not failed: the line must not claim the message wasn't sent.
   assert.equal(f.status().getAttribute('title'),error);
   assert.equal(f.status().getAttribute('aria-description'),error);

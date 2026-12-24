@@ -29,8 +29,8 @@ export function CallReturnBar({ store, openPath, onReturn }: {
         <CallOrb call={call} small />
         <span className="min-w-0 flex-1 truncate text-ui">
           <span className="sr-only">Return to call: </span>
-          <span className="font-medium">{callLabel(call)}</span>
-          {summary ? <span className="text-muted-foreground"> · {sessionTitle(summary)}</span> : null}
+          {callLabel(call)}
+          {summary ? <span className="text-tertiary"> · {sessionTitle(summary)}</span> : null}
         </span>
         {call.startedAt ? <CallTimer startedAt={call.startedAt} /> : null}
       </button>

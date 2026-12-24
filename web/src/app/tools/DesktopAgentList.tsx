@@ -1,5 +1,6 @@
+import { ListTreeIcon, SquareIcon } from "lucide-react";
 import { useMemo, useState, type JSX } from "react";
-import { Button } from "@/components/ui/button";
+import { IconAction } from "@/app/ui/IconAction";
 import { SearchField } from "@/app/ui/SearchField";
 
 import { Row, RowGroup } from "@/app/ui/Row";
@@ -13,7 +14,6 @@ import {
   AgentTrailing,
   agentDisplayName,
   agentRing,
-  agentRowClass,
   desktopAgentState,
   runningAgentsFirst,
 } from "./agent-status";
@@ -117,9 +117,8 @@ function rosterRows(agents: readonly DesktopAgent[], grouped: boolean) {
 
 /**
  * The computer's roster; each row opens that agent's conversation. Running
- * agents lead in framed, live-timed cards inside one stable RowGroup so a
- * running->idle transition updates the row in place without remounting DOM or
- * dropping focus.
+ * agents lead, in the one RowGroup, so an agent that goes idle updates its row
+ * in place without remounting DOM or dropping focus.
  */
 export function DesktopAgentList({
   agents,
@@ -142,11 +141,11 @@ export function DesktopAgentList({
   }) : rows;
   return (
     <>
-      {(agents.length > 1 || search) && <div className="mb-2 flex min-w-0 items-center gap-2">
-        <SearchField value={search} onChange={setSearch} placeholder="Find an agent" testId="agent-search" className="min-w-0 flex-1" />
-        {hasChildren && <Button variant="secondary" aria-pressed={grouped} onClick={() => setGrouped(!grouped)}>By parent</Button>}
+      {(agents.length > 1 || search) && <div className="mb-2 flex min-w-0 items-center gap-3">
+        <SearchField value={search} onChange={setSearch} placeholder="Search" testId="agent-search" className="min-w-0 flex-1" />
+        {hasChildren && <IconAction Icon={ListTreeIcon} label="Group by parent" tone={grouped ? "accent" : "quiet"} aria-pressed={grouped} onClick={() => setGrouped(!grouped)} />}
       </div>}
-      {!visible.length && <p role="status" className="py-4 text-center text-meta text-muted-foreground">No matching agents</p>}
+      {!visible.length && <p role="status" className="py-4 text-center text-meta text-tertiary">No results</p>}
       <RowGroup aria-label="Agents on your computer">
         {visible.map(({ row: { agent, state }, depth, parent }) => {
           const name = agent.displayName ?? agent.id;
@@ -159,41 +158,31 @@ export function DesktopAgentList({
             hint?.intent ||
             (agent.hasSessionFile === false
               ? "No transcript"
-              : running
-                ? "Working on your computer"
-                : undefined);
+              : undefined);
           return (
-            <div key={JSON.stringify([agent.id, agent.createdAt])} data-ring={ring} className={agentRowClass(state)}>
-              <Row
-                style={depth && !needle ? { paddingInlineStart: (1 + Math.min(depth, 3)) + "rem" } : undefined}
-                data-desktop-agent={agent.id}
-                data-ring={ring}
-                aria-label={`Open ${name} conversation, ${label}${parent ? ", under " + parent : ""}`}
-                selected={selectedId === agent.id}
-                onClick={(event) => onOpen(agent, event.currentTarget)}
-                leading={<AgentTile kind={hint?.agentType ?? name} state={state} />}
-                leadingSize="tile"
-                title={<AgentTitle name={name} role={hint?.agentType} />}
-                subtitle={parent ? [parent, subtitle].filter(Boolean).join(" · ") : subtitle}
-                trailing={<AgentTrailing state={state} time={time} detail={detail} />}
-                chevron
-              />
-              {running && onStop ? (
-                <div className="flex gap-1.5 border-t border-hairline/70 pb-2.5 pl-4 pr-4 pt-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    disabled={stopPending}
-                    data-testid={`desktop-agent-stop-${agent.id}`}
-                    className="min-h-11 text-danger hover:text-danger"
-                    onClick={() => onStop(agent)}
-                  >
-                    Stop
-                  </Button>
-                </div>
+            <Row
+              key={JSON.stringify([agent.id, agent.createdAt])}
+              data-ring={ring}
+              style={depth && !needle ? { paddingInlineStart: (1 + Math.min(depth, 3)) + "rem" } : undefined}
+              data-desktop-agent={agent.id}
+              aria-label={`Open ${name} chat, ${label}${parent ? ", under " + parent : ""}`}
+              selected={selectedId === agent.id}
+              onClick={(event) => onOpen(agent, event.currentTarget)}
+              leading={<AgentTile kind={hint?.agentType ?? name} state={state} />}
+              title={<AgentTitle name={name} role={hint?.agentType} />}
+              subtitle={parent ? [parent, subtitle].filter(Boolean).join(" · ") : subtitle}
+              trailing={<AgentTrailing state={state} time={time} detail={detail} />}
+              actions={running && onStop ? (
+                <IconAction
+                  Icon={SquareIcon}
+                  label="Stop agent"
+                  className="-mr-1.5"
+                  disabled={stopPending}
+                  data-testid={`desktop-agent-stop-${agent.id}`}
+                  onClick={() => onStop(agent)}
+                />
               ) : null}
-            </div>
+            />
           );
         })}
       </RowGroup>

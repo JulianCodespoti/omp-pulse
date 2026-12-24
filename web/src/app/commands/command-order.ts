@@ -1,5 +1,3 @@
-import { FileTextIcon, ListTodoIcon, PlugIcon, SparklesIcon, SquareSlashIcon, type LucideIcon } from "lucide-react";
-
 import { FREQUENT_BUILTINS } from "./command-registry";
 
 /**
@@ -31,16 +29,6 @@ export function sourceLabel(source: string): string {
   if (lower === "prompt") return "Prompt templates";
   if (lower === "mcp") return "MCP";
   return source;
-}
-
-/** The leading icon of a command row: where the command comes from. */
-export function sourceIcon(source: string | undefined): LucideIcon {
-  const lower = (source ?? "builtin").toLowerCase();
-  if (lower === "tasks") return ListTodoIcon;
-  if (lower.includes("skill")) return SparklesIcon;
-  if (lower.includes("file") || lower === "prompt") return FileTextIcon;
-  if (lower.includes("mcp")) return PlugIcon;
-  return SquareSlashIcon;
 }
 
 const FREQUENT_RANK: Record<string, number> = Object.fromEntries(FREQUENT_BUILTINS.map((name, i) => [name.toLowerCase(), i]));

@@ -28,7 +28,7 @@ export function deleteSessionWithUndo(session: { path: string; title: string }, 
     (cause) => showToast(`${title}: ${humanizeDaemonError(cause)}`, "error"),
   );
   showToast(
-    "Conversation deleted",
+    "Chat deleted",
     "info",
     {
       label: "Undo",

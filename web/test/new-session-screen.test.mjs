@@ -110,7 +110,7 @@ test('a no-match filter can be cleared without browsing again', async t => {
  const input = f.q('[data-testid="folder-filter"]');
  await f.act(async () => { Object.getOwnPropertyDescriptor(f.w.HTMLInputElement.prototype, 'value').set.call(input, 'zzz'); input.dispatchEvent(new f.w.Event('input', { bubbles: true })) });
  assert.equal(f.qa('[data-testid="dir-row"]').length, 0);
- await f.tap(f.qa('button').find(b => b.textContent === 'Clear filter'));
+ await f.tap(f.q('button[aria-label="Clear search"]'));
  assert.equal(f.qa('[data-testid="dir-row"]').length, 2); assert.equal(f.requests.length, 1);
 });
 test('Use this folder selects the directory, remembers it and closes', async t => {
@@ -120,8 +120,8 @@ test('Use this folder selects the directory, remembers it and closes', async t =
 });
 test('an unreadable folder can be retried', async t => {
  const f = await browser(t); await f.settle(0, '/home'); await f.click('alpha'); await f.reject(1);
- assert.ok(f.text().includes('Couldn’t open this folder.')); assert.equal(f.use().disabled, true);
- await f.tap(f.qa('button').find(b => b.textContent === 'Try again')); assert.equal(f.requests[2].path, '/alpha');
+ assert.ok(f.text().includes('Couldn’t open this folder')); assert.equal(f.use().disabled, true);
+ await f.tap(f.qa('button').find(b => b.textContent === 'Retry')); assert.equal(f.requests[2].path, '/alpha');
  await f.settle(2, '/alpha'); assert.equal(f.use().disabled, false); assert.equal(f.current(), 'alpha');
 });
 test('recent projects list first; Other folder opens the browser and Back returns', async t => {
@@ -131,10 +131,10 @@ test('recent projects list first; Other folder opens the browser and Back return
  assert.equal(f.q('[data-testid="sheet-title"]').textContent, 'Project');
  const rows = f.qa('[data-testid="project-row"]');
  assert.deepEqual(rows.map(r => r.dataset.cwd), ['/home/demo/work/client/app', '/srv/tool']);
- assert.match(rows[0].textContent, /…\/work\/client\/app · 4 sessions/); assert.match(rows[0].textContent, /3h/);
+ assert.match(rows[0].textContent, /…\/work\/client\/app/); assert.match(rows[0].textContent, /3h/);
  assert.equal(rows[1].getAttribute('aria-pressed'), 'true');
  await f.tap(f.q('[data-testid="project-other-folder"]'));
- assert.equal(f.q('[data-testid="sheet-title"]').textContent, 'Choose folder'); assert.equal(f.requests.length, 1);
+ assert.equal(f.q('[data-testid="sheet-title"]').textContent, 'Folder'); assert.equal(f.requests.length, 1);
  await f.tap(f.q('button[aria-label="Back to projects"]'));
  assert.equal(f.q('[data-testid="sheet-title"]').textContent, 'Project');
  await f.tap(f.q('[data-testid="project-row"]')); assert.deepEqual(f.selected(), ['/home/demo/work/client/app']); assert.deepEqual(f.closed(), [false]);
@@ -288,11 +288,11 @@ async function screen(t, { microphone = false, saved = null, token = 'synthetic-
   unmount: () => act(async () => { mounted.unmount(); mounted = null })
  };
 }
-test('/next needs an existing conversation and cannot become a first message', async t => {
+test('/next needs an existing chat and cannot become a first message', async t => {
  const s = await screen(t);
  await s.type('/next check the proof');
  assert.equal(s.q('[data-testid="new-session-send"]').disabled, true);
- assert.match(s.w.document.body.textContent, /open a conversation/i);
+ assert.match(s.w.document.body.textContent, /open a chat/i);
  await s.type('What is next?');
  assert.equal(s.q('[data-testid="new-session-send"]').disabled, false);
 });
@@ -334,15 +334,19 @@ test('the first chat can choose models from its project without a saved session'
  assert.equal(s.q('[data-testid="new-session-model"]').textContent, 'Model B');
  assert.equal(s.routes().includes('/api/new'), false);
 });
-test('Continue opens the most recent chat; a suggestion prefills the composer, and typing hides the starting points', async t => {
+test('Continue opens the most recent chat and takes the place of the suggestions', async t => {
  const s = await screen(t);
  const cont = s.q('[data-testid="new-session-continue"]');
- assert.match(cont.textContent, /^Continue: /);
- assert.equal(s.w.document.querySelectorAll('[data-testid="new-session-suggestion"]').length, 3);
+ assert.match(cont.textContent, /^Continue /);
+ assert.equal(s.q('[data-testid="new-session-suggestion"]'), null);
  await s.tap(cont); assert.deepEqual(Array.from(s.f.opened), ['/s/old-a.jsonl']); assert.equal(s.f.started.length, 0);
+});
+test('with no chat yet a suggestion prefills the composer, and typing hides the starting points', async t => {
+ const s = await screen(t, { fresh: true });
+ assert.equal(s.w.document.querySelectorAll('[data-testid="new-session-suggestion"]').length, 4);
  await s.tap(s.q('[data-testid="new-session-suggestion"]'));
  assert.equal(s.q('[data-testid="new-session-input"]').value, 'Explain this project');
- assert.equal(s.q('[data-testid="new-session-continue"]'), null);
+ assert.equal(s.q('[data-testid="new-session-suggestion"]'), null);
  assert.equal(s.q('[data-testid="new-session-send"]').disabled, false, 'a prefilled suggestion is a real draft, sent only by the user');
  assert.equal(s.f.started.length, 0);
 });
@@ -409,7 +413,7 @@ test('a failed create stays on the screen with a retryable notice', async t => {
  const notice = s.q('[data-testid="new-session-error"]'); assert.equal(s.f.started.length, 0);
  assert.equal(s.q('[data-testid="new-session-input"]').value, 'Hello');
  s.f.failNew(null);
- await s.tap(Array.from(notice.querySelectorAll('button')).find(b => b.textContent === 'Try again')); await s.release();
+ await s.tap(Array.from(notice.querySelectorAll('button')).find(b => b.textContent === 'Retry')); await s.release();
  assert.deepEqual(Array.from(s.f.started), ['/s/new.jsonl']);
 });
 test('leaving the screen suppresses a late start', async t => {
@@ -533,7 +537,7 @@ test('a failed outbox save retains text and image bytes; retry sends once in the
  assert.equal(s.q('[data-testid="new-session-input"]').value, 'Explain the screenshot');
  assert.equal(s.q('[data-testid="attachment-strip"] img')?.getAttribute('src'), 'data:image/png;base64,cGhvdG8=');
  assert.equal(s.q('[data-testid="new-session-project"]').disabled, true);
- const retry = Array.from(s.q('[data-testid="new-session-error"]').querySelectorAll('button')).find(button => button.textContent === 'Try again');
+ const retry = Array.from(s.q('[data-testid="new-session-error"]').querySelectorAll('button')).find(button => button.textContent === 'Retry');
  await s.tap(retry); await s.release();
  const named = Array.from(s.f.calls).filter(call => call.path === '/api/new' && !call.body.ready);
  assert.deepEqual(named.map(call => call.body.sessionPath), [undefined, '/s/new.jsonl']);
@@ -829,7 +833,7 @@ test('a selected session command can retry without sending or losing the draft',
  await s.release();
  assert.equal(s.f.started.length, 0);
  s.f.failNew(null);
- const retry = Array.from(s.q('[data-testid="new-session-error"]').querySelectorAll('button')).find(button => button.textContent === 'Try again');
+ const retry = Array.from(s.q('[data-testid="new-session-error"]').querySelectorAll('button')).find(button => button.textContent === 'Retry');
  await s.tap(retry); await s.release();
  assert.equal(s.routes().includes('/api/prompt'), false);
  assert.equal(s.f.started[0], '/s/new.jsonl');

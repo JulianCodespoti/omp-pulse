@@ -193,7 +193,7 @@ try {
   // ── a picture ─────────────────────────────────────────────────────────────
   await openMade("shot.png");
   await tap("[data-testid='comment-start']");
-  check("Comment on a picture opens it ready for a tap", await seen(`${STAGE}[data-commenting]`) && /Tap the spot/.test(await text("[data-testid='comment-hint']")));
+  check("Comment on a picture opens it ready for a tap", await seen(`${STAGE}[data-commenting]`) && /Tap a spot/.test(await text("[data-testid='comment-hint']")));
   let box = await pictureBox();
   await page.touchscreen.tap(box.x + box.width * 0.5, box.y + box.height * 0.5);
   await write("Never mind");
@@ -218,7 +218,7 @@ try {
     const mark = document.querySelector("[data-testid='picture-mark']").getBoundingClientRect(), room = document.querySelector(stage).getBoundingClientRect();
     return mark.top >= room.top && mark.bottom <= room.bottom;
   }, STAGE));
-  check("the comment is added and the next can follow", await add() && /1 comment here/.test(await text("[data-testid='comment-hint']")));
+  check("the comment is added and the next can follow", await add() && /^1 comment$/.test(await text("[data-testid='comment-hint']")));
 
   box = await pictureBox();
   await gesture([[150, 330], [240, 430]], [[60, 200], [330, 560]]);

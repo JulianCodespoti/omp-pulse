@@ -1,4 +1,4 @@
-import { HistoryIcon, MessageSquareIcon } from "lucide-react";
+import { HistoryIcon } from "lucide-react";
 import { errorRecoveryAction } from "../ui/error-recovery";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
@@ -14,7 +14,7 @@ import type { DaemonApi } from "../../runtime/rpc-client";
 import { relativeTime } from "../session-format";
 import { SearchField } from "../ui/SearchField";
 import { Notice } from "../ui/Notice";
-import { Row, RowGroup, RowTile } from "../ui/Row";
+import { Row, RowGroup } from "../ui/Row";
 import { BottomSheet, SheetEmpty } from "../ui/Sheet";
 import { readPromptHistory } from "./prompt-history-store";
 import { getDraftNamespace } from "./use-draft";
@@ -109,12 +109,12 @@ export function HistorySheet({
       const text = await resolveHistoryText(item, (path, offset, entryId) => api.readUserMessageAt(path, offset, entryId));
       if (!current()) return;
       if (!insert(text)) {
-        setError("Your draft changed while loading this prompt. Choose it again to insert into the current draft.");
+        setError("Your draft changed. Choose it again.");
         return;
       }
       onOpenChange(false);
     } catch {
-      if (current()) setError("The full original prompt is unavailable. Search again or retry; the preview was not inserted.");
+      if (current()) setError("Couldn’t load that message. Try again.");
     } finally {
       if (current()) {
         pending.current = false;
@@ -126,29 +126,26 @@ export function HistorySheet({
   const now = Date.now();
   return (
     <BottomSheet open={open} onOpenChange={onOpenChange} title="History" testId="history-sheet">
-      <SearchField value={query} onChange={setQuery} placeholder="Search your messages" testId="history-search" className="mb-3" />
+      <SearchField value={query} onChange={setQuery} placeholder="Search" testId="history-search" className="mb-3" />
       {error ? <Notice tone="danger" className="mb-3" action={errorRecoveryAction(error)} testId="history-error">{error}</Notice> : null}
       {items.length === 0 ? (
         searching ? null : (
           <SheetEmpty
             icon={<HistoryIcon />}
-            title={query.trim() ? "No matches" : "Nothing sent yet"}
-            description={query.trim() ? undefined : "Messages you send from this phone appear here."}
+            title={query.trim() ? "No results" : "Nothing sent yet"}
           />
         )
       ) : (
-        <RowGroup inset="sheet" testId="history-list">
+        <RowGroup testId="history-list">
           {items.map((item, i) => {
             const at = sentAt.get(item.text);
             return (
               <Row
                 key={`${item.origin}:${i}:${item.text.slice(0, 40)}`}
                 testId="history-row"
-                leadingSize="sm-tile"
-                leading={<RowTile>{item.origin === "device" ? <HistoryIcon aria-hidden /> : <MessageSquareIcon aria-hidden />}</RowTile>}
                 title={item.text.replace(/\s+/g, " ")}
                 subtitle={item.origin === "device" ? undefined : item.session?.title}
-                trailing={item.origin === "device" && at ? <span className="font-mono text-code tabular-nums text-muted-foreground">{relativeTime(at, now)}</span> : undefined}
+                trailing={item.origin === "device" && at ? relativeTime(at, now) : undefined}
                 disabled={inserting}
                 onClick={() => void pick(item)}
               />

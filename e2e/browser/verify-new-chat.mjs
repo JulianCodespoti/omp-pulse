@@ -214,7 +214,7 @@ try {
   await page.keyboard.type(held);
   const waiting = await send(held);
   check("with every agent at work the chat opens all the same", waiting.shown <= 2 * ON_SCREEN_MS, `${waiting.shown} ms`);
-  await drawn("Waiting for a free agent");
+  await drawn("Waiting for an agent");
   await beginWriting();
   await showSessionsList(page);
   const row = `[data-testid='session-switcher'][data-open] [data-testid='session-row'][data-session-path='${waiting.chat}']`;

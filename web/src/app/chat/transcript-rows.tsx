@@ -427,7 +427,7 @@ export function useTranscriptRows(
 
       {isOpening && !agentWorking ? (
         <div className="mt-4">
-          <ThinkingLine label="Opening session…" />
+          <ThinkingLine label="Opening chat…" />
         </div>
       ) : null}
 

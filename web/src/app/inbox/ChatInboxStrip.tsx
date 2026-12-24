@@ -2,6 +2,7 @@ import { ChevronDownIcon, XIcon } from "lucide-react";
 import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { JSX } from "react";
 
+import { IconAction } from "../ui/IconAction";
 import { StatusDot } from "../ui/Status";
 import { dueSeenRows, INBOX_CHAT_ROWS, kindLabel, repliesSeenInChat, shownInChat, unreadForChat } from "../../domain/notification-inbox";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
@@ -115,7 +116,7 @@ export function ChatInboxStrip({ controller, sessionPath, atLatest }: { controll
   useSeenRows(inbox, seenIds, appVisible && screenActive, state.canMutate);
   if (rows.length === 0) return null;
   return (
-    <ul aria-label="Notifications for this chat" data-testid="chat-inbox-strip" className="flex shrink-0 list-none flex-col pl-4 pr-2">
+    <ul aria-label="Notifications for this chat" data-testid="chat-inbox-strip" className="flex shrink-0 list-none flex-col">
       {shown.map((row, index) => {
         const question = questionState(row, sessions);
         return (
@@ -124,11 +125,11 @@ export function ChatInboxStrip({ controller, sessionPath, atLatest }: { controll
             data-testid="chat-inbox-row"
             data-id={row.notificationId}
             data-read={row.read}
-            className="flex min-h-11 items-center gap-1.5 text-meta text-foreground"
+            className="flex min-h-11 items-center gap-3 text-ui text-foreground"
           >
             <StatusDot tone={row.kind === "needs_input" ? "warning" : "unread"} size={8} />
             <span className="min-w-0 flex-1">
-              <span className="font-medium">{question === "closed" ? "Earlier question" : kindLabel(row.kind)}</span>
+              <span>{question === "closed" ? "Earlier question" : kindLabel(row.kind)}</span>
               {row.body ? <span className="text-muted-foreground"> · {row.body}</span> : null}
               {question === "open" ? <span className="sr-only">. Still waiting for your answer</span> : null}
               {row.read ? <span className="sr-only">. Read</span> : null}
@@ -147,15 +148,7 @@ export function ChatInboxStrip({ controller, sessionPath, atLatest }: { controll
               </button>
             ) : null}
             {state.canMutate === true ? (
-              <button
-                type="button"
-                aria-label={`Dismiss ${kindLabel(row.kind).toLowerCase()} notification`}
-                data-testid="chat-inbox-dismiss"
-                onClick={() => inbox.dismiss([row.notificationId])}
-                className="flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground active:bg-surface-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <XIcon aria-hidden className="size-4" />
-              </button>
+              <IconAction Icon={XIcon} label={`Dismiss ${kindLabel(row.kind).toLowerCase()} notification`} data-testid="chat-inbox-dismiss" onClick={() => inbox.dismiss([row.notificationId])} />
             ) : null}
           </li>
         );

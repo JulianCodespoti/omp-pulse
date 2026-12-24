@@ -106,7 +106,7 @@ test('a tapped compaction shows while it runs, then the drop it made', async t =
   const compact = p.reply();
   await p.click('[data-testid="compact-pill-run"]');
   assert.equal(p.state(), 'compacting', 'visible for the whole wait, not after');
-  assert.ok(p.text().includes('Compacting context'));
+  assert.ok(p.text().includes('Compacting'));
   const state = p.reply();
   compact({ ok: true, data: { tokensBefore: 850 } });
   state({ ok: true, data: { contextUsage: { tokens: 90, contextWindow: 1000, percent: 9 } } });
@@ -272,7 +272,7 @@ test('a confirmed Shake finishes without inventing a summary', async t => {
   state({ ok: true, data: {} });
   await p.flush();
   assert.equal(p.phase().kind, 'done');
-  assert.match(p.text(), /Context trimmed/);
+  assert.match(p.text(), /Trimmed/);
   assert.deepEqual(p.calls, ['/shake thinking', 'get_state']);
 });
 

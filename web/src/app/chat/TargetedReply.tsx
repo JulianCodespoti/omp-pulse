@@ -37,7 +37,7 @@ export function TargetedReply({ store, sessionPath, agent, above }: {
     const state = store.getState();
     return currentOwner(state) && containsAgent(state.liveAgents, agent) && token === readPairingToken();
   };
-  const changed = "This agent or its connection changed. Close the reply and select the agent again.";
+  const changed = "This agent changed. Close this and pick it again.";
   const available = present && containsAgent(roster, agent);
   useEffect(() => {
     if (!available || !binding) {
@@ -63,7 +63,7 @@ export function TargetedReply({ store, sessionPath, agent, above }: {
   }, [available, binding, agent, sessionPath, token]);
 
   if (!available || failure || !target) {
-    return <>{above}<p role="status" className="px-4 pb-3 text-meta text-muted-foreground">{failure ?? (available ? "Checking the desktop connection…" : changed)}</p></>;
+    return <>{above}<p role="status" className="px-4 pb-3 text-meta text-tertiary">{failure ?? (available ? "Checking…" : changed)}</p></>;
   }
   return <DesktopAgentReply above={above} sessionPath={sessionPath} name={agent.name} target={target} isCurrent={isCurrent} readout={null} />;
 }

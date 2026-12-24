@@ -65,30 +65,28 @@ export function useChatErrors(
   const notices = (
     <>
       {capFailure && capFailure.key !== dismissedCap ? (
-        <div className="pointer-events-auto w-full rounded-xl shadow-[var(--shadow-float)]">
-          <Notice tone="warning" testId="chat-cost-cap" action={{ label: "Spending caps", onClick: openSpending }}
-            onDismiss={() => setDismissedCap(capFailure.key)}>{capFailure.text}</Notice>
-        </div>
+        <Notice floating tone="warning" testId="chat-cost-cap" action={{ label: "Spending caps", onClick: openSpending }}
+          onDismiss={() => setDismissedCap(capFailure.key)}>{capFailure.text}</Notice>
       ) : null}
       {visibleErrorText && !(capFailure && daemonErrorCause(visibleError) === "cost-cap") ? (
-        <div className="pointer-events-auto w-full rounded-xl shadow-[var(--shadow-float)] motion-safe:animate-[fade-in_var(--dur-slow)_var(--ease-smooth)]">
-          <Notice
-            tone="danger"
-            testId="chat-error"
-            // Setup and access failures need their exact destination, not a
-            // history reload that cannot repair credentials or select a model.
-            action={daemonErrorCause(visibleError) === "cost-cap" ? { label: "Spending caps", onClick: openSpending } : errorRecoveryAction(visibleError, openModelPicker) ?? {
-              label: "Reload",
-              onClick: () => {
-                setDismissedError(visibleError);
-                void controller.reloadHistory();
-              },
-            }}
-            onDismiss={() => setDismissedError(visibleError)}
-          >
-            {visibleErrorText}
-          </Notice>
-        </div>
+        <Notice
+          floating
+          tone="danger"
+          className="motion-safe:animate-[fade-in_var(--dur-slow)_var(--ease-smooth)]"
+          testId="chat-error"
+          // Setup and access failures need their exact destination, not a
+          // history reload that cannot repair credentials or select a model.
+          action={daemonErrorCause(visibleError) === "cost-cap" ? { label: "Spending caps", onClick: openSpending } : errorRecoveryAction(visibleError, openModelPicker) ?? {
+            label: "Reload",
+            onClick: () => {
+              setDismissedError(visibleError);
+              void controller.reloadHistory();
+            },
+          }}
+          onDismiss={() => setDismissedError(visibleError)}
+        >
+          {visibleErrorText}
+        </Notice>
       ) : null}
     </>
   );

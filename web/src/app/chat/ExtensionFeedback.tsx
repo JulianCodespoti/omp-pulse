@@ -1,4 +1,4 @@
-import { ChevronRightIcon, CircleAlertIcon, InfoIcon, PuzzleIcon, TriangleAlertIcon, XIcon } from "lucide-react";
+import { CircleAlertIcon, InfoIcon, PuzzleIcon, TriangleAlertIcon, XIcon } from "lucide-react";
 import { useEffect, useImperativeHandle, useMemo, useState, type Ref, type ReactNode } from "react";
 
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
@@ -11,6 +11,7 @@ import {
 import { parseNarration, NARRATION_WIDGET_KEY } from "../../runtime/narration";
 import { PluginNodeView } from "../plugins/NodeView";
 import { usePluginSlot } from "../plugins/use-plugin-host";
+import { IconAction } from "../ui/IconAction";
 import { LazyMount } from "../ui/LazyMount";
 import { BottomSheet } from "../ui/Sheet";
 import { NarrationCard, narrationVisible } from "./Narration";
@@ -43,7 +44,7 @@ export function ExtensionMenuItem({ feedback, onOpen }: { feedback: FeedbackStat
   return (
     <DropdownMenuItem data-testid="composer-extensions" onClick={onOpen}>
       <PuzzleIcon aria-hidden />Extensions
-      <span className="ml-auto text-meta text-muted-foreground tabular-nums">{count}</span>
+      <span className="ml-auto text-meta text-tertiary tabular-nums">{count}</span>
     </DropdownMenuItem>
   );
 }
@@ -54,24 +55,13 @@ function NoticeIcon({ kind }: { kind: ExtensionNotice["severity"] }) {
   return <InfoIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />;
 }
 
-function Dismiss({ label, onClick }: { label: string; onClick: () => void }) {
-  return (
-    <button
-      type="button" aria-label={label} onClick={onClick}
-      className="-mr-2 flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground outline-none active:bg-surface-3 focus-visible:ring-2 focus-visible:ring-ring"
-    >
-      <XIcon aria-hidden className="size-4" />
-    </button>
-  );
-}
-
 /** A terminal omp keeps the extension it started with, so an update reaches it only after a restart. */
 export function OutdatedExtension() {
   return (
     <section data-testid="extension-outdated" className="py-3 leading-6">
-      <h3 className="font-medium">Restart omp on your computer</h3>
+      <h3>Restart omp on your computer</h3>
       <p className="text-muted-foreground">
-        This chat’s omp started before Pulse was last updated and still runs the old Pulse extension. Close it and open the chat again with <code className="whitespace-nowrap">omp --continue</code>.
+        It started before Pulse was updated. Close it, then run <code className="whitespace-nowrap">omp --continue</code>.
       </p>
     </section>
   );
@@ -120,7 +110,7 @@ export function ExtensionFeedback({
       {first ? (
         <div key={first.id} role="alert"
           data-testid="extension-notice" data-severity={first.severity}
-          className="mx-4 flex min-w-0 items-center gap-1 text-meta"
+          className="mx-4 flex min-w-0 items-center gap-3 text-meta"
         >
           <button
             type="button" aria-haspopup="dialog" data-testid="extension-notice-toggle" onClick={() => setOpen(true)}
@@ -128,10 +118,9 @@ export function ExtensionFeedback({
           >
             <NoticeIcon kind={first.severity} />
             <span className="min-w-0 truncate">{first.message.trim().split("\n", 1)[0]}</span>
-            {notices.length > 1 ? <span className="shrink-0 text-muted-foreground">+{notices.length - 1}</span> : null}
-            <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+            {notices.length > 1 ? <span className="shrink-0 text-tertiary">+{notices.length - 1}</span> : null}
           </button>
-          {onDismissNotice ? <Dismiss label="Dismiss notice" onClick={() => onDismissNotice(first.id)} /> : null}
+          {onDismissNotice ? <IconAction Icon={XIcon} label="Dismiss notice" onClick={() => onDismissNotice(first.id)} /> : null}
         </div>
       ) : null}
       <LazyMount open={open} onClose={() => setOpen(false)}>
@@ -139,20 +128,20 @@ export function ExtensionFeedback({
           <div className="divide-y divide-hairline pb-2 text-ui [overflow-wrap:anywhere]">
             {open ? activity : null}
             {(quiet || first) && narration && narrationVisible(narration) ? <NarrationCard narration={narration} /> : null}
-            {!count ? <p className="hidden py-4 text-muted-foreground only:block">{activity ? "No recent activity." : "No extension updates."}</p> : null}
+            {!count ? <p className="hidden py-4 text-muted-foreground only:block">Nothing yet</p> : null}
             {notices.length ? (
               <section className="pb-3">
                 <div className="flex min-h-11 items-center justify-between text-meta font-medium text-muted-foreground">
                   <h3>Notices</h3>
                   {onDismissAllNotices && notices.length > 1 ? (
-                    <button type="button" className="min-h-11 px-2 text-primary-text" onClick={onDismissAllNotices}>Clear notices</button>
+                    <button type="button" className="min-h-11 pl-2 text-primary-text" onClick={onDismissAllNotices}>Clear</button>
                   ) : null}
                 </div>
                 {notices.map(notice => (
-                  <div key={notice.id} className="flex items-start gap-2.5">
+                  <div key={notice.id} className="flex items-start gap-3">
                     <span className="mt-3.5"><NoticeIcon kind={notice.severity} /></span>
                     <p data-testid="extension-notice-detail" className="min-w-0 flex-1 whitespace-pre-wrap py-2.5 leading-6">{notice.message}</p>
-                    {onDismissNotice ? <Dismiss label="Dismiss notice" onClick={() => onDismissNotice(notice.id)} /> : null}
+                    {onDismissNotice ? <IconAction Icon={XIcon} label="Dismiss notice" onClick={() => onDismissNotice(notice.id)} /> : null}
                   </div>
                 ))}
               </section>
@@ -163,7 +152,7 @@ export function ExtensionFeedback({
                 {statuses.map(status => (
                   <div key={status.key} data-testid="extension-status-item" className="flex items-start gap-2">
                     <p className="min-w-0 flex-1 whitespace-pre-wrap py-2.5 leading-6">{status.text}</p>
-                    {onDismissStatus ? <Dismiss label={`Dismiss status ${status.key}`} onClick={() => onDismissStatus(status.key)} /> : null}
+                    {onDismissStatus ? <IconAction Icon={XIcon} label={`Dismiss status ${status.key}`} onClick={() => onDismissStatus(status.key)} /> : null}
                   </div>
                 ))}
               </section>
@@ -172,7 +161,7 @@ export function ExtensionFeedback({
               <section key={widget.key} data-testid="extension-widget" data-placement={widget.placement} className="py-3">
                 <div className="flex items-center gap-2">
                   <h3 className="min-w-0 flex-1 text-meta font-medium text-muted-foreground">{widget.key}</h3>
-                  {onDismissWidget ? <Dismiss label={`Dismiss widget ${widget.key}`} onClick={() => onDismissWidget(widget.key)} /> : null}
+                  {onDismissWidget ? <IconAction Icon={XIcon} label={`Dismiss widget ${widget.key}`} onClick={() => onDismissWidget(widget.key)} /> : null}
                 </div>
                 <pre className="whitespace-pre-wrap font-sans leading-6">{widget.lines.join("\n")}</pre>
               </section>

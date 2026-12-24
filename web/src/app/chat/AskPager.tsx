@@ -8,10 +8,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 
 import { askAnswerSummary, askCustomText, askPickedOptions, askQuestionNeedsAnswer, type AskDraft, type ExtensionAskQuestion } from "../../runtime/extension-dialogs";
-import { Chip } from "../ui/Chip";
 import { LinkedText } from "../ui/LinkedText";
 import { AskBlocks } from "./AskBlocks";
-import { ChoiceMark, OptionPreview, fieldClass, rowClass } from "./choice-parts";
+import { ChoiceMark, OptionPreview, choiceList, rowClass } from "./choice-parts";
 
 export interface AskPagerProps {
   questions: readonly ExtensionAskQuestion[];
@@ -145,15 +144,15 @@ export function AskPager({ questions, draft, page, busy, onPage, onToggle, onCus
               data-testid="ask-page"
             >
               <section className="space-y-3" data-testid="extension-dialog-question">
-                {question.header ? <Chip tone="accent">{question.header}</Chip> : null}
-                <p className="whitespace-pre-wrap text-body font-medium text-foreground break-words [overflow-wrap:anywhere]">
+                {question.header ? <p className="text-meta text-tertiary">{question.header}</p> : null}
+                <p className="whitespace-pre-wrap text-body text-foreground break-words [overflow-wrap:anywhere]">
                   {question.form ? question.question : <LinkedText text={question.question} />}
                 </p>
                 <AskBlocks blocks={question.blocks} />
                 {question.multi && (!question.form || question.options.length > 0) ? (
-                  <p className="text-meta text-muted-foreground">{question.form?.required ? "Pick at least one" : "Pick any, or submit none"}</p>
+                  <p className="text-meta text-tertiary">{question.form?.required ? "One or more" : "Any, or none"}</p>
                 ) : null}
-                <div className="flex flex-col gap-2" role={question.multi ? "group" : "radiogroup"} aria-label={question.question}>
+                <div className={choiceList} role={question.multi ? "group" : "radiogroup"} aria-label={question.question}>
                   {question.options.map((option, optionIndex) => {
                     const checked = picked.includes(option.label) && (question.multi || custom === null);
                     return (
@@ -171,10 +170,10 @@ export function AskPager({ questions, draft, page, busy, onPage, onToggle, onCus
                           <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
                             <span className="break-words [overflow-wrap:anywhere]">{option.label}</span>
                             {optionIndex === question.recommended ? (
-                              <span className="text-meta font-medium text-foreground">Recommended</span>
+                              <span className="text-meta text-primary-text">Recommended</span>
                             ) : null}
                             {option.description ? (
-                              <span className="text-meta text-muted-foreground break-words [overflow-wrap:anywhere]">{option.description}</span>
+                              <span className="text-meta text-tertiary break-words [overflow-wrap:anywhere]">{option.description}</span>
                             ) : null}
                           </span>
                         </button>
@@ -193,14 +192,11 @@ export function AskPager({ questions, draft, page, busy, onPage, onToggle, onCus
                     onClick={() => toggleOther(question)}
                   >
                     <ChoiceMark multi={question.multi} checked={custom !== null} />
-                    <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
-                      <span>Other…</span>
-                      <span className="text-meta text-muted-foreground">Type your own answer</span>
-                    </span>
+                    <span>Other…</span>
                   </button>
                   ) : null}
                   {custom && (question.form?.multiline ? (
-                    <Textarea {...custom} rows={3} className={cn("min-h-24 resize-none py-3", fieldClass)} />
+                    <Textarea {...custom} rows={3} />
                   ) : (
                     <Input
                       {...custom}
@@ -213,7 +209,6 @@ export function AskPager({ questions, draft, page, busy, onPage, onToggle, onCus
                         onEnter(question);
                       }}
                       enterKeyHint={review ? "next" : "done"}
-                      className={cn("h-12", fieldClass)}
                     />
                   ))}
                 </div>
@@ -231,8 +226,8 @@ export function AskPager({ questions, draft, page, busy, onPage, onToggle, onCus
             data-testid="ask-page"
           >
             <section className="space-y-3" data-testid="extension-dialog-review">
-              <p className="text-body font-medium text-foreground">Review your answers</p>
-              <div className="flex flex-col gap-2">
+              <p className="text-body text-foreground">Your answers</p>
+              <div className={choiceList}>
                 {questions.map((question, index) => {
                   const summary = askAnswerSummary(question, draft);
                   const missing = askQuestionNeedsAnswer(question, draft);
@@ -245,9 +240,8 @@ export function AskPager({ questions, draft, page, busy, onPage, onToggle, onCus
                       data-testid="extension-dialog-review-item"
                       onClick={() => onPage(index)}
                     >
-                      <span className="text-meta text-muted-foreground">{question.header ?? `Question ${index + 1}`}</span>
-                      <span className="line-clamp-2 text-body break-words [overflow-wrap:anywhere]">{question.question}</span>
-                      <span className={cn("text-body font-medium break-words [overflow-wrap:anywhere]", question.form?.multiline && "whitespace-pre-wrap", missing ? "text-danger" : "text-primary-text")}>
+                      <span className="line-clamp-2 text-meta text-tertiary break-words [overflow-wrap:anywhere]">{question.question}</span>
+                      <span className={cn("text-ui break-words [overflow-wrap:anywhere]", question.form?.multiline && "whitespace-pre-wrap", missing && "text-danger")}>
                         {missing ? "Needs an answer" : summary ?? "No selection"}
                       </span>
                     </button>

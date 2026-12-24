@@ -136,8 +136,8 @@ export function usePictureComments({ subject, open, startCommenting, image, onDo
           <div className="flex min-h-11 items-center gap-3">
             <p className="min-w-0 flex-1 text-ui text-muted-foreground" aria-live="polite" data-testid="comment-hint">
               {comments.length
-                ? `${comments.length} ${comments.length === 1 ? "comment" : "comments"} here. Tap another spot, or a number to change it.`
-                : "Tap the spot, or drag a box around it."}
+                ? `${comments.length} ${comments.length === 1 ? "comment" : "comments"}`
+                : "Tap a spot, or drag a box"}
             </p>
             <Button type="button" variant="secondary" data-testid="comment-done" onClick={finish}>Done</Button>
           </div>

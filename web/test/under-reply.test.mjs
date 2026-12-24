@@ -104,7 +104,7 @@ test('files a script left behind are listed, and the ones nobody named say how t
   await f.answer(changed('named.pdf', 'out/other.png'));
   await f.leave();
   const rows = [...f.w.document.querySelectorAll('[data-testid="made-file"]')].map((row) => row.textContent);
-  assert.deepEqual(rows, ['named.pdfPDF · 10 B', 'other.pngChanged while a command ran · out/']);
+  assert.deepEqual(rows, ['named.pdfPDF · 10 B', 'other.pngChanged by a command · out/']);
 });
 
 test('the folder is not looked through for a turn that only read and checked, nor before the reply is saved', async (t) => {

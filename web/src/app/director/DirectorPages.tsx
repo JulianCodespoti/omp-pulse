@@ -47,7 +47,7 @@ function Page({ testId, read, children }: {
       <div className="flex flex-col gap-6 px-4 pb-6 pt-4">
         {read.data !== undefined ? children
           : read.error ? (
-            <Notice tone="danger" action={{ label: "Try again", onClick: read.reload }}>{humanizeDaemonError(read.error)}</Notice>
+            <Notice tone="danger" action={{ label: "Retry", onClick: read.reload }}>{humanizeDaemonError(read.error)}</Notice>
           ) : (
             <div className="-mx-4"><RowSkeleton subtitle /><RowSkeleton subtitle /><RowSkeleton subtitle /></div>
           )}

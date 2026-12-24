@@ -190,12 +190,12 @@ function RunInfo({ info }: { info: AgentRunInfo }) {
   return (
     <dl
       data-testid="agent-run-info"
-      className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-hairline pb-2.5 text-meta text-muted-foreground"
+      className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-meta text-tertiary"
     >
       {info.model ? (
         <div className="flex min-w-0 items-center gap-1">
           <dt className="sr-only">Model</dt>
-          <dd className="min-w-0 truncate font-medium text-foreground" title={info.modelId} data-testid="agent-run-model">{info.model}</dd>
+          <dd className="min-w-0 truncate" title={info.modelId} data-testid="agent-run-model">{info.model}</dd>
         </div>
       ) : null}
       {info.tokens !== undefined ? (
@@ -302,16 +302,16 @@ export function AgentConversation({ sessionPath, selection, readerRef, contextTo
     : errorRecoveryAction(snapshot.error) ?? localRecovery;
 
   return (
-    <section ref={contentRef} data-testid="agent-transcript" aria-label="Agent conversation" className="min-w-0 py-2">
+    <section ref={contentRef} data-testid="agent-transcript" aria-label="Agent chat" className="min-w-0 py-2">
       <RunInfo info={info} />
-      {snapshot.limited ? <p data-testid="agent-history-limit" title="Up to 200 of the most recent messages are shown" className="mb-4 text-meta text-muted-foreground">Recent messages only. Earlier history isn’t shown.</p> : null}
+      {snapshot.limited ? <p data-testid="agent-history-limit" title="The last 200 messages" className="mb-4 text-meta text-tertiary">The last 200 messages</p> : null}
       {snapshot.loading && !snapshot.messages.length ? <SheetLoading label="Loading messages…" /> : null}
       {snapshot.error ? <Notice tone="danger" action={recovery} details={<p className="whitespace-pre-wrap">{snapshot.error}</p>}>
-        {snapshot.retryable ? "Couldn’t load this conversation." : "This conversation is unavailable."}
+        {snapshot.retryable ? "Couldn’t load this chat" : "This chat is unavailable"}
       </Notice> : null}
-      {!snapshot.loading && !snapshot.error && !snapshot.messages.length && !snapshot.partial ? <EmptyState icon={<MessageSquareIcon />} title="No messages yet" description="Messages appear as the agent works." /> : null}
+      {!snapshot.loading && !snapshot.error && !snapshot.messages.length && !snapshot.partial ? <EmptyState icon={<MessageSquareIcon />} title="No messages yet" /> : null}
       {snapshot.messages.length ? <AgentTimeline messages={snapshot.messages} live={live} /> : null}
-      {snapshot.partial ? <p className="mt-4 text-meta text-muted-foreground">Waiting for the rest of a transcript record…</p> : null}
+      {snapshot.partial ? <p className="mt-4 text-meta text-tertiary">Loading the rest…</p> : null}
     </section>
   );
 }

@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type JSX } from "react";
-import { ArrowUpIcon, CheckCircle2Icon, HistoryIcon, SquareIcon, SquareTerminalIcon } from "lucide-react";
+import { ArrowUpIcon, SquareIcon, SquareTerminalIcon } from "lucide-react";
 
-import { Chip } from "@/app/ui/Chip";
 import { EmptyState } from "@/app/ui/EmptyState";
 import { Notice } from "@/app/ui/Notice";
 import { humanizeDaemonError } from "@/app/ui/OwnedBySession";
 import { errorRecoveryAction } from "@/app/ui/error-recovery";
-import { Row, RowGroup, RowTile } from "@/app/ui/Row";
+import { Row, RowGroup } from "@/app/ui/Row";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -28,9 +27,9 @@ const CONNECTION_LINE: Record<ConnectionState, { tone: StatusTone; text: string 
   open: { tone: "success", text: "Connected to your computer" },
   connecting: { tone: "warning", text: "Connecting…" },
   reconnecting: { tone: "warning", text: "Reconnecting…" },
-  offline: { tone: "danger", text: "Offline. Commands can’t run" },
-  error: { tone: "danger", text: "Connection problem. Commands can’t run" },
-  closed: { tone: "danger", text: "Not connected. Commands can’t run" },
+  offline: { tone: "danger", text: "Offline" },
+  error: { tone: "danger", text: "Connection problem" },
+  closed: { tone: "danger", text: "Not connected" },
 };
 
 /** One quiet line saying when a command cannot reach the computer. Hidden while connected. */
@@ -39,7 +38,7 @@ function ConnectionLine({ store }: { store: OmpStoreApi }): JSX.Element | null {
   if (state === "open") return null;
   const line = CONNECTION_LINE[state];
   return (
-    <p data-testid="terminal-connection" data-state={state} role="status" className="flex items-center gap-2 text-meta text-muted-foreground">
+    <p data-testid="terminal-connection" data-state={state} role="status" className="flex items-center gap-2 text-meta text-tertiary">
       <StatusDot tone={line.tone} />
       {line.text}
     </p>
@@ -175,17 +174,17 @@ function SessionTerminal({ sessionPath, active, namespace }: TerminalProps & { n
   useEffect(() => {
     if (!runRequest) return;
     if (runRequest.sessionPath !== sessionPath || !runRequest.isCurrent()) {
-      rejectTerminalRequest("The conversation changed before the command started.", runRequest.id);
+      rejectTerminalRequest("The chat changed before the command started.", runRequest.id);
       return;
     }
     const timer = window.setTimeout(() => {
       if (!runRequest.isCurrent() || !active) {
-        rejectTerminalRequest("The conversation changed before the command started.", runRequest.id);
+        rejectTerminalRequest("The chat changed before the command started.", runRequest.id);
         return;
       }
       if (commandPending(key) || isOwned) {
         rejectTerminalRequest(isOwned
-          ? "This conversation cannot run terminal commands here."
+          ? "This chat cannot run terminal commands here."
           : "A terminal command is already running. Your command is still in the composer.", runRequest.id);
         return;
       }
@@ -252,33 +251,29 @@ function SessionTerminal({ sessionPath, active, namespace }: TerminalProps & { n
             </Button>
           )}
         </div>
-        <label className="inline-flex min-h-11 items-center gap-2 text-meta text-muted-foreground">
+        <label className="inline-flex min-h-11 items-center gap-2 text-meta text-tertiary">
           <input type="checkbox" className="size-4 accent-primary" checked={exclude} disabled={running || isOwned} onChange={e => setExclude(e.target.checked)} />
-          Keep out of chat and recent commands
+          Keep out of the chat
         </label>
       </div>
       <ScrollArea className="min-h-0 flex-1">
         <div className="flex flex-col gap-4 px-4 pb-6 pt-3">
           {host ? <ConnectionLine store={host.controller.getStore()} /> : null}
           {running ? (
-            <p className="flex items-center gap-2 text-meta text-muted-foreground" aria-live="polite">
-              <Spinner size={16} label={null} />
-              Running…
+            <p className="flex min-w-0 items-center gap-3 font-mono text-code" aria-live="polite">
+              <span className="min-w-0 flex-1 truncate text-tertiary">$ {runningCommand}</span>
+              <Spinner size={16} label="Running" />
             </p>
           ) : null}
           {running && live ? (
-            <section className="overflow-hidden rounded-lg border border-hairline bg-surface-1">
-              <div className="flex min-w-0 items-center justify-between gap-2 border-b border-hairline bg-surface-2 px-3 py-2 font-mono text-code">
-                <span className="min-w-0 flex-1 truncate text-foreground">$ {runningCommand}</span>
-                <span className="shrink-0 font-medium text-primary-text">running…</span>
-              </div>
+            <section>
               <pre
                 ref={liveView}
                 onScroll={(e) => {
                   const el = e.currentTarget;
                   liveFollow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
                 }}
-                className="max-h-[50dvh] overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-code text-foreground"
+                className="max-h-[50dvh] overflow-auto whitespace-pre-wrap break-words font-mono text-code text-foreground"
                 data-testid="bash-live"
               >
                 {live}
@@ -287,42 +282,29 @@ function SessionTerminal({ sessionPath, active, namespace }: TerminalProps & { n
           ) : null}
           {error ? (
             error === STOPPED_WAITING ? (
-              <p className="text-meta text-muted-foreground">{STOPPED_WAITING}</p>
+              <p className="text-meta text-tertiary">{STOPPED_WAITING}</p>
             ) : (
               <Notice tone={isOwned ? "warning" : "danger"} action={errorRecoveryAction(error)}>{humanizeDaemonError(error)}</Notice>
             )
           ) : null}
           {output ? (
             <section className="flex min-w-0 flex-col gap-2" data-testid="bash-output">
-              <div className="overflow-hidden rounded-lg border border-hairline bg-surface-1">
-                <div className="flex min-w-0 items-center justify-between gap-2 border-b border-hairline bg-surface-2 px-3 py-2 font-mono text-code">
-                  <span className="min-w-0 flex-1 truncate text-foreground">$ {output.command}</span>
-                  {failed ? (
-                    <Chip tone="danger">{output.cancelled ? "Cancelled" : `Exit ${output.exitCode}`}</Chip>
-                  ) : (
-                    <span className="inline-flex shrink-0 items-center gap-1 font-medium text-success">
-                      <CheckCircle2Icon aria-hidden className="size-3.5" />
-                      exit 0
-                    </span>
-                  )}
-                </div>
-                <pre className="max-h-[50dvh] overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-code text-foreground">
-                  {output.output || "No output"}
-                </pre>
-              </div>
-              {output.truncated ? <p className="px-1 text-meta text-muted-foreground">Output was cut short.</p> : null}
-              {output.excluded ? (
-                <p className="px-1 text-meta text-muted-foreground" data-testid="bash-excluded">Not added to the conversation.</p>
-              ) : null}
+              <p className="flex min-w-0 items-center gap-3 font-mono text-code">
+                <span className="min-w-0 flex-1 truncate text-tertiary">$ {output.command}</span>
+                {failed ? <span className="shrink-0 text-danger">{output.cancelled ? "Cancelled" : `Exit ${output.exitCode}`}</span> : null}
+              </p>
+              <pre className="max-h-[50dvh] overflow-auto whitespace-pre-wrap break-words font-mono text-code text-foreground">
+                {output.output || "No output"}
+              </pre>
+              {output.truncated ? <p className="text-meta text-tertiary">Cut short</p> : null}
+              {output.excluded ? <p className="text-meta text-tertiary" data-testid="bash-excluded">Not in the chat</p> : null}
             </section>
           ) : null}
           {recent.length > 0 ? (
-            <RowGroup inset title="Recent">
+            <RowGroup title="Recent">
               {recent.map((h) => (
                 <Row
                   key={h}
-                  leadingSize="sm-tile"
-                  leading={<RowTile tone="page"><HistoryIcon aria-hidden /></RowTile>}
                   title={<span className="block truncate font-mono text-code text-foreground">{h}</span>}
                   onClick={() => updateCommand(h)}
                 />
@@ -332,8 +314,7 @@ function SessionTerminal({ sessionPath, active, namespace }: TerminalProps & { n
           {!output && !running && !error && recent.length === 0 ? (
             <EmptyState
               icon={<SquareTerminalIcon />}
-              title="Session shell"
-              description="Runs in this project folder without interrupting the agent."
+              title="No commands yet"
             />
           ) : null}
         </div>

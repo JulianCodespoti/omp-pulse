@@ -266,10 +266,10 @@ function isTailnetHost(hostname: string): boolean {
  * network to check Tailscale sent them to an app they do not use.
  */
 export function linkAdvice(hostname: string, onPhone = false): string {
-  if (onPhone) return "Open Settings › Run on to restart it.";
+  if (onPhone) return "Restart it in Settings › Run on";
   return isTailnetHost(hostname)
-    ? "Check that Tailscale is on and that the computer is awake."
-    : "Check that the computer is awake and on the same network.";
+    ? "Is Tailscale on, and the computer awake?"
+    : "Is it awake, and on the same network?";
 }
 
 /**

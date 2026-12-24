@@ -7,6 +7,7 @@ import type { DaemonApi } from "../../runtime/rpc-client";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
 import { errorRecoveryAction } from "../ui/error-recovery";
 import { ErrorNotice } from "../ui/ErrorNotice";
+import { COMPOSER_POPOVER_CLASS } from "./composer-card";
 
 type Listing = { api: DaemonApi; key: string; entries: MentionEntry[] | null; truncated: boolean; error: string | null };
 
@@ -84,10 +85,8 @@ export function MentionPicker({
       data-testid="mention-picker"
       role="listbox"
       aria-label="Files"
-      className="mb-2 origin-bottom overflow-hidden rounded-xl bg-surface-2 shadow-[var(--shadow-float)] motion-safe:animate-[slide-up_var(--dur-base)_var(--ease-spring)] motion-reduce:animate-none"
+      className={COMPOSER_POPOVER_CLASS}
     >
-      {/* One popover surface, rows run edge to edge with a flat fill a
-          step above it, like the slash palette; no inset card inside the card. */}
       <div className="max-h-[min(20rem,40dvh)] overflow-auto overscroll-contain py-2">
         {entries.map((entry, i) => {
           const slash = entry.path.lastIndexOf("/");
@@ -112,24 +111,24 @@ export function MentionPicker({
               )}
             >
               {entry.type === "dir" ? (
-                <FolderIcon aria-hidden className="size-5 shrink-0 text-muted-foreground" />
+                <FolderIcon aria-hidden strokeWidth={1.75} className="size-5 shrink-0 text-muted-foreground" />
               ) : (
-                <FileIcon aria-hidden className="size-5 shrink-0 text-muted-foreground" />
+                <FileIcon aria-hidden strokeWidth={1.75} className="size-5 shrink-0 text-muted-foreground" />
               )}
               <span className="min-w-0 flex-1 truncate text-ui text-foreground">
                 {entry.name}
                 {entry.type === "dir" ? "/" : ""}
               </span>
               {slash > 0 ? (
-                <span className="max-w-[40%] shrink truncate text-meta text-muted-foreground">{entry.path.slice(0, slash)}</span>
+                <span className="max-w-[40%] shrink truncate text-meta text-tertiary">{entry.path.slice(0, slash)}</span>
               ) : null}
             </button>
           );
         })}
       </div>
       {error ? <div className="px-4 pb-3"><ErrorNotice message={error} action={errorRecoveryAction(error)} /></div> : entries.length === 0 || truncated ? (
-        <p role="status" className="px-4 pb-3 text-meta text-muted-foreground">
-          {entries.length === 0 ? "No matching files." : "More matches. Keep typing to narrow them."}
+        <p role="status" className="px-4 pb-3 text-meta text-tertiary">
+          {entries.length === 0 ? "No results" : "Keep typing for more"}
         </p>
       ) : null}
     </div>

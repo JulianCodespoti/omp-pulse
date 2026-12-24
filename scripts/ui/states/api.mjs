@@ -2,10 +2,22 @@
 // condition (selector, text, in-flight fetch count, scroll quiet) and rethrows
 // Puppeteer's anonymous timeouts with what it was waiting for.
 
+import { readFileSync } from "node:fs";
+
 import { scrollQuiet } from "./stabilize.mjs";
 import { CLOCK } from "./fixtures.mjs";
 
+/** Where a chat's file ends, and the entry that its next line would hang under. */
+function endOf(path) {
+  const file = readFileSync(path);
+  const last = file.toString("utf8").trimEnd().split("\n").findLast((line) => JSON.parse(line).id && line.includes('"parentId"'));
+  return { from: file.length, leaf: last ? JSON.parse(last).id : null };
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** How many times longer than usual to wait for the app, on a machine whose processors are busy or capped. */
+export const PATIENCE = Number(process.env.OMP_PULSE_CAPTURE_PATIENCE) || 1;
 
 /**
  * @param page  the recipe's page
@@ -14,7 +26,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  *              from the page's request events
  */
 export function recipeApi(page, env, net) {
-  const TIMEOUT = 10_000;
+  const TIMEOUT = 10_000 * PATIENCE;
+  /** Where each chat's transcript ends once `frames` has added lines to it. */
+  const ends = new Map();
   // Puppeteer's own timeout messages name neither the selector nor the text,
   // so every helper rethrows with what it was waiting for.
   const step = async (label, run) => {
@@ -176,6 +190,22 @@ export function recipeApi(page, env, net) {
         if (frame.type === "event" && frame.event.type === "agent_start") {
           return { ...frame, sessionState: env.runningState(row, CLOCK, {}) };
         }
+        if (frame.type === "event" && frame.event.type === "agent_end") {
+          return { ...frame, sessionState: { ...row.sessionState, revision: row.sessionState.revision + 200, observedAt: CLOCK } };
+        }
+        // New lines join only where the transcript ends: at the size of the chat's file, under its last line.
+        if (frame.type === "entries" && frame.from === undefined) {
+          const { from, leaf } = ends.get(path) ?? endOf(path);
+          let parentId = leaf;
+          const entries = frame.entries.map((entry) => {
+            const placed = { parentId, ...entry };
+            parentId = entry.id;
+            return placed;
+          });
+          const to = from + JSON.stringify(entries).length;
+          ends.set(path, { from: to, leaf: parentId });
+          return { ...frame, entries, from, to };
+        }
         return frame;
       });
       await page.evaluate((detail) => window.dispatchEvent(new CustomEvent("capture:frames", { detail })), JSON.stringify({ kind, frames: prepared }));
@@ -199,12 +229,14 @@ export function recipeApi(page, env, net) {
     /** Ask the real shared link probe after the recipe's held traffic has settled. */
     async probeLink() {
       return page.evaluate(async () => {
-        const embedded = performance.getEntriesByType("resource").find((r) => /\/request-[^/]+\.js$/.test(r.name))?.name;
-        const module = await import(embedded ?? "/src/runtime/link-state.ts");
-        const probeLink = module.probeLink ?? Object.values(module).find((value) =>
-          typeof value === "function" && /\/api\/version/.test(String(value)) && /no-store/.test(String(value)));
-        if (!probeLink) throw new Error("request module does not export the shared link probe");
-        return probeLink(true);
+        const isProbe = (value) => typeof value === "function" && /\/api\/version/.test(String(value)) && /no-store/.test(String(value));
+        // A build puts it in whichever chunk it likes, under a name of one letter; those chunks are loaded already.
+        const built = performance.getEntriesByType("resource").map((r) => r.name).filter((name) => /\/assets\/[^/]+\.js$/.test(name));
+        for (const name of built.length ? built : ["/src/runtime/link-state.ts"]) {
+          const probeLink = Object.values(await import(name)).find(isProbe);
+          if (probeLink) return probeLink(true);
+        }
+        throw new Error("no loaded module exports the shared link probe");
       });
     },
     /** Wait until the socket of `kind` is open, so injected frames land. */
@@ -259,13 +291,13 @@ export function recipeApi(page, env, net) {
      * message; one that never gets there is a finding, not a shot.
      */
     async chat() {
-      await api.el("[data-testid='chat-message']", { timeout: 15_000 });
+      await api.el("[data-testid='chat-message']", { timeout: 15_000 * PATIENCE });
       await api.quiet();
       const atEdge = await page
         .waitForFunction(() => {
           const el = document.querySelector(".chat-scroll");
           return el && el.scrollHeight - el.clientHeight - el.scrollTop <= 2;
-        }, { timeout: 3_000, polling: 50 })
+        }, { timeout: 3_000 * PATIENCE, polling: 50 })
         .then(() => true, () => false);
       if (!atEdge) {
         // A real, intermittent app behaviour, not harness noise: the long
@@ -289,14 +321,14 @@ export function recipeApi(page, env, net) {
      */
     async allChats() {
       const openDrawerSel = "[data-testid='session-switcher'][data-open]";
-      await api.el(`${openDrawerSel}, [data-testid='session-back'], [data-testid='new-session-menu']`, { timeout: 15_000 });
+      await api.el(`${openDrawerSel}, [data-testid='session-back'], [data-testid='new-session-menu']`, { timeout: 15_000 * PATIENCE });
       if (await page.$(openDrawerSel)) return;
       await api.click("[data-testid='session-back'], [data-testid='new-session-menu']");
-      await api.el(openDrawerSel, { timeout: 15_000 });
+      await api.el(openDrawerSel, { timeout: 15_000 * PATIENCE });
     },
     /** The new-chat screen: already there when the app lands on it, else ☰ then "New chat" from the drawer. */
     async newSession() {
-      await api.el("[data-testid='new-session-screen'], [data-testid='session-back'], [data-testid='session-switcher'][data-open]", { timeout: 15_000 });
+      await api.el("[data-testid='new-session-screen'], [data-testid='session-back'], [data-testid='session-switcher'][data-open]", { timeout: 15_000 * PATIENCE });
       if (await page.$("[data-testid='new-session-screen']")) return;
       if (!(await page.$("[data-testid='session-switcher'][data-open]"))) {
         await api.click("[data-testid='session-back']");
@@ -306,7 +338,7 @@ export function recipeApi(page, env, net) {
     },
     async sessions() {
       await api.allChats();
-      await api.el("[data-testid='session-switcher'][data-open] [data-testid='session-row']", { timeout: 15_000 });
+      await api.el("[data-testid='session-switcher'][data-open] [data-testid='session-row']", { timeout: 15_000 * PATIENCE });
     },
     /**
      * Wait until nothing is loading for 120ms (max 3s), then for fonts,

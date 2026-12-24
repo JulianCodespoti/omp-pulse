@@ -204,7 +204,7 @@ export function DirectorScope({
     const token = readPairingToken() ?? "";
     const info = await ensureDirectorSession(token, { prewarm });
     if (!info.sessionPath) {
-      throw new Error("Director session could not be created.");
+      throw new Error("Director chat could not be created.");
     }
     invalidate();
     setSessionPath(info.sessionPath);
@@ -217,7 +217,7 @@ export function DirectorScope({
     const token = readPairingToken() ?? "";
     const info = await resetDirectorSession(token);
     if (!info.sessionPath) {
-      throw new Error("Could not start a fresh Director conversation.");
+      throw new Error("Could not start a fresh Director chat.");
     }
     invalidate();
     setSessionPath(info.sessionPath);

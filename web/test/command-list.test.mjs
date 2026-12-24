@@ -58,11 +58,8 @@ test('live model and context details sit as the row value',async t=>{
  const row=f.row(name),detail=row.querySelector('[data-testid="command-detail"]');assert.equal(detail.textContent,value);assert.equal(detail.closest('[data-slot="row-trailing"]') === null, false);assert.equal(detail.classList.contains('text-primary-text'),false);
  }
 });
-test('only drilled commands show a chevron and preserve exact subcommand dispatch',async t=>{
- const f=await fixture(t);const chevron=row=>row.querySelector('.lucide-chevron-right')!==null;
- assert.equal(chevron(f.row('/tasks')),true);assert.equal(chevron(f.row('/model')),false);
- // Every command leads with its source icon, on the same column as panel and action rows.
- assert.equal(f.row('/model').querySelector('[data-slot="row-leading"] svg')===null,false);
+test('a drilled command opens its subcommands and preserves exact dispatch',async t=>{
+ const f=await fixture(t);
  await f.act(async()=>f.row('/tasks').click());assert.equal(f.w.document.querySelector('h2').textContent,'/tasks');assert.equal(f.row('/tasks list').querySelector('[data-testid="command-description"]').textContent,'List the work planned for this project');
  await f.act(async()=>f.row('/tasks list').click());assert.deepEqual(Array.from(f.calls.run[0]),['tasks','list']);assert.equal(f.calls.close[0],false);
 });
@@ -79,12 +76,12 @@ test('no-match search keeps its existing recovery state',async t=>{
 });
 test('outside a chat the palette offers actions but no panels and no injected task commands',async t=>{
  const f=await fixture(t);const groups=Array.from(f.w.document.querySelectorAll('[data-slot="row-group"] > h2')).map(n=>n.textContent);
- assert.ok(groups.includes('Actions'));assert.equal(groups.includes('Panels'),false);assert.equal(groups.includes('Sessions'),false);
- assert.deepEqual(Array.from(f.w.document.querySelectorAll('[data-testid="palette-action"]')).map(n=>n.textContent),['New session','Settings']);
+ assert.ok(groups.includes('Actions'));assert.equal(groups.includes('Panels'),false);assert.equal(groups.includes('Chats'),false);
+ assert.deepEqual(Array.from(f.w.document.querySelectorAll('[data-testid="palette-action"]')).map(n=>n.textContent),['New chat','Settings']);
 });
 test('in a chat the palette jumps to sessions and opens workspace panels',async t=>{
  const f=await fixture(t,'global');const groups=Array.from(f.w.document.querySelectorAll('[data-slot="row-group"] > h2')).map(n=>n.textContent);
- assert.deepEqual(groups.slice(0,3),['Sessions','Panels','Actions']);
+ assert.deepEqual(groups.slice(0,3),['Chats','Panels','Actions']);
  // The open conversation is not offered as a jump target until searched for.
  assert.deepEqual(Array.from(f.w.document.querySelectorAll('[data-testid="palette-session"]')).map(n=>n.textContent.includes('Fix login')),[true]);
  await f.act(async()=>f.w.document.querySelector('[data-testid="palette-session"]').click());assert.deepEqual(Array.from(f.calls.open),['/synthetic/a.jsonl']);assert.equal(f.calls.close[0],false);
@@ -109,7 +106,7 @@ test('inline selection still dispatches the exact command',async t=>{
 });
 test('uncatalogued inline names remain submit-capable rather than claiming native resolution is invalid',async t=>{
  const f=await fixture(t,'inline','/no-such-command with arguments');assert.equal(f.rows().length,0);
- assert.equal(f.w.document.querySelector('[data-testid="uncatalogued-command"]')?.textContent.includes('OMP will resolve it'),true);
+ assert.equal(f.w.document.querySelector('[data-testid="uncatalogued-command"]')?.textContent.includes('isn’t in the list'),true);
  assert.equal(f.w.document.body.textContent.includes('No command named'),false);
  const event=new f.w.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true});
  await f.act(async()=>f.w.dispatchEvent(event));assert.equal(event.defaultPrevented,false);assert.equal(f.calls.pick.length,0);

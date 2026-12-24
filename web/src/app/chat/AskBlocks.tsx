@@ -20,13 +20,13 @@ export function AskBlocks({ blocks }: { blocks: readonly ExtensionAskSvgBlock[] 
             alt={block.label || "Picture for this question"}
             testId="ask-svg"
             fallback={(message) => (
-              <p className="rounded-lg bg-surface-2 p-3 text-meta text-muted-foreground" data-testid="ask-svg-unavailable">
+              <p className="text-meta text-tertiary" data-testid="ask-svg-unavailable">
                 {message}
               </p>
             )}
           />
           {block.label ? (
-            <figcaption className="text-meta text-muted-foreground break-words [overflow-wrap:anywhere]" data-testid="ask-block-label">
+            <figcaption className="text-meta text-tertiary break-words [overflow-wrap:anywhere]" data-testid="ask-block-label">
               {block.label}
             </figcaption>
           ) : null}

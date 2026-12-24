@@ -38,7 +38,7 @@ export function useWorkspaceActions(
     editMessage,
     onMovedHere: handleMovedHere,
     prepareAgentResponse: (target, context) => {
-      if (controller.getStore().getState().sessionPath !== target) return "The main session changed. Reopen this agent and try again.";
+      if (controller.getStore().getState().sessionPath !== target) return "The main chat changed. Reopen this agent and try again.";
       const composer = composerDraftActions.current;
       return composer ? composer.prepareAgentResponse(target, context) : "The composer isn’t available. Close the workspace and try again.";
     },

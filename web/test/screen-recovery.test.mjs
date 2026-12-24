@@ -47,7 +47,7 @@ const chatModule = `import {createElement as h,useEffect} from ${react};
     const {text,setText}=useDraft('/synthetic/chat');
     useEffect(()=>{window.chatMounts=(window.chatMounts??0)+1},[]);
     return h('main',null,'Loaded conversation',h('textarea',{'aria-label':'Draft',value:text,onInput:e=>setText(e.currentTarget.value),onChange:()=>{}}),
-      h('button',{onClick:onBack},'Back to sessions'),h('button',{onClick:()=>openNewSession()},'New session'),h('button',{onClick:openSettings},'Settings'));
+      h('button',{onClick:onBack},'Back to chats'),h('button',{onClick:()=>openNewSession()},'New session'),h('button',{onClick:openSettings},'Settings'));
   }`;
 const code = await bundleDomFixture(`
 import {createElement as h,act,Fragment} from ${JSON.stringify(require.resolve('react'))};
@@ -95,7 +95,7 @@ window.fixture={act,readDraft,getNewSessionDraft,registerDraftAttachmentFlusher,
       }
       return source;
     }
-    if (id.endsWith('/chat-chunk.ts')) return source.replace('import("./ChatScreen")', 'window.importScreen("Conversation",()=>import("./ChatScreen"))');
+    if (id.endsWith('/chat-chunk.ts')) return source.replace('import("./ChatScreen")', 'window.importScreen("Chat",()=>import("./ChatScreen"))');
     if (id.endsWith('/main.tsx')) return source.replace('import("./app/Onboarding")', 'window.importScreen("Onboarding",()=>import("./app/Onboarding"))').replace('createRoot(root).render(', 'window.entryRoot=createRoot(root);window.entryRoot.render(');
     if (id.endsWith('/RecoveryBoundary.tsx')) return source.replace('window.location.reload()', 'window.requestReload()');
   },
@@ -156,7 +156,7 @@ for (const [name, layer] of [['Settings', 'settings-layer']]) {
     assert.equal(draft.value, 'unsent words');
     assert.equal(f.w.chatMounts, 1);
     f.restore(name);
-    await f.click('Reload app', overlay);
+    await f.click('Reload', overlay);
     assert.equal(f.reloads.length, 1);
     assert.equal(f.reloads[0].draft, 'unsent words');
     assert.equal(f.attempts.filter(value => value === name).length, 1, 'no misleading retry of a browser-cached failed module');
@@ -194,7 +194,7 @@ test('home import failure after New session keeps the chat draft and offers draf
   await f.click('New session');
   assert.equal(Boolean(f.w.document.querySelector('[role="alert"]')), true);
   f.restore('New session');
-  await f.click('Reload app');
+  await f.click('Reload');
   assert.equal(f.reloads.length, 1);
   assert.equal(f.reloads[0].draft, 'unsent words');
   assert.equal(f.attempts.filter(value => value === 'New session').length, 1, 'no misleading retry of a browser-cached failed module');
@@ -206,7 +206,7 @@ test('reload waits for pending attachment persistence and is cancelled when Back
   const remove = f.f.registerDraftAttachmentFlusher(() => new Promise(resolve => { finish = resolve; }));
   t.after(remove);
   await f.click('Settings');
-  await f.click('Reload app');
+  await f.click('Reload');
   assert.equal(f.text().includes('Saving drafts…'), true);
   assert.equal(f.reloads.length, 0);
   await f.click('Back');
@@ -221,7 +221,7 @@ test('reload waits for all attachment owners before navigating', async t => {
   const remove = f.f.registerDraftAttachmentFlusher(() => new Promise(resolve => { finish = resolve; }));
   t.after(remove);
   await f.click('Settings');
-  await f.click('Reload app');
+  await f.click('Reload');
   assert.equal(f.reloads.length, 0);
   await f.act(() => finish());
   assert.equal(f.reloads.length, 1);
@@ -234,12 +234,12 @@ test('draft persistence failure visibly refuses reload; fixing storage allows sa
   f.w.Storage.prototype.setItem = function () { throw Error('injected storage unavailable'); };
   owner.update({ text: 'new session unsent draft' });
   await f.click('Settings');
-  await f.click('Reload app');
+  await f.click('Reload');
   assert.equal(f.reloads.length, 0);
-  assert.equal(f.text().includes('Couldn’t save your drafts. The app was not reloaded.'), true);
+  assert.equal(f.text().includes('Couldn’t save your drafts.'), true);
   assert.equal(owner.getSnapshot().value.text, 'new session unsent draft');
   f.w.Storage.prototype.setItem = setItem;
-  await f.click('Reload app');
+  await f.click('Reload');
   assert.equal(f.reloads.length, 1);
   assert.equal(Object.values(f.reloads[0].saved).some(raw => raw.includes('new session unsent draft')), true);
 });
@@ -262,7 +262,7 @@ test('successful idle preload is reused when opening Settings', async t => {
 });
 
 for (const [name, options, open] of [
-  ['Conversation', {}, 'Open conversation'],
+  ['Chat', {}, 'Open conversation'],
   ['Pairing', { paired: false }, null],
   ['Onboarding', { entry: true, firstRun: true }, null],
 ]) test(`${name} import failure offers draft-safe document recovery`, async t => {
@@ -270,13 +270,13 @@ for (const [name, options, open] of [
   if (open) await f.click(open);
   assert.equal(Boolean(f.w.document.querySelector('[role="alert"]')), true);
   f.restore(name);
-  await f.click('Reload app');
+  await f.click('Reload');
   assert.equal(f.reloads.length, 1);
   assert.equal(f.attempts.filter(value => value === name).length, 1);
 });
 
 test('conversation import failure: Back opens the drawer over the failed chat, not home', async t => {
-  const f = await fixture(t, { failed: ['Conversation'] });
+  const f = await fixture(t, { failed: ['Chat'] });
   await f.click('Open conversation');
   await f.click('Back');
   assert.equal(f.w.panels.switcher, true, 'the list comes over the failed chat');
