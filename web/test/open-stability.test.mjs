@@ -76,7 +76,8 @@ function observers(w) {
 }
 
 async function mountViewport(t, { scrollHeight = 0, clientHeight = 600 } = {}) {
-  const dom = createDomFixture(viewportCode), w = dom.window, { act } = w.fixture;
+  // The curtain and its skeleton go by time. On a busy computer 120 ms were over before the test had done anything.
+  const dom = createDomFixture(viewportCode, { standstill: true }), w = dom.window, { act } = w.fixture;
   const ro = observers(w);
   let now = 1000;
   w.performance.now = () => now;
@@ -113,7 +114,7 @@ async function mountViewport(t, { scrollHeight = 0, clientHeight = 600 } = {}) {
 }
 
 test('a full screen of settled text is shown in the frame it arrives in, at its end, without waiting for markdown', async t => {
-  const dom = createDomFixture(viewportCode), w = dom.window, layout = layOut(w);
+  const dom = createDomFixture(viewportCode, { standstill: true }), w = dom.window, layout = layOut(w);
   let mounted;
   await w.fixture.act(async () => { mounted = w.fixture.mount(); });
   t.after(async () => { await w.fixture.act(async () => mounted.unmount()); dom.close(); });
