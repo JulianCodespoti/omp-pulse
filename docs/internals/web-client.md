@@ -1373,8 +1373,10 @@ Dismissing the keyboard with Android Back restores the tabs even if the
 textarea keeps focus.
 
 Stop remains available throughout a running turn when permitted. With an empty
-draft it occupies the action slot; with a draft it becomes a compact control
-beside Send. Previously typing one character hid Stop. `web/src/app/chat/turn-stop.ts` owns the
+draft it takes Send's place; with a draft, a dictation or a call it is a compact
+control above the card. Previously typing one character hid Stop. After a send,
+Send keeps its place for 1.5 seconds, so that a second tap does not stop the turn
+it started. `web/src/app/chat/turn-stop.ts` owns the
 `stopping` state: Stop becomes a disabled, busy spinner until the turn ends or
 the request fails. Failure offers a "Try again" toast. The action owner emits
 one haptic, including for the retained long-press "Stop and send" action.

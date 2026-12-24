@@ -491,7 +491,8 @@ async function startCall(ui) {
       async setRemoteDescription() { setTimeout(() => { this.connectionState = "connected"; this.onconnectionstatechange?.(); }); }
     };
   });
-  await ui.click("[data-testid='composer-call-btn']");
+  await ui.type("[data-testid='composer-input']", "/live");
+  await ui.click("[data-testid='composer-send-btn']");
   await ui.el("[data-testid='call-timer']");
 }
 async function speak(ui, words) {

@@ -126,11 +126,11 @@ try {
     sends: window.__sends,
     draft: document.querySelector(sel).value,
     sendDisabled: document.querySelector("[data-testid='composer-send-btn']")?.disabled,
-    stopVisible: !!document.querySelector("[data-testid='composer-stop-btn']"),
+    stopShown: !!document.querySelector("[data-testid='composer-stop-btn']"),
   }), box);
   check("Enter while the agent works steers without stopping the turn", busyEnter.stops === 0 && busyEnter.sends[0] === "and also check the tests", JSON.stringify(busyEnter));
   check("the busy Send clears only the durably saved draft", busyEnter.draft === "", JSON.stringify(busyEnter.draft));
-  check("Send stays disabled in its own slot after submission", busyEnter.stopVisible && busyEnter.sendDisabled, JSON.stringify(busyEnter));
+  check("Send rests in its slot after submission, before Stop takes it", busyEnter.sendDisabled && !busyEnter.stopShown, JSON.stringify(busyEnter));
 
   await page.focus(box);
   await page.keyboard.type("button follow-up");
@@ -145,10 +145,11 @@ try {
   await page.waitForFunction(() => window.__sends.length === 2);
   check("the busy Send button steers the draft into the turn",
     await page.evaluate(() => window.__sends[1]) === "button follow-up");
+  await page.waitForSelector("[data-testid='composer-card'] [data-testid='composer-stop-btn']");
   await page.click("[data-testid='composer-stop-btn']");
   await page.waitForFunction(() => window.__stops > 0).catch(() => undefined);
   const stopped = await page.evaluate(() => window.__stops);
-  check("Stop above the empty draft stops the turn", stopped === 1, `stops=${stopped}`);
+  check("Stop in the empty composer's slot stops the turn", stopped === 1, `stops=${stopped}`);
 
   await page.evaluate(() => window.__render(false));
   await page.waitForSelector("[data-testid='composer-stop-btn']", { hidden: true });

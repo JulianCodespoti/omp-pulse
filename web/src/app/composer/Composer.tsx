@@ -9,7 +9,6 @@ import {
   InfoIcon,
   Maximize2Icon,
   Minimize2Icon,
-  PhoneIcon,
   PlayIcon,
   SquareIcon,
   TerminalIcon,
@@ -106,9 +105,7 @@ import {
 } from "./use-draft";
 import { VoiceButton } from "./VoiceButton";
 import { CallBar } from "../call/CallBar";
-import { startCall } from "../call/start-call";
 import { useCall } from "../call/use-call";
-import { callSupported } from "../../runtime/voice-call";
 import { saveVoiceRecovery, VoiceRecovery } from "./VoiceRecovery";
 import { dictatedText, type TranscriptQuality } from "../../domain/voice-intent";
 import { composerAction, findCatalogueCommand, leadsWithCommand, voiceReviewReason } from "../../domain/composer-route";
@@ -332,8 +329,8 @@ export function Composer({
   // seconds with nothing on screen but a spinner on Send.
   const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
   const uploading = pendingFiles.some((file) => file.upload);
-  // Sending empties the box, and the call button came up under the thumb that had
-  // just tapped Send: a second tap began a call, which is billed by the minute.
+  // Sending empties the box, which puts Stop where Send was. Under the thumb that
+  // had just tapped Send, a second tap would end the turn it started.
   const [justSent, setJustSent] = useState(false);
   const intakePending = attachmentState.pending > 0 || uploading;
   const credentialNamespace = getDraftNamespace();
@@ -1383,8 +1380,6 @@ export function Composer({
     ? { label: "Send" as const, description: null }
     : composerAction(text, commands, images.length > 0 || intakePending, !!projection?.references.length);
   const sendable = hasContent || intakePending || cleanupPending;
-  // Stop belongs to the running turn, never to the submit slot. In particular,
-  // a second tap after sending a follow-up must not abort the agent.
   const stopVisible = busy && stopAllowed;
   const [focused, setFocused] = useState(false);
   // Ghost-text predictive completion powered by omp's live `predict_word` RPC.
@@ -1510,9 +1505,17 @@ export function Composer({
     const timer = window.setTimeout(() => setJustSent(false), SENT_REST_MS);
     return () => window.clearTimeout(timer);
   }, [justSent]);
-  // An empty message box has nothing to send, so its button starts a call. One call at a time.
-  const canCall = !agent && call.status === "idle" && !sendable && !sendPending && !justSent && !attachmentsLoading && !device.snapshot
-    && !!sessionPath?.endsWith(".jsonl") && !linkDown && !sendBlockedReason && callSupported();
+  // With nothing to send, the running turn's Stop takes Send's place. A draft,
+  // a dictation or a call needs that place, and Stop then waits above the card.
+  const stopInSlot = stopVisible && !sendable && !dictating && !inCall;
+  const stopProps = {
+    type: "button" as const,
+    "aria-busy": stopping,
+    disabled: stopping,
+    "data-testid": "composer-stop-btn",
+    onPointerDown: (event: React.PointerEvent) => event.preventDefault(),
+    onClick: onStop,
+  };
   const formRef = useRef<HTMLFormElement | null>(null);
   const compactHeight = useRef(0);
   useLayoutEffect(() => {
@@ -1669,7 +1672,7 @@ export function Composer({
             <span>{sendBlockedReason}</span>
           </p>
         ) : null}
-        {showSendModes || stopVisible ? (
+        {showSendModes || (stopVisible && !stopInSlot) ? (
           <div className="mb-1 flex min-h-11 items-center justify-between gap-2">
             {showSendModes ? (
               <Segmented
@@ -1681,16 +1684,11 @@ export function Composer({
                 className="h-8 w-40 max-w-full [&>button]:px-2"
               />
             ) : null}
-            {stopVisible ? (
+            {stopVisible && !stopInSlot ? (
               <Button
-                type="button"
+                {...stopProps}
                 variant="ghost"
                 className="ml-auto min-h-11 shrink-0 gap-2 rounded-full px-3 text-meta font-medium"
-                aria-busy={stopping}
-                disabled={stopping}
-                data-testid="composer-stop-btn"
-                onPointerDown={(event) => event.preventDefault()}
-                onClick={onStop}
               >
                 {stopping ? <Spinner size={14} label={null} /> : <SquareIcon aria-hidden className="size-3 fill-current" />}
                 {stopping ? "Stopping" : "Stop"}
@@ -1898,17 +1896,21 @@ export function Composer({
             ) : (
               <div className="col-start-3 flex items-center gap-1">
                 <VoiceButton dictation={dictation} disabled={sendPending || call.status !== "idle"} />
-                {canCall ? <Button
-                  type="button"
+                {/* Keyed apart: as one element, a press begun on Send could be released on Stop. */}
+                {stopInSlot && !justSent && !sendPending ? <Button
+                  key="stop"
+                  {...stopProps}
                   variant="primary"
                   size="icon"
-                  className="size-[40px] rounded-full after:-inset-[2px]"
-                  aria-label="Start a voice call"
-                  data-testid="composer-call-btn"
-                  onClick={() => setInlineError(startCall(sessionPath))}
+                  className={cn(
+                    "size-[40px] rounded-full transition-transform duration-[var(--dur-fast)] after:-inset-[2px] active:scale-[0.92] motion-reduce:transition-none",
+                    directorMode && "dot-send-btn",
+                  )}
+                  aria-label={stopping ? "Stopping" : "Stop"}
                 >
-                  <PhoneIcon aria-hidden />
+                  {stopping ? <Spinner size={20} label={null} /> : <SquareIcon aria-hidden className="size-4 fill-current" />}
                 </Button> : <Button
+                  key="send"
                   type="submit"
                   variant={sendDisabled ? "secondary" : "primary"}
                   // Something to send: the filled accent circle grows in (0.85 → 1).
