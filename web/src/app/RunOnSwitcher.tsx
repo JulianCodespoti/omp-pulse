@@ -1,7 +1,7 @@
 import { useMachineSwitch } from "./use-machine-switch";
 import { useEffect, useMemo, useState } from "react";
 import type { JSX, ReactNode } from "react";
-import { ChevronDownIcon, MonitorIcon, SmartphoneIcon } from "lucide-react";
+import { ChevronDownIcon, MonitorIcon, MonitorSmartphoneIcon, SmartphoneIcon } from "lucide-react";
 
 import {
   DropdownMenu,
@@ -11,10 +11,11 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
-import { getOmpLocal, parseComputerStatuses, readLocalState, switchComputer } from "../platform/local-mode";
+import { getOmpLocal, keepsPages, parseComputerStatuses, readLocalState, switchComputer } from "../platform/local-mode";
 import type { ComputerStatus, LocalState } from "../platform/local-mode";
 import { startVisibleInterval } from "../runtime/visible-interval";
 import { showToast } from "./Notices";
+import { listOnly, useListedAlone } from "./nav/list-scope";
 import { computerName } from "./session-format";
 
 type Target = { key: string; name: string; detail: string; phone: boolean; url: string | null; current: boolean };
@@ -62,19 +63,29 @@ function targetsOf(state: LocalState): Target[] {
 }
 
 /**
- * The quick switch beside Settings: which machine this list comes from, and
- * a tap to move to another one already set up. Only in the Android app, and
- * only once there are at least two places to choose from. Adding one stays in
- * Settings › Run on. State and reachability are read only while the menu is
- * open, so the sessions screen pays nothing for it.
+ * The machines already set up, a tap away. Only in the Android app, and only once there are at
+ * least two to choose from. Adding one stays in Settings › Run on. State and reachability are read
+ * only while the menu is open, so the screen it is on pays nothing for it.
  *
- * `trigger` swaps the chip for the caller's own control (the drawer's computer
- * row), which is always shown: it is told whether there is anywhere to switch
- * to, and becomes the menu's trigger when there is — including while the
- * current computer is down, so a failed host never traps the user away from
- * their working machines.
+ * `to` is what a choice is for. "list": whose chats the drawer holds. All of them, or one
+ * computer's, which are listed on that computer's page; the app has it ready, so that looks like
+ * a list that got shorter. "new": where a new chat starts. Without it: just go there, the way out
+ * of a page that cannot be paired.
+ *
+ * `trigger` swaps the chip for the caller's own control, which is always shown: it is told whether
+ * there is anywhere to switch to and what is chosen now, and becomes the menu's trigger when there is — including while
+ * the current computer is down, so a failed host never traps the user away from their working
+ * machines.
  */
-export function RunOnSwitcher({ trigger, footer }: { trigger?: (switchable: boolean) => JSX.Element; footer?: ReactNode } = {}): JSX.Element | null {
+export function RunOnSwitcher({ trigger, footer, to, beforeLeaving, onLeft }: {
+  trigger?: (switchable: boolean, current: string, listsAll: boolean) => JSX.Element;
+  footer?: ReactNode;
+  to?: "list" | "new";
+  /** Another computer was chosen, and its page is about to be shown. */
+  beforeLeaving?: () => void;
+  /** It is on screen, and this one behind it. */
+  onLeft?: () => void;
+} = {}): JSX.Element | null {
   const [bridge] = useState(getOmpLocal);
   const [state, setState] = useState(() => (bridge ? readLocalState(bridge) : null));
   const [open, setOpen] = useState(false);
@@ -82,6 +93,7 @@ export function RunOnSwitcher({ trigger, footer }: { trigger?: (switchable: bool
   const [rawStatuses, setRawStatuses] = useState("{}");
   const statuses = useMemo(() => parseComputerStatuses(rawStatuses), [rawStatuses]);
   const changeMachine = useMachineSwitch();
+  const alone = useListedAlone();
 
   useEffect(() => {
     if (!open || !bridge) return;
@@ -103,22 +115,39 @@ export function RunOnSwitcher({ trigger, footer }: { trigger?: (switchable: bool
   }, [open, bridge]);
 
   const targets = bridge && state ? targetsOf(state) : [];
-  if (!bridge || !state || targets.length < 2) return trigger ? trigger(false) : null;
   const current = targets.find((t) => t.current) ?? targets[0];
+  if (!bridge || !state || targets.length < 2) return trigger ? trigger(false, current?.name ?? "", false) : null;
+  const listsAll = to === "list" && keepsPages(bridge);
 
   const pick = (target: Target) => {
-    if (target.current || switching) return;
+    if (switching) return;
+    if (target.current) {
+      if (!listsAll) return;
+      listOnly(window.location.origin);
+      setOpen(false);
+      return;
+    }
     setSwitching(target.key);
+    beforeLeaving?.();
     changeMachine(() => {
-      if (target.phone) bridge.setMode("phone");
-      else return switchComputer(bridge, target.url!);
+      if (target.phone) {
+        bridge.setMode("phone");
+        return;
+      }
+      if (listsAll) listOnly(target.url);
+      return switchComputer(bridge, target.url!, to);
     }, (refusal) => {
+      if (listsAll) listOnly(null);
       setSwitching(null);
       showToast(refusal, "error");
+    }, () => {
+      setSwitching(null);
+      setOpen(false);
+      onLeft?.();
     });
   };
 
-  const button = trigger ? trigger(true) : (
+  const button = trigger ? trigger(true, current.name, listsAll && !alone) : (
     <button
       type="button"
       data-testid="run-on-switcher"
@@ -141,6 +170,17 @@ export function RunOnSwitcher({ trigger, footer }: { trigger?: (switchable: bool
     >
       <DropdownMenuTrigger render={button} />
       <DropdownMenuContent align="start" sideOffset={8} data-testid="run-on-switcher-sheet">
+        {listsAll ? (
+          <DropdownMenuChoice
+            data-testid="run-on-switcher-all"
+            icon={<MonitorSmartphoneIcon />}
+            title="All computers"
+            subtitle="Every chat in one list"
+            selected={!alone}
+            disabled={switching !== null}
+            onClick={() => listOnly(null)}
+          />
+        ) : null}
         {targets.map((target) => {
           const status = !target.phone && !target.current && target.url ? statuses[target.url] : undefined;
           const subtitle = switching === target.key
@@ -155,9 +195,9 @@ export function RunOnSwitcher({ trigger, footer }: { trigger?: (switchable: bool
               icon={target.phone ? <SmartphoneIcon /> : <MonitorIcon />}
               title={target.name}
               subtitle={subtitle}
-              selected={target.current}
+              selected={target.current && (!listsAll || alone)}
               disabled={switching !== null && switching !== target.key}
-              // Stays up showing "Switching…" until the app restarts onto the choice.
+              // Stays up showing "Switching…" until the choice is on screen.
               closeOnClick={false}
               onClick={() => pick(target)}
             />

@@ -44,16 +44,33 @@ export function readNewChatLink(): boolean {
   return new URLSearchParams(window.location.hash.slice(1)).get("new") === "1";
 }
 
+/** `#list=1`: the chats of this computer, chosen on the page of another one. */
+export function readListLink(): boolean {
+  if (typeof window === "undefined") return false;
+  return new URLSearchParams(window.location.hash.slice(1)).get("list") === "1";
+}
+
 /**
  * Take the new-chat link: true once, and the fragment is gone so the next tap
  * is a fresh change. History state is kept; only the URL is rewritten.
  */
 export function consumeNewChatLink(): boolean {
   if (!readNewChatLink()) return false;
+  dropFragment();
+  return true;
+}
+
+/** As {@link consumeNewChatLink}, for the list. */
+export function consumeListLink(): boolean {
+  if (!readListLink()) return false;
+  dropFragment();
+  return true;
+}
+
+function dropFragment(): void {
   try {
     window.history.replaceState(window.history.state, "", `${window.location.pathname}${window.location.search}`);
   } catch {
     // history unavailable in some embedded contexts — ignore
   }
-  return true;
 }

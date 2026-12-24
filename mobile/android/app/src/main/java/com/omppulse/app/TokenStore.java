@@ -46,25 +46,37 @@ public final class TokenStore {
 
     private TokenStore() {}
 
-    public static void saveToken(Context ctx, String token) {
-        saveTokenFor(ctx, currentScope(ctx), token);
-    }
-
     public static String getToken(Context ctx) {
         return getTokenFor(ctx, currentScope(ctx));
     }
 
-    public static void clearToken(Context ctx) {
-        String scope = currentScope(ctx);
-        if (scope == null) return;
-        if (SCOPE_LAPTOP.equals(scope)) {
-            String origin = activeLaptopOrigin(ctx);
-            if (origin != null) {
-                clearOrigin(ctx, origin);
-                return;
-            }
-        }
-        prefs(ctx).edit().remove(key(scope, KEY_TOKEN)).apply();
+    /**
+     * The credential for the daemon at {@code url}: this phone's own, or a paired computer's. Null
+     * while the app is stopped. Work for one computer asks for its credential by address: the
+     * computer in front can change at any moment, and "the current one" would then be another's.
+     */
+    public static String getTokenAt(Context ctx, String url) {
+        if (currentScope(ctx) == null) return null;
+        return isThisPhone(ctx, url) ? getTokenFor(ctx, SCOPE_PHONE) : getTokenForOrigin(ctx, NativeConfig.originOf(url));
+    }
+
+    /** Persist the credential for the daemon at {@code url}. Nothing is kept while the app is stopped. */
+    public static void saveTokenAt(Context ctx, String url, String token) {
+        if (currentScope(ctx) == null) return;
+        if (isThisPhone(ctx, url)) saveTokenFor(ctx, SCOPE_PHONE, token);
+        else saveTokenForOrigin(ctx, NativeConfig.originOf(url), token);
+    }
+
+    /** Forget the credential for the daemon at {@code url}, on an explicit unpair. */
+    public static void clearTokenAt(Context ctx, String url) {
+        if (currentScope(ctx) == null) return;
+        if (isThisPhone(ctx, url)) clearScope(ctx, SCOPE_PHONE);
+        else clearOrigin(ctx, NativeConfig.originOf(url));
+    }
+
+    private static boolean isThisPhone(Context ctx, String url) {
+        String origin = NativeConfig.originOf(url);
+        return origin != null && origin.equals(NativeConfig.originOf(LocalRuntime.get(ctx).appUrl()));
     }
 
     public static void saveTokenFor(Context ctx, String scope, String token) {
@@ -73,9 +85,6 @@ public final class TokenStore {
             String origin = activeLaptopOrigin(ctx);
             if (origin != null) {
                 saveTokenForOrigin(ctx, origin, token);
-                // Keep legacy unsuffixed key mirrored for the active laptop so
-                // older code paths or downgrade tests remain consistent.
-                prefs(ctx).edit().putString(key(scope, KEY_TOKEN), seal(token)).commit();
                 return;
             }
         }
@@ -90,12 +99,24 @@ public final class TokenStore {
         if (scope == null) return null;
         if (SCOPE_LAPTOP.equals(scope)) {
             String origin = activeLaptopOrigin(ctx);
-            if (origin != null) {
-                String byOrigin = getTokenForOrigin(ctx, origin);
-                if (byOrigin != null) return byOrigin;
-            }
+            if (origin != null) return getTokenForOrigin(ctx, origin);
         }
         return readDecrypted(ctx, key(scope, KEY_TOKEN));
+    }
+
+    /**
+     * Files the one computer credential kept before there was one per computer under the computer
+     * in use, and drops it. It belongs to the computer it was made on: left in place it was handed
+     * to the next computer that was added. Call before another computer comes into use.
+     */
+    static void adoptLegacy(Context ctx) {
+        SharedPreferences prefs = prefs(ctx);
+        String active = activeLaptopOrigin(ctx);
+        if (active == null || !prefs.contains(KEY_TOKEN)) return;
+        String own = originKey(active), legacy = readDecrypted(ctx, KEY_TOKEN);
+        SharedPreferences.Editor edit = prefs.edit().remove(KEY_TOKEN);
+        if (!prefs.contains(own) && legacy != null && !legacy.isEmpty()) edit.putString(own, seal(legacy));
+        edit.commit();
     }
 
     /** Persist a pairing token for one specific computer origin without disturbing others. */
@@ -110,19 +131,8 @@ public final class TokenStore {
     public static String getTokenForOrigin(Context ctx, String origin) {
         String k = originKey(origin);
         if (k == null) return null;
-        String stored = readDecrypted(ctx, k);
-        if (stored != null) return stored;
-        // One-time transparent upgrade from the single legacy laptop token when
-        // this origin is the currently active laptop.
-        String active = activeLaptopOrigin(ctx);
-        if (active != null && active.equals(origin)) {
-            String legacy = readDecrypted(ctx, KEY_TOKEN);
-            if (legacy != null && !legacy.isEmpty()) {
-                prefs(ctx).edit().putString(k, seal(legacy)).apply();
-                return legacy;
-            }
-        }
-        return null;
+        adoptLegacy(ctx);
+        return readDecrypted(ctx, k);
     }
 
     /** Forget the pairing token for one specific computer origin. */

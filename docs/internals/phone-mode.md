@@ -18,7 +18,7 @@ build.
 Android app (Capacitor shell, Java)
 ├── MainActivity / NativeConfig ── mode routing: UNSET → bundled React app (first run or stopped)
 │                                                 PHONE  → http://127.0.0.1:<daemon>/app/
-│                                                 LAPTOP → the configured https://…/app/
+│                                                 LAPTOP → a page for each https://…/app/ paired
 ├── bridge/   window.OmpLocal ─── onboarding, provider login, permission checks (trusted origins only)
 ├── runtime/  LocalRuntime ────── install, upgrade, start/stop; LocalPulseService (specialUse FGS)
 │               └─ proot (libproot.so + libproot-loader.so from nativeLibraryDir)
@@ -34,7 +34,7 @@ Java sources are under `mobile/android/app/src/main/java/com/omppulse/app/`.
 | Piece | Where | Notes |
 |---|---|---|
 | Mode routing | `NativeConfig`, `MainActivity` | Mode `unset`/`phone`/`laptop` is a pref. Explicit `unset` persists a stopped runtime even in a build with a default laptop URL. The Capacitor `server.url` is derived per mode at runtime. |
-| JS bridge | `bridge/LocalModeBridge` (`window.OmpLocal`) | `state()`, `setMode()`, `connectLaptop()`, `useComputer()`, `openChatOn()`, `otherChats(known)`, `keepSeen()`, `forgetComputer()`, `computerStatus(active)`, `prepare()`, provider login, `access()`/`grant()` for storage, accessibility, battery, notifications. Calls from untrusted origins return `{}`/`[]`. Web side: `web/src/platform/local-mode.ts`. |
+| JS bridge | `bridge/LocalModeBridge` (`window.OmpLocal`) | `state()`, `setMode()`, `connectLaptop()`, `useComputer()`, `openChatOn()`, `openListOn()`, `newChatOn()`, `expectChatOn()`, `settled()`, `shared(name)`/`share(name, value)`, `otherChats(known)`, `keepSeen()`, `forgetComputer()`, `computerStatus(active)`, `prepare()`, provider login, `access()`/`grant()` for storage, accessibility, battery, notifications. Calls from untrusted origins return `{}`/`[]`. Web side: `web/src/platform/local-mode.ts`. |
 | Runtime | `runtime/LocalRuntime` | The only API the rest of the app uses: `mode()`, `isSupported()`, `isInstalled()`, `status()`, `prepare()`, `endpoints()`, `guest(argv)`, `hostPath()`. |
 | Daemon supervision | `runtime/LocalPulseService` | Foreground service (`specialUse`): starts `omp-pulse serve` in the guest, restarts it, starts/stops `PhoneApi`, and holds the partial wake lock only while the daemon has work (see [Wake lock](#wake-lock)). |
 | Phone control | `phone/PhoneApi`, `phone/PhoneAccessibilityService` | Loopback HTTP API used by the guest's `android` CLI (screen, apps, files, …). Bearer token at `/root/.config/omp-phone/token`. The accessibility service is pull-only: dumps and gestures run on request, and it subscribes only to window-state changes (`res/xml/phone_accessibility.xml`), since every event it receives wakes the app and nothing reads them. |
@@ -195,6 +195,39 @@ The web polls only while the list is visible; `computerStatus(false)` stops
 queued work and fences late replies on hide, step change or unmount. In-flight
 requests use 1.5-second connect and 3-second read timeouts.
 
+## A page for each computer
+
+Pulse is one origin for each computer: what a page stores, who it is signed in as and what it
+may reach are that computer's. Going to another one used to be a restart of the app onto the
+other origin. `OmpShellActivity` now keeps a page per computer (`ShellPage`: one WebView, bridge
+and document) in one window, and brings the right one to the front.
+
+- **Which are loaded.** The one in front, then those of the computers that answer
+  (`OtherChats`), one at a time once the chat list has opened: three at most, one on a phone
+  with little memory. A page takes about 60 MB. Android asking for memory back
+  (`onTrimMemory`) takes those behind. Without one, a tap loads the page, as a restart did but
+  with the list still on screen.
+- **Behind the front,** a WebView is invisible and paused, so its document is `hidden`: it has no
+  live socket and draws nothing. A call with omp is the exception, until it ends.
+- **The page somebody leaves stays on screen** until the one in front says what it was opened for
+  is rendered (`settled()`, `web/src/platform/arrival.ts`), at most 0.4 seconds, or 5 for a page
+  that has yet to load. Then it fades out in 90 ms. `adb logcat -s OmpShellActivity` has the time
+  each took. A finger on a chat elsewhere already has its page read the saved copy
+  (`expectChatOn()`).
+- **Nothing goes by "the computer in front".** It can change between any two lines of code. A
+  credential, a stream position, and a message in `NativeOutbox` belong to an address, and what
+  asks for them names it (`TokenStore.getTokenAt`). Each page can read and replace its own
+  computer's credential only, and a message goes out to the computer it was written for whichever
+  is in front.
+- **What the pages have in common** is kept by the app (`shared`/`share`): how Pulse looks, pinned
+  chats, whose chats the list holds, and the text of a new chat on its way to another computer.
+  A page looks again as it comes to the front (`web/src/platform/shared.ts`).
+
+A change of mode still restarts the activity: the bundled chooser and phone mode have another
+Capacitor configuration. So does a bubble, which is one chat.
+
+`e2e/android/verify-computers.mjs` pairs the app with two daemons and goes to and fro.
+
 ## Other computers' chats
 
 `otherChats(known)` gives a page the newest 50 chats of every paired computer that did not
@@ -210,8 +243,8 @@ the last ETag. It never blocks the page, and answers "" while nothing has change
   computer you pair is trusted with that much.
 - Two lost answers in a row are a computer that is off; one is the network. A 401 or 403
   drops what was known of its chats.
-- What was read lives as long as the process, so the list of the computer that somebody
-  has just left is there when the next one's page opens. Forgetting a computer drops it.
+- What was read lives as long as the process, so every page has the others' chats as it
+  opens. Forgetting a computer drops it.
 - The page's web client and the phone's app are of different ages, and so are the web
   clients of two computers. `useComputer(url)` therefore keeps its one argument.
 

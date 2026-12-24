@@ -1,4 +1,5 @@
 import { parseInterruption, sessionTurn, type OmpInterruption, type OmpSessionSummary } from "../domain/protocol";
+import { readShared, share } from "../platform/shared";
 import { contextPercent } from "../domain/usage-meter";
 import { contextWindowFor } from "../runtime/omp-store";
 import type { LinkIndicator } from "../runtime/link-indicator";
@@ -311,20 +312,29 @@ export function matchesQuery(
 }
 
 // ---------------------------------------------------------------------------
-// Pins — localStorage['omp-pins'] as JSON array of paths
+// Pins — localStorage['omp-pins'] as JSON array of paths; in the app also shared, by origin,
+// so that a chat is pinned in the list of every computer's page
 // ---------------------------------------------------------------------------
 const PIN_KEY = "omp-pins";
 const SEEN_PREFIX = "omp-seen:";
 /** When the reader last opened a chat's brief (chat/Narration.tsx). */
 export const BRIEF_SEEN_PREFIX = "narration-seen:";
 
+const pathsOf = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((path): path is string => typeof path === "string") : [];
+
+function sharedPins(): Record<string, unknown> {
+  try {
+    const all: unknown = JSON.parse(readShared("pins") || "{}");
+    return all && typeof all === "object" && !Array.isArray(all) ? (all as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
 export function getPinnedPaths(): string[] {
   try {
-    const raw = localStorage.getItem(PIN_KEY);
-    if (!raw) return [];
-    const arr = JSON.parse(raw);
-    if (!Array.isArray(arr)) return [];
-    return arr.filter((p): p is string => typeof p === "string");
+    return pathsOf(JSON.parse(localStorage.getItem(PIN_KEY) ?? "[]"));
   } catch {
     return [];
   }
@@ -332,6 +342,17 @@ export function getPinnedPaths(): string[] {
 
 export function getPinnedSet(): Set<string> {
   return new Set(getPinnedPaths());
+}
+
+/** The pinned chats of another computer, as its own page shared them. */
+export function pinnedOn(origin: string): Set<string> {
+  return new Set(pathsOf(sharedPins()[origin]));
+}
+
+/** For the lists of the other computers' pages. Called as the app starts, and with every change. */
+export function sharePins(): void {
+  const own = getPinnedPaths(), all = sharedPins();
+  if (JSON.stringify(all[window.location.origin] ?? []) !== JSON.stringify(own)) share("pins", JSON.stringify({ ...all, [window.location.origin]: own }));
 }
 
 export function isPinned(path: string): boolean {
@@ -352,6 +373,7 @@ export function togglePin(path: string): boolean {
   if (nextPinned) set.add(path);
   else set.delete(path);
   setPinnedPaths([...set]);
+  sharePins();
   notifyLocalState();
   return nextPinned;
 }
@@ -386,6 +408,7 @@ export function forgetPinsAndSeen(): void {
   } catch {
     // No storage, nothing kept.
   }
+  sharePins();
   notifyLocalState();
 }
 

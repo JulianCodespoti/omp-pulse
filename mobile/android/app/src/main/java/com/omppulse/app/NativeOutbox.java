@@ -244,12 +244,13 @@ public final class NativeOutbox {
         Context application = context.getApplicationContext();
         app = application;
         database(application);
-        String token = TokenStore.getToken(application);
+        String endpoint = NativeConfig.appUrl(application);
+        String token = TokenStore.getTokenAt(application, endpoint);
         if (token == null || token.isEmpty()) throw new IllegalStateException("Device is not paired");
         String currentNamespace = namespace(token);
         String suppliedNamespace = saved.optString("namespace", currentNamespace);
         if (!currentNamespace.equals(suppliedNamespace)) throw new SecurityException("Credential scope changed");
-        String currentOrigin = origin(NativeConfig.appUrl(application));
+        String currentOrigin = origin(endpoint);
         String suppliedOrigin = saved.optString("origin", currentOrigin);
         if (!currentOrigin.equals(suppliedOrigin)) throw new SecurityException("Server scope changed");
         JSONObject command = new JSONObject()
@@ -264,7 +265,7 @@ public final class NativeOutbox {
                 .put("kind", saved.optString("kind", "agent_end"))
                 .put("tag", saved.optString("tag", ""))
                 .put("state", reconcileOnly ? "uncertain" : "saved");
-        InsertResult result = insert(context, NativeConfig.appUrl(context), namespace(token), command,
+        InsertResult result = insert(context, endpoint, namespace(token), command,
                 reconcileOnly, reconcileOnly, Long.MAX_VALUE);
         routeSavedCommand(context, namespace(token), currentOrigin, result, reconcileOnly);
     }
@@ -490,10 +491,9 @@ public final class NativeOutbox {
 
     private static void requestStatus(Context context, StoredIntent intent) throws Exception {
         if (intent.editToken != null) return;
-        String token = TokenStore.getToken(context);
-        String endpoint = NativeConfig.appUrl(context);
+        String endpoint = intent.origin;
+        String token = TokenStore.getTokenAt(context, endpoint);
         assertCurrentScope(context, token, intent.namespace, endpoint);
-        if (!intent.origin.equals(origin(endpoint))) return;
         StatusKey key = new StatusKey(intent);
         synchronized (STATUS_KEYS) {
             if (STATUS_KEYS.contains(key) || STATUS_KEYS.size() >= MAX_ROWS) return;
@@ -1022,7 +1022,7 @@ public final class NativeOutbox {
     }
 
     /**
-     * Persist a wake as a network-constrained job only when the current pairing
+     * Persist a wake as a network-constrained job only when a paired computer
      * has unfinished commands, so delivery survives process death without an
      * idle outbox scheduling persisted work on every wake.
      * Job-started drains never call this: their follow-ups come from delivery's
@@ -1041,15 +1041,18 @@ public final class NativeOutbox {
     }
 
     static boolean hasPendingWork(Context context) throws Exception {
-        String token = TokenStore.getToken(context);
-        if (token == null || token.isEmpty()) return false;
-        try (Cursor row = database(context).getReadableDatabase().query("commands",
-                new String[]{"command_id"},
-                "namespace=? AND origin=? AND edit_token IS NULL AND state NOT IN ('completed','forwarded','failed')",
-                new String[]{namespace(token), origin(NativeConfig.appUrl(context))},
-                null, null, null, "1")) {
-            return row.moveToFirst();
+        for (String endpoint : NativeConfig.daemons(context)) {
+            String token = TokenStore.getTokenAt(context, endpoint);
+            if (token == null || token.isEmpty()) continue;
+            try (Cursor row = database(context).getReadableDatabase().query("commands",
+                    new String[]{"command_id"},
+                    "namespace=? AND origin=? AND edit_token IS NULL AND state NOT IN ('completed','forwarded','failed')",
+                    new String[]{namespace(token), origin(endpoint)},
+                    null, null, null, "1")) {
+                if (row.moveToFirst()) return true;
+            }
         }
+        return false;
     }
 
     private static void runDrains(Context context) {
@@ -1081,11 +1084,19 @@ public final class NativeOutbox {
         DELIVERY.execute(() -> runDrains(application));
     }
 
+    /**
+     * Each message goes to the computer it was written for, whichever one is in front by now: a
+     * chat on another computer is one tap away, sooner than a send is through.
+     */
     private static void drain(Context context) {
-        String token = TokenStore.getToken(context);
+        for (String endpoint : NativeConfig.daemons(context)) drain(context, endpoint);
+        prune(context);
+    }
+
+    private static void drain(Context context, String endpoint) {
+        String token = TokenStore.getTokenAt(context, endpoint);
         if (token == null || token.isEmpty()) return;
         String namespace;
-        String endpoint = NativeConfig.appUrl(context);
         String origin;
         try {
             namespace = namespace(token);
@@ -1128,9 +1139,11 @@ public final class NativeOutbox {
                 boolean handedOff = command != null && !"saved".equals(command.optString("state"));
                 if (!handedOff || now - createdAt < FOLLOW_UP_GIVE_UP_MS)
                     NativeOutboxJob.schedule(context, followUpDelay(createdAt, 8_000));
+                // It does not answer: the rest would wait out the same silence, and the next
+                // computer's messages with it.
+                if (error instanceof java.net.SocketTimeoutException || error instanceof java.net.ConnectException) return;
             }
         }
-        prune(context);
     }
 
     private static boolean versionCurrentlyVerified(String origin) {
@@ -1610,19 +1623,17 @@ public final class NativeOutbox {
 
 
     private static void assertStoreScope(Context context, String namespace, String origin) throws Exception {
-        String token = TokenStore.getToken(context);
-        if (token == null || token.isEmpty() || !namespace(token).equals(namespace) ||
-                !origin(NativeConfig.appUrl(context)).equals(origin)) {
-            throw new SecurityException("Pairing or server changed; native save was not committed");
+        String token = TokenStore.getTokenAt(context, origin);
+        if (token == null || token.isEmpty() || !namespace(token).equals(namespace)) {
+            throw new SecurityException("Pairing changed; native save was not committed");
         }
     }
     private static void assertCurrentScope(Context context, String expectedToken,
                                            String expectedNamespace, String endpoint) throws Exception {
-        String currentToken = TokenStore.getToken(context);
+        String currentToken = TokenStore.getTokenAt(context, endpoint);
         if (currentToken == null || !currentToken.equals(expectedToken) ||
-                !namespace(currentToken).equals(expectedNamespace) ||
-                !origin(NativeConfig.appUrl(context)).equals(origin(endpoint))) {
-            throw new IllegalStateException("Pairing or server changed; command was not sent");
+                !namespace(currentToken).equals(expectedNamespace)) {
+            throw new IllegalStateException("Pairing changed; command was not sent");
         }
     }
 

@@ -49,12 +49,12 @@ public final class NativeOutboxBridge {
             updateChangeListener();
         });
     }
-    public static boolean install(Context context, WebView view) {
+    public static boolean install(Context context, WebView view, String pageUrl) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return false;
         Context app = context.getApplicationContext();
         OutboxPageRegistry.Owner<JavaScriptReplyProxy> owner = PAGES.install(view);
         try {
-            URL url = new URL(NativeConfig.appUrl(app));
+            URL url = new URL(pageUrl);
             String origin = url.getProtocol() + "://" + url.getAuthority();
             WebViewCompat.addWebMessageListener(view, "OmpOutbox", Collections.singleton(origin),
                     (WebView webView, WebMessageCompat message, Uri sourceOrigin,
@@ -85,7 +85,7 @@ public final class NativeOutboxBridge {
             JSONObject request = new JSONObject(data);
             id = request.optString("id", "");
             if (!trusted) throw new SecurityException("Untrusted outbox caller");
-            String token = TokenStore.getToken(context);
+            String token = TokenStore.getTokenAt(context, origin);
             if (token == null || token.isEmpty()) throw new SecurityException("Device is not paired");
             String namespace = request.optString("namespace", "");
             if (!NativeOutbox.namespace(token).equals(namespace))

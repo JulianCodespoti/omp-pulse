@@ -3,6 +3,7 @@ import type { JSX, ReactNode } from "react";
 import { MonitorIcon, PinIcon } from "lucide-react";
 
 import { useAppearance } from "@/platform/appearance";
+import { getOmpLocal } from "@/platform/local-mode";
 import { cn } from "@/lib/utils";
 
 import type { OmpSessionSummary } from "../../domain/protocol";
@@ -68,8 +69,8 @@ function RunningTime({ since }: { since: number }): JSX.Element {
  * rounded pill, the open one filled. Live state is a trailing indicator, and a
  * chat with news says it in one line under its title (`session-line.ts`).
  * Holding the row asks the drawer for its actions menu, anchored on this row.
- * A chat of another computer says which one, and has no actions here: they are
- * that computer's page's to offer.
+ * A chat of another computer opens on that computer's page, and has no actions
+ * here: they are that page's to offer.
  */
 export const DrawerSessionRow = memo(function DrawerSessionRow({
   session,
@@ -80,6 +81,7 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
   highlight,
   raised,
   elsewhere,
+  computer,
   opening = false,
   onOpen,
   onActions,
@@ -96,6 +98,8 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
   raised: boolean;
   /** The other computer this chat is on. */
   elsewhere?: OtherComputer;
+  /** Which computer the chat is on, where that needs saying. */
+  computer?: string;
   /** The app is on its way to that computer. */
   opening?: boolean;
   onOpen: (session: OmpSessionSummary, elsewhere?: OtherComputer) => void;
@@ -123,12 +127,16 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
       data-state={state}
       data-computer={elsewhere?.name}
       aria-current={selected ? "true" : undefined}
-      aria-label={[title, elsewhere ? `on ${elsewhere.name}` : null, unlinkedDesktop ? "Desktop session not linked" : state === "idle" ? null : STATUS_LABEL[state], line?.text, line?.count].filter(Boolean).join(", ")}
+      aria-label={[title, computer ? `on ${computer}` : null, unlinkedDesktop ? "Desktop session not linked" : state === "idle" ? null : STATUS_LABEL[state], line?.text, line?.count].filter(Boolean).join(", ")}
       aria-haspopup={elsewhere ? undefined : "menu"}
       aria-describedby={elsewhere ? undefined : hintId}
       onContextMenu={elsewhere ? undefined : rowMenu.onContextMenu}
       onKeyDown={elsewhere ? undefined : rowMenu.onKeyDown}
-      onPointerDown={elsewhere ? undefined : (event) => {
+      onPointerDown={(event) => {
+        if (elsewhere) {
+          getOmpLocal()?.expectChatOn?.(elsewhere.url, session.path);
+          return;
+        }
         preloadChat();
         warmTail(session.path);
         const row = hasPluginChips ? (event.currentTarget.parentElement ?? event.currentTarget) : event.currentTarget;
@@ -186,8 +194,8 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
       </span>
       {!hasPluginChips ? (
         <>
-          {elsewhere ? (
-            <span data-testid="session-computer" className="max-w-[30%] shrink-0 truncate text-meta text-muted-foreground">{elsewhere.name}</span>
+          {computer ? (
+            <span data-testid="session-computer" className="max-w-[30%] shrink-0 truncate text-meta text-muted-foreground">{computer}</span>
           ) : null}
           {ambiguousTitle ? (
             <span data-testid="session-identity" title={session.path} className="shrink-0 text-meta text-muted-foreground">{identityHint(session)}</span>

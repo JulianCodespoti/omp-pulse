@@ -1,5 +1,6 @@
 import { flushSync } from "react-dom";
 import { prefersReducedMotion } from "../../platform/appearance";
+import { isArriving } from "../../platform/arrival";
 
 type ViewTransitionDocument = Document & {
   startViewTransition?: (update: () => void) => { ready: Promise<void>; finished: Promise<void> };
@@ -25,6 +26,7 @@ export function navigate(direction: "push" | "pop", update: () => void): void {
   if (
     typeof doc.startViewTransition !== "function" ||
     document.visibilityState !== "visible" ||
+    isArriving() ||
     prefersReducedMotion()
   ) {
     update();
