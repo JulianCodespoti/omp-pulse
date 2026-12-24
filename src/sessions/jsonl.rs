@@ -29,8 +29,8 @@ use tail::*;
 pub use continuation::{goes_on_from, link_copies, moved_to, newest_copy, session_id};
 pub use gist::gist;
 pub use listing::{
-    DIRECTOR_SESSION_DIR, director_session_dir, is_director_session, latest_director_session,
-    list_sessions,
+    DIRECTOR_SESSION_DIR, director_session_dir, is_director_session, is_job_run, job_runs_dir,
+    latest_director_session, list_sessions,
 };
 pub use page::{LineEdge, read_backward, read_forward, read_tool_result_output, resolve_offset};
 pub(crate) use page::{RecentLines, bytes_before, pending_tool_approval};

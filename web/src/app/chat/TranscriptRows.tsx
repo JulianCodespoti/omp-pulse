@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 import { useAppearance } from "@/platform/appearance";
 import { hasReplyActions } from "@/domain/reply-actions";
 import { rowHeight } from "@/domain/row-height";
-import { messageStartMs, slotOf, type UiMessage } from "@/domain/messages";
+import { JOB_REPORT, messageStartMs, slotOf, type UiMessage } from "@/domain/messages";
 import { hasStreamed } from "@/domain/stream-pacing";
 import type { TimelineItem } from "@/domain/timeline";
 import type { QueuedPrompt } from "@/runtime/offline-queue";
@@ -85,7 +85,7 @@ export function summarizeTurns(timeline: readonly TimelineItem[]): Map<number, T
       return;
     }
     const messages = item.kind === "message" ? [item.message] : item.kind === "run" || item.kind === "edits" ? item.messages : null;
-    if (!messages || messages.length === 0) return;
+    if (!messages || messages.length === 0 || messages[0]!.customType === JOB_REPORT) return;
     lastIndex = index;
     last = messages.at(-1)!;
     for (const message of messages) {
@@ -372,7 +372,7 @@ export function foldTurnWork(timeline: readonly TimelineItem[], summaries: Reado
       return;
     }
     const messages = item.kind === "message" ? [item.message] : item.kind === "run" ? item.messages : null;
-    if (!messages || messages.length === 0) {
+    if (!messages || messages.length === 0 || messages[0]!.customType === JOB_REPORT) {
       if (stretches.length) splitNext = true;
       return;
     }

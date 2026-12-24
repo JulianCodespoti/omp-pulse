@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.TimeZone;
 
 /** Builds and runs commands inside the Alpine guest under proot. */
 final class GuestLauncher implements GuestExec {
@@ -48,6 +49,8 @@ final class GuestLauncher implements GuestExec {
                 "PATH=" + GUEST_PATH,
                 "LANG=C.UTF-8",
                 "TERM=xterm-256color",
+                // The guest cannot ask Android. Without it "every day at 8" meant 8:00 UTC.
+                "TZ=" + TimeZone.getDefault().getID(),
                 "OMP_PULSE_SESSIONS_ROOT=" + RuntimePaths.GUEST_SESSIONS_ROOT,
                 "TMPDIR=/tmp"));
         cmd.addAll(Arrays.asList(argv));

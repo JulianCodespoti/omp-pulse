@@ -19,7 +19,7 @@ pub enum DispatchError {
 }
 
 impl DispatchError {
-    fn reason(self) -> String {
+    pub fn reason(self) -> String {
         match self {
             Self::Unsent(s) | Self::Rejected(s) | Self::Unconfirmed(s) => s,
         }

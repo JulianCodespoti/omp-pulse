@@ -3,17 +3,14 @@
  * what came of the messages it wrote.
  */
 import { ArrowUpRightIcon, BookmarkIcon, HistoryIcon, PencilLineIcon, PlusIcon, Undo2Icon, XIcon } from "lucide-react";
-import { useState, type JSX, type ReactNode } from "react";
+import { useState, type JSX } from "react";
 
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
 import { haptic } from "@/platform/haptic";
 import { relativeTime } from "../session-format";
 import { EmptyState } from "../ui/EmptyState";
-import { Notice } from "../ui/Notice";
-import { humanizeDaemonError } from "../ui/OwnedBySession";
-import { RowSkeleton } from "../ui/Row";
 import { SectionLabel } from "../ui/Sheet";
+import { Page } from "./DirectorPage";
 import { useDirector } from "./DirectorScope";
 import { dotInkStyle } from "./director-state";
 import { FateMark } from "./DraftCard";
@@ -35,26 +32,6 @@ import {
 
 type PageProps = { active: boolean };
 const KINDS: readonly RuleKind[] = ["prompting", "you", "fact"];
-
-/** The page's frame, and the two things a page can be before it has its data. */
-function Page({ testId, read, children }: {
-  testId: string;
-  read: { data: unknown; error: unknown; reload: () => void };
-  children: ReactNode;
-}): JSX.Element {
-  return (
-    <ScrollArea data-testid={testId} className="min-h-0 flex-1">
-      <div className="flex flex-col gap-6 px-4 pb-6 pt-4">
-        {read.data !== undefined ? children
-          : read.error ? (
-            <Notice tone="danger" action={{ label: "Try again", onClick: read.reload }}>{humanizeDaemonError(read.error)}</Notice>
-          ) : (
-            <div className="-mx-4"><RowSkeleton subtitle /><RowSkeleton subtitle /><RowSkeleton subtitle /></div>
-          )}
-      </div>
-    </ScrollArea>
-  );
-}
 
 /** In the drawer's title bar while the rules show. */
 export function AddRule(): JSX.Element {

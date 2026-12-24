@@ -145,7 +145,7 @@ such as the user's own prompt. The phone knows a saved line it has already heard
   it compiled in; one published for exactly this daemon under `<state_dir>/client/`
   goes before it (`assets/published.rs`), and `--public-dir` before both, for
   development only. What is published is listed once per change, never per request.
-- Process-wide mutable state is NOT absent: there are 115 statics across 27 modules
+- Process-wide mutable state is NOT absent: there are 118 statics across 28 modules
   (counted over every file of a module, tests included), and pretending otherwise
   would mislead. They fall into six categories, and a new one should fit an existing
   category or justify itself:
@@ -178,7 +178,8 @@ such as the user's own prompt. The phone knows a saved line it has already heard
      with its hub, authority handle and notification wake: one small entry per
      working session, removed at turn end), `index.rs` (the listing socket hub,
      refresh notification and discovery flag), `interrupted.rs` (the in-flight turn
-     journal) and `ui_dialog.rs` (a phone's typed `ask` answers held until its last
+     journal), `director/jobs.rs` (the wake for whoever changes a job of Director's;
+     the jobs are on disk) and `ui_dialog.rs` (a phone's typed `ask` answers held until its last
      question, and how many questions of each session's current `ask` the phone has
      answered: the only record of which question the owner is on until omp writes
      the result).
@@ -194,13 +195,14 @@ such as the user's own prompt. The phone knows a saved line it has already heard
      unpack and one plugin write at a time, and a write gate per editable setting so
      two phones cannot interleave a read-merge-write of a record),
      `plugins/registry.rs` (the lock that makes a plugin decision's read-modify-write
-     of `plugins.json` one step), `plugins/sources.rs` (the daemon-wide limit on
+     of `plugins.json` one step), `director_jobs.rs` (the same for `jobs.json`),
+     `plugins/sources.rs` (the daemon-wide limit on
      plugin source and action commands running at once), `plugins/actions.rs` (the
      plugins with a host action running, so one plugin runs one action at a time),
      and the test-only environment lock in `paths.rs`.
   5. **Diagnostics and compiled regexes.** `metrics.rs`, `telemetry.rs` (whether
      recording is on, the queue to its writer and the rows that queue refused),
-     `jsonl/ask_form.rs`, and the boot timestamp in `index.rs`.
+     `jsonl/ask_form.rs`, `director_jobs/look.rs`, and the boot timestamp in `index.rs`.
   6. **Unique identities.** The provider sign-in generation in `http/providers.rs`
      (so a poll never reads a newer sign-in as its own); counters for temporary-file
      names (`herdr_startup.rs`, `child/spawn.rs`, `child/extension.rs`,

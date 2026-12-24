@@ -29,7 +29,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname } from "node:path";
 
-import { CAPTURE_SVG, CLOCK, directorFile, gradientPng } from "./fixtures.mjs";
+import { CAPTURE_SVG, CLOCK, directorFile, directorJobsFile, gradientPng } from "./fixtures.mjs";
 
 const MAIN = "Fix double retries";
 const PARTS = "Capture: part variants";
@@ -575,7 +575,29 @@ const directorDrafts = {
     { id: "d0", at: CLOCK - 300 * MIN, session: "/fixture/b.jsonl", title: "Refactor sidebar navigation", text: "This looks good, merge it", rules: [], outcome: { fate: "sent", reply: "Merged into main. All checks passed.", next: "" } },
   ],
 };
-const directorKnows = (memory = directorMemory, drafts = directorDrafts) => [
+const directorJob = (id, title, when, more = {}) => ({
+  id, title, when, task: "Look at the chats at work.", quote: "", acts: false, state: "active", why: "", next: CLOCK + 12 * MIN,
+  running: null, looks: 0, runs: 0, cost: 0, log: [], ...more,
+});
+const directorJobs = {
+  ok: true,
+  jobs: [
+    directorJob("j1", "Check running chats", "Every 30 min", {
+      task: "Find the chats that need steering: waiting for an answer, stuck, going round in circles, or off what was asked. Say why and what to tell them. Leave out chats that are getting on with it.",
+      looks: 46, runs: 9, cost: 0.41,
+      log: [
+        { at: CLOCK - 2 * MIN, outcome: "told", text: "Fix double retries: It found the cause an hour ago and is waiting for your go-ahead.", cost: 0.05 },
+        { at: CLOCK - 95 * MIN, outcome: "quiet", text: "Both chats are on track.", cost: 0.03 },
+        { at: CLOCK - 190 * MIN, outcome: "told", text: "Refactor sidebar navigation: It has run the same failing test four times.", cost: 0.06 },
+      ],
+    }),
+    directorJob("j2", "Morning summary", "Weekdays 08:00", { next: CLOCK + 14 * 60 * MIN }),
+    directorJob("j3", "Watch the release notes", "Every 2 hours", { running: { session: "/fixture/run.jsonl", started: CLOCK } }),
+    directorJob("j4", "Tell me when the build is done", "Every 10 min", { state: "paused", why: "Finished" }),
+  ],
+};
+const directorKnows = (memory = directorMemory, drafts = directorDrafts, jobs = directorJobs) => [
+  { method: "GET", path: "/api/director/jobs", body: jobs },
   { method: "GET", path: "/api/director/memory", body: memory },
   { method: "GET", path: "/api/director/drafts", body: drafts },
 ];
@@ -583,17 +605,18 @@ const directorKnows = (memory = directorMemory, drafts = directorDrafts) => [
 const directorPage = (tab, more = async () => {}) => async ui => {
   await ui.el("[data-testid='director-header']");
   await ui.click("[data-testid='director-header-pill']");
-  await ui.click("[data-testid='director-rules-row']");
-  await ui.el("[data-testid='director-rules']");
-  if (tab !== "rules") {
+  const row = tab === "jobs" ? "jobs" : "rules";
+  await ui.click(`[data-testid='director-${row}-row']`);
+  await ui.el(`[data-testid='director-${row}']`);
+  if (tab !== row) {
     await ui.click(`[data-testid='workspace-tabs'] [data-value='${tab}']`);
     await ui.page.waitForFunction((page) => document.querySelector(`#session-page-${page}`)?.inert === false, {}, tab);
   }
   await more(ui);
 };
-function directorRoom(env, stubs = directorKnows()) {
+function directorRoom(env, stubs = directorKnows(), file = directorFile) {
   const setup = directorSetup(env);
-  const sessionPath = directorFile(dirname(dirname(env.path(MAIN))));
+  const sessionPath = file(dirname(dirname(env.path(MAIN))));
   const session = setup.stubs.find((stub) => stub.path === "/api/director/session");
   return { hash: `#s=${encodeURIComponent(sessionPath)}`, stubs: [{ ...session, body: { ...session.body, sessionPath, exists: true } }, ...setup.stubs, ...stubs] };
 }
@@ -1855,6 +1878,28 @@ export const RECIPES = [
   {
     id: "director-drafts", group: "Director", title: "What came of each draft, and how many went out as first written",
     setup: env => directorRoom(env), run: directorPage("drafts", ui => ui.el("[data-testid='director-score']")),
+  },
+  {
+    id: "director-reported", group: "Director", title: "A job set up in a sentence, and what it found half an hour later",
+    setup: env => directorRoom(env, directorKnows(), directorJobsFile),
+    run: async ui => {
+      await ui.el("[data-testid='director-job-card'][data-state='active']");
+      await ui.el("[data-testid='director-job-report'] [data-testid='director-draft-send']");
+    }
+  },
+  {
+    id: "director-jobs", group: "Director", title: "The jobs Director repeats: due, at work and finished",
+    setup: env => directorRoom(env), run: directorPage("jobs", ui => ui.el("[data-testid='job-row']")),
+  },
+  {
+    id: "director-jobs-none", group: "Director", title: "Director before it has a job",
+    setup: env => directorRoom(env, directorKnows(directorMemory, directorDrafts, { ok: true, jobs: [] })),
+    run: directorPage("jobs", ui => ui.el("[data-testid='director-jobs-empty']")),
+  },
+  {
+    id: "director-job", group: "Director", title: "One job: what it looks for, what it cost and what it found",
+    setup: env => directorRoom(env),
+    run: directorPage("jobs", async ui => { await ui.click("[data-testid='job-row'] button"); await ui.el("[data-testid='job-run-row']"); }),
   },
   {
     id: "director-discuss", group: "Director", title: "Discuss a chat reply inside Director",

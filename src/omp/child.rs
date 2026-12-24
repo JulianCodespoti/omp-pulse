@@ -247,6 +247,9 @@ pub enum PhoneControl {
     CostCaps,
     /// Select a service tier for the owner's current model.
     ModelSpeed,
+    /// Put what one of Director's jobs found into its conversation, without a
+    /// turn: `{content, details}`.
+    JobReport,
 }
 
 /// Out-of-band tree cancellation uses native UI responses, which bypass OMP's
@@ -1516,6 +1519,7 @@ impl ChildManager {
             PhoneControl::SessionControls => ("pulse-session-controls", EXTENSION_TIMEOUT),
             PhoneControl::CostCaps => ("pulse-cost-caps", EXTENSION_TIMEOUT),
             PhoneControl::ModelSpeed => ("pulse-set-model-speed", EXTENSION_TIMEOUT),
+            PhoneControl::JobReport => ("pulse-job-report", EXTENSION_TIMEOUT),
         };
         let choice = self.choose(chat.file(), name, &payload);
         let Ready { child, session } = self
@@ -1629,6 +1633,7 @@ impl ChildManager {
                 | "pulse-queue-remove"
                 | "pulse-queue-promote"
                 | "pulse-set-model-speed"
+                | "pulse-job-report"
         );
         if !metadata && child.extension_ready.load(Ordering::SeqCst) {
             return Ok(true);
@@ -1819,6 +1824,15 @@ impl ChildManager {
         // this exit's error frame.
         self.graceful_terminate(&child, "session adopted by a terminal", Exit::Unexpected)
             .await;
+    }
+
+    /// Stop the agent of a session that is Director's own: the run of a job that
+    /// is over, or a conversation whose agent does not answer. Nobody is told.
+    pub async fn end(&self, session_path: &str) {
+        if let Some(child) = self.child(session_path) {
+            self.graceful_terminate(&child, "Director is done with it", Exit::Planned)
+                .await;
+        }
     }
 
     /// Delete a session file through omp, which closes its writer first and

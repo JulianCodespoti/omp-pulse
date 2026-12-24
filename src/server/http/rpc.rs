@@ -341,6 +341,8 @@ async fn phone_control_rpc(
         PhoneControl::PromptConfig
         | PhoneControl::ModelMentionChoices
         | PhoneControl::SessionControls => json!({}),
+        // The daemon's own: no request names it.
+        PhoneControl::JobReport => return err("unknown command"),
         PhoneControl::CostCaps => {
             // The request is validated before selecting either owner.
             json!({ "warnCost": params["warnCost"], "maxCost": params["maxCost"] })

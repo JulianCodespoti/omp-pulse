@@ -1,0 +1,106 @@
+/** The jobs Director repeats, as the phone reads and changes them. */
+import { useState } from "react";
+
+import { isJsonObject } from "../../domain/protocol";
+import { readPairingToken } from "../../platform/browser-storage";
+import { invalidateResourceScopes, resourceKeys, type UseCachedResourceResult } from "../../runtime/resource-cache";
+import { DaemonApi } from "../../runtime/rpc-client";
+import { showErrorToast } from "../Notices";
+import { useDirectorResource } from "./knowledge";
+
+export type RunOutcome = "told" | "quiet" | "failed" | "stopped";
+
+export interface DirectorJob {
+  id: string;
+  title: string;
+  task: string;
+  /** Their words that asked for it. */
+  quote: string;
+  /** When it is done, in words: "Every 30 min". */
+  when: string;
+  /** It may send, stop and answer in chats by itself. */
+  acts: boolean;
+  state: "active" | "paused";
+  /** Why it is paused, when that was not their doing. */
+  why: string;
+  next: number;
+  running: { session: string; started: number } | null;
+  /** How often it looked, and how often that took a model. */
+  looks: number;
+  runs: number;
+  cost: number;
+  /** The newest runs, newest first. */
+  log: { at: number; outcome: RunOutcome; text: string; cost: number }[];
+}
+
+/** What a run found, as Director's conversation keeps it. */
+export interface JobReport {
+  job: string;
+  title: string;
+  text: string;
+  chats: { path: string; title: string; why: string; message: string; draft?: string; rules: string[] }[];
+}
+
+export type JobAction = "pause" | "resume" | "remove" | "run";
+
+export function useDirectorJobs(active = true): UseCachedResourceResult<{ jobs: DirectorJob[] }> {
+  return useDirectorResource<{ jobs: DirectorJob[] }>(resourceKeys.directorJobs(), "/api/director/jobs", active);
+}
+
+/** Runs one change and says when it is under way; a refusal is shown, not lost. */
+export function useJobChange(): { busy: boolean; change: (id: string, action: JobAction) => Promise<boolean> } {
+  const [busy, setBusy] = useState(false);
+  const change = async (id: string, action: JobAction) => {
+    const token = readPairingToken() ?? "";
+    setBusy(true);
+    try {
+      await new DaemonApi(token).fetchJson("/api/director/jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, id }),
+      });
+      // The daemon tells every device as well; this one should not wait for it.
+      invalidateResourceScopes(token, ["director"]);
+      return true;
+    } catch (error) {
+      showErrorToast(error);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { busy, change };
+}
+
+/** How long until `at`, as briefly as `relativeTime` says how long ago. */
+function untilTime(at: number, now: number): string {
+  const minutes = Math.ceil((at - now) / 60_000);
+  if (minutes <= 0) return "now";
+  if (minutes < 60) return `in ${minutes}m`;
+  const hours = Math.round(minutes / 60);
+  return hours < 24 ? `in ${hours}h` : `in ${Math.round(hours / 24)}d`;
+}
+
+/** When it is done, and how it stands, on one line. */
+export function jobStanding(job: DirectorJob, now: number): string {
+  if (job.running) return `${job.when} · looking`;
+  return job.state === "paused" ? job.why || "Paused" : `${job.when} · ${untilTime(job.next, now)}`;
+}
+
+const text = (value: unknown) => (typeof value === "string" ? value : "");
+
+/** The report in a message of Director's conversation. Null for one that is not whole. */
+export function jobReport(details: unknown): JobReport | null {
+  if (!isJsonObject(details) || !isJsonObject(details.report)) return null;
+  const { report } = details;
+  const chats = (Array.isArray(report.chats) ? report.chats : []).filter(isJsonObject).map((chat) => ({
+    path: text(chat.path),
+    title: text(chat.title) || "Chat",
+    why: text(chat.why),
+    message: text(chat.message),
+    draft: text(chat.draft) || undefined,
+    rules: Array.isArray(chat.rules) ? chat.rules.map(text) : [],
+  }));
+  const said = text(report.text);
+  return said || chats.length > 0 ? { job: text(details.job), title: text(details.title), text: said, chats } : null;
+}

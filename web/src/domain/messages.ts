@@ -1089,6 +1089,13 @@ function fileMentionParts(message: JsonObject): UiPart[] {
 }
 
 /**
+ * What a job of Director's found, put into its conversation by the daemon. It
+ * belongs to no turn: it comes hours after the one above it, which was then said
+ * to have worked for as long.
+ */
+export const JOB_REPORT = "pulse-job-report";
+
+/**
  * These OMP messages request activity markers, never conversation bodies.
  * `local-image-labels` is the desktop TUI's display:true list of pasted
  * images as file:// links into the laptop's blob store; the phone cannot open
