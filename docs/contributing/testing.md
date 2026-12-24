@@ -25,8 +25,11 @@ scripts/ci.sh --full       # also the musl build, the Android JVM tests and ever
 ```
 
 The list of steps is `scripts/test/gate.mjs`. Steps run side by side, except those that
-wait for a build; one that fails beside others is run again by itself, and that is its
-result.
+wait for a build. A step whose tests give up after a while (`timed`) is run again by itself
+if it fails beside others, and that is its result.
+
+A step says which files it `uses`, and `--changed` believes it: a step that starts to read
+another file, also at compile time (`include_str!`), needs it in that list.
 
 ### Only what a change can reach: `--quick` and `--changed`
 

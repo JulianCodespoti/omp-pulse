@@ -41,7 +41,8 @@ if (shard !== "1/1" && group !== "browser") usage("--shard is for --group browse
 // What a step reads, as git pathspecs, for --changed. A step without `uses`
 // decides by itself, or is so quick that it always runs. `hosted` steps are left
 // to hosted CI by --changed, and `later` ones to --changed by --quick.
-const RUST = ["src", "tests", "extensions", "build.rs", "Cargo.toml", "Cargo.lock", "protocol-version.json", "docs/user/plugins.md", "examples"];
+const RUST = ["src", "tests", "extensions", "build.rs", "Cargo.toml", "Cargo.lock", "protocol-version.json", "docs/user/plugins.md", "examples",
+  "mobile/android/host-tests/notify-progress/payloads.json"];
 const PARTS = ["scripts/release"];
 
 /** For the web unit tests and the browser suites. Those that say the most about the change go first. */
@@ -64,9 +65,9 @@ const STEPS = [
   { name: "web typecheck", groups: ["web"], uses: ["web", "protocol-version.json"], run: ["npm", "--prefix", "web", "run", "--silent", "typecheck"] },
   { name: "web unit tests", timed: true, groups: ["web"], run: ["nice", "-n", "10", "node", "web/test/run.mjs", ...REACHED] },
   // The website is made of the docs, the changelog and the brand.
-  { name: "website build and tests", groups: ["web"], uses: ["website", "docs", "brand", "*.md", "LICENSE", "Cargo.toml", "web/public", "web/package-lock.json", "audit"], run: sh("node website/build.mjs && node --test website/site.test.mjs") },
-  { name: "extension and tooling tests", groups: ["web"], uses: ["extensions", "scripts", "install.sh", "install.ps1", ".github", "src", "web/src", "web/package-lock.json", "mobile", "e2e", "Cargo.toml", "Cargo.lock", "protocol-version.json"], run: ["node", "--test", "extensions/test/*.test.mjs", "scripts/**/*.test.mjs"] },
-  { name: "deploy scripts", timed: true, groups: ["web"], uses: ["scripts/deploy", "scripts/release"], run: sh("scripts/deploy/pulse-restart.test.sh && scripts/deploy/deploy-parts.test.sh") },
+  { name: "website build and tests", groups: ["web"], uses: ["website", "docs", "brand", "*.md", "LICENSE", "Cargo.toml", "web/public", "web/package.json", "web/package-lock.json", "audit"], run: sh("node website/build.mjs && node --test website/site.test.mjs") },
+  { name: "extension and tooling tests", groups: ["web"], uses: ["extensions", "scripts", "README.md", "install.sh", "install.ps1", ".github", "src", "web/src", "web/package-lock.json", "mobile", "e2e", "Cargo.toml", "Cargo.lock", "protocol-version.json"], run: ["node", "--test", "extensions/test/*.test.mjs", "scripts/**/*.test.mjs"] },
+  { name: "deploy scripts", timed: true, groups: ["web"], uses: ["scripts/deploy", "scripts/release", "scripts/test/packages.sh"], run: sh("scripts/deploy/pulse-restart.test.sh && scripts/deploy/deploy-parts.test.sh") },
   // Each harness is a folder with a run.py; a new one is picked up by adding it.
   { name: "Android host-JVM tests", groups: ["web"], uses: ["mobile"], run: sh(`
       status=0
@@ -94,7 +95,7 @@ const STEPS = [
   { name: "cargo test", timed: true, groups: ["rust"], lane: "live", after: "daemon", uses: RUST, run: cargo("test --locked --profile live --no-default-features", "export CARGO_INCREMENTAL=1;") },
   { name: "windows cross-check", groups: ["rust"], lane: "windows", later: true, uses: RUST, run: cargo("check --locked --target x86_64-pc-windows-gnu --all-targets --no-default-features", 'export RUSTFLAGS="${RUSTFLAGS:-} -Dwarnings";') },
   { name: "windows zero warnings", groups: ["rust"], lane: "windows", hosted: true, after: "cargo build --release", run: cargo("build --locked --release --target x86_64-pc-windows-gnu", 'export RUSTFLAGS="${RUSTFLAGS:-} -Dwarnings";') },
-  { name: "e2e: daemon", timed: true, groups: ["rust"], after: "daemon", later: true, uses: [...RUST, ...PARTS, "e2e/daemon", "e2e/lib", "e2e/*.sh"], run: ["e2e/run.sh", "daemon"] },
+  { name: "e2e: daemon", timed: true, groups: ["rust"], after: "daemon", later: true, uses: [...RUST, ...PARTS, "scripts/test", "e2e/daemon", "e2e/lib", "e2e/*.sh"], run: ["e2e/run.sh", "daemon"] },
   { name: "fresh-machine acceptance", timed: true, groups: ["rust"], hosted: true, after: "cargo build --release", run: ["bash", "e2e/fresh-install.sh"] },
 
   // Every suite that a change can reach is a part of --changed.
