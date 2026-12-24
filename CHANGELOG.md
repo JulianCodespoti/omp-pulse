@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- One chat list for all your computers, in the Android app. Chats on another computer you have paired stand among the rest with that computer's name: what their agents are doing, what they ask, and new replies. Tap one and the app switches there with the chat open. A computer that is off is named under the one you are on. Needs the new Android app.
 - `omp-pulse setup` does the whole job on your computer. It asks once, then starts Pulse in the background, gives it a private HTTPS address through Tailscale and prints a QR code your phone can use. If Tailscale is missing, signed out or has HTTPS turned off, setup says which and what to do. Run it again at any time: it only does what is still missing. `--yes`, `--no-service` and `--no-tailscale` skip the question or a step.
 - Pairing a phone ends with an offer to turn on notifications.
 - `omp-pulse service restart` puts an update to work. On Linux and macOS agents that are working go on through it, and an open chat on your phone notices nothing. On Windows it refuses while an agent is working.

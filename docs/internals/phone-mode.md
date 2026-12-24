@@ -34,7 +34,7 @@ Java sources are under `mobile/android/app/src/main/java/com/omppulse/app/`.
 | Piece | Where | Notes |
 |---|---|---|
 | Mode routing | `NativeConfig`, `MainActivity` | Mode `unset`/`phone`/`laptop` is a pref. Explicit `unset` persists a stopped runtime even in a build with a default laptop URL. The Capacitor `server.url` is derived per mode at runtime. |
-| JS bridge | `bridge/LocalModeBridge` (`window.OmpLocal`) | `state()`, `setMode()`, `connectLaptop()`, `useComputer()`, `forgetComputer()`, `computerStatus(active)`, `prepare()`, provider login, `access()`/`grant()` for storage, accessibility, battery, notifications. Calls from untrusted origins return `{}`/`[]`. Web side: `web/src/platform/local-mode.ts`. |
+| JS bridge | `bridge/LocalModeBridge` (`window.OmpLocal`) | `state()`, `setMode()`, `connectLaptop()`, `useComputer()`, `openChatOn()`, `otherChats(known)`, `keepSeen()`, `forgetComputer()`, `computerStatus(active)`, `prepare()`, provider login, `access()`/`grant()` for storage, accessibility, battery, notifications. Calls from untrusted origins return `{}`/`[]`. Web side: `web/src/platform/local-mode.ts`. |
 | Runtime | `runtime/LocalRuntime` | The only API the rest of the app uses: `mode()`, `isSupported()`, `isInstalled()`, `status()`, `prepare()`, `endpoints()`, `guest(argv)`, `hostPath()`. |
 | Daemon supervision | `runtime/LocalPulseService` | Foreground service (`specialUse`): starts `omp-pulse serve` in the guest, restarts it, starts/stops `PhoneApi`, and holds the partial wake lock only while the daemon has work (see [Wake lock](#wake-lock)). |
 | Phone control | `phone/PhoneApi`, `phone/PhoneAccessibilityService` | Loopback HTTP API used by the guest's `android` CLI (screen, apps, files, …). Bearer token at `/root/.config/omp-phone/token`. The accessibility service is pull-only: dumps and gestures run on request, and it subscribes only to window-state changes (`res/xml/phone_accessibility.xml`), since every event it receives wakes the app and nothing reads them. |
@@ -194,6 +194,29 @@ There are at most four workers and a four-second gap between completed sweeps.
 The web polls only while the list is visible; `computerStatus(false)` stops
 queued work and fences late replies on hide, step change or unmount. In-flight
 requests use 1.5-second connect and 3-second read timeouts.
+
+## Other computers' chats
+
+`otherChats(known)` gives a page the newest 50 chats of every paired computer that did not
+serve it ([one list](web-client.md#one-list-for-all-computers)). `bridge/OtherChats.java`
+reads `/api/sessions` and `/api/awaiting` of each with the credential in `TokenStore`, on
+background threads: only while a page asks, one sweep at a time, four seconds apart, with
+the last ETag. It never blocks the page, and answers "" while nothing has changed.
+
+- **Credentials stay in the app.** Each goes to the origin that it was paired with, over a
+  connection that follows no redirect, and is never in what a page gets.
+- **What a page does get is the chat titles, last words and questions of the others.** Only
+  the pages the bridge trusts can ask: those of the computers saved on this phone. A
+  computer you pair is trusted with that much.
+- Two lost answers in a row are a computer that is off; one is the network. A 401 or 403
+  drops what was known of its chats.
+- What was read lives as long as the process, so the list of the computer that somebody
+  has just left is there when the next one's page opens. Forgetting a computer drops it.
+- The page's web client and the phone's app are of different ages, and so are the web
+  clients of two computers. `useComputer(url)` therefore keeps its one argument.
+
+`mobile/android/host-tests/other-chats/` runs the class against a scripted computer and a
+real loopback server.
 
 ## Upgrade policy
 
