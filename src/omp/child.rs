@@ -49,12 +49,14 @@ mod registered;
 mod retarget;
 mod rpc;
 mod settle;
+mod spare;
 mod spawn;
 mod teardown;
 
 use admission::*;
 pub use follow::Chat;
 use follow::Ready;
+pub use fresh::{StartModel, StartWith};
 use gate::*;
 #[cfg(unix)]
 pub use handover::{Agents, HandedOver, reap_strays};
@@ -290,6 +292,8 @@ struct Child {
     alive: AtomicBool,
     /// Boots and one-shot RPC scopes are work even between protocol frames.
     unrouted_work: AtomicBool,
+    /// Its extension reports the queue, with the id of each message.
+    tells_queue: AtomicBool,
     streaming: AtomicBool,
     /// Native get_state.isCompacting includes manual /handoff work, which
     /// acknowledges before finishing and need not start an agent turn.
@@ -487,9 +491,12 @@ pub struct ChildManager {
     /// Serializes idle-child retargeting (`switch_session` re-use): two
     /// concurrent at-cap opens must not both pick the same child.
     retarget_lock: AsyncMutex<()>,
-    /// Chats made here whose file omp had not written yet, with their folder,
-    /// newest last (src/omp/child/fresh.rs).
-    fresh: Mutex<Vec<(String, String)>>,
+    /// Chats named here that no agent has opened yet, newest last
+    /// (src/omp/child/fresh.rs).
+    fresh: Mutex<Vec<fresh::FreshChat>>,
+    /// An agent for the chat that somebody is about to begin
+    /// (src/omp/child/spare.rs). Locked before `admission`, never after it.
+    spare: Mutex<Option<spare::Spare>>,
     /// When another omp was last found to hold a chat somebody only looked at.
     held: Mutex<HashMap<String, Instant>>,
     /// Process-wide rpc id counter (r1, r2, …).
@@ -554,18 +561,23 @@ impl Drop for BootGuard<'_> {
     fn drop(&mut self) {
         let child = self.0;
         if child.unrouted_work.load(Ordering::SeqCst) {
-            let mut gate = lock_poisoned(&child.gate);
-            if child.alive.load(Ordering::SeqCst) && term_proc(child) {
-                gate.phase = ChildPhase::Terminating;
-                gate.intended_exit = Some(Exit::Planned);
-                if let Some(owner) = &child.physical {
-                    // It writes to the file as it exits. The next open waits
-                    // for that instead of taking it for another program.
-                    owner.finish(vec![lock_poisoned(&child.session).clone()]);
-                }
-                child.gate_changed();
-            }
+            stop_unrouted(child);
         }
+    }
+}
+
+/// Ask a child that is on no route to stop.
+fn stop_unrouted(child: &Child) {
+    let mut gate = lock_poisoned(&child.gate);
+    if child.alive.load(Ordering::SeqCst) && term_proc(child) {
+        gate.phase = ChildPhase::Terminating;
+        gate.intended_exit = Some(Exit::Planned);
+        if let Some(owner) = &child.physical {
+            // It writes to the file as it exits. The next open waits
+            // for that instead of taking it for another program.
+            owner.finish(vec![lock_poisoned(&child.session).clone()]);
+        }
+        child.gate_changed();
     }
 }
 
@@ -669,6 +681,7 @@ impl ChildManager {
         let extra_work = Arc::new(AtomicUsize::new(0));
         let busy_wake = Arc::new(Notify::new());
         let (busy_tx, busy_rx) = watch::channel(BusyState::default());
+        let fresh = fresh::load(&config.state_dir);
         let mgr = Arc::new(Self {
             config,
             tx: broadcast::channel(1024).0,
@@ -678,7 +691,8 @@ impl ChildManager {
             physical: Arc::new(registered::Registry::new()),
             admission: Mutex::new(()),
             retarget_lock: AsyncMutex::new(()),
-            fresh: Mutex::new(Vec::new()),
+            fresh: Mutex::new(fresh),
+            spare: Mutex::new(None),
             held: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(0),
             next_source_id: AtomicU64::new(1),
@@ -861,7 +875,8 @@ impl ChildManager {
     /// Racy by nature; callers use it to skip doomed work,
     /// never as a guarantee.
     pub fn can_admit(&self, session_path: &str) -> bool {
-        if self.has_child(session_path) {
+        // A spare is given up for whoever asks (`try_reserve`).
+        if self.has_child(session_path) || self.has_spare() {
             return true;
         }
         let map = lock_poisoned(&self.children);
@@ -1036,11 +1051,11 @@ impl ChildManager {
     /// open's UI refresh first serialized a second state read ahead of both.
     async fn ensure_child(&self, chat: &Chat) -> Result<Ready, String> {
         match self.ready_child(chat.file()).await? {
-            Some(child) => Ok(Ready {
+            Some(child) if !self.owes_start(chat) => Ok(Ready {
                 child,
                 session: chat.file().to_string(),
             }),
-            None => self.open_child(chat).await,
+            _ => self.open_child(chat).await,
         }
     }
 
@@ -1111,13 +1126,17 @@ impl ChildManager {
         } else {
             Some(self.opening(&session).await)
         };
-        match self.ready_child(&session).await? {
-            Some(child) => Ok(Ready {
+        let ready = match self.ready_child(&session).await? {
+            Some(child) => Ready {
                 child,
                 session: session.clone(),
-            }),
-            None => self.do_open(chat, &session).await,
+            },
+            None => self.do_open(chat, &session).await?,
+        };
+        if self.owes_start(chat) {
+            self.begin(chat, &ready).await?;
         }
+        Ok(ready)
     }
 
     async fn opening<'a>(&'a self, session_path: &'a str) -> Opening<'a> {
@@ -1167,6 +1186,32 @@ impl ChildManager {
         }
     }
 
+    /// A model released since the child started is looked up first.
+    async fn set_model(
+        &self,
+        child: &Arc<Child>,
+        session_path: &str,
+        params: Value,
+    ) -> Result<Value, String> {
+        let send = |params| {
+            self.rpc_on_bound(
+                child,
+                session_path,
+                "set_model",
+                params,
+                rpc_timeout("set_model"),
+            )
+        };
+        match send(params.clone()).await {
+            Err(error) if error.starts_with("Model not found:") => {
+                let provider = json!({ "provider": params["provider"] });
+                self.refresh_models(child, session_path, provider).await;
+                send(params).await
+            }
+            result => result,
+        }
+    }
+
     /// Auto-opens. Returns response `data`. Timeout per [`rpc_timeout`].
     pub async fn rpc(&self, chat: &Chat, command: &str, params: Value) -> Result<Value, String> {
         // Only open/retarget may switch a child: they admit the destination
@@ -1192,7 +1237,7 @@ impl ChildManager {
         let running_picker = command == "get_model_picker"
             && params["query"].as_str().is_none_or(str::is_empty)
             && self.has_child(chat.file());
-        let model_provider = (command == "set_model").then(|| params["provider"].clone());
+        let choice = self.choose(chat.file(), command, &params);
         // A new child knows nothing of the agents an earlier one started, and
         // must not be started merely to say so. Word prediction must also stay
         // cold if the child retired between HTTP admission and this lookup.
@@ -1203,7 +1248,9 @@ impl ChildManager {
             self.running(chat)
                 .ok_or_else(|| "agent process not running".to_string())?
         } else {
-            self.ensure_child(chat).await?
+            self.ensure_child(chat)
+                .await
+                .inspect_err(|_| self.take_back(chat.file(), choice))?
         };
         let Ready { child, session } = ready;
         self.lead(chat, &session, Some(child_identity(&child)));
@@ -1214,18 +1261,11 @@ impl ChildManager {
         if running_picker {
             self.refresh_models(&child, session_path, json!({})).await;
         }
-        let send =
-            |params| self.rpc_on_bound(&child, session_path, command, params, rpc_timeout(command));
-        let mut data = match model_provider {
-            None => send(params).await?,
-            Some(provider) => match send(params.clone()).await {
-                Err(error) if error.starts_with("Model not found:") => {
-                    self.refresh_models(&child, session_path, json!({ "provider": provider }))
-                        .await;
-                    send(params).await?
-                }
-                result => result?,
-            },
+        let mut data = if command == "set_model" {
+            self.set_model(&child, session_path, params).await?
+        } else {
+            self.rpc_on_bound(&child, session_path, command, params, rpc_timeout(command))
+                .await?
         };
         if let Some(at) = context_measured_after
             && data.is_object()
@@ -1467,8 +1507,6 @@ impl ChildManager {
         control: PhoneControl,
         payload: Value,
     ) -> Result<Value, String> {
-        let Ready { child, session } = self.ensure_child(chat).await?;
-        self.lead(chat, &session, Some(child_identity(&child)));
         let (name, timeout) = match control {
             PhoneControl::Plan => ("pulse-plan", EXTENSION_TIMEOUT),
             PhoneControl::TreeMove => ("pulse-goto", TREE_MOVE_TIMEOUT),
@@ -1479,6 +1517,12 @@ impl ChildManager {
             PhoneControl::CostCaps => ("pulse-cost-caps", EXTENSION_TIMEOUT),
             PhoneControl::ModelSpeed => ("pulse-set-model-speed", EXTENSION_TIMEOUT),
         };
+        let choice = self.choose(chat.file(), name, &payload);
+        let Ready { child, session } = self
+            .ensure_child(chat)
+            .await
+            .inspect_err(|_| self.take_back(chat.file(), choice))?;
+        self.lead(chat, &session, Some(child_identity(&child)));
         self.extension_call(&child, &session, name, payload, timeout)
             .await
     }
@@ -1685,93 +1729,6 @@ impl ChildManager {
         }
     }
 
-    /// Spawn a fresh session: spawn in cwd → negotiate → subscribe →
-    /// new_session (30s) → get_state; returns `data.sessionFile`.
-    pub async fn new_session(&self, cwd: &str) -> Result<String, String> {
-        self.new_session_inner(cwd, false).await
-    }
-
-    /// Spawn a fresh persistent Director conversation in its dedicated
-    /// `.pulse-director` directory with the Director extension enabled.
-    pub async fn new_director_session(&self) -> Result<String, String> {
-        let cwd = self.config.home.to_string_lossy().into_owned();
-        self.new_session_inner(&cwd, true).await
-    }
-
-    async fn new_session_inner(&self, cwd: &str, director: bool) -> Result<String, String> {
-        // A brand-new session has no existing child to retarget, so a refusal
-        // here is terminal: report it instead of booting past the cap.
-        let reserved = self.try_reserve().await.ok_or_else(|| self.busy_error())?;
-        let boot_started = Instant::now();
-        let child = if director {
-            self.spawn_director(cwd, String::new(), reserved)?
-        } else {
-            self.spawn(cwd, String::new(), reserved)?
-        };
-        let _boot = BootGuard(&child);
-        let outcome = async {
-            self.rpc_on(
-                &child,
-                "negotiate_protocol",
-                json!({ "protocolVersion": 2 }),
-                NEGOTIATE_TIMEOUT,
-            )
-            .await?;
-            self.enable_ask_dialog(&child).await;
-            match self
-                .rpc_on(
-                    &child,
-                    "set_subagent_subscription",
-                    json!({ "level": "progress" }),
-                    SUBSCRIBE_TIMEOUT,
-                )
-                .await
-            {
-                Ok(_) => {}
-                Err(_) => warn!("set_subagent_subscription failed (non-fatal)"),
-            }
-            let ns = self
-                .rpc_on(&child, "new_session", Value::Null, SWITCH_SESSION_TIMEOUT)
-                .await?;
-            if ns.get("cancelled").and_then(|c| c.as_bool()) == Some(true) {
-                return Err("new_session was cancelled".to_string());
-            }
-            let st = self
-                .rpc_on(&child, "get_state", Value::Null, GET_STATE_TIMEOUT)
-                .await?;
-            let session_file = st
-                .get("sessionFile")
-                .and_then(|s| s.as_str())
-                .ok_or_else(|| "new_session: no sessionFile in get_state".to_string())?;
-            Ok(follow::canonical(session_file))
-        }
-        .await;
-        match outcome {
-            Ok(session_file) => {
-                metrics::inc("child_spawn");
-                metrics::observe_ms("child_boot_ms", boot_started.elapsed().as_millis() as u64);
-                if let Err(error) = self.register_child(&child, &session_file) {
-                    self.kill(&child, "new_session registration failure", Exit::Unexpected);
-                    return Err(error);
-                }
-                touch(&child);
-                self.note_fresh(&session_file, cwd);
-                // The session file only exists after the new_session RPC, so
-                // the ownership claim is declared here (see do_open for why
-                // the sidecar matters); best-effort, non-fatal.
-                let _ = crate::authority::owner::declare(&session_file, child.pid, "rpc");
-                // Registration publishes routing only; the physical charge stays.
-                self.trim_to_cap().await;
-                info!("new session created: {session_file}");
-                Ok(session_file)
-            }
-            Err(e) => {
-                self.kill(&child, "new_session failure", Exit::Unexpected);
-                Err(e)
-            }
-        }
-    }
-
     /// Run a slash command on the session's own child and return what it
     /// printed. The command goes straight to omp's prompt handler, which runs
     /// builtins locally: nothing is queued, no user message is written, and the
@@ -1837,6 +1794,7 @@ impl ChildManager {
         if self.shutting_down.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.drop_spare();
         // Maintenance may be parked on an empty route map.
         self.child_added.notify_one();
         let children: Vec<Arc<Child>> = lock_poisoned(&self.children).values().cloned().collect();

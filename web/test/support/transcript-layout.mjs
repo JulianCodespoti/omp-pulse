@@ -19,13 +19,19 @@ export function layOut(w, { view = 600, pixels = 1 } = {}) {
 
   const scroller = () => doc.querySelector('.chat-scroll');
   const content = () => scroller()?.firstElementChild ?? null;
-  const height = element => element.dataset?.h !== undefined ? Number(element.dataset.h) : [...element.children].reduce((sum, child) => sum + height(child), 0);
+  /** Whether the browser leaves out what is in an element: `content-visibility: auto` with the height it stands in for as `data-guess`. */
+  const leftOut = element => element.dataset?.guess !== undefined && element.style.contentVisibility === 'auto';
+  const natural = element => element.dataset?.h !== undefined ? Number(element.dataset.h) : [...element.children].reduce((sum, child) => sum + height(child), 0);
+  const height = element => leftOut(element) ? Number(element.dataset.guess) : natural(element);
   const floor = () => Number.parseFloat(content()?.nextElementSibling?.style.top) || 0;
   const area = () => Math.max(view, content() ? height(content()) : 0, floor() + 1);
-  /** From the top of the content. */
+  /** From the top of the content. What is in an element that is left out is squeezed into the height of that. */
   const place = element => {
     let y = 0;
-    for (let at = element; at !== content(); at = at.parentElement) for (let before = at.previousElementSibling; before; before = before.previousElementSibling) y += height(before);
+    for (let at = element; at !== content(); at = at.parentElement) {
+      for (let before = at.previousElementSibling; before; before = before.previousElementSibling) y += height(before);
+      if (leftOut(at.parentElement)) y *= height(at.parentElement) / natural(at.parentElement);
+    }
     return y;
   };
   const rect = element => {
@@ -51,6 +57,10 @@ export function layOut(w, { view = 600, pixels = 1 } = {}) {
   define('scrollHeight', () => Math.round(area()));
   define('scrollTop', () => top, value => { const next = clamp(value); moved ||= next !== top; top = next });
   w.HTMLElement.prototype.getBoundingClientRect = function() { return rect(this) };
+  w.Element.prototype.checkVisibility = function() {
+    for (let at = this.parentElement; at; at = at.parentElement) if (leftOut(at)) return false;
+    return true;
+  };
   const style = w.getComputedStyle.bind(w);
   w.getComputedStyle = element => {
     const own = { position: 'static', display: 'block', transform: 'none', translate: 'none', overflowY: 'visible', contentVisibility: 'visible' };

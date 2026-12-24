@@ -104,7 +104,7 @@ fn files_sync(state: &AppState, q: FilesQuery) -> Response {
     let Some(raw) = q.session.as_deref() else {
         return err("invalid session path");
     };
-    let Some(path) = resolve_session_path(&state.cfg, raw) else {
+    let Some(path) = resolve_session_path(state, raw) else {
         return err("invalid session path");
     };
     let cwd = match project_cwd(&path) {
@@ -200,17 +200,11 @@ pub(super) async fn changes(
     let Some(raw) = q.session.as_deref() else {
         return err("invalid session path");
     };
-    let Some(path) = resolve_session_path(&state.cfg, raw) else {
+    let Some(path) = resolve_session_path(&state, raw) else {
         return err("invalid session path");
     };
     if !path.is_file() {
-        let Ok(session) = session_str(&path) else {
-            return err("invalid session path");
-        };
-        if !state.children.is_fresh(&session) {
-            return err_status(StatusCode::NOT_FOUND, "session file not found");
-        }
-        return err("session has not started yet");
+        return err_status(StatusCode::NOT_FOUND, "session file not found");
     }
     let collected = crate::task::spawn_blocking(move || {
         let Some(cwd) = jsonl::parse_header(&path).cwd else {
@@ -329,7 +323,7 @@ fn file_sync(cfg: &Config, q: FilesQuery) -> Response {
     let Some(raw) = q.session.as_deref() else {
         return err("invalid session path");
     };
-    let Some(path) = resolve_session_path(cfg, raw) else {
+    let Some(path) = session_under_root(cfg, raw) else {
         return err("invalid session path");
     };
     let rel = q.path.unwrap_or_default();
@@ -397,7 +391,7 @@ pub(super) async fn raw(
 /// The bytes of one file, for both raw routes: `/api/raw`, and the public
 /// `/raw` that authenticates itself.
 fn raw_file(cfg: &Config, session: Option<String>, path: Option<String>) -> Response {
-    let Some(session) = session.and_then(|raw| resolve_session_path(cfg, &raw)) else {
+    let Some(session) = session.and_then(|raw| session_under_root(cfg, &raw)) else {
         return err_status(StatusCode::BAD_REQUEST, "invalid session path");
     };
     let rel = path.unwrap_or_default();
@@ -455,8 +449,7 @@ pub(super) async fn file_info(
 
 fn file_info_sync(cfg: &Config, body: Option<Json<Value>>) -> Response {
     let body = body_value(body);
-    let Some(session) =
-        session_path_from_body(&body).and_then(|raw| resolve_session_path(cfg, raw))
+    let Some(session) = session_path_from_body(&body).and_then(|raw| session_under_root(cfg, raw))
     else {
         return err_status(StatusCode::BAD_REQUEST, "invalid session path");
     };
@@ -485,8 +478,7 @@ pub(super) async fn changed_files(
 
 fn changed_files_sync(cfg: &Config, body: Option<Json<Value>>) -> Response {
     let body = body_value(body);
-    let Some(session) =
-        session_path_from_body(&body).and_then(|raw| resolve_session_path(cfg, raw))
+    let Some(session) = session_path_from_body(&body).and_then(|raw| session_under_root(cfg, raw))
     else {
         return err_status(StatusCode::BAD_REQUEST, "invalid session path");
     };
@@ -529,7 +521,7 @@ fn session_image_sync(state: &AppState, q: FilesQuery) -> Response {
     let Some(session) = q
         .session
         .as_deref()
-        .and_then(|raw| resolve_session_path(&state.cfg, raw))
+        .and_then(|raw| resolve_session_path(state, raw))
     else {
         return err_status(StatusCode::BAD_REQUEST, "invalid session path");
     };
@@ -812,34 +804,22 @@ pub(super) async fn post_file(
     State(state): State<Arc<AppState>>,
     body: Option<Json<Value>>,
 ) -> Response {
-    let children = Arc::clone(&state.children);
-    let is_fresh = move |session: &str| children.is_fresh(session);
-    file_io_response(file_io::run(move || post_file_sync(&state.cfg, is_fresh, body)).await)
+    file_io_response(file_io::run(move || post_file_sync(&state.cfg, body)).await)
 }
 
-fn post_file_sync(
-    cfg: &Config,
-    is_fresh: impl Fn(&str) -> bool,
-    body: Option<Json<Value>>,
-) -> Response {
+fn post_file_sync(cfg: &Config, body: Option<Json<Value>>) -> Response {
     let body = body_value(body);
     let Some(raw) = session_path_from_body(&body) else {
         return err_status(StatusCode::BAD_REQUEST, "sessionPath required");
     };
-    let Some(path) = resolve_session_path(cfg, raw) else {
+    let Some(path) = session_under_root(cfg, raw) else {
         return err("invalid session path");
     };
-    // Require a real session file (or a very recent /api/new session whose
-    // file materializes on first write). Without this, any path under
+    // Require a real session file. Without this, any path under
     // sessions_root would resolve and fall back to `cfg.home` as cwd, letting
     // a fake session write arbitrary files under HOME.
     if !path.is_file() {
-        let Ok(session) = session_str(&path) else {
-            return err("invalid session path");
-        };
-        if !is_fresh(&session) {
-            return err_status(StatusCode::NOT_FOUND, "session file not found");
-        }
+        return err_status(StatusCode::NOT_FOUND, "session file not found");
     }
     let rel = body.get("path").and_then(|v| v.as_str()).unwrap_or("");
     if rel.is_empty() {

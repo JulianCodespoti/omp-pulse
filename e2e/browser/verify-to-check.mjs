@@ -81,16 +81,9 @@ const card = (session) => `[data-testid="check-card"][data-session="${session}"]
 const shoot = async (name) => { if (SHOTS) { mkdirSync(SHOTS, { recursive: true }); await page.screenshot({ path: join(SHOTS, `${name}.png`) }); } };
 const text = (selector) => page.$eval(selector, (element) => element.textContent);
 const gone = (selector) => page.waitForFunction((s) => !document.querySelector(s), { timeout: 30_000 }, selector);
-/** Tap once it is under the finger: a notice stands over the top card for the seconds it lasts. */
-const tap = async (selector) => {
-  await page.waitForFunction((s) => {
-    const element = document.querySelector(s), box = element?.getBoundingClientRect();
-    return !!box && element.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
-  }, { timeout: 15_000 }, selector);
-  await page.tap(selector);
-};
-/** The layer slides in: a tap before it rests lands on what was there. */
+/** The layer slides in: a tap before it rests lands on what was there. The list moves too, as a notice comes and goes. */
 const settled = () => page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running" || a.effect?.getTiming().iterations === Infinity), { timeout: 5_000 });
+const tap = async (selector) => { await page.waitForSelector(selector); await settled(); await page.tap(selector); };
 
 try {
   await openPairedPage(page, web.url, TOKEN);

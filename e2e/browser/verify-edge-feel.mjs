@@ -5,6 +5,7 @@
 // fixtures only.
 // Run through e2e/with-test-daemon.sh. Exit code = number of failed checks.
 import { check, failed, onPhone } from '../lib/edge-feel.mjs';
+import { recordPainted, takePainted } from '../lib/painted.mjs';
 import { until } from '../lib/wait.mjs';
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -22,23 +23,14 @@ await onPhone(async ({ page, cdp, showList, openChat }) => {
     } else request.continue().catch(() => {});
   });
   await showList();
-  // Start before tapping; hidden OpenReveal frames are not painted transcript.
-  // rAF runs before ResizeObserver's same-frame pin correction. Sample in its
-  // following task so an intermediate pre-layout position is not called a paint.
-  await page.evaluate(() => {
-    window.__edgeFrames = []; window.__edgeRun = true;
-    const tick = () => setTimeout(() => {
-      if (!window.__edgeRun) return;
-      const el = [...document.querySelectorAll('.chat-scroll')].at(-1);
-      if (el && getComputedStyle(el).opacity !== '0' && el.querySelector('[data-testid="chat-message"]')) {
-        window.__edgeFrames.push({ time: performance.now(), distance: el.scrollHeight - el.scrollTop - el.clientHeight, down: !!document.querySelector('[data-testid="jump-next"][aria-hidden="false"]') });
-      }
-      requestAnimationFrame(tick);
-    }, 0); requestAnimationFrame(tick);
-  });
+  // Start before tapping. A frame behind the opening curtain is not the transcript.
+  await recordPainted(page);
   await openChat();
-  await page.waitForFunction(() => window.__edgeFrames.length > 0 && window.__edgeFrames.at(-1).time - window.__edgeFrames[0].time >= 1500, { timeout: 20000 });
-  const frames = await page.evaluate(() => { window.__edgeRun = false; return window.__edgeFrames; });
+  await page.waitForFunction(() => {
+    const shown = window.__painted.filter(frame => frame.shown);
+    return shown.length > 0 && shown.at(-1).time - shown[0].time >= 1500;
+  }, { timeout: 20000 });
+  const frames = (await takePainted(page)).filter(frame => frame.shown);
   const opening = frames.filter(frame => frame.time - frames[0].time <= 1500);
   const max = Math.max(...opening.map(frame => frame.distance));
   const flashes = opening.filter(frame => frame.down).length;
@@ -47,12 +39,7 @@ await onPhone(async ({ page, cdp, showList, openChat }) => {
   // The page that is read ahead while the reader is still at the end must not count as the delayed one.
   await until('the page read ahead', () => landed > 0);
   landed = 0; delayHistory = true;
-  await page.evaluate(() => {
-    const el = [...document.querySelectorAll('.chat-scroll')].at(-1);
-    window.__historyFrames = []; window.__historyRun = true;
-    // After the paint, as above: an animation frame sees the page that has arrived before the viewport has made up for it.
-    const tick = () => setTimeout(() => { if (!window.__historyRun) return; window.__historyFrames.push(el.scrollHeight - el.scrollTop - el.clientHeight); requestAnimationFrame(tick); }, 0); requestAnimationFrame(tick);
-  });
+  await takePainted(page);
   // Finger moves down: read upwards into older history, as in the audit driver.
   // The page read ahead comes first, 25,000 px of it, so these are quick flicks:
   // a swipe of 0.2 s carries a few hundred, and there went twenty seconds on them.
@@ -68,7 +55,7 @@ await onPhone(async ({ page, cdp, showList, openChat }) => {
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await wait(220);
   }
   await wait(2000);
-  const history = await page.evaluate(() => { window.__historyRun = false; return window.__historyFrames; });
+  const history = (await takePainted(page)).map(frame => frame.distance);
   const drop = Math.max(0, ...history.slice(1).map((distance, i) => history[i] - distance));
   check('2 history never pulls the reader down', landed > 0 && holds.length > 0 && drop <= 40, `older responses=${landed} holds=${holds.join(',')}ms max frame drop=${drop.toFixed(1)}px frames=${history.length}`);
 });

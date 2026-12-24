@@ -77,7 +77,8 @@ import { daemonErrorCause, humanizeDaemonError } from "./ui/OwnedBySession";
 import { ErrorNotice } from "./ui/ErrorNotice";
 import { retryableLazy as lazy } from "./ui/retryable-lazy";
 import { Row, RowGroup, RowSkeleton } from "./ui/Row";
-import { ScreenHeader } from "./ui/ScreenHeader";
+import { NoticeRoom } from "./ui/NoticeRoom";
+import { SCREEN_HEADER_HEIGHT, ScreenHeader } from "./ui/ScreenHeader";
 import { BottomSheet, ConfirmSheet } from "./ui/Sheet";
 import { EmptyState } from "./ui/EmptyState";
 import { StatusDot } from "./ui/Status";
@@ -627,6 +628,7 @@ export function SettingsScreen({
               onBack={depth === 1 ? onClose : pop}
             />
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[max(2rem,env(safe-area-inset-bottom))] pt-2">
+              <NoticeRoom below={SCREEN_HEADER_HEIGHT} />
               <ScreenActivityContext.Provider value={active && top}>
                 <Suspense fallback={<RowGroup inset><RowSkeleton /><RowSkeleton /><RowSkeleton /></RowGroup>}>
                   {renderPage(entry.page)}

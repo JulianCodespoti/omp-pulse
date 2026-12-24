@@ -162,7 +162,7 @@ const screenCode = await bundleDomFixture(`
  const namespace=queue.offlineQueueNamespaceForCredential(token);
  queue.setOfflineQueueNamespace(namespace);
  const calls=[],started=[],selections=[],opened=[],news=[],transcripts=[];
- let failCommand=null,failNew=null,failAfterPrompt=false,failCatalogue=null,failCommands=false;
+ let early=0,failNew=null,failCatalogue=null,failCommands=false;
  const models=[{provider:'fixture',id:'model-a',name:'Model A',contextWindow:200000,reasoning:true,thinking:{efforts:['low','high'],defaultLevel:'high'}},
   {provider:'fixture',id:'model-b',name:'Model B'}];
  DaemonApi.prototype.getRecentModels=async()=>['fixture/model-a'];
@@ -184,24 +184,17 @@ const screenCode = await bundleDomFixture(`
     {name:'skill:project/check',source:'skill',description:'Project check'},
    ]};
   }
-  if(path==='/api/version')return {protocolVersion:1,minClientProtocolVersion:1,capabilities:['receipt-session-binding-v1']};
+  if(path==='/api/version')return {protocolVersion:1,minClientProtocolVersion:1,capabilities:['receipt-session-binding-v1','named-chats-v1']};
   if(path==='/api/browse')return {ok:true,path:'/work/home',parent:null,dirs:[]};
   if(path==='/api/transcribe/warm')return {ok:true,ready:true};
   if(path==='/api/transcribe')return new Promise((resolve,reject)=>{
    transcripts.push({body,resolve:text=>resolve({ok:true,text}),reject});
    init.signal?.addEventListener('abort',()=>reject(init.signal.reason));
   });
-  if(path==='/api/new'){if(failNew)throw new Error(failNew);return new Promise(resolve=>news.push(()=>resolve({ok:true,sessionPath:'/s/new.jsonl'})))}
-  if(path==='/api/rpc'){
-   if(body.command===failCommand)throw new Error('The session did not apply the requested model.');
-   if(body.command==='set_model_speed'){
-    const {provider,modelId,speed}=body.params;
-    return {ok:true,data:{modelSpeed:{provider,modelId,choices:window.modelSpeeds[modelId],configured:speed,active:speed}}};
-   }
-   return {ok:true,data:{}};
-  }
+  // A name for while somebody writes. Most tests are about a phone that has none when Send is tapped.
+  if(path==='/api/new'&&body.ready){if(!window.offersNames)throw new Error('offline');return {ok:true,sessionPath:body.sessionPath??'/s/early'+ ++early+'.jsonl'}}
+  if(path==='/api/new'){if(failNew)throw new Error(failNew);return new Promise(resolve=>news.push(()=>resolve({ok:true,sessionPath:body.sessionPath??'/s/new.jsonl'})))}
   if(path==='/api/prompt'){
-   if(failAfterPrompt)window.idb.control.beforeTransaction=()=>{throw new Error('Storage closed after delivery')};
    const receipt={commandId:body.commandId,sessionPath:body.sessionPath,state:'accepted',createdAt:1,updatedAt:2};
    return {ok:true,receipt,receiptBinding:{version:1,requestedSessionPath:body.sessionPath,canonicalSessionPath:body.sessionPath}}}
   throw new Error('Unexpected synthetic route '+path);
@@ -218,8 +211,8 @@ const screenCode = await bundleDomFixture(`
    h('input',{'aria-label':'Setup input','data-page':panels.settingsRequest?.page})))}
 window.fixture={act,calls,started,selections,opened,readDraft,transcripts,
   history:text=>recordPromptHistory(text,namespace),failCommands:value=>{failCommands=value},
-  failOn:command=>{failCommand=command},failNew:message=>{failNew=message},
-  failAfterPrompt:()=>{failAfterPrompt=true},
+  failNew:message=>{failNew=message},
+  failPhotoCleanup:()=>{window.idb.control.beforeTransaction=name=>{if(name==='draft-attachments-v3')throw new Error('Photo storage closed')}},
   failCatalogue:message=>{failCatalogue=message},back:()=>handleNativeBack('commit'),openSetup:openSettingsPage,
   namespace,draft:()=>getNewSessionDraft(namespace).getSnapshot(),
   editDraft:text=>getNewSessionDraft(namespace).update({text}),
@@ -228,11 +221,12 @@ window.fixture={act,calls,started,selections,opened,readDraft,transcripts,
   releaseNew:()=>{for(const resolve of news.splice(0))resolve()},
   mount:(catalogueError,fresh=false)=>{if(catalogueError!==undefined)failCatalogue=catalogueError;if(fresh)store.getState().setSessions([]);resetPanels();const r=createRoot(document.getElementById('root'));r.render(h(Host));return r}};
 `, sheetShell);
-async function screen(t, { microphone = false, saved = null, token = 'synthetic-start', failHydration = false, catalogueError = null, fresh = false, modelSpeeds = null } = {}) {
+async function screen(t, { microphone = false, saved = null, token = 'synthetic-start', failHydration = false, catalogueError = null, fresh = false, modelSpeeds = null, offersNames = false } = {}) {
  const seed = `window.idb=(${memoryIndexedDb.toString()})();window.indexedDB=window.idb.indexedDB;
   for(const [key,value] of ${JSON.stringify(saved?.storage ?? [])})localStorage.setItem(key,value);
   localStorage.setItem('omp-remote-token',${JSON.stringify(token)});
   window.modelSpeeds=${JSON.stringify(modelSpeeds)};
+  window.offersNames=${offersNames};
   const photos=${JSON.stringify(saved?.photos ?? [])};
   window.idb.control.beforeGet=(name,key,rows)=>{
    if(name!=='draft-attachments-v3')return;
@@ -275,9 +269,10 @@ async function screen(t, { microphone = false, saved = null, token = 'synthetic-
  for (let i = 0; i < 5; i++)await act(() => dom.clock.pass(0));
  t.after(async () => { try { await act(async () => mounted?.unmount()); assert.deepEqual(dom.blocked, []) } finally { dom.close() } });
  const q = s => w.document.querySelector(s);
- const routes = () => Array.from(w.fixture.calls, c => c.path === '/api/rpc' ? 'rpc:' + c.body.command : c.path).filter(p => p !== 'catalogue');
+ const names = () => JSON.parse(JSON.stringify(Array.from(w.fixture.calls).filter(c => c.path === '/api/new' && c.body.ready).map(c => c.body)));
+ const routes = () => Array.from(w.fixture.calls).filter(c => !c.body?.ready).map(c => c.path).filter(p => p !== 'catalogue' && p !== '/api/version');
  return {
-  w, act, q, routes, f: w.fixture,
+  w, act, q, routes, names, f: w.fixture, pass: ms => dom.clock.pass(ms),
   attach: (selector = 'input[type="file"]:not([capture])') => act(async () => {
    const input = q(selector);
    Object.defineProperty(input, 'files', { configurable: true, value: [new w.File(['photo'], 'screenshot.png', { type: 'image/png' })] });
@@ -321,11 +316,10 @@ test('defaults to the latest project and the last used model; send starts and op
  assert.equal(s.f.calls.find(c => c.path === 'catalogue').body, '/work/alpha', 'the catalogue belongs to the chosen project');
  assert.equal(s.q('[data-testid="new-session-send"]').disabled, true);
  await s.type('Fix the build'); await s.tap(s.q('[data-testid="new-session-send"]')); await s.release();
- assert.deepEqual(s.routes(), ['/api/new', 'rpc:set_model', '/api/version', '/api/prompt']);
- const calls = Array.from(s.f.calls).filter(c => c.path !== 'catalogue');
- assert.equal(calls[0].body.cwd, '/work/alpha');
- assert.equal(JSON.stringify(calls[1].body.params), JSON.stringify({ provider: 'fixture', modelId: 'model-a', thinkingLevel: 'high' }));
- assert.equal(calls[3].body.text, 'Fix the build');
+ assert.deepEqual(s.routes(), ['/api/new', '/api/prompt']);
+ const [made, sent] = Array.from(s.f.calls).filter(c => s.routes().includes(c.path) && !c.body.ready);
+ assert.equal(JSON.stringify(made.body), JSON.stringify({ cwd: '/work/alpha', start: { model: { provider: 'fixture', id: 'model-a' }, thinkingLevel: 'high' } }));
+ assert.equal(sent.body.text, 'Fix the build');
  assert.deepEqual(Array.from(s.f.started), ['/s/new.jsonl']);
  assert.equal(JSON.parse(s.w.localStorage.getItem('omp-new-session-model:' + s.f.namespace)).key, 'fixture/model-a');
 });
@@ -364,26 +358,49 @@ test('missing default model opens the picker without starting again or losing th
  assert.equal(s.routes().includes('/api/prompt'), false);
  assert.equal(s.f.started.length, 0);
 });
-test('Start without a message only creates and configures the session', async t => {
+test('Start without a message only names the session', async t => {
  const s = await screen(t); await s.tap(s.q('[data-testid="new-session-start-empty"]')); await s.release();
- assert.deepEqual(s.routes(), ['/api/new', 'rpc:set_model']); assert.deepEqual(Array.from(s.f.started), ['/s/new.jsonl']);
+ assert.deepEqual(s.routes(), ['/api/new']); assert.deepEqual(Array.from(s.f.started), ['/s/new.jsonl']);
 });
 test('same-turn taps start one session', async t => {
  const s = await screen(t); await s.type('Once');
  await s.act(async () => { const b = s.q('[data-testid="new-session-send"]'); b.click(); b.click() }); await s.release();
  assert.equal(s.routes().filter(r => r === '/api/new').length, 1);
 });
-test('a settings failure keeps the draft on screen and retries the same created session', async t => {
- const s = await screen(t); s.f.failOn('set_model'); await s.type('Keep me');
- await s.tap(s.q('[data-testid="new-session-send"]')); await s.release();
- assert.equal(s.routes().includes('/api/prompt'), false);
- assert.equal(s.f.started.length, 0);
- assert.equal(s.q('[data-testid="new-session-input"]').value, 'Keep me');
- s.f.failOn(null);
+test('a page left open with the cursor in its box keeps no agent for it', async t => {
+ const s = await screen(t, { offersNames: true });
+ await s.type('An old draft, and nobody there');
+ await s.act(() => s.pass(0));
+ assert.deepEqual(s.names(), [], 'a draft alone is nobody writing');
+ await s.act(async () => s.q('[data-testid="new-session-input"]').focus());
+ for (let i = 0; i < 20; i++) await s.act(() => s.pass(30_000));
+ const asked = s.names().length;
+ assert.ok(asked >= 5 && asked <= 7, `${asked} times in ten minutes`);
+ await s.type('An old draft, and somebody back');
+ for (let i = 0; i < 2; i++) await s.act(() => s.pass(30_000));
+ assert.ok(s.names().length > asked);
+});
+test('Send opens the chat that was named while the message was written, on what was last chosen', async t => {
+ const s = await screen(t, { offersNames: true });
+ await s.act(async () => s.q('[data-testid="new-session-input"]').focus());
+ for (let i = 0; i < 5; i++) await s.act(() => s.pass(0));
+ const onA = { cwd: '/work/alpha', start: { model: { provider: 'fixture', id: 'model-a' }, thinkingLevel: 'high' }, ready: true };
+ assert.deepEqual(s.names(), [onA], 'an agent starts as soon as somebody is about to write');
+ await s.type('Fix it');
+ await s.act(() => s.pass(30_000));
+ assert.deepEqual(s.names().slice(1), [{ ...onA, sessionPath: '/s/early1.jsonl' }], 'the same one is kept for as long as they do');
+ await s.tap(s.q('[data-testid="new-session-model"]'));
+ await s.tap(s.q('[data-model="fixture/model-b"]'));
  await s.tap(s.q('[data-testid="new-session-send"]'));
- assert.equal(s.routes().filter(route => route === '/api/new').length, 1);
- assert.equal(s.f.calls.find(call => call.path === '/api/prompt').body.text, 'Keep me');
- assert.deepEqual(Array.from(s.f.started), ['/s/new.jsonl']);
+ assert.deepEqual(s.names().at(-1), { cwd: '/work/alpha', start: { model: { provider: 'fixture', id: 'model-b' } }, sessionPath: '/s/early1.jsonl', ready: true });
+ assert.deepEqual(Array.from(s.f.started), ['/s/early1.jsonl']);
+ assert.deepEqual(s.routes(), ['/api/prompt'], 'nothing more is asked of the computer');
+ const asked = s.names().length;
+ await s.act(() => s.pass(120_000));
+ assert.equal(s.names().length, asked, 'nobody writes');
+ await s.act(async () => { const input = s.q('[data-testid="new-session-input"]'); input.blur(); input.focus(); });
+ for (let i = 0; i < 5; i++) await s.act(() => s.pass(0));
+ assert.equal(s.names().at(-1).sessionPath, undefined, 'a chat that has begun is not offered to the next one');
 });
 test('a failed create stays on the screen with a retryable notice', async t => {
  const s = await screen(t); s.f.failNew('invalid cwd'); await s.type('Hello');
@@ -517,8 +534,9 @@ test('a failed outbox save retains text and image bytes; retry sends once in the
  assert.equal(s.q('[data-testid="attachment-strip"] img')?.getAttribute('src'), 'data:image/png;base64,cGhvdG8=');
  assert.equal(s.q('[data-testid="new-session-project"]').disabled, true);
  const retry = Array.from(s.q('[data-testid="new-session-error"]').querySelectorAll('button')).find(button => button.textContent === 'Try again');
- await s.tap(retry);
- assert.equal(s.routes().filter(route => route === '/api/new').length, 1);
+ await s.tap(retry); await s.release();
+ const named = Array.from(s.f.calls).filter(call => call.path === '/api/new' && !call.body.ready);
+ assert.deepEqual(named.map(call => call.body.sessionPath), [undefined, '/s/new.jsonl']);
  const sent = Array.from(s.f.calls).filter(call => call.path === '/api/prompt');
  assert.equal(sent.length, 1);
  assert.equal(sent[0].body.text, 'Explain the screenshot');
@@ -527,8 +545,8 @@ test('a failed outbox save retains text and image bytes; retry sends once in the
 });
 
 test('storage failure after durable enqueue offers cleanup-only retry without duplicating the prompt', async t => {
- const s = await screen(t); s.f.failAfterPrompt();
- await s.type('Already saved'); await s.attach(); await s.finishImage();
+ const s = await screen(t);
+ await s.type('Already saved'); await s.attach(); await s.finishImage(); s.f.failPhotoCleanup();
  await s.tap(s.q('[data-testid="new-session-send"]')); await s.release();
  assert.deepEqual(Array.from(s.f.started), []);
  assert.equal(s.q('[data-testid="new-session-cleanup-error"]') !== null, true);
@@ -640,14 +658,13 @@ test('Back while an image is preparing preserves the pending intake and includes
  assert.equal(s.f.calls.find(call => call.path === '/api/prompt').body.images[0].data, 'cGhvdG8=');
 });
 
-test('a settings failure remains retryable against the already created session after reload', async t => {
- const s = await screen(t); s.f.failOn('set_model'); await s.type('Retry this task');
+test('a message that was not kept can be sent to the already named session after reload', async t => {
+ const s = await screen(t); await s.type('Retry this task'); await s.attach(); await s.finishImage(); s.w.idb.control.abortNextPut = true;
  await s.tap(s.q('[data-testid="new-session-send"]')); await s.release();
  const reloaded = await screen(t, { saved: s.save() });
  assert.equal(reloaded.q('[data-testid="new-session-input"]').value, 'Retry this task');
  assert.equal(reloaded.q('[data-testid="new-session-project"]').disabled, true);
- await reloaded.tap(reloaded.q('[data-testid="new-session-send"]'));
- assert.equal(reloaded.routes().includes('/api/new'), false);
+ await reloaded.tap(reloaded.q('[data-testid="new-session-send"]')); await reloaded.release();
  assert.equal(reloaded.f.calls.find(call => call.path === '/api/prompt').body.sessionPath, '/s/new.jsonl');
 });
 
@@ -702,7 +719,7 @@ test('starting without a message does not discard a prompt that was not consumed
 });
 
 test('reload after ownership transfer retries only draft cleanup, not session creation or delivery', async t => {
- const s = await screen(t); s.f.failAfterPrompt(); await s.type('Transferred once'); await s.attach(); await s.finishImage();
+ const s = await screen(t); await s.type('Transferred once'); await s.attach(); await s.finishImage(); s.f.failPhotoCleanup();
  await s.tap(s.q('[data-testid="new-session-send"]')); await s.release();
  const reloaded = await screen(t, { saved: s.save() });
  assert.equal(reloaded.q('[data-testid="new-session-cleanup-error"]') !== null, true);
@@ -721,7 +738,7 @@ test('a deliberately chosen thinking level survives Back and reload', async t =>
  const reloaded = await screen(t, { saved: s.save() });
  assert.equal(reloaded.q('[data-testid="new-session-model"]').textContent, 'Model A · Low');
  await reloaded.tap(reloaded.q('[data-testid="new-session-send"]')); await reloaded.release();
- assert.equal(reloaded.f.calls.find(call => call.path === '/api/rpc').body.params.thinkingLevel, 'low');
+ assert.equal(reloaded.f.calls.find(call => call.path === '/api/new').body.start.thinkingLevel, 'low');
 });
 
 test('late completion cannot remove a newer draft saved by another window', async t => {
@@ -801,7 +818,7 @@ test('the new-chat command catalogue reads the project, retries discovery, and o
 
 test('a selected session command can retry without sending or losing the draft', async t => {
  const s = await screen(t);
- s.f.failOn('set_model');
+ s.f.failNew('offline');
  await s.type('Keep this draft');
  await s.attach(); await s.finishImage();
  await pickMenu(s, 'commands');
@@ -811,10 +828,9 @@ test('a selected session command can retry without sending or losing the draft',
  await s.act(async () => rename.click());
  await s.release();
  assert.equal(s.f.started.length, 0);
- s.f.failOn(null);
+ s.f.failNew(null);
  const retry = Array.from(s.q('[data-testid="new-session-error"]').querySelectorAll('button')).find(button => button.textContent === 'Try again');
- await s.tap(retry);
- assert.equal(s.routes().filter(path => path === '/api/new').length, 1);
+ await s.tap(retry); await s.release();
  assert.equal(s.routes().includes('/api/prompt'), false);
  assert.equal(s.f.started[0], '/s/new.jsonl');
  assert.equal(s.f.selections[0]?.command.rpc, 'set_session_name');
@@ -842,10 +858,10 @@ test('draft speed is selectable without a session, follows compatible models, an
 
  const reloaded = await screen(t, { saved: s.save(), modelSpeeds });
  await reloaded.tap(reloaded.q('[data-testid="new-session-send"]')); await reloaded.release();
- assert.deepEqual(reloaded.routes(), ['/api/new', 'rpc:set_model', 'rpc:set_model_speed', '/api/version', '/api/prompt']);
- const settings = Array.from(reloaded.f.calls).find(call => call.body?.command === 'set_model_speed').body;
- assert.equal(settings.params.modelId, 'model-b');
- assert.equal(settings.params.speed, 'fast');
+ assert.deepEqual(reloaded.routes(), ['/api/new', '/api/prompt']);
+ const { start } = Array.from(reloaded.f.calls).find(call => call.path === '/api/new').body;
+ assert.equal(start.model.id, 'model-b');
+ assert.equal(start.speed, 'fast');
  assert.equal(reloaded.f.calls.at(-1).body.text, 'Send at the chosen speed');
 
  const unconfirmed = await screen(t, { saved: s.save() });
@@ -924,11 +940,11 @@ test('device context previews only the chosen precision and stays frozen across 
  await s.type('  !echo test');
  assert.ok(s.q('[data-testid="new-session-send"]').disabled);
  await s.type('Plan a walk');
- s.f.failOn('set_model');
+ s.f.failNew('offline');
  await s.tap(s.q('[data-testid="new-session-send"]')); await s.release();
  assert.ok(s.q('[data-testid="device-context-chip"]'));
- s.f.failOn(null);
- await s.tap(s.q('[data-testid="new-session-send"]'));
+ s.f.failNew(null);
+ await s.tap(s.q('[data-testid="new-session-send"]')); await s.release();
  assert.equal(s.f.calls.find(c => c.path === '/api/prompt').body.text, `Plan a walk\n\n${block}`);
  assert.equal(positions.length, 2);
  assert.equal(s.q('[data-testid="device-context-chip"]'), null);

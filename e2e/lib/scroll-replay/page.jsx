@@ -13,6 +13,7 @@ import "@/styles.css";
 import { LoadEarlier } from "@/app/LoadEarlier";
 import { LoadLater } from "@/app/LoadLater";
 import { scrollToTarget } from "@/app/chat/message-navigation";
+import { CURTAINED } from "@/app/chat/OpenReveal";
 import { placeLeft, ReadingPosition } from "@/app/chat/ReadingPosition";
 import { SendAnchor } from "@/app/chat/SendAnchor";
 import { useStepFolds } from "@/app/chat/step-folds";
@@ -362,7 +363,7 @@ function Chat() {
         <ReadingPosition controller={controller} target={target} drawn={drawn} sessionPath={s.sessionPath} rowsReady={s.ready} plainRows={0} hasEarlier={s.hasEarlier} revealed={shown} onReveal={onReveal}>
           <ConversationContent
             className="mx-auto flex w-full max-w-[48rem] flex-col justify-start pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[calc(env(safe-area-inset-top)+4.5rem)] relative pb-[calc(var(--composer-height,7rem)+1rem)]"
-            scrollClassName={`chat-scroll no-scrollbar [touch-action:pan-x_pan-y] ${shown ? "" : "opacity-0"}`}
+            scrollClassName={`chat-scroll no-scrollbar [touch-action:pan-x_pan-y] ${shown ? "" : CURTAINED}`}
           >
             {/* A message sent while the chat is still being read is on the page before the rest of it. */}
             {s.ready || s.sentId ? <>
@@ -526,6 +527,8 @@ function sample(frameTime) {
     finger: fingers > 0, reader: round(since.reader), drift: round(top - known + since.clamped), writes: since.writes, smooth: since.smooth, notes: since.notes,
     // What the app has recorded about the frame before this one: that the text was painted out of place.
     seen: takeRows().rows.flatMap(({ k, px, gone }) => (k === "scroll.seen" ? [{ px, gone }] : [])),
+    // Older rows that nobody is reading.
+    more: state.hasEarlier && !state.loadingEarlier,
     streaming: state.streaming, evicted: state.evictedBottom, rows: state.ready || state.sentId ? state.rows.length : 0, blocks: visible,
   });
   known = top;

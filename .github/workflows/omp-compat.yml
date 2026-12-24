@@ -124,7 +124,7 @@ jobs:
             esac
             echo "== omp $tag"
             for suite in e2e/omp/verify-private-surfaces.py e2e/browser/verify-ask-compat.mjs \
-              e2e/omp/verify-desktop-control.py e2e/omp/verify-modes.py; do
+              e2e/omp/verify-desktop-control.py e2e/omp/verify-modes.py e2e/browser/verify-new-chat.mjs; do
               reported=$(wc -l <"$OMP_PULSE_SURFACE_REPORT")
               OMP_BIN="$RUNNER_TEMP/omp-releases/$tag/omp" OMP_PULSE_TEST_ASK_WIRE="$wire" e2e/run.sh "$suite" && continue
               result=1

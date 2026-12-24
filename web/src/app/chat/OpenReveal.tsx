@@ -9,6 +9,12 @@ import { isMarkdownLoaded, markdownReady } from "@/components/markdown";
  */
 export const Opening = createContext({ revealed: false, fade: false, onReveal: (_options?: { fade: boolean }) => { } });
 
+/**
+ * The scroller of a chat that is not shown yet. A finger on it scrolls, and goes on scrolling once the chat is there, but it is
+ * on nothing in particular: a tap opened a fold nobody could see, and the chat appeared at that and not at its newest message.
+ */
+export const CURTAINED = "opacity-0 *:pointer-events-none";
+
 /** The longest a chat stays hidden behind its opening: a slow open shows what it has. */
 export const REVEAL_MAX_MS = 800;
 /**

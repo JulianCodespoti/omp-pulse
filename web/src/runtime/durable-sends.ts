@@ -383,11 +383,7 @@ export class DurableSends {
     // Only locally saved work needs an echo, keyed by the durable command ID
     // so an offline retry cannot append the same optimistic bubble twice.
     if (current.sessionPath === sessionPath && entry.state === "saved") {
-      const echo = createUserMessage(trimmed, entry.commandId, savedAt, entry.imageCount);
-      current.apply({
-        type: "sent", waits: current.agentWorking || current.transcript.live !== null,
-        message: echoCurrent() ? withLocalSendOwner(echo, entry, echoScope, this.sender, echoCurrent) : echo,
-      });
+      this.echo(entry, echoCurrent, echoScope);
       // The message stands at the live edge, so the window has to reach it.
       if (current.evictedBottom > 0) this.showNewest();
     }
@@ -423,6 +419,22 @@ export class DurableSends {
       }
     }
     return delivered.receipt;
+  }
+
+  private echo(entry: QueuedPrompt, isCurrent: () => boolean, scope: string): void {
+    const { agentWorking, transcript, apply } = this.store.getState();
+    const echo = createUserMessage(entry.text, entry.commandId, entry.createdAt, entry.imageCount);
+    apply({
+      type: "sent", waits: agentWorking || transcript.live !== null,
+      message: isCurrent() ? withLocalSendOwner(echo, entry, scope, this.sender, isCurrent) : echo,
+    });
+  }
+
+  /** The chat was opened for a message that is already in the outbox: it has its row from the first frame, as one sent in the chat has. */
+  echoSaved(): void {
+    const { path, generation } = this.chat, scope = this.getReceiptScope(), isQueueCurrent = captureQueueScope(this.namespace);
+    const isCurrent = () => path !== null && isQueueCurrent() && this.chat.isCurrent(generation, path) && scope === this.getReceiptScope();
+    for (const entry of this.getSavedPrompts()) if (entry.sessionPath === path && isPendingIntent(entry)) this.echo(entry, isCurrent, scope);
   }
 
   /** Restore one journal record at a time; acknowledge only durable local drafts. */

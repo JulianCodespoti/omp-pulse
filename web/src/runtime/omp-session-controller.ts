@@ -326,7 +326,8 @@ export class OmpSessionController {
     return this.events.btwStore;
   }
 
-  async openSession(path: string): Promise<void> {
+  /** `isNew`: the chat began here a moment ago, so it is on screen without waiting for the computer. */
+  async openSession(path: string, { isNew }: { isNew?: boolean } = {}): Promise<void> {
     this.resume();
     this.opening.cancelOpeningHistoryPage();
     const generation = ++this.chat.generation;
@@ -343,7 +344,8 @@ export class OmpSessionController {
     this.socket.reset();
     this.recovery.reset();
     clearTimelineMarkers();
-    this.store.getState().beginSession(path);
+    this.store.getState().beginSession(path, isNew);
+    if (isNew) this.sends.echoSaved();
     this.extensions.restoreDraft(path);
     this.listing.pinKeptRows();
     this.owner.reset();

@@ -404,12 +404,25 @@ pub fn fork_whole(path: &Path) -> Result<PathBuf, String> {
 
 /// A fresh session identity: omp's ISO timestamp and UUIDv7 id, both from
 /// the same instant.
-fn new_identity() -> (String, String) {
+pub(crate) fn new_identity() -> (String, String) {
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
     (iso_utc(now_ms), uuid_v7(now_ms))
+}
+
+/// The name omp gives a session file.
+pub(crate) fn file_name(timestamp: &str, id: &str) -> String {
+    format!("{}_{id}.jsonl", timestamp.replace([':', '.'], "-"))
+}
+
+/// The time in such a name, as it is in the file's header.
+pub(crate) fn made_at(file: &Path) -> Option<String> {
+    let (stamp, _) = file.file_name()?.to_str()?.split_once("Z_")?;
+    let (date, time) = stamp.split_once('T')?;
+    let [hour, minute, second, ms] = time.split('-').collect::<Vec<_>>().try_into().ok()?;
+    Some(format!("{date}T{hour}:{minute}:{second}.{ms}Z"))
 }
 
 /// The header fields every derived session shares: a new identity, the
@@ -442,7 +455,7 @@ fn create_session_file(
     what: &str,
     write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
 ) -> Result<PathBuf, String> {
-    let file = dir.join(format!("{}_{id}.jsonl", timestamp.replace([':', '.'], "-")));
+    let file = dir.join(file_name(timestamp, id));
     let created = fs::OpenOptions::new()
         .write(true)
         .create_new(true)

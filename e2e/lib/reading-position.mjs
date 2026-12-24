@@ -44,6 +44,12 @@ const lineTapped = (frames) => {
   return toggles.length === 2 && toggles[0] === toggles[1];
 };
 
+/** The page above came by itself, and not at the first touch. */
+const filledByItself = (frames) => {
+  const first = (start) => frames.findIndex((f) => f.notes.some((note) => note.startsWith(start)));
+  return first("older page") >= 0 && first("older page") < first("finger:");
+};
+
 /** What readers reported, each by itself. `happened` keeps a case from passing because nothing took place. */
 const REPORTED = [
   { name: "a fold tapped further up opens and closes under the thumb, while a picture above it loads", happened: foldsTapped(2, false),
@@ -72,18 +78,22 @@ const REPORTED = [
     schedule: { phone: 2, open: { ...plain, seed: 10, held: 18, page: 5, latency: 50 }, finger: [300, 660, 1020, 1380, 1740, 2100, 2460].map((at) => ({ at, do: "fling", y: 230, dy: 500, ms: 320 })), app: [{ at: 70, do: "shorten", rows: 5 }] } },
   { name: "a long turn read upwards keeps the steps being read, whatever the older pages do to it", happened: linesDrawn(2),
     schedule: { phone: 2, open: { ...plain, seed: 1, steps: true, held: 12, page: 12, latency: 120 }, finger: [300, 660, 1020, 1380, 1740].map((at) => ({ at, do: "fling", y: 230, dy: 300, ms: 250 })), app: [] } },
-  // The whole chat is held. With a page still to come it opened either with it or, now and then, without, and what the finger met
-  // was another fold each time and never this line.
   { name: "the line in place of older steps opens and closes under the thumb", happened: lineTapped,
     schedule: { open: { ...plain, seed: 8, steps: true, rows: 60, held: 60 }, finger: [up(100, 60), { at: 900, do: "tapFold", which: "steps" }, { at: 2600, do: "tapFold", which: "steps" }], app: [] } },
   { name: "leaving a chat part-way up and coming back lands on the same line", happened: has("the chat is read again"),
     schedule: { open: { ...plain, seed: 21 }, finger: [up(100, 400), up(700, 300)], app: [{ at: 1500, do: "leave", rows: 2, away: 120, kept: false }] } },
   { name: "a notification for the open chat shows its newest message, not where the reader had once come back to", happened: has("opened on top of itself"),
     schedule: { open: { ...plain, seed: 21 }, finger: [up(100, 400), { at: 1700, do: "latest" }], app: [{ at: 800, do: "leave", rows: 0, away: 120, kept: true }, { at: 2900, do: "reopen" }] } },
+  { name: "a fling that has gone on behind another app shows the text it comes down at in the first frame", happened: (frames) => frames.some((f) => Math.abs(f.reader) > 2000),
+    schedule: { phone: 2, open: { ...plain, seed: 40187, rows: 132, held: 35, page: 40, cap: 40 }, finger: [{ at: 142, do: "fling", y: 290, dy: 326, ms: 55 }, { at: 504, do: "fling", y: 490, dy: 375, ms: 100 }], app: [{ at: 720, do: "background", ms: 620 }] } },
+  // Folded, the steps of the first page just fill the screen. Most of the time that was all there was, until the first touch: how
+  // tall they were was asked before the browser had laid them out.
+  ...PHONES.map((_, phone) => ({ name: `a chat of long turns opens with the page above it, before anybody touches it (phone ${phone + 1})`, happened: (frames) => filledByItself(frames) && lineTapped(frames),
+    schedule: { phone, open: { ...plain, seed: 1, steps: true, rows: 60, page: 60 }, finger: [up(100, 60), { at: 900, do: "tapFold", which: "steps" }, { at: 2600, do: "tapFold", which: "steps" }], app: [] } })),
 ];
 
 /** One schedule for each cause found so far: seeds of `scheduleFor` that broke before it was understood. */
-const FOUND = [2, 14, 22, 30, 2109, 2165, 2281, 2358, 2536, 2597, 3002, 3039, 3125, 3150, 3204, 3744, 3752, 7079, 7184, 7469, 8327, 11068, 11883, 11948, 12268, 12590, 13087, 13358, 14603, 14661, 15248, 15292, 16242];
+const FOUND = [2, 14, 22, 30, 118, 2109, 2165, 2281, 2358, 2536, 2597, 3002, 3039, 3125, 3150, 3204, 3744, 3752, 7079, 7184, 7469, 8327, 11068, 11883, 11948, 12268, 12590, 13087, 13358, 14603, 14661, 15248, 15292, 16242, 40033, 40118, 40187, 40230];
 
 const named = (seed) => ({ name: `seed ${seed}`, seed, schedule: scheduleFor(seed) });
 const all = SEEDS

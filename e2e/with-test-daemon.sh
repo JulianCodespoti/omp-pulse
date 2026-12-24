@@ -139,7 +139,12 @@ cleanup() {
     herdr session stop "$HERDR_SESSION" >/dev/null 2>&1 || true
     herdr session delete "$HERDR_SESSION" >/dev/null 2>&1 || true
   fi
-  rm -rf "$TMP"
+  # A terminal program that the suite has just told to stop writes here to its end.
+  # It once made a run fail that had passed all its checks.
+  for _ in $(seq 1 50); do
+    rm -rf "$TMP" 2>/dev/null && break
+    sleep 0.1
+  done
   exit "$code"
 }
 trap cleanup EXIT INT TERM

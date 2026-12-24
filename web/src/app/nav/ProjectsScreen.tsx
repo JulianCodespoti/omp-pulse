@@ -7,7 +7,8 @@ import type { OmpSessionController } from "../../runtime/omp-session-controller"
 import { relativeTime } from "../session-format";
 import { EmptyState } from "../ui/EmptyState";
 import { Row, RowGroup } from "../ui/Row";
-import { ScreenHeader } from "../ui/ScreenHeader";
+import { NoticeRoom } from "../ui/NoticeRoom";
+import { SCREEN_HEADER_HEIGHT, ScreenHeader } from "../ui/ScreenHeader";
 import { useStoreValue } from "../store-hooks";
 
 /**
@@ -44,6 +45,7 @@ export function ProjectsScreen({
       <header className="sticky top-0 z-sticky border-b border-hairline bg-background">
         <ScreenHeader title="Projects" onBack={onClose} />
       </header>
+      <NoticeRoom below={SCREEN_HEADER_HEIGHT} />
       <div className="flex-1 px-4 pb-[calc(env(safe-area-inset-bottom)+1.5rem)] pt-3">
         {projects.length === 0 ? (
           <EmptyState

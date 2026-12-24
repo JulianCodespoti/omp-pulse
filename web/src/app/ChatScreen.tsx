@@ -162,6 +162,7 @@ export const ChatScreen = memo(function ChatScreen({
 
   useWarmUpReads(sessionPath);
   // Each conversation's transcript stays hidden until its opening has settled (OpenReveal).
+  const isNew = useStoreValue(store, (s) => s.isNew);
   const revealKey = `${sessionPath ?? "none"}:${openGeneration}`;
   const stop = useTurnStop(controller, store, sessionPath, agentWorking, director?.refresh);
   const { stopping, stopTurn } = stop;
@@ -278,7 +279,7 @@ export const ChatScreen = memo(function ChatScreen({
       {/* Turn end for a screen reader: the transcript updates silently
           otherwise. Visually hidden; only a running-to-idle edge fills it. */}
       <span role="status" aria-live="polite" data-testid="turn-announcement" className="sr-only">{stop.announcement}</span>
-      <ChatOpening visit={revealKey}>
+      <ChatOpening visit={revealKey} isNew={isNew}>
         <SessionPager
           sessionPath={sessionPath}
           controller={controller}

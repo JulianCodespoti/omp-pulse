@@ -14,7 +14,8 @@ import { mkdirSync, writeFileSync, utimesSync } from "fs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
 import { launchBrowser, startWebApp } from "../lib/env.mjs";
-
+import { recordPainted, takePainted } from "../lib/painted.mjs";
+import { until } from "../lib/wait.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -41,6 +42,8 @@ const CWD = "/tmp/verify-open-scroll";
 const TITLE = "Open Scroll Long";
 const SID = "019ff500-0000-7000-0000-0000000000a1";
 const TURNS = 150;
+/** Entries in the first page of a chat (history-opening.ts, FIRST_HISTORY_PAGE). */
+const FIRST_PAGE = 20;
 const PARAGRAPH =
   "The retry budget is read once per request and then decremented on every attempt, so a request that fails three times stops instead of looping. ";
 
@@ -81,25 +84,9 @@ try {
   await showSessionsList(page);
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
 
-  // Sample the distance from the newest message once per frame, from the tap on.
-  // The sample runs after the frame has been painted (a task queued from the
-  // frame callback): a callback inside the frame reads layout before the
-  // resize observers have re-pinned it, and reported rows the reader never saw.
-  await page.evaluate(() => {
-    window.__open = [];
-    window.__openRun = true;
-    const sample = () => {
-      const el = document.querySelector(".chat-scroll");
-      if (el && el.querySelector("[data-entry-id]")) {
-        window.__open.push(Math.round(el.scrollHeight - el.clientHeight - el.scrollTop));
-      }
-    };
-    const tick = () => {
-      setTimeout(sample, 0);
-      if (window.__openRun) requestAnimationFrame(tick);
-    };
-    requestAnimationFrame(tick);
-  });
+  // As slow as a phone. What lands while a chat opens then lands in the middle of something.
+  await page.emulateCPUThrottling(4);
+  await recordPainted(page);
   const clicked = await page.evaluate((title) => {
     const row = [...document.querySelectorAll("[data-testid='session-row']")].find((r) => (r.textContent || "").includes(title));
     if (!(row instanceof HTMLElement)) return false;
@@ -107,41 +94,35 @@ try {
     return true;
   }, TITLE);
   check("the long fixture is listed", clicked);
-  await page.waitForFunction(() => window.__open.length > 0, { timeout: 20000 });
+  await page.waitForFunction(() => window.__painted.length > 0, { timeout: 20000 });
+  // The fixture is in an older format, which omp writes afresh when it starts. Every row of the first page is thrown away then,
+  // and a longer page takes their place: the most that can happen to a chat that has only just opened.
+  await until("the chat again, from the file as omp has written it", () =>
+    page.evaluate((first) => document.querySelectorAll(".chat-scroll [data-entry-id]").length > first, FIRST_PAGE), { timeout: 30_000 });
   // An opening is over after 1.2 s: only then is the page above read without a gesture (LoadEarlier's SETTLE_MS), and the
   // curtain lifts after 0.8 s at the latest (OpenReveal's REVEAL_MAX_MS).
   await sleep(1700);
-  const samples = await page.evaluate(() => { window.__openRun = false; return window.__open; });
-  const worst = samples.length ? Math.max(...samples) : -1;
-  // The very first painted rows may be sampled before the viewport has pinned them (one frame);
-  // after that the chat must never be far from the newest message again.
-  const settled = samples.slice(Math.min(2, samples.length));
-  check("rows were painted", samples.length > 0, `${samples.length} frames`);
+  const opening = (await takePainted(page)).map((frame) => frame.distance);
+  const furthest = Math.max(...opening.map(Math.abs));
+  check("rows were painted", opening.length > 0, `${opening.length} frames`);
   check(
     "a chat opens at the newest message, without travelling to it",
-    settled.length > 0 && Math.max(...settled) <= 40,
-    `furthest after the first frames ${settled.length ? Math.max(...settled) : "n/a"} px (first frame ${samples[0]} px, overall ${worst} px); trail ${samples.filter((_, i) => i === 0 || samples[i] !== samples[i - 1]).slice(0, 14).join(" > ")}`,
+    opening.length > 0 && furthest <= 16,
+    `furthest ${furthest} px; trail ${opening.filter((px, i) => i === 0 || px !== opening[i - 1]).slice(0, 14).join(" > ")}`,
   );
 
   // A reader who leaves the end stays where they left it while history pages in.
-  const left = await page.evaluate(async () => {
+  await page.evaluate(() => {
     const el = document.querySelector(".chat-scroll");
-    if (!el) return null;
-    el.scrollTo({ top: el.scrollTop - 1500 });
-    await new Promise((r) => setTimeout(r, 150));
-    return Math.round(el.scrollHeight - el.clientHeight - el.scrollTop);
+    el?.scrollTo({ top: el.scrollTop - 1500 });
   });
-  check("the reader could leave the end", left !== null && left >= 1000, `${left} px from the newest message`);
-  // Every frame, until the viewport no longer takes the view for one that still coasts (COAST_MS, 1.5 s).
-  const lowest = await page.evaluate(async () => {
-    let least = Infinity;
-    for (const end = performance.now() + 2000; performance.now() < end;) {
-      await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
-      const el = document.querySelector(".chat-scroll");
-      least = Math.min(least, el ? Math.round(el.scrollHeight - el.clientHeight - el.scrollTop) : -1);
-    }
-    return least;
-  });
+  const left = await page.waitForFunction(() => window.__painted.findLast((frame) => frame.distance >= 1000)?.distance, { timeout: 5000 })
+    .then((found) => found.jsonValue(), () => null);
+  check("the reader could leave the end", left !== null, `${left} px from the newest message`);
+  await takePainted(page);
+  // Until the viewport no longer takes the view for one that still coasts (COAST_MS, 1.5 s).
+  await sleep(2000);
+  const lowest = Math.min(...(await takePainted(page)).map((frame) => frame.distance));
   check(
     "the reader is not pulled back towards the newest message",
     left !== null && lowest >= left - 24,

@@ -430,9 +430,10 @@ async fn a_chat_whose_file_is_gone_is_refused_and_not_started_anew() {
     );
     assert!(omp.calls("negotiate_protocol").is_empty());
     // A new one has no file yet either.
-    let folder = omp.manager.config.home.to_str().unwrap().to_string();
-    omp.manager.note_fresh(&session, &folder);
-    omp.send(&session, "c2").await.unwrap();
+    let new = omp
+        .manager
+        .name_chat(omp.home(), None, StartWith::default());
+    omp.send(&new, "c2").await.unwrap();
 }
 
 /// The phone leaves while omp forks. A fork names its source as an older omp's
@@ -472,16 +473,8 @@ async fn a_chat_made_under_a_linked_folder_goes_by_its_real_path() {
     let omp = Scripted::new("follow-symlink", 2);
     let name = |file: &str| Path::new(file).file_name().unwrap().to_owned();
     let folder = omp.linked_sessions().join("-proj");
-    let made = omp.path(1, "n");
-    let named = folder.join(name(&made));
-    omp.moves_at(
-        "new_session",
-        named.to_str().unwrap(),
-        &omp.content(1, "n", json!({}), &[]),
-    );
-    let home = omp.manager.config.home.to_str().unwrap().to_string();
-    assert_eq!(omp.manager.new_session(&home).await.unwrap(), made);
-    assert!(omp.manager.has_child(&made));
+    let made = omp.session(1, "n", json!({}), &["n1"]);
+    open(&omp.manager, &made).await.unwrap();
 
     let fork = omp.path(2, "f");
     let named = folder.join(name(&fork));

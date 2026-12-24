@@ -76,8 +76,7 @@ for (let i = 0; i < 6; i++) {
   });
   entries.push({
     id: `e-a-${i}`, type: "message", timestamp: ts,
-    // With the model it came from: the notice about a chat without one covers the terminal's Run button as the agent starts.
-    message: { id: `m-a-${i}`, role: "assistant", provider: "pulsefixture", model: "scripted", content: [{ type: "text", text: `Turn ${i} answer.` }] },
+    message: { id: `m-a-${i}`, role: "assistant", content: [{ type: "text", text: `Turn ${i} answer.` }] },
   });
 }
 writeFileSync(file, entries.map((e) => JSON.stringify(e)).join("\n") + "\n");
@@ -203,14 +202,7 @@ try {
   // the header's "Session actions" sheet. /files is not a command at all and
   // /tree is not in the daemon's list, so reaching for the palette tested a
   // path that does not exist and reported the surfaces as broken.
-  // Not while a notice lies over it: the click would land on that.
-  const press = async selector => {
-    await page.waitForFunction(selector => {
-      const element = document.querySelector(selector), box = element?.getBoundingClientRect();
-      return !!box && (box.bottom > innerHeight || element.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)));
-    }, { timeout: 10000 }, selector).catch(() => undefined);
-    await page.locator(selector).setTimeout(10000).click();
-  };
+  const press = selector => page.locator(selector).setTimeout(10000).click();
   // A selected tab can still be sliding in. Wait for its page, not just
   // aria-selected: focusing a moving field interrupts the snap on Chromium.
   const openTab = async value => {

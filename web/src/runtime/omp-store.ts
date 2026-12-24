@@ -200,7 +200,7 @@ function storedSendMode(): SendMode {
 
 export interface OmpSessionState {
   sessions: OmpSessionSummary[];
-  /** Accepted daemon records, fenced by daemon namespace and per-session revision. */
+  /** The newest accepted record of each chat: of the last daemon, for one the new daemon has not spoken of yet. */
   sessionAuthorities: Record<string, OmpSessionAuthority>;
   /** Legacy projections used only when no canonical record exists. */
   legacySessionTurns: Record<string, { turn: OmpTurnState; activity: OmpActivity | null; sequence: number }>;
@@ -242,6 +242,8 @@ export interface OmpSessionState {
   /** Sends whose answer was lost and that the computer, asked by id, says it never had. */
   neverArrived: ReadonlySet<string>;
   isOpening: boolean;
+  /** Its first message was sent from here a moment ago: there is no history to wait for. */
+  isNew: boolean;
   /** No page of the chat's file has come from the computer yet: what is shown is the copy saved on this phone, or nothing. */
   awaitsComputer: boolean;
   error: string | null;
@@ -329,7 +331,7 @@ export interface OmpSessionActions {
   /** Remember the composer's Steer/Queue choice (persisted on this device). */
   setSendMode(mode: SendMode): void;
   patchActivity(path: string, now: OmpActivity | null, ingressSequence?: number): void;
-  beginSession(path: string): void;
+  beginSession(path: string, isNew?: boolean): void;
   setOpening(isOpening: boolean): void;
   setAwaitsComputer(awaitsComputer: boolean): void;
   /** The only way anything reaches the transcript. */
@@ -565,7 +567,7 @@ function projectSessionSummary(
     return {
       ...withoutSessionAuthority(session),
       sessionState: authority,
-      listedRevision: session.listedRevision ?? session.sessionState?.revision,
+      listedState: session.listedState ?? session.sessionState,
       ...(running === undefined ? { running: undefined, streaming: undefined } : { running, streaming: running }),
       now,
       capabilities: { read: capabilities.read, stream: capabilities.stream, control: capabilities.control },
@@ -703,6 +705,7 @@ const EMPTY_SESSION: SessionScopedState = {
   queueHeardAt: 0,
   neverArrived: new Set(),
   isOpening: false,
+  isNew: false,
   awaitsComputer: false,
   error: null,
   loadingEarlier: false,
@@ -772,11 +775,23 @@ export function createOmpStore(): OmpStoreApi {
       const authority = rawAuthority === undefined || rawAuthority === null ? null : parseSessionAuthority(rawAuthority);
       if (rawAuthority !== undefined && rawAuthority !== null && !authority) continue;
       if (authority) {
-        if (retiredDaemonIds.has(authority.daemonInstanceId)) continue;
-        const changedDaemon = daemonInstanceId !== null && daemonInstanceId !== authority.daemonInstanceId;
-        if (changedDaemon && ingressSequence < daemonIngressSequence) continue;
-        const previous = changedDaemon ? undefined : ownSessionRecord(sessionAuthorities, path);
-        if (previous && (authority.revision <= previous.revision || authority.bindingEpoch < previous.bindingEpoch)) continue;
+        // INVARIANT: a daemon's word is on one chat alone. What the last daemon said of
+        // another stands until the new one speaks of that, which it does of the open chat
+        // with the socket's bundle and of the rest with the listing. Its first word used to
+        // clear every chat: after an update with two at work it was on the other one, and
+        // the open one was shown as stopped until its own came.
+        const previous = ownSessionRecord(sessionAuthorities, path);
+        if (previous?.daemonInstanceId === authority.daemonInstanceId) {
+          if (authority.revision <= previous.revision || authority.bindingEpoch < previous.bindingEpoch) continue;
+        } else {
+          if (retiredDaemonIds.has(authority.daemonInstanceId)) continue;
+          if (daemonInstanceId !== null && daemonInstanceId !== authority.daemonInstanceId) {
+            if (ingressSequence < daemonIngressSequence) continue;
+            retiredDaemonIds.add(daemonInstanceId);
+          }
+          daemonInstanceId = authority.daemonInstanceId;
+        }
+        daemonIngressSequence = Math.max(daemonIngressSequence, ingressSequence);
         if (path === state.sessionPath && authority.owner.kind !== "ambiguous") {
           const confirmed = authority.confidence === "confirmed";
           // The registry also releases a retired source after an owner scan:
@@ -804,26 +819,14 @@ export function createOmpStore(): OmpStoreApi {
             sessionModelAuthority = authority;
           }
         }
-        if (changedDaemon && daemonInstanceId) retiredDaemonIds.add(daemonInstanceId);
-        daemonInstanceId = authority.daemonInstanceId;
-        daemonIngressSequence = Math.max(daemonIngressSequence, ingressSequence);
-        if (changedDaemon || (path === state.sessionPath && !sameSessionBinding(previous ?? null, authority))) {
+        if (path === state.sessionPath && !sameSessionBinding(previous ?? null, authority)) {
           ownerTodos = undefined;
           todoEditingSupported = undefined;
         }
         // A loop lives in one worker's memory, and a worker that dies says nothing.
-        if (changedDaemon || (path === state.sessionPath
-          && (authority.owner.kind === "none" || (previous && !sameSessionBinding(previous, authority))))) loop = null;
-        if (changedDaemon) {
-          sessionAuthorities = {};
-          legacySessionTurns = {};
-          sessions = sessions.map((row) => {
-            const { status: _status, running: _running, streaming: _streaming, now: _now, sessionState: _sessionState, capabilities: _capabilities, ...rest } = row;
-            return rest;
-          });
-          activity = undefined;
-          agentWorking = false;
-        } else if (sessionAuthorities === state.sessionAuthorities) sessionAuthorities = { ...sessionAuthorities };
+        if (path === state.sessionPath
+          && (authority.owner.kind === "none" || (previous && !sameSessionBinding(previous, authority)))) loop = null;
+        if (sessionAuthorities === state.sessionAuthorities) sessionAuthorities = { ...sessionAuthorities };
         Object.defineProperty(sessionAuthorities, path, { value: authority, enumerable: true, configurable: true, writable: true });
         const detail = authority.activity;
         // The daemon stamps since/turnStartedAt on every running activity and
@@ -945,8 +948,8 @@ export function createOmpStore(): OmpStoreApi {
       if (index >= 0) sessions[index] = projectSessionSummary(sessions[index], state.sessionAuthorities, legacySessionTurns);
       return { ...(path === state.sessionPath ? { activity: now, agentWorking: now !== null } : {}), legacySessionTurns, sessions };
     }),
-    beginSession: (sessionPath) => set((state) => ({
-      ...EMPTY_SESSION, sessionPath, openGeneration: state.openGeneration + 1, connection: "connecting", isOpening: true, awaitsComputer: true,
+    beginSession: (sessionPath, isNew = false) => set((state) => ({
+      ...EMPTY_SESSION, sessionPath, openGeneration: state.openGeneration + 1, connection: "connecting", isOpening: !isNew, isNew, awaitsComputer: true,
       // The daemon sends its word on the turn again only when it changes. What it said last still holds, and a
       // chat reopened mid-turn read as idle, without Stop, until something did.
       agentWorking: selectSessionAuthority(state, sessionPath)?.turn === "running",

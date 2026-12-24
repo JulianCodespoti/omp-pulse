@@ -26,7 +26,7 @@ const code = await bundleDomFixture(`
  // What the app shows above the chat to someone who has left its end.
  function Hint(){return h('div',{'data-h':useTranscriptViewport().following?0:230})}
  function Chat({first}){const [state,set]=useState(first);change=set;
-  return h(TranscriptViewportRoot,{streaming:state.streaming},h(TranscriptViewportContent,{scrollClassName:'chat-scroll'},
+  return h(TranscriptViewportRoot,{streaming:state.streaming},h(TranscriptViewportContent,{scrollClassName:state.curtain?'chat-scroll curtain':'chat-scroll'},
    state.hint?h(Hint,{key:'hint'}):null,
    state.rows.map(row=>[state.date===row.id?h('div',{key:'date','data-h':40}):null,h('div',{key:row.key??row.id},h(Row,{row}))]),
    state.working?h('div',{key:'working','data-h':30}):null,h(Probe)))}
@@ -46,6 +46,7 @@ async function open(t, { rows: held = rows(0, 10), view, pixels, recording = fal
     return add.call(this, type, listener, options);
   };
   const layout = layOut(w, { view, pixels });
+  w.document.head.innerHTML = '<style>.curtain { opacity: 0 }</style>';
   let mounted;
   await w.fixture.act(async () => { mounted = w.fixture.mount({ rows: held, streaming: false, ...state }) });
   await layout.frame();
@@ -59,6 +60,8 @@ async function open(t, { rows: held = rows(0, 10), view, pixels, recording = fal
     change: patch => w.fixture.change(state => ({ ...state, ...(typeof patch === 'function' ? patch(state) : patch) })),
     /** A paragraph changes height with nothing in the page changing: a picture loads, a font arrives. */
     grow: (id, by) => { const block = f.block(id); block.dataset.h = Number(block.dataset.h) + by },
+    /** The browser leaves a message out from now on, with `guess` for its height. */
+    leaveOut: (id, guess) => { const row = f.block(`${id}.0`).parentElement; row.dataset.guess = guess; row.style.contentVisibility = 'auto' },
     touch: (type, y, x) => w.fixture.act(async () => touch(w, f.content, type, y, x)),
     act: run => w.fixture.act(run),
   };
@@ -75,6 +78,13 @@ test('a chat opens at its newest message, and stays there while its first rows s
   f.grow('e9.1', 300);
   await f.layout.frame();
   assert.equal(f.layout.left, 0, 'a late picture does not send the view gliding');
+});
+
+test('a chat whose reply is being written is at its end in every frame behind the curtain, which can lift in any', async t => {
+  const f = await open(t, { curtain: true, streaming: true });
+  await f.change({ rows: rows(0, 15) });
+  await f.layout.frame();
+  assert.equal(f.layout.left, 0);
 });
 
 test('rows that arrive long after the chat opened are at the end in the frame they arrive in', async t => {
@@ -207,6 +217,44 @@ test('an older page that arrives in the very frame the reader jumps to the top l
   assert.equal(f.at('e0.0'), 0);
 });
 
+test('a fling that comes down among rows that were never drawn has them drawn in that frame', async t => {
+  // It had gone on behind another app, and the whole screen was blank for a frame on the way back.
+  const f = await open(t, { rows: rows(0, 20) });
+  for (let i = 0; i < 15; i++) f.leaveOut(`e${i}`, 80);
+  await f.layout.frame();
+  await f.layout.scrollTo(400);
+  assert.equal(f.at('e5.0'), 0, 'the topmost one stays where it is as the others get their height');
+  assert.deepEqual(['e4', 'e5', 'e6', 'e7', 'e8'].map(id => f.block(`${id}.0`).checkVisibility()), [false, true, true, true, false], 'the ones on the screen, and no more');
+});
+
+test('a reply above the one being read that is replaced by its saved copy moves nothing, not even within the frame', async t => {
+  const f = await open(t, { rows: rows(0, 20) });
+  await f.layout.scrollTo(1900);
+  assert.equal(f.at('e10.0'), 100);
+  // A write that is taken back in the same frame is not seen, but it stops a fling.
+  const writes = [];
+  const { get, set } = Object.getOwnPropertyDescriptor(f.w.HTMLElement.prototype, 'scrollTop');
+  Object.defineProperty(f.scroller, 'scrollTop', { configurable: true, get, set(value) { writes.push(value); set.call(this, value) } });
+  f.leaveOut('e9', 80);
+  await f.layout.frame();
+  assert.equal(f.at('e10.0'), 100);
+  assert.equal(f.block('e9.1').checkVisibility(), true);
+  assert.deepEqual(writes, []);
+});
+
+test('a row the browser leaves out is measured as it will be drawn, when a picture has loaded in it meanwhile', async t => {
+  const f = await open(t, { rows: [...rows(0, 5), { id: 'e5', parts: [200, 100, 50] }, ...rows(6, 12)] });
+  await f.layout.scrollTo(1000);
+  assert.equal(f.at('e5.1'), 200);
+  // The rows above go, the browser takes this one for far away, and a picture loads in it: all in one frame.
+  await f.change(state => ({ rows: state.rows.slice(3) }));
+  f.leaveOut('e5', 350);
+  f.grow('e5.2', 200);
+  await f.layout.frame();
+  assert.equal(f.at('e5.1'), 200, 'and not lower by as much as the paragraph over it had been squeezed');
+  assert.equal(f.block('e5.1').checkVisibility(), true);
+});
+
 test('inside a long reply it is the paragraph that stays, whatever loads above it in that reply', async t => {
   const f = await open(t, { rows: [...rows(0, 2), { id: 'e2', parts: Array(20).fill(100) }, ...rows(3, 8)] });
   await f.layout.scrollTo(1200);
@@ -330,6 +378,22 @@ test('turning the phone does not cut off a short message with room under it', as
   assert.equal(f.at('e9.0'), 0, 'its end was 120 px above a reading line at 240, and is 60 px above one at 120');
 });
 
+test('turning the phone keeps the reader at the folded turn they were looking at, not at the message above it', async t => {
+  const f = await open(t);
+  const folds = Array.from({ length: 5 }, () => Object.assign(f.w.document.createElement('div'), { className: 'fold' }));
+  for (const fold of folds) fold.dataset.h = 80;
+  f.block('e4.0').closest('[data-testid="chat-message"]').parentElement.after(...folds);
+  await f.layout.frame();
+  await f.layout.scrollTo(900);
+  assert.equal(f.at('e4.1'), 0, '140 px above the reading line, and the next message is 260 below it');
+  assert.equal(f.layout.at(folds[1]), 180, 'the reading line at 240 is three quarters of the way down this one');
+  f.block('e4.1').dataset.h = 60;
+  await f.layout.resize({ view: 300, width: 700 });
+  assert.equal(f.layout.at(folds[1]), 60, 'and so it is at 120');
+  await f.layout.frame();
+  assert.equal(f.layout.at(folds[1]), 60);
+});
+
 test('between two messages the nearer one is held', async t => {
   const f = await open(t);
   const line = f.w.document.createElement('div');
@@ -351,6 +415,21 @@ test('between two messages the nearer one is held', async t => {
 });
 
 // ---- The finger ------------------------------------------------------------
+
+test('a finger holds nothing in a chat that is not shown yet', async t => {
+  // The computer's page landed on top of the saved copy meanwhile, and the chat appeared 7,000 px from its newest message.
+  const f = await open(t, { curtain: true });
+  await f.touch('touchstart', 300);
+  await f.change({ rows: rows(0, 15) });
+  await f.layout.frame();
+  assert.equal(f.layout.left, 0);
+  await f.change({ curtain: false });
+  await f.layout.frame();
+  assert.equal(f.layout.left, 0, 'shown at its newest message');
+  await f.change({ rows: rows(0, 16) });
+  await f.layout.frame();
+  assert.equal(f.layout.left, 200, 'from now on there is text under the finger');
+});
 
 test('nothing moves under a finger: not the end, not the keyboard, not a jump', async t => {
   const f = await open(t, { streaming: true });
@@ -909,6 +988,16 @@ test('the recording tells a correction nobody saw from text that was painted out
   await f.layout.hitTest();
   await f.layout.scrollTo(f.layout.top + 120);
   assert.deepEqual(seen(), ['scroll.fix 60'], 'what was only laid out was not seen, and the finger moved the text since');
+});
+
+test('the recording does not count text that was off the screen before it moved, and is so after', async t => {
+  const f = await open(t, { recording: true, rows: rows(0, 20) });
+  for (let i = 0; i < 15; i++) f.leaveOut(`e${i}`, 80);
+  await f.layout.frame();
+  f.w.fixture.takeRows();
+  await f.layout.scrollTo(400);
+  await f.layout.frame();
+  assert.deepEqual([...f.w.fixture.takeRows().rows].filter(row => row.k === 'scroll.seen').map(row => row.px), [], 'rows that were drawn on the way pushed it');
 });
 
 test('the recording says so when it is the view that goes somewhere else, or everything on the screen has gone', async t => {

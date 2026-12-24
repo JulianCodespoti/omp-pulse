@@ -98,6 +98,10 @@ fn bundle_frame(
             history["sessionModel"] = json!(configuration);
         }
     }
+    if let Some(model) = state.children.fresh_model(session) {
+        history["sessionModel"] = model;
+        history["sessionModelPending"] = json!(false);
+    }
     let state_json = match state.children.cached_state(session) {
         Some((session_name, model, message_count, streaming)) => json!({
             "sessionFile": session,
@@ -195,19 +199,13 @@ pub(super) async fn ws_handler(
     let Some(raw) = q.session.as_deref() else {
         return err_status(StatusCode::NOT_FOUND, "session file not found");
     };
-    let Some(path) = resolve_session_path(&state.cfg, raw) else {
+    let Some(path) = resolve_session_path(&state, raw) else {
         return err_status(StatusCode::NOT_FOUND, "session file not found");
     };
     // The session file must exist; a live child is NOT required (viewing is
-    // watcher-fed — the lazy-open change). Fresh /api/new sessions are
-    // tolerated: the watcher picks the file up when omp materializes it.
+    // watcher-fed — the lazy-open change).
     if !path.is_file() {
-        let Ok(session) = session_str(&path) else {
-            return err_status(StatusCode::NOT_FOUND, "session file not found");
-        };
-        if !state.children.is_fresh(&session) {
-            return err_status(StatusCode::NOT_FOUND, "session file not found");
-        }
+        return err_status(StatusCode::NOT_FOUND, "session file not found");
     }
     let Ok(session) = session_str(&path) else {
         return err_status(StatusCode::NOT_FOUND, "session file not found");

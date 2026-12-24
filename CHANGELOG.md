@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The button beside the microphone is **Send** or **Stop**. While a reply runs and the message box is empty, it stops the reply. Once you type, it sends, and **Stop** moves above the box. After a message goes out it rests for a moment, so tapping twice does not stop the reply.
 - For contributors: `scripts/ci.sh --quick` runs the tests that say the most about an edit, browser suites included, in about 25 seconds, and `scripts/ci.sh --changed` every check that it can reach. Browser suites and unit tests run as many at a time as the machine has room for, and build what they need themselves.
 - If you run Pulse from its source, `scripts/deploy/pulse-deploy.sh` builds only what changed: a new web page is live in a few seconds and a new daemon in about ten, while your chats go on working. `--rollback` undoes the last deploy.
+- A new chat opens the moment you tap Send, with your message in it. It used to wait for an agent to start on your computer, which took one to ten seconds. An agent now starts while you write, and if none is free the message waits for one instead of being refused. It works without a connection too: the message goes out when you are back.
 - Phone mode installs omp 19.8.9. It needs about 600 MB of free storage.
 - File paths in backticks and Markdown links to files on your computer open in Pulse. A file outside the chat's folder opens too, read-only, when the chat names it.
 - Director now fetches one compact chat overview per prompt, outside the system prompt, and skips repeating unchanged snapshots in recent context.
@@ -55,14 +56,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A notice no longer covers the buttons under it, such as **Run** in the terminal or **Close** on a full-height sheet: the page makes room while it shows. A chat whose model was never recorded no longer opens with a notice about "incomplete model details".
+- A queued message in a chat you came back to has its **Edit**, **Remove** and **Send now** buttons again. Only chats begun since the agent started had them.
+- Updating Pulse while two chats reply no longer makes the open one look finished for a moment.
+- Restarting Pulse on your computer no longer announces the previous reply of a chat as new when it cut that chat's turn off.
 - Plan limits open at once and work while agents are busy. They needed a free agent slot, so with every slot in use they failed, and otherwise took up to 17 seconds. They also show a limit reset you have saved.
 - A chat running in a terminal shows as finished as soon as its reply is written, instead of up to 45 seconds later.
 - The pictures an agent looked at no longer push the reply down as they load.
 - The list of files under a reply no longer moves the text you are reading when it appears.
 - A chat no longer moves by itself while you read. Pictures that load, older messages arriving above, old ones being dropped, folds opening, the keyboard and turning the phone all leave the line you are on where it is.
 - Nothing moves under your finger. A reply being written, or a jump you had just asked for, waits until you lift it.
+- The chat no longer goes blank for a moment as you scroll, when messages far from the ones you read are dropped. A picture that loaded just then could also move the text.
+- Coming back from another app in the middle of a fling no longer shows an empty chat for a moment.
+- Turning the phone among folded turns keeps the one you were looking at in place. It could end up most of a screen away.
 - The steps of a long turn stay in view while you read them. They went behind the "N earlier steps" line each time older messages loaded.
 - A search result among those folded steps opens at that message. It opened at the end of the chat.
+- A chat you touch before it has appeared opens at its newest message. It could come up several screens above that, or open a step you had not seen.
+- A chat whose last steps are folded away opens with the older messages above them. It could take most of a second to appear, and then showed only that one screen until you touched it.
 - Tapping the notification of the chat you have open shows its newest message. It could take you to a place you had read earlier.
 - A picture you have seen before takes its own height straight away. It held a placeholder and slid open every time you came back to a chat, which moved the text under it.
 - A tap goes to what your finger came down on. If a step above it opened in that moment, the tap went to whatever had slid under your finger.

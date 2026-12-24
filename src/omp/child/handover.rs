@@ -185,6 +185,8 @@ impl ChildManager {
     /// What has to finish before the agents can be handed over: a call, an agent
     /// that starts, or one that stops. `None` when they can go right now.
     pub fn in_transit(&self) -> Option<String> {
+        // The next daemon starts one when it is asked to.
+        self.drop_spare();
         let children = lock_poisoned(&self.children);
         for (session, child) in children.iter() {
             let gate = lock_poisoned(&child.gate);
@@ -213,7 +215,7 @@ impl ChildManager {
     fn agents(&self, agents: Vec<Agent>) -> Agents {
         Agents {
             agents,
-            fresh: lock_poisoned(&self.fresh).clone(),
+            fresh: self.fresh_names(),
             next_id: self.next_id.load(Ordering::SeqCst),
             next_source_id: self.next_source_id.load(Ordering::SeqCst),
             director_token: lock_poisoned(&self.director_token).clone(),
@@ -305,7 +307,7 @@ impl ChildManager {
         self.next_id.fetch_max(from.next_id, Ordering::SeqCst);
         self.next_source_id
             .fetch_max(from.next_source_id, Ordering::SeqCst);
-        lock_poisoned(&self.fresh).extend(from.fresh);
+        self.take_fresh(from.fresh);
         if !from.director_token.is_empty() {
             *lock_poisoned(&self.director_token) = from.director_token;
         }
@@ -371,6 +373,7 @@ impl ChildManager {
             stdin: Arc::new(AsyncMutex::new(stdin)),
             alive: AtomicBool::new(true),
             unrouted_work: AtomicBool::new(false),
+            tells_queue: AtomicBool::new(false),
             streaming: AtomicBool::new(known.streaming),
             compacting: AtomicBool::new(known.compacting),
             background_since: AtomicU64::new(known.background_since),

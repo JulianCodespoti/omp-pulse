@@ -99,7 +99,7 @@ pub(super) async fn commands(
 ) -> Response {
     let cwd = match (q.session.as_deref(), q.cwd.as_deref()) {
         (Some(raw), None) => {
-            let Some(path) = resolve_session_path(&state.cfg, raw) else {
+            let Some(path) = resolve_session_path(&state, raw) else {
                 return err("invalid session path");
             };
             if let Ok(session) = session_str(&path)
@@ -185,32 +185,12 @@ pub(super) async fn history(
     let Some(raw) = q.session.as_deref() else {
         return err("invalid session path");
     };
-    let Some(path) = resolve_session_path(&state.cfg, raw) else {
+    let Some(path) = resolve_session_path(&state, raw) else {
         return err("invalid session path");
     };
     // Reference returns ok:false at HTTP 200 here (server.ts passes no
-    // status); only /api/open uses the 404 shape. Fresh /api/new sessions
-    // have no file yet — serve an empty page so the app opens cleanly.
+    // status); only /api/open uses the 404 shape.
     if !path.is_file() {
-        let Ok(session) = session_str(&path) else {
-            return err("invalid session path");
-        };
-        if state.children.is_fresh(&session) {
-            let mut page = json!({ "entries": [], "endOffset": 0, "nextBefore": null });
-            let turn = turn_state(&state, &session);
-            if q.feedback == Some(true)
-                && let Some(feedback) = history_feedback(&state, &session, &turn)
-            {
-                page["extensionFeedback"] = feedback;
-            }
-            if q.feedback == Some(true)
-                && let Some(dialogs) = history_dialogs(&state, &session, &turn)
-            {
-                page["extensionDialogs"] = dialogs;
-            }
-            merge_turn(&mut page, turn);
-            return ok(page);
-        }
         return err("session file not found");
     }
     let Ok(session) = session_str(&path) else {
@@ -317,6 +297,10 @@ pub(super) async fn history(
     if let Some(configuration) = configuration {
         page["sessionModel"] = json!(configuration);
     }
+    if let Some(model) = state.children.fresh_model(&session) {
+        page["sessionModel"] = model;
+        page["sessionModelPending"] = json!(false);
+    }
     merge_turn(&mut page, turn);
     if let Some(feedback) = feedback {
         page["extensionFeedback"] = feedback;
@@ -337,9 +321,7 @@ pub(super) async fn history(
 /// returns a few KB.
 ///
 /// Path validation mirrors `/api/history` exactly — same `invalid session
-/// path` errors, and a fresh `/api/new` session (whose file materializes on
-/// first write) is tolerated as an empty timeline. A genuinely missing file
-/// is the codebase's JSON 404 shape (`err_status(NOT_FOUND, …)`, as
+/// path` errors. A missing file is the codebase's JSON 404 shape (`err_status(NOT_FOUND, …)`, as
 /// `/api/open` uses), per the contract.
 pub(super) async fn turns(
     State(state): State<Arc<AppState>>,
@@ -348,16 +330,11 @@ pub(super) async fn turns(
     let Some(raw) = q.session.as_deref() else {
         return err("invalid session path");
     };
-    let Some(path) = resolve_session_path(&state.cfg, raw) else {
+    let Some(path) = resolve_session_path(&state, raw) else {
         return err("invalid session path");
     };
     if !path.is_file() {
-        let Ok(session) = session_str(&path) else {
-            return err("invalid session path");
-        };
-        if !state.children.is_fresh(&session) {
-            return err_status(StatusCode::NOT_FOUND, "session file not found");
-        }
+        return err_status(StatusCode::NOT_FOUND, "session file not found");
     }
     let limit = match q.limit.as_deref().filter(|s| !s.is_empty()) {
         Some(l) => l
@@ -387,7 +364,7 @@ pub(super) async fn turn_work(
     let Some(path) = q
         .session
         .as_deref()
-        .and_then(|raw| resolve_session_path(&state.cfg, raw))
+        .and_then(|raw| resolve_session_path(&state, raw))
     else {
         return err("invalid session path");
     };
@@ -413,7 +390,7 @@ pub(super) async fn tool_output(
     let Some(raw) = q.session.as_deref() else {
         return err("invalid session path");
     };
-    let Some(path) = resolve_session_path(&state.cfg, raw) else {
+    let Some(path) = resolve_session_path(&state, raw) else {
         return err("invalid session path");
     };
     let Some(call_id) = q
@@ -458,7 +435,7 @@ pub(super) async fn agents(
     let Some(raw) = q.session.as_deref() else {
         return err("invalid session path");
     };
-    let Some(path) = resolve_session_path(&state.cfg, raw) else {
+    let Some(path) = resolve_session_path(&state, raw) else {
         return err("invalid session path");
     };
     if !path.is_file() {
@@ -555,7 +532,7 @@ pub(super) async fn agent_transcript(
             None => return transcript_error(E::InvalidRequest),
         },
     };
-    let Some(path) = resolve_session_path(&state.cfg, &query.session) else {
+    let Some(path) = resolve_session_path(&state, &query.session) else {
         return transcript_error(E::InvalidRequest);
     };
     if !path.is_file() {
@@ -612,7 +589,7 @@ pub(super) async fn agent_file(
     };
     let agent_id = query.agent_id;
     let Some((session, beside)) = agent_file_path(&agent_id).and_then(|name| {
-        let session = resolve_session_path(&state.cfg, &query.session)?;
+        let session = resolve_session_path(&state, &query.session)?;
         let beside = session.with_extension("").join(name);
         Some((session.to_str()?.to_owned(), beside))
     }) else {
@@ -622,11 +599,11 @@ pub(super) async fn agent_file(
     let file = state
         .children
         .subagent_file(&chat, &agent_id)
-        .and_then(|named| resolve_session_path(&state.cfg, &named))
+        .and_then(|named| resolve_session_path(&state, &named))
         .unwrap_or(beside);
     if query
         .expected_file
-        .is_some_and(|expected| resolve_session_path(&state.cfg, &expected).as_ref() != Some(&file))
+        .is_some_and(|expected| resolve_session_path(&state, &expected).as_ref() != Some(&file))
     {
         return transcript_error(E::AgentChanged);
     }
@@ -685,7 +662,7 @@ pub(super) async fn agent_roster(
     let Ok(Query(query)) = query else {
         return transcript_error(E::InvalidRequest);
     };
-    let Some(path) = resolve_session_path(&state.cfg, &query.session) else {
+    let Some(path) = resolve_session_path(&state, &query.session) else {
         return transcript_error(E::InvalidRequest);
     };
     if !path.is_file() {
@@ -713,9 +690,7 @@ pub(super) async fn agent_roster(
 /// sliced over the cached full tree, so every page after the first costs
 /// one stat + a hash lookup, never a re-parse of the (44 MB) session file.
 ///
-/// Path validation mirrors `/api/turns` exactly — a fresh `/api/new` session
-/// (whose file materializes on first write) is an empty tree, and a
-/// genuinely missing file is the codebase's JSON 404 shape. An unknown
+/// Path validation mirrors `/api/turns` exactly. An unknown
 /// `before` id (the file changed between pages) acts like no cursor and
 /// serves the newest window — the same clamp idiom as `read_backward`.
 pub(super) async fn tree(
@@ -725,17 +700,11 @@ pub(super) async fn tree(
     let Some(raw) = q.session.as_deref() else {
         return err("invalid session path");
     };
-    let Some(path) = resolve_session_path(&state.cfg, raw) else {
+    let Some(path) = resolve_session_path(&state, raw) else {
         return err("invalid session path");
     };
     if !path.is_file() {
-        let Ok(session) = session_str(&path) else {
-            return err("invalid session path");
-        };
-        if !state.children.is_fresh(&session) {
-            return err_status(StatusCode::NOT_FOUND, "session file not found");
-        }
-        return ok(json!({ "ok": true, "rows": [], "nextBefore": null, "total": 0 }));
+        return err_status(StatusCode::NOT_FOUND, "session file not found");
     }
     let limit = match q.limit.as_deref().filter(|s| !s.is_empty()) {
         Some(l) => l

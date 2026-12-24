@@ -76,7 +76,8 @@ function observers(w) {
 }
 
 async function mountViewport(t, { scrollHeight = 0, clientHeight = 600 } = {}) {
-  const dom = createDomFixture(viewportCode), w = dom.window, { act } = w.fixture;
+  // The curtain and its skeleton go by time. On a busy computer 120 ms were over before the test had done anything.
+  const dom = createDomFixture(viewportCode, { standstill: true }), w = dom.window, { act } = w.fixture;
   const ro = observers(w);
   let now = 1000;
   w.performance.now = () => now;
@@ -113,7 +114,7 @@ async function mountViewport(t, { scrollHeight = 0, clientHeight = 600 } = {}) {
 }
 
 test('a full screen of settled text is shown in the frame it arrives in, at its end, without waiting for markdown', async t => {
-  const dom = createDomFixture(viewportCode), w = dom.window, layout = layOut(w);
+  const dom = createDomFixture(viewportCode, { standstill: true }), w = dom.window, layout = layOut(w);
   let mounted;
   await w.fixture.act(async () => { mounted = w.fixture.mount(); });
   t.after(async () => { await w.fixture.act(async () => mounted.unmount()); dom.close(); });
@@ -386,6 +387,83 @@ test('LoadEarlier stops unattended IntersectionObserver chaining while following
     false,
     'pill must stay hidden while OpenReveal has not revealed the transcript yet',
   );
+});
+
+const fillCode = await bundleDomFixture(`
+  import { createElement as h, act, useState } from ${reactPath};
+  import { createRoot } from ${domPath};
+  import { Conversation, ConversationContent } from ${JSON.stringify(resolve(root, 'web/src/components/ai-elements/conversation.tsx'))};
+  import { LoadEarlier } from ${JSON.stringify(resolve(root, 'web/src/app/LoadEarlier.tsx'))};
+
+  let asked = 0;
+  function Harness({ rows }) {
+    const [loading, setLoading] = useState(false);
+    return h(Conversation, { streaming: false },
+      h(ConversationContent, { scrollClassName: 'chat-scroll' },
+        h('div', null, h(LoadEarlier, {
+          hasEarlier: true, connected: true, paused: false, loading, revealed: true, messageCount: rows.length,
+          onLoadEarlier: () => { asked += 1; setLoading(true); return new Promise(() => {}); }, onPrefetchEarlier: () => {},
+        })),
+        rows.map((height, i) => h('div', { key: i, 'data-h': height, 'data-entry-id': 'r-' + i })),
+      ),
+    );
+  }
+  window.fixture = {
+    act,
+    asked: () => asked,
+    mount(rows) {
+      const r = createRoot(document.getElementById('root'));
+      r.render(h(Harness, { rows }));
+      return r;
+    },
+  };
+`);
+
+/** A chat of three rows on a screen 600 px tall, with older ones to read. Nobody touches it, and no timer runs out. */
+async function openUntouched(t, height) {
+  const dom = createDomFixture(fillCode, { standstill: true }), w = dom.window, { act, asked } = w.fixture, layout = layOut(w);
+  // Between two pages the sentinel never leaves the reach of its observer, which then reports it once, when it is first observed.
+  const sights = new Set();
+  w.IntersectionObserver = class {
+    constructor(callback) { this.callback = callback; sights.add(this); }
+    observe() { this.isNew = true; }
+    disconnect() { this.isNew = false; }
+  };
+  let mounted;
+  await act(async () => { mounted = w.fixture.mount([height, height, height]); });
+  t.after(async () => { await act(async () => mounted.unmount()); dom.close(); });
+  return {
+    asked,
+    rows: to => { for (const row of w.document.querySelectorAll('[data-entry-id]')) row.dataset.h = to; },
+    /** Between the animation frames and the layout, where the browser first draws a row whose height it had guessed. */
+    beforeLayout: change => w.requestAnimationFrame(change),
+    async frames(count) {
+      for (let i = 0; i < count; i++) {
+        await layout.frame();
+        await act(async () => {
+          for (const sight of sights) if (sight.isNew) { sight.isNew = false; sight.callback([{ isIntersecting: true }]); }
+        });
+      }
+    },
+  };
+}
+
+// `content-visibility` gives a row that was never drawn a guessed height. Asked before the first layout, a screen of folded
+// steps was "not at its end", never scrolled to say otherwise, and stood there with nothing above it until somebody touched it.
+test('a chat whose rows turn out to fit on the screen asks for the page above it by itself', async t => {
+  const chat = await openUntouched(t, 500);
+  chat.beforeLayout(() => chat.rows(100));
+  await chat.frames(4);
+  assert.equal(chat.asked(), 1);
+});
+
+test('a chat that filled the screen asks for the page above it when what is drawn gets shorter', async t => {
+  const chat = await openUntouched(t, 500);
+  await chat.frames(4);
+  assert.equal(chat.asked(), 0, 'there is room for a swipe');
+  chat.rows(210);
+  await chat.frames(2);
+  assert.equal(chat.asked(), 1, '30 px is not');
 });
 
 test('non-overflowing tool-heavy session (scrollHeight === clientHeight) keeps chaining until screen overflows AND touch-drag releases following at scrollTop === 0', async (t) => {
