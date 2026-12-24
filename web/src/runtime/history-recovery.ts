@@ -225,7 +225,7 @@ export class HistoryRecovery {
       track("sync", { why: reason, skipped: "still opening" });
       // Retry and Reload are the reader asking for the page that never came;
       // its one automatic read has already failed.
-      if (reason === "manual") {
+      if (reason === "manual" || reason === "changed") {
         opening.fallbackStarted = false;
         this.opening.startInitialHistoryFallback(opening);
         this.socket.reviveSocket(false, true);
@@ -377,9 +377,10 @@ export class HistoryRecovery {
     this.resyncRetryUsed = false;
   }
 
-  async reloadHistory(): Promise<void> {
+  /** At once, whatever was read just before. "changed": something Pulse did to the chat calls for it, and nobody asked. */
+  async reloadHistory(why: "manual" | "changed" = "manual"): Promise<void> {
     this.resyncRetryUsed = false;
     this.lastCatchUpAt = 0;
-    await this.catchUp("manual");
+    await this.catchUp(why);
   }
 }

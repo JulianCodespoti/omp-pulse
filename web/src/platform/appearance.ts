@@ -76,6 +76,8 @@ export interface Appearance {
   readonly enterKey: EnterKey;
   readonly turnFooter: TurnFooterStyle;
   readonly sessionTime: SessionTime;
+  /** Under a chat's title: the question it waits with, what its agent is doing, or the reply nobody has opened. */
+  readonly sessionLine: boolean;
   readonly codeSize: CodeSize;
   readonly messageStyle: MessageStyle;
 }
@@ -207,6 +209,7 @@ export const DEFAULT_APPEARANCE: Appearance = {
   enterKey: "send",
   turnFooter: "full",
   sessionTime: "hidden",
+  sessionLine: true,
   codeSize: "default",
   messageStyle: "plain",
 };
@@ -266,6 +269,7 @@ export function parseAppearance(raw: string | null, legacyTextSize: string | nul
     enterKey: pick(ENTER_KEY, stored.enterKey, d.enterKey),
     turnFooter: pick(TURN_FOOTER, stored.turnFooter, d.turnFooter),
     sessionTime: pick(SESSION_TIME, stored.sessionTime, d.sessionTime),
+    sessionLine: flag(stored.sessionLine, d.sessionLine),
     codeSize: pick(CODE_SIZES, stored.codeSize, d.codeSize),
     messageStyle: pick(MESSAGE_STYLES, stored.messageStyle, d.messageStyle),
   };

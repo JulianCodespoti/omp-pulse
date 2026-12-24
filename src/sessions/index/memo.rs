@@ -21,7 +21,11 @@ impl RetainedBytes for Option<String> {
 impl RetainedBytes for Option<jsonl::Snippet> {
     fn retained_bytes(&self) -> usize {
         self.as_ref().map_or(0, |value| {
-            value.role.capacity().saturating_add(value.text.capacity())
+            value
+                .role
+                .capacity()
+                .saturating_add(value.text.capacity())
+                .saturating_add(value.gist.retained_bytes())
         })
     }
 }

@@ -992,6 +992,27 @@ export const RECIPES = [
     }
   },
   {
+    id: "sessions-status-lines", group: "Sessions", title: "What each chat has to tell", note: "a question, a task of a list, an agent's own words, two replies nobody opened, and read chats one line high",
+    setup: (env) => {
+      const at = (minutes) => now - minutes * 60_000;
+      const working = (title, minutes, activity) => ({ title, status: "streaming", streaming: true, running: true, activeAt: at(0), now: { state: "tool", tool: "bash", label: "cd ~/shop; npm test", since: at(1), turnStartedAt: at(minutes), tools: 14, ...activity } });
+      const said = (title, minutes, gist) => ({ title, status: "idle", running: false, activeAt: at(minutes), revision: "2", snippet: gist ? { role: "assistant", text: gist, gist } : null });
+      const rows = [
+        { ...said("Add rate limits to the API", 14), pendingAsk: { question: "Limit by user or by IP address?", options: ["User", "IP address"] } },
+        working("Fix flaky checkout tests", 12, { todo: { text: "Running checkout tests", at: 4, total: 7 } }),
+        working("Move billing to the new API", 95, { step: "Moving the invoice client over, then its tests and the last of the callers" }),
+        said("Speed up image uploads", 6, "Uploads are 3× faster. All tests pass."), said("Upgrade the database driver", 38, "Two tests still fail, both in search."),
+        said("Weekly report script", 95), said("Dark mode for the settings page", 180), said("Clean up old feature flags", 320),
+      ];
+      const list = env.listing.slice(0, rows.length).map((row, i) => ({ ...row, sessionState: undefined, live: false, snippet: null, ...rows[i] }));
+      return {
+        stubs: [{ method: "GET", path: "/api/awaiting", body: { ok: true, sessions: [list[0].path] } }, { method: "GET", path: "/api/sessions", body: { sessions: list, projects: [] } }],
+        storage: { "omp-appearance": JSON.stringify({ sessionTime: "relative" }), ...Object.fromEntries(list.map(({ path }, i) => [`omp-seen:${path}`, i === 3 || i === 4 ? "r:1" : "r:2"])) },
+      };
+    },
+    run: async (ui) => { await openDrawer(ui); await ui.text("4 of 7"); await ui.text("Uploads are 3× faster. All tests pass."); }
+  },
+  {
     id: "sessions-over-chat", group: "Sessions", title: "NovaSidebar over busy chat", note: "verifies background blur and smoked glass legibility over dense transcript content",
     setup: (env) => ({ hash: env.chatHash("Capture: very long reply"), stubs: [env.listingStub((r) => r.title?.includes(MAIN) ? { sessionState: undefined, status: "streaming", streaming: true, running: true } : null)] }),
     run: async (ui) => {

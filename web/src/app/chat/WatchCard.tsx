@@ -5,7 +5,8 @@ import { MAIN_TAB_BAR_HEIGHT } from "@/app/nav/MainTabBar";
 import { dismissToasts } from "@/app/Notices";
 import { useNow } from "@/app/parts/duration";
 import { replyPreview } from "@/app/reply-ready";
-import { activityDuration, activityText, relativeTime, sessionTitle } from "@/app/session-format";
+import { activityDuration, relativeTime, sessionTitle } from "@/app/session-format";
+import { sessionLine } from "@/app/session-line";
 import { sessionStatus } from "@/app/session-status";
 import { useStoreValue } from "@/app/store-hooks";
 import { StatusDot, StatusRing } from "@/app/ui/Status";
@@ -58,12 +59,11 @@ function useWatchedRow(controller: OmpSessionController, path: string): OmpSessi
 
 function news(row: OmpSessionSummary, now: number): { tone: "warning" | "running" | "danger" | "success"; text: string } {
   const status = sessionStatus(row);
-  if (status === "needs-you") {
-    return { tone: "warning", text: row.pendingAsk?.question ?? (row.sessionState?.pendingApproval ? "Needs approval to continue" : "Waiting for your answer") };
-  }
-  if (status === "working") {
+  const line = sessionLine(row, status);
+  if (line && status === "needs-you") return { tone: "warning", text: line.text };
+  if (line && status === "working") {
     const since = row.now?.turnStartedAt;
-    return { tone: "running", text: [activityText(row), since ? activityDuration(since, now) : ""].filter(Boolean).join(" · ") };
+    return { tone: "running", text: [line.text, line.count, since ? activityDuration(since, now) : ""].filter(Boolean).join(" · ") };
   }
   const ago = relativeTime(row.activeAt, now);
   const when = ago && ago !== "now" ? ` ${ago} ago` : "";
@@ -82,7 +82,8 @@ function Card({ watched, controller, onOpen, aboveTabs }: { watched: WatchedChat
   useEffect(() => { if (listed) dismissToasts(WATCH_TOAST); }, [listed]);
   if (!row) return null;
   const { tone, text } = news(row, now);
-  const words = replyPreview(row.snippet?.text);
+  // Said above already, when it is the newest that is known of the work.
+  const words = row.now?.step && row.now.step === row.snippet?.gist ? "" : replyPreview(row.snippet?.text);
   const title = sessionTitle(row);
 
   const place = (x: number, y: number, settle: boolean) => {

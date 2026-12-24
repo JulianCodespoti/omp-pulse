@@ -113,7 +113,8 @@ const PROBLEMS = [
   { title: "Tapped the same thing again and again", weight: 4, kind: "tap.repeated", what: (r) => r.el },
   { title: "Tapped something disabled", weight: 3, kind: "tap.disabled", what: (r) => r.el },
   { title: "Searched for a model and left without one", weight: 4, find: ({ rows }) => rows.filter((r) => r.k === "picker" && r.query && !r.chosen), what: (r) => `"${r.query}" (${r.rows} shown)` },
-  { title: "Asked for a reload by hand", weight: 5, find: ({ rows }) => rows.filter((r) => r.k === "sync" && r.why === "manual"), group: () => "" },
+  // No hand is on a hidden page. One release counted 103 of its own reloads as somebody's.
+  { title: "Asked for a reload by hand", weight: 5, find: ({ rows }) => rows.filter((r) => r.k === "sync" && r.why === "manual" && r.skipped !== "hidden"), group: () => "" },
   { title: "Opened the same chat again within 30 s", weight: 3, find: reopened, what: (r) => `after ${Math.round(r.ms / 1000)} s`, group: () => "" },
   { title: "Laptop chat runs an old add-on", weight: 2, find: ({ rows }) => latest(rows.filter((r) => r.k === "link.hello"), (r) => r.pid).filter((r) => !r.current), what: (r) => `omp ${r.omp ?? "unknown"}, process ${r.pid}`, group: () => "" },
 ];
@@ -205,12 +206,48 @@ function reopened({ runs }) {
   return found;
 }
 
-/** The turn ended on the computer and nothing new began, yet the phone still said "working" five seconds on. */
-function stuckWorking({ rows, runs }) {
+/** When each chat's turns began and ended, by the computer's word. */
+function turnEdges(rows) {
   const edges = new Map();
   for (const row of rows) {
     if (row.k === "omp" && (row.event === "agent_start" || row.event === "agent_end")) (edges.get(row.chat) ?? edges.set(row.chat, []).get(row.chat)).push(row);
   }
+  return edges;
+}
+
+/**
+ * How often somebody looked into a chat, and how many of those looks were a quick check on an
+ * agent still at work. The list's status line is there to save them: 166 of 492 in the 42 hours before it.
+ * Under a second and a half it was a tap on the wrong chat.
+ */
+function looks({ rows, runs }) {
+  const edges = turnEdges(rows);
+  const found = { all: 0, atWork: 0, quick: 0 };
+  for (const run of runs) {
+    let chat = null, since = null;
+    const settle = (until) => {
+      if (since !== null && until - since >= 1_500) {
+        found.all++;
+        if (edges.get(chat)?.findLast((edge) => edge.t <= since)?.event === "agent_start") {
+          found.atWork++;
+          if (until - since < 10_000) found.quick++;
+        }
+      }
+      since = null;
+    };
+    for (const row of run) {
+      if (row.k === "open") { settle(row.t); chat = row.chat; since = row.t; }
+      else if (row.k === "close") { settle(row.t); chat = null; }
+      else if (row.k === "shown" && !row.shown) settle(row.t);
+      else if (row.k === "shown" && chat !== null) since ??= row.t;
+    }
+  }
+  return found;
+}
+
+/** The turn ended on the computer and nothing new began, yet the phone still said "working" five seconds on. */
+function stuckWorking({ rows, runs }) {
+  const edges = turnEdges(rows);
   const found = [];
   for (const run of runs) {
     let busy = null;
@@ -311,7 +348,7 @@ export function analyse(rows) {
       releases: [...new Set(release.values())],
       lost: rows.reduce((all, r) => all + (r.k === "lost" ? r.rows : r.k === "record.dropped" ? r.n : 0), 0),
     },
-    problems, latency,
+    problems, latency, looks: looks(context),
     smoothness: {
       scrolling: frames ? `${percent(scrolls.reduce((all, r) => all + r.slow, 0), frames)}% of ${frames} frames were late` : null,
       replies: replies.length ? `${replies.length} watched; longest silence inside one ${Math.max(...replies.map((r) => r.longestGapMs))} ms` : null,
@@ -327,7 +364,7 @@ export function analyse(rows) {
 const clock = (t) => new Date(t).toLocaleString("sv-SE", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 function print(report) {
-  const { coverage: c, problems, latency, smoothness } = report;
+  const { coverage: c, problems, latency, looks, smoothness } = report;
   if (!c.rows) return console.log("Nothing was recorded in that time.");
   console.log(`${clock(c.from)} to ${clock(c.to)}: ${c.rows} rows, ${c.hoursOnScreen} h on screen, ${c.launches} launches, ${c.phones} phone(s)`);
   if (c.releases.length) console.log(`Releases: ${c.releases.join(", ")}`);
@@ -345,6 +382,7 @@ function print(report) {
     console.log(`\n${title.toUpperCase()} (ms: middle, 95th, worst)`);
     for (const row of table) console.log(`  ${String(row.p50).padStart(6)} ${String(row.p95).padStart(6)} ${String(row.worst).padStart(6)}  ${row.what}  (${row.times})`);
   }
+  if (looks.all) console.log(`\nLOOKS INTO A CHAT\n  ${looks.all}, ${looks.atWork} with its agent at work; ${looks.quick} of those (${percent(looks.quick, looks.all)}% of all) were over within 10 s`);
   console.log("\nSMOOTHNESS");
   for (const [name, value] of Object.entries(smoothness)) if (value) console.log(`  ${name}: ${value}`);
 }
