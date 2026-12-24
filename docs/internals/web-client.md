@@ -1137,7 +1137,9 @@ What a page does to the position is nobody's business but `settle`'s.
 - **Keyboard and composer.** They keep the bottom edge of what is on screen, after
   covering whatever blank room there is. A sent message or a jumped-to row keeps
   its distance from the top instead. A turned phone keeps the reader the same share
-  of the way down their paragraph.
+  of the way down their paragraph, or down whatever stood nearer to the reading line:
+  five folded turns are as far apart on a screen half as tall, and with the message
+  above them brought nearer the one being looked at was gone.
 - **`hold(target, offset)`** rests an element at an offset until the reader
   scrolls. `SendAnchor` uses it with `room` (blank space below a message whose
   reply is still short) and `thenFollow` (follow once the reply has outgrown it).

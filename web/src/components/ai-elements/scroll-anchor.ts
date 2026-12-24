@@ -191,6 +191,29 @@ export function blockAt(content: Element, y: number): Element | null {
   return block;
 }
 
+/**
+ * What stands nearer to the line `y` than `block` does, when that is no message: the line in place of a turn's older steps, a
+ * date. A chat of folded turns can show nothing else for half a screen. They come and go, so the view is not held by them, but
+ * a phone being turned takes none of them away.
+ */
+export function nearerThan(block: Element, content: Element, y: number): Mark | null {
+  const own = block.getBoundingClientRect();
+  if (own.top <= y && own.bottom > y) return null;
+  const { children } = content;
+  const start = firstBelow(children, y);
+  const next = (from: number, step: 1 | -1): Element | null => {
+    let index = from;
+    while (index >= 0 && index < children.length && !inFlow(children[index])) index += step;
+    return children[index] ?? null;
+  };
+  const below = next(start, 1), above = next(start - 1, -1);
+  const gapBelow = below ? below.getBoundingClientRect().top - y : Infinity, gapAbove = above ? y - above.getBoundingClientRect().bottom : Infinity;
+  const node = gapAbove < gapBelow ? above : below;
+  if (!node || isMessage(node)) return null;
+  const { top, height } = node.getBoundingClientRect();
+  return { node, below: top - own.top, height };
+}
+
 // ---- Finding it again ------------------------------------------------------
 
 /** The way from `row` down to `node`, child by child. */
@@ -205,7 +228,7 @@ function pathTo(node: Element, row: Element): number[] {
 }
 
 /** Something that was near a block, or around it: how far below the block it started, and how tall it was. */
-interface Mark {
+export interface Mark {
   readonly node: Element;
   readonly below: number;
   readonly height: number;

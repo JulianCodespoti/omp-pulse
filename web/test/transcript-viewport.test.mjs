@@ -378,6 +378,22 @@ test('turning the phone does not cut off a short message with room under it', as
   assert.equal(f.at('e9.0'), 0, 'its end was 120 px above a reading line at 240, and is 60 px above one at 120');
 });
 
+test('turning the phone keeps the reader at the folded turn they were looking at, not at the message above it', async t => {
+  const f = await open(t);
+  const folds = Array.from({ length: 5 }, () => Object.assign(f.w.document.createElement('div'), { className: 'fold' }));
+  for (const fold of folds) fold.dataset.h = 80;
+  f.block('e4.0').closest('[data-testid="chat-message"]').parentElement.after(...folds);
+  await f.layout.frame();
+  await f.layout.scrollTo(900);
+  assert.equal(f.at('e4.1'), 0, '140 px above the reading line, and the next message is 260 below it');
+  assert.equal(f.layout.at(folds[1]), 180, 'the reading line at 240 is three quarters of the way down this one');
+  f.block('e4.1').dataset.h = 60;
+  await f.layout.resize({ view: 300, width: 700 });
+  assert.equal(f.layout.at(folds[1]), 60, 'and so it is at 120');
+  await f.layout.frame();
+  assert.equal(f.layout.at(folds[1]), 60);
+});
+
 test('between two messages the nearer one is held', async t => {
   const f = await open(t);
   const line = f.w.document.createElement('div');

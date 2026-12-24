@@ -63,6 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Nothing moves under your finger. A reply being written, or a jump you had just asked for, waits until you lift it.
 - The chat no longer goes blank for a moment as you scroll, when messages far from the ones you read are dropped. A picture that loaded just then could also move the text.
 - Coming back from another app in the middle of a fling no longer shows an empty chat for a moment.
+- Turning the phone among folded turns keeps the one you were looking at in place. It could end up most of a screen away.
 - The steps of a long turn stay in view while you read them. They went behind the "N earlier steps" line each time older messages loaded.
 - A search result among those folded steps opens at that message. It opened at the end of the chat.
 - A chat you touch before it has appeared opens at its newest message. It could come up several screens above that, or open a step you had not seen.

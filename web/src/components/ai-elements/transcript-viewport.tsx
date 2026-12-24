@@ -13,7 +13,7 @@ import { prefersReducedMotion } from "@/platform/appearance";
 import { tally, telemetryOn, track } from "@/platform/telemetry";
 
 import {
-  addressOf, blockAt, blockAtAddress, draw, drawOnScreen, findAgain, layoutScale, offsetOf, ROW, scrollsItself, takeBearings, type Address, type Bearings,
+  addressOf, blockAt, blockAtAddress, draw, drawOnScreen, findAgain, layoutScale, nearerThan, offsetOf, ROW, scrollsItself, takeBearings, type Address, type Bearings, type Mark,
 } from "./scroll-anchor";
 
 /**
@@ -161,6 +161,8 @@ interface Anchor {
   /** Set when the reader asked for this block. It then stays the anchor until they scroll, wherever on the screen it is. */
   asked: Asked | null;
   bearings: Bearings;
+  /** What stood nearer to the reading line, if that is no message. A turned phone goes by it. */
+  nearer: Mark | null;
 }
 
 interface Asked extends HoldOptions {
@@ -568,7 +570,7 @@ class ViewportEngine {
   }
 
   private anchorTo(node: Element, offset: number, asked: Asked | null, goal = offset, height = node.getBoundingClientRect().height): void {
-    if (this.content) this.anchor = { node, offset, goal, height, asked, bearings: takeBearings(node, this.content) };
+    if (this.content) this.anchor = { node, offset, goal, height, asked, bearings: takeBearings(node, this.content), nearer: null };
     if (!asked) return;
     // They are looking at this now. What they were reading may go: a fold pushes away what was under it.
     this.unwatch?.();
@@ -678,7 +680,15 @@ class ViewportEngine {
       if (!anchor.asked?.fromTop && !returning) {
         if (turned) {
           if (anchor.asked) anchor.offset *= height / this.height;
-          else anchor.offset = reshaped(anchor.offset, anchor.height, tall, this.height, height);
+          else if (anchor.nearer?.node.isConnected) {
+            // Folds are as far apart on a screen half as tall. With the message above five of them brought nearer to the line,
+            // the one being looked at was gone from there.
+            const { node, below, height: was } = anchor.nearer;
+            const now = node.getBoundingClientRect();
+            anchor.offset = reshaped(anchor.offset + below / scale, was / scale, now.height / scale, this.height, height) - (now.top - rect.top) / scale;
+            // Where that leaves the message is right, above the screen too.
+            anchor.height = tall;
+          } else anchor.offset = reshaped(anchor.offset, anchor.height, tall, this.height, height);
           anchor.goal = anchor.offset;
         } else if (!this.held) {
           // The keyboard, or a composer growing: chat apps move the conversation with it, once it has covered what blank room
@@ -950,6 +960,7 @@ class ViewportEngine {
     anchor.offset += found.below;
     anchor.goal += found.below;
     anchor.bearings = takeBearings(found.node, content);
+    anchor.nearer = null;
     return true;
   }
 
@@ -965,12 +976,10 @@ class ViewportEngine {
     if (!anchor?.asked && this.back?.there === undefined) {
       const rect = anchor?.node.getBoundingClientRect();
       const node = changed || !rect || rect.top > line || rect.bottom <= line ? blockAt(content, line) : null;
-      if (node && node !== anchor?.node) {
-        this.anchorTo(node, offsetOf(node, el), null);
-        return;
-      }
-    }
-    if (changed && anchor) anchor.bearings = takeBearings(anchor.node, content);
+      if (node && node !== anchor?.node) this.anchorTo(node, offsetOf(node, el), null);
+      else if (changed && anchor) anchor.bearings = takeBearings(anchor.node, content);
+      if (this.anchor) this.anchor.nearer = nearerThan(this.anchor.node, content, line);
+    } else if (changed && anchor) anchor.bearings = takeBearings(anchor.node, content);
   }
 
   // ---- Reading the reader --------------------------------------------------
