@@ -180,6 +180,8 @@ The emulator's overrides (`ANDROID_SDK_ROOT`, `OMP_PULSE_EMU_AVD`,
   `vite: true` is for a suite that opens single modules of `web/src`.
 - `wait.mjs`: `until()` something is so, and `atRest()` for what has stopped moving.
   Use them instead of a pause of a guessed length.
+- `painted.mjs`: how far a chat was from its newest message in each frame that was
+  painted. A script that measures by itself also sees what nobody was shown.
 - `run.mjs`, `affected.mjs`, `coverage.mjs`: behind `e2e/run.sh`.
 - `browser-pairing.mjs`: `openPairedPage()` pairs a page by seeding the token
   into `localStorage` before the app boots, so the token never enters a URL.
