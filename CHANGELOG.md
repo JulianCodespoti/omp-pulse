@@ -68,6 +68,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A queued message in a chat you came back to has its **Edit**, **Remove** and **Send now** buttons again. Only chats begun since the agent started had them.
 - Updating Pulse while two chats reply no longer makes the open one look finished for a moment.
 - Restarting Pulse on your computer no longer announces the previous reply of a chat as new when it cut that chat's turn off.
+- Windows: a message sent from the phone to a chat open in omp on the computer reaches that chat. It could land in a new copy of the conversation instead.
+- Windows: dictation finds the Python that `omp-pulse asr install` sets up, and `ffmpeg.exe` on `PATH`.
+- Windows: **Open on computer** and **Show on computer** use Tern. They said herdr was not installed, even with Tern open.
+- Windows: a chat you begin on the phone in a project outside your user folder stays in the list. It was filed where no list looks.
+- Windows: the folder picker for a new chat gives folders their usual name (`C:\...`, not `\\?\C:\...`). Some commands can't run in a folder that is named the other way.
+- Windows: a Tern window that Pulse opened no longer keeps Pulse's log file in use, which could stop Pulse from starting again.
 - Plan limits open at once and work while agents are busy. They needed a free agent slot, so with every slot in use they failed, and otherwise took up to 17 seconds. They also show a limit reset you have saved.
 - A chat running in a terminal shows as finished as soon as its reply is written, instead of up to 45 seconds later.
 - The pictures an agent looked at no longer push the reply down as they load.

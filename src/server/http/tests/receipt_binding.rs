@@ -103,7 +103,7 @@ fn session_path_does_not_resolve_a_chrome_side_panel_session() {
     assert!(session_under_root(&config, &chrome).is_none());
     assert_eq!(
         session_under_root(&config, &terminal),
-        Some(fs::canonicalize(&terminal).unwrap())
+        Some(crate::paths::canonicalize_plain(std::path::Path::new(&terminal)).unwrap())
     );
 }
 

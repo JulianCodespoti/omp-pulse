@@ -407,14 +407,12 @@ fn session_under_root(cfg: &Config, raw: &str) -> Option<PathBuf> {
     if raw.is_empty() || !raw.ends_with(".jsonl") {
         return None;
     }
-    let root = cfg
-        .sessions_root
-        .canonicalize()
+    let root = crate::paths::canonicalize_plain(&cfg.sessions_root)
         .unwrap_or_else(|_| cfg.sessions_root.clone());
     let mut probe = PathBuf::from(raw);
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
     loop {
-        if let Ok(mut joined) = probe.canonicalize() {
+        if let Ok(mut joined) = crate::paths::canonicalize_plain(&probe) {
             joined.extend(tail.iter().rev());
             if joined != root && !joined.starts_with(&root) {
                 return None;

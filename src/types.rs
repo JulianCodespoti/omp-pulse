@@ -252,8 +252,9 @@ pub struct Config {
     /// packaged install without them simply reports the feature as unavailable
     /// instead of failing at request time.
     ///
-    /// Defaults live under the state dir (`<state>/asr/venv/bin/python` and
-    /// `<state>/asr/<model>`), which is where `omp-pulse asr install` puts them.
+    /// Defaults live under the state dir (`<state>/asr/venv/bin/python`, or
+    /// `Scripts\python.exe` on Windows, and `<state>/asr/<model>`), which is
+    /// where `omp-pulse asr install` puts them.
     pub asr_python: Option<PathBuf>,
     pub asr_model_dir: Option<PathBuf>,
     /// ONNX intra-op threads. Measured on a 16-core Core Ultra 9: 6 threads
@@ -307,8 +308,19 @@ fn env_path(key: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn first_existing(candidates: &[PathBuf]) -> Option<PathBuf> {
-    candidates.iter().find(|p| p.exists()).cloned()
+/// The sidecar interpreter `omp-pulse asr install` creates under
+/// `<state>/asr/venv`. Windows venvs put it at `Scripts\python.exe`, POSIX
+/// ones at `bin/python`; `install` already branches on that. Looking only for
+/// `bin/python` made a Windows phone report "no python interpreter for
+/// speech-to-text" with the model and venv both installed.
+fn default_asr_python(state_dir: &std::path::Path) -> Option<PathBuf> {
+    let venv = state_dir.join("asr").join("venv");
+    let python = if cfg!(windows) {
+        venv.join("Scripts").join("python.exe")
+    } else {
+        venv.join("bin").join("python")
+    };
+    python.is_file().then_some(python)
 }
 
 /// The newest-looking sherpa-onnx model directory under `<state>/asr`. Matching
@@ -539,7 +551,7 @@ impl Config {
                 .unwrap_or(4096),
             asr_python: env_path("OMP_PULSE_ASR_PYTHON")
                 .or_else(|| file.asr_python.clone())
-                .or_else(|| first_existing(&[paths.state_dir.join("asr/venv/bin/python")])),
+                .or_else(|| default_asr_python(&paths.state_dir)),
             asr_model_dir: env_path("OMP_PULSE_ASR_MODEL_DIR")
                 .or_else(|| file.asr_model_dir.clone())
                 .or_else(|| default_asr_model_dir(&paths.state_dir)),
