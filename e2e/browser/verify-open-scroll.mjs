@@ -64,8 +64,9 @@ for (let i = 1; i <= TURNS; i++) {
     message: { id: `${SID}-ma-${t}`, role: "assistant", content: [{ type: "text", text: `${TITLE} answer ${t}. ${PARAGRAPH.repeat(2)}` }] },
   });
 }
+const FILE = `${SESSIONS}/${DIR}/2026-08-20T12-10-00-000Z_${SID}.jsonl`;
 writeFileSync(
-  `${SESSIONS}/${DIR}/2026-08-20T12-10-00-000Z_${SID}.jsonl`,
+  FILE,
   entries.map((e) => JSON.stringify(e)).join("\n") + "\n",
 );
 const when = new Date(Date.now() - 2 * 60 * 1000);
@@ -95,8 +96,11 @@ try {
   }, TITLE);
   check("the long fixture is listed", clicked);
   await page.waitForFunction(() => window.__painted.length > 0, { timeout: 20000 });
-  // The fixture is in an older format, which omp writes afresh when it starts. Every row of the first page is thrown away then,
-  // and a longer page takes their place: the most that can happen to a chat that has only just opened.
+  // The fixture is in an older format, which omp writes afresh when it starts, as for a tap on the message box. Every row of the
+  // first page is thrown away then, and a longer page takes their place: the most that can happen to a chat that has only just opened.
+  await fetch(`${BASE}/api/prewarm`, {
+    method: "POST", headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" }, body: JSON.stringify({ sessionPath: FILE }),
+  });
   await until("the chat again, from the file as omp has written it", () =>
     page.evaluate((first) => document.querySelectorAll(".chat-scroll [data-entry-id]").length > first, FIRST_PAGE), { timeout: 30_000 });
   // An opening is over after 1.2 s: only then is the page above read without a gesture (LoadEarlier's SETTLE_MS), and the

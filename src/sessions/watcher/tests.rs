@@ -87,6 +87,8 @@ fn a_huge_jump_becomes_a_repaint_not_a_tail() {
     }
     let size = std::fs::metadata(&path).unwrap().len();
     assert_eq!(watcher.offset_for(path.to_str().unwrap()), Some(size));
+    // 9 MB, in memory where the temporary folder is.
+    std::fs::remove_file(&path).unwrap();
 }
 
 #[test]

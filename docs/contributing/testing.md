@@ -28,6 +28,10 @@ The list of steps is `scripts/test/gate.mjs`. Steps run side by side, except tho
 wait for a build. A step whose tests give up after a while (`timed`) is run again by itself
 if it fails beside others, and that is its result.
 
+A run gets a temporary folder of its own (`scripts/test/scratch.mjs`), which goes when it ends, or
+when the next one starts if it was killed. So a test makes its files below `TMPDIR` (`os.tmpdir()`,
+`std::env::temp_dir()`), never at `/tmp/...`: on many computers what is left there is memory.
+
 A step says which files it `uses`, and `--changed` believes it: a step that starts to read
 another file, also at compile time (`include_str!`), needs it in that list.
 

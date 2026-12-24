@@ -270,7 +270,8 @@ function sameTurnWork(a: TurnWork | undefined, b: TurnWork): boolean {
   return true;
 }
 
-export function foldTurnWork(timeline: readonly TimelineItem[], summaries: ReadonlyMap<number, TurnSummary>, live: boolean, pendingAsk?: PendingAsk, previous?: FoldedTurnWork | null): FoldedTurnWork {
+/** @param behind the rows behind a line in place of older steps (`planStepFolds`), which draw nothing */
+export function foldTurnWork(timeline: readonly TimelineItem[], summaries: ReadonlyMap<number, TurnSummary>, live: boolean, pendingAsk?: PendingAsk, previous?: FoldedTurnWork | null, behind?: ReadonlySet<number>): FoldedTurnWork {
   const folded = new Set<number>();
   const workHidden = new Set<number>();
   const steps = new Map<number, TurnWork>();
@@ -376,6 +377,9 @@ export function foldTurnWork(timeline: readonly TimelineItem[], summaries: Reado
       if (stretches.length) splitNext = true;
       return;
     }
+    // Steps in view and the words they came after, when those are behind a line: an older page brought the words, and in one
+    // group with them the steps went behind the line as well, off the screen of whoever was reading them.
+    if (last >= 0 && stretches.length && behind?.has(last) !== behind?.has(index)) splitNext = true;
     last = index;
     if (item.kind === "message") {
       const hasProse = Boolean(item.message.text.trim());

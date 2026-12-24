@@ -500,6 +500,7 @@ pub(super) fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Chi
     };
     if t == "available_commands_update"
         && child.physical.is_some()
+        && child.speaks_for(&child.cwd)
         && v.get("commands").is_some_and(Value::is_array)
     {
         super::catalogue::invalidate_commands(&child.cwd);

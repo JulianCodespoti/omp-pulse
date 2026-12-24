@@ -151,11 +151,12 @@ export function useTranscriptRows(
         foldLive,
         filePendingAsk,
         previousFoldRef.current,
+        stepFolds.hidden,
       );
       previousFoldRef.current = next;
       return next;
     },
-    [timeline, turnSummaries, foldLive, filePendingAsk],
+    [timeline, turnSummaries, foldLive, filePendingAsk, stepFolds.hidden],
   );
   // The newest turn's footer: inline after its last item, unless that turn
   // is still open. A user message after it means the open turn is a new one

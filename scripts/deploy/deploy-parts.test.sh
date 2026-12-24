@@ -154,6 +154,22 @@ deploy || die 'daemon change'
 ran "cargo restart $binaries/omp-pulse-$second"
 [ "$second" != "$first" ] && [ "$(live)" = "$two" ] || die 'the new daemon does not serve the client'
 
+# --daemon leaves the client and the app as they are, whatever the tree has of them.
+write web/src/app.ts waiting
+write mobile/app.java waiting
+write src/lib.rs alone
+alone="$(id daemon)"
+deploy --daemon || die 'daemon alone'
+ran "cargo restart $binaries/omp-pulse-$alone"
+[ "$(live)" = "$two" ] && [ ! -e "$clients/$(id client)" ] || die 'the waiting client went live'
+grep -q 'not put live' "$fixture/out" || die 'did not say that a client waits'
+if deploy --daemon --apk; then die 'the app went along'; fi
+deploy --rollback || die 'rollback of the daemon alone'
+[ "$(live)" = "$two" ] || die 'the rollback lost the client'
+write web/src/app.ts two
+write mobile/app.java mobile/app.java
+write src/lib.rs two
+
 # Back over the daemon, then over the client before it, then no further.
 deploy --rollback || die 'daemon rollback'
 ran "restart $binaries/omp-pulse-$first"

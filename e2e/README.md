@@ -256,6 +256,7 @@ failures.
 | `verify-lazy-recovery.mjs` | browser | failed screen downloads recover through a draft-safe reload; Back and failed storage preserve unsent input | no |
 | `verify-live-agents.mjs` | browser | the Agents tab shows desktop-agent messages and tool activity | no |
 | `verify-markdown.mjs` | browser | the lazily loaded markdown layer and restricted grammar set | no |
+| `verify-looking.mjs` | browser | opening chats starts no agent for them, a project never seen is asked about once, a tap on the message box does start one, and coloured words keep their colour; prints how many agents and how long | scripted |
 | `verify-model-picker.mjs` | browser | `/model` opens a searchable picker fed by a live child | no |
 | `verify-nav-paging.mjs` | browser | history paging and the way back to the live edge | no |
 | `verify-nav.mjs` | browser | the jump control's "latest" gesture lands accurately | no |

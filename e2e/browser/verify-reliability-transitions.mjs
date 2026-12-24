@@ -286,7 +286,7 @@ try {
   browser = await launchBrowser();
   const page = await browser.newPage();
   await openPairedPage(page, web.url, TOKEN, {
-    waitUntil: "networkidle0",
+    waitUntil: "domcontentloaded",
   });
   // Cold start lands on a chat or home; reach the list of chats.
   await showSessionsList(page);
@@ -446,7 +446,7 @@ try {
     {},
     photoSession,
   );
-  await page.reload({ waitUntil: "networkidle0" });
+  await page.reload({ waitUntil: "domcontentloaded" });
   await page.waitForFunction(() =>
     document.body.innerText.includes("Attachment history restored"),
   );
@@ -631,7 +631,7 @@ try {
   try {
     const migrationPage = await migrationContext.newPage();
     await migrationPage.goto(web.url, {
-      waitUntil: "networkidle0",
+      waitUntil: "domcontentloaded",
     });
     const migratedCache = await migrationPage.evaluate(async () => {
       await new Promise((resolve, reject) => {
