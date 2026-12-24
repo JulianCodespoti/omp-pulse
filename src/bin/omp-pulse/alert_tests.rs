@@ -318,6 +318,43 @@ const NOTHING: [&str; 0] = [];
 
 /// An agent that left a dev server running stopped without a word: its turn
 /// never ends, and only the end of a turn was told.
+#[tokio::test]
+async fn an_event_is_let_go_of_once_the_router_has_read_it() {
+    let daemon = Daemon::new();
+    let state = &daemon.state;
+    let (events, router) = broadcast::channel(16);
+    let listen = {
+        let events = events.clone();
+        move || events.subscribe()
+    };
+    let supervisor = omp_pulse::task::spawn(supervise_router(
+        router,
+        listen,
+        broadcast::channel(1).0,
+        Arc::clone(&state.hub),
+        Arc::clone(&daemon.delta),
+        Arc::clone(&state.push),
+        Arc::clone(state),
+    ));
+    // Once the first is read, the router runs and whoever else listens is there.
+    for _ in 0..2 {
+        let stopped = ChildEvent::Stopped {
+            session: String::new(),
+            why: String::new(),
+            source: None,
+        };
+        assert!(events.send(stopped).is_ok());
+        let read = async {
+            while !events.is_empty() {
+                sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let read = tokio::time::timeout(Duration::from_secs(5), read).await;
+        assert!(read.is_ok(), "an event that was read is still kept");
+    }
+    supervisor.abort();
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_agent_that_stops_with_background_work_running_is_told_once() {
     let mut daemon = Daemon::new();
