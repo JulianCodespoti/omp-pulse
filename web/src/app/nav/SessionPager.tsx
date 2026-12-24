@@ -1,5 +1,5 @@
 import { BookmarkIcon, BotIcon, FolderIcon, GitCompareArrowsIcon, HistoryIcon, ListChecksIcon, PencilLineIcon, PuzzleIcon, SquareTerminalIcon, XIcon } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, Suspense } from "react";
 import type { ComponentType, CSSProperties, JSX, KeyboardEvent, ReactNode, RefObject } from "react";
 import type { LucideIcon } from "lucide-react";
 
@@ -51,6 +51,7 @@ const PLUGINS_PAGE: Page = {
 };
 const WITH_PLUGINS: readonly Page[] = [...WORKSPACE, PLUGINS_PAGE];
 // Director has no project of its own: its drawer holds what it has learned.
+const AddRule = lazy(() => import("../director/DirectorPages").then((m) => ({ default: m.AddRule })));
 const directorPage = (page: "RulesPage" | "HistoryPage" | "DraftsPage") =>
   lazy(() => import("../director/DirectorPages").then((m) => ({ default: m[page] })));
 const DIRECTOR: readonly Page[] = [
@@ -384,6 +385,7 @@ const Workspace = memo(function Workspace({ sessionPath, isDirector, screenRef, 
         <h2 data-testid="workspace-title" className="min-w-0 flex-1 truncate text-title font-semibold">
           {title}
         </h2>
+        {isDirector && open && nearPage?.value === "rules" ? <Suspense fallback={null}><AddRule /></Suspense> : null}
         <Button
           aria-label={isDirector ? "Close" : "Close workspace"}
           data-testid="workspace-close"

@@ -133,9 +133,9 @@ export function undoChange(memory: DirectorMemory | undefined, rule: DirectorRul
 }
 
 export const KIND_LABEL: Record<RuleKind, string> = {
-  prompting: "Writing to your agents",
-  you: "Working with you",
-  fact: "Your work",
+  prompting: "Agents",
+  you: "You",
+  fact: "Facts",
 };
 
 /** What a change was, next to the version it replaced. */

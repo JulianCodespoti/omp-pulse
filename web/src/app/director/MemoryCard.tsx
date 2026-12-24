@@ -1,28 +1,45 @@
-import { BookmarkCheckIcon, BookmarkIcon, BookmarkXIcon } from "lucide-react";
-import { useState, type JSX, type ReactNode } from "react";
+import { BookmarkCheckIcon, BookmarkIcon, BookmarkXIcon, CheckIcon, PencilLineIcon, Undo2Icon, XIcon } from "lucide-react";
+import { useState, type JSX } from "react";
 
 import { cn } from "@/lib/utils";
 import { haptic } from "@/platform/haptic";
 import { useDirector } from "./DirectorScope";
 import { dotInkStyle } from "./director-state";
 import type { UiToolPart } from "./DotActionCard";
+import { IconAction } from "./IconAction";
 import { RuleSheet } from "./RuleSheet";
-import { TextAction } from "./TextAction";
 import { undoChange, useDirectorMemory, useMemoryChange, type DirectorRule } from "./knowledge";
 
-/** What an unanswered suggestion offers, the same wherever it is shown. */
-export function SuggestionActions({ rule, onEdit, children }: { rule: DirectorRule; onEdit: () => void; children?: ReactNode }): JSX.Element {
+/**
+ * A rule waiting for a yes, the same wherever it is shown. A tap on it opens
+ * the rest: when it applies, the reader's words behind it and the reason.
+ */
+export function Suggestion({ rule, onEdit }: { rule: DirectorRule; onEdit: () => void }): JSX.Element {
   const { busy, change } = useMemoryChange();
+  const [whole, setWhole] = useState(false);
   const answer = (action: "keep" | "dismiss") => {
     haptic("light");
     void change({ action, id: rule.id, seen: rule.seq });
   };
   return (
-    <div className="flex items-center gap-5">
-      <TextAction tone="accent" data-testid="rule-keep" disabled={busy} onClick={() => answer("keep")}>Remember</TextAction>
-      <TextAction data-testid="rule-edit" disabled={busy} onClick={onEdit}>Edit</TextAction>
-      <TextAction data-testid="rule-dismiss" disabled={busy} onClick={() => answer("dismiss")}>Dismiss</TextAction>
-      {children}
+    <div data-testid="rule-suggestion" className="min-w-0">
+      <button
+        type="button"
+        aria-expanded={whole}
+        onClick={() => setWhole((is) => !is)}
+        className="flex w-full flex-col gap-1 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <span className="break-words text-ui text-foreground">{rule.text}</span>
+        {whole && rule.when ? <span className="break-words text-meta text-tertiary">{rule.when}</span> : null}
+        {whole && rule.quote ? <span className="mt-1 break-words text-meta text-muted-foreground">“{rule.quote}”</span> : null}
+        {whole && rule.why ? <span className="break-words text-meta text-tertiary">{rule.why}</span> : null}
+      </button>
+      <div className="-mr-1.5 mt-1 flex min-h-8 items-center gap-3">
+        <p className="min-w-0 flex-1 truncate text-meta text-tertiary">{whole ? null : rule.when}</p>
+        <IconAction Icon={XIcon} label="Dismiss" data-testid="rule-dismiss" disabled={busy} onClick={() => answer("dismiss")} />
+        <IconAction Icon={PencilLineIcon} label="Edit" data-testid="rule-edit" disabled={busy} onClick={onEdit} />
+        <IconAction Icon={CheckIcon} label="Remember" tone="accent" data-testid="rule-keep" disabled={busy} onClick={() => answer("keep")} />
+      </div>
     </div>
   );
 }
@@ -47,7 +64,7 @@ export function MemoryCard({ part, live }: { part: UiToolPart; live: boolean }):
   const newest = rule !== undefined && rule.seq === Number(said?.[2]);
 
   const [Icon, label] = failed
-    ? [BookmarkXIcon, "Nothing was saved"]
+    ? [BookmarkXIcon, "Not saved"]
     : !rule
       ? [BookmarkIcon, live && !part.output ? "Remembering" : "Rule"]
       : ({
@@ -66,21 +83,20 @@ export function MemoryCard({ part, live }: { part: UiToolPart; live: boolean }):
     >
       <Icon
         aria-hidden
-        className={cn("mt-1.5 size-4 shrink-0", failed ? "text-danger" : "text-tertiary")}
+        className={cn("mt-0.5 size-4 shrink-0", failed ? "text-danger" : "text-tertiary")}
         style={over || failed || !rule ? undefined : dotInkStyle(director?.accent)}
         strokeWidth={1.75}
       />
-      <div className="flex min-w-0 flex-1 flex-col">
-        <div className="flex min-h-7 items-center gap-5">
-          <p className={cn("min-w-0 flex-1 text-[13px]", failed ? "text-danger" : "text-tertiary")}>{label}</p>
-          {rule?.state === "active" ? <TextAction className="text-tertiary" onClick={() => setEditing(true)}>Edit</TextAction> : null}
-          {newest && rule?.state !== "suggested" ? (
-            <TextAction data-testid="rule-undo" className="text-tertiary" disabled={busy} onClick={() => { haptic("light"); void change(undoChange(memory.data, rule)); }}>Undo</TextAction>
-          ) : null}
-        </div>
-        {text ? <p className={cn("break-words text-ui text-foreground", over && "text-tertiary line-through")}>{text}</p> : null}
-        {rule?.when && !over ? <p className="mt-1 break-words text-meta text-tertiary">{rule.when}</p> : null}
-        {rule?.state === "suggested" ? <div className="mt-1.5"><SuggestionActions rule={rule} onEdit={() => setEditing(true)} /></div> : null}
+      <div className="min-w-0 flex-1">
+        {rule?.state === "suggested" ? <Suggestion rule={rule} onEdit={() => setEditing(true)} /> : (
+          <div className="-mr-1.5 flex min-w-0 items-start gap-3">
+            <p className={cn("min-w-0 flex-1 break-words text-ui text-foreground", (over || failed) && "text-tertiary", over && "line-through")}>{text || label}</p>
+            {rule?.state === "active" ? <IconAction Icon={PencilLineIcon} label="Edit" className="-my-1.5" onClick={() => setEditing(true)} /> : null}
+            {newest ? (
+              <IconAction Icon={Undo2Icon} label="Undo" className="-my-1.5" data-testid="rule-undo" disabled={busy} onClick={() => { haptic("light"); void change(undoChange(memory.data, rule)); }} />
+            ) : null}
+          </div>
+        )}
       </div>
       {editing && rule ? <RuleSheet rule={rule} memory={memory.data} onClose={() => setEditing(false)} /> : null}
     </section>

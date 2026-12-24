@@ -1,4 +1,4 @@
-import { ArrowUpIcon, CheckIcon, PencilLineIcon } from "lucide-react";
+import { ArrowUpIcon, BookmarkIcon, CheckIcon, MinusIcon, PencilLineIcon, XIcon, type LucideIcon } from "lucide-react";
 import { useRef, useState, type JSX } from "react";
 
 import { Spinner } from "@/components/ui/spinner";
@@ -8,19 +8,30 @@ import { getDraftNamespace, recoverDraft } from "../composer/use-draft";
 import { showErrorToast, showToast } from "../Notices";
 import { openWorkspace } from "../nav/panels";
 import { useDirector } from "./DirectorScope";
-import { dotButtonStyle } from "./director-state";
+import { dotButtonStyle, dotInkStyle } from "./director-state";
 import type { UiToolPart } from "./DotActionCard";
-import { TextAction } from "./TextAction";
+import { IconAction } from "./IconAction";
 import { refreshDirectorDrafts, useDirectorDrafts, useDirectorMemory, type DraftFate } from "./knowledge";
 
-/** What came of a draft, in the past tense, once it is no longer waiting. */
-export const FATE_LABEL: Record<Exclude<DraftFate, "waiting">, string> = {
-  sent: "Sent as written",
-  reworded: "Sent with changes",
-  other: "You sent something else",
-  redrafted: "Replaced",
-  unused: "Not sent",
+/** What came of a draft once it is no longer waiting. `accent`: it was right as written. */
+const FATE: Record<Exclude<DraftFate, "waiting">, { Icon: LucideIcon; label: string; accent?: true }> = {
+  sent: { Icon: CheckIcon, label: "Sent as written", accent: true },
+  reworded: { Icon: PencilLineIcon, label: "Sent with changes" },
+  other: { Icon: XIcon, label: "You sent something else" },
+  redrafted: { Icon: XIcon, label: "Replaced by a newer draft" },
+  unused: { Icon: MinusIcon, label: "Not sent" },
 };
+
+/** What came of a draft, as a mark. */
+export function FateMark({ fate }: { fate: Exclude<DraftFate, "waiting"> }): JSX.Element {
+  const director = useDirector();
+  const { Icon, label, accent } = FATE[fate];
+  return (
+    <span role="img" aria-label={label} title={label} className="shrink-0 text-tertiary" style={accent ? dotInkStyle(director?.accent) : undefined}>
+      <Icon aria-hidden className="size-4" strokeWidth={accent ? 2.25 : 1.75} />
+    </span>
+  );
+}
 
 /**
  * A message Director wrote for a chat. It is the reader's own message, not sent
@@ -80,18 +91,14 @@ export function DraftCard({ part, live }: { part: UiToolPart; live: boolean }): 
   const gone = state === "sent" || fate === "sent" || fate === "reworded";
   if (!failed && !gone && fate !== "waiting") {
     return (
-      <section data-testid="director-draft" data-fate={fate} aria-label={`Draft for ${title}`} className="my-1 flex min-w-0 justify-end">
+      <section data-testid="director-draft" data-fate={fate} aria-label={`Draft for ${title}. ${FATE[fate].label}`} className="my-1 flex min-w-0 justify-end">
         <button
           type="button"
           aria-expanded={whole}
           onClick={() => setWhole((is) => !is)}
-          className={cn(
-            "flex min-h-8 min-w-0 max-w-[85%] items-baseline gap-1.5 rounded-sm text-left text-[13px] leading-5 text-tertiary outline-none focus-visible:ring-2 focus-visible:ring-ring",
-            whole && "flex-col gap-0.5",
-          )}
+          className="min-h-8 min-w-0 max-w-[85%] rounded-sm text-left text-[13px] leading-5 text-tertiary outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <span className="shrink-0">{FATE_LABEL[fate]}</span>
-          <span data-testid="director-draft-text" className={cn("min-w-0 max-w-full opacity-70", whole ? "whitespace-pre-wrap break-words [overflow-wrap:anywhere]" : "truncate")}>{text}</span>
+          <span data-testid="director-draft-text" className={cn("block", whole ? "whitespace-pre-wrap break-words [overflow-wrap:anywhere]" : "truncate line-through")}>{text}</span>
         </button>
       </section>
     );
@@ -101,7 +108,7 @@ export function DraftCard({ part, live }: { part: UiToolPart; live: boolean }): 
       data-testid="director-draft"
       data-fate={state === "sent" ? "sent" : fate}
       aria-label={`Draft for ${title}`}
-      className="my-3 ml-auto flex w-fit min-w-[min(100%,17rem)] max-w-[85%] flex-col gap-1.5"
+      className="my-3 ml-auto flex w-fit min-w-[min(100%,15rem)] max-w-[85%] flex-col gap-1.5"
     >
       <p
         data-testid="director-draft-text"
@@ -114,39 +121,43 @@ export function DraftCard({ part, live }: { part: UiToolPart; live: boolean }): 
       >
         {text}
       </p>
-      <footer className="flex min-h-8 min-w-0 items-center gap-5 pl-4 text-[13px]">
+      <footer className="flex min-h-8 min-w-0 items-center gap-3 pl-4 text-[13px] text-tertiary">
         {failed ? (
-          <p role="status" className="min-w-0 flex-1 text-danger">This draft could not be shown.</p>
+          <p role="status" className="min-w-0 flex-1 text-danger">Couldn’t show</p>
         ) : (
-          <TextAction data-testid="director-draft-open" aria-label={`Open ${title}`} disabled={!path || !director} className="min-w-0 shrink font-normal disabled:opacity-100" onClick={() => { haptic("light"); if (path) director?.openChat(path); }}>
-            <span className="truncate">{live && !part.output ? `Writing for ${title}` : title}</span>
-          </TextAction>
+          <button
+            type="button"
+            data-testid="director-draft-open"
+            aria-label={`Open ${title}`}
+            disabled={!path || !director}
+            onClick={() => { haptic("light"); if (path) director?.openChat(path); }}
+            className="relative min-h-8 min-w-0 truncate rounded-sm outline-none after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-[''] active:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {title}
+          </button>
         )}
         {followed.length > 0 && !gone ? (
-          <TextAction data-testid="director-draft-rules" className="-ml-2 font-normal text-tertiary" onClick={() => openWorkspace("rules")}>
-            {followed.length} {followed.length === 1 ? "rule" : "rules"}
-          </TextAction>
+          <button
+            type="button"
+            data-testid="director-draft-rules"
+            aria-label={`Follows ${followed.length} ${followed.length === 1 ? "rule" : "rules"}`}
+            onClick={() => openWorkspace("rules")}
+            className="relative flex min-h-8 shrink-0 items-center gap-1 rounded-sm tabular-nums outline-none after:absolute after:-inset-1.5 after:content-[''] active:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <BookmarkIcon aria-hidden className="size-3.5" strokeWidth={1.75} />
+            {followed.length}
+          </button>
         ) : null}
         {gone ? (
-          <p role="status" className="ml-auto flex shrink-0 items-center gap-1 text-tertiary">
-            <CheckIcon aria-hidden className="size-3.5" />
-            {FATE_LABEL[fate === "reworded" ? "reworded" : "sent"]}
-          </p>
+          <span role="status" className="ml-auto flex"><FateMark fate={fate === "reworded" ? "reworded" : "sent"} /></span>
         ) : ready ? (
           <span className="ml-auto flex shrink-0 items-center gap-3">
-            <button
-              type="button"
-              data-testid="director-draft-edit"
-              aria-label="Edit in chat"
-              onClick={edit}
-              className="relative flex size-8 items-center justify-center rounded-full text-muted-foreground outline-none after:absolute after:-inset-1.5 after:content-[''] active:bg-surface-2 focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <PencilLineIcon aria-hidden className="size-4" strokeWidth={1.75} />
-            </button>
+            <IconAction Icon={PencilLineIcon} label="Edit in chat" data-testid="director-draft-edit" onClick={edit} />
             <button
               type="button"
               data-testid="director-draft-send"
               aria-label={`Send to ${title}`}
+              title="Send"
               aria-busy={state === "sending"}
               disabled={state !== "idle"}
               onClick={() => void send()}
@@ -156,7 +167,7 @@ export function DraftCard({ part, live }: { part: UiToolPart; live: boolean }): 
               {state === "sending" ? <Spinner size={14} label={null} /> : <ArrowUpIcon aria-hidden className="size-4" strokeWidth={2.25} />}
             </button>
           </span>
-        ) : null}
+        ) : live && !part.output ? <Spinner size={14} label={null} className="ml-auto" /> : null}
       </footer>
     </section>
   );

@@ -1,19 +1,17 @@
+import { ArrowUpRightIcon, CheckIcon, Trash2Icon, Undo2Icon } from "lucide-react";
 import { useState, type JSX } from "react";
 
 import { haptic } from "@/platform/haptic";
+import { showToast } from "../Notices";
 import { relativeTime } from "../session-format";
 import { Segmented } from "../ui/Segmented";
 import { BottomSheet, SectionLabel } from "../ui/Sheet";
 import { useDirector } from "./DirectorScope";
 import { isDirectorSessionPath } from "./director-state";
-import { TextAction } from "./TextAction";
-import { changeVerb, useMemoryChange, versionBefore, type DirectorMemory, type DirectorRule, type RuleKind } from "./knowledge";
+import { IconAction } from "./IconAction";
+import { KIND_LABEL, useMemoryChange, type DirectorMemory, type DirectorRule, type RuleKind } from "./knowledge";
 
-const KINDS = [
-  { value: "prompting", label: "Agents" },
-  { value: "you", label: "Me" },
-  { value: "fact", label: "Facts" },
-] as const satisfies readonly { value: RuleKind; label: string }[];
+const KINDS = (["prompting", "you", "fact"] as const).map((value) => ({ value, label: KIND_LABEL[value] }));
 
 /** Written on the sheet itself, not in a box on it. At 16px or more, or iOS zooms in on focus. */
 const FIELD = "field-sizing-content block w-full resize-none bg-transparent caret-primary outline-none placeholder:text-tertiary";
@@ -43,7 +41,11 @@ export function RuleSheet({ rule, memory, onClose }: {
   const remove = async () => {
     if (!rule) return;
     haptic("warning");
-    if (await change({ action: rule.state === "suggested" ? "dismiss" : "remove", id: rule.id, seen: rule.seq })) onClose();
+    const gone = await change({ action: rule.state === "suggested" ? "dismiss" : "remove", id: rule.id, seen: rule.seq });
+    if (!gone) return;
+    onClose();
+    // One tap takes it away, so one tap brings it back.
+    showToast("Forgotten", "info", { label: "Undo", onClick: () => void change({ action: "restore", id: gone.id, seen: gone.seq, to: rule.seq }) }, { kind: "undo" });
   };
   const back = async (to: number) => {
     if (!rule) return;
@@ -57,18 +59,23 @@ export function RuleSheet({ rule, memory, onClose }: {
       onOpenChange={(open) => { if (!open) onClose(); }}
       title={rule ? "Rule" : "New rule"}
       testId="rule-sheet"
-      headerActions={inForce && !changed ? undefined : (
-        <TextAction tone="accent" data-testid="rule-save" className="mr-4 text-ui" disabled={busy || !text.trim()} onClick={() => void save()}>
-          {inForce ? "Save" : "Remember"}
-        </TextAction>
-      )}
+      headerActions={
+        <span className="mr-1.5 flex items-center gap-3">
+          {rule && (inForce || rule.state === "suggested") ? (
+            <IconAction Icon={Trash2Icon} label={inForce ? "Forget this rule" : "Don’t remember"} data-testid="rule-remove" disabled={busy} onClick={() => void remove()} />
+          ) : null}
+          {inForce && !changed ? null : (
+            <IconAction Icon={CheckIcon} label={inForce ? "Save" : "Remember"} tone="accent" data-testid="rule-save" disabled={busy || !text.trim()} onClick={() => void save()} />
+          )}
+        </span>
+      }
     >
       <div className="flex flex-col gap-5 pb-6">
         <div className="flex flex-col divide-y divide-hairline">
           <textarea
             data-testid="rule-text"
             aria-label="What Director should do or know"
-            placeholder="What should Director do or know?"
+            placeholder="Always…"
             rows={rule ? 1 : 2}
             className={`${FIELD} pb-3.5 text-title text-foreground`}
             value={text}
@@ -76,43 +83,37 @@ export function RuleSheet({ rule, memory, onClose }: {
             onChange={(event) => setText(event.target.value)}
           />
           <label className="flex flex-col gap-0.5 pt-3.5">
-            <span className="text-meta text-tertiary">When it applies, and when not</span>
-            <textarea data-testid="rule-when" rows={1} className={`${FIELD} text-body text-muted-foreground`} value={when} maxLength={500} placeholder="Always" onChange={(event) => setWhen(event.target.value)} />
+            <span className="text-meta text-tertiary">When</span>
+            <textarea data-testid="rule-when" rows={1} className={`${FIELD} text-body text-muted-foreground`} value={when} maxLength={500} aria-label="When it applies, and when not" placeholder="Any time" onChange={(event) => setWhen(event.target.value)} />
           </label>
         </div>
         <Segmented size="compact" aria-label="What the rule is about" options={KINDS} value={kind} onChange={setKind} />
         {rule?.quote || rule?.why ? (
-          <section className="flex flex-col gap-1.5">
-            <SectionLabel>Why it is here</SectionLabel>
-            {rule.quote ? <p className="text-ui text-muted-foreground">You said “{rule.quote}”</p> : null}
-            {rule.why ? <p className="text-ui text-muted-foreground">{rule.why}</p> : null}
-            {from && !isDirectorSessionPath(from) && director ? (
-              <TextAction className="self-start" onClick={() => { onClose(); director.openChat(from); }}>
-                Open the chat it came from
-              </TextAction>
-            ) : null}
+          <section>
+            <div className="flex min-h-8 items-center justify-between">
+              <SectionLabel className="pb-0">Why</SectionLabel>
+              {from && !isDirectorSessionPath(from) && director ? (
+                <IconAction Icon={ArrowUpRightIcon} className="-mr-1.5" label="Open the chat it came from" onClick={() => { onClose(); director.openChat(from); }} />
+              ) : null}
+            </div>
+            {rule.quote ? <p className="break-words text-ui text-muted-foreground">“{rule.quote}”</p> : null}
+            {rule.why ? <p className="mt-1 break-words text-ui text-tertiary">{rule.why}</p> : null}
           </section>
         ) : null}
         {versions.length > 1 ? (
-          <section data-testid="rule-versions" className="flex flex-col gap-3">
-            <SectionLabel>How it changed</SectionLabel>
-            {versions.map((version, at) => (
-              <div key={version.seq}>
-                <div className="flex min-h-7 items-center gap-5">
-                  <p className="min-w-0 flex-1 text-meta text-tertiary">
-                    {changeVerb(version, versionBefore(memory, version.id, version.seq))} · {relativeTime(version.changed)}
-                  </p>
-                  {at > 0 ? <TextAction className="text-tertiary" disabled={busy} onClick={() => void back(version.seq)}>Go back</TextAction> : null}
+          <section data-testid="rule-versions">
+            <SectionLabel className="pb-0">History</SectionLabel>
+            <div className="divide-y divide-hairline">
+              {versions.map((version, at) => (
+                <div key={version.seq} className="flex items-start gap-3 py-3">
+                  <p className="min-w-0 flex-1 break-words text-ui text-muted-foreground">{version.text}</p>
+                  <span className="pt-0.5 text-meta tabular-nums text-tertiary">{relativeTime(version.changed)}</span>
+                  {at > 0 ? <IconAction Icon={Undo2Icon} label="Go back to this" className="-my-1.5 -mr-1.5" disabled={busy} onClick={() => void back(version.seq)} />
+                    : <span aria-hidden className="-mr-1.5 w-8 shrink-0" />}
                 </div>
-                <p className="break-words text-ui text-muted-foreground">{version.text}</p>
-              </div>
-            ))}
+              ))}
+            </div>
           </section>
-        ) : null}
-        {rule && (inForce || rule.state === "suggested") ? (
-          <TextAction tone="danger" data-testid="rule-remove" disabled={busy} className="self-start" onClick={() => void remove()}>
-            {inForce ? "Forget this rule" : "Don’t remember"}
-          </TextAction>
         ) : null}
       </div>
     </BottomSheet>

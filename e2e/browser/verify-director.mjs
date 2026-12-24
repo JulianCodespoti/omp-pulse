@@ -230,7 +230,7 @@ try {
 
   // A new conversation starts with the rule.
   await page.locator('[data-testid="director-header-pill"]').click();
-  await page.waitForFunction(() => document.querySelector('[data-testid="director-rules-row"]')?.textContent.includes('1 rule'));
+  await page.waitForFunction(() => document.querySelector('[data-testid="director-rules-row"]')?.textContent.includes('Rules1'));
   await page.locator('[data-testid="director-reset-row"]').click();
   await page.locator('[data-testid="director-reset-confirm"]').click();
   await page.waitForSelector('[data-testid="director-empty"]');
@@ -249,13 +249,25 @@ try {
   await page.waitForSelector('[data-testid="director-rules"]');
   await page.waitForFunction((rule) => document.querySelector('[data-testid="rule-row"]')?.textContent.includes(rule), {}, RULE);
   await page.locator('[data-value="drafts"]').click();
-  await page.waitForFunction(() => document.querySelector('[data-testid="director-score"]')?.textContent.includes('1 of 1 sent as first written'));
+  await page.waitForFunction(() => document.querySelector('[data-testid="director-score"]')?.textContent.includes('1/1'));
   await page.locator('[data-value="history"]').click();
   await page.waitForFunction(() => !document.querySelector('[data-testid="workspace-tab-history"]')?.inert);
   await page.locator('[data-testid="memory-undo"]').click();
   await page.waitForFunction(() => document.querySelectorAll('[data-testid="memory-change"]').length === 2);
   await page.locator('[data-value="rules"]').click();
   await page.waitForSelector('[data-testid="director-rules-empty"]');
+
+  // A rule written by hand, forgotten with one tap, and brought back with one.
+  const row = (there) => page.waitForFunction((want) => Boolean(document.querySelector('[data-testid="rule-row"]')) === want, {}, there);
+  await page.locator('[data-testid="rule-add"]').click();
+  await page.locator('[data-testid="rule-text"]').fill('Always name the branch.');
+  await page.locator('[data-testid="rule-save"]').click();
+  await row(true);
+  await page.locator('[data-testid="rule-row"]').click();
+  await page.locator('[data-testid="rule-remove"]').click();
+  await row(false);
+  await page.locator('::-p-text(Undo)').click();
+  await row(true);
 
   // Director sessions must never appear in the regular /api/sessions listing.
   const listRes = await fetch(`${base}/api/sessions`, { headers: { Authorization: `Bearer ${token}` } });

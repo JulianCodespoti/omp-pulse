@@ -38,7 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Director's screens are quieter: what it did is one line per step, and rules, drafts and chats are plain lists instead of boxes with buttons.
+- Director's screens are quieter: icons instead of worded buttons, one line per step, and plain lists instead of boxes. Its replies are shorter too, and no longer explain what you can see.
 - The button beside the microphone is **Send** or **Stop**. While a reply runs and the message box is empty, it stops the reply. Once you type, it sends, and **Stop** moves above the box. After a message goes out it rests for a moment, so tapping twice does not stop the reply.
 - Director reads everything you asked in a chat and how each turn ended. It used to see the last few steps and shortened requests, and wrote long briefs where a sentence would do.
 - For contributors: `scripts/ci.sh --quick` runs the tests that say the most about an edit, browser suites included, in about 25 seconds, and `scripts/ci.sh --changed` every check that it can reach. Browser suites and unit tests run as many at a time as the machine has room for, and build what they need themselves.

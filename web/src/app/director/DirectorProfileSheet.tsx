@@ -49,7 +49,7 @@ export function DirectorProfileSheet({
       await director.resetSession();
       setConfirmReset(false);
       onOpenChange(false);
-      showToast("Started a fresh Director conversation", "success");
+      showToast("Started fresh", "success");
     } catch (error) {
       showErrorToast(error instanceof Error ? error.message : "Could not reset Director.");
     } finally {
@@ -69,7 +69,6 @@ export function DirectorProfileSheet({
           <div className="flex flex-col items-center gap-2.5 pt-1 text-center">
             <DotOrb size="lg" accent={accent} working={working} />
             <div>
-              <div className="text-title font-semibold text-foreground">Director</div>
               <div className="text-meta text-muted-foreground">
                 {fleetSubtitle(fleet, working)}
               </div>
@@ -77,7 +76,6 @@ export function DirectorProfileSheet({
           </div>
 
           <section aria-label="Accent colour" className="flex flex-col gap-2">
-            <h3 className="px-1 text-meta text-tertiary">Colour</h3>
             <div
               data-testid="director-accent-picker"
               className="flex items-center justify-between gap-2 px-1 py-1"
@@ -113,11 +111,13 @@ export function DirectorProfileSheet({
           <RowGroup>
             <Row
               leading={<BookmarkIcon className="size-5 text-muted-foreground" />}
-              title="What Director knows"
-              subtitle={[
-                `${inForce} ${inForce === 1 ? "rule" : "rules"}`,
-                suggested > 0 ? `${suggested} to answer` : "",
-              ].filter(Boolean).join(" · ")}
+              title="Rules"
+              trailing={
+                <span className="flex items-center gap-2 text-ui tabular-nums text-tertiary">
+                  {suggested > 0 ? <span role="img" aria-label={`${suggested} suggested`} className="size-2 rounded-full bg-warning" /> : null}
+                  {inForce}
+                </span>
+              }
               data-testid="director-rules-row"
               onClick={() => {
                 onOpenChange(false);
@@ -126,8 +126,8 @@ export function DirectorProfileSheet({
             />
             <Row
               leading={<SparklesIcon className="size-5 text-muted-foreground" />}
-              title="Model & thinking"
-              subtitle={modelLabel || "Choose a model"}
+              title="Model"
+              trailing={modelLabel ? <span className="min-w-0 truncate text-ui text-tertiary">{modelLabel}</span> : undefined}
               data-testid="director-model-row"
               onClick={() => {
                 onOpenChange(false);
@@ -136,26 +136,20 @@ export function DirectorProfileSheet({
             />
             <Row
               leading={<RotateCcwIcon className="size-5 text-muted-foreground" />}
-              title="Start fresh conversation"
-              subtitle="Archives the current Director thread and starts clean"
+              title="Start fresh"
               data-testid="director-reset-row"
               onClick={() => setConfirmReset(true)}
             />
           </RowGroup>
 
-          <p className="px-1 text-meta leading-relaxed text-tertiary">
-            Director can read and search all of your chats, write your next message, send or steer
-            on your behalf, start new chats, stop busy runs, answer pending questions, and inspect
-            git changes. It learns from what you tell it to remember and from the rules you agree to.
-          </p>
         </div>
       </BottomSheet>
 
       <ConfirmSheet
         open={confirmReset}
         onOpenChange={setConfirmReset}
-        title="Start fresh Director conversation?"
-        description="Your existing Director history stays saved on disk, and Director begins a clean thread while keeping access to all your chats."
+        title="Start fresh?"
+        description="Director keeps its rules. This conversation stays in your files."
         confirmLabel={resetting ? "Starting…" : "Start fresh"}
         tone="primary"
         confirmTestId="director-reset-confirm"

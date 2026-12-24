@@ -85,16 +85,17 @@ Director learns in two ways, and both hold in every later conversation:
 
 - Tell it to remember something. It is a rule at once.
 - Correct it. When the correction would help next time too, it suggests a rule.
-  A suggestion changes nothing until you tap **Remember** or say yes.
+  A suggestion changes nothing until you tap its tick or say yes.
 
-Swipe left in Director, or tap its name and then **What Director knows**:
+Swipe left in Director, or tap its name and then **Rules**:
 
 - **Rules** has the suggestions waiting for you and the rules in force. Tap one
-  to see what you said that led to it and how it changed, to edit it, or to drop
-  it.
+  to see what you said that led to it, when it applies and how it changed, to
+  edit it, or to drop it.
 - **History** lists every change. Each can be undone.
-- **Drafts** shows what became of each message Director wrote, and how many were
-  sent as first written. It is counted from the chats themselves.
+- **Drafts** shows what became of each message Director wrote. **4/5 first try**
+  means that you sent four of five as first written, counted from the chats
+  themselves.
 
 A rule can only come from your own words. Director has to quote you, and the
 daemon looks for the quotation in what you wrote. Text from an agent, a file or

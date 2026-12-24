@@ -112,11 +112,11 @@ function describeDirectorTool(part: UiToolPart): ActionMeta {
       const count = matches ? matches.length : null;
       return {
         Icon: LayersIcon,
-        runningLabel: "Checking chats",
-        doneLabel: count !== null ? `Checked ${count} ${count === 1 ? "chat" : "chats"}` : "Checked chats",
+        runningLabel: "Chats",
+        doneLabel: count !== null ? `${count} ${count === 1 ? "chat" : "chats"}` : "Chats",
         targetTitle: "",
         sessionPath: null,
-        preview: asString(args.query) ? `Filter: "${asString(args.query)}"` : "",
+        preview: asString(args.query) ? `“${asString(args.query)}”` : "",
         delivery: null,
       };
     }
@@ -126,13 +126,11 @@ function describeDirectorTool(part: UiToolPart): ActionMeta {
       const count = matches ? matches.length : null;
       return {
         Icon: SearchIcon,
-        runningLabel: q ? `Searching "${q}"` : "Searching chats",
+        runningLabel: q ? `“${q}”` : "Chats",
         doneLabel:
           count !== null
-            ? `Found ${count} ${count === 1 ? "match" : "matches"}${q ? ` for "${q}"` : ""}`
-            : q
-              ? `Searched "${q}"`
-              : "Searched chats",
+            ? `${q ? `“${q}” · ` : ""}${count}`
+            : q ? `“${q}”` : "Chats",
         targetTitle: "",
         sessionPath: null,
         preview: "",
@@ -186,14 +184,14 @@ function describeDirectorTool(part: UiToolPart): ActionMeta {
         doneLabel: "Read file in",
         targetTitle: title || "chat",
         sessionPath,
-        preview: asString(args.path) || (asString(args.search) ? `Search: ${asString(args.search)}` : ""),
+        preview: asString(args.path) || (asString(args.search) ? `“${asString(args.search)}”` : ""),
         delivery: null,
       };
     case "pulse_run_command":
       return {
         Icon: TerminalIcon,
-        runningLabel: "Running command in",
-        doneLabel: "Ran command in",
+        runningLabel: "Running in",
+        doneLabel: "Ran in",
         targetTitle: title || "chat",
         sessionPath,
         preview: asString(args.command),
@@ -239,6 +237,8 @@ export const DotActionCard = memo(function DotActionCard({
   return <ActivityCard part={part} live={live} />;
 });
 
+const LOOKS: ReadonlySet<string> = new Set(["pulse_read_chat", "pulse_check_changes", "pulse_read_file"]);
+
 function ActivityCard({ part, live }: { part: UiToolPart; live: boolean }): JSX.Element {
   const director = useDirector();
   const [expanded, setExpanded] = useState(false);
@@ -248,6 +248,10 @@ function ActivityCard({ part, live }: { part: UiToolPart; live: boolean }): JSX.
   const failed = part.state === "error";
   const Icon = failed ? TriangleAlertIcon : meta.Icon;
   const hasDetails = Boolean(part.output && part.output.trim());
+  const verb = running ? meta.runningLabel : meta.doneLabel;
+  // Looking changes nothing: the picture and what was looked at say it. What
+  // Director did to a chat keeps its word.
+  const quiet = LOOKS.has(part.name) && meta.targetTitle !== "";
 
   return (
     <div data-testid="dot-action-card" data-tool={part.name} data-status={running ? "running" : failed ? "error" : "done"} className="flex min-w-0 flex-col">
@@ -263,7 +267,7 @@ function ActivityCard({ part, live }: { part: UiToolPart; live: boolean }): JSX.
             {running ? <Spinner size={14} label={null} /> : <Icon className="size-3.5" />}
           </span>
           <span className="min-w-0 truncate">
-            {running ? meta.runningLabel : meta.doneLabel}
+            {quiet ? <span className="sr-only">{verb} </span> : verb}
             {meta.targetTitle ? <span className="text-foreground/90"> {meta.targetTitle}</span> : null}
             {meta.delivery ? <span className="text-tertiary"> · {meta.delivery}</span> : null}
           </span>

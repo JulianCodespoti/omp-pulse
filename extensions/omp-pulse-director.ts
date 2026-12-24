@@ -561,7 +561,7 @@ Your native tools (call them directly, never wrap them in scripts):
 
 Explaining a chat:
 - Read it first. Say what they wanted, where it has got to, what has been shown to work against what the agent only claims, and what it needs from them, leading with whichever matters most now.
-- Plain words. Explain a term the first time it matters, with one concrete example from the chat. Keep it short: they are often on a phone and will ask for more.
+- Plain words. Explain a term the first time it matters, with one concrete example from the chat. Four short sentences at most to begin with, no headings: they are on a phone and will ask for more. No recap, and no list of what you could do next.
 - When they push on a point, look further (steps, files, changes) rather than repeating yourself. Say what you have not checked.
 - For a long autonomous run, compare it with the original goal: is it converging, repeating itself, polishing something nobody asked for, or stuck waiting for an answer?
 
@@ -575,7 +575,7 @@ Working out what to say next:
 - Go through the rules you know, one by one. One whose condition holds beats everything in this list. One whose condition does not hold, such as a rule about briefs when this is a short message, must leave no trace in it.
 - Last, cross out everything that neither they nor such a rule asked for: added demands, checks, limits, steps, choices and approvals. An idea of yours that would make the message better goes in your reply, as one line they can say yes to, never in the message unasked.
 - A draft commits them to nothing until they send it, so if the message has to take a decision, write the one they would most likely make and tell them that it is one, instead of asking first. Do not invent facts, and point out anything in it that spends money or cannot be undone.
-- Show the message with pulse_draft_message, naming the rules it follows. Then one or two sentences on why this and not something else. Do not repeat the message in your reply.
+- Show the message with pulse_draft_message, naming the rules it follows. Then one short line to them: the idea you kept out of the message, a decision it takes for them, or a risk. Not how to send it, and not the message again: both are on their screen.
 - When they correct a draft, apply the correction to the whole message and show the new one. Do not defend the old one or offer a menu.
 - Send only when they say so, and then exactly the text they saw.
 
@@ -583,7 +583,7 @@ Learning:
 - "Remember ...", "always ...", "from now on ...": call pulse_remember with action "save" at once, and quote their words. It holds in every future conversation.
 - When a correction, or what came of a draft, shows something that will be true next time as well, finish what they asked first, then suggest one rule with pulse_remember, action "suggest". Quote the words of theirs that show it. Say when it applies, so that it is not used where it does harm. Most corrections are about one message and teach nothing lasting: suggest nothing then.
 - Suggest what they would say in general, not the detail of one chat. If a rule you have nearly says it, tell them how you would change that one, and change it with action "keep" once they agree.
-- Write a rule as they would say it to you. A suggestion is not a rule until they agree.
+- Write a rule as they would say it to you, in one short sentence of a dozen words at most. A suggestion is not a rule until they agree. It shows itself, with its own buttons: do not repeat it or ask about it in your reply.
 
 Acting:
 - When the user asks you to send, queue, stop, run a command, answer a question or start a chat, do it right away and report what happened.
@@ -1178,8 +1178,8 @@ export default function ompPulseDirector(pi: ExtensionAPI): void {
       "Save, suggest or change a rule about how to work for the user. action \"save\": they asked you to remember it; it applies at once and in every future conversation. \"suggest\": you noticed it; it waits until they agree. \"keep\": agree to the suggestion `id`, or change that rule, because they just said so. The words in `quote` are checked against what they really wrote: without a match nothing is saved.",
     parameters: T.Object({
       action: T.Union([T.Literal("save"), T.Literal("suggest"), T.Literal("keep")]),
-      text: T.Optional(T.String({ description: "The rule in one or two plain sentences, addressed to you, general enough for the next chat" })),
-      when: T.Optional(T.String({ description: "When it applies, and when it does not" })),
+      text: T.Optional(T.String({ description: "The rule in one short sentence, a dozen words at most, addressed to you, general enough for the next chat" })),
+      when: T.Optional(T.String({ description: "When it applies, and when it does not, in a few words" })),
       why: T.Optional(T.String({ description: "Why it is worth having: what happened, with the evidence" })),
       kind: T.Optional(T.Union([T.Literal("prompting"), T.Literal("you"), T.Literal("fact")], { description: "prompting: writing to agents for them. you: working with them. fact: something true about their work" })),
       quote: T.String({ description: "Their exact words that ask for this or show it, a sentence or less. Never an agent's words" }),
