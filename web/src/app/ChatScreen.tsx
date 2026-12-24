@@ -71,6 +71,7 @@ import { openNewSession, openSwitcher, openWorkspace } from "./nav/panels";
 import { SessionPager } from "./nav/SessionPager";
 import { InNoticeSlot, showToast } from "./Notices";
 import { useMessageActions } from "./parts/MessageActions";
+import { PictureSet } from "./parts/PictureSet";
 import { TranscriptActionsContext, type TranscriptActions } from "./parts/TurnNotices";
 import { projectLabel } from "./session-format";
 import { useStoreValue } from "./store-hooks";
@@ -367,6 +368,7 @@ export const ChatScreen = memo(function ChatScreen({
                 plainRows={plainRows}
                 hasEarlier={historyCursor !== null}
               >
+                <PictureSet>
                 <TranscriptContent
                   sessionPath={sessionPath}
                   // The transcript is the app's output surface: without a live region a
@@ -436,6 +438,7 @@ export const ChatScreen = memo(function ChatScreen({
                     sentId={tailEchoId}
                   />
                 </TranscriptContent>
+                </PictureSet>
               </OpeningPosition>
               <StreamFollow store={store} />
               <ReaderAway onChange={setReaderAway} />

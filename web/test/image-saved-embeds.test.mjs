@@ -12,7 +12,7 @@ const code=await bundleDomFixture(`
  let r;
  const render=(src,session,width)=>r.render(h(SessionResources,{sessionPath:session},h(ImagePart,{src,width,alt:'Select Exercise mockup',mimeType:''})));
  window.fixture={act,render,mount:(src,session,width)=>{r=createRoot(document.getElementById('root'));render(src,session,width);return r}};
-`,[{name:'viewer-shell',resolveId:(id,importer)=>importer?.endsWith('/ImagePart.tsx')&&id==='@/app/parts/ImageViewer'?'\0viewer':null,
+`,[{name:'viewer-shell',resolveId:(id,importer)=>importer?.endsWith('/PictureSet.tsx')&&id==='./ImageViewer'?'\0viewer':null,
  load:id=>id==='\0viewer'?`import {createElement as h} from ${JSON.stringify(require.resolve('react'))};export const ImageViewer=({src,open})=>open?h('div',{'data-testid':'viewer','data-src':src}):null;`:null}]);
 const REL='ui-audit-captures/design-concepts/inapp/exercise-picker-cards/screen-dark.png';
 const REMOTE='https://images.example.com/a/b.png?size=2';

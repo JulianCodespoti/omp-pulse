@@ -329,7 +329,8 @@ export function recipeApi(page, env, net) {
       }
       await page.evaluate(async () => {
         await document.fonts.ready;
-        await Promise.all([...document.images].filter((i) => !i.complete).map((i) => new Promise((r) => { i.onload = i.onerror = r; })));
+        // One in no box (behind a "+3") is lazy, and loads when it gets one.
+        await Promise.all([...document.images].filter((i) => !i.complete && i.getClientRects().length > 0).map((i) => new Promise((r) => { i.onload = i.onerror = r; })));
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       });
       if (quiet) return null;

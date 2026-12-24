@@ -55,6 +55,13 @@ public final class LocalModeBridge {
     private static final int REQUEST_STORAGE = 0x4C01;
     private static final int REQUEST_NOTIFICATIONS = 0x4C02;
 
+    /** What each computer's page last said its reader has seen; see {@link #keepSeen}. */
+    private static final String SEEN_PREFS = "omp_pulse_seen_chats";
+    private static final int MAX_SEEN_CHARS = 64 * 1024;
+    // Of the process, not of the activity: a switch of computer restarts the activity.
+    private static final OtherChats OTHER_CHATS =
+            new OtherChats(OtherChats::fetch, android.os.SystemClock::elapsedRealtime);
+
     private final OmpShellActivity activity;
     private ProviderLoopback providerLoopback;
     private final ComputerProbe computerProbe = new ComputerProbe(
@@ -162,6 +169,17 @@ public final class LocalModeBridge {
      */
     @JavascriptInterface
     public String useComputer(String url) {
+        return switchTo(url, null);
+    }
+
+    /** As {@link #useComputer}, onto one of that computer's chats: a row of the one list. */
+    @JavascriptInterface
+    public String openChatOn(String url, String sessionPath) {
+        if (sessionPath == null || sessionPath.isEmpty()) return "{\"ok\":false,\"error\":\"That chat isn't there any more.\"}";
+        return switchTo(url, "#s=" + Uri.encode(sessionPath));
+    }
+
+    private String switchTo(String url, String hash) {
         if (!trusted()) return "{}";
         try {
             if (url == null || !NativeConfig.computers(activity).contains(url)) {
@@ -171,10 +189,10 @@ public final class LocalModeBridge {
             LocalRuntime.get(activity).setMode(LocalRuntime.Mode.LAPTOP);
             NotifyService.stop(activity);
             LocalPulseService.stop(activity);
-            activity.runOnUiThread(activity::restartForMode);
+            activity.runOnUiThread(() -> activity.restartForMode(hash));
             return new JSONObject().put("ok", true).toString();
         } catch (Exception e) {
-            Log.w(TAG, "useComputer failed", e);
+            Log.w(TAG, "switchTo failed", e);
             return "{\"ok\":false,\"error\":\"Couldn't switch to that computer.\"}";
         }
     }
@@ -208,6 +226,58 @@ public final class LocalModeBridge {
         }
     }
 
+    /**
+     * The newest chats of the paired computers this page is not from, for the one chat list:
+     * JSON {revision, computers: [{url, state, chats, awaiting, seen}]}, where the last three are
+     * JSON texts of that computer or null, and state is what {@link OtherChats} calls it. Returns
+     * "" when {@code known} is still the revision. Asking starts a background read when the last
+     * one is old enough; it never blocks on the network, and a page that stops asking stops it.
+     * No credential is part of the answer.
+     */
+    @JavascriptInterface
+    public String otherChats(String known) {
+        if (!trusted()) return "";
+        try {
+            String here = NativeConfig.originOf(activity.trackedPageUrl());
+            java.util.List<OtherChats.Computer> others = new java.util.ArrayList<>();
+            for (String url : NativeConfig.computers(activity)) {
+                String origin = NativeConfig.originOf(url);
+                if (origin == null || origin.equals(here) || !canonicalComputerUrl(url)) continue;
+                String token = com.omppulse.app.TokenStore.getTokenForOrigin(activity, origin);
+                if (token != null && !token.isEmpty()) others.add(new OtherChats.Computer(url, origin, token));
+            }
+            String revision = String.valueOf(OTHER_CHATS.refresh(others));
+            if (revision.equals(known)) return "";
+            SharedPreferences seen = activity.getSharedPreferences(SEEN_PREFS, Context.MODE_PRIVATE);
+            org.json.JSONArray computers = new org.json.JSONArray();
+            for (OtherChats.Answer answer : OTHER_CHATS.answers()) {
+                computers.put(new JSONObject()
+                        .put("url", answer.url)
+                        .put("state", answer.state)
+                        .put("chats", orNull(answer.chats))
+                        .put("awaiting", orNull(answer.awaiting))
+                        .put("seen", orNull(seen.getString(NativeConfig.originOf(answer.url), null))));
+            }
+            return new JSONObject().put("revision", revision).put("computers", computers).toString();
+        } catch (Exception e) {
+            Log.w(TAG, "otherChats failed", e);
+            return "";
+        }
+    }
+
+    /**
+     * What the reader has seen of this page's chats (JSON of session path to marker), so that the
+     * list on another computer can show which of them have something new. The page keeps its
+     * markers in its own origin's storage, where no other computer's page can read them.
+     */
+    @JavascriptInterface
+    public void keepSeen(String markers) {
+        if (!trusted() || markers == null || markers.length() > MAX_SEEN_CHARS) return;
+        String here = NativeConfig.originOf(activity.trackedPageUrl());
+        if (here == null) return;
+        activity.getSharedPreferences(SEEN_PREFS, Context.MODE_PRIVATE).edit().putString(here, markers).apply();
+    }
+
     /** A saved address is contacted only in the exact form {@link NativeConfig#normalizeLaptopUrl} produces. */
     private static boolean canonicalComputerUrl(String url) {
         try {
@@ -226,6 +296,9 @@ public final class LocalModeBridge {
     public void forgetComputer(String url) {
         if (!trusted() || url == null) return;
         boolean activeChanged = NativeConfig.forgetComputer(activity, url);
+        String origin = NativeConfig.originOf(url);
+        OTHER_CHATS.forget(origin);
+        activity.getSharedPreferences(SEEN_PREFS, Context.MODE_PRIVATE).edit().remove(origin).apply();
         LocalRuntime runtime = LocalRuntime.get(activity);
         if (!activeChanged || runtime.mode() != LocalRuntime.Mode.LAPTOP) return;
         NotifyService.stop(activity);

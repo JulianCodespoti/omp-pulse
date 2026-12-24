@@ -1063,6 +1063,35 @@ export const RECIPES = [
     run: async (ui) => { await openDrawer(ui); await ui.text("4 of 7"); await ui.text("Uploads are 3× faster. All tests pass."); }
   },
   {
+    id: "sessions-two-computers", group: "Sessions", title: "One list for all computers", note: "the chats of another computer stand among these and say where they are; a third computer is off",
+    setup: (env) => {
+      const at = (minutes) => now - minutes * 60_000;
+      const idle = { sessionState: undefined, live: false, snippet: null, status: "idle", running: false, revision: "2" };
+      const working = (title, minutes, activity) => ({ title, status: "streaming", streaming: true, running: true, activeAt: at(0), now: { state: "tool", tool: "bash", label: "npm test", since: at(1), turnStartedAt: at(minutes), tools: 14, ...activity } });
+      const said = (title, minutes, gist) => ({ title, activeAt: at(minutes), snippet: { role: "assistant", text: gist, gist } });
+      const place = (rows, from) => env.listing.slice(0, rows.length).map((row, i) => ({ ...row, ...idle, path: `${from}/${i}.jsonl`, ...rows[i] }));
+      const here = place([
+        working("Fix flaky checkout tests", 12, { todo: { text: "Running checkout tests", at: 4, total: 7 } }),
+        said("Speed up image uploads", 6, "Uploads are 3× faster. All tests pass."), { title: "Weekly report script", activeAt: at(95) }, { title: "Clean up old feature flags", activeAt: at(320) },
+      ], "/here");
+      const there = place([
+        { title: "Installer for the desktop app", activeAt: at(3), pendingAsk: { question: "Sign it with the test certificate?", options: ["Yes", "No"] } },
+        working("Port the printer driver", 41, { step: "Comparing the two spoolers" }),
+        said("Nightly build is slow", 22, "The build is down from 19 to 7 minutes."), { title: "Registry clean-up", activeAt: at(150) },
+      ], "C:/there");
+      const url = (name) => `https://${name}.example-tailnet.ts.net/app/`;
+      return {
+        ompLocal: { ...PHONE({ mode: "laptop", computers: [url("studio"), url("desk-pc"), url("attic")] }), otherChats: [
+          { url: url("desk-pc"), state: "online", sessions: there, awaiting: [there[0].path], seen: Object.fromEntries(there.map(({ path }, i) => [path, i === 2 ? "r:1" : "r:2"])) },
+          { url: url("attic"), state: "offline", sessions: [] },
+        ] },
+        stubs: [{ method: "GET", path: "/api/awaiting", body: { ok: true, sessions: [] } }, { method: "GET", path: "/api/sessions", body: { sessions: here, projects: [] } }],
+        storage: { "omp-appearance": JSON.stringify({ sessionTime: "relative" }), ...Object.fromEntries(here.map(({ path }, i) => [`omp-seen:${path}`, i === 1 ? "r:1" : "r:2"])) },
+      };
+    },
+    run: async (ui) => { await openDrawer(ui); await ui.text("Comparing the two spoolers"); await ui.text("attic is offline"); }
+  },
+  {
     id: "sessions-over-chat", group: "Sessions", title: "NovaSidebar over busy chat", note: "verifies background blur and smoked glass legibility over dense transcript content",
     setup: (env) => ({ hash: env.chatHash("Capture: very long reply"), stubs: [env.listingStub((r) => r.title?.includes(MAIN) ? { sessionState: undefined, status: "streaming", streaming: true, running: true } : null)] }),
     run: async (ui) => {
@@ -1711,6 +1740,24 @@ export const RECIPES = [
     id: "chat-image-viewer", group: "Conversation", title: "Image viewer",
     setup: (env) => ({ hash: env.chatHash("Capture: image reply") }),
     run: async (ui) => { await ui.chat(); await ui.click("button[aria-label^='Open image']"); await ui.el("[data-testid='image-viewer-stage']"); }
+  },
+  {
+    id: "chat-pictures", group: "Conversation", title: "Pictures an agent looked at", note: "three to a row, a desktop's screen whole, the rest behind +N",
+    setup: (env) => ({ hash: env.chatHash("Capture: pictures of the work") }),
+    run: async (ui) => { await ui.chat(); await ui.text("+3"); await ui.page.waitForFunction(() => document.querySelectorAll("[data-testid='run-photo']:not([hidden]) [data-testid='image-open'] img").length >= 5); }
+  },
+  {
+    id: "chat-pictures-viewer", group: "Conversation", title: "Between two pictures", note: "a sideways drag in the viewer, half way to the next",
+    setup: (env) => ({ hash: env.chatHash("Capture: pictures of the work") }),
+    run: async (ui) => {
+      await ui.chat(); await ui.text("+3");
+      await ui.page.waitForFunction(() => document.querySelectorAll("[data-testid='run-photo']:not([hidden]) [data-testid='image-open'] img").length >= 5);
+      await ui.page.$$eval("[data-testid='run-photo']:not([hidden]) [data-testid='image-open']", (all) => all.at(-4).click());
+      await ui.text("2 of 8");
+      await ui.page.waitForFunction(() => document.querySelectorAll("[data-testid='image-viewer-stage'] img").length === 3);
+      const { width, height } = ui.page.viewport();
+      await ui.page.mouse.move(width * 0.75, height / 2); await ui.page.mouse.down(); await ui.page.mouse.move(width * 0.3, height / 2, { steps: 4 });
+    }
   },
   {
     id: "chat-image", group: "Conversation", title: "Images: placeholder and inline", note: "base64 source blocks are not shipped to the phone; top-level data is",

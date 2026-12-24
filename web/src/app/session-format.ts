@@ -429,8 +429,18 @@ function parseSeenMarker(marker: string): { revision: string; entries: string[] 
   return { revision: marker.slice(0, split), entries };
 }
 
-export function hasUnread(session: OmpSessionSummary): boolean {
-  const seen = getSeenMarker(session.path);
+/** The markers of these chats, for a list that cannot read this page's storage (nav/other-chats.ts). */
+export function seenMarkers(sessions: readonly OmpSessionSummary[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const { path } of sessions) {
+    const marker = getSeenMarker(path);
+    if (marker !== null) out[path] = marker;
+  }
+  return out;
+}
+
+/** `seen`: the marker, for a chat of another computer: its page keeps them in a storage of its own. */
+export function hasUnread(session: OmpSessionSummary, seen: string | null = getSeenMarker(session.path)): boolean {
   if (seen == null || !seen.startsWith("r:")) return false;
   if (typeof session.revision !== "string" || session.revision === "") return false;
   const { revision, entries } = parseSeenMarker(seen);

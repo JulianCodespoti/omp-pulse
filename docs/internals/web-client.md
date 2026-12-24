@@ -242,6 +242,34 @@ When no chats are visible, the drawer shows "No chats yet", keeps its single
 bottom New chat action and omits See all. Loading and errors keep the full-list
 route available.
 
+## One list for all computers
+
+In the Android app the drawer also holds the chats of the other computers the phone is
+paired with, in the same sections and by the same times, each with the name of its
+computer. A tap makes the app start again on that computer with the chat open
+(`openChatOn`). A page can ask only the computer that served it, so the app asks the
+others (`bridge/OtherChats.java`, [phone-mode.md](phone-mode.md#other-computers-chats));
+`web/src/app/nav/other-chats.ts` reads what it brought and merges it.
+
+- **A path is a chat of this computer.** Two computers can have a chat at the same path, so
+  a row of another one is known by its object (`elsewhere`), never by its path: it is not
+  the open chat, not pinned, and has no actions menu.
+- **Unread needs the other page's markers.** They are in that origin's storage. Each page
+  hands the app those of its newest 50 chats (`keepSeen`), and the app passes them on
+  with the chats.
+- **A list that goes on ends somewhere.** While this computer has more chats to load,
+  another one's chats older than the last loaded row wait: the next page would go above
+  them. One that works or waits for an answer shows at any age.
+- **What it does not hold:** more than the newest 50 chats of another computer, their
+  messages (search looks at their titles), and their projects.
+- **It costs one small question as the app starts or comes back,** and one about every five
+  seconds while the drawer is open. A computer that is off, or refuses the phone, takes its rows with it,
+  and the computer row says so.
+- **A phone app from before this** has no `otherChats`. The list is then this computer's
+  alone, as in a browser.
+
+`verify-one-list.mjs` runs two daemons and goes from one to the other and back.
+
 
 ## Session status: live and running are orthogonal
 
@@ -711,6 +739,20 @@ not cached. No size travels with a picture, so the first time it holds a 4:3 til
 glides to its own height once it has loaded, usually before it is on the screen.
 `image-sizes.ts` remembers the size of the last 500: from then on tile and picture have
 the final box from the first frame, and nothing under them moves.
+
+**The pictures of a run** stand under its head in a grid of three, each in a box of 144 px
+whatever its shape: a phone's screen fills it from its top, a wide one shows whole. Six fit,
+and past that five and a "+N" box. A strip's height is known before any picture loads.
+
+**One viewer per chat.** `PictureSet` holds the viewer for every `ImagePart` inside it, and a
+sideways swipe (or an arrow key) goes to the next picture of the same turn, also to those
+behind "+N": they stand in the page as `hidden` rows, and load as the reader comes near. A
+picture goes by its `src`, not by its row, so one that the reply shows again counts once, and
+the viewer stays open when its row gets a new key. A picture from a live event is a `data:`
+URI and the saved one a `blob:sha256:`: those are two, and the viewer closes between them. An
+`ImagePart` outside a set (a file, a plugin) is a set of one. The viewer takes `touchmove` for
+itself: with `touch-action: none` alone, Chromium took a flick that closed it for a scroll
+still running, and spent the next tap on stopping that.
 
 ## Files an agent made
 
@@ -1221,8 +1263,8 @@ Known cases, all of which leave the line being read in its place unless it says 
 
 - **A picture that has never been drawn before and loads while it is on the screen.** It
   holds a 4:3 tile until then, so what is on one side of it moves, once: 251 px for a
-  phone's screenshot, 86 px when a strip of a run's pictures takes another line. Those
-  were 2 of the 3 frames that moved backwards in 13,519 of flinging through chats nobody
+  phone's screenshot, and 86 px when a strip of a run's pictures took another line (its
+  boxes have one size since). Those were 2 of the 3 frames that moved backwards in 13,519 of flinging through chats nobody
   had opened on that phone; the third, by 28 px, has no known cause. The cure is a size
   that comes from the computer with the picture.
 - **A picture above that grows in the frame in which a fling covers more than a screen.**

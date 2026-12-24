@@ -59,6 +59,8 @@ async function fixture(t, sessions, currentPath = null, options = {}) {
  const dom = createDomFixture(code), w = dom.window, { act, calls } = w.fixture; let mounted;
  // Retry asks the link (runtime/link-state.ts); answer it so the probe is not a blocked network call.
  Object.assign(w, { Headers, Response, Request, TextEncoder, TextDecoder, SyntaxError, fetch: async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }) });
+ for (const [key, value] of Object.entries(options.storage ?? {})) w.localStorage.setItem(key, value);
+ if (options.app) w.OmpLocal = options.app;
  await act(async () => { mounted = w.fixture.mount(sessions, currentPath, options) });
  t.after(async () => { try { await act(async () => mounted.unmount()); for (const controller of mounted.controllers) controller.dispose(); assert.deepEqual(dom.blocked, []) } finally { dom.close() } });
  const rows = () => Array.from(w.document.querySelectorAll('[data-testid="session-row"]'));
@@ -342,4 +344,93 @@ test('an active drawer follows a socket refresh without copying the main scope o
  controller.feed.isSessionsSocketOpen = () => false;
  await poll();
  assert.equal(dialogReads, 4, 'stale link reconciles on every tick');
+});
+
+// The Android app with one other computer, `desk`, whose chats it hands over as desk sent them.
+const DESK = 'https://desk.example-tailnet.ts.net/app/';
+function appWith(chats, { state = 'online', awaiting = [], seen = {}, refusal } = {}) {
+ const calls = [];
+ return {
+  calls, state: () => JSON.stringify({ mode: 'laptop', computers: [DESK] }), computerStatus: () => '{}',
+  otherChats: known => known === '1' ? '' : JSON.stringify({ revision: '1', computers: [{ url: DESK, state, chats: JSON.stringify({ sessions: chats }), awaiting: JSON.stringify({ sessions: awaiting }), seen: JSON.stringify(seen) }] }),
+  keepSeen: markers => calls.push(['keepSeen', JSON.parse(markers)]),
+  openChatOn: (url, path) => { calls.push(['openChatOn', url, path]); return JSON.stringify(refusal ? { ok: false, error: refusal } : { ok: true }); },
+ };
+}
+const titles = f => f.rows().map(row => (row.dataset.computer ? `${row.dataset.computer}: ` : '') + row.querySelector('[data-testid="session-title"]').textContent);
+
+test('chats of another computer stand among these by their time, and an older one waits until these are loaded that far', async t => {
+ const own = Array.from({ length: 14 }, (_, i) => session(i));
+ const app = appWith([session(2.5, { path: '/d/new' }), session(13.5, { path: '/d/old' }), session(200, { path: '/d/asks', pendingAsk: { question: 'Which one?' } })], { awaiting: ['/d/asks'] });
+ const f = await fixture(t, own, null, { app });
+ assert.deepEqual(f.sections()[0], ['Needs you', ['/d/asks']], 'one that waits for an answer is there at any age');
+ const recent = titles(f).slice(1);
+ assert.equal(recent.length, 13, 'none of the twelve of this computer gives way');
+ assert.deepEqual(recent.slice(2, 5), ['Conversation 2', 'desk: Conversation 2.5', 'Conversation 3']);
+ assert.equal(recent.includes('desk: Conversation 13.5'), false, 'chats that are loaded next would stand above it');
+});
+test('a path means a chat of this computer: the same one elsewhere is neither the open chat nor pinned', async t => {
+ const f = await fixture(t, [session(0), session(1)], '/synthetic/s0.jsonl', { app: appWith([session(0, { title: 'Same path' }), session(1, { title: 'Same path too' })]), storage: { 'omp-pins': '["/synthetic/s1.jsonl"]' } });
+ const there = f.rows().filter(row => row.dataset.computer);
+ assert.equal(there.length, 2); assert.ok(there.every(row => row.getAttribute('aria-current') === null));
+ assert.deepEqual(f.sections().map(([label, paths]) => [label, paths.length]), [['Pinned', 1], ['Recent', 3]]);
+});
+test('what is unread elsewhere is what that computer\'s page said was seen', async t => {
+ const reply = (i, revision) => session(i, { path: `/d/${i}`, revision, snippet: { role: 'assistant', text: 'Done.', gist: 'Done.' } });
+ const f = await fixture(t, [], null, { app: appWith([reply(0, '2'), reply(1, '2'), reply(2, '2')], { seen: { '/d/0': 'r:1', '/d/1': 'r:2' } }), storage: { 'omp-seen:/d/1': 'r:1', 'omp-seen:/d/2': 'r:1' } });
+ assert.deepEqual(f.rows().map(row => row.dataset.state), ['unread', 'idle', 'idle']);
+});
+test('a tap on a chat elsewhere asks the app for it, and says so until the app is there', async t => {
+ const app = appWith([session(0, { path: '/d/0', pendingAsk: { question: 'Which one?' } })], { awaiting: ['/d/0'] });
+ const f = await fixture(t, [], null, { app });
+ await f.act(async () => f.rows()[0].click());
+ assert.deepEqual(app.calls.filter(([call]) => call === 'openChatOn'), [['openChatOn', DESK, '/d/0']]);
+ assert.equal(f.rows()[0].querySelector('[data-testid="session-line"]').textContent, 'Opening on desk…');
+ assert.deepEqual(Array.from(f.calls.switch), []);
+});
+test('a refused switch gives the row back', async t => {
+ const f = await fixture(t, [], null, { app: appWith([session(0, { path: '/d/0' })], { refusal: 'That computer isn\'t saved on this phone.' }) });
+ await f.act(async () => f.rows()[0].click());
+ assert.equal(f.rows()[0].querySelector('[data-testid="session-line"]') === null, true);
+});
+test('a computer that cannot be asked takes its chats out of the list, which says why', async t => {
+ for (const [state, note] of [['offline', 'desk is offline'], ['unpaired', 'desk needs pairing again'], ['online', undefined]]) {
+  const f = await fixture(t, [session(0)], null, { app: appWith([session(1, { path: '/d/1' })], { state }) });
+  assert.deepEqual(titles(f), state === 'online' ? ['Conversation 0', 'desk: Conversation 1'] : ['Conversation 0']);
+  assert.equal(f.byId('switcher-missing-note')?.textContent, note);
+ }
+});
+test('the others are asked as the app starts, comes back and while the list is open, and not otherwise', async t => {
+ const app = appWith([session(0, { path: '/d/0' })]); let asked = 0;
+ const answer = app.otherChats; app.otherChats = known => { asked++; return answer(known); };
+ const f = await fixture(t, [], null, { app, active: false });
+ assert.equal(asked, 1);
+ await f.act(async () => { await new Promise(done => f.w.setTimeout(done, 1_200)) });
+ assert.equal(asked, 1, 'closed, and everything is known');
+ await f.visibility('hidden'); await f.visibility('visible');
+ assert.equal(asked, 2);
+ await f.act(async () => f.setActive(true));
+ await f.act(async () => { await new Promise(done => f.w.setTimeout(done, 1_200)) });
+ assert.equal(asked, 4, 'open: at once, and each second');
+ await f.visibility('hidden');
+ await f.act(async () => { await new Promise(done => f.w.setTimeout(done, 1_200)) });
+ assert.equal(asked, 4);
+});
+test('search finds a chat elsewhere by its title, and a project holds this computer\'s alone', async t => {
+ const f = await fixture(t, [session(0), session(1)], null, { app: appWith([session(5, { path: '/d/5', title: 'Printer driver' })]) });
+ await f.act(async () => f.w.document.querySelector('[data-testid="switcher-project"]').click());
+ await f.act(async () => { await new Promise(done => f.w.setTimeout(done, 50)) });
+ assert.ok(f.rows().every(row => !row.dataset.computer));
+ await f.act(async () => f.byId('switcher-clear-project').click());
+ await f.act(async () => f.byId('switcher-search-toggle').click());
+ const input = f.byId('session-search');
+ await f.act(async () => { Object.getOwnPropertyDescriptor(f.w.HTMLInputElement.prototype, 'value').set.call(input, 'printer'); input.dispatchEvent(new f.w.Event('input', { bubbles: true })) });
+ assert.deepEqual(titles(f), ['desk: Printer driver']);
+});
+test('the app is told what was seen here, and an app from before the one list changes nothing', async t => {
+ const app = appWith([]), f = await fixture(t, [session(0), session(1)], null, { app, storage: { 'omp-seen:/synthetic/s1.jsonl': 'r:7' } });
+ await f.act(async () => { f.store.getState().setSessionPage([session(0), session(1)], null, ''); await new Promise(done => f.w.setTimeout(done, 600)) });
+ assert.deepEqual(app.calls.filter(([call]) => call === 'keepSeen').at(-1), ['keepSeen', { '/synthetic/s1.jsonl': 'r:7' }]);
+ const old = await fixture(t, [session(0)], null, { app: { state: () => JSON.stringify({ mode: 'laptop', computers: [DESK] }), computerStatus: () => '{}' } });
+ assert.deepEqual(titles(old), ['Conversation 0']);
 });

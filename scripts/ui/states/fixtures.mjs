@@ -30,14 +30,14 @@ const DIFF = [
   ...Array.from({ length: 230 }, (_, i) => (i % 3 === 0 ? `+// generated line ${i}` : ` const unchanged${i} = ${i};`)),
 ].join("\n");
 
-/** A 480×300 gradient PNG: a 1×1 pixel (the review corpus) makes the image viewer look broken. */
-export function gradientPng(w = 480, h = 300) {
+/** A 480×300 gradient PNG: a 1×1 pixel (the review corpus) makes the image viewer look broken. `red` tells one from another. */
+export function gradientPng(w = 480, h = 300, red = 60) {
   const raw = Buffer.alloc((w * 3 + 1) * h);
   for (let y = 0; y < h; y++) {
     const row = y * (w * 3 + 1);
     for (let x = 0; x < w; x++) {
       const o = row + 1 + x * 3;
-      raw[o] = 60 + Math.round((x / w) * 120);
+      raw[o] = red + Math.round((x / w) * 60) * (red === 60 ? 2 : 1);
       raw[o + 1] = 40 + Math.round((y / h) * 90);
       raw[o + 2] = 200 - Math.round((x / w) * 80);
     }
@@ -200,6 +200,17 @@ function seedExtras(sessionsRoot) {
     ]),
   ], 35);
 
+  // What an agent looked at while it worked: phone screens, and every third one a desktop's.
+  const looked = (turn, count) => Array.from({ length: count }, (_, i) => [
+    assistant([{ type: "toolCall", id: `shot-${turn}-${i}`, name: "read", arguments: { path: `shots/${turn}-${i}.png` } }], { stopReason: "toolUse" }),
+    { type: "message", timestamp: at(0), message: { role: "toolResult", toolCallId: `shot-${turn}-${i}`, toolName: "read", isError: false, content: [
+      { type: "image", data: i % 3 === 2 ? gradientPng(720, 450, 20 * i) : gradientPng(206, 420, 20 * i + turn), mimeType: "image/png" }] } },
+  ]).flat();
+  write(sessionsRoot, "-Capture-shots", "Capture: pictures of the work", `${SANDBOX}/payments`, [
+    user("Check the new header on both screens."), ...looked(1, 2), assistant([{ type: "text", text: "Both look right." }]),
+    user("And every page under it?"), ...looked(2, 8), assistant([{ type: "text", text: "All eight pages show the new header. Nothing else moved." }]),
+  ], 36);
+
   const review = `${SANDBOX}/design-review`;
   mkdirSync(`${review}/ui-audit-captures`, { recursive: true });
   writeFileSync(`${review}/ui-audit-captures/screen-dark.png`, Buffer.from(gradientPng(), "base64"));
@@ -295,7 +306,7 @@ export async function seedFixtures({ base, token, sessionsRoot }) {
   execFileSync(process.execPath, [resolve(ROOT, "e2e/lib/ux-fixture.mjs"), sessionsRoot], { stdio: "ignore" });
   seedExtras(sessionsRoot);
   seedDirector(sessionsRoot);
-  const expected = ["Fix double retries", "Capture: empty conversation", "Capture: part variants", "Capture: very long reply", "Capture: image reply", "Capture: workspace image embed", "Capture: recorded changes", "Capture: source example", "Capture: files made", "Capture: checks", "scratch"];
+  const expected = ["Fix double retries", "Capture: empty conversation", "Capture: part variants", "Capture: very long reply", "Capture: image reply", "Capture: pictures of the work", "Capture: workspace image embed", "Capture: recorded changes", "Capture: source example", "Capture: files made", "Capture: checks", "scratch"];
   for (let i = 0; i < 100; i++) {
     const rows = await listing(base, token);
     if (expected.every((t) => rows.some((r) => (r.title ?? "").includes(t)))) return rows;
