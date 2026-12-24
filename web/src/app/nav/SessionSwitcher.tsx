@@ -614,9 +614,14 @@ export const SessionSwitcher = memo(function SessionSwitcher({
   const [opening, setOpening] = useState<string | null>(null);
   const openingNote = useRef(0);
   const changeMachine = useMachineSwitch();
-  // One computer's chats go without a name, the same one's in the list of every page.
-  const home = useMemo(() => homeComputer(), [others]);
-  const own = window.location.hostname, onPhone = useMemo(isPhoneMode, [others]);
+  // Where chats of several computers are listed, those of the one the phone has known longest go
+  // without a name. It is the same one on every page.
+  const { home, here } = useMemo(() => ({ home: homeComputer(), here: computerName(window.location.hostname, isPhoneMode()) }), [others]);
+  const nameOf = (computer: OtherComputer | undefined): string | undefined => {
+    if (elsewhere.size === 0 || project !== null) return undefined;
+    const host = computer ? hostOf(computer.url) : window.location.hostname;
+    return host === home ? undefined : computer?.name ?? here;
+  };
   const handleOpenRow = useCallback((session: OmpSessionSummary, computer?: OtherComputer) => {
     const { sessions: list, awaiting: wait, onSwitch: open } = openContextRef.current;
     if (computer) {
@@ -931,9 +936,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                             highlight={searching ? trimmedQuery : undefined}
                             raised={!computer && actionTarget?.session.path === session.path}
                             elsewhere={computer}
-                            computer={elsewhere.size === 0 ? undefined
-                              : computer ? (hostOf(computer.url) === home ? undefined : computer.name)
-                                : own === home ? undefined : computerName(own, onPhone)}
+                            computer={nameOf(computer)}
                             opening={computer !== undefined && opening === key}
                             onOpen={handleOpenRow}
                             onActions={openActions}
