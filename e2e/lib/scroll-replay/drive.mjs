@@ -136,7 +136,13 @@ async function gesture(tab, { thumb, ...g }) {
   if (thumb) return withThumb(tab, () => gesture(tab, g));
   const x = 190;
   if (g.do === "tapFold" || g.do === "latest") {
-    const spot = await tab.page.evaluate(([what, beside]) => window.replay.find(what, beside), [g.do === "latest" ? "latest" : g.which, g.beside ?? 0]);
+    const find = () => tab.page.evaluate(([what, beside]) => window.replay.find(what, beside), [g.do === "latest" ? "latest" : g.which, g.beside ?? 0]);
+    let spot = await find();
+    // How far up that one line is depends on the fonts of the machine.
+    for (let i = 0; i < 12 && !spot && g.which === "steps"; i++) {
+      await gesture(tab, { do: "drag", y: 260, dy: 240, ms: 200, rest: 160 });
+      spot = await find();
+    }
     if (spot) await tap(tab, spot.x, spot.y);
     return;
   }
