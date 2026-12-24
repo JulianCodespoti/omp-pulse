@@ -37,7 +37,7 @@ fn lexical_normalize(p: &Path) -> PathBuf {
 /// Applied to cwd/home/temp exactly like omp does, so a symlinked project or
 /// home directory files into the same directory the real omp uses.
 fn resolve_equivalent(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| lexical_normalize(p))
+    crate::paths::canonicalize_plain(p).unwrap_or_else(|_| lexical_normalize(p))
 }
 
 /// Node `path.relative(root, path)` as a classification: `Some(rel)` when
@@ -460,6 +460,18 @@ mod tests {
         assert_eq!(
             project_dir_name("/tmp/pulse-smoke-proj", home, temp),
             "--tmp-pulse-smoke-proj--"
+        );
+    }
+
+    /// With the `\\?\` spelling the name had a `?`, which Windows refuses: a
+    /// phone's chat went to the sessions root instead, where no list looks.
+    #[test]
+    #[cfg(windows)]
+    fn a_project_outside_home_has_the_directory_omp_gives_it() {
+        let elsewhere = Path::new(r"C:\no-such-folder");
+        assert_eq!(
+            project_dir_name(r"C:\Windows", elsewhere, elsewhere),
+            "--C--Windows--"
         );
     }
 

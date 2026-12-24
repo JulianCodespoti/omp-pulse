@@ -83,7 +83,7 @@ impl Scripted {
     pub(in crate::omp::child) fn new(tag: &str, max_children: usize) -> Self {
         // macOS keeps its temporary folder behind a link, and the registry goes
         // by the resolved path.
-        let root = std::env::temp_dir().canonicalize().unwrap();
+        let root = crate::paths::canonicalize_plain(&std::env::temp_dir()).unwrap();
         let root = root.join(crate::paths::testenv::scratch(tag).file_name().unwrap());
         let mut manager = fixture_manager();
         let config = Arc::make_mut(&mut manager.config);

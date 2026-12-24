@@ -119,7 +119,7 @@ fn safe_stem(name: &str) -> String {
 fn save(dir: &FsPath, name: &str, bytes: &[u8]) -> io::Result<String> {
     fs::create_dir_all(dir)?;
     // The caller's path is canonical up to `local`, so a link there shows as a difference.
-    if dir.canonicalize()? != dir {
+    if crate::paths::canonicalize_plain(dir)? != dir {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "the conversation's folder is a link",
@@ -184,7 +184,7 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("pulse-attach-{:032x}", rand::random::<u128>()));
         fs::create_dir_all(&root).unwrap();
-        let root = root.canonicalize().unwrap();
+        let root = crate::paths::canonicalize_plain(&root).unwrap();
         let dir = root.join("local");
         assert_eq!(save(&dir, "a.pdf", b"%PDF-1").unwrap(), "a.pdf");
         assert_eq!(save(&dir, "a.pdf", b"%PDF-1").unwrap(), "a.pdf");

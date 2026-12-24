@@ -108,10 +108,10 @@ pub(super) fn note_copies(copies: Vec<String>) {
 /// one. The file need not be there yet.
 pub(super) fn canonical(file: &str) -> String {
     let path = Path::new(file);
-    path.canonicalize()
+    crate::paths::canonicalize_plain(path)
         .ok()
         .or_else(|| {
-            let folder = path.parent()?.canonicalize().ok()?;
+            let folder = crate::paths::canonicalize_plain(path.parent()?).ok()?;
             Some(folder.join(path.file_name()?))
         })
         .and_then(|path| path.into_os_string().into_string().ok())

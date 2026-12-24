@@ -888,7 +888,7 @@ pub(crate) fn bind(
     let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
     // Canonicalize when the session file already exists so symlinked roots
     // (macOS /var -> /private/var, symlinked ~/.omp) match HTTP/WS paths.
-    let session = std::fs::canonicalize(&hello.session_path)
+    let session = crate::paths::canonicalize_plain(std::path::Path::new(&hello.session_path))
         .ok()
         .and_then(|p| p.to_str().map(str::to_owned))
         .unwrap_or(hello.session_path);

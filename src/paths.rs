@@ -184,6 +184,31 @@ pub(crate) fn same_dir(a: &Path, b: &Path) -> bool {
     a == b || std::fs::canonicalize(a).is_ok_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
 }
 
+/// `Path::canonicalize` without Windows' extended-length `\\?\` prefix.
+///
+/// Session paths are identity keys: the desktop link registry, the child
+/// manager, command receipts, the watcher and the session listing all compare
+/// them as strings. The listing builds its paths by reading directories and
+/// omp names the file it has open, so neither carries the prefix, but Windows
+/// `canonicalize` always adds it (`\\?\C:\Users\...`). Keying a phone's request
+/// by the prefixed form hid the desktop owner from `write_path`: the daemon
+/// started its own omp for a chat the desktop had open, omp forked the
+/// conversation into a new file, and the phone's message landed in that fork.
+/// Only plain drive paths are rewritten; a `\\?\UNC\...` path is returned as is.
+pub fn canonicalize_plain(path: &Path) -> std::io::Result<PathBuf> {
+    path.canonicalize().map(strip_verbatim_prefix)
+}
+
+fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path;
+    };
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path,
+    }
+}
+
 /// omp's agent directory, resolved exactly as omp's `getAgentDir()` does: a
 /// named profile (`OMP_PROFILE`/`PI_PROFILE`) puts it under
 /// `<config root>/profiles/<name>/agent` and ignores `PI_CODING_AGENT_DIR`;
@@ -710,6 +735,25 @@ pub(crate) mod testenv {
 mod tests {
     use super::testenv::scratch;
     use super::*;
+
+    /// Phone messages forked desktop chats on Windows: a request keyed by the
+    /// `\\?\C:\...` spelling missed the desktop link keyed by `C:\...`. Only
+    /// drive paths may lose the prefix.
+    #[test]
+    fn verbatim_prefix_is_stripped_only_from_drive_paths() {
+        let strip = |s: &str| strip_verbatim_prefix(PathBuf::from(s));
+        assert_eq!(
+            strip(r"\\?\C:\Users\me\.omp\agent\s.jsonl"),
+            PathBuf::from(r"C:\Users\me\.omp\agent\s.jsonl")
+        );
+        for kept in [
+            r"\\?\UNC\host\share\s.jsonl",
+            r"C:\Users\me\s.jsonl",
+            "/home/u/s.jsonl",
+        ] {
+            assert_eq!(strip(kept), PathBuf::from(kept));
+        }
+    }
 
     fn layout_env(home: &Path, extra: &[(&str, Option<&str>)]) -> testenv::EnvGuard {
         let state = home.with_file_name("state");

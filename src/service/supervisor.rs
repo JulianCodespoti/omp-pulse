@@ -42,7 +42,7 @@ fn open_log(dir: &Path, limit: u64) -> std::io::Result<File> {
 }
 
 #[cfg(windows)]
-pub use windows::run;
+pub use windows::{keep_output, run};
 
 #[cfg(windows)]
 mod windows {
@@ -51,7 +51,10 @@ mod windows {
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
-    use windows_sys::Win32::System::Console::FreeConsole;
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+    use windows_sys::Win32::System::Console::{
+        FreeConsole, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
@@ -66,6 +69,22 @@ mod windows {
     const LOG_LIMIT: u64 = 5 * 1024 * 1024;
     /// Between two starts of a daemon that failed.
     const PAUSE: Duration = Duration::from_secs(5);
+
+    /// Keep this process's own output from the programs that it starts.
+    ///
+    /// Windows gives a program every inheritable handle of the one that starts
+    /// it, also when its output goes elsewhere. A Tern window that Pulse had
+    /// opened so held the daemon's log after the daemon was gone, and the shell
+    /// that starts Pulse with `>> daemon.log` could not open that file again:
+    /// Pulse stayed down after an update. A program that is to share the output
+    /// still does, because std gives it a copy of the handle.
+    pub fn keep_output() {
+        for output in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            // SAFETY: neither call has a precondition. One without a handle
+            // fails, and then there is nothing to keep.
+            unsafe { SetHandleInformation(GetStdHandle(output), HANDLE_FLAG_INHERIT, 0) };
+        }
+    }
 
     /// Run the daemon until it ends by itself.
     pub fn run(args: &BackgroundArgs, log_dir: &Path) -> Result<(), String> {
