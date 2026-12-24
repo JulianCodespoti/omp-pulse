@@ -2,16 +2,19 @@
 
 import { CheckIcon, DownloadIcon, MessageSquarePlusIcon, MicIcon, Share2Icon, XIcon } from "lucide-react";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
 
 import { usePictureComments } from "../comments/PictureComments";
 import { Microphone } from "../composer/DictationScope";
 import type { DictationCapture } from "../../runtime/dictation-capture";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { showToast } from "@/app/Notices";
+import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import type { CommentSubject } from "@/domain/result-comment";
 import { prefersReducedMotion } from "@/platform/appearance";
 import { isNativeShell } from "@/platform/native-shell";
+import type { Picture } from "./PictureSet";
 
 // Full-screen image viewer with pinch, pan, double-tap and wheel zoom.
 //
@@ -27,6 +30,10 @@ import { isNativeShell } from "@/platform/native-shell";
 // (relative to the container centre) maps to image-local q = (f - t) / s, so
 // zooming about f to s' keeps q fixed with t' = f - (f - t) * s' / s.
 //
+// At scale 1 a sideways drag goes to the picture beside this one (`turn`). The
+// three stand side by side on one strip, each under its own key, so the one that
+// slid in stays the element that was decoded and nothing blinks.
+//
 // While the person is commenting (`usePictureComments`), one finger means a
 // place: a tap points at a spot, a drag draws a box, and neither zooms, closes
 // nor moves the picture. Two fingers still zoom and move it.
@@ -41,6 +48,11 @@ const TAP_SLOP_PX = 8;
 const DISMISS_DISTANCE_PX = 96;
 const DISMISS_FLICK_PX_PER_MS = 0.5;
 const DISMISS_FADE_PX = 400;
+// Going to the next picture: past this part of the screen, or a flick that way.
+const TURN_PART = 0.25;
+const TURN_FLICK_PX_PER_MS = 0.4;
+const TURN_MS = 200;
+const TURN_GAP_PX = 24;
 
 type Point = { x: number; y: number };
 
@@ -67,8 +79,10 @@ export function ImageViewer({
   onOpenChange,
   subject,
   startCommenting = false,
+  turn = null,
 }: {
-  src: string;
+  /** Null while it is on its way. */
+  src: string | null;
   alt?: string;
   mimeType?: string;
   open: boolean;
@@ -77,6 +91,17 @@ export function ImageViewer({
   subject?: CommentSubject | null;
   /** Opened to comment, not to look: the first tap points at a spot, and Done closes the viewer. */
   startCommenting?: boolean;
+  /** The pictures it stands among. */
+  turn?: {
+    id: string;
+    failed?: boolean;
+    previous: (Picture & { id: string }) | null;
+    next: (Picture & { id: string }) | null;
+    /** The `at`th `of` them. */
+    at: number;
+    of: number;
+    go: (by: -1 | 1) => void;
+  } | null;
 }) {
   const capture = useContext(Microphone);
   const fileName = `image.${mimeType.split("/")[1]?.split("+")[0] || "png"}`;
@@ -84,6 +109,7 @@ export function ImageViewer({
   // Firefox; offer Share only where the browser can actually do it.
   const canShareFiles =
     open &&
+    src !== null &&
     typeof navigator.canShare === "function" &&
     navigator.canShare({ files: [new File([], fileName, { type: mimeType })] });
   const [sharing, setSharing] = useState(false);
@@ -119,7 +145,7 @@ export function ImageViewer({
     onOpenChange(nextOpen);
   };
   const share = async () => {
-    if (!shareOpen.current || !shareMounted.current || shareAttempt.current) return;
+    if (src === null || !shareOpen.current || !shareMounted.current || shareAttempt.current) return;
     const generation = shareGeneration.current;
     const current = () => generation === shareGeneration.current;
     const attempt = { controller: new AbortController(), issued: false };
@@ -142,6 +168,7 @@ export function ImageViewer({
     }
   };
   const stageRef = useRef<HTMLDivElement>(null);
+  const stripRef = useRef<HTMLDivElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const marksRef = useRef<HTMLDivElement | null>(null);
@@ -162,7 +189,10 @@ export function ImageViewer({
     lastTap: number;
     lastTapAt: Point;
     dismissing: boolean;
-    /** Smoothed vertical speed of the single finger, px per ms. */
+    /** The strip follows the finger to the picture beside this one. */
+    turning: boolean;
+    /** Smoothed speed of the single finger, px per ms. */
+    vx: number;
     vy: number;
     lastMoveAt: number;
   }>({
@@ -174,6 +204,8 @@ export function ImageViewer({
     lastTap: 0,
     lastTapAt: { x: 0, y: 0 },
     dismissing: false,
+    turning: false,
+    vx: 0,
     vy: 0,
     lastMoveAt: 0,
   });
@@ -234,6 +266,36 @@ export function ImageViewer({
     if (open) reset();
   }, [open, reset]);
 
+  const slide = useCallback((x: number, animate = false) => {
+    const strip = stripRef.current;
+    if (!strip) return;
+    strip.style.transition = animate ? `transform ${TURN_MS}ms ease-out` : "none";
+    strip.style.transform = x ? `translateX(${x}px)` : "";
+  }, []);
+  // The picture beside is now the one shown: its place on the strip is the middle.
+  const shownId = turn?.id;
+  useLayoutEffect(() => {
+    slide(0);
+    reset();
+    apply(false);
+  }, [shownId, slide, reset, apply]);
+  /** Set while the strip slides to its end. Called early by a finger that does not wait for it. */
+  const arrive = useRef<(() => void) | null>(null);
+  useEffect(() => () => { arrive.current = null; }, []);
+  const turnTo = (by: -1 | 1) => {
+    if (!turn || commenting || view.current.s > 1 || !(by < 0 ? turn.previous : turn.next)) return slide(0, !prefersReducedMotion());
+    arrive.current?.();
+    const land = () => {
+      if (arrive.current !== land) return;
+      arrive.current = null;
+      flushSync(() => turn.go(by));
+    };
+    arrive.current = land;
+    if (prefersReducedMotion()) return land();
+    slide(-by * ((stageRef.current?.clientWidth ?? 0) + TURN_GAP_PX), true);
+    window.setTimeout(land, TURN_MS);
+  };
+
   // The stage changed size: the words about a spot opened, the keyboard came
   // up, the phone was turned. What is being written about stays in sight.
   const settle = useCallback(() => {
@@ -280,10 +342,15 @@ export function ImageViewer({
         apply(false);
       };
       stage.addEventListener("wheel", onWheel, { passive: false });
+      // `touch-action: none` stops the scroll but not what follows it: Chromium takes a flick that
+      // closed the viewer for a scroll still running, and spends the next tap on stopping it.
+      const claim = (e: TouchEvent) => e.preventDefault();
+      stage.addEventListener("touchmove", claim, { passive: false });
       const resized = new ResizeObserver(settle);
       resized.observe(stage);
       return () => {
         stage.removeEventListener("wheel", onWheel);
+        stage.removeEventListener("touchmove", claim);
         resized.disconnect();
       };
     },
@@ -299,6 +366,7 @@ export function ImageViewer({
   };
 
   const onPointerDown = (e: React.PointerEvent) => {
+    arrive.current?.();
     e.currentTarget.setPointerCapture(e.pointerId);
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const g = gesture.current;
@@ -307,6 +375,8 @@ export function ImageViewer({
       g.moved = false;
       g.pinched = false;
       g.dismissing = false;
+      g.turning = false;
+      g.vx = 0;
       g.vy = 0;
       g.lastMoveAt = e.timeStamp;
     } else if (pointers.current.size === 2) {
@@ -316,6 +386,10 @@ export function ImageViewer({
         view.current.tx = 0;
         view.current.ty = 0;
         setBackdrop(1, false);
+      }
+      if (g.turning) {
+        g.turning = false;
+        slide(0);
       }
       const p = pinchState();
       g.pinchDist = p.dist;
@@ -349,14 +423,25 @@ export function ImageViewer({
       }
       const dt = e.timeStamp - g.lastMoveAt;
       // Smoothed so one jittery last sample cannot decide a flick.
-      if (dt > 0) g.vy = 0.5 * g.vy + 0.5 * ((cur.y - prev.y) / dt);
+      if (dt > 0) {
+        g.vx = 0.5 * g.vx + 0.5 * ((cur.x - prev.x) / dt);
+        g.vy = 0.5 * g.vy + 0.5 * ((cur.y - prev.y) / dt);
+      }
       g.lastMoveAt = e.timeStamp;
       if (v.s > 1) {
         v.tx += cur.x - prev.x;
         v.ty += cur.y - prev.y;
-      } else if (!commenting && !g.dismissing && g.moved && cur.y - g.start.y > 0 && cur.y - g.start.y > Math.abs(cur.x - g.start.x)) {
+      } else if (turn && turn.of > 1 && !commenting && !g.dismissing && !g.turning && g.moved && Math.abs(cur.x - g.start.x) > Math.abs(cur.y - g.start.y)) {
+        g.turning = true;
+      } else if (!commenting && !g.dismissing && !g.turning && g.moved && cur.y - g.start.y > 0 && cur.y - g.start.y > Math.abs(cur.x - g.start.x)) {
         // At scale 1 there is nothing to pan, so a mostly-downward drag is the dismiss gesture.
         g.dismissing = true;
+      }
+      if (g.turning && turn) {
+        const x = cur.x - g.start.x;
+        // Nothing on that side: it gives a little, and says so.
+        slide((x > 0 ? turn.previous : turn.next) ? x : x * 0.25);
+        return;
       }
       if (g.dismissing) {
         // Follows the finger and is deliberately not clamped (clamp pins a
@@ -375,6 +460,15 @@ export function ImageViewer({
   const onPointerUp = (e: React.PointerEvent) => {
     if (!pointers.current.delete(e.pointerId)) return;
     const g = gesture.current;
+    if (g.turning) {
+      g.turning = false;
+      const x = e.clientX - g.start.x;
+      const isFar = Math.abs(x) >= (stageRef.current?.clientWidth ?? 0) * TURN_PART;
+      const isFlick = Math.abs(g.vx) >= TURN_FLICK_PX_PER_MS && g.vx > 0 === x > 0;
+      if (e.type !== "pointercancel" && (isFar || isFlick)) turnTo(x > 0 ? -1 : 1);
+      else slide(0, !prefersReducedMotion());
+      return;
+    }
     if (g.dismissing) {
       // One finger dragged the picture down at scale 1: far enough, or flicked,
       // closes; anything less springs back.
@@ -442,6 +536,8 @@ export function ImageViewer({
       <DialogContent
         ref={popupRef}
         showCloseButton={false}
+        // A sideways swipe is for the next picture, and opened the chat list beneath it.
+        data-swipe-ignore=""
         // Focus the stage, not the first button: auto-focusing Close drew a
         // focus ring on it every time the viewer opened from a tap.
         initialFocus={stageRef}
@@ -449,6 +545,9 @@ export function ImageViewer({
         // chat showing through, no frame around the picture. The drag-down
         // dismiss fades this background inline.
         className="flex h-dvh w-screen max-w-none flex-col gap-0 rounded-none bg-black p-0 ring-0 shadow-none sm:max-w-none"
+        onKeyDown={(event) => {
+          if (!commenting && (event.key === "ArrowLeft" || event.key === "ArrowRight")) turnTo(event.key === "ArrowLeft" ? -1 : 1);
+        }}
       >
         <DialogTitle className="sr-only">{alt || "Image"}</DialogTitle>
         <div
@@ -473,15 +572,32 @@ export function ImageViewer({
             if (!gesture.current.moved) comments.tap({ x: event.clientX, y: event.clientY });
           } : undefined}
         >
-          <img
-            ref={imgRef}
-            src={src}
-            alt={alt ?? ""}
-            draggable={false}
-            onLoad={() => apply(false)}
-            // An SVG is drawn for paper: its black lines vanish on this black.
-            className={cn("max-h-full max-w-full object-contain will-change-transform", mimeType === "image/svg+xml" && "bg-white")}
-          />
+          <div ref={stripRef} className="absolute inset-0">
+            {[
+              { side: 0, id: shownId ?? "only", src, alt, mimeType, failed: turn?.failed },
+              ...(turn?.previous && !commenting ? [{ side: -1, ...turn.previous }] : []),
+              ...(turn?.next && !commenting ? [{ side: 1, ...turn.next }] : []),
+            ].map((picture) => (
+              <div
+                key={picture.id}
+                aria-hidden={picture.side !== 0 || undefined}
+                className="absolute inset-0 flex items-center justify-center"
+                style={picture.side ? { transform: `translateX(calc(${picture.side * 100}% + ${picture.side * TURN_GAP_PX}px))` } : undefined}
+              >
+                {picture.src ? (
+                  <img
+                    ref={picture.side ? undefined : imgRef}
+                    src={picture.src}
+                    alt={picture.alt ?? ""}
+                    draggable={false}
+                    onLoad={picture.side ? undefined : () => apply(false)}
+                    // An SVG is drawn for paper: its black lines vanish on this black.
+                    className={cn("max-h-full max-w-full object-contain will-change-transform", picture.mimeType === "image/svg+xml" && "bg-white")}
+                  />
+                ) : picture.failed ? <p className="text-ui text-white/70">Couldn’t load image</p> : <Spinner size={24} className="text-white/70" />}
+              </div>
+            ))}
+          </div>
           {commenting ? (
             <div ref={bindMarks} aria-hidden className="pointer-events-none absolute left-1/2 top-1/2">{comments.marks}</div>
           ) : null}
@@ -502,6 +618,9 @@ export function ImageViewer({
           >
             <XIcon aria-hidden className="size-6" />
           </button>
+          {turn && turn.of > 1 ? (
+            <span data-testid="image-viewer-count" aria-live="polite" className="mr-auto text-ui text-white/80 tabular-nums">{turn.at} of {turn.of}</span>
+          ) : null}
           {open && capture ? <ImageRecording capture={capture} /> : null}
           <div className="pointer-events-auto flex">
             {comments.start ? (
@@ -530,7 +649,7 @@ export function ImageViewer({
             ) : null}
             {/* The Android shell cannot save from an anchor download; Share above
                 is the only save path there. */}
-            {!isNativeShell() ? (
+            {src !== null && !isNativeShell() ? (
               <a
                 href={src}
                 download={fileName}

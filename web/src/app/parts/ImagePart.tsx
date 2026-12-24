@@ -1,11 +1,11 @@
 "use client";
 
 import { ImageOffIcon } from "lucide-react";
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
-import { ImageViewer } from "@/app/parts/ImageViewer";
+import { PictureSet, usePictureSet } from "@/app/parts/PictureSet";
 import { prefersReducedMotion } from "@/platform/appearance";
 import { readPairingToken } from "@/platform/browser-storage";
 import { onDaemonReachable } from "@/runtime/daemon-reachability";
@@ -38,7 +38,7 @@ type ImagePartProps = {
 };
 
 /** The box `WorkFold` gives each. */
-const THUMBNAIL_BOX: CSSProperties = { width: "100%", height: "5rem", margin: 0, overflow: "hidden" };
+const THUMBNAIL_BOX: CSSProperties = { width: "100%", maxWidth: "none", height: "9rem", margin: 0, overflow: "hidden" };
 
 /** Waits before each automatic retry of an unreachable image; the last repeats. */
 const IMAGE_RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000, 60_000] as const;
@@ -64,6 +64,13 @@ const BLOCKED_TEXT = {
  * at once.
  */
 export function ImagePart(props: ImagePartProps) {
+  return usePictureSet() ? <PlacedImage {...props} /> : <PictureSet><PlacedImage {...props} /></PictureSet>;
+}
+
+function PlacedImage(props: ImagePartProps) {
+  const own = useId();
+  const id = props.src ?? own;
+  const place = useRef<HTMLElement | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [near, setNear] = useState(() => typeof IntersectionObserver === "undefined");
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
@@ -80,6 +87,10 @@ export function ImagePart(props: ImagePartProps) {
     observer.observe(anchor);
     return () => observer.disconnect();
   }, [anchor, near]);
+  const anchorRef = useCallback((element: HTMLElement | null) => {
+    place.current = element;
+    setAnchor(element);
+  }, []);
   // Stable: the automatic retry timer must survive parent re-renders.
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
   // A different source, conversation or retry must not inherit the old image,
@@ -88,26 +99,34 @@ export function ImagePart(props: ImagePartProps) {
     <ImageResource
       key={JSON.stringify([props.src, session, attempt])}
       {...props}
+      id={id}
+      place={place}
       session={session}
       near={near}
-      anchorRef={setAnchor}
+      onNear={() => setNear(true)}
+      anchorRef={anchorRef}
       attempt={attempt}
       onRetry={retry}
     />
   );
 }
 
-function ImageResource({ src, alt, mimeType, width, thumbnail = false, session, near, anchorRef, attempt, onRetry }: ImagePartProps & {
+function ImageResource({ src, alt, mimeType, width, thumbnail = false, id, place, session, near, onNear, anchorRef, attempt, onRetry }: ImagePartProps & {
+  /** Its name in the {@link PictureSet}, and the element that stands for it there. */
+  id: string;
+  place: RefObject<HTMLElement | null>;
   session: string | null;
   near: boolean;
+  onNear: () => void;
   anchorRef: (element: HTMLElement | null) => void;
   attempt: number;
   onRetry: () => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const pictures = usePictureSet();
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [settled, setSettled] = useState(false);
+  const [isWide, setIsWide] = useState(false);
   // A remote image the conversation has no saved copy of: shown from its own host.
   const [unsaved, setUnsaved] = useState(false);
   const [canSave, setCanSave] = useState(false);
@@ -248,6 +267,26 @@ function ImageResource({ src, alt, mimeType, width, thumbnail = false, session, 
     };
   }, [settled]);
 
+  const imageSrc = blobUrl ?? (remote ? remote.url : source.kind === "inline" ? source.src : "");
+  const filePath = source.kind === "computer" ? resolveInFolder(folder ?? "", source.path) : source.kind === "sandbox" ? source.path : null;
+  const address = filePath ?? remote?.url ?? null;
+  // A picture straight from another host cannot be read back to be marked.
+  const subject: CommentSubject | null = session && (blobUrl || source.kind === "inline") ? {
+    session, key: address ?? imageSrc, path: address,
+    name: address === null ? alt ?? "" : address.split(/[\\/]/).at(-1) || address,
+    exact: filePath !== null && fileKind(filePath) === "image",
+  } : null;
+  // Straight from its host, a picture that failed there cannot be shown larger either.
+  const largeSrc = failure !== null || (readUrl && !showsDirect && !blobUrl) ? null : imageSrc || null;
+  const isShown = source.kind !== "none" && source.kind !== "blocked" && failure !== "missing" && failure !== "decode";
+  const subjectKey = subject && JSON.stringify(subject);
+  useLayoutEffect(() => {
+    if (!pictures || !isShown) return;
+    return pictures.put(id, { src: largeSrc, alt, mimeType, subject, failed: failure !== null, node: () => place.current, load: onNear });
+    // `subject` is another object each time, and `onNear` does the same each time.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pictures, id, isShown, largeSrc, alt, mimeType, subjectKey, failure]);
+
   const saveImage = () => {
     if (!remote?.saveKey || !session || importing.current || save.phase === "saving") return;
     const controller = new AbortController();
@@ -322,15 +361,6 @@ function ImageResource({ src, alt, mimeType, width, thumbnail = false, session, 
   if (readUrl && !showsDirect && !blobUrl) {
     return <ImageTile anchorRef={anchorRef} box={box} state="loading" icon={<Spinner size={20} label={null} />} role="status">Loading image…</ImageTile>;
   }
-  const imageSrc = blobUrl ?? (remote ? remote.url : source.kind === "inline" ? source.src : "");
-  const filePath = source.kind === "computer" ? resolveInFolder(folder ?? "", source.path) : source.kind === "sandbox" ? source.path : null;
-  const address = filePath ?? remote?.url ?? null;
-  // A picture straight from another host cannot be read back to be marked.
-  const subject: CommentSubject | null = session && (blobUrl || source.kind === "inline") ? {
-    session, key: address ?? imageSrc, path: address,
-    name: address === null ? alt ?? "" : address.split(/[\\/]/).at(-1) || address,
-    exact: filePath !== null && fileKind(filePath) === "image",
-  } : null;
   const rowState = !remote ? null
     : blobUrl ? "saved"
     : save.phase === "saving" ? "saving"
@@ -342,7 +372,10 @@ function ImageResource({ src, alt, mimeType, width, thumbnail = false, session, 
         type="button"
         data-testid="image-open"
         aria-label={alt ? `Open image: ${alt}` : "Open image"}
-        onClick={() => setOpen(true)}
+        ref={place as RefObject<HTMLButtonElement | null>}
+        // An agent's picture is a phone's or a desktop's screen: the one is best filled, the other shown whole.
+        data-wide={settled && isWide ? "" : undefined}
+        onClick={() => pictures?.open(id)}
         style={!settled && widthPx ? { maxWidth: `${widthPx}px` } : box}
         className={cn(
           "not-prose my-2 block cursor-zoom-in rounded-lg focus-visible:outline-2 focus-visible:outline-ring",
@@ -367,6 +400,7 @@ function ImageResource({ src, alt, mimeType, width, thumbnail = false, session, 
             if (settled) return;
             noteImageSize(name, event.currentTarget.naturalWidth, event.currentTarget.naturalHeight);
             fromHeight.current = event.currentTarget.offsetHeight;
+            setIsWide(event.currentTarget.naturalWidth > event.currentTarget.naturalHeight);
             setSettled(true);
           }}
           onError={() => setFailure(remote && !blobUrl && typeof navigator !== "undefined" && navigator.onLine === false ? "waiting" : "decode")}
@@ -392,7 +426,6 @@ function ImageResource({ src, alt, mimeType, width, thumbnail = false, session, 
           {saveError}
         </div>
       ) : null}
-      <ImageViewer src={imageSrc} alt={alt} mimeType={mimeType} subject={subject} open={open} onOpenChange={setOpen} />
     </>
   );
 }

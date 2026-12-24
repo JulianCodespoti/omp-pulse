@@ -42,7 +42,7 @@ async function fixture(t, props) {
   const all = (selector) => [...w.document.querySelectorAll(selector)];
   return {
     w, act,
-    inline: () => all('[data-testid="run-photo"] [data-image]').map((el) => el.dataset.image),
+    inline: () => all('[data-testid="run-photo"]:not([hidden]) [data-image]').map((el) => el.dataset.image),
     openAllSteps: async () => {
       await act(async () => w.document.querySelector('[data-testid="turn-work-title"]').click());
       for (const btn of all('[data-testid="tool-row"]')) await act(async () => btn.click());
@@ -60,11 +60,15 @@ test("a run shows every screenshot as a thumbnail, and the steps do not repeat t
   assert.deepEqual(f.stepImages(), { read1: "false", read2: "false", read3: "false", read4: "false", read5: "false" });
 });
 
-test("past eight pictures a +N box opens the rest", async (t) => {
+test("six pictures fill two rows, and past that a +N box opens the rest", async (t) => {
+  const six = await fixture(t, { messages: [run([1, 2, 3, 4, 5, 6].map(shot))] });
+  assert.equal(six.inline().length, 6, "a box that says +1 takes the place of the picture it hides");
+  assert.equal(six.w.document.querySelector('[data-testid="work-shots-more"]') === null, true);
+
   const f = await fixture(t, { messages: [run([1, 2, 3, 4, 5, 6, 7, 8, 9, 1].map((n, i) => ({ ...shot(n), callId: `read${i}` })))] });
-  assert.equal(f.inline().length, 8);
+  assert.equal(f.inline().length, 5);
   const more = f.w.document.querySelector('[data-testid="work-shots-more"]');
-  assert.equal(more.textContent, "+1", "the repeat of picture 1 is not counted twice");
+  assert.equal(more.textContent, "+4", "the repeat of picture 1 is not counted twice");
   await f.act(async () => more.click());
   assert.equal(f.inline().length, 9);
 });
@@ -79,6 +83,16 @@ test("a tool without images asks for none in its step", async (t) => {
   const f = await fixture(t, { messages: [run([{ kind: "tool", callId: "bash1", name: "bash", state: "ok", args: { command: "ls" } }, shot(1)])] });
   await f.openAllSteps();
   assert.deepEqual(f.stepImages(), { bash1: "false", read1: "false" });
+});
+
+test("a step with nothing behind it does not open; one with a command, a result or a failure does", async (t) => {
+  const step = (callId, more) => ({ kind: "tool", callId, name: "checkpoint", state: "ok", ...more });
+  const f = await fixture(t, { messages: [run([
+    step("empty", { args: {}, output: "(no output)" }), step("none", {}), step("args", { args: { goal: "Look" } }),
+    step("said", { output: "Saved" }), step("command", { name: "bash", args: { command: "true" } }), step("failed", { state: "error" }),
+  ])] });
+  await f.openAllSteps();
+  assert.deepEqual(Object.keys(f.stepImages()), ["args", "said", "command", "failed"]);
 });
 
 test("a run item carries the text of the reply that continued it", () => {
