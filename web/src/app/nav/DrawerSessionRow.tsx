@@ -6,12 +6,13 @@ import { useAppearance } from "@/platform/appearance";
 import { cn } from "@/lib/utils";
 
 import type { OmpSessionSummary } from "../../domain/protocol";
-import { projectName } from "../../domain/recent-projects";
 import { clockTime } from "../clock-time";
 import { ROW_ACTIONS_HINT, useLongPress, useRowActionsTrigger } from "../hooks/use-long-press";
 import { preloadChat } from "../chat-chunk";
 import { warmTail } from "../../runtime/offline-cache";
-import { activeTime, agentsOnlyActivityText, identityHint, markSeen, relativeTime, sessionInterruption, sessionTitle } from "../session-format";
+import { useNow } from "../parts/duration";
+import { activeTime, identityHint, markSeen, relativeTime, runningTime, sessionTitle } from "../session-format";
+import { sessionLine } from "../session-line";
 import { STATUS_LABEL, sessionStatus } from "../session-status";
 import { Chip } from "../ui/Chip";
 import { StatusDot, StatusRing } from "../ui/Status";
@@ -56,9 +57,15 @@ export function markMatches(text: string, query: string | undefined): ReactNode 
   return out;
 }
 
+/** For how long the agent of a working chat has been at it. "Last active" was "now" for all of them. */
+function RunningTime({ since }: { since: number }): JSX.Element {
+  return <>{runningTime(since, useNow(true, 15_000))}</>;
+}
+
 /**
  * One conversation in the session drawer: a plain 48px title row on an inset
- * rounded pill, the open one filled. Live state is a trailing indicator.
+ * rounded pill, the open one filled. Live state is a trailing indicator, and a
+ * chat with news says it in one line under its title (`session-line.ts`).
  * Holding the row asks the drawer for its actions menu, anchored on this row.
  */
 export const DrawerSessionRow = memo(function DrawerSessionRow({
@@ -66,7 +73,6 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
   awaiting,
   selected,
   pinned,
-  showProject = false,
   ambiguousTitle,
   highlight,
   raised,
@@ -77,8 +83,6 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
   awaiting?: ReadonlySet<string>;
   selected: boolean;
   pinned: boolean;
-  /** Show the project folder name under the title (top-level drawer spans projects). */
-  showProject?: boolean;
   /** Another loaded session has the same title: show a short identity hint. */
   ambiguousTitle: boolean;
   /** Active search query to mark inside the title. */
@@ -88,7 +92,7 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
   onOpen: (path: string) => void;
   onActions: (session: OmpSessionSummary, row: HTMLElement) => void;
 }): JSX.Element {
-  const { sessionTime } = useAppearance();
+  const { sessionTime, sessionLine: showsLine } = useAppearance();
   const longPress = useLongPress();
   const rowMenu = useRowActionsTrigger(longPress, (row) => onActions(session, row));
   const hintId = useId();
@@ -96,19 +100,7 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
   const title = sessionTitle(session);
   const unlinkedDesktop = session.sessionState?.owner.kind === "foreign";
   const awaitingApproval = state === "needs-you" && Boolean(session.sessionState?.pendingApproval);
-  const agentsWorking = state === "working" ? agentsOnlyActivityText(session) : null;
-  const interrupted = state !== "needs-you" && state !== "working" && sessionInterruption(session) !== null;
-  const projectLabel = showProject && session.cwd ? projectName(session.cwd) : null;
-  const statusSubtitle = awaitingApproval
-    ? "Needs approval"
-    : state === "needs-you"
-      ? "Waiting for answer"
-      : agentsWorking
-        ? agentsWorking
-        : interrupted
-          ? "Interrupted"
-          : null;
-  const subtitle = [projectLabel, statusSubtitle].filter(Boolean).join(" · ");
+  const line = sessionLine(session, state, !showsLine);
   const at = activeTime(session);
   const showsMeta = state !== "working" && state !== "needs-you";
   const pluginContext = useMemo(() => ({ session: toPluginSession(session) }), [session]);
@@ -121,7 +113,7 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
       data-session-path={session.path}
       data-state={state}
       aria-current={selected ? "true" : undefined}
-      aria-label={[title, unlinkedDesktop ? "Desktop session not linked" : state === "idle" ? null : agentsWorking ?? STATUS_LABEL[state], awaitingApproval ? "Tool approval waiting" : null, interrupted ? "Interrupted" : null].filter(Boolean).join(", ")}
+      aria-label={[title, unlinkedDesktop ? "Desktop session not linked" : state === "idle" ? null : STATUS_LABEL[state], line?.text, line?.count].filter(Boolean).join(", ")}
       aria-haspopup="menu"
       aria-describedby={hintId}
       onContextMenu={rowMenu.onContextMenu}
@@ -168,15 +160,16 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
         >
           {markMatches(title, highlight)}
         </span>
-        {subtitle ? (
+        {line ? (
           <span
-            data-testid="session-subtitle"
+            data-testid="session-line"
             className={cn(
-              "min-w-0 truncate text-meta",
-              state === "needs-you" ? "text-warning" : interrupted ? "text-danger" : "text-muted-foreground",
+              "flex min-w-0 text-meta",
+              line.tone === "warning" ? "text-warning" : line.tone === "danger" ? "text-danger" : "text-muted-foreground",
             )}
           >
-            {subtitle}
+            <span className="min-w-0 truncate">{line.text}</span>
+            {line.count ? <span className="shrink-0 whitespace-pre tabular-nums"> · {line.count}</span> : null}
           </span>
         ) : null}
       </span>
@@ -187,12 +180,12 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
           ) : null}
           {sessionTime !== "hidden" && at > 0 ? (
             <span data-testid="session-time" className="shrink-0 text-meta tabular-nums text-muted-foreground">
-              {sessionTime === "clock" ? clockTime(at) : relativeTime(at)}
+              {state === "working" && session.now ? <RunningTime since={session.now.turnStartedAt} /> : sessionTime === "clock" ? clockTime(at) : relativeTime(at)}
             </span>
           ) : null}
           {pinned ? <PinIcon aria-hidden data-testid="pin-glyph" className="size-3.5 shrink-0 text-muted-foreground" /> : null}
           {state === "working" ? (
-            <span aria-hidden title={agentsWorking ?? undefined} data-testid="running-ring" data-slot="session-status" data-state="working" className="inline-flex shrink-0 items-center justify-center">
+            <span aria-hidden data-testid="running-ring" data-slot="session-status" data-state="working" className="inline-flex shrink-0 items-center justify-center">
               <StatusRing />
             </span>
           ) : awaitingApproval ? (

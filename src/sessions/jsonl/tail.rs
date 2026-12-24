@@ -78,6 +78,7 @@ pub fn last_snippet(path: &Path) -> Option<Snippet> {
     Some(Snippet {
         role: role.to_string(),
         text: truncate_snippet(&collapse_ws(&without_block_markers(&raw))),
+        gist: (role == "assistant").then(|| gist(&raw)).flatten(),
         at: entry_time_ms(&hit),
     })
 }
@@ -634,7 +635,7 @@ fn truncate_chars(s: &str, max: usize) -> String {
 /// `text` field when the block has `type:"text"`, or take the whole string
 /// when content is a plain string. None when no textual content is present
 /// (missing/null/object content, or an array with no text blocks).
-fn extract_message_text(content: Option<&Value>) -> Option<String> {
+pub fn extract_message_text(content: Option<&Value>) -> Option<String> {
     let mut out = String::new();
     match content {
         Some(Value::Array(blocks)) => {

@@ -21,6 +21,11 @@ the others with the listing, so a turn that ended with the old daemon does not l
 Its first word used to clear every chat, and after an update with two at work the open one
 showed as stopped until its own word came.
 
+While a turn runs, its activity keeps two things past the tool call that they came with:
+`step`, the newest of the agent's own sentence and the description it gave a call, and `todo`,
+the task in progress with its place in the list (`{text, at, total}`). Both begin empty with
+each turn. A list from an earlier turn is never shown, since many are left unticked.
+
 The optional `activeAgents` count comes from the bound child's lifecycle and
 roster or the desktop link's live roster. An idle parent with running
 subagents still appears as running; Send and Stop continue to follow the

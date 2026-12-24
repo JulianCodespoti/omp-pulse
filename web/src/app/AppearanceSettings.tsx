@@ -50,6 +50,10 @@ const TABS: readonly Choice<Tab>[] = [
   { value: "controls", label: "Controls" },
 ];
 
+const TOGGLE_ID = {
+  wrapCode: "wrap", haptics: "haptics", colourMarkdown: "colour-markdown", foldWork: "fold-work", sessionLine: "session-line",
+} as const;
+
 /**
  * Settings → Appearance. Every control writes through setAppearance, which
  * applies it at once; the pinned preview is built from the same type roles,
@@ -91,19 +95,11 @@ export function AppearanceSettings(): JSX.Element {
       />
     </div>
   );
-  const toggle = (key: "wrapCode" | "haptics" | "colourMarkdown" | "foldWork", title: string, subtitle?: string) => (
+  const toggle = (key: keyof typeof TOGGLE_ID, title: string, subtitle?: string) => (
     <SwitchRow
       title={title}
       subtitle={subtitle}
-      testId={
-        key === "wrapCode"
-          ? "appearance-wrap"
-          : key === "colourMarkdown"
-            ? "appearance-colour-markdown"
-            : key === "foldWork"
-              ? "appearance-fold-work"
-              : "appearance-haptics"
-      }
+      testId={`appearance-${TOGGLE_ID[key]}`}
       checked={appearance[key]}
       onCheckedChange={(checked) => setAppearance({ [key]: checked })}
     />
@@ -168,6 +164,7 @@ export function AppearanceSettings(): JSX.Element {
           </RowGroup>
           <RowGroup title="Sessions" inset>
             {choose("sessionTime", "Last active", SESSION_TIME)}
+            {toggle("sessionLine", "Status line", "What a chat asks, does or found, under its title")}
           </RowGroup>
           <RowGroup title="Motion & feel" inset>
             {choose("motion", "Reduce motion", MOTION)}

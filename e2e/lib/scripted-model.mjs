@@ -38,13 +38,13 @@ function fill(tool, values) {
 }
 
 const say = (text, pace = 0) => ({ text, pace });
-const call = (tool, values) => ({ call: { name: tool.name, args: fill(tool, values) } });
+const call = (tool, values, text) => ({ text, call: { name: tool.name, args: fill(tool, values) } });
 
 /**
  * What the model says next, from the conversation alone: no state is kept, so
  * a restarted child or a second viewer gets the same answer.
  *
- * @returns {{ text: string, pace: number } | { call: { name: string, args: object } }}
+ * @returns {{ text: string, pace: number } | { text?: string, call: { name: string, args: object } }}
  *   `pace` is the pause between lines in ms, for turns that must be seen running
  */
 export function answer(messages, tools = []) {
@@ -54,6 +54,16 @@ export function answer(messages, tools = []) {
   const tool = (name) => tools.find((t) => t.function?.name === name)?.function;
   // omp's own side requests (titles, summaries, suggestions) offer no tools.
   if (tools.length === 0) return say("Scripted fixture");
+
+  // One message for each number, as an agent works: `Say "…" and run `…``, `Note (or Finish) the tasks "…", "…"`, `Say "…"`.
+  if (prompt.includes("Do these in order")) {
+    const step = prompt.split(/\s(?=\d+\. )/).slice(1)[results] ?? "";
+    const [, says] = /say "([^"]+)"/i.exec(step) ?? [], [, runs] = /run `([^`]+)`/i.exec(step) ?? [];
+    const [, does] = /^\d+\. (note|finish) the tasks/i.exec(step) ?? [], tasks = [...step.matchAll(/"([^"]+)"/g)].map(([, task]) => task);
+    if (runs) return call(tool("bash"), { command: runs }, says);
+    if (does) return call(tool("todo"), /note/i.test(does) ? { op: "init", items: tasks } : { op: "done", task: tasks });
+    return say(says ?? "Done.");
+  }
 
   const background = /call the bash tool exactly once with command `([^`]+)` and async: true/i.exec(prompt);
   if (background && tool("bash")) {
@@ -132,6 +142,7 @@ async function stream(res, model, reply) {
   await pause(THINKING_MS);
   if (reply.call) {
     const { name, args } = reply.call;
+    if (reply.text) frame({ role: "assistant", content: reply.text });
     frame({ role: "assistant", tool_calls: [{ index: 0, id: `call_${crypto.randomUUID()}`, type: "function",
       function: { name, arguments: JSON.stringify(args) } }] });
     frame({}, "tool_calls");

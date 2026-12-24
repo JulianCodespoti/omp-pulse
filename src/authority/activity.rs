@@ -442,13 +442,22 @@ fn emit(session: &str, now: &Value) {
     crate::server::push::progress::on_activity(session, now);
 }
 
+/// What the model wrote that a tool call is for.
+pub(crate) fn intent(event: &Value) -> Option<String> {
+    event
+        .get("intent")
+        .and_then(Value::as_str)
+        .and_then(one_line)
+}
+
+fn one_line(text: &str) -> Option<String> {
+    let line = text.trim().lines().next()?.trim();
+    (!line.is_empty()).then(|| truncate_chars(line, MAX_LABEL_CHARS))
+}
+
 /// A glanceable label for a tool call: omp's own intent line when the model
 /// wrote one, else the argument a person would recognise.
 pub(crate) fn tool_label(event: &Value) -> Option<String> {
-    let intent = event
-        .get("intent")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty());
     let args = event.get("args");
     let from_args = || {
         [
@@ -468,9 +477,7 @@ pub(crate) fn tool_label(event: &Value) -> Option<String> {
                 .filter(|s| !s.trim().is_empty())
         })
     };
-    let raw = intent.or_else(from_args)?;
-    let line = raw.lines().next().unwrap_or(raw).trim();
-    Some(truncate_chars(line, MAX_LABEL_CHARS))
+    intent(event).or_else(|| from_args().and_then(one_line))
 }
 
 fn truncate_chars(s: &str, max: usize) -> String {

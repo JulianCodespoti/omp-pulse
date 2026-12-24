@@ -123,10 +123,12 @@ fn capacity_not_length_includes_both_path_copies_and_all_value_strings() {
     role.push('r');
     let mut text = String::with_capacity(48);
     text.push('t');
-    let snippet_capacity = role.capacity() + text.capacity();
+    let gist = String::from("t");
+    let snippet_capacity = role.capacity() + text.capacity() + gist.capacity();
     let snippet = Some(jsonl::Snippet {
         role,
         text,
+        gist: Some(gist),
         at: None,
     });
     assert_eq!(snippet.retained_bytes(), snippet_capacity);

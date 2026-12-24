@@ -12,6 +12,7 @@ pub mod usage;
 
 pub(crate) mod ask_form;
 mod continuation;
+mod gist;
 mod listing;
 mod page;
 mod refile;
@@ -25,6 +26,7 @@ use page::*;
 use tail::*;
 
 pub use continuation::{goes_on_from, link_copies, moved_to, newest_copy, session_id};
+pub use gist::gist;
 pub use listing::{
     DIRECTOR_SESSION_DIR, director_session_dir, is_director_session, latest_director_session,
     list_sessions,
@@ -35,8 +37,8 @@ pub use refile::{
     RefileReport, RefileSkip, project_session_dir, refile_root_sessions, stranded_root_sessions,
 };
 pub use tail::{
-    AskQuestion, PendingAsk, TurnEnd, last_model, last_snippet, last_user_message_ms,
-    newest_turn_made_something, pending_ask, session_metadata, turn_end,
+    AskQuestion, PendingAsk, TurnEnd, extract_message_text, last_model, last_snippet,
+    last_user_message_ms, newest_turn_made_something, pending_ask, session_metadata, turn_end,
 };
 pub(crate) use tree::ActiveLeafSelection;
 pub use tree::{TreeRow, TurnStats, read_tree};
@@ -137,6 +139,9 @@ pub struct BackwardRead {
 pub struct Snippet {
     pub role: String,
     pub text: String,
+    /// What an agent wrote, as one plain line for the chat list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gist: Option<String>,
     /// When that message was written (epoch ms). Internal: it orders the
     /// list when the metadata window held no message; not part of the wire.
     #[serde(skip)]
