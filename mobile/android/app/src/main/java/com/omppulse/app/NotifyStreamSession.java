@@ -23,6 +23,7 @@ import org.json.JSONObject;
  *   <li>{@code notify} without a {@code notificationId}: an older computer. Posted exactly as before,
  *       with its numeric cursor.
  *   <li>{@code progress}: a live status tick, unchanged, but fenced like everything else.
+ *   <li>{@code show}: another screen of the same person points at a conversation.
  * </ul>
  *
  * INVARIANT: the session holds the scope it was created with. Every effect (a post, a clear, a
@@ -42,6 +43,8 @@ final class NotifyStreamSession {
         /** Remove the delivered notification with exactly this ID, if it is still shown. */
         void cancel(NotifyScope scope, String daemonId, String notificationId);
         void progress(NotifyScope scope, JSONObject payload);
+        /** Bring this conversation to the screen now. */
+        void show(NotifyScope scope, JSONObject payload);
         /** An event that could not be handled; never include its payload, it carries conversation text. */
         void rejected(String event, Throwable error);
     }
@@ -87,13 +90,14 @@ final class NotifyStreamSession {
         // Like the legacy cursor, an envelope's id is kept even when its event is unknown or
         // malformed: replaying it would fail the same way.
         boolean advance = sseId != null && !sseId.isEmpty();
-        if (notification || "progress".equals(event) || "snapshot".equals(event)
+        if (notification || "progress".equals(event) || "show".equals(event) || "snapshot".equals(event)
                 || "state".equals(event) || "ping".equals(event)) {
             try {
                 JSONObject payload = new JSONObject(data);
                 valid = true;
                 if (notification) advance &= onNotify(payload);
                 else if ("progress".equals(event)) host.progress(scope, payload);
+                else if ("show".equals(event)) host.show(scope, payload);
                 else if ("snapshot".equals(event)) {
                     onSnapshot(sseId, payload);
                     advance = false;

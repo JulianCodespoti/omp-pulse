@@ -64,6 +64,9 @@ public final class NotifyInboxTest {
         @Override public void progress(NotifyScope scope, JSONObject payload) {
             log.add("progress " + name(scope) + " " + payload.optString("kind", ""));
         }
+        @Override public void show(NotifyScope scope, JSONObject payload) {
+            log.add("show " + name(scope) + " " + payload.optString("sessionPath", ""));
+        }
         @Override public void rejected(String event, Throwable error) { rejected++; }
         List<String> take() { List<String> out = new ArrayList<>(log); log.clear(); return out; }
     }
@@ -270,6 +273,10 @@ public final class NotifyInboxTest {
         check(session.accept(null, "ping", "{}") && host.take().isEmpty(), "a ping is transport only");
         check(session.accept(null, "progress", "{\"kind\":\"progress\"}"), "progress is valid");
         same(Arrays.asList("progress A progress"), host.take(), "and reaches the progress handler untouched");
+        String before = store.load(A).cursor;
+        check(session.accept(null, "show", "{\"sessionPath\":\"/s/a.jsonl\",\"title\":\"A\"}"), "show is valid");
+        same(Arrays.asList("show A /s/a.jsonl"), host.take(), "and names the conversation to bring up");
+        same(before, store.load(A).cursor, "and is no position to resume from: a wish is not repeated later");
         check(session.accept("46", "notify", "{\"notificationId\":null,\"daemonId\":null}"), "JSON nulls are well-formed");
         same(Arrays.asList("post A legacy:"), host.take(), "but they are not IDs: the event is handled as an older computer's");
     }
@@ -305,6 +312,7 @@ public final class NotifyInboxTest {
         check(a1.stale(), "and its connection learns it is stale");
         check(!a1.accept("cA4", "state", notification("dA", "n1", true, false)), "so is a late state");
         check(!a1.accept(null, "progress", "{\"kind\":\"progress\"}"), "and a late progress tick");
+        check(!a1.accept(null, "show", "{\"sessionPath\":\"/s/a.jsonl\"}"), "and a late wish to show a chat");
         check(!a1.accept("cA5", "snapshot", snapshot("dA", "cA5")), "and a late snapshot");
         check(host.take().isEmpty(), "nothing of A's reaches the Pi's shade");
         same("cA2", store.load(A).cursor, "and A's position is not moved by a callback from the past");

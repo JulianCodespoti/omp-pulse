@@ -721,6 +721,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/tree", get(tree))
         .route("/desktop/open", post(desktop_open).get(desktop_open_status))
         .route("/desktop/close", post(desktop_close))
+        .route("/phone/show", post(phone_show))
+        .route("/phone/shown", post(phone_shown))
         .route("/files", get(files))
         .route("/changes", get(changes))
         .route("/browse", get(browse))

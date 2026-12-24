@@ -145,7 +145,7 @@ such as the user's own prompt. The phone knows a saved line it has already heard
   it compiled in; one published for exactly this daemon under `<state_dir>/client/`
   goes before it (`assets/published.rs`), and `--public-dir` before both, for
   development only. What is published is listed once per change, never per request.
-- Process-wide mutable state is NOT absent: there are 114 statics across 27 modules
+- Process-wide mutable state is NOT absent: there are 115 statics across 27 modules
   (counted over every file of a module, tests included), and pretending otherwise
   would mislead. They fall into six categories, and a new one should fit an existing
   category or justify itself:
@@ -166,6 +166,7 @@ such as the user's own prompt. The phone knows a saved line it has already heard
      `/api/new` calls, owner verdicts, the per-chat gates that keep a held send
      ahead of later ones), `autotitle.rs` (sessions with a title request in flight),
      `push/progress.rs` (when each running turn's notification was last sent),
+     `push/show.rs` (the requests that wait for a phone to say it shows a chat),
      `handoff.rs` (the sessions mid-move), `http/control.rs` (sessions whose
      slash-command compaction is still waiting for omp's completion signal) and
      `http/bootstrap.rs` (the ETag each warmed cache last announced, so a reload

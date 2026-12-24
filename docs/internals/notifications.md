@@ -249,6 +249,28 @@ resort). Both payloads are pinned by
 host-JDK test of the phone's code both read. The "Agent finished" switches also gate
 it, and the completion notification is unchanged.
 
+## Showing a chat on request (native only)
+
+Another screen of the same person can point the phone at a chat: a dashboard on a
+tablet, a script. `POST /api/phone/show` `{sessionPath, title?, computer?}` sends
+`event: show` on every open native stream (`server/push/show.rs`). The phone answers with
+`POST /api/phone/shown`, and that is what the request returns as `how`: `opened`,
+`locked` (open, behind the phone's lock) or `offered` (in a notification). Without an
+answer in four seconds `ok` is false; that a stream is open proves nothing, as one whose
+phone lost the network looks open for a while. It is a wish for now, not a notification:
+it has no SSE `id`, is never recorded and never replayed, so a phone that comes back
+does not jump to a chat somebody pointed at an hour ago. `computer`, the address of
+another computer the phone is paired with, points at a chat there: one daemon that the
+other screen can reach is enough.
+
+`NotifyService.onShowEvent` opens the chat with the intent a notification tap has,
+which also switches to the computer that has the chat. Android lets a service do that only
+while the app is on screen or is allowed to **appear on top** (`SYSTEM_ALERT_WINDOW`,
+off until the user turns it on in Android's settings), and drops any other start
+without an error. So the service asks first, and otherwise posts one notification that
+opens the chat with a tap. A locked phone stays locked and dark; the chat is there once
+it is unlocked.
+
 ## Native reconnect backoff
 
 Native reconnect backoff is 1, 2, 4, 8, 16 and then at most 30 seconds, plus
