@@ -294,6 +294,7 @@ failures.
 | `verify-switch-landing.mjs` | browser | switch chats while reading, lose the network in the background, recover the draft and reading position, then follow the latest messages again. Set `OMP_PULSE_STRESS=1` for the large tool history. | no |
 | `verify-sync.mjs` | browser | sync fundamentals: paging, bounded listing reads, optimistic echo | no |
 | `verify-tool-images.mjs` | browser | `blob:sha256:` images resolve through the authenticated fetch | no |
+| `verify-pictures.mjs` | browser | the pictures of a turn, swiped through with real touches, also those behind "+N"; a slow slip, an enlarged picture and another turn's pictures do not turn; the first tap after a flick that closed the viewer opens the next | no |
 | `verify-transcript-content.mjs` | browser | every content kind omp emits renders | no |
 | `verify-warm-tail.mjs` | browser | saved history paints before the network replies, preserves the reading position and pages on scroll | no |
 | `verify-windowing.mjs` | browser | the transcript holds a bounded window into the file; an evicted span reloads by itself | no |

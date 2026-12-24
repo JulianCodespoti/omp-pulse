@@ -1692,6 +1692,24 @@ export const RECIPES = [
     run: async (ui) => { await ui.chat(); await ui.click("button[aria-label^='Open image']"); await ui.el("[data-testid='image-viewer-stage']"); }
   },
   {
+    id: "chat-pictures", group: "Conversation", title: "Pictures an agent looked at", note: "three to a row, a desktop's screen whole, the rest behind +N",
+    setup: (env) => ({ hash: env.chatHash("Capture: pictures of the work") }),
+    run: async (ui) => { await ui.chat(); await ui.text("+3"); await ui.page.waitForFunction(() => document.querySelectorAll("[data-testid='run-photo']:not([hidden]) [data-testid='image-open'] img").length >= 5); }
+  },
+  {
+    id: "chat-pictures-viewer", group: "Conversation", title: "Between two pictures", note: "a sideways drag in the viewer, half way to the next",
+    setup: (env) => ({ hash: env.chatHash("Capture: pictures of the work") }),
+    run: async (ui) => {
+      await ui.chat(); await ui.text("+3");
+      await ui.page.waitForFunction(() => document.querySelectorAll("[data-testid='run-photo']:not([hidden]) [data-testid='image-open'] img").length >= 5);
+      await ui.page.$$eval("[data-testid='run-photo']:not([hidden]) [data-testid='image-open']", (all) => all.at(-4).click());
+      await ui.text("2 of 8");
+      await ui.page.waitForFunction(() => document.querySelectorAll("[data-testid='image-viewer-stage'] img").length === 3);
+      const { width, height } = ui.page.viewport();
+      await ui.page.mouse.move(width * 0.75, height / 2); await ui.page.mouse.down(); await ui.page.mouse.move(width * 0.3, height / 2, { steps: 4 });
+    }
+  },
+  {
     id: "chat-image", group: "Conversation", title: "Images: placeholder and inline", note: "base64 source blocks are not shipped to the phone; top-level data is",
     setup: (env) => ({ hash: env.chatHash("Capture: image reply") }),
     run: async (ui) => { await ui.el("button[aria-label^='Open image'] img"); await ui.text("Image not on this device"); }
