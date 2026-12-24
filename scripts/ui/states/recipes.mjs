@@ -2960,6 +2960,14 @@ export const RECIPES = [
     }
   },
   {
+    id: "toast-over-terminal", group: "Notices", title: "The terminal makes room for a notice: its field and Run stay clear",
+    setup: (env) => ({ hash: env.chatHash("tsconfig") }),
+    run: async (ui) => {
+      await ui.chat(); await openWorkspaceTab(ui, "terminal"); await ui.el("[data-testid='terminal-tab'] [data-testid='bash-run']");
+      await ui.toast({ message: "gone/model isn't available here. Using local/current." });
+    }
+  },
+  {
     id: "toast-reply-ready", group: "Notices", title: "Reply ready: conversation title, Open and Dismiss",
     setup: (env) => ({ hash: env.chatHash("tsconfig") }),
     run: async (ui) => {

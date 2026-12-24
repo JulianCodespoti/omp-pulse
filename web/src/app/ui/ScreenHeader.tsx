@@ -3,6 +3,9 @@ import { ArrowLeftIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 
+/** Where a pushed screen's content starts: its row of 40px buttons, or 48px where there is no status bar to clear. */
+export const SCREEN_HEADER_HEIGHT = "max(3rem, calc(env(safe-area-inset-top) + 2.5rem))";
+
 /**
  * The one header for a pushed full screen (Settings and its pages, New
  * session): a 44px back button whose 20px arrow sits on the 16px gutter, then

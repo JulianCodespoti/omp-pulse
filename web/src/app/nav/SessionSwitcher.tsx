@@ -45,6 +45,7 @@ import { EmptyState } from "../ui/EmptyState";
 import { errorRecoveryAction } from "../ui/error-recovery";
 import { LazyMount } from "../ui/LazyMount";
 import { LinkBanner } from "../ui/LinkBanner";
+import { NoticeRoom } from "../ui/NoticeRoom";
 import { Notice } from "../ui/Notice";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
 import { retryableLazy as lazy } from "../ui/retryable-lazy";
@@ -677,6 +678,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
             : "pt-[calc(env(safe-area-inset-top)+2.75rem)]",
         )}
       >
+        <NoticeRoom below={`calc(env(safe-area-inset-top) + ${searchOpen || project !== null ? 4.5 : 2.75}rem)`} />
         {!searchOpen && project === null ? (
           <nav aria-label="Shortcuts" className="flex flex-col">
             <DrawerComputerRow className={computerRow} />

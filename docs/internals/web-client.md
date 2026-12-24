@@ -1311,6 +1311,12 @@ clamping hid the rest of long errors from touch users.
   Hover, focus, touch and a hidden page pause ordinary timers. Undo never
   pauses: its deadline is real, shown by the draining progress line, and its
   toast is removed when the page hides.
+- Notices float at one place, under the chat's 56px bar, over whatever is open.
+  Only the chat has scrolling text there, so `Notices` publishes where they end
+  as `--notice-bottom` and every other surface keeps its controls clear of it:
+  `NoticeRoom` stands under the workspace's header and at the top of the lists
+  of the pushed screens and the chats drawer, and a full-height `BottomSheet`
+  gives up what they take. A list scrolled away from its top does not move.
 - Tapping a recovery or Open notice runs its action; only the Undo button
   undoes. Clamped text expands on tap. A passive, unclamped notice dismisses
   on tap. Timed notices have no dismiss button.

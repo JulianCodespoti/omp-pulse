@@ -137,6 +137,7 @@ const ENTER_MS = 320;
 const EXIT_MS = 160;
 const SPRING_BACK_MS = 240;
 const BUMP_MS = 90;
+const COLUMN_GAP = 8; // gap-2 of the column
 const DRAG_SLOP = 8; // px before a press becomes a drag; a tap must stay a tap
 const SPRING = "var(--ease-spring)";
 const SMOOTH = "var(--ease-smooth)";
@@ -340,6 +341,7 @@ function ToastRow({ toast, leaving, onExited }: { toast: Toast; leaving: boolean
         "grid w-full grid-cols-[minmax(0,1fr)] transition-[grid-template-rows] duration-[160ms] ease-[var(--ease-smooth)] motion-reduce:transition-none",
         leaving ? "grid-rows-[0fr]" : "grid-rows-[1fr]",
       )}
+      data-leaving={leaving ? "" : undefined}
     >
       {/* min-w-0: the grid's one auto column otherwise grows to the pill's min-content, and a
           truncating title's min-content is the whole title, so a long one pushed the pill and
@@ -507,6 +509,31 @@ function BannerRow({
 }
 
 /**
+ * Tells the page where the notices end, as `--notice-bottom` on the root, and
+ * nothing while there are none. The surfaces open under them read it to keep
+ * their controls clear (NoticeRoom, BottomSheet).
+ *
+ * A notice on its way out takes no room any more. Counting its row as it
+ * collapses would restyle the whole page on every frame of that.
+ */
+function publishNoticeBottom(column: HTMLElement): () => void {
+  const root = document.documentElement.style;
+  const measure = () => {
+    let height = column.getBoundingClientRect().height;
+    for (const row of column.querySelectorAll("[data-leaving]")) height -= row.getBoundingClientRect().height;
+    // What is left of an empty column can be the gap between its parts.
+    if (height <= COLUMN_GAP) root.removeProperty("--notice-bottom");
+    else root.setProperty("--notice-bottom", `${Math.round(column.offsetTop + height)}px`);
+  };
+  const observer = new ResizeObserver(measure);
+  observer.observe(column);
+  return () => {
+    observer.disconnect();
+    root.removeProperty("--notice-bottom");
+  };
+}
+
+/**
  * `bannerAt`: where a persistent banner floats. Under the chat's 56px bar it
  * covers only scrolling transcript; on screens with a large title (Sessions)
  * that spot covered the title and the connection line, so they take it at
@@ -561,12 +588,15 @@ export function Notices({ bannerAt = "top" }: { bannerAt?: "top" | "bottom" } = 
 
   // Toasts: fixed at the top under the status bar, above sheets (z-toast).
   // At the bottom they covered Send and the sheet's last rows; pointer events
-  // are captured by the pill only, never the strip around it.
+  // are captured by the pill only, never the strip around it. What is open
+  // beneath makes room for them (publishNoticeBottom).
   //
   // Persistent banners are NOT toasts: they used to share the toast slot and
   // sat over the screen header, hiding Settings and New until tapped. They
   // render as a floating pill just below the 56px header bar instead, with
   // their one action and a dismiss, and never compete with a toast.
+  const columnRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => (columnRef.current ? publishNoticeBottom(columnRef.current) : undefined), []);
   const bannerShown = renderBanner !== null;
   const [bannerIn, setBannerIn] = useState(false);
   useEffect(() => {
@@ -586,6 +616,7 @@ export function Notices({ bannerAt = "top" }: { bannerAt?: "top" | "bottom" } = 
           would be covered) leaves the column and pins itself above the
           safe area. */}
       <div
+        ref={columnRef}
         data-swipe-ignore=""
         className="pointer-events-none fixed inset-x-4 top-[calc(env(safe-area-inset-top)+3.5rem+0.75rem)] z-toast mx-auto flex max-w-[480px] flex-col items-center gap-2"
         aria-live="polite"

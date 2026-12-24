@@ -19,7 +19,8 @@ import { useStoreValue } from "../store-hooks";
 import { EmptyState } from "../ui/EmptyState";
 import { LazyMount } from "../ui/LazyMount";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
-import { ScreenHeader } from "../ui/ScreenHeader";
+import { NoticeRoom } from "../ui/NoticeRoom";
+import { SCREEN_HEADER_HEIGHT, ScreenHeader } from "../ui/ScreenHeader";
 import { readLastTurn, type LastTurn } from "./last-turn";
 import { useToCheck } from "./use-to-check";
 
@@ -55,6 +56,7 @@ export function ToCheckScreen({ controller, onOpen, onClose }: {
       <header className="sticky top-0 z-sticky border-b border-hairline bg-background">
         <ScreenHeader title="To check" onBack={onClose} />
       </header>
+      <NoticeRoom below={SCREEN_HEADER_HEIGHT} />
       <div className="flex-1 space-y-3 px-3 pb-[calc(env(safe-area-inset-bottom)+1.5rem)] pt-3">
         {items.length === 0 ? (
           state.phase === "idle" || state.phase === "loading" ? null : (

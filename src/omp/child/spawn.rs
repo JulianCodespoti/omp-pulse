@@ -31,16 +31,24 @@ fn unrestorable_model(error: &str) -> Option<&str> {
     Some(model.trim_end_matches(['.', ',', ';']))
 }
 
-// An assistant entry without model metadata makes omp report literal
-// `undefined/undefined`. It still needs the retry, but isn't a model name.
-fn model_restore_notice(saved: &str, provider: &str, model_id: &str) -> String {
-    if saved
-        .split('/')
-        .any(|part| matches!(part, "" | "undefined" | "null"))
-    {
-        return format!("This chat has incomplete model details. Using {provider}/{model_id}.");
+/// What to tell the phone after a chat was opened with another model than the
+/// one it was saved with.
+///
+/// An assistant entry without model metadata makes omp report the literal
+/// `undefined/undefined`. It still needs the retry, but the chat never named a
+/// model: nothing is missing or was replaced, and the chat's header names the
+/// one in use. Such a chat used to open with "This chat has incomplete model
+/// details" laid over whatever was open. Only half a name is incomplete.
+fn model_restore_notice(saved: &str, provider: &str, model_id: &str) -> Option<String> {
+    let unnamed = |part: &str| matches!(part, "" | "undefined" | "null");
+    if saved.split('/').all(unnamed) {
+        return None;
     }
-    format!("{saved} isn't available here. Using {provider}/{model_id}.")
+    Some(if saved.split('/').any(unnamed) {
+        format!("This chat has incomplete model details. Using {provider}/{model_id}.")
+    } else {
+        format!("{saved} isn't available here. Using {provider}/{model_id}.")
+    })
 }
 
 /// `(provider, modelId)` from a get_state `model` object.
@@ -432,7 +440,7 @@ impl ChildManager {
                         return Err(e);
                     };
                     let sw = switch(json!({ "provider": provider, "modelId": model_id })).await?;
-                    *notice = Some(model_restore_notice(saved, provider, model_id));
+                    *notice = model_restore_notice(saved, provider, model_id);
                     sw
                 }
             };
@@ -1098,22 +1106,21 @@ mod tests {
 
     #[test]
     fn missing_assistant_metadata_still_retries_without_showing_placeholder_model_names() {
-        for id in [
-            "undefined/undefined",
-            "null/fixture",
-            "provider/undefined",
-            "/x",
-        ] {
+        let notice = |id: &str| {
             let error = format!("Could not restore model {id}.");
-            let saved = unrestorable_model(&error).unwrap();
+            model_restore_notice(unrestorable_model(&error).unwrap(), "local", "current")
+        };
+        // Never named a model: there is nothing to report.
+        assert_eq!(notice("undefined/undefined"), None);
+        for id in ["null/fixture", "provider/undefined", "/x"] {
             assert_eq!(
-                model_restore_notice(saved, "local", "current"),
-                "This chat has incomplete model details. Using local/current."
+                notice(id).as_deref(),
+                Some("This chat has incomplete model details. Using local/current.")
             );
         }
         assert_eq!(
-            model_restore_notice("host/team/fixture", "local", "current"),
-            "host/team/fixture isn't available here. Using local/current."
+            notice("host/team/fixture").as_deref(),
+            Some("host/team/fixture isn't available here. Using local/current.")
         );
     }
 
