@@ -38,7 +38,18 @@ async function fixture(t){
 for(const method of ['close','Escape','back'])test('ordinary '+method+' restores connected opener',async t=>{
  const f=await fixture(t);
  await f.act(()=>method==='Escape'?f.w.document.activeElement.dispatchEvent(new f.w.KeyboardEvent('keydown',{key:'Escape',bubbles:true})):method==='back'?f.f.back():f.get('[aria-label="Close"]').click());
+ // Nothing is animated here, so the exit is over at once and focus must be too: a key pressed in between goes nowhere.
+ assert.equal(f.w.document.activeElement === f.opener, true, 'focus is back as soon as the sheet is gone');
  await f.settle();assert.equal(f.w.document.activeElement === f.opener, true);assert.equal(f.get('[role="dialog"]') === null, true);
+});
+test('a sheet whose exit animation never ends gives focus back when that should have ended',async t=>{
+ const f=await fixture(t);
+ // As in a window that draws no frames. The dialog itself returns focus only once it is gone.
+ f.w.Element.prototype.getAnimations=()=>[{playState:'running',finished:new Promise(()=>{})}];
+ await f.act(()=>f.f.close(),240);
+ assert.ok(f.get('[role="dialog"]'),'still leaving');assert.equal(f.calls(),0);
+ await f.act(null,20);
+ assert.ok(f.get('[role="dialog"]'));assert.equal(f.w.document.activeElement === f.opener, true);
 });
 test('pending close timer is cancelled on rapid reopen',async t=>{
  const f=await fixture(t);await f.act(()=>f.f.close());await f.act(()=>f.f.reopen());f.resetCalls();await f.settle();
