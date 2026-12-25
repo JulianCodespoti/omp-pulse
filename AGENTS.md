@@ -41,11 +41,12 @@ do not pick suites by hand, and do not run a whole tier to be sure. Hosted CI ru
 everything on the pull request. If that fails where `--changed` passed, the records have
 a hole: fix it (`scripts/test/`, `e2e/lib/affected.mjs`), not only the test.
 
-**On a busy machine: commit, then `scripts/ci.sh --hosted`** in place of `--changed`.
-It has GitHub run all of the checks on machines of its own, prints them as they end
-with the output of those that fail, and takes the same few minutes however little of
-this computer there is for you. `--changed` says so when it has fewer than four cores.
-It pushes the branch and opens a draft pull request, which is public.
+**In a new worktree, or with other work running here: commit, then
+`scripts/ci.sh --hosted`** in place of `--changed`. It pushes the branch, opens a draft
+pull request (which is public), has GitHub run all of the checks on machines of its own,
+and prints each as it ends, with the output of those that fail. That is four to five
+minutes, whatever this computer is doing. The first `--changed` of a worktree took 30 on
+the same commit, beside other agents, and four suites failed in it that pass on GitHub.
 
 ```sh
 scripts/ci.sh --quick     # while you work
