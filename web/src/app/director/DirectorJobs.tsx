@@ -173,7 +173,7 @@ function RunRow({ run, now }: { run: DirectorJob["log"][number]; now: number }):
       <span role="img" aria-label={label} title={label} className={cn("mt-0.5 shrink-0", run.outcome === "failed" ? "text-danger" : "text-tertiary")} style={run.outcome === "told" ? dotInkStyle(director?.accent) : undefined}>
         <Icon aria-hidden className="size-4" strokeWidth={1.75} />
       </span>
-      <button type="button" aria-expanded={whole} onClick={() => setWhole((is) => !is)} className="min-w-0 flex-1 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      <button type="button" aria-expanded={whole} onClick={() => setWhole((is) => !is)} className="-my-3 min-h-11 min-w-0 flex-1 rounded-sm py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <span className={cn("block whitespace-pre-line break-words text-ui", run.outcome === "told" ? "text-foreground" : "text-tertiary", !whole && "line-clamp-2")}>{run.text || label}</span>
       </button>
       <span className="pt-0.5 text-meta tabular-nums text-tertiary">{relativeTime(run.at, now)}</span>
@@ -187,7 +187,7 @@ function JobName({ id, className, children }: { id: string | undefined; classNam
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button type="button" data-testid="job-open" disabled={!job} onClick={() => { haptic("light"); setOpen(true); }} className={cn("min-w-0 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring", className)}>
+      <button type="button" data-testid="job-open" disabled={!job} onClick={() => { haptic("light"); setOpen(true); }} className={cn("relative min-w-0 rounded-sm text-left outline-none after:absolute after:inset-x-0 after:inset-y-[calc((100%-44px)/2)] after:content-[''] focus-visible:ring-2 focus-visible:ring-ring", className)}>
         {children}
       </button>
       {open && job ? <JobSheet job={job} onClose={() => setOpen(false)} /> : null}
@@ -242,7 +242,7 @@ export function JobReportCard({ report, children }: { report: JobReport; childre
             aria-label={`Open ${chat.title}`}
             disabled={!director}
             onClick={() => { haptic("light"); director?.openChat(chat.path); }}
-            className="relative flex min-w-0 max-w-full items-center gap-1 self-start rounded-sm text-left text-body font-medium text-foreground outline-none after:absolute after:-inset-y-2 after:inset-x-0 after:content-[''] active:opacity-70 focus-visible:ring-2 focus-visible:ring-ring"
+            className="relative flex min-w-0 max-w-full items-center gap-1 self-start rounded-sm text-left text-body font-medium text-foreground outline-none after:absolute after:inset-x-0 after:inset-y-[calc((100%-44px)/2)] after:content-[''] active:opacity-70 focus-visible:ring-2 focus-visible:ring-ring"
           >
             <span className="min-w-0 truncate">{chat.title}</span>
             <ArrowUpRightIcon aria-hidden className="size-3.5 shrink-0 text-tertiary" />

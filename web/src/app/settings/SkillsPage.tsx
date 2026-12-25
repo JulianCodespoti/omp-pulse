@@ -288,7 +288,7 @@ function SkillDetailSheet({
             ) : loading ? null : loadError ? (
               <SheetError message={loadError} onRetry={reloadDetail} />
             ) : bodyMarkdown.trim() ? (
-              <div className="rounded-xl bg-card px-4 py-2 text-body" data-testid="omp-skill-markdown">
+              <div className="rounded-xl bg-card px-4 py-2 text-body [&_:is(ul,ol)]:pl-5" data-testid="omp-skill-markdown">
                 <Markdown>{bodyMarkdown}</Markdown>
                 {detail?.truncated ? (
                   <p className="mt-3 text-note text-tertiary">First 256 KB</p>
