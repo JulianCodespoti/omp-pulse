@@ -90,7 +90,7 @@ Last verified: 2026-12-26
 | `server/assets/published.rs` | 186 | Web clients and the Android app published beside the daemon, on disk. |
 | `server/delta.rs` | 1415 | Prefix-delta encoding for the assistant message stream. |
 | `server/device_auth.rs` | 699 | Independent device credentials and one-time enrollment codes. |
-| `server/director_brief.rs` | 935 | How the person's chats stand, in as few words as answer "check on them". |
+| `server/director_brief.rs` | 981 | How the person's chats stand, in as few words as answer "check on them". |
 | `server/director_drafts.rs` | 444 | The messages Director drafted, and what the person did with each. |
 | `server/director_jobs.rs` | 826 | Jobs that Director does again and again: when each is due, what it is to look at, and what came of it. |
 | `server/director_jobs/look.rs` | 403 | The look before a run, which asks no model: has anything that the job watches changed since the last one, and what does a run need to know of it? Each thing gets a mark that is the same as long as the |
@@ -171,14 +171,14 @@ Last verified: 2026-12-26
 | `sessions/jsonl/ask_form/read.rs` | 1435 | From a form's markup to its questions, and what the agent wrote around them. |
 | `sessions/jsonl/ask_form/svg.rs` | 258 | SVG pictures in an `ask` form, as the typed image blocks a question carries to the phone. |
 | `sessions/jsonl/continuation.rs` | 479 | Copies omp makes of a session it cannot keep writing. |
-| `sessions/jsonl/deeds.rs` | 255 | What an agent's shell script does, in the few words that a person would use, and which of its commands put its work out into the world: a merge, a release, a deploy. |
+| `sessions/jsonl/deeds.rs` | 266 | What an agent's shell script does, in the few words that a person would use, and which of its commands put its work out into the world: a merge, a release, a deploy. |
 | `sessions/jsonl/gist.rs` | 221 | One plain line for what an agent wrote: the first sentence, without its Markdown. |
 | `sessions/jsonl/listing.rs` | 569 | Session listing: walking the sessions root, with a header memo validated by each file's (mtime, length) so a refresh only re-reads changed files. |
 | `sessions/jsonl/page.rs` | 942 | Paged history and bounded transcript-tail reads. |
 | `sessions/jsonl/refile.rs` | 681 | Per-project session directories and the startup refile that moves sessions stranded in the sessions root into their project's directory. |
 | `sessions/jsonl/resume.rs` | 186 | Whole-file folds that resume where they stopped. |
 | `sessions/jsonl/slim.rs` | 673 | What the phone is never sent: fields omp records or reports for itself. |
-| `sessions/jsonl/story.rs` | 812 | What a chat has been about: each thing the user asked and what the agent said at the end of that turn, without the work in between. |
+| `sessions/jsonl/story.rs` | 898 | What a chat has been about: each thing the user asked and what the agent said at the end of that turn, without the work in between. |
 | `sessions/jsonl/tail.rs` | 943 | Tail reads: the last snippet, metadata, model, turn outcome and pending `ask`, found by paging backward from the end of a session file. |
 | `sessions/jsonl/tree.rs` | 1486 | The `/api/tree` branch shape: user turns, decisions and completed-answer resume targets with turn stats, in omp `/tree` order, cached by file stamp. |
 | `sessions/jsonl/turn_work.rs` | 343 | What one turn did: its tool calls and how they ended, without what they printed, read or wrote. |
@@ -199,7 +199,7 @@ Last verified: 2026-12-26
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1491 | Shared types for the omp-pulse daemon. |
 
-Totals: 190 module files, 108186 lines (test-only files excluded).
+Totals: 190 module files, 108329 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive
