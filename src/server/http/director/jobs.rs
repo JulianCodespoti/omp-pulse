@@ -15,16 +15,13 @@ use super::super::{
     AppState, body_value, bootstrap::broadcast_invalidate, err, err_status, off_runtime, ok,
     resolve_session_path,
 };
-use super::{
-    active_at, awaiting_set, begin_director, coding_chats, current_director_session, is_running,
-    recent_chats, title_and_project,
-};
+use super::{begin_director, chats_now, current_director_session};
 use crate::omp::child::{Chat, PhoneControl, PromptDelivery, agents_busy_message};
 use crate::server::director_drafts as drafts;
 use crate::server::director_jobs::{
     self as jobs, ChatReport, Job, Outcome, Outgoing, Report, Run, Running, State as JobState,
     Watch, Wish,
-    look::{Chat as LookedAt, Look, look},
+    look::{Look, look},
 };
 use crate::server::director_memory::{self as memory, Heard};
 use crate::server::push::{KIND_AGENT_END, strip_notify_markup};
@@ -57,7 +54,6 @@ const TRY_AGAIN_MS: u64 = 60_000;
 const TELL_WITHIN_MS: u64 = 2 * 60 * 1000;
 const POST_WITHIN_MS: u64 = 60 * 60 * 1000;
 const KEEP_RUNS: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-const CHATS: usize = 100;
 /// What earlier runs told, for the next one not to say it again.
 const TOLD_BEFORE: usize = 4;
 
@@ -348,8 +344,9 @@ async fn begin(state: &Arc<AppState>, job: &Job, now: u64) {
     };
     let looking = job.clone();
     let seen = off_runtime(move || {
-        let story = |path: &str| jsonl::read_story(Path::new(path));
-        look(&looking, &chats, looking.asked, now, story)
+        look(&looking, &chats, looking.asked, now, |path, read| {
+            jsonl::with_story(Path::new(path), read);
+        })
     });
     let Some(Look { seen, news }) = seen.await else {
         return later(state, job).await;
@@ -446,35 +443,6 @@ async fn sweep(state: &Arc<AppState>) {
         }
     })
     .await;
-}
-
-async fn chats_now(state: &Arc<AppState>) -> Option<Vec<LookedAt>> {
-    let listing = recent_chats(state, CHATS).await?;
-    let awaiting = awaiting_set(state);
-    let chats = coding_chats(&listing).map(|(path, row)| {
-        let (title, project) = title_and_project(row);
-        let word = |at: &str| row.pointer(at).and_then(Value::as_str).unwrap_or_default();
-        let open = state.children.pending_ui_requests(path);
-        let question = match word("/pendingAsk/question") {
-            "" => open
-                .iter()
-                .find_map(crate::omp::ui_dialog::question_text)
-                .unwrap_or_default(),
-            question => question.to_owned(),
-        };
-        LookedAt {
-            path: path.to_owned(),
-            title,
-            project,
-            running: is_running(row),
-            awaiting: awaiting.contains(path) || !question.is_empty(),
-            question,
-            cut_off: row.get("interrupted").is_some_and(|cut| !cut.is_null()),
-            active_at: active_at(row),
-            doing: word("/now/label").to_owned(),
-        }
-    });
-    Some(chats.collect())
 }
 
 /// What a run is sent. How to go about it is in its system prompt

@@ -31,7 +31,8 @@ const STORY_TURNS: usize = 40;
 #[derive(Deserialize)]
 pub(in crate::server::http) struct StoryQuery {
     session: Option<String>,
-    limit: Option<usize>,
+    /// The last turn wanted, to go further back.
+    until: Option<usize>,
 }
 
 /// `GET /api/director/story?session=`: the chat's first request and its newest
@@ -44,13 +45,20 @@ pub(in crate::server::http) async fn story(
     let Some(path) = path.and_then(|raw| resolve_session_path(&state, raw)) else {
         return err("invalid session path");
     };
-    let limit = query.limit.unwrap_or(STORY_TURNS).clamp(1, STORY_TURNS);
     let Some(mut turns) = off_runtime(move || jsonl::read_story(&path)).await else {
         return err_status(StatusCode::INTERNAL_SERVER_ERROR, "chat read failed");
     };
     let total = turns.len();
-    let newest = turns.split_off(total.saturating_sub(limit));
-    ok(json!({ "ok": true, "total": total, "first": turns.first(), "turns": newest }))
+    let until = query.until.map_or(total, |until| until.min(total));
+    turns.truncate(until);
+    let newest = turns.split_off(until.saturating_sub(STORY_TURNS));
+    ok(json!({
+        "ok": true,
+        "total": total,
+        "until": until,
+        "first": turns.first(),
+        "turns": newest,
+    }))
 }
 
 /// `GET /api/director/memory`: every rule and suggestion, and every change.

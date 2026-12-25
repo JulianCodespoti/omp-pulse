@@ -1452,10 +1452,8 @@ model, thinking and reset controls. The Fleet button opens `DirectorFleetSheet`.
 The daemon spawns Director children with `--no-lsp --no-context-files
 --no-extensions`, loads the bundled `extensions/omp-pulse-director.ts`
 extension, and injects a per-run loopback bearer token with Control (never
-Admin) permissions. Before each turn the extension adds one hidden message with
-the rules Director works by, what came of its recent drafts and a live fleet
-snapshot. Only the parts that differ from the last one on this branch are said
-again, so the provider's cached prefix stays valid; after a compaction all are.
+Admin) permissions. The extension replaces omp's own prompt, which is for writing
+code, with one for Director that ends with its rules and jobs.
 Its `pulse_*` tools list, read, search, draft for, message, start, stop, answer
 and inspect git changes across chats, rendering inline as `DotActionCard`s with
 one-tap navigation to each target chat. All cross-chat sends route through
@@ -1469,6 +1467,36 @@ captures that reply's plain text and local image previews (matched by reply ID,
 never fetching URLs) and attaches a removable quoted context pill to Director's
 composer. `e2e/browser/verify-director.mjs` exercises the real endpoints,
 persistent room UI and extension tools against a loopback provider.
+
+### How Director knows the chats
+
+Checking on the chats used to take a list, a read of each chat and four or five
+model requests, each with everything read since the conversation began: 740,000
+tokens and half a minute. It also went wrong, because it answered from what an
+agent said last. Now one request with a note answers it.
+
+- **The note** (`src/server/director_brief.rs`, `GET /api/director/brief`) goes
+  with each message, hidden, and says how every chat stands: at work, waiting for
+  an answer, ended, failed, cut off; since when; what the person last wrote and
+  what the agent stopped with; and what is new since Director last answered. The
+  look before a run of a job uses the same text.
+- **It is counted and quoted, never summarised.** States come from the authority
+  record (`src/authority/session_state.rs`), the rest from the chat's file. A
+  summary by a model costs tokens all day, is old when it is read and can be
+  wrong. Keep it so.
+- **It is cheap.** `story.rs` folds each chat's file once and then only the lines
+  added since, so the note takes a few milliseconds. The first one after a start
+  reads every recent chat whole; opening Director does that ahead of the question.
+- **A report outlives what is said after it.** A reminder or a finished job wakes
+  an agent that has reported already, and "Nothing has changed, stopping here" is
+  then the end of its turn. The fold keeps the longest thing that a turn stopped
+  with beside the last one.
+- **Silence is measured without the time the computer slept**
+  (`activity::asleep`). An agent that slept with it has not hung.
+- **What Director looked at is not kept for its next question** (`lean` in the
+  extension, on omp's `context` event). A request holds the turn under way, and of
+  earlier ones what was said and what Director did, up to 10,000 characters. The
+  file keeps everything, and Director can read it like any other chat.
 
 ### What Director learns
 

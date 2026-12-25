@@ -4,14 +4,14 @@ import test from 'node:test';
 // The extension reads the daemon link at import. All requests below are mocked.
 process.env.OMP_PULSE_DIRECTOR_URL = 'http://director.invalid';
 process.env.OMP_PULSE_DIRECTOR_TOKEN = 'fixture';
-const { default: install } = await import('../omp-pulse-director.ts');
+const { default: install, lean } = await import('../omp-pulse-director.ts');
 process.env.OMP_PULSE_DIRECTOR_SESSION = '/sessions/.pulse-jobs/run.jsonl';
 const { default: installRun } = await import('../omp-pulse-director.ts?run');
 
 function fixture(t, installed = install) {
-  const handlers = new Map(), calls = [], entries = new Map(), tools = new Map(), commands = new Map(), sent = [];
+  const handlers = new Map(), calls = [], tools = new Map(), commands = new Map(), sent = [];
   let active = [];
-  const state = { chats: [], rules: [], drafts: [], offline: false, jobs: [], leaf: undefined, answers: {} };
+  const state = { board: 'How their chats stand', rules: [], drafts: [], offline: false, jobs: [], answers: {} };
   t.mock.method(globalThis, 'fetch', async (url, { signal, body }) => {
     const path = url.replace('http://director.invalid', '');
     calls.push({ url, path, signal, body: body ? JSON.parse(body) : undefined });
@@ -21,8 +21,8 @@ function fixture(t, installed = install) {
     if (path === '/api/director/memory') return Response.json({ rules: state.rules });
     if (path === '/api/director/drafts') return Response.json({ drafts: state.drafts });
     if (path === '/api/director/jobs') return Response.json({ jobs: state.jobs });
-    const { chats } = state;
-    return Response.json({ chats, running: chats.filter(r => r.running).length, awaiting: chats.filter(r => r.awaiting).length });
+    if (path.startsWith('/api/director/brief')) return Response.json({ text: state.board });
+    return Response.json({});
   });
   installed({
     typebox: { Type: new Proxy({}, { get: () => () => ({}) }) },
@@ -32,81 +32,107 @@ function fixture(t, installed = install) {
     sendMessage: (...message) => sent.push(message),
     setActiveTools: names => { active = names; },
   });
-  const sessionManager = { getLeafEntry: () => state.leaf, getEntry: id => entries.get(id) };
   return {
-    state, calls, tools, commands, sent, active: () => active,
+    state, calls, tools, commands, sent, handlers, active: () => active,
     start: (systemPrompt = ['Runtime', 'Project rules'], reason = 'prompt') =>
-      handlers.get('before_agent_start')({ systemPrompt, reason }, { sessionManager }),
-    commit(entry) {
-      state.leaf = { id: String(entries.size), parentId: state.leaf?.id, ...entry };
-      entries.set(state.leaf.id, state.leaf);
-    },
+      handlers.get('before_agent_start')({ systemPrompt, reason }, {}),
   };
 }
 
-test('Director appends only changed, committed fleet data without rewriting policy or prior messages', async t => {
-  const { state, calls, start, commit } = fixture(t);
-  state.chats = [{ path: '/one.jsonl', title: 'Checkout API', snippet: 'Initial check' }];
+test('each message gets how the chats stand, and the cached prompt moves only with a rule or a job', async t => {
+  const { state, start } = fixture(t);
+  state.board = 'Checkout API: ENDED its turn';
   const first = await start();
   assert.equal(first.message.display, false);
   assert.equal(first.message.attribution, 'agent');
-  assert.deepEqual(first.systemPrompt.slice(1), ['Runtime', 'Project rules']);
-  assert.doesNotMatch(JSON.stringify(first.systemPrompt), /Checkout API|Initial check|one\.jsonl/);
-  assert.match(first.message.content, /Initial check/);
-  assert.deepEqual((await start()).message, first.message, 'abandoned preparation does not consume snapshot');
-  commit({ type: 'custom_message', ...first.message });
-  commit({ type: 'message' });
-  const prefix = JSON.stringify(first);
-  assert.equal((await start()).message, undefined, 'no repeated snapshot');
-  state.chats[0].snippet = 'Updated status';
+  assert.match(first.message.content, /Checkout API: ENDED/);
+  assert.doesNotMatch(JSON.stringify(first.systemPrompt), /Checkout API/);
+  state.board = 'Checkout API: AT WORK';
+  // A look that found nothing moves only what Director has no use for.
+  state.jobs = [];
   const second = await start();
+  assert.match(second.message.content, /AT WORK/);
   assert.deepEqual(second.systemPrompt, first.systemPrompt);
-  assert.equal(JSON.stringify(first), prefix);
-  assert.match(second.message.content, /Updated status/);
-  assert.doesNotMatch(second.message.content, /What you know about/, 'unchanged rules are not said again');
-  assert.equal(calls.filter(c => c.path === '/api/director/fleet').length, 4);
-  assert.ok(calls.every(c => c.signal instanceof AbortSignal));
-  commit({ type: 'custom_message', ...second.message });
-  commit({ type: 'compaction' });
-  const whole = (await start()).message;
-  assert.match(whole.content, /What you know about[^]*Updated status/, 'compaction requires fresh context');
-  state.leaf = undefined;
-  assert.deepEqual((await start()).message, whole, 'new branch cannot inherit deduplication state');
+  state.jobs = [job()];
+  const third = await start();
+  assert.match(third.systemPrompt[0], /j1 "Check running chats": Every 30 min, active/);
+  state.jobs = [job({ next: 99, looks: 5 })];
+  assert.deepEqual((await start()).systemPrompt, third.systemPrompt);
+  state.jobs = [job({ state: 'paused', why: 'Signed out' })];
+  assert.match((await start()).systemPrompt[0], /paused \(Signed out\)/);
 });
 
-test('Director prioritises waiting and running chats, bounds context and never shortens action targets', async t => {
-  const { state, start } = fixture(t);
-  state.chats = Array.from({ length: 25 }, (_, i) => ({
-    path: `/project/${i}.jsonl`, title: 'x'.repeat(500), snippet: 'y'.repeat(500), awaiting: i === 24, running: i === 23,
-  }));
-  state.chats[0].path = '/oversized/' + 'z'.repeat(3_000) + '.jsonl';
-  const { message } = await start();
-  assert.ok(message.content.slice(message.content.indexOf('Live fleet snapshot')).length <= 2_000);
-  assert.doesNotMatch(message.content, /oversized/);
-  const rows = message.content.split('\n').filter(line => line.startsWith('[')).map(line => JSON.parse(line));
-  assert.equal(rows.length, 6);
-  assert.deepEqual(rows.slice(0, 2).map(row => row[2]), ['/project/24.jsonl', '/project/23.jsonl']);
-  assert.match(message.content, /19 more recent chats/);
-});
+test("Director keeps what the person tells every omp, and drops omp's own prompt for writing code", async t => {
+  const { start, state, calls } = fixture(t);
+  const omp = (added) => ['Write good code', `<project-context>\nLinux\n</project-context>\n\n<critical>\nVerify code\n</critical>\n\n${added}`];
+  const prompt = async (base, reason) => String((await start(base, reason)).systemPrompt);
+  const headed = await prompt(omp('## MCP Server Instructions\n\nUse my server\n\n## User Instructions\n\nWrite in Dutch'));
+  assert.match(headed, /^You are Director[^]*Write in Dutch/);
+  assert.doesNotMatch(headed, /Write good code|Linux|Verify code|Use my server/);
+  assert.match(await prompt(omp('Write in Dutch')), /Write in Dutch/);
+  assert.doesNotMatch(await prompt(omp('## MCP Server Instructions\n\nUse my server')), /Use my server/);
+  assert.match(await prompt('Older hosts give one text'), /^You are Director/);
 
-test('Director supports string policy, skips revival fetches and keeps failures out of the prefix', async t => {
-  const { state, start, calls } = fixture(t);
-  const { systemPrompt } = await start('Runtime rules', 'revive');
-  assert.match(systemPrompt, /Runtime rules$/);
-  assert.equal(calls.length, 0);
+  calls.length = 0;
+  assert.equal((await start(omp(''), 'revive')).message, undefined);
+  assert.equal(calls.length, 0, 'nobody asked anything');
   state.offline = true;
-  const offline = await start('Runtime rules');
-  assert.equal(offline.systemPrompt, systemPrompt);
-  assert.match(offline.message.content, /unavailable/);
-  assert.doesNotMatch(offline.message.content, /private diagnostic/);
-  state.offline = false;
-  const empty = await start('Runtime rules');
-  assert.equal(empty.systemPrompt, systemPrompt);
-  assert.match(empty.message.content, /0 recent/);
+  const { message } = await start();
+  assert.match(message.content, /could not be read just now/);
+  assert.doesNotMatch(message.content, /private diagnostic/);
+});
+
+const said = (text, more) => ({ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text }], ...more });
+const calling = (...names) => ({ role: 'assistant', stopReason: 'toolUse', content: names.map(name => ({ type: 'toolCall', id: name, name })) });
+const result = (id, text) => ({ role: 'toolResult', toolCallId: id, content: [{ type: 'text', text }] });
+const note = (text) => ({ role: 'custom', customType: 'pulse-director-context', content: text });
+const asked = (content) => ({ role: 'user', content });
+
+test('the next question is answered from what was said and done, not from what was looked at', () => {
+  const report = { role: 'custom', customType: 'pulse-job-report', content: 'Checkout waits' };
+  const now = [asked('Send it'), note('new note'), calling('pulse_read_chat'), result('pulse_read_chat', 'new look'), asked('And stop the other')];
+  const both = calling('read', 'pulse_draft_message');
+  const kept = lean([
+    asked('How are they?'), note('old note'), calling('pulse_read_chat'), result('pulse_read_chat', 'old look'), said('One waits.'),
+    report,
+    asked('Draft it'), note('old note'), both, result('read', 'old file'), result('pulse_draft_message', 'Shown as d1'), said('Shown.'),
+    ...now,
+  ]);
+  assert.deepEqual(kept.slice(0, 5), [asked('How are they?'), said('One waits.'), report, asked('Draft it'), both]);
+  assert.match(kept[5].content[0].text, /looked at then/);
+  assert.deepEqual(kept.slice(6), [result('pulse_draft_message', 'Shown as d1'), said('Shown.'), ...now], 'the turn under way stays whole, with what they add to it');
+  assert.deepEqual(lean([asked('Hello'), note('note')]), [asked('Hello'), note('note')]);
+});
+
+test('reasoning is left out of an older answer only where the provider allows it', () => {
+  const thought = (api) => ({ role: 'assistant', stopReason: 'stop', api, content: [{ type: 'thinking', thinking: 'Hm' }, { type: 'text', text: 'Yes' }] });
+  const [, first, , second, , now] = lean([
+    asked('One?'), thought('anthropic-messages'), asked('Two?'), thought('openai-responses'), asked('Three?'), thought('anthropic-messages'),
+  ]);
+  assert.deepEqual(first.content, [{ type: 'text', text: 'Yes' }]);
+  assert.equal(second.content.length, 2);
+  assert.equal(now.content.length, 2);
+});
+
+test('a long conversation loses its oldest part in steps, so that a cache holds the rest', () => {
+  const turns = (count) => Array.from({ length: count }, (_, i) => [asked(`Question ${i}`), said('x'.repeat(600))]).flat();
+  const start = (count) => {
+    const kept = lean([...turns(count), asked('Now')]);
+    assert.ok(JSON.stringify(kept).length < 20_000);
+    assert.equal(kept.at(-1).content, 'Now');
+    if (kept[0].role === 'custom') assert.match(kept[0].content, /began earlier/);
+    return kept.find((message) => message.role === 'user').content;
+  };
+  assert.equal(start(10), 'Question 0');
+  const picture = asked([{ type: 'text', text: 'Like this' }, { type: 'image', data: 'x'.repeat(100_000) }]);
+  assert.deepEqual(lean([...turns(5), picture, said('I see'), asked('Now')]).slice(-3, -2), [picture], 'a picture does not push itself out');
+  const starts = Array.from({ length: 30 }, (_, i) => start(20 + i));
+  assert.ok(new Set(starts).size <= 6, `cut at ${[...new Set(starts)]}`);
 });
 
 test('parallel Director tools share only identical pending listings', async t => {
-  const { tools, calls } = fixture(t);
+  const { state, tools, calls } = fixture(t);
+  state.answers['/api/director/story'] = { total: 0, until: 0, turns: [] };
   const run = (name, params) => tools.get(name).execute('test', params, new AbortController().signal);
   await Promise.all([run('pulse_list_chats', {limit:50}), run('pulse_search_chats', {query:'progress'}),
     run('pulse_read_chat', {sessionPath:'/tmp/test.jsonl'})]);
@@ -118,7 +144,7 @@ test('parallel Director tools share only identical pending listings', async t =>
 });
 
 test('every prompt carries the rules in force, and marks what is not one', async t => {
-  const { state, start, commit } = fixture(t);
+  const { state, start } = fixture(t);
   const rule = (id, state, text, more) => ({ id, state, kind: 'prompting', text, ...more });
   state.rules = [
     rule('r1', 'active', 'Say the end state, not the steps', { when: 'Briefs for new work', quote: 'just ask what you want' }),
@@ -127,40 +153,53 @@ test('every prompt carries the rules in force, and marks what is not one', async
   ];
   state.drafts = [{ id: 'd1', title: 'Checkout API', text: 'Ship it', outcome: { fate: 'other', sent: 'Not yet', reply: 'Holding.' } },
     { id: 'd2', title: 'Docs', text: 'Unsent words', outcome: { fate: 'waiting' } }];
-  const { message } = await start();
-  const [rules, suggested, refused] = message.content.split(/You suggested these|They turned these down/);
+  const { message, systemPrompt } = await start();
+  const [rules, suggested, refused] = systemPrompt[0].split(/You suggested these|They turned these down/);
   assert.match(rules, /r1: Say the end state, not the steps.*Briefs for new work.*just ask what you want/);
   assert.doesNotMatch(rules, /screenshot|Always ask/);
   assert.match(suggested, /not rules[^]*r2: Ask for a screenshot/);
   assert.match(refused, /r3: Always ask for tests/);
   assert.match(message.content, /Checkout API": "Ship it" → they sent something else[^]*Not yet[^]*Holding/);
-  assert.doesNotMatch(message.content, /Unsent words/, 'a draft nobody answered teaches nothing');
-
-  commit({ type: 'custom_message', ...message });
-  state.rules[1].state = 'active';
-  const next = (await start()).message;
-  assert.match(next.content, /r2: Ask for a screenshot/);
-  assert.doesNotMatch(next.content, /Live fleet snapshot|What came of/);
+  assert.match(message.content, /not sent:\n- d2 to "Docs": "Unsent words"/);
 
   state.offline = true;
-  assert.match((await start()).message.content, /could not be read just now/, 'lost rules are not mistaken for none');
+  assert.match((await start()).systemPrompt[0], /What you know about[^\n]*could not be read just now/, 'lost rules are not mistaken for none');
 });
 
 test('a chat is read as its requests and how each ended, the newest whole', async t => {
   const { state, tools } = fixture(t);
   const turn = (n, reply) => ({ at: 0, request: `Request ${n}`, reply, toolCalls: n, toolErrors: 0 });
   const newest = `Start. ${'x'.repeat(9_000)} Do you want A or B?`;
+  state.board = '## Test (shop) · id test\nENDED its turn';
   state.answers['/api/director/story'] = {
-    total: 60, first: turn(1, 'Goal understood'),
+    total: 60, until: 60, first: turn(1, 'Goal understood'),
     turns: [...Array.from({ length: 39 }, (_, i) => turn(i + 21, 'y'.repeat(5_000))), turn(60, newest)],
   };
   const read = async params => (await tools.get('pulse_read_chat')
     .execute('id', { sessionPath: '/tmp/test.jsonl', ...params }, new AbortController().signal)).content[0].text;
   const story = await read();
   assert.ok(story.includes(newest));
-  assert.match(story, /\[1\/60\][^\n]*\nTHEY WROTE: Request 1\n[^]*earlier turns not shown[^]*\[60\/60\]/);
-  assert.ok(story.length < 40_000, `${story.length} characters`);
+  assert.match(story, /^Chat: Chat\npath: \/tmp\/test\.jsonl\n\nENDED its turn\n[^]*\[1\/60\][^\n]*\nTHEY WROTE: Request 1\n[^]*pass until \d\d\.[^]*\[60\/60\]/);
+  assert.ok(story.length < 26_000, `${story.length} characters`);
+  const woken = { ...turn(1, 'Stopping here.'), report: { at: 0, text: 'It is built. Shall I ship it?' } };
+  state.answers['/api/director/story'] = { total: 1, until: 1, turns: [woken] };
+  assert.match(await read(), /its report[^\n]*Shall I ship it\?\n[^\n]*Stopping here\.$/);
   assert.doesNotMatch(await read({ view: 'steps' }), /THEY WROTE/);
+});
+
+test('a chat is found by what the note calls it, and by a title from long ago', async t => {
+  const { state, tools, calls } = fixture(t);
+  const path = '/s/2026-12-24_01a2a0f5-d56b-75e6-bcd5-4ae047dc5aef.jsonl';
+  const run = (sessionPath) => tools.get('pulse_stop_chat').execute('id', { sessionPath }, new AbortController().signal);
+  state.answers['/api/sessions'] = { sessions: [{ path, title: 'Retries' }, { path: '/s/b.jsonl', title: 'Retries again' }] };
+  const stopped = await run('47dc5aef');
+  assert.equal(stopped.content[0].text, `Stopped Retries.\npath: ${path}`);
+  await assert.rejects(run('retries'), /Several chats[^]*id 47dc5aef/);
+  await assert.rejects(run('2026-12'), /no chat/, 'a part of the path that many share names none');
+  const before = calls.length;
+  await assert.rejects(run('Garden turret'), /no chat "Garden turret"/);
+  assert.ok(calls.slice(before).some(({ path }) => path.includes('q=Garden%20turret')));
+  await assert.rejects(run('/s/.pulse-director/own.jsonl'), /own conversation/);
 });
 
 test('Director drafts without sending, and reports what the daemon made of a rule', async t => {
@@ -184,22 +223,6 @@ test('Director drafts without sending, and reports what the daemon made of a rul
 const job = (more) => ({
   id: 'j1', title: 'Check running chats', task: 'Say which need steering', when: 'Every 30 min',
   watch: { kind: 'chats', of: [] }, acts: false, state: 'active', why: '', next: 1, looks: 4, runs: 1, cost: 0.02, log: [], ...more,
-});
-
-test('Director knows its jobs, and is told again only when one changes', async t => {
-  const { state, start, commit } = fixture(t);
-  const first = (await start()).message;
-  assert.match(first.content, /Jobs you repeat for them: none\./);
-  commit({ type: 'custom_message', ...first });
-  state.jobs = [job()];
-  const second = (await start()).message;
-  assert.match(second.content, /j1 "Check running chats": Every 30 min, active/);
-  commit({ type: 'custom_message', ...second });
-  // A look that found nothing moves only what Director has no use for.
-  state.jobs = [job({ next: 99, looks: 5 })];
-  assert.equal((await start()).message, undefined);
-  state.jobs = [job({ state: 'paused', why: 'Signed out' })];
-  assert.match((await start()).message.content, /paused \(Signed out\)/);
 });
 
 test('a job is set up with the words that asked for it, and only what was given is changed', async t => {

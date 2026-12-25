@@ -11,6 +11,7 @@ use super::{iso_utc_ms, stable_revision, user_turn_text};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::path::Path;
 
 /// Turns kept word for word (up to the limits below). Older ones keep their
@@ -20,6 +21,12 @@ const REQUEST_CHARS: usize = 8_000;
 const REPLY_CHARS: usize = 14_000;
 const OLD_REQUEST_CHARS: usize = 1_200;
 const OLD_REPLY_CHARS: usize = 400;
+/// What an agent says between its steps is a sentence or two, and only the
+/// newest of it says where the work is.
+const SAID_KEPT: usize = 12;
+const SAID_CHARS: usize = 400;
+/// Chats whose folds are kept: the ones at work and those of the last days.
+const CHATS_KEPT: usize = 32;
 
 /// One request and how the agent's work on it ended.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -31,16 +38,73 @@ pub struct StoryTurn {
     /// The last thing the agent said in this turn; empty when it said nothing.
     pub reply: String,
     pub reply_at: Option<i64>,
+    /// The longest thing that it stopped with earlier in this turn. A reminder or
+    /// a job that ends wakes an agent that has reported already, and it says
+    /// "Nothing has changed, I'm stopping here": in one turn of eight that stood
+    /// where the report and its question were.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report: Option<Said>,
+    /// Pictures that it showed.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub pictures: u32,
     pub tool_calls: u32,
     pub tool_errors: u32,
 }
 
+fn is_zero(count: &u32) -> bool {
+    *count == 0
+}
+
+/// Something the agent said, and when (epoch ms).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Said {
+    pub at: Option<i64>,
+    pub text: String,
+    /// It stopped with this. It may have gone on by itself since.
+    #[serde(skip)]
+    pub ended: bool,
+}
+
+/// A tool call without a result yet.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OpenCall {
+    pub(crate) id: u64,
+    pub tool: String,
+    /// What the agent says that it is for, or its command.
+    pub what: String,
+    pub at: Option<i64>,
+}
+
+/// How a chat stands in its file, whoever may be running it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Standing {
+    /// Nothing was asked yet, or the last word is not the agent's.
+    #[default]
+    Unanswered,
+    /// The agent is in the middle of something.
+    Working,
+    Ended,
+    /// Somebody stopped it, or its process went away.
+    Aborted,
+    Failed(String),
+}
+
 #[derive(Debug, Clone, Default)]
-struct Story {
-    turns: Vec<StoryTurn>,
+pub struct Story {
+    pub turns: Vec<StoryTurn>,
+    /// What the agent said, in short and newest last. Not only in the last turn:
+    /// right after "continue" it has said nothing yet.
+    pub said: VecDeque<Said>,
+    pub open: Vec<OpenCall>,
+    pub standing: Standing,
+    /// When anything was last written by it or for it.
+    pub alive_at: Option<i64>,
+    /// The model that is meant to answer and the one that does, when the first
+    /// could not be reached. The settings go on naming the first.
+    pub stand_in: Option<(String, String)>,
     /// For each turn, hashes of the ids of its entries: where a later request
     /// that goes back to an earlier point (an edited message) hangs on.
-    entries: Vec<Vec<u64>>,
+    pub(crate) entries: Vec<Vec<u64>>,
 }
 
 /// The fields that decide what a line is. The rest of the line is skipped, not
@@ -52,6 +116,10 @@ struct Head<'a> {
     #[serde(borrow, default)]
     id: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
+    timestamp: Option<Cow<'a, str>>,
+    #[serde(borrow, default, rename = "customType")]
+    custom: Option<Cow<'a, str>>,
+    #[serde(borrow, default)]
     message: Option<MessageHead<'a>>,
 }
 
@@ -61,6 +129,8 @@ struct MessageHead<'a> {
     role: Option<Cow<'a, str>>,
     #[serde(default, rename = "isError")]
     is_error: Option<bool>,
+    #[serde(borrow, default, rename = "toolCallId")]
+    call: Option<Cow<'a, str>>,
 }
 
 impl Story {
@@ -69,8 +139,8 @@ impl Story {
             return;
         };
         let id = head.id.as_deref().map(|id| stable_revision(id.as_bytes()));
-        let role = head.message.as_ref().and_then(|m| m.role.as_deref());
-        let failed = head.message.as_ref().and_then(|m| m.is_error) == Some(true);
+        let message = head.message.as_ref();
+        let role = message.and_then(|m| m.role.as_deref());
         match (&*head.kind, role) {
             ("message", Some("user")) | ("custom_message", _) => {
                 if let Ok(entry) = serde_json::from_slice::<Value>(line)
@@ -84,15 +154,45 @@ impl Story {
                     self.reply(&entry);
                 }
             }
-            ("message", Some("toolResult")) if failed => {
-                if let Some(turn) = self.turns.last_mut() {
+            ("message", Some("toolResult")) => {
+                let failed = message.and_then(|m| m.is_error) == Some(true);
+                if failed && let Some(turn) = self.turns.last_mut() {
                     turn.tool_errors += 1;
                 }
+                if let Some(call) = message.and_then(|m| m.call.as_deref()) {
+                    let call = stable_revision(call.as_bytes());
+                    self.open.retain(|open| open.id != call);
+                }
+                self.alive_at = head.timestamp.as_deref().and_then(ms).or(self.alive_at);
+            }
+            ("model_change", _) => self.stand_in = None,
+            ("custom", _) if head.custom.as_deref() == Some(STAND_IN) => {
+                if let Ok(entry) = serde_json::from_slice::<Value>(line) {
+                    self.fell_back(&entry);
+                }
+            }
+            // Another process has it now. What the last one was running is gone.
+            ("custom", _) if head.custom.as_deref() == Some("session_activation") => {
+                self.open.clear();
             }
             _ => {}
         }
         if let (Some(id), Some(entries)) = (id, self.entries.last_mut()) {
             entries.push(id);
+        }
+    }
+
+    /// Written by Pulse's extension beside the `model_change` that omp writes.
+    fn fell_back(&mut self, entry: &Value) {
+        let model = |key: &str| {
+            let model = entry.pointer(&format!("/data/{key}"))?.as_str()?;
+            let model = model.rsplit('/').next().unwrap_or(model);
+            Some(model.split(':').next().unwrap_or(model).to_owned())
+        };
+        if entry.pointer("/data/type").and_then(Value::as_str) == Some("retry_fallback_applied")
+            && let (Some(from), Some(to)) = (model("from"), model("to"))
+        {
+            self.stand_in = Some((from, to));
         }
     }
 
@@ -102,11 +202,19 @@ impl Story {
         if let Some(parent) = entry.get("parentId").and_then(Value::as_str) {
             let parent = stable_revision(parent.as_bytes());
             let onto = self.entries.iter().rposition(|ids| ids.contains(&parent));
-            if let Some(at) = onto {
+            if let Some(at) = onto
+                && at + 1 < self.turns.len()
+            {
                 self.turns.truncate(at + 1);
                 self.entries.truncate(at + 1);
+                self.said.clear();
+                self.open.clear();
             }
         }
+        if self.standing != Standing::Working {
+            self.standing = Standing::Unanswered;
+        }
+        self.alive_at = written(entry).or(self.alive_at);
         self.entries.push(Vec::new());
         self.turns.push(StoryTurn {
             at: written(entry),
@@ -119,43 +227,108 @@ impl Story {
             let old = &mut self.turns[old];
             old.request = clip(&old.request, OLD_REQUEST_CHARS);
             old.reply = clip(&old.reply, OLD_REPLY_CHARS);
+            if let Some(report) = &mut old.report {
+                report.text = clip(&report.text, OLD_REPLY_CHARS);
+            }
         }
     }
 
     fn reply(&mut self, entry: &Value) {
+        let at = written(entry);
+        self.alive_at = at.or(self.alive_at);
+        let content = entry.pointer("/message/content");
+        let parts = content.and_then(Value::as_array);
+        let calls = parts.into_iter().flatten().filter(|part| {
+            matches!(
+                part.get("type").and_then(Value::as_str),
+                Some("toolCall" | "tool_use")
+            )
+        });
+        let calls: Vec<OpenCall> = calls.map(|call| open_call(call, at)).collect();
+        let stopped = std::mem::take(&mut self.standing) == Standing::Ended;
+        let stop = entry.pointer("/message/stopReason").and_then(Value::as_str);
+        self.standing = match stop {
+            Some("aborted") => Standing::Aborted,
+            Some("error") => {
+                let why = entry.pointer("/message/errorMessage");
+                let why = why.and_then(Value::as_str).unwrap_or_default();
+                Standing::Failed(clip(why.trim(), SAID_CHARS))
+            }
+            _ if calls.is_empty() => Standing::Ended,
+            _ => Standing::Working,
+        };
         let Some(turn) = self.turns.last_mut() else {
             return;
         };
-        let content = entry.pointer("/message/content");
-        if let Some(parts) = content.and_then(Value::as_array) {
-            let calls = parts
-                .iter()
-                .filter(|part| {
-                    matches!(
-                        part.get("type").and_then(Value::as_str),
-                        Some("toolCall" | "tool_use")
-                    )
-                })
-                .count();
-            turn.tool_calls = turn
-                .tool_calls
-                .saturating_add(u32::try_from(calls).unwrap_or(u32::MAX));
+        let count = u32::try_from(calls.len()).unwrap_or(u32::MAX);
+        turn.tool_calls = turn.tool_calls.saturating_add(count);
+        // One that ends has nothing running, whatever became of the results.
+        if self.standing == Standing::Working {
+            self.open.extend(calls);
+        } else {
+            self.open.clear();
         }
-        if let Some(text) = super::concat_text_blocks(content)
-            && !text.trim().is_empty()
-        {
-            turn.reply = clip(text.trim(), REPLY_CHARS);
-            turn.reply_at = written(entry);
+        let Some(text) = super::concat_text_blocks(content) else {
+            return;
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            return;
         }
+        if self.said.len() == SAID_KEPT {
+            self.said.pop_front();
+        }
+        self.said.push_back(Said {
+            at,
+            text: clip(text, SAID_CHARS),
+            ended: self.standing != Standing::Working,
+        });
+        turn.pictures = turn.pictures.saturating_add(pictures(text));
+        let before = Said {
+            at: std::mem::replace(&mut turn.reply_at, at),
+            text: std::mem::replace(&mut turn.reply, clip(text, REPLY_CHARS)),
+            ended: true,
+        };
+        let report = turn.report.take().into_iter();
+        turn.report = report
+            .chain(stopped.then_some(before))
+            .max_by_key(|report| report.text.len());
     }
 }
 
+/// The entry with which Pulse's extension notes that omp answers with another
+/// model than the one chosen.
+const STAND_IN: &str = "omp-pulse-model-fallback";
+
+fn open_call(call: &Value, at: Option<i64>) -> OpenCall {
+    let word = |key: &str| {
+        let args = call.get("arguments").or_else(|| call.get("input"))?;
+        let word = args.get(key)?.as_str()?.trim();
+        (!word.is_empty()).then_some(word)
+    };
+    let what = ["i", "title", "description", "command", "path", "pattern"];
+    let what = what.into_iter().find_map(word).unwrap_or_default();
+    let text = |key: &str| call.get(key).and_then(Value::as_str).unwrap_or_default();
+    OpenCall {
+        id: stable_revision(text("id").as_bytes()),
+        tool: text("name").to_owned(),
+        what: clip(what.lines().next().unwrap_or_default(), SAID_CHARS),
+        at,
+    }
+}
+
+/// Pictures in a message, written in either of the two ways that Pulse draws.
+fn pictures(text: &str) -> u32 {
+    let shown = text.matches("![").count() + text.matches("<img").count();
+    u32::try_from(shown).unwrap_or(u32::MAX)
+}
+
+fn ms(stamp: &str) -> Option<i64> {
+    iso_utc_ms(stamp).map(|ms| ms as i64)
+}
+
 fn written(entry: &Value) -> Option<i64> {
-    entry
-        .get("timestamp")
-        .and_then(Value::as_str)
-        .and_then(iso_utc_ms)
-        .map(|ms| ms as i64)
+    ms(entry.get("timestamp")?.as_str()?)
 }
 
 /// At most `max` characters: a third from the start and the rest from the
@@ -171,21 +344,26 @@ fn clip(text: &str, max: usize) -> String {
     format!("{start}\n[... {} characters cut ...]\n{end}", count - max)
 }
 
-/// The turns of a chat, oldest first. A missing file has none.
-pub fn read_story(path: &Path) -> Vec<StoryTurn> {
-    static FOLDS: FoldCache<Story> = FoldCache::new(8);
+/// Read the story of a chat without copying it. A missing file has an empty one.
+pub fn with_story<R>(path: &Path, read: impl FnOnce(&Story) -> R) -> R {
+    static FOLDS: FoldCache<Story> = FoldCache::new(CHATS_KEPT);
     FOLDS.with(path, |fold| {
         let Ok(tail) = fold.advance(path, |story, line, _| story.line(line)) else {
-            return Vec::new();
+            return read(&Story::default());
         };
         let Some(tail) = tail else {
-            return fold.state.turns.clone();
+            return read(&fold.state);
         };
         // Still being written, so it is not folded: read into a copy.
         let mut story = fold.state.clone();
         story.line(&tail);
-        story.turns
+        read(&story)
     })
+}
+
+/// The turns of a chat, oldest first.
+pub fn read_story(path: &Path) -> Vec<StoryTurn> {
+    with_story(path, |story| story.turns.clone())
 }
 
 #[cfg(test)]
@@ -232,6 +410,103 @@ mod tests {
             ("Prove it", "")
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    fn told(name: &str, lines: &[String]) -> Story {
+        let path = scratch(name, &lines.join("\n"));
+        let story = with_story(&path, Story::clone);
+        let _ = std::fs::remove_file(&path);
+        story
+    }
+
+    /// An assistant message at a minute of the hour that has calls or ends its turn.
+    fn step(minute: u32, text: &str, calls: &[(&str, &str)]) -> String {
+        let mut content = vec![serde_json::json!({"type":"text","text":text})];
+        content.extend(calls.iter().map(|(id, tool)| {
+            serde_json::json!({"type":"toolCall","id":id,"name":tool,"arguments":{"command":"make test"}})
+        }));
+        let stop = if calls.is_empty() { "stop" } else { "toolUse" };
+        serde_json::json!({"type":"message","id":format!("m{minute}"),
+            "timestamp":format!("2026-12-16T01:{minute:02}:00.000Z"),
+            "message":{"role":"assistant","stopReason":stop,"content":content}})
+        .to_string()
+    }
+
+    #[test]
+    fn a_report_survives_what_is_said_when_something_wakes_the_agent_after_it() {
+        let wake = serde_json::json!({"type":"custom_message","customType":"async-result",
+            "timestamp":"2026-12-16T01:06:00.000Z","content":"A job ended","display":false});
+        let story = told(
+            "story-report",
+            &[
+                user("a", "", "Make it faster"),
+                step(2, "Looking at it.", &[("c1", "bash")]),
+                step(5, "It is 24x faster, not live yet. Can it go live?", &[]),
+                wake.to_string(),
+                step(7, "That was the old build. Stopping here.", &[]),
+            ],
+        );
+        let turn = &story.turns[0];
+        assert_eq!(turn.reply, "That was the old build. Stopping here.");
+        let report = turn.report.as_ref().unwrap();
+        assert_eq!(
+            report.text,
+            "It is 24x faster, not live yet. Can it go live?"
+        );
+        assert!(report.at < turn.reply_at);
+        let ended: Vec<bool> = story.said.iter().map(|said| said.ended).collect();
+        assert_eq!(ended, [false, true, true]);
+        assert_eq!(story.standing, Standing::Ended);
+    }
+
+    #[test]
+    fn what_an_agent_is_in_the_middle_of_is_what_has_not_come_back() {
+        let mut lines = vec![
+            user("a", "", "Run the tests"),
+            step(1, "Running both.", &[("c1", "bash"), ("c2", "wait")]),
+            serde_json::json!({"type":"message","timestamp":"2026-12-16T01:09:00.000Z",
+                "message":{"role":"toolResult","toolCallId":"c1","content":[]}})
+            .to_string(),
+        ];
+        let story = told("story-open", &lines);
+        assert_eq!(story.standing, Standing::Working);
+        assert_eq!(story.open.len(), 1);
+        assert_eq!(
+            (story.open[0].tool.as_str(), story.open[0].what.as_str()),
+            ("wait", "make test")
+        );
+        assert_eq!(
+            story.alive_at,
+            iso_utc_ms("2026-12-16T01:09:00.000Z").map(|at| at as i64)
+        );
+        // The process that ran it is gone.
+        lines.push(r#"{"type":"custom","customType":"session_activation"}"#.to_owned());
+        assert!(told("story-open", &lines).open.is_empty());
+    }
+
+    #[test]
+    fn a_failure_and_the_model_that_stands_in_are_known() {
+        let mut lines = vec![
+            user("a", "", "Go on"),
+            r#"{"type":"message","message":{"role":"assistant","stopReason":"error","errorMessage":"Connection lost","content":[]}}"#.to_owned(),
+            r#"{"type":"model_change","model":"b/small:high"}"#.to_owned(),
+            r#"{"type":"custom","customType":"omp-pulse-model-fallback","data":{"type":"retry_fallback_applied","from":"a/big:high","to":"b/small:high"}}"#.to_owned(),
+        ];
+        let story = told("story-failed", &lines);
+        assert_eq!(story.standing, Standing::Failed("Connection lost".into()));
+        assert_eq!(story.stand_in, Some(("big".into(), "small".into())));
+        lines.push(r#"{"type":"model_change","model":"a/big:high"}"#.to_owned());
+        assert_eq!(told("story-failed", &lines).stand_in, None);
+    }
+
+    #[test]
+    fn pictures_count_however_they_are_written() {
+        let text = "::: details\n<img src=\"a.png\" alt=\"Before\">\n<img src=\"b.png\">\n:::\n![After](c.png)";
+        let story = told(
+            "story-pictures",
+            &[user("a", "", "Show me"), step(1, text, &[])],
+        );
+        assert_eq!(story.turns[0].pictures, 3);
     }
 
     #[test]

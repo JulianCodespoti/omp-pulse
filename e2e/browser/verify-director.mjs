@@ -78,11 +78,12 @@ function script(payload) {
       ? { tools: [call(0, 'pulse_job', { action: 'create', title: 'Check chats', task: 'Say which need steering', every: 30, watch: 'chats', quote: 'every 30 minutes' })] }
       : { content: 'I will only write when one needs you.' };
   }
-  if (messages.some((m) => m.role === 'tool')) return { content: 'Checked your fleet: Checkout API is ready.' };
+  // How the chats stand is in the note: only the first question looks further.
+  if (done || !text(messages[asked] ?? { content: '' }).includes('What chats are open')) return { content: 'Checked your fleet: Checkout API is ready.' };
   return { tools: [
     call(0, 'pulse_list_chats', { limit: 10 }),
     call(1, 'pulse_search_chats', { query: 'retry' }),
-    call(2, 'pulse_read_chat', { sessionPath: 'Checkout API', limit: 6 }),
+    call(2, 'pulse_read_chat', { sessionPath: 'Checkout API' }),
   ] };
 }
 
@@ -159,7 +160,7 @@ try {
   await page.waitForFunction(() => document.body.textContent?.includes('Checked your fleet: Checkout API is ready.'));
 
   // Verify omp exposed every pulse_* tool directly as a native model function
-  // (not hidden behind Python eval) and provided the fleet outside policy.
+  // (not hidden behind Python eval) and provided how the chats stand outside policy.
   assert.ok(calls.length >= 2, `expected at least 2 model turns, got ${calls.length}`);
   const exposedTools = (calls[0].tools || []).map((t) => t.function?.name || t.name);
   for (const expected of [
@@ -167,7 +168,6 @@ try {
     'pulse_read_chat',
     'pulse_search_chats',
     'pulse_check_changes',
-    'pulse_read_file',
     'pulse_draft_message',
     'pulse_remember',
     'pulse_forget',
@@ -188,9 +188,9 @@ try {
   assert.match(JSON.stringify(policy), /You are Director/);
   assert.doesNotMatch(JSON.stringify(policy), /Checkout API|Retries look clean/);
   const firstPromptText = JSON.stringify(messages);
-  assert.match(firstPromptText, /Live fleet snapshot/, 'before_agent_start must inject live fleet snapshot');
-  assert.match(firstPromptText, /Checkout API/, 'live fleet snapshot must include fixture chat title');
-  assert.match(firstPromptText, /Retries look clean\./, 'live fleet snapshot must include chat snippet text');
+  assert.match(firstPromptText, /How their chats stand at/, 'the first message must bring how the chats stand');
+  assert.match(firstPromptText, /## Checkout API \(checkout-repo\)/);
+  assert.match(firstPromptText, /It ended with: «Retries look clean\.»/);
 
   // Verify all 3 tool calls succeeded with real daemon data (no crashes, no empty hits).
   const toolMessages = (calls[1].messages || []).filter((m) => m.role === 'tool');
@@ -208,8 +208,8 @@ try {
   assert.equal(fleetJson.chats.length, 1);
   assert.equal(fleetJson.chats[0].snippet, 'Retries look clean.');
 
-  // Change another chat between turns. The provider must still see the
-  // original prefix verbatim, not a freshly rebuilt snapshot in its place.
+  // Change another chat between turns. The next question is asked with how it is
+  // now, and with nothing of what was looked at for the first one.
   writeFileSync(session, JSON.stringify({ type: 'message', id: 'c', parentId: 'b', timestamp: new Date().toISOString(),
     message: { role: 'user', content: 'Reverify the receipts' } }) + '\n', { flag: 'a' });
   await waitFor(async () => {
@@ -225,9 +225,12 @@ try {
     m.role === 'user' && JSON.stringify(m.content).includes(question)));
   await waitFor(followUp);
   const next = followUp().messages;
-  assert.deepEqual(next.slice(0, messages.length), messages, 'changing chat status must preserve the entire initial request prefix');
-  assert.match(JSON.stringify(next.slice(messages.length)), /Reverify the receipts/);
-  assert.equal(JSON.stringify(next).split('Live fleet snapshot:').length - 1, 2);
+  assert.deepEqual(next.slice(0, policy.length), messages.slice(0, policy.length), 'the policy is cached as it is');
+  const asks = JSON.stringify(next);
+  assert.match(asks, /What chats are open[^]*Checked your fleet[^]*What has changed/, 'what was said stays');
+  assert.match(asks, /They wrote[^«]*: «Reverify the receipts»/);
+  assert.equal(asks.split('How their chats stand at').length - 1, 1, 'only the newest state is told');
+  assert.ok(!next.some((m) => m.role === 'tool' || m.tool_calls), 'what was looked at is looked at again');
 
   // Asked to remember in the message being answered: the daemon finds those
   // words in the conversation's file, so it is a rule at once.

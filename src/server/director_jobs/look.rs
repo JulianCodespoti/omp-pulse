@@ -5,8 +5,10 @@
 //! see. What a run is told is enough to answer "all is well" in one go, because
 //! most looks end there; it can open the rest itself.
 
-use super::{Job, Watch, local};
-use crate::sessions::jsonl::StoryTurn;
+use super::{Job, Watch};
+use crate::authority::activity;
+use crate::server::director_brief::{Chat, Depth, Moment, SILENT_MS, clip, tell};
+use crate::sessions::jsonl::Story;
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -15,8 +17,6 @@ use std::sync::LazyLock;
 use std::time::{Duration, UNIX_EPOCH};
 
 const MINUTE: u64 = 60_000;
-/// A chat at work that gives no sign of life for so long is news once.
-const SILENT_MS: u64 = 30 * MINUTE;
 const CHATS_TOLD: usize = 10;
 const FILES_TOLD: usize = 40;
 /// Files looked at under one folder. More is a disk, not something to watch.
@@ -24,22 +24,6 @@ const FILES_SEEN: usize = 20_000;
 const PAGE_BYTES: u64 = 2 * 1024 * 1024;
 const PAGE_CHARS: usize = 3_000;
 const PAGE_TIMEOUT: Duration = Duration::from_secs(20);
-
-/// A chat as the listing has it.
-#[derive(Debug, Clone, Default)]
-pub struct Chat {
-    pub path: String,
-    pub title: String,
-    pub project: String,
-    pub running: bool,
-    pub awaiting: bool,
-    /// What it asks, when it does.
-    pub question: String,
-    /// Its turn ended with the daemon or its agent, not by itself.
-    pub cut_off: bool,
-    pub active_at: u64,
-    pub doing: String,
-}
 
 pub struct Look {
     pub seen: BTreeMap<String, String>,
@@ -54,7 +38,7 @@ pub fn look(
     chats: &[Chat],
     force: bool,
     now: u64,
-    story: impl FnMut(&str) -> Vec<StoryTurn>,
+    story: impl FnMut(&str, &mut dyn FnMut(&Story)),
 ) -> Look {
     match &job.watch {
         Watch::Time => Look {
@@ -95,7 +79,7 @@ fn look_at_chats(
     chats: &[Chat],
     force: bool,
     now: u64,
-    mut story: impl FnMut(&str) -> Vec<StoryTurn>,
+    mut story: impl FnMut(&str, &mut dyn FnMut(&Story)),
 ) -> Look {
     let before = now.saturating_sub(u64::from(job.schedule.spacing()) * MINUTE);
     let since = job.looked.unwrap_or(before);
@@ -103,7 +87,7 @@ fn look_at_chats(
     let (mut changed, mut same) = (Vec::new(), Vec::new());
     for chat in chats {
         let wanted = if named.is_empty() {
-            chat.running || chat.awaiting || chat.active_at > since
+            chat.live() || chat.active_at > since
         } else {
             named.contains(&chat.path)
         };
@@ -124,13 +108,19 @@ fn look_at_chats(
     changed.sort_by_key(|chat| {
         std::cmp::Reverse((chat.awaiting || chat.cut_off, chat.running, chat.active_at))
     });
-    let mut news: Vec<String> = changed
-        .iter()
-        .take(CHATS_TOLD)
-        .map(|chat| told(chat, &story(&chat.path), now))
-        .collect();
+    let moment = Moment {
+        now,
+        told: job.looked,
+        asleep: activity::asleep(),
+    };
+    let mut news = Vec::new();
+    for chat in changed.iter().take(CHATS_TOLD) {
+        story(&chat.path, &mut |story| {
+            news.push(tell(chat, story, &moment, Depth::Whole));
+        });
+    }
     if let Some(more) = changed.get(CHATS_TOLD..).filter(|more| !more.is_empty()) {
-        let more: Vec<_> = more.iter().map(|chat| line(chat)).collect();
+        let more: Vec<_> = more.iter().map(|chat| chat.heading()).collect();
         news.push(format!("Changed as well:\n{}", more.join("\n")));
     }
     if !same.is_empty() {
@@ -148,91 +138,12 @@ fn look_at_chats(
 fn mark(chat: &Chat, now: u64) -> String {
     let silent = chat.running && now.saturating_sub(chat.active_at) > SILENT_MS;
     let flags = [
-        (chat.awaiting, "?"),
+        (chat.awaiting || !chat.approval.is_empty(), "?"),
         (chat.cut_off, "!"),
         (silent, " silent"),
     ];
     let flags = flags.iter().filter(|(is, _)| *is).map(|(_, flag)| *flag);
     format!("{}{}", chat.active_at, flags.collect::<String>())
-}
-
-fn line(chat: &Chat) -> String {
-    let project = match chat.project.as_str() {
-        "" => String::new(),
-        project => format!(" ({project})"),
-    };
-    format!("{}{project}\npath: {}", chat.title, chat.path)
-}
-
-fn ago(at: u64, now: u64) -> String {
-    match now.saturating_sub(at) / MINUTE {
-        0 => "just now".to_owned(),
-        minutes @ 1..120 => format!("{minutes} min ago"),
-        minutes => format!("{} h ago", minutes / 60),
-    }
-}
-
-/// One chat: what it is for, what was asked last, and how it stands.
-fn told(chat: &Chat, story: &[StoryTurn], now: u64) -> String {
-    let mut stands = vec![if chat.running { "at work" } else { "stopped" }.to_owned()];
-    if chat.awaiting {
-        stands.push("waiting for an answer".to_owned());
-    }
-    if chat.cut_off {
-        stands.push("cut off before it was done".to_owned());
-    }
-    stands.push(format!("last sign of life {}", ago(chat.active_at, now)));
-    if chat.running && !chat.doing.is_empty() {
-        stands.push(format!("now: {}", clip(&chat.doing, 80)));
-    }
-    let mut said = vec![format!("## {}\n{}", line(chat), stands.join(", "))];
-    if !chat.question.is_empty() {
-        said.push(format!("It asks: {}", clip(&chat.question, 600)));
-    }
-    let time = |at: Option<i64>| {
-        let at = at.and_then(|at| u64::try_from(at).ok());
-        at.map_or_else(String::new, |at| {
-            format!(" ({}, {})", local(at).strftime("%H:%M"), ago(at, now))
-        })
-    };
-    if let [first, _, ..] = story {
-        said.push(format!("It began with: {}", clip(&first.request, 500)));
-    }
-    if let Some(turn) = story.last() {
-        said.push(format!(
-            "They last wrote{}: {}",
-            time(turn.at),
-            clip(&turn.request, 900)
-        ));
-        let work = match (turn.tool_calls, turn.tool_errors) {
-            (0, _) => String::new(),
-            (calls, 0) => format!(" after {calls} tool calls"),
-            (calls, failed) => format!(" after {calls} tool calls, {failed} failed"),
-        };
-        said.push(match turn.reply.as_str() {
-            "" => format!("It has said nothing since{work}."),
-            reply => format!(
-                "It last said{}{work}: {}",
-                time(turn.reply_at),
-                clip(reply, 1_500)
-            ),
-        });
-    }
-    said.join("\n")
-}
-
-/// On one line, with the start and the end of a long text: a reply says what it
-/// needs in its last words.
-fn clip(text: &str, max: usize) -> String {
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let count = text.chars().count();
-    if count <= max {
-        return text;
-    }
-    let head = max / 3;
-    let start: String = text.chars().take(head).collect();
-    let end: String = text.chars().skip(count - (max - head)).collect();
-    format!("{start} […] {end}")
 }
 
 fn hash(parts: impl IntoIterator<Item = impl AsRef<[u8]>>) -> String {
@@ -397,7 +308,7 @@ mod tests {
     }
 
     fn see(job: &mut Job, chats: &[Chat], now: u64) -> Option<String> {
-        let look = look(job, chats, false, now, |_| Vec::new());
+        let look = look(job, chats, false, now, |_, read| read(&Story::default()));
         job.seen = look.seen;
         job.looked = Some(now);
         look.news
@@ -426,7 +337,7 @@ mod tests {
             ..chat("c", 1)
         };
         let news = see(&mut job, &[working(0), asks.clone()], NOW + 2 * MINUTE).unwrap();
-        assert!(news.contains("## Chat a") && news.contains("It asks: Ship it?"));
+        assert!(news.contains("## Chat a") && news.contains("It asks: «Ship it?»"));
         let news = see(&mut job, &[working(0), asks.clone()], NOW + 3 * MINUTE);
         assert_eq!(news, None, "a question is told once");
         // An agent that has gone silent is news once as well.
@@ -441,8 +352,8 @@ mod tests {
     fn no_chats_is_nothing_to_look_at_even_when_asked() {
         let job = job(Watch::Chats(Vec::new()));
         let old = [chat("old", 300)];
-        assert!(look(&job, &old, true, NOW, |_| Vec::new()).news.is_none());
-        assert!(look(&job, &[], true, NOW, |_| Vec::new()).news.is_none());
+        assert!(look(&job, &old, true, NOW, |_, _| {}).news.is_none());
+        assert!(look(&job, &[], true, NOW, |_, _| {}).news.is_none());
     }
 
     #[test]
@@ -456,26 +367,6 @@ mod tests {
         let news = see(&mut job, &chats, NOW).unwrap();
         assert!(news.contains("Chat old") && !news.contains("Chat a"));
         assert_eq!(see(&mut job, &chats, NOW + MINUTE), None);
-    }
-
-    #[test]
-    fn a_run_is_told_the_goal_the_last_request_and_the_end_of_the_reply() {
-        let turn = |request: &str, reply: &str| StoryTurn {
-            at: Some(i64::try_from(NOW - 9 * MINUTE).unwrap()),
-            request: request.into(),
-            reply: reply.into(),
-            tool_calls: 34,
-            tool_errors: 2,
-            ..StoryTurn::default()
-        };
-        let long = format!("Started. {} Shall I deploy?", "work ".repeat(900));
-        let story = [turn("Make it fast", "On it"), turn("Go on", &long)];
-        let said = told(&chat("a", 3), &story, NOW);
-        assert!(said.contains("It began with: Make it fast"));
-        assert!(said.contains("9 min ago): Go on"));
-        assert!(said.contains("34 tool calls, 2 failed"));
-        assert!(said.ends_with("Shall I deploy?"));
-        assert!(said.len() < 2_200);
     }
 
     #[test]
