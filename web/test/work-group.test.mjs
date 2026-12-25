@@ -97,6 +97,25 @@ test("live work fold opens fluidly inline with full unobstructed thinking, toggl
   assert.equal(f.q('[data-testid="work-step-detail"]') === null, true, "second tap folds step detail");
 });
 
+test("a fold that is drawn already open does not play its opening again", async (t) => {
+  const thought = { kind: "thinking", text: "If they shared one build, the rest would be quick." };
+  const steps = [message([thought, read("a", "ok", 1_000_000, 1_001_000)])];
+  const still = (f) => f.q(".fluid-collapse[data-open='true']").style.animation === "none";
+  // The next step gives the group a new host: what was being read stays as it is.
+  const live = await fixture(t, { stretchKey: "run:a", messages: [message([thought, read("a", "ok", 1_000_000, 1_001_000), { kind: "thinking", text: "The" }])], live: true });
+  assert.equal(still(live), true);
+  await live.click('[data-testid="turn-work-title"]');
+  await live.click('[data-testid="turn-work-title"]');
+  assert.equal(still(live), false, "a tap glides it open");
+  const settled = await fixture(t, { stretchKey: "run:a", messages: steps, live: false });
+  await settled.click('[data-testid="turn-work-title"]');
+  assert.equal(still(settled), false);
+  const begun = await fixture(t, { stretchKey: "run:b", messages: [message([{ kind: "thinking", text: "The suites" }])], live: true });
+  assert.equal(still(begun), false, "a thought that has just begun glides in");
+  const caughtUp = await fixture(t, { stretchKey: "run:c", messages: [message([{ kind: "thinking", text: thought.text.repeat(8) }])], live: true });
+  assert.equal(still(caughtUp), true, "one that was written while the app was away does not");
+});
+
 test("a running build has one title, with its diagnostic opening the full output", async (t) => {
   const started = Date.now() - 12_000;
   const run = (output) => ({

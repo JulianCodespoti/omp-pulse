@@ -71,6 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Opening a chat to look at it no longer starts an agent for it. It did, every time, only to learn which words such as "ultrathink" have a colour, and each took about 500 MB of memory and one of the six places. Now an agent starts when you tap the message box, and what a chat shows of its project's commands is there at once.
 - Text you are reading no longer jumps when older messages load above it, not even when you have flung all the way to the top. The phone now holds the text in place itself, instead of the app putting it back afterwards.
 - Steps you are looking at no longer fold away when older messages load above them.
+- While an agent works, the steps you are reading no longer vanish and grow back each time the next one starts, and coming back to the app in the middle of a reply no longer makes the text jump or shows the buttons of a finished reply for a moment.
 - An agent's answer is always on the screen and always whole. When an extension added notes after it, or the agent went back to work, the answer could end up behind “12 earlier steps” or be cut off with “Read more”. The buttons under it copy, read out and retry the answer again, not the note.
 - While you follow a live reply, the text stays where it is when a thought folds away. It used to drop and creep back up; now the next words fill the room.
 - Pictures you have already seen are there at once when you open a chat again or come back to the app. They used to show “Loading image…” each time.

@@ -14,6 +14,7 @@ const code = await bundleDomFixture(`
 import { createElement as h, act } from ${JSON.stringify(require.resolve('react'))};
 import { createRoot } from ${JSON.stringify(require.resolve('react-dom/client'))};
 import { useLiveTurn } from ${JSON.stringify(resolve(root, 'web/src/app/chat/TurnStatus.tsx'))};
+import { reportChatSocket } from ${JSON.stringify(resolve(root, 'web/src/runtime/link-state.ts'))};
 import { RetryNotice } from ${JSON.stringify(resolve(root, 'web/src/app/parts/TurnNotices.tsx'))};
 import { retryCaption } from ${JSON.stringify(resolve(root, 'web/src/domain/turn-errors.ts'))};
 import { createOmpStore } from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
@@ -49,7 +50,7 @@ function LiveTurnProbe({ controller }) {
     h('span', { 'data-testid': 'live-turn-step' }, live.currentStep),
     live.action ? h('button', { type: 'button', 'data-testid': 'live-turn-action', onClick: live.action.onClick }, live.action.label) : null);
 }
-window.fixture = { tellChat, act, createOmpStore, controller, canCancelRetry, parseRetryStart, retryCountdown, retryLabel, retryCaption, humanizeProviderError, parseThinkingLevelChanged,
+window.fixture = { reportChatSocket, tellChat, act, createOmpStore, controller, canCancelRetry, parseRetryStart, retryCountdown, retryLabel, retryCaption, humanizeProviderError, parseThinkingLevelChanged,
   buildTimeline, addTimelineMarkers, clearTimelineMarkers, names: { model: shortModel, thinking: thinkingLabel },
   mount(store, ctl) {
     const r = createRoot(document.getElementById('root'));
@@ -300,13 +301,27 @@ test('live turn: linked desktop sessions get Cancel; unlinked desktop sessions d
   assert.equal(s.q('[data-testid="live-turn-action"]') === null, true, 'unlinked foreign owners cannot abort retries');
 });
 
-test('live turn: a lost link never reports the turn as working', async t => {
+test('live turn: a link that is dialled again keeps the line, a lost one never reports the turn as working', async t => {
   const s = await statusFixture(t, { agentWorking: true });
+  const { act, reportChatSocket } = s.w.fixture;
+  t.after(() => reportChatSocket('none'));
   assert.equal(s.step(), 'Working…');
-  for (const connection of ['reconnecting', 'offline', 'error']) {
-    await s.set({ connection });
-    assert.equal(s.q('[data-testid="live-turn"]') === null, true, connection);
-  }
+  // On every return to the app the socket is replaced: the line stays through it.
+  const later = []; const setTimer = s.w.setTimeout;
+  s.w.setTimeout = (fn, ms, ...rest) => (ms > 1000 ? later.push(fn) : setTimer(fn, ms, ...rest));
+  await s.set({ connection: 'reconnecting' });
+  await act(async () => reportChatSocket('down'));
+  assert.equal(s.step(), 'Working…', 'dialling');
+  await s.advance(1_900);
+  await act(async () => reportChatSocket('open'));
+  await s.set({ connection: 'open' });
+  assert.equal(s.step(), 'Working…', 'open again');
+  // Past the grace the connection notice speaks, and only it.
+  await act(async () => reportChatSocket('down'));
+  await s.advance(2_100);
+  await act(async () => later.forEach(fn => fn()));
+  assert.equal(s.q('[data-testid="live-turn"]') === null, true, 'lost');
+  await act(async () => reportChatSocket('open'));
   const authority = { daemonInstanceId: 'd', revision: 1, bindingEpoch: 1, owner: { kind: 'child', pid: 1 }, confidence: 'confirmed',
     connection: 'reconnecting', turn: 'running', observedAt: 1, activity: null, capabilities: { read: true } };
   await s.set({ connection: 'open', sessionAuthorities: { '/synthetic/a': authority } });
