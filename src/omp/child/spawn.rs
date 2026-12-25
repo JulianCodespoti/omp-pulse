@@ -701,7 +701,7 @@ impl ChildManager {
         self.spawn_inner(cwd, session, reserved, None)
     }
 
-    /// Where the sessions of a project are, or those of the Director.
+    /// Where the sessions of a project are.
     ///
     /// omp's per-project session directory (session-paths.ts
     /// getDefaultSessionDirName). The old code passed the sessions ROOT
@@ -711,16 +711,12 @@ impl ChildManager {
     /// globs `*/*.jsonl` — invisible on BOTH surfaces (measured: 87 real
     /// sessions stranded there, largest 8.5 MB). Passing the encoded
     /// per-project directory files new sessions where every lister looks.
-    /// Director conversations live in their own hidden subdirectory so they
-    /// never clutter the regular session list while remaining resolvable
-    /// under sessions_root.
-    pub(super) fn session_dir(&self, cwd: &str, director: bool) -> std::path::PathBuf {
-        let root = &self.config.sessions_root;
-        if director {
-            crate::sessions::jsonl::director_session_dir(root)
-        } else {
-            crate::sessions::jsonl::project_session_dir(root, cwd, &self.config.home)
-        }
+    pub(super) fn session_dir(&self, cwd: &str) -> std::path::PathBuf {
+        crate::sessions::jsonl::project_session_dir(
+            &self.config.sessions_root,
+            cwd,
+            &self.config.home,
+        )
     }
 
     fn spawn_inner(
@@ -731,7 +727,12 @@ impl ChildManager {
         ephemeral: Option<(oneshot::Receiver<()>, EphemeralPurpose)>,
     ) -> Result<Arc<Child>, String> {
         let is_director = crate::sessions::jsonl::is_director_session(Path::new(&session));
-        let session_dir = self.session_dir(cwd, is_director);
+        // Director's own sessions are in hidden folders beside the projects', so
+        // that they never clutter the chat list and still resolve under the root.
+        let session_dir = match Path::new(&session).parent() {
+            Some(own) if is_director => own.to_path_buf(),
+            _ => self.session_dir(cwd),
+        };
         // Best-effort creation: an uncreatable directory must not fail the
         // spawn (a session the phone can reach is better than none) — fall
         // back to the root exactly like the old behaviour, and say so. The
@@ -887,7 +888,7 @@ impl ChildManager {
             cwd: cwd.to_string(),
             changed_folder: AtomicBool::new(false),
             model_inputs_at_spawn,
-            helper: extension::version(),
+            helper: extension::version(is_director),
             proc: Mutex::new(proc),
             physical,
             stdin: Arc::new(AsyncMutex::new(stdin)),

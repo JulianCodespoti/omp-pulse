@@ -19,11 +19,28 @@ pub fn director_session_dir(sessions_root: &Path) -> PathBuf {
     sessions_root.join(DIRECTOR_SESSION_DIR)
 }
 
+/// Where each run of a job that Director repeats has a conversation of its own.
+/// Beside Director's, so that the newest file there stays the one with the
+/// person, and as well hidden.
+const JOB_RUNS_DIR: &str = ".pulse-jobs";
+
+pub fn job_runs_dir(sessions_root: &Path) -> PathBuf {
+    sessions_root.join(JOB_RUNS_DIR)
+}
+
+fn folder(path: &Path) -> Option<&str> {
+    path.parent()?.file_name()?.to_str()
+}
+
+/// Whether Director writes this session: its conversation with the person, or
+/// a run of one of its jobs.
 pub fn is_director_session(path: &Path) -> bool {
-    path.parent()
-        .and_then(|parent| parent.file_name())
-        .and_then(|name| name.to_str())
-        == Some(DIRECTOR_SESSION_DIR)
+    folder(path) == Some(DIRECTOR_SESSION_DIR) || is_job_run(path)
+}
+
+/// Whether nobody but Director is in this session.
+pub fn is_job_run(path: &Path) -> bool {
+    folder(path) == Some(JOB_RUNS_DIR)
 }
 
 /// Newest non-empty (or most recently modified) `.jsonl` session file inside
@@ -180,7 +197,7 @@ fn scan_sessions(
             // check below) are listed; subagent transcripts, headerless
             // sidecar jsonl, and the dedicated Director store stay hidden from
             // the regular coding chat list.
-            if recurse && name != DIRECTOR_SESSION_DIR {
+            if recurse && name != DIRECTOR_SESSION_DIR && name != JOB_RUNS_DIR {
                 scan_sessions(&ent.path(), false, out, previous, next);
             }
             continue;

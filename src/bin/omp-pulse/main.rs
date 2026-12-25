@@ -694,6 +694,8 @@ async fn cmd_serve(
         unfinished.go_on(&state);
         omp_pulse::terminal::handoff::wait_again(&state, baggage.handoffs);
     }
+    // After the agents have come along: the run of a job may be one of them.
+    omp_pulse::server::http::start_director_jobs(&state);
     // Loopback verdict from the ACTUAL bound address, never the configured
     // string, so the log cannot diverge from what the listener accepted.
     let loopback = addr.ip().is_loopback();
@@ -1112,6 +1114,12 @@ fn handle_child_event(
     state: &Arc<omp_pulse::server::http::AppState>,
 ) {
     match ev {
+        // Nobody watches the run of a job, and what it found is told by the job:
+        // the phone must not ring for its end as well, nor show it at work.
+        ChildEvent::Event { session, .. }
+        | ChildEvent::Exited { session, .. }
+        | ChildEvent::Stopped { session, .. }
+            if omp_pulse::sessions::jsonl::is_job_run(Path::new(&session)) => {}
         ChildEvent::Event {
             session,
             mut event,

@@ -5,10 +5,13 @@ import test from 'node:test';
 process.env.OMP_PULSE_DIRECTOR_URL = 'http://director.invalid';
 process.env.OMP_PULSE_DIRECTOR_TOKEN = 'fixture';
 const { default: install } = await import('../omp-pulse-director.ts');
+process.env.OMP_PULSE_DIRECTOR_SESSION = '/sessions/.pulse-jobs/run.jsonl';
+const { default: installRun } = await import('../omp-pulse-director.ts?run');
 
-function fixture(t) {
-  const handlers = new Map(), calls = [], entries = new Map(), tools = new Map();
-  const state = { chats: [], rules: [], drafts: [], offline: false, leaf: undefined, answers: {} };
+function fixture(t, installed = install) {
+  const handlers = new Map(), calls = [], entries = new Map(), tools = new Map(), commands = new Map(), sent = [];
+  let active = [];
+  const state = { chats: [], rules: [], drafts: [], offline: false, jobs: [], leaf: undefined, answers: {} };
   t.mock.method(globalThis, 'fetch', async (url, { signal, body }) => {
     const path = url.replace('http://director.invalid', '');
     calls.push({ url, path, signal, body: body ? JSON.parse(body) : undefined });
@@ -17,17 +20,21 @@ function fixture(t) {
     if (answer) return Response.json(answer);
     if (path === '/api/director/memory') return Response.json({ rules: state.rules });
     if (path === '/api/director/drafts') return Response.json({ drafts: state.drafts });
+    if (path === '/api/director/jobs') return Response.json({ jobs: state.jobs });
     const { chats } = state;
     return Response.json({ chats, running: chats.filter(r => r.running).length, awaiting: chats.filter(r => r.awaiting).length });
   });
-  install({
+  installed({
     typebox: { Type: new Proxy({}, { get: () => () => ({}) }) },
     on: (name, callback) => handlers.set(name, callback),
     registerTool(tool) { tools.set(tool.name, tool); },
+    registerCommand: (name, command) => commands.set(name, command.handler),
+    sendMessage: (...message) => sent.push(message),
+    setActiveTools: names => { active = names; },
   });
   const sessionManager = { getLeafEntry: () => state.leaf, getEntry: id => entries.get(id) };
   return {
-    state, calls, tools,
+    state, calls, tools, commands, sent, active: () => active,
     start: (systemPrompt = ['Runtime', 'Project rules'], reason = 'prompt') =>
       handlers.get('before_agent_start')({ systemPrompt, reason }, { sessionManager }),
     commit(entry) {
@@ -172,4 +179,81 @@ test('Director drafts without sending, and reports what the daemon made of a rul
 
   state.answers['/api/director/memory'] = { ok: false, error: 'Those words are not in anything they wrote.' };
   await assert.rejects(run('pulse_forget', { id: 'r7', quote: 'drop it' }), /not in anything they wrote/);
+});
+
+const job = (more) => ({
+  id: 'j1', title: 'Check running chats', task: 'Say which need steering', when: 'Every 30 min',
+  watch: { kind: 'chats', of: [] }, acts: false, state: 'active', why: '', next: 1, looks: 4, runs: 1, cost: 0.02, log: [], ...more,
+});
+
+test('Director knows its jobs, and is told again only when one changes', async t => {
+  const { state, start, commit } = fixture(t);
+  const first = (await start()).message;
+  assert.match(first.content, /Jobs you repeat for them: none\./);
+  commit({ type: 'custom_message', ...first });
+  state.jobs = [job()];
+  const second = (await start()).message;
+  assert.match(second.content, /j1 "Check running chats": Every 30 min, active/);
+  commit({ type: 'custom_message', ...second });
+  // A look that found nothing moves only what Director has no use for.
+  state.jobs = [job({ next: 99, looks: 5 })];
+  assert.equal((await start()).message, undefined);
+  state.jobs = [job({ state: 'paused', why: 'Signed out' })];
+  assert.match((await start()).message.content, /paused \(Signed out\)/);
+});
+
+test('a job is set up with the words that asked for it, and only what was given is changed', async t => {
+  const { state, tools, calls } = fixture(t);
+  state.answers['/api/director/jobs'] = { ok: true, job: job() };
+  const run = params => tools.get('pulse_job').execute('test', params);
+  const made = await run({
+    action: 'create', title: 'Check running chats', task: 'Say which need steering',
+    every: 30, watch: 'chats', quote: 'every 30 minutes',
+  });
+  assert.equal(made.content[0].text, 'j1 active\nCheck running chats\nEvery 30 min');
+  assert.deepEqual(calls.at(-1).body, {
+    action: 'create', title: 'Check running chats', task: 'Say which need steering',
+    schedule: { every: 30 }, watch: { kind: 'chats', of: [] }, quote: 'every 30 minutes',
+  });
+  await run({ action: 'pause', id: 'j1', quote: 'stop' });
+  assert.deepEqual(calls.at(-1).body, { action: 'pause', id: 'j1', quote: 'stop' });
+  state.answers['/api/director/jobs'] = { ok: false, error: 'Only they decide on jobs.' };
+  await assert.rejects(run({ action: 'remove', id: 'j1' }), /Only they decide/);
+});
+
+test('what a run found goes into the conversation without starting a turn', async t => {
+  const { commands, sent } = fixture(t);
+  const replies = [];
+  const report = { content: 'Your job found something', details: { job: 'j1' } };
+  await commands.get('pulse-job-report')(`r9 ${JSON.stringify(report)}`, {
+    ui: { setStatus: (...said) => replies.push(said) },
+    sessionManager: { ensureOnDisk: async () => assert.deepEqual(sent, [], 'omp keeps what comes after it was told to') },
+  });
+  assert.deepEqual(sent, [[{ customType: 'pulse-job-report', display: true, ...report }, { triggerTurn: false }]]);
+  assert.deepEqual(replies, [['omp-pulse:r9', '{"ok":true}']]);
+});
+
+test('a run can only look, unless the daemon says that its job may act', async t => {
+  const { state, start, active, tools, calls } = fixture(t, installRun);
+  const own = { session: '/sessions/.pulse-jobs/run.jsonl' };
+  state.jobs = [job({ acts: true, running: { session: '/sessions/.pulse-jobs/other.jsonl' } }), job({ running: own })];
+  const { systemPrompt } = await start();
+  assert.equal(systemPrompt.length, 1, 'a prompt for writing code is not paid for');
+  const changes = /send|run_command|start|stop|answer|open_on|remember|forget|pulse_job|ask/;
+  assert.ok(active().includes('pulse_report') && active().includes('pulse_read_chat'));
+  assert.deepEqual(active().filter(name => changes.test(name)), []);
+  state.jobs[1].acts = true;
+  await start();
+  assert.ok(active().includes('pulse_send_message') && !active().includes('pulse_job'));
+  state.offline = true;
+  await start();
+  assert.deepEqual(active().filter(name => changes.test(name)), [], 'not knowing is a no');
+
+  state.offline = false;
+  state.answers['/api/sessions'] = { sessions: [{ path: '/a.jsonl', title: 'Retries' }] };
+  await tools.get('pulse_report').execute('test', { chats: [{ sessionPath: 'retries', why: 'It waits.', message: 'Go on' }] });
+  assert.deepEqual(calls.at(-1).body, {
+    action: 'report', session: own.session,
+    report: { text: '', finished: false, chats: [{ why: 'It waits.', message: 'Go on', path: '/a.jsonl', title: 'Retries' }] },
+  });
 });

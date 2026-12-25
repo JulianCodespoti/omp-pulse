@@ -2,11 +2,12 @@
 // Verify the persistent Director conversation end-to-end against real omp and
 // a loopback model provider: session isolation, tab navigation, extension
 // fleet tools, DotActionCard rendering and stable provider request prefixes;
-// then a rule it is told to remember, a draft sent to another chat, and the
-// drawer with what it knows.
+// then a rule it is told to remember, a draft sent to another chat, the
+// drawer with what it knows, and a job it repeats: a look that asks no model, a
+// run that reports, and one that has nothing to tell.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { launchBrowser } from '../lib/env.mjs';
@@ -17,6 +18,7 @@ const {
   OMP_PULSE_TEST_TOKEN: token,
   OMP_PULSE_TEST_TMP: tmp,
   OMP_PULSE_TEST_SESSIONS: root,
+  OMP_PULSE_TEST_STATE_DIR: stateDir,
   PI_CODING_AGENT_DIR: profile,
   OMP_BIN: binary,
 } = process.env;
@@ -41,14 +43,25 @@ const calls = [];
 const REMEMBER = 'Remember to keep my messages short.';
 const RULE = 'Keep a message to one sentence';
 const DRAFT = 'Add a test for the retry limit';
+const REPEAT = 'Check my chats every 30 minutes';
+const WHY = 'It asks whether to retry on a timeout.';
+const STEER = 'Yes, retry on a timeout too';
 const text = (message) => typeof message.content === 'string' ? message.content : JSON.stringify(message.content);
 const call = (index, name, args) => ({ index, id: `call_${name}_${index}`, type: 'function', function: { name, arguments: JSON.stringify(args) } });
 
 /** What the model answers: the tool calls for this turn, then words once they are done. */
 function script(payload) {
   const messages = payload.messages ?? [];
-  if (!(payload.tools ?? []).some((tool) => (tool.function?.name || tool.name) === 'pulse_list_chats')) return { content: 'Added.' };
-  const asked = messages.findLastIndex((m) => m.role === 'user' && /What chats are open|What has changed|Remember to keep|What do you know/.test(text(m)));
+  const has = (name) => (payload.tools ?? []).some((tool) => (tool.function?.name || tool.name) === name);
+  // The run of a job: only it can report.
+  if (has('pulse_report')) {
+    if (messages.some((m) => m.role === 'tool')) return { content: 'Done' };
+    return messages.some((m) => text(m).includes('What you told them before'))
+      ? { content: 'Checkout API is on track.' }
+      : { tools: [call(0, 'pulse_report', { chats: [{ sessionPath: 'Checkout API', why: WHY, message: STEER }] })] };
+  }
+  if (!has('pulse_list_chats')) return { content: 'Added.' };
+  const asked = messages.findLastIndex((m) => m.role === 'user' && /What chats are open|What has changed|Remember to keep|What do you know|Check my chats every/.test(text(m)));
   const done = messages.slice(asked + 1).filter((m) => m.role === 'tool').length;
   if (messages[asked] && text(messages[asked]).includes(REMEMBER)) {
     if (done === 0) return { tools: [
@@ -59,6 +72,11 @@ function script(payload) {
     return done === 2
       ? { tools: [call(2, 'pulse_draft_message', { sessionPath: 'Checkout API', message: DRAFT, rules: ['r1'] })] }
       : { content: 'That is the one thing it left out.' };
+  }
+  if (messages[asked] && text(messages[asked]).includes(REPEAT)) {
+    return done === 0
+      ? { tools: [call(0, 'pulse_job', { action: 'create', title: 'Check chats', task: 'Say which need steering', every: 30, watch: 'chats', quote: 'every 30 minutes' })] }
+      : { content: 'I will only write when one needs you.' };
   }
   if (messages.some((m) => m.role === 'tool')) return { content: 'Checked your fleet: Checkout API is ready.' };
   return { tools: [
@@ -153,6 +171,7 @@ try {
     'pulse_draft_message',
     'pulse_remember',
     'pulse_forget',
+    'pulse_job',
     'pulse_send_message',
     'pulse_run_command',
     'pulse_start_chat',
@@ -246,6 +265,8 @@ try {
   const touch = await page.touchscreen.touchStart(330, 420);
   for (let x = 310; x >= 60; x -= 25) await touch.move(x, 420);
   await touch.end();
+  await page.waitForSelector('[data-testid="director-jobs-empty"]');
+  await page.locator('[data-value="rules"]').click();
   await page.waitForSelector('[data-testid="director-rules"]');
   await page.waitForFunction((rule) => document.querySelector('[data-testid="rule-row"]')?.textContent.includes(rule), {}, RULE);
   await page.locator('[data-value="drafts"]').click();
@@ -269,10 +290,62 @@ try {
   await page.locator('::-p-text(Undo)').click();
   await row(true);
 
+  // A job, set up in a sentence. It looks at once, and what the run finds is in
+  // the conversation, ready to send, and on the phone.
+  const get = async (path) => (await fetch(`${base}${path}`, { headers: { Authorization: `Bearer ${token}` } })).json();
+  const job = async () => (await get('/api/director/jobs')).jobs[0];
+  const looked = async (looks) => { await waitFor(async () => { const now = await job(); return now?.looks === looks && !now.running; }); return job(); };
+  const said = (message) => writeFileSync(session, JSON.stringify({ type: 'message', id: crypto.randomUUID(), timestamp: new Date().toISOString(), message }) + '\n', { flag: 'a' });
+  const runs = () => calls.filter((c) => c.tools?.some((tool) => tool.function?.name === 'pulse_report'));
+  // Half an hour later. Any change has the daemon look at what is due.
+  const due = async () => {
+    const file = join(stateDir, 'director', 'jobs.json');
+    const book = JSON.parse(readFileSync(file, 'utf8'));
+    book.jobs[0].next = 1;
+    writeFileSync(file, JSON.stringify(book));
+    await fetch(`${base}/api/director/jobs`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'change', id: 'j1', title: 'Check chats' }),
+    });
+  };
+  await page.locator('[data-testid="workspace-close"]').click();
+  await say(REPEAT);
+  await page.waitForSelector('[data-testid="director-job-card"][data-state="active"]');
+  await page.waitForSelector('[data-testid="director-job-report"]');
+  assert.match(await page.$eval('[data-testid="job-report-chat"]', (el) => el.textContent), new RegExp(`Checkout API.*${WHY}`));
+  assert.equal(await page.$eval('[data-testid="director-job-report"] [data-testid="director-draft-text"]', (el) => el.textContent), STEER);
+  assert.equal((await looked(1)).runs, 1);
+  await waitFor(async () => (await get('/api/notifications')).notifications.some((n) => n.title === 'Checkout API' && n.body.includes(WHY) && n.body.includes(STEER) && n.sessionPath.includes('.pulse-director')));
+  const offered = runs()[0].tools.map((tool) => tool.function.name);
+  assert.ok(!offered.some((name) => /send|start_chat|stop|answer|run_command|pulse_job|bash|edit|write/.test(name)), `a run only looks; got ${offered.join(', ')}`);
+
+  // Nothing has changed: it looks, and asks no model.
+  const asked = calls.length;
+  await due();
+  assert.equal((await looked(2)).runs, 1);
+  assert.equal(calls.length, asked, 'a look with nothing new costs nothing');
+
+  // The chat went on. A run reads it, and has nothing to tell.
+  said({ role: 'user', content: 'Never mind, go on' });
+  await due();
+  const quiet = await looked(3);
+  assert.deepEqual([quiet.runs, quiet.log[0].outcome, quiet.log[0].text], [2, 'quiet', 'Checkout API is on track.']);
+  assert.match(JSON.stringify(runs().at(-1).messages), /Never mind, go on/);
+  assert.equal((await page.$$('[data-testid="director-job-report"]')).length, 1);
+
+  // Stopped with one tap, gone with two, and back as it was.
+  await page.locator('[data-testid="job-pause"]').click();
+  await waitFor(async () => (await job()).state === 'paused');
+  await page.locator('[data-testid="director-job-card"] [data-testid="job-open"]').click();
+  await page.locator('[data-testid="job-remove"]').click();
+  await waitFor(async () => !await job());
+  await page.locator('::-p-text(Undo)').click();
+  await waitFor(async () => (await job())?.state === 'paused');
+
   // Director sessions must never appear in the regular /api/sessions listing.
   const listRes = await fetch(`${base}/api/sessions`, { headers: { Authorization: `Bearer ${token}` } });
   const listJson = await listRes.json();
-  assert.ok(listJson.sessions.every((s) => !String(s.path).includes('.pulse-director')));
+  assert.ok(listJson.sessions.every((s) => !/\.pulse-(director|jobs)/.test(s.path)));
 
   // Director session endpoint reports the persistent session path.
   const dirRes = await fetch(`${base}/api/director/session`, { headers: { Authorization: `Bearer ${token}` } });
