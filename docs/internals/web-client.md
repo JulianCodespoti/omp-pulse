@@ -1496,10 +1496,11 @@ nearly all of which is the model thinking and writing.
 - **What an agent does not say is told as well.** The merges, releases and deploys
   that it ran without an error (`src/sessions/jsonl/deeds.rs`), the jobs that it
   waits for, and what a person answered on a form. A command that runs on in the
-  background has done nothing until its job is over (`Story::settle`). Director used
+  background has done nothing until its job is over (`Story::settle`), and neither
+  has one that the script's output calls failed (`deeds::went_wrong`). Director used
   to say that a change was not live an hour after it was, as its agent had only gone
-  on with the next thing. An agent's own to-do
-  list is left out, except what it has just ticked off: the rest is out of date.
+  on with the next thing. An agent's own to-do list is left out, except what it has
+  just ticked off: the rest is out of date.
 - **Last words age.** An agent goes on for minutes without a word, so the note adds
   how many calls it has made since, and the newest of them (`Since` in `story.rs`).
   Director used to tell a step as under way that was long over. The newest words
