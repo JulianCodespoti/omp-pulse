@@ -102,7 +102,7 @@ async fn a_dialog_is_an_alert_that_asks_its_question() {
     let told = alerts(&mut phone).await;
     assert_eq!(told.len(), 1, "{told:?}");
     assert_eq!(told[0]["kind"], KIND_NEEDS_INPUT);
-    assert_eq!(told[0]["body"], format!("Deploy?{}", "!".repeat(113)));
+    assert_eq!(told[0]["body"], format!("Deploy?{}", "!".repeat(200)));
     assert_eq!(told[0]["reqId"], 255);
     assert_eq!(told[0]["quickActions"]["requestId"], "00000000000000ff");
 
@@ -118,6 +118,52 @@ async fn a_dialog_is_an_alert_that_asks_its_question() {
     assert_eq!(told.len(), 1, "{told:?}");
     assert_eq!(told[0]["body"], "agent needs your input");
     assert_eq!(told[0].get("reqId"), None);
+}
+
+/// A question says why it is asked, and offers its answers only when it says
+/// all there is to know.
+#[tokio::test(start_paused = true)]
+async fn an_ask_is_answered_from_the_shade_only_when_it_is_whole() {
+    let push = Push::for_test();
+    let mut phone = push.inbox().subscribe(Mode::Legacy, None);
+    let ask = |id: &str, extra: Value| {
+        let mut question = json!({"id": "q0", "question": "Is it on?",
+            "options": [{"label": "Yes"}, {"label": "No"}],
+            "before": [{"type": "text", "spans": [{"text": "Debugging is "}, {"text": "off", "bold": true}]}]});
+        for (key, value) in extra.as_object().unwrap() {
+            question[key] = value.clone();
+        }
+        json!({"type": "extension_ui_request", "id": id, "method": "ask", "questions": [question]})
+    };
+    for (id, extra, is_offered) in [
+        ("1", json!({}), true),
+        (
+            "2",
+            json!({"blocks": [{"type": "image", "src": "a.png", "alt": "Screen"}]}),
+            false,
+        ),
+        (
+            "3",
+            json!({"options": [{"label": "Yes, and keep it on for as long as this takes"}, {"label": "No"}]}),
+            false,
+        ),
+    ] {
+        push.observe(CHAT, &child(), &ask(id, extra), Vec::new);
+        let told = alerts(&mut phone).await;
+        let body = told[0]["body"].as_str().unwrap();
+        assert!(body.starts_with("Is it on?\nDebugging is off"), "{body}");
+        assert_eq!(
+            told[0].get("quickActions").is_some(),
+            is_offered,
+            "{told:?}"
+        );
+        push.observe(
+            CHAT,
+            &child(),
+            &json!({"type": "extension_ui_request", "method": "cancel", "targetId": id}),
+            Vec::new,
+        );
+    }
 }
 
 /// A daemon on a computer whose keyboard the test holds.

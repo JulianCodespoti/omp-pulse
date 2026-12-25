@@ -728,32 +728,30 @@ const SHOTS = {
       hash: env.chatHash(MAIN),
       stubs: [
         { method: "GET", path: "/api/awaiting", body: { ok: true, sessions: [row.path] } },
-        env.listingStub((r) =>
-          r.path === row.path
-            ? {
-                status: "waiting",
-                live: true,
-                bridge: true,
-                pendingAsk: {
-                  id: "toolu_capture_ask",
-                  index: 0,
-                  total: 1,
-                  question: "How should GET /todos expose the next page link?",
-                  options: [
-                    "JSON body (nextCursor) + RFC 8288 Link header",
-                    "JSON body (nextCursor) only",
-                    "Skip cursor pagination on /todos/export",
-                  ],
-                  recommended: 0,
-                },
-              }
-            : null,
-        ),
+        env.listingStub((r) => (r.path === row.path ? { status: "waiting", live: true, bridge: true } : null)),
       ],
     });
     try {
       await ui.chat();
-      await ui.el("[data-testid='answer-sheet']");
+      await ui.socket("chat");
+      await ui.frames("chat", [
+        { type: "event", event: { type: "agent_start" } },
+        { type: "event", event: { type: "tool_execution_start", toolCallId: "toolu_capture_ask", toolName: "ask", args: {} } },
+        {
+          type: "event", event: {
+            type: "extension_ui_request", id: "capture-ask", method: "ask", questions: [{
+              id: "q0", question: "How should GET /todos expose the next page link?", multi: false, recommended: 0,
+              form: { required: false, allowCustom: true, initialOptions: [0] },
+              before: [{ type: "text", spans: [{ text: "Pages are " }, { text: "cursor based", bold: true }, { text: " now, so a client can no longer count to the next one by itself." }] }],
+              options: [
+                { label: "JSON body and a Link header", blocks: [{ type: "text", spans: [{ text: "nextCursor, plus RFC 8288 for generic clients." }] }] },
+                { label: "JSON body only" },
+                { label: "Skip pagination on /todos/export" },
+              ],
+            }],
+          },
+        },
+      ]);
       await ui.text("Recommended");
       await still(ui, join(out, "screenshot-ask.png"));
     } finally {

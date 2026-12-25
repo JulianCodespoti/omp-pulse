@@ -51,7 +51,6 @@ try {
     const element = document.querySelector(selector);
     return element?.checkVisibility() && element.innerText.includes(text);
   }, {}, selector, text);
-  const active = `${dialog} [data-testid="ask-page"]:not([inert])`;
   const reload = async () => {
     const accept = prompt => void prompt.accept();
     page.once("dialog", accept);
@@ -74,24 +73,20 @@ try {
 
   let expectedForm = null;
   if (formSupported) {
-    await question("Which desktop channel?", active);
+    await question("Which desktop channel?");
     await reload();
-    await question("Which desktop channel?", active);
-    await page.locator(`${active} ::-p-aria([name="Stable"][role="radio"])`).click();
-    await page.locator(testId("next")).click();
-    await question("Desktop copies", active);
-    const copies = `${active} [data-testid="extension-dialog-ask-custom"]`;
+    await question("Which desktop channel?");
+    await question("Desktop copies");
+    await page.locator(`${dialog} ::-p-aria([name="Stable"][role="radio"])`).click();
+    const copies = `${dialog} [data-testid="extension-dialog-ask-custom"]`;
     await page.locator(copies).fill("9");
-    await page.locator(testId("next")).click();
     const [refusal] = await Promise.all([
       page.waitForResponse(res => res.url() === `${base}/api/panes/answer` && res.request().method() === "POST"),
       page.locator(testId("submit")).click(),
     ]);
     assert.equal(refusal.status(), 400, "invalid desktop form value must be correctable");
     await question("must be at most 5", testId("error"));
-    await page.locator(`${testId("review-item")} ::-p-text(Desktop copies)`).click();
     await page.locator(copies).fill("3");
-    await page.locator(testId("next")).click();
     await page.locator(testId("submit")).click();
     expectedForm = { source: "desktop-fixture", channel: "stable", copies: 3 };
   } else {

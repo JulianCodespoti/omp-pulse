@@ -47,7 +47,11 @@ const code = await bundleDomFixture(`
     :mode==='rail'?h(WorkFold,{messages,live:true,toolsLive:false}):h(ToolPart,{part,live:false}));return r;},
   dispose(){for(const c of controllers)c.dispose();}
  };
-`, [{ name: 'fixture-import-meta', options(options) { return { ...options, transform: { ...options.transform, define: { ...options.transform?.define, 'import.meta': '{}' } } } } }]);
+`, [{
+  // The question itself is read by the daemon (POST /api/ask/read).
+  name: 'fixture-daemon', resolveId: (id, importer) => importer?.replaceAll('\\', '/').endsWith('/tools/AskTool.tsx') && id.endsWith('/runtime/rpc-client') ? '\0daemon' : null,
+  load: id => id === '\0daemon' ? `export class DaemonApi { async readAsk() { return { questions: [{ id: 'q0', question: 'Which release?', multi: false, options: [{ label: 'Now' }, { label: 'Later' }], before: [{ type: 'text', spans: [{ text: 'The build is ready.' }] }] }] }; } }` : null,
+}, { name: 'fixture-import-meta', options(options) { return { ...options, transform: { ...options.transform, define: { ...options.transform?.define, 'import.meta': '{}' } } } } }]);
 
 const call = (name, id = 'call') => ({ type: 'message', id: 'assistant-' + id, timestamp: '2026-10-25T10:00:00Z', message: { role: 'assistant', content: [{ type: 'toolCall', id, name, arguments: { command: 'fixture command' } }] } });
 const result = (name, details, output = 'Recorded output', id = 'call', isError = false) => ({ type: 'message', id: 'result-' + id, timestamp: '2026-10-25T10:00:01Z', message: { role: 'toolResult', toolCallId: id, toolName: name, details, isError, content: [{ type: 'text', text: output }] } });
@@ -253,6 +257,20 @@ for (const live of [false, true]) test(`ask answers distinguish a deadline from 
   await f.open();
   assert.match(f.text(), /Later/);
   assert.match(f.w.document.querySelector('[data-testid="ask-timeout"]').textContent, /deadline/i);
+});
+
+test('an answered question reads as it was asked, with the answer marked, and never as HTML', async t => {
+  const html = '<form><p>The build is ready.</p><fieldset><legend>Which release?</legend><label><input type=radio name=r value=now> Now</label><label><input type=radio name=r value=later> Later</label></fieldset></form>';
+  const answered = answer => fixture(t, [toolCall('ask', { html }), result('ask', { answers: [{ name: 'r', question: 'Which release?', answer }] }, 'User answers:\n{ "r": "x" }')], 'row');
+  const f = await answered('Later');
+  assert.match(f.w.document.querySelector('[data-testid="tool-row"]').textContent, /Asked.*Which release\?.*Later/);
+  await f.open();
+  const record = f.w.document.querySelector('[data-testid="ask-record"]');
+  assert.match(record.textContent, /The build is ready\..*Which release\?.*Now.*Later \(your answer\)/);
+  assert.doesNotMatch(f.text(), /<form>|<fieldset>|User answers/);
+  const g = await answered('Other: after the holidays');
+  await g.open();
+  assert.match(g.w.document.querySelector('[data-testid="ask-said"]').textContent, /after the holidays$/);
 });
 
 test('a deadline that could not submit answers does not claim it did', async t => {

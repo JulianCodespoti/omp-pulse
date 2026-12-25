@@ -40,8 +40,9 @@ pub use refile::{
 pub use story::{StoryTurn, read_story};
 pub use tail::{
     AskQuestion, PendingAsk, TurnEnd, extract_message_text, last_model, last_snippet,
-    last_user_message_ms, pending_ask, session_metadata, turn_end,
+    last_user_message_ms, pending_ask, pending_ask_call, session_metadata, turn_end,
 };
+pub(crate) use tail::{ask_html, asked_forms};
 pub(crate) use tree::ActiveLeafSelection;
 pub use tree::{TreeRow, TurnStats, read_tree};
 pub use turn_work::{CallRun, TurnWork, call_runs, entry_ms, read_turn_work};

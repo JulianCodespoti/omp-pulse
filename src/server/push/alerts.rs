@@ -26,9 +26,6 @@ pub const KIND_PROMPT_FAILED: &str = "prompt_failed";
 pub const KIND_LINK_LOST: &str = "link_lost";
 pub const KIND_CHILD_DIED: &str = "child_died";
 
-/// Longest question a notification quotes.
-const QUESTION_MAX_CHARS: usize = 120;
-
 /// How long the computer's keyboard and pointer have been left alone, when that
 /// can be told.
 pub(super) type Idle = Box<dyn Fn() -> Option<Duration> + Send + Sync>;
@@ -547,17 +544,13 @@ fn reading(event: &Value) -> Option<Event> {
 /// request carries `method`, so trying it first made every alert read
 /// "confirm".
 fn question(request: &Value) -> Alert {
-    let text = ui_dialog::question_text(request);
+    let (body, quick_actions) =
+        ui_dialog::notice(request).unwrap_or_else(|| ("agent needs your input".to_owned(), None));
     Alert {
         kind: KIND_NEEDS_INPUT,
-        body: text
-            .as_deref()
-            .unwrap_or("agent needs your input")
-            .chars()
-            .take(QUESTION_MAX_CHARS)
-            .collect(),
+        body,
         req_id: request_number(request),
-        quick_actions: ui_dialog::quick_actions(request),
+        quick_actions,
     }
 }
 

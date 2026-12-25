@@ -4,6 +4,7 @@ import {
   FileTextIcon,
   GlobeIcon,
   ListChecksIcon,
+  MessageCircleQuestionMarkIcon,
   SearchIcon,
   TerminalIcon,
   WrenchIcon,
@@ -186,6 +187,16 @@ export function askTimeoutLabel(part: ToolUiPart): string | null {
   return presentation.outcome === "submitted" ? "Auto-submitted" : "Timed out";
 }
 
+export function isAsk(part: ToolUiPart): boolean {
+  return shortName(part.name) === "ask";
+}
+
+/** What was answered, question by question. */
+export function askAnswers(part: ToolUiPart) {
+  const presentation = part.presentation;
+  return presentation?.kind === "ask" || presentation?.kind === "ask-timeout" ? presentation.answers : undefined;
+}
+
 function deviceRaw(part: ToolUiPart): string {
   if (part.name.startsWith("mcp__")) return part.name;
   if (isJsonObject(part.args) && typeof part.args.path === "string" && part.args.path.startsWith("xd://")) return part.args.path.slice(5);
@@ -294,6 +305,16 @@ export function toolFace(part: ToolUiPart, unsettled = false): ToolFace {
     case "generic": {
       if (part.presentation?.kind === "workflow") {
         return { icon: WrenchIcon, label: "GitHub Actions", target: intent || part.presentation.watch.repo || "", failure: failed ? "Failed" : null };
+      }
+      const answers = part.presentation?.kind === "ask" ? part.presentation.answers : null;
+      if (answers) {
+        const first = answers[0]!;
+        return {
+          icon: MessageCircleQuestionMarkIcon,
+          label: answers.length > 1 ? `Asked ${answers.length} questions` : "Asked",
+          target: `${first.question} ${first.answer || "Left blank"}`,
+          failure: failed ? "Failed" : null,
+        };
       }
       const timeout = askTimeoutLabel(part);
       if (timeout) return { icon: WrenchIcon, label: "Ask", target: timeout, failure: failed ? "Failed" : null };

@@ -406,7 +406,9 @@ to the system prompt, earlier messages or future sends.
 
 Your phone is told when a reply is ready, when the agent asks something, and
 when an agent has stopped but something it started, such as a dev server, has
-kept running for two minutes. It is not told about a turn that you stopped or
+kept running for two minutes. A question comes with the reason for it. You can
+answer from the notification when it holds all of the question; otherwise a tap
+opens it. It is not told about a turn that you stopped or
 that failed. An answered question disappears from every phone. An iPhone that was
 off still rings for a reply you have read elsewhere in the meantime.
 

@@ -1,8 +1,8 @@
 "use client";
 
+import { ArrowDownIcon, FileTextIcon } from "lucide-react";
 import { Fragment, useEffect, useRef, useState } from "react";
-import type { JSX } from "react";
-import { FileTextIcon } from "lucide-react";
+import type { JSX, ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -13,20 +13,21 @@ import type { OmpSessionController } from "../../runtime/omp-session-controller"
 import { startVisibleInterval } from "../../runtime/visible-interval";
 import {
   askDraftComplete,
-  askQuestionAnswered,
-  askQuestionNeedsAnswer,
   askResponse,
   askUseOther,
   expireExtensionDialogs,
   setAskCustom,
   toggleAskOption,
   type AskDraft,
+  type ExtensionAskQuestion,
   type ExtensionDialog,
   type ExtensionDialogResponse,
 } from "../../runtime/extension-dialogs";
-import { AskPager } from "./AskPager";
+import { askKeyText } from "../../runtime/ask-content";
+import { AskForm } from "../ask/AskForm";
+import { useAskWalk } from "../ask/use-ask-walk";
+import { SessionResources } from "../parts/SessionResources";
 import { ChoiceMark, OptionPreview, choiceList, rowClass } from "./choice-parts";
-import { AskProgress } from "../ui/AskProgress";
 import { useStoreValue } from "../store-hooks";
 import { approvalSource, planPath } from "../../domain/approval-context";
 import { askToolRunning } from "../../domain/ask-running";
@@ -44,6 +45,7 @@ import { useMeantPress } from "../ui/use-meant-press";
 // neither: cancelling one denies it, and "Deny" is already a choice.
 
 const EMPTY_ASK: AskDraft = { selected: {}, custom: {} };
+const NO_QUESTIONS: readonly ExtensionAskQuestion[] = [];
 
 const SHEET_TITLE: Record<ExtensionDialog["method"], string> = {
   select: "Choose an option",
@@ -60,13 +62,29 @@ function splitCommand(title: string): [words: string, command?: string] {
 }
 
 export interface ExtensionDialogSheetProps {
-  controller: OmpSessionController;
+  controller: Pick<OmpSessionController, "getStore" | "answerExtensionDialog">;
   onPendingChange?: (prompt: string | null) => void;
   /** Show a file, here the plan under review. */
   onOpenPath?: (path: string) => void;
+  /** Which chat asks, when it is not the one on the screen. */
+  chat?: { title: string; action: ReactNode; isOpen: boolean; onClose: () => void };
 }
 
-export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath }: ExtensionDialogSheetProps): JSX.Element | null {
+/** Send says so when it sends nothing. */
+function sendLabel(questions: readonly ExtensionAskQuestion[], blank: number): string {
+  const isSingle = questions.length === 1;
+  if (blank < questions.length) return isSingle ? "Send answer" : "Send answers";
+  if (isSingle && questions[0]!.multi) return "Send with none picked";
+  return isSingle ? "Send without an answer" : "Send without answers";
+}
+
+/** Older omp puts what leads up to a question over it, in one text with blank lines. */
+function splitTitle(title: string): { lead: string; question: string } {
+  const at = title.search(/\n[^\S\n]*\n(?![\s\S]*\n[^\S\n]*\n)/);
+  return at < 0 ? { lead: "", question: title } : { lead: title.slice(0, at).trim(), question: title.slice(at).trim() };
+}
+
+export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath, chat }: ExtensionDialogSheetProps): JSX.Element | null {
   const store = controller.getStore();
   const pending = useStoreValue(store, (s) => s.extensionDialogs.pending);
   const closed = useStoreValue(store, (s) => s.extensionDialogs.closed);
@@ -90,8 +108,6 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath }
   const [errors, setErrors] = useState<Record<string, string>>({});
   // Which question's Stop turn confirmation is open; one tap ended the whole turn.
   const [confirmStopId, setConfirmStopId] = useState<string | null>(null);
-  // Page on screen per multi-question ask (a question index, or the review page).
-  const [pages, setPages] = useState<Record<string, number>>({});
   // omp aborts the whole turn when any field of an `ask` form is cancelled, so
   // every dialog raised while one runs must say "Stop turn".
   const askRunning = useStoreValue(store, (s) => askToolRunning(s.messages, s.streamingMessage));
@@ -121,12 +137,12 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath }
     ? lastAnswered : undefined;
   const dialog = unanswered[0] ?? troubled ?? justAnswered ?? null;
   const dialogKey = dialog ? questionKey(dialog.id) : null;
-  const open = dialogKey !== null && hiddenId !== dialogKey;
+  const open = dialogKey !== null && (chat ? chat.isOpen : hiddenId !== dialogKey);
   const initialIndex = dialog?.initialIndex;
   const hasPending = unanswered.length > 0 || troubled !== undefined;
 
   useEffect(() => {
-    setTexts({}); setAsks({}); setHandoffs({}); setErrors({}); setPages({});
+    setTexts({}); setAsks({}); setHandoffs({}); setErrors({});
     setHiddenId(null); setSendingId(null); setChosen(null);
     inFlight.current.clear();
     retained.current.clear();
@@ -139,7 +155,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath }
     if (!retired.size) return;
     for (const key of retired) { retained.current.delete(key); inFlight.current.delete(key); }
     const discard = <T,>(all: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(all).filter(([key]) => !retired.has(key)));
-    setTexts(discard); setAsks(discard); setHandoffs(discard); setErrors(discard); setPages(discard);
+    setTexts(discard); setAsks(discard); setHandoffs(discard); setErrors(discard);
     setSendingId((key) => key && retired.has(key) ? null : key);
     setChosen((value) => value && retired.has(value.id) ? null : value);
     setHiddenId((key) => key && retired.has(key) ? null : key);
@@ -147,7 +163,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath }
 
   // Only the question, never an input value, answer or editor prefill.
   const prompt = hasPending && dialog
-    ? dialog.questions?.[dialogKey ? pages[dialogKey] ?? 0 : 0]?.question || dialog.title || "Question waiting"
+    ? askKeyText(dialog.questions?.[0]?.question ?? "") || dialog.title || "Question waiting"
     : null;
   useEffect(() => {
     onPendingChange?.(prompt);
@@ -189,6 +205,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath }
   }, [open, dialogKey, initialIndex]);
 
   const onlyIfMeant = useMeantPress();
+  const walk = useAskWalk(open && dialog?.method === "ask" ? dialogKey : null, dialog?.questions ?? NO_QUESTIONS, (dialogKey && asks[dialogKey]) || EMPTY_ASK);
 
   if (!dialog || dialogKey === null) return null;
   const stopsTurn = dialog.method === "ask" || askRunning;
@@ -203,10 +220,12 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath }
   const ask = asks[id] ?? EMPTY_ASK;
   const secondsLeft = expiresAt === null ? null : Math.max(0, Math.ceil((expiresAt - now) / 1000));
   const questions = dialog.questions ?? [];
-  const multiAsk = dialog.method === "ask" && questions.length > 1;
-  const page = Math.min(pages[id] ?? 0, multiAsk ? questions.length : 0);
-  const goTo = (next: number): void => {
-    if (retain()) setPages((all) => ({ ...all, [id]: next }));
+  const { step } = walk;
+  // Not of a permission: every line of what it allows is the question.
+  const { lead, question: title } = askRunning && !dialog.approval ? splitTitle(dialog.title) : { lead: "", question: words };
+  const close = (): void => {
+    if (chat) chat.onClose();
+    else setHiddenId(id);
   };
 
   const retain = (): symbol | undefined => {
@@ -218,11 +237,19 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath }
     return ticket;
   };
 
+  const editAsk = (change: (draft: AskDraft) => AskDraft): void => {
+    if (!retain()) return;
+    // What omp refused is being put right.
+    setErrors((all) => (all[id] ? { ...all, [id]: "" } : all));
+    setAsks((all) => ({ ...all, [id]: change(all[id] ?? EMPTY_ASK) }));
+  };
   const send = async (response: ExtensionDialogResponse): Promise<void> => {
     if (busy || inFlight.current.has(id)) return;
     const ticket = retain();
     if (!ticket) return;
     inFlight.current.add(id);
+    // A refusal takes room from the text. That does not make its end unread.
+    walk.keep();
     setSendingId(id);
     setErrors((all) => ({ ...all, [id]: "" }));
     try {
@@ -305,39 +332,56 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath }
             </Button>
           </div>
         );
-      case "ask":
-        if (multiAsk && page < questions.length) {
-          return (
-            <div className="flex gap-2">
-              {skip}
-              <Button
-                variant="primary"
-                className={cta}
-                disabled={busy || askQuestionNeedsAnswer(questions[page]!, ask)}
-                data-testid="extension-dialog-next"
-                onClick={() => goTo(page + 1)}
-              >
-                {page === questions.length - 1 ? "Review" : "Next"}
-              </Button>
-            </div>
-          );
-        }
+      case "ask": {
+        const isSingle = questions.length === 1;
+        const label = step.kind === "send" ? sendLabel(questions, step.blank)
+          : step.kind === "answer" && isSingle ? (step.question.options.length ? "Choose an answer" : "Type an answer")
+          : step.question ? askKeyText(step.question.question) : "Read on";
         return (
           <div className="flex gap-2">
             {skip}
-            <Button
-              variant="primary"
-              className={cta}
-              disabled={busy || !askDraftComplete(dialog, ask)}
-              data-testid="extension-dialog-submit"
-              onClick={() => void send(askResponse(dialog, ask))}
-            >
-              Submit
-            </Button>
+            {step.kind === "send" ? (
+              <Button
+                key="send"
+                variant={step.blank === questions.length ? "secondary" : "primary"}
+                className={cta}
+                disabled={busy || !askDraftComplete(dialog, ask)}
+                data-testid="extension-dialog-submit"
+                onClick={() => void send(askResponse(dialog, ask))}
+              >
+                {sendingId === id ? "Sending…" : label}
+              </Button>
+            ) : (
+              // Another button than Send, also to a finger: a second quick tap must not send.
+              <Button
+                key={`${step.kind}:${step.question?.id ?? ""}`}
+                variant="secondary"
+                className="min-w-0 flex-1 shrink justify-between"
+                disabled={busy}
+                aria-label={step.kind === "answer" && !isSingle ? `Not answered yet: ${label}` : step.kind === "read" && step.question ? `Go to the question: ${label}` : label}
+                data-testid="extension-dialog-next"
+                data-step={step.kind}
+                onClick={walk.go}
+              >
+                <span className="min-w-0 truncate">{step.kind === "answer" && !isSingle ? <><span className="text-warning">To answer</span> · {label}</> : label}</span>
+                <ArrowDownIcon aria-hidden className={step.kind === "answer" ? "rotate-180" : undefined} />
+              </Button>
+            )}
           </div>
         );
+      }
     }
   })();
+
+  // omp then submits the form as the agent sent it, not what was picked here since.
+  const timeLeft = secondsLeft === null ? null
+    : `${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, "0")} left${dialog.method === "ask" && questions.some((question) => question.form?.initialSelection?.length) ? ", then the agent goes on with its recommendation" : ""}`;
+  // Beside the button, where it is read last: what is still open, how long there is, and what comes after this.
+  const facts = [
+    dialog.method === "ask" && step.kind === "send" && step.blank > 0 && step.blank < questions.length ? `${step.blank} of ${questions.length} left blank` : null,
+    timeLeft,
+    unanswered.length > 1 ? `1 of ${unanswered.length} waiting` : null,
+  ].filter(Boolean).join(" · ");
 
   // Every question has its own buttons, by its key: one that was pressed is not there any more when the next has come.
   return (
@@ -345,45 +389,34 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath }
       <BottomSheet
         open={open}
         onOpenChange={(next) => {
-          if (!next) setHiddenId(id);
+          if (!next) close();
         }}
+        description={chat?.title}
+        headerActions={chat?.action}
         title={dialog.method === "ask" && questions.length > 1 ? `${questions.length} questions` : dialog.planFilePath ? "Review plan" : dialog.approval ? "Permission needed" : SHEET_TITLE[dialog.method]}
         testId="extension-dialog"
-        footer={footer ? <Fragment key={id}>{footer}</Fragment> : undefined}
-        subHeader={
-          multiAsk ? (
-            <AskProgress
-              steps={[
-                ...questions.map((question, index) => ({ label: `Question ${index + 1}`, done: askQuestionAnswered(question, ask) })),
-                { label: "Review", done: false },
-              ]}
-              current={page}
-              onSelect={goTo}
-              disabled={busy}
-            />
-          ) : undefined
-        }
+        footer={footer || errors[id] || facts ? (
+          <Fragment key={id}>
+            {/* Beside the button that failed: the top of a long question is off the screen. */}
+            {errors[id] ? <div className="pb-3"><ErrorNotice message={errors[id]} testId="extension-dialog-error" /></div> : null}
+            {facts ? <p className="pb-2 text-note tabular-nums text-tertiary" data-testid="extension-dialog-facts">{facts}</p> : null}
+            {footer}
+          </Fragment>
+        ) : undefined}
       >
+        <SessionResources sessionPath={sessionPath}>
         <div key={id} className="space-y-4 pb-2" data-method={dialog.method}>
-          {errors[id] ? <ErrorNotice message={errors[id]} testId="extension-dialog-error" /> : null}
           {capacityBlocked ? <ErrorNotice message="64 answers are already waiting. Finish one first." testId="extension-dialog-capacity" /> : null}
           {!errors[id] && (sendingId === id || handoffs[id] || dialog.delivery) ? <p role="status" className="text-note text-tertiary">{handoffs[id] === "uncertain" || dialog.delivery === "uncertain" ? "It may not have arrived. Your answer is kept." : sendingId === id || dialog.delivery === "sending" ? "Sending…" : "Sent"}</p> : null}
-          {unanswered.length > 1 || secondsLeft !== null ? (
-            <p className="text-note tabular-nums text-tertiary">
-              {[
-                unanswered.length > 1 ? `1 of ${unanswered.length} waiting` : null,
-                secondsLeft !== null ? `${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, "0")} left` : null,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </p>
-          ) : null}
 
-          {/* The question is the content, not a heading: text-body.
-              text-title (22) shouted a sentence that is often two lines. */}
-          {dialog.method !== "ask" && words ? (
-            <p className="whitespace-pre-wrap text-body text-foreground break-words [overflow-wrap:anywhere]">
-              <LinkedText text={words} />
+          {dialog.method !== "ask" && lead ? (
+            <p className="select-text whitespace-pre-wrap text-body text-foreground break-words [overflow-wrap:anywhere]" data-testid="extension-dialog-lead"><LinkedText text={lead} /></p>
+          ) : null}
+          {/* Alone it is text: text-title shouted a sentence that is often two
+              lines. After what leads up to it, it has to stand out. */}
+          {dialog.method !== "ask" && title ? (
+            <p className={`whitespace-pre-wrap text-foreground break-words [overflow-wrap:anywhere] ${lead && title.length <= 110 ? "text-title font-semibold" : "text-body"}`}>
+              <LinkedText text={title} />
             </p>
           ) : null}
           {command ? (
@@ -512,29 +545,32 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath }
           ) : null}
 
           {dialog.method === "ask" ? (
-            <AskPager
+            <AskForm
               key={id}
+              root={walk.root}
               questions={questions}
+              after={dialog.after}
               draft={ask}
-              page={page}
               busy={busy}
-              onPage={goTo}
               onToggle={(question, label) => {
-                if (retain()) setAsks((all) => ({ ...all, [id]: toggleAskOption(all[id] ?? EMPTY_ASK, question, label) }));
+                editAsk((draft) => toggleAskOption(draft, question, label));
               }}
               onCustom={(question, value) => {
-                if (retain()) setAsks((all) => ({ ...all, [id]: setAskCustom(all[id] ?? EMPTY_ASK, question, value) }));
+                editAsk((draft) => setAskCustom(draft, question, value));
               }}
               onOther={(question) => {
-                if (retain()) setAsks((all) => ({ ...all, [id]: askUseOther(all[id] ?? EMPTY_ASK, question) }));
+                editAsk((draft) => askUseOther(draft, question));
               }}
-              onEnter={() => {
-                if (multiAsk) goTo(Math.min(page + 1, questions.length));
-                else if (askDraftComplete(dialog, ask)) void send(askResponse(dialog, ask));
+              onEnter={(question) => {
+                const next = questions[questions.indexOf(question) + 1];
+                if (next) walk.show(next);
+                else if (step.kind === "send" && questions.length === 1 && askDraftComplete(dialog, ask)) void send(askResponse(dialog, ask));
+                else (document.activeElement as HTMLElement | null)?.blur();
               }}
             />
           ) : null}
         </div>
+        </SessionResources>
       </BottomSheet>
       <ConfirmSheet
         key={`stop:${id}`}
@@ -551,7 +587,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath }
           void send({ cancelled: true });
         }}
       />
-      {!onPendingChange && !open && hasPending ? (
+      {!onPendingChange && !chat && !open && hasPending ? (
         <button
           type="button"
           data-testid="extension-dialog-reopen"

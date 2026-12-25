@@ -2,7 +2,7 @@
 //! found by paging backward from the end of a session file.
 
 use super::*;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -366,6 +366,11 @@ pub struct AskQuestion {
 /// intersecting the far edge of the window may be completed: a large form can
 /// outgrow the window, but asking on an earlier turn does not make it pending.
 pub fn pending_ask(path: &Path) -> Option<PendingAsk> {
+    ask_from_call(&pending_ask_call(path)?)
+}
+
+/// The newest unanswered `ask` call itself, as [`pending_ask`] finds it.
+pub fn pending_ask_call(path: &Path) -> Option<Map<String, Value>> {
     let mut f = fs::File::open(path).ok()?;
     let size = f.metadata().ok()?.len();
     let start = size.saturating_sub(SNIPPET_WINDOW);
@@ -413,13 +418,16 @@ fn read_cut_record(f: &mut fs::File, mut at: u64, tail: &[u8]) -> Option<WinBuf>
     Some(record)
 }
 
-/// A result cancels the matching call; the newest ask, even an answered or
-/// unreadable one, decides whether there is anything pending.
-fn scan_ask_line(line: &[u8], answered: &mut HashSet<String>) -> Option<Option<PendingAsk>> {
+/// A result cancels the matching call; the newest ask, even an answered one,
+/// decides whether there is anything pending.
+fn scan_ask_line(
+    line: &[u8],
+    answered: &mut HashSet<String>,
+) -> Option<Option<Map<String, Value>>> {
     let v = serde_json::from_slice::<Value>(line).ok()?;
     let obj = v.as_object()?;
     match obj.get("type").and_then(Value::as_str) {
-        Some("toolCall") => ask_from_call(obj, answered),
+        Some("toolCall") => unanswered_ask(obj, answered),
         Some("message") => {
             let msg = obj.get("message").and_then(Value::as_object)?;
             match msg.get("role").and_then(Value::as_str) {
@@ -436,7 +444,7 @@ fn scan_ask_line(line: &[u8], answered: &mut HashSet<String>) -> Option<Option<P
                     .rev()
                     .filter_map(Value::as_object)
                     .filter(|call| call.get("type").and_then(Value::as_str) == Some("toolCall"))
-                    .find_map(|call| ask_from_call(call, answered)),
+                    .find_map(|call| unanswered_ask(call, answered)),
                 _ => None,
             }
         }
@@ -449,7 +457,7 @@ pub(super) const FORM_FALLBACK_QUESTION: &str = "A form needs your answers";
 const MAX_OPTION: usize = 200;
 const MAX_OPTIONS: usize = 6;
 
-pub(super) fn ask_html(arguments: &Value) -> Option<&str> {
+pub(crate) fn ask_html(arguments: &Value) -> Option<&str> {
     arguments
         .as_str()
         .or_else(|| arguments.get("html").and_then(Value::as_str))
@@ -485,18 +493,35 @@ fn ask_question<'a>(
 }
 
 /// `None` when `call` is not an `ask` (keep scanning); `Some(result)` when it
-/// is the newest ask, which decides: answered or unreadable yields `Some(None)`.
-fn ask_from_call(
-    call: &serde_json::Map<String, Value>,
+/// is the newest ask, which decides: an answered one yields `Some(None)`.
+fn unanswered_ask(
+    call: &Map<String, Value>,
     answered: &HashSet<String>,
-) -> Option<Option<PendingAsk>> {
+) -> Option<Option<Map<String, Value>>> {
     if call.get("name").and_then(|n| n.as_str()) != Some("ask") {
         return None;
     }
     let id = call.get("id").and_then(|i| i.as_str()).unwrap_or("");
-    if answered.contains(id) {
-        return Some(None);
-    }
+    Some((!answered.contains(id)).then(|| call.clone()))
+}
+
+/// The HTML of every form the assistant message `entry` asks with.
+pub(crate) fn asked_forms(entry: &Value) -> impl Iterator<Item = &str> {
+    entry
+        .pointer("/message/content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|part| {
+            part.get("type").and_then(Value::as_str) == Some("toolCall")
+                && part.get("name").and_then(Value::as_str) == Some("ask")
+        })
+        .filter_map(|part| part.get("arguments").and_then(ask_html))
+}
+
+/// What the listing says of a call; `None` when it asks nothing readable.
+fn ask_from_call(call: &Map<String, Value>) -> Option<PendingAsk> {
+    let id = call.get("id").and_then(|i| i.as_str()).unwrap_or("");
     let arguments = call.get("arguments");
     let html = arguments.and_then(ask_html);
     let questions: Vec<AskQuestion> = if let Some(html) = html {
@@ -551,17 +576,15 @@ fn ask_from_call(
             })
             .collect()
     };
-    let Some(first) = questions.first().cloned() else {
-        return Some(None);
-    };
-    Some(Some(PendingAsk {
+    let first = questions.first().cloned()?;
+    Some(PendingAsk {
         call_id: id.to_string(),
         question: first.question,
         options: first.options,
         recommended: first.recommended,
         questions,
         form: html.is_some(),
-    }))
+    })
 }
 
 /// Truncate to `max` chars (not bytes — notification bodies and sheet rows

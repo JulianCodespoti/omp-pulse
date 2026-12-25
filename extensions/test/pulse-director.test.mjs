@@ -163,6 +163,17 @@ test('a chat is read as its requests and how each ended, the newest whole', asyn
   assert.doesNotMatch(await read({ view: 'steps' }), /THEY WROTE/);
 });
 
+test('a waiting question is read whole, not by its title', async t => {
+  const { state, calls, tools } = fixture(t);
+  const read = async () => (await tools.get('pulse_read_chat')
+    .execute('id', { sessionPath: '/tmp/test.jsonl' }, new AbortController().signal)).content[0].text;
+  assert.doesNotMatch(await read(), /Waiting for an answer/);
+  assert.ok(!calls.some(c => c.path.startsWith('/api/ask')), 'nothing waits, nothing is asked for');
+  state.answers['/api/history'] = { ok: true, entries: [], extensionDialogs: { requests: [{ id: 'd1' }] } };
+  state.answers['/api/ask'] = { ok: true, text: 'Wireless debugging is off.\nIs it on?\n- It is on now' };
+  assert.match(await read(), /Waiting for an answer to:\nWireless debugging is off\.\nIs it on\?\n- It is on now/);
+});
+
 test('Director drafts without sending, and reports what the daemon made of a rule', async t => {
   const { state, calls, tools } = fixture(t);
   const run = (name, params) => tools.get(name).execute('id', params, new AbortController().signal);

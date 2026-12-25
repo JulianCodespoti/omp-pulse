@@ -273,7 +273,7 @@ export const ChatScreen = memo(function ChatScreen({
   );
   const activity = (
     <ChatActivity chat={chat} reader={extensionReader} quiet={!!targetSubagent || dock.taken}
-      compaction={compaction} compactOffer={compactOffer} openCompact={compact.open} />
+      compaction={compaction} compactOffer={compactOffer} openCompact={compact.open} answerChat={questions.answerChat} />
   );
 
   return (
