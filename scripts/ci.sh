@@ -11,17 +11,22 @@
 #                              # release builds to hosted CI and says so.
 #   scripts/ci.sh              # everything that needs no browser, emulator,
 #                              # container or model provider
-#   scripts/ci.sh --group web  # only the non-cargo half (web, docs, tooling,
-#                              # Android host-JVM, harness tests)
-#   scripts/ci.sh --group rust # only the cargo half (fmt, clippy, build,
-#                              # test, Windows, e2e daemon, fresh install)
+#   scripts/ci.sh --hosted     # commit first: pushes the branch, opens a draft
+#                              # pull request if there is none, and waits for all
+#                              # of the checks on GitHub's machines
+#   scripts/ci.sh --group web  # only the non-cargo half: web-core (docs, types,
+#                              # tooling, Android host-JVM, harness tests) and
+#                              # web-unit [--shard i/n]
+#   scripts/ci.sh --group rust # only the cargo half: rust-lint, rust-build,
+#                              # rust-test and rust-windows
 #   scripts/ci.sh --group browser [--shard i/n]
 #                              # every screen and gesture in headless Chromium
 #                              # against a real omp and a scripted local model
 #   scripts/ci.sh --full       # also the musl build, the Android JVM tests and
 #                              # every end-to-end tier (browser, omp, emulator)
-# Hosted CI runs the groups as parallel jobs, the browser one split into shards.
-# web and rust together are exactly the default tier.
+# Hosted CI runs web-core, web-unit, the four rust groups and browser as parallel
+# jobs, the two long ones split into shards. web and rust together are exactly the
+# default tier.
 #
 # Prerequisites on a fresh clone (Linux host):
 #   - Rust stable with rustfmt + clippy, and the Windows target:
@@ -45,5 +50,6 @@
 #     aarch64 musl toolchain for the phone-mode daemon and an AVD (see the
 #     header of e2e/with-emulator.sh).
 here="$(dirname "${BASH_SOURCE[0]}")"
+if [ "$*" = --hosted ]; then exec node "$here/test/hosted.mjs"; fi
 "$here/test/packages.sh" || exit
 exec node "$here/test/gate.mjs" "$@"

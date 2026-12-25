@@ -8,16 +8,18 @@ a file in the right folder, because every runner discovers its files.
 
 `scripts/ci.sh` is the gate, and its header lists the prerequisites. Hosted CI
 (`.github/workflows/ci.yml`) runs its default tier on Linux for every push to
-main and every pull request, split into two parallel jobs (`--group web`:
-every step up to e2e helper tests; `--group rust`: cargo fmt onwards; both
-build the web client first). Beside them, `--group browser` runs every browser
-suite in four parallel shards against a real omp and a scripted model, and
-`cargo test` runs on real macOS and Windows, which the Linux gate can only
-cross-check (Windows) or not compile (macOS). Each step prints its duration.
+main and every pull request, a job for each group of steps: `web-core`,
+`web-unit` (four shards), `rust-lint`, `rust-build`, `rust-test` and
+`rust-windows`. `--group web` and `--group rust` are the halves they belong to.
+Beside them, `--group browser` runs every browser suite in eight shards against a
+real omp and a scripted model, and `cargo test` runs on real macOS and Windows,
+which the Linux gate can only cross-check (Windows) or not compile (macOS). Each
+step prints its duration.
 
 ```sh
 scripts/ci.sh --quick      # after an edit, about 25 s: the tests that say the most about it
 scripts/ci.sh --changed    # before a commit: every check it can reach, browser suites included
+scripts/ci.sh --hosted     # all of it on GitHub's machines, for what is committed
 scripts/ci.sh              # default tier: no browser, emulator, container or model provider
 scripts/ci.sh --group web  # one half of it (or --group rust)
 scripts/ci.sh --group browser   # every browser suite; needs omp and Chromium
@@ -53,6 +55,18 @@ The rest are counted and stay due, so the next `--changed` runs them.
 Neither builds releases. Hosted CI does, and runs every test on every pull request,
 which is the check on `--changed` itself: a pull request that fails there after
 `--changed` passed here has found a hole in the records, and the hole is the bug to fix.
+
+### On GitHub's machines: `--hosted`
+
+`scripts/ci.sh --hosted` pushes the branch, opens a draft pull request if it has none,
+and waits for hosted CI: a line for each job as it ends, and the output of those that
+fail. It exits like a local run. Use it when this computer is busy: tests share its
+cores with every other run on it, and hosted CI takes as long as ever. It refuses
+uncommitted changes, which GitHub would not see, and a branch that conflicts with
+`main`, for which GitHub starts no checks. The code goes public with the push.
+
+A browser shard takes the daemon from GitHub's cache when its sources have been built
+before, so a pull request that leaves the daemon alone does not wait for a Rust build.
 
 | Step (as `scripts/ci.sh` prints it) | Runs | Tier |
 |---|---|---|

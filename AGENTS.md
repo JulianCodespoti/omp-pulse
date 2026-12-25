@@ -26,10 +26,11 @@ text deltas. Why three, and how they meet:
 ## The gate: `scripts/ci.sh`
 
 `scripts/ci.sh` is the gate. Hosted CI (`.github/workflows/ci.yml`) runs it on
-Linux for every push to main and every PR, as parallel jobs (`--group web`,
-`--group rust`, and `--group browser` in four shards), plus `cargo test` on real
-macOS and Windows. To add a check, add it to its list of steps,
-`scripts/test/gate.mjs`, inside the group it belongs to.
+Linux for every push to main and every PR, as parallel jobs (`--group web-core`,
+`web-unit` in four shards, `rust-lint`, `rust-build`, `rust-test`, `rust-windows`,
+and `browser` in eight shards), plus `cargo test` on real macOS and Windows. To
+add a check, add it to its list of steps, `scripts/test/gate.mjs`, inside the
+group it belongs to.
 
 **After an edit: `scripts/ci.sh --quick`**, about 25 seconds: types, lint, and the unit
 tests and browser suites that say the most about what you changed. **Before a commit:
@@ -40,9 +41,16 @@ do not pick suites by hand, and do not run a whole tier to be sure. Hosted CI ru
 everything on the pull request. If that fails where `--changed` passed, the records have
 a hole: fix it (`scripts/test/`, `e2e/lib/affected.mjs`), not only the test.
 
+**On a busy machine: commit, then `scripts/ci.sh --hosted`** in place of `--changed`.
+It has GitHub run all of the checks on machines of its own, prints them as they end
+with the output of those that fail, and takes the same few minutes however little of
+this computer there is for you. `--changed` says so when it has fewer than four cores.
+It pushes the branch and opens a draft pull request, which is public.
+
 ```sh
 scripts/ci.sh --quick     # while you work
 scripts/ci.sh --changed   # before a commit; the first run on a machine runs everything
+scripts/ci.sh --hosted    # all of it on GitHub's machines, for what is committed
 scripts/ci.sh          # web client (public/app), docs match the code, web typecheck,
                        # web unit tests, extension and tooling tests, deploy scripts,
                        # Android host-JVM tests, phone harness tests, e2e helper tests,
