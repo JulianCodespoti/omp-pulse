@@ -367,7 +367,7 @@ function Chat() {
   }), [timeline, folds, toggle]);
   return (
     <main className="relative flex h-[calc(100dvh-var(--kb,0px))] flex-col overflow-hidden bg-background">
-      {s.visit === null ? null : <Conversation key={s.visit} streaming={s.streaming} earlier={s.hasEarlier} className="relative min-h-0 flex-1">
+      {s.visit === null ? null : <Conversation key={s.visit} streaming={s.streaming} working={s.streaming} earlier={s.hasEarlier} className="relative min-h-0 flex-1">
         <ReadingPosition controller={controller} target={target} drawn={drawn} sessionPath={s.sessionPath} rowsReady={s.ready} plainRows={0} hasEarlier={s.hasEarlier} revealed={shown} onReveal={onReveal}>
           <ConversationContent
             className="mx-auto flex w-full max-w-[48rem] flex-col justify-start pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[calc(env(safe-area-inset-top)+4.5rem)] relative pb-[calc(var(--composer-height,7rem)+1rem)]"
