@@ -90,7 +90,7 @@ Last verified: 2026-12-26
 | `server/assets/published.rs` | 186 | Web clients and the Android app published beside the daemon, on disk. |
 | `server/delta.rs` | 1415 | Prefix-delta encoding for the assistant message stream. |
 | `server/device_auth.rs` | 699 | Independent device credentials and one-time enrollment codes. |
-| `server/director_brief.rs` | 1256 | How the person's chats stand, in as few words as answer "check on them". |
+| `server/director_brief.rs` | 1249 | How the person's chats stand, in as few words as answer "check on them". |
 | `server/director_drafts.rs` | 444 | The messages Director drafted, and what the person did with each. |
 | `server/director_jobs.rs` | 826 | Jobs that Director does again and again: when each is due, what it is to look at, and what came of it. |
 | `server/director_jobs/look.rs` | 403 | The look before a run, which asks no model: has anything that the job watches changed since the last one, and what does a run need to know of it? Each thing gets a mark that is the same as long as the |
@@ -200,7 +200,7 @@ Last verified: 2026-12-26
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1491 | Shared types for the omp-pulse daemon. |
 
-Totals: 191 module files, 109256 lines (test-only files excluded).
+Totals: 191 module files, 109249 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

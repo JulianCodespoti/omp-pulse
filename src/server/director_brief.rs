@@ -15,7 +15,7 @@ use super::director_talk::Elsewhere;
 use crate::sessions::jsonl::{self, Said, Standing, Story, StoryTurn};
 use regex::Regex;
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::sync::LazyLock;
 
@@ -197,9 +197,8 @@ pub fn board<'a>(
     let mut size = 0;
     let mut said = vec![head];
     let new = |chat: &Chat| moment.is_new(Some(chat.active_at));
-    let chats = without_old_copies(chats, &mut story);
-    let chats = || chats.iter().copied();
-    let mut near: Vec<&Chat> = chats()
+    let mut near: Vec<&Chat> = chats
+        .iter()
         .filter(|chat| chat.live() || now.saturating_sub(chat.active_at) < RECENT_MS)
         .collect();
     near.sort_by_key(|chat| {
@@ -207,10 +206,18 @@ pub fn board<'a>(
         std::cmp::Reverse((needs, chat.live() || new(chat), chat.active_at))
     });
     near.truncate(TOLD);
-    let rest = chats().filter(|chat| !near.iter().any(|told| told.path == chat.path));
-    let (named, older): (Vec<&Chat>, Vec<&Chat>) =
+    let rest = chats
+        .iter()
+        .filter(|chat| !near.iter().any(|told| told.path == chat.path));
+    let (mut named, older): (Vec<&Chat>, Vec<&Chat>) =
         rest.partition(|chat| now.saturating_sub(chat.active_at) < NAMED_MS);
-    let quiet = named.len();
+    let more = older.len() + named.len().saturating_sub(NAMED);
+    named.truncate(NAMED);
+    let shown: Vec<&Chat> = near.iter().chain(&named).copied().collect();
+    let left = left_behind(&shown, &mut story);
+    near.retain(|chat| !left.contains(chat.path.as_str()));
+    named.retain(|chat| !left.contains(chat.path.as_str()));
+    let elsewhere = Elsewhere::new(&shown, &mut story);
     let known = near.iter().position(|chat| !chat.live() && !new(chat));
     let known = known.or((!named.is_empty()).then_some(near.len()));
     // Every quiet chat ends with an offer, and most have been overtaken elsewhere.
@@ -219,9 +226,6 @@ pub fn board<'a>(
          been done in another chat since"
             .to_owned()
     };
-    let named = &named[..named.len().min(NAMED)];
-    let shown: Vec<&Chat> = near.iter().chain(named).copied().collect();
-    let elsewhere = Elsewhere::new(&shown, &mut story);
     for (at, chat) in near.iter().enumerate() {
         if known == Some(at) {
             said.push(nothing_new());
@@ -245,7 +249,7 @@ pub fn board<'a>(
     if !named.is_empty() {
         said.push("## Quiet for longer".to_owned());
     }
-    for chat in named {
+    for chat in &named {
         story(&chat.path, &mut |story| {
             let last = story.turns.last().map_or("", last_word);
             let last = ending(last, 300);
@@ -264,53 +268,42 @@ pub fn board<'a>(
                 },
                 last
             ));
+            if story.turns.last().is_some_and(small) {
+                said.extend(before(story, moment, 240));
+            }
             said.extend(elsewhere.settled(chat, story, moment));
         });
     }
-    let more = older.len() + quiet - named.len();
     if more > 0 {
         said.push(format!("{more} or more older chats: pulse_list_chats."));
     }
     said.join("\n")
 }
 
-/// The chats, without the ones that go on in a copy. To edit an old message or branch
+/// The chats that go on in a copy, by their paths. To edit an old message or branch
 /// off, omp copies the file, and the one left behind keeps asking what has been
 /// answered in the other.
-fn without_old_copies<'a>(
-    chats: &'a [Chat],
+fn left_behind<'a>(
+    chats: &[&'a Chat],
     story: &mut impl FnMut(&'a str, &mut dyn FnMut(&Story)),
-) -> Vec<&'a Chat> {
-    let named = |chat: &Chat| (chat.title.clone(), chat.project.clone());
-    let mut twins: HashMap<_, Vec<&'a Chat>> = HashMap::new();
+) -> HashSet<&'a str> {
+    let mut asked: Vec<(&'a Chat, Vec<Option<i64>>)> = Vec::new();
     for chat in chats {
-        twins.entry(named(chat)).or_default().push(chat);
-    }
-    twins.retain(|_, twins| twins.len() > 1);
-    let mut asked = HashMap::new();
-    for chat in twins.values().flatten() {
         story(&chat.path, &mut |story| {
-            let turns: Vec<Option<i64>> = story.turns.iter().map(|turn| turn.at).collect();
-            asked.insert(chat.path.as_str(), turns);
+            asked.push((chat, story.turns.iter().map(|turn| turn.at).collect()));
         });
     }
-    let goes_on_elsewhere = |chat: &Chat| {
-        let (Some(twins), Some(mine)) = (twins.get(&named(chat)), asked.get(chat.path.as_str()))
-        else {
-            return false;
-        };
-        let Some(last) = mine.last().filter(|_| !chat.live()) else {
-            return false;
-        };
-        twins.iter().any(|twin| {
-            let theirs = &asked[twin.path.as_str()];
-            theirs.len() > mine.len() && theirs.first() == mine.first() && theirs.contains(last)
+    let goes_on = |mine: &[Option<i64>]| {
+        mine.last().is_some_and(|last| {
+            asked.iter().any(|(_, theirs)| {
+                theirs.len() > mine.len() && theirs.first() == mine.first() && theirs.contains(last)
+            })
         })
     };
-    chats
+    let left = asked
         .iter()
-        .filter(|chat| !goes_on_elsewhere(chat))
-        .collect()
+        .filter(|(chat, mine)| !chat.live() && goes_on(mine));
+    left.map(|(chat, _)| chat.path.as_str()).collect()
 }
 
 /// Whether what stopped it was the end of its process: a computer that went off, or
@@ -770,7 +763,7 @@ fn keeping_requests(text: &str, max: usize, cut: fn(&str, usize) -> String) -> S
 fn requests(text: &str, told: &str, mut room: usize) -> Vec<String> {
     static ASKS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r#"(?i)\?\W*$|\b(need from you|for you:|tell me|let me know|say ["“]|your (yes|call|decision|choice|go-ahead)|once you|you need to)"#,
+            r#"(?i)\?\W*$|\b(need from you|for you:|tell me|let me know|say ["“]|your (yes|call|decision|choice|go-ahead)|once you|you need to|(sent|send) (it )?(yet|yourself)|needs you|waiting for you)"#,
         )
         .expect("a fixed pattern")
     });
@@ -1139,7 +1132,7 @@ mod tests {
     #[test]
     fn a_chat_that_goes_on_in_a_copy_is_told_once() {
         let copy = |name: &str, minutes| Chat {
-            title: "Fix the sync".into(),
+            title: format!("Fix the sync, {minutes}"),
             ..chat(name, minutes)
         };
         let chats = [
