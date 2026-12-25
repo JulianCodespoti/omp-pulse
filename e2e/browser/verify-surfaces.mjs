@@ -15,7 +15,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync, utimesSync, mkdtempSync } from "fs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
-import { showSessionsList } from "../lib/chat-nav.mjs";
+import { chooseInChatMenu, showSessionsList } from "../lib/chat-nav.mjs";
 import { launchBrowser, startWebApp } from "../lib/env.mjs";
 import { atRest, until } from "../lib/wait.mjs";
 
@@ -217,7 +217,7 @@ try {
     }, { timeout: 8000 }, tab, value);
     return true;
   };
-  await press("[data-testid='open-workspace']");
+  await chooseInChatMenu(page, "open-workspace");
 
   // ── timeline ──────────────────────────────────────────────────────────────
   check("the Tasks tab is offered in the chat's tab row", await openTab("tasks"));
@@ -263,7 +263,7 @@ try {
   check("switch to Changes", await openTab("changes"));
   await press("[data-testid='workspace-close']");
   await page.waitForFunction(sel => !document.querySelector(sel), { timeout: 10000 }, command);
-  await press("[data-testid='open-workspace']");
+  await chooseInChatMenu(page, "open-workspace");
   check("reopen Terminal after it unmounts", await openTab("terminal"));
   await page.waitForSelector(stop, { visible: true, timeout: 5000 });
   await press(stop);

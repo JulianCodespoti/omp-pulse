@@ -91,8 +91,8 @@ shows whole and read-only (`AskRecord.tsx`).
 
 Cancelling an OMP ask throws `ToolAbortError` and aborts its turn, so its action is
 `Stop turn` (behind a confirmation). Any other extension question is dismissed with
-`Skip question`. Close hides the sheet without answering or
-cancelling.
+`Skip`, except a permission: cancelling one denies it, which its own `Deny` says.
+Close hides the sheet without answering or cancelling.
 
 A pending dialog survives a reload. The child manager retains the full request
 payload per id and replays it with its remaining timeout and transport delivery

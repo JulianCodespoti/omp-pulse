@@ -4,6 +4,7 @@ import { ArrowDownIcon, FileTextIcon } from "lucide-react";
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { JSX, ReactNode } from "react";
 
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -40,7 +41,8 @@ import { useMeantPress } from "../ui/use-meant-press";
 // Closing hides a question without answering it. Cancelling an `ask` (a
 // whole form or any field of an older RPC ask) ends the turn and discards
 // the answers. Use the quiet, twice-confirmed "Stop turn" for it, and only
-// say "Skip question" for unrelated extension prompts.
+// say "Skip" for unrelated extension prompts and plans. A permission has
+// neither: cancelling one denies it, and "Deny" is already a choice.
 
 const EMPTY_ASK: AskDraft = { selected: {}, custom: {} };
 const NO_QUESTIONS: readonly ExtensionAskQuestion[] = [];
@@ -52,6 +54,12 @@ const SHEET_TITLE: Record<ExtensionDialog["method"], string> = {
   editor: "Edit text",
   ask: "Question",
 };
+
+/** A permission in two parts: its words, and what would run, which omp puts last. */
+function splitCommand(title: string): [words: string, command?: string] {
+  const found = /\s*^(?:Command|Arguments):\s?([\s\S]+)/m.exec(title);
+  return found ? [title.slice(0, found.index), found[1]] : [title];
+}
 
 export interface ExtensionDialogSheetProps {
   controller: Pick<OmpSessionController, "getStore" | "answerExtensionDialog">;
@@ -201,6 +209,8 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath, 
 
   if (!dialog || dialogKey === null) return null;
   const stopsTurn = dialog.method === "ask" || askRunning;
+  const permission = dialog.approval === true && !dialog.planFilePath;
+  const [words, command] = permission ? splitCommand(dialog.title) : [dialog.title];
   const id = dialogKey;
   const plan = onOpenPath ? planPath(dialog, sessionPath, currentPlan) : null;
   const [sourceId, sourceText]: [string?, (string | null)?] = source ? JSON.parse(source) : [];
@@ -212,7 +222,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath, 
   const questions = dialog.questions ?? [];
   const { step } = walk;
   // Not of a permission: every line of what it allows is the question.
-  const { lead, question: title } = askRunning && !dialog.approval ? splitTitle(dialog.title) : { lead: "", question: dialog.title };
+  const { lead, question: title } = askRunning && !dialog.approval ? splitTitle(dialog.title) : { lead: "", question: words };
   const close = (): void => {
     if (chat) chat.onClose();
     else setHiddenId(id);
@@ -265,26 +275,17 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath, 
   // Footers: a quiet way out sized to its label, and one filled button taking
   // the rest, so the pair never overflows the edge at 150% text.
   const footer = (() => {
-    const skip = stopsTurn ? (
-      // Quiet on purpose: it ends the agent's turn, so it must never sit beside
-      // Submit at the same weight. A second, confirming tap follows.
+    // Quiet on purpose: Stop turn ends the agent's turn, so it must never sit
+    // beside Submit at the same weight. A second, confirming tap follows.
+    const skip = (
       <Button
         variant="ghost"
         className="text-muted-foreground"
         disabled={busy}
-        data-testid="extension-dialog-stop"
-        onClick={() => setConfirmStopId(id)}
+        data-testid={stopsTurn ? "extension-dialog-stop" : "extension-dialog-skip"}
+        onClick={() => { if (stopsTurn) setConfirmStopId(id); else void send({ cancelled: true }); }}
       >
-        Stop turn
-      </Button>
-    ) : (
-      <Button
-        variant="secondary"
-        disabled={busy}
-        data-testid="extension-dialog-skip"
-        onClick={() => void send({ cancelled: true })}
-      >
-        Skip
+        {stopsTurn ? "Stop turn" : "Skip"}
       </Button>
     );
     // `shrink` undoes Button's base shrink-0 so the CTA yields width (and
@@ -314,7 +315,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath, 
           </div>
         );
       case "select":
-        return <SheetFooter>{skip}</SheetFooter>;
+        return permission ? null : <SheetFooter>{skip}</SheetFooter>;
       case "input":
       case "editor":
         return (
@@ -394,14 +395,14 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath, 
         headerActions={chat?.action}
         title={dialog.method === "ask" && questions.length > 1 ? `${questions.length} questions` : dialog.planFilePath ? "Review plan" : dialog.approval ? "Permission needed" : SHEET_TITLE[dialog.method]}
         testId="extension-dialog"
-        footer={
+        footer={footer || errors[id] || facts ? (
           <Fragment key={id}>
             {/* Beside the button that failed: the top of a long question is off the screen. */}
             {errors[id] ? <div className="pb-3"><ErrorNotice message={errors[id]} testId="extension-dialog-error" /></div> : null}
             {facts ? <p className="pb-2 text-note tabular-nums text-tertiary" data-testid="extension-dialog-facts">{facts}</p> : null}
             {footer}
           </Fragment>
-        }
+        ) : undefined}
       >
         <SessionResources sessionPath={sessionPath}>
         <div key={id} className="space-y-4 pb-2" data-method={dialog.method}>
@@ -413,10 +414,14 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath, 
           ) : null}
           {/* Alone it is text: text-title shouted a sentence that is often two
               lines. After what leads up to it, it has to stand out. */}
-          {dialog.method !== "ask" && dialog.title ? (
+          {dialog.method !== "ask" && title ? (
             <p className={`whitespace-pre-wrap text-foreground break-words [overflow-wrap:anywhere] ${lead && title.length <= 110 ? "text-title font-semibold" : "text-body"}`}>
               <LinkedText text={title} />
             </p>
+          ) : null}
+          {command ? (
+            // Scrolls inside itself, so a long command never pushes the choices out of view.
+            <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-card px-4 py-3 font-mono text-code text-foreground [overflow-wrap:anywhere]" data-testid="extension-dialog-command">{command}</pre>
           ) : null}
           {sourceId === dialog.id && sourceText ? (
             <p className="text-note text-tertiary [overflow-wrap:anywhere]" data-testid="extension-dialog-source">{sourceText}</p>
@@ -441,7 +446,11 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath, 
           ) : null}
 
           {dialog.method === "select" ? (() => {
-            const options = dialog.options ?? [];
+            const offered = dialog.options ?? [];
+            // omp lists what it would remember before the one-time answer; the narrowest goes first.
+            const options = permission
+              ? offered.toSorted((a, b) => Number(b.label === "Approve Once") - Number(a.label === "Approve Once"))
+              : offered;
             const multi = dialog.selectionMarker === "checkbox";
             const markable = multi ? dialog.markableCount ?? options.length : options.length;
             const actions = options.slice(markable);
@@ -451,6 +460,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath, 
                 <div className={choiceList} role="group" aria-label={dialog.title || SHEET_TITLE.select}>
                   {options.slice(0, markable).map((option, index) => {
                     const checked = multi ? dialog.checkedIndices?.includes(index) ?? false : chosen?.id === id && chosen.index === index;
+                    const description = option.description ?? (permission && /^always\b/i.test(option.label) ? "Every time from now on" : undefined);
                     return (
                       <div key={`${id}-${index}`}>
                         <button
@@ -459,7 +469,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath, 
                           role={multi ? "checkbox" : undefined}
                           aria-checked={multi ? checked : undefined}
                           disabled={busy}
-                          className={rowClass}
+                          className={cn(rowClass, checked && "bg-foreground/20")}
                           data-testid="extension-dialog-option"
                           onClick={() => {
                             if (busy) return;
@@ -467,11 +477,11 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath, 
                             void send({ value: option.label });
                           }}
                         >
-                          <ChoiceMark multi={multi} checked={checked} />
+                          {multi ? <ChoiceMark multi checked={checked} /> : null}
                           <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
                             <span className="break-words [overflow-wrap:anywhere]">{displayOptionLabel(option.label)}</span>
-                            {option.description ? (
-                              <span className="text-note text-tertiary break-words [overflow-wrap:anywhere]">{option.description}</span>
+                            {description ? (
+                              <span className="text-note text-tertiary break-words [overflow-wrap:anywhere]">{description}</span>
                             ) : null}
                           </span>
                         </button>

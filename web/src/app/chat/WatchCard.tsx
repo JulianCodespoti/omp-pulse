@@ -2,7 +2,6 @@ import { XIcon } from "lucide-react";
 import { useEffect, useRef, useState, type CSSProperties, type JSX, type PointerEvent as ReactPointerEvent } from "react";
 
 import { MAIN_TAB_BAR_HEIGHT } from "@/app/nav/MainTabBar";
-import { dismissToasts } from "@/app/Notices";
 import { useNow } from "@/app/parts/duration";
 import { replyPreview } from "@/app/reply-ready";
 import { activityDuration, relativeTime, sessionTitle } from "@/app/session-format";
@@ -15,7 +14,7 @@ import { cn } from "@/lib/utils";
 import { haptic } from "@/platform/haptic";
 import type { OmpSessionController } from "@/runtime/omp-session-controller";
 import { HiddenUnderPanels } from "./HiddenUnderPanels";
-import { moveWatched, stopWatching, useWatchedChat, WATCH_TOAST, type Corner, type WatchedChat } from "./watched-chat";
+import { moveWatched, stopWatching, useWatchedChat, type Corner, type WatchedChat } from "./watched-chat";
 
 /** A finger that travels less than this tapped the card; it did not drag it. */
 const TAP_SLOP_PX = 8;
@@ -78,8 +77,6 @@ function Card({ watched, controller, onOpen, aboveTabs }: { watched: WatchedChat
   const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   const press = useRef<AbortController | null>(null);
   useEffect(() => () => press.current?.abort(), []);
-  const listed = row !== null;
-  useEffect(() => { if (listed) dismissToasts(WATCH_TOAST); }, [listed]);
   if (!row) return null;
   const { tone, text } = news(row, now);
   // Said above already, when it is the newest that is known of the work.

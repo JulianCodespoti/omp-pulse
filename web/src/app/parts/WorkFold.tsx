@@ -1110,10 +1110,6 @@ export const WorkFold = memo(function WorkFold({
     }
   }
 
-  // Work from a bounded tail. A normal progress line is not an error, and
-  // a diagnostic does not mean a running process has exited unsuccessfully.
-  const diagnostic = !isOpen && liveTool?.output && toolKind(liveTool.name) === "bash"
-    ? firstErrorLine(liveTool.output.slice(-4096), 180, false) : "";
   const headShimmer = live && plan.calmLiveTitle !== null;
   const headText = headShimmer ? plan.calmLiveTitle! : plan.calmSettledTitle;
 
@@ -1135,12 +1131,8 @@ export const WorkFold = memo(function WorkFold({
             aria-expanded={isOpen}
             onClick={toggleHead}
             className={cn(
-              "relative inline-flex min-h-9 max-w-full min-w-0 items-center gap-1.5 rounded-lg text-left text-[13.5px] leading-5 outline-none transition-[color,opacity] duration-[var(--dur-fast)] after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-[''] active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
-              endedOnFailure
-                ? "text-danger"
-                : headShimmer
-                  ? "text-foreground/90"
-                  : "text-muted-foreground hover:text-foreground active:text-foreground",
+              "relative inline-flex min-h-9 max-w-full min-w-0 items-center gap-1.5 rounded-lg text-left text-ui outline-none transition-[color,opacity] duration-[var(--dur-fast)] after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-[''] active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
+              headShimmer ? "text-foreground/90" : "text-muted-foreground hover:text-foreground active:text-foreground",
             )}
           >
             {singleThought && !headShimmer ? (
@@ -1179,17 +1171,6 @@ export const WorkFold = memo(function WorkFold({
           </button>
         </div>
 
-        {diagnostic ? (
-          <button
-            type="button"
-            data-testid="live-diagnostic"
-            onClick={toggleHead}
-            className="flex min-h-11 items-center gap-2 py-2 text-left text-ui text-foreground active:opacity-70"
-          >
-            <TriangleAlertIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.75} />
-            <span className="line-clamp-3 min-w-0 [overflow-wrap:anywhere]">{diagnostic}</span>
-          </button>
-        ) : null}
         {photosStrip}
         {directorSteps.length > 0 ? (
           <div className="mt-1 flex min-w-0 flex-col">

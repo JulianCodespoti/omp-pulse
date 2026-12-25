@@ -4,11 +4,11 @@ import { useState, type JSX } from "react";
 import { haptic } from "@/platform/haptic";
 import { showToast } from "../Notices";
 import { relativeTime } from "../session-format";
+import { IconAction } from "../ui/IconAction";
 import { Segmented } from "../ui/Segmented";
 import { BottomSheet, SectionLabel } from "../ui/Sheet";
 import { useDirector } from "./DirectorScope";
 import { isDirectorSessionPath } from "./director-state";
-import { IconAction } from "./IconAction";
 import { KIND_LABEL, useMemoryChange, type DirectorMemory, type DirectorRule, type RuleKind } from "./knowledge";
 
 const KINDS = (["prompting", "you", "fact"] as const).map((value) => ({ value, label: KIND_LABEL[value] }));

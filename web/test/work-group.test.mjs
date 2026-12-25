@@ -116,26 +116,6 @@ test("a fold that is drawn already open does not play its opening again", async 
   assert.equal(still(caughtUp), true, "one that was written while the app was away does not");
 });
 
-test("a running build has one title, with its diagnostic opening the full output", async (t) => {
-  const started = Date.now() - 12_000;
-  const run = (output) => ({
-    stretchKey: "run:build", live: true, toolsLive: true,
-    messages: [message([{ ...bash("call", "tsc", "running", started, undefined, output), intent: "Building with tsc" }])],
-  });
-  const f = await fixture(t, run("Compiling imports"));
-  const diagnostic = '[data-testid="live-diagnostic"]';
-  assert.equal(f.q(diagnostic), null, "routine output stays folded");
-  const log = "Compiling imports\nerror TS2307: Cannot find module 'retry'.\nWatching for updates";
-  await f.update(run(log));
-  assert.equal(f.q(diagnostic)?.textContent, "error TS2307: Cannot find module 'retry'.");
-  assert.equal(f.w.document.body.textContent.match(/Building with tsc/g)?.length, 1);
-  await f.click(diagnostic);
-  assert.equal(f.q(diagnostic), null);
-  assert.ok(f.q('[data-testid="work-steps"]'));
-  await f.update(run(log + "\nRetrying"));
-  assert.equal(f.q('[data-testid="turn-work-title"]').getAttribute("aria-expanded"), "true");
-});
-
 test("live fold caps visible tail to last 5 steps behind a +N overflow row that expands all steps on tap", async (t) => {
   const t0 = Date.now() - 20_000;
   const calls = Array.from({ length: 8 }, (_, i) =>

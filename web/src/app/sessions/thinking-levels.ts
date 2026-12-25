@@ -75,7 +75,7 @@ export function provenThinkingLevel(level: string): Partial<SessionModel> {
   return level === "auto" ? { thinkingLevel: level } : { thinkingLevel: level, effectiveThinkingLevel: level };
 }
 
-/** Segment text: short enough for six segments on a phone. */
+/** A level in words. */
 export function thinkingButtonLabel(level: string): string {
   switch (level) {
     case "off": return "Off";
@@ -84,7 +84,7 @@ export function thinkingButtonLabel(level: string): string {
     case "low": return "Low";
     case "medium": return "Medium";
     case "high": return "High";
-    case "xhigh": return "X-High";
+    case "xhigh": return "Extra high";
     case "max": return "Max";
     default: return level;
   }

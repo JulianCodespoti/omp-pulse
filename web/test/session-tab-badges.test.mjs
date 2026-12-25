@@ -31,7 +31,7 @@ controller.http.fetchAuthed = async () => { throw new Error('No reads in this fi
 controller.sends.reconcileReceipts = async () => {};
 controller.upkeep.startOfflineTicker = controller.socket.startLivenessProbe = () => {};
 window.fixture = {act, store, controller, grown: tellChat(store).grown,
- mount() { const r = createRoot(document.getElementById('root')); r.render(h('main', {}, h(SessionPager, {sessionPath: '/synthetic', controller, header: () => null}, h('p', {}, 'chat')))); return r },
+ mount() { const r = createRoot(document.getElementById('root')); r.render(h('main', {}, h(SessionPager, {sessionPath: '/synthetic', controller}, h('p', {}, 'chat')))); return r },
 };
 `, [{name: 'test-import-meta', options(options) {
  return {...options, transform: {...options.transform, define: {...options.transform?.define, 'import.meta': '{}'}}};

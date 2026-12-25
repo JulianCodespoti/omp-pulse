@@ -9,12 +9,11 @@ import { cn } from "@/lib/utils";
 import { haptic } from "@/platform/haptic";
 import { relativeTime } from "../session-format";
 import { EmptyState } from "../ui/EmptyState";
+import { IconAction } from "../ui/IconAction";
 import { SectionLabel } from "../ui/Sheet";
 import { Page } from "./DirectorPage";
 import { useDirector } from "./DirectorScope";
-import { dotInkStyle } from "./director-state";
 import { FateMark } from "./DraftCard";
-import { IconAction } from "./IconAction";
 import { Suggestion } from "./MemoryCard";
 import { RuleSheet } from "./RuleSheet";
 import {
@@ -86,7 +85,6 @@ export function RulesPage({ active }: PageProps): JSX.Element {
 }
 
 export function HistoryPage({ active }: PageProps): JSX.Element {
-  const director = useDirector();
   const memory = useDirectorMemory(active);
   const { busy, change } = useMemoryChange();
   const changes = (memory.data?.changes ?? []).toReversed();
@@ -102,8 +100,8 @@ export function HistoryPage({ active }: PageProps): JSX.Element {
             const verb = changeVerb(version, before);
             return (
               <li key={version.seq} data-testid="memory-change" className="flex items-start gap-3 py-3.5">
-                {/* Director's own changes wear its colour. */}
-                <span role="img" aria-label={verb} title={verb} className="mt-0.5 shrink-0 text-tertiary" style={version.by === "director" ? dotInkStyle(director?.accent) : undefined}>
+                {/* Director's own changes stand out from yours. */}
+                <span role="img" aria-label={verb} title={verb} className={cn("mt-0.5 shrink-0", version.by === "director" ? "text-primary-text" : "text-tertiary")}>
                   <Icon aria-hidden className="size-4" strokeWidth={1.75} />
                 </span>
                 <div className="min-w-0 flex-1">
@@ -125,7 +123,6 @@ export function HistoryPage({ active }: PageProps): JSX.Element {
 }
 
 export function DraftsPage({ active }: PageProps): JSX.Element {
-  const director = useDirector();
   const read = useDirectorDrafts(active);
   const { drafts, score } = read.data ?? { drafts: [], score: { asked: 0, first: 0 } };
   // A replaced draft is in its conversation, above the one that took its place.
@@ -137,7 +134,7 @@ export function DraftsPage({ active }: PageProps): JSX.Element {
           {score.asked > 0 ? (
             <p data-testid="director-score" className="flex items-baseline gap-2 tabular-nums text-tertiary">
               <span className="text-[2.75rem] font-medium leading-none tracking-tight">
-                <span style={dotInkStyle(director?.accent)}>{score.first}</span>/{score.asked}
+                <span className="text-primary-text">{score.first}</span>/{score.asked}
               </span>
               <span className="text-ui">first try</span>
             </p>

@@ -98,7 +98,7 @@ async function readThroughUpdates(browser, chat, sessionPath, update) {
   const reply = '.chat-scroll:not(.opacity-0) .is-assistant [data-testid="reply-text"]';
   // The last one: in a terminal another turn went before.
   await page.evaluate((selector) => { window.__reply = () => [...document.querySelectorAll(selector)].at(-1)?.textContent ?? ""; }, reply);
-  await page.waitForFunction(() => window.__reply().length > 40 && document.querySelector('[data-testid="header-working-edge"]'), { timeout: 30_000 });
+  await page.waitForFunction(() => window.__reply().length > 40 && document.querySelector('[data-testid="composer-stop-btn"]'), { timeout: 30_000 });
   const replies = () => page.$$eval(reply, (all) => all.map((one) => one.textContent.replace(/\s+/g, " ").slice(0, 20)));
   const before = await replies();
 
@@ -119,7 +119,7 @@ async function readThroughUpdates(browser, chat, sessionPath, update) {
     look();
     // At each change of the page, not only when a frame is drawn: whether one falls
     // into the few milliseconds between two messages of the daemon is chance.
-    const working = () => Boolean(document.querySelector('[data-testid="header-working-edge"]'));
+    const working = () => Boolean(document.querySelector('[data-testid="composer-stop-btn"]'));
     let was = true;
     new MutationObserver(() => {
       const is = working();
@@ -155,7 +155,7 @@ async function readThroughUpdates(browser, chat, sessionPath, update) {
   const done = await page.waitForFunction((text) => window.__reply().replace(/\s/g, "").includes(text),
     { timeout: 30_000 }, whole).then(() => true, () => false);
   check("the reply is whole", done, await page.evaluate(() => window.__reply().slice(-200)));
-  await page.waitForFunction(() => !document.querySelector('[data-testid="header-working-edge"]'), { timeout: 10_000 });
+  await page.waitForFunction(() => !document.querySelector('[data-testid="composer-stop-btn"]'), { timeout: 10_000 });
   await sleep(500);
   const after = await replies();
   check("it is there once", after.length === before.length, `${before.join(" | ")} became ${after.join(" | ")}`);

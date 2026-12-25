@@ -11,6 +11,7 @@ import { Switch } from "@/components/ui/switch";
 import { readPairingToken } from "@/platform/browser-storage";
 import { listOmpConfig, writeOmpConfig, type OmpJson, type OmpSetting } from "@/runtime/omp-admin";
 import { DaemonApi } from "@/runtime/rpc-client";
+import { selectorName } from "../settings/omp-settings-data";
 import { IconAction } from "../ui/IconAction";
 import { Notice } from "../ui/Notice";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
@@ -105,7 +106,7 @@ function formatDefaultValue(value: string, kind: "tokens" | "percent" | "usd" | 
   if (!value) return "Default";
   if (kind === "percent") return `${value}%`;
   if (kind === "usd") return `$${value}`;
-  return value;
+  return kind === "selector" ? selectorName(value) : value;
 }
 
 function DefaultField({ editor, name, icon, label, kind, description }: {
@@ -296,13 +297,13 @@ export function AdvisorPrewalkDefaults() {
         return (
           <RowGroup title="Every chat">
             <DefaultToggle editor={editor} name="advisor.enabled" icon={<GlassesIcon />} label="Advisor" />
-            <DefaultToggle editor={editor} name="prewalk.enabled" icon={<FootprintsIcon />} label="Prewalk" />
+            <DefaultToggle editor={editor} name="prewalk.enabled" icon={<FootprintsIcon />} label="Switch model after planning" />
             <DefaultField editor={editor} name="prewalk.from" icon={<MapIcon />} label="Planning model" kind="selector" />
-            <DefaultField editor={editor} name="prewalk.into" icon={<ForwardIcon />} label="Handoff model" kind="selector" />
+            <DefaultField editor={editor} name="prewalk.into" icon={<ForwardIcon />} label="Model to switch to" kind="selector" />
             {auto && typeof auto.value === "string" ? (
               <ChoiceRow
                 leading={<SparklesIcon />}
-                title="Auto-prewalk"
+                title="Switch by itself"
                 value={auto.value as "off" | "suggest" | "on"}
                 options={AUTO_PREWALK_OPTIONS}
                 disabled={editor.busy}
@@ -311,7 +312,7 @@ export function AdvisorPrewalkDefaults() {
                 onChange={(value) => editor.write("prewalk.auto", { value })}
               />
             ) : null}
-            <DefaultField editor={editor} name="prewalk.autoTarget" icon={<TargetIcon />} label="Auto-prewalk target" kind="selector" />
+            <DefaultField editor={editor} name="prewalk.autoTarget" icon={<TargetIcon />} label="Switch by itself to" kind="selector" />
           </RowGroup>
         );
       }}

@@ -333,7 +333,14 @@ test('a permission says so, names its call and opens the plan without answering'
   await f.click('extension-dialog-open-plan');
   assert.deepEqual(plain(f.w.fixture.opened), ['local://PLAN.md']);
   assert.equal(f.requests.length, 0, 'reading the plan is not an answer');
-  await f.replay([{ id: 'p2', method: 'select', title: 'Allow bash?', options: ['Approve', 'Deny'], approval: true }]);
-  assert.match(f.el('extension-dialog').textContent, /Permission needed/);
+  await f.replay([{
+    id: 'p2', method: 'select', title: 'Allow tool: bash\nCommand: echo `date`\nls', approval: true,
+    options: ['Approve Directory: src', 'Always Approve Directory: src', 'Approve Once', 'Deny'],
+  }]);
+  assert.match(f.el('extension-dialog').textContent, /Permission needed.*Allow tool: bash/);
+  assert.equal(f.el('extension-dialog-command').textContent, 'echo `date`\nls');
+  assert.deepEqual([...f.w.document.querySelectorAll('[data-testid="extension-dialog-option"]')].map(el => el.textContent),
+    ['Approve Once', 'Approve Directory: src', 'Always Approve Directory: srcEvery time from now on', 'Deny']);
+  assert.equal(f.el('extension-dialog-skip') === null, true, 'Deny is the one refusal');
   assert.equal(f.el('extension-dialog-open-plan') === null, true);
 });

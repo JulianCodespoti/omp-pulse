@@ -57,12 +57,12 @@ test("MCP tools and xd:// device writes read as actions, never as file edits", a
     toolsLive: false,
     messages: [message([tool("write", { path: "xd://mcp__phone_act", content: "{}" }), tool("mcp__phone_observe", {}), tool("edit", { path: "src/a.rs" })])],
   });
-  assert.equal(f.label(), "3 steps");
+  assert.equal(f.label(), "Edited 1 file, used 2 tools");
   await f.click(f.q("turn-work-title"));
   assert.equal(f.q("work-steps").querySelectorAll('[data-testid="tool-row"]').length, 3);
 });
 
-test("a finished run shows its calm step count and opens every step inline on tap", async t => {
+test("a finished run without a duration says what it did and opens every step inline on tap", async t => {
   const f = await mount(t, {
     toolsLive: false,
     messages: [message([
@@ -71,17 +71,9 @@ test("a finished run shows its calm step count and opens every step inline on ta
       tool("grep", { pattern: "fooBar" }), tool("edit", { path: "src/a.rs" }), tool("edit", { path: "src/b.rs" }), tool("edit", { path: "src/c.rs" }),
     ])],
   });
-  assert.equal(f.label(), "9 steps");
+  assert.equal(f.label(), "Read 4 files, ran 1 command, edited 3 files, searched 1 time");
   await f.click(f.q("turn-work-title"));
   assert.equal(f.q("work-steps").querySelectorAll('[data-testid="tool-row"]').length, 9);
-});
-
-test("a plan edit and unnamed tools are counted cleanly", async t => {
-  const long = "cargo test --release --all-features --workspace -- --nocapture --test-threads=1";
-  const f = await mount(t, { toolsLive: false, messages: [message([
-    tool("read", {}), tool("read", {}), bash(long), tool("todo", {}), tool("todo", {}), tool("lsp", {}), tool("lsp", {}),
-  ])] });
-  assert.equal(f.label(), "7 steps");
 });
 
 test("a finished run is one quiet line that opens inline, and a stale running call reads interrupted", async t => {
@@ -98,7 +90,7 @@ test("a finished run is one quiet line that opens inline, and a stale running ca
   assert.equal(f.q("work-steps") === null, true, "a second tap folds it again");
 
   await f.remount({ toolsLive: false, messages: [message([bash("sleep 999", "running", { startedAt: NOW - 600_000 })])] });
-  assert.equal(f.label(), "1 step · interrupted");
+  assert.equal(f.label(), "Ran sleep 999 · interrupted");
 
   await f.remount({ toolsLive: true, messages: [message([bash("sleep 999", "running", { startedAt: NOW - 600_000 })])] });
   assert.match(f.label(), /^Waiting 999s/, "a live run says what the command is doing, never raw bash script or interrupted");
@@ -107,13 +99,8 @@ test("a finished run is one quiet line that opens inline, and a stale running ca
   assert.ok(f.q("work-steps").querySelector('[data-testid="tool-row"]'));
 });
 
-test("the canvas label stays calm and concise while full command detail appears inline when expanded", async t => {
-  const f = await mount(t, { toolsLive: false, messages: [message([
-    read("a.rs"), read("b.rs"), read("c.rs"), bash("a"), bash("b"), bash("c"), bash("d"), bash("e"),
-  ])] });
-  assert.equal(f.label(), "8 steps");
-  await f.remount({ toolsLive: false, messages: [message([bash("git status")])] });
-  assert.equal(f.label(), "1 step");
+test("full command detail appears inline when a run is expanded", async t => {
+  const f = await mount(t, { toolsLive: false, messages: [message([bash("git status")])] });
   await f.click(f.q("turn-work-title"));
   assert.match(f.q("work-steps").textContent, /git status/);
 });

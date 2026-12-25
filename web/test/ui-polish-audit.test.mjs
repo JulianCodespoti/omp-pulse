@@ -20,7 +20,7 @@ const code = await bundleDomFixture(`
   import { WorkFold } from ${JSON.stringify(resolve(root, 'web/src/app/parts/WorkFold.tsx'))};
   import { resetStretchStates } from ${JSON.stringify(resolve(root, 'web/src/app/parts/work-fold.ts'))};
   import { ModelPicker } from ${JSON.stringify(resolve(root, 'web/src/app/sessions/ModelPicker.tsx'))};
-  import { ModelChip } from ${JSON.stringify(resolve(root, 'web/src/app/composer/ComposerChips.tsx'))};
+  import { ComposerModelButton } from ${JSON.stringify(resolve(root, 'web/src/app/composer/ComposerChips.tsx'))};
   import { createOmpStore } from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
   import { DaemonApi } from ${JSON.stringify(resolve(root, 'web/src/runtime/rpc-client.ts'))};
   import { Markdown } from ${JSON.stringify(resolve(root, 'web/src/components/markdown.tsx'))};
@@ -51,7 +51,7 @@ const code = await bundleDomFixture(`
     WorkFold,
     resetStretchStates,
     ModelPicker,
-    ModelChip,
+    ComposerModelButton,
     createOmpStore,
     DaemonApi,
     Markdown,
@@ -197,23 +197,8 @@ test('3 & 7. sessionTitle strips Nerd Font PUA tofu glyphs, shortModel strips pa
   assert.equal(f.shortModel('Muse Spark 1.3 Contributor (Responses fix)'), 'Muse Spark 1.3 Contributor');
 });
 
-test('4. Live TurnFooter hides orphan loading-dot when a live work group already speaks, and WorkRail rail-more has a 44px hit area', async (t) => {
+test('4. WorkRail rail-more has a 44px hit area', async (t) => {
   const { w, f, reactRoot, act } = mount(t);
-
-  await act(async () => {
-    reactRoot.render(f.h(f.TurnFooter, {
-      running: true,
-      startedAt: Date.now() - 5_000,
-      currentStep: 'Reading CONTEXT.md',
-      stepShown: true,
-    }));
-  });
-  assert.equal(
-    w.document.querySelector('[data-testid="loading-dot"]'),
-    null,
-    'must not render a stranded orphan dot on the left when stepShown hides the step label',
-  );
-  assert.ok(w.document.querySelector('[data-testid="turn-elapsed"]'), 'elapsed clock still renders cleanly');
 
   // WorkFold live work keeps a 44px touch target on the header and clamps live thought preview height cleanly.
   f.resetStretchStates();
@@ -252,7 +237,7 @@ test('4. Live TurnFooter hides orphan loading-dot when a live work group already
   assert.equal(thoughtBox.className.includes('max-h-'), false, 'live thought renders unobstructed in full while streaming');
 });
 
-test('6 & 8. DraftModelPicker closes on model tap, ModelChip keeps thinking effort visible when model name truncates, and foldTurnWork folds pre-prose thinking + tools into one group', async (t) => {
+test('6 & 8. DraftModelPicker closes on model tap, the composer’s model keeps thinking effort visible when its name truncates, and foldTurnWork folds pre-prose thinking + tools into one group', async (t) => {
   const { w, f, reactRoot, act } = mount(t);
 
   let pickerOpen = true;
@@ -278,18 +263,14 @@ test('6 & 8. DraftModelPicker closes on model tap, ModelChip keeps thinking effo
   assert.equal(picked?.model.id, 'muse-spark-1.3-contributor');
   assert.equal(pickerOpen, false, 'DraftModelPicker closes immediately when a model row is tapped');
 
-  // ModelChip keeps thinking effort in a shrink-0 span so long model names truncate BEFORE hiding effort!
+  // The composer's model keeps thinking effort in a shrink-0 span so long model names truncate BEFORE hiding effort!
   const store = f.createOmpStore();
   store.setState({
     sessionPath: '/s.jsonl',
     sessionModel: { provider: 'opencode-go', model: 'Muse Spark 1.3 Contributor (Responses fix)', thinkingLevel: 'medium' },
   });
   await act(async () => {
-    reactRoot.render(f.h(f.ModelChip, {
-      store,
-      sessionPath: '/s.jsonl',
-      onOpenModelPicker: () => {},
-    }));
+    reactRoot.render(f.h(f.ComposerModelButton, { store, sessionPath: '/s.jsonl', onOpen: () => { } }));
   });
   const chip = w.document.querySelector('[data-testid="composer-model"]');
   assert.ok(chip);

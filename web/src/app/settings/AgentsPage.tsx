@@ -45,7 +45,7 @@ function formatSelectorShort(selector: string): string {
   return parts ? shortModel(parts.modelId) : selector;
 }
 
-function resolveAgentDisplay(agent: OmpAgent, roleModels: ReadonlyMap<string, string | undefined>): {
+function resolveAgentDisplay(agent: OmpAgent, roles: readonly OmpRole[]): {
   modelText: string;
   resolved: { provider: string; modelId: string } | null;
   thinking: string | null;
@@ -58,10 +58,13 @@ function resolveAgentDisplay(agent: OmpAgent, roleModels: ReadonlyMap<string, st
     return { modelText: "Parent’s model", resolved: null, thinking, custom };
   }
   if (selector.startsWith("@")) {
-    const assigned = roleModels.get(selector.slice(1));
-    const resolved = splitSelector(assigned);
-    const modelText = assigned && assigned !== selector ? `${selector} · ${formatSelectorShort(assigned)}` : selector;
-    return { modelText, resolved, thinking, custom };
+    const role = roles.find((item) => `@${item.role}` === selector);
+    return {
+      modelText: role?.model ? formatSelectorShort(role.model) : role?.label ?? selector,
+      resolved: splitSelector(role?.model),
+      thinking,
+      custom,
+    };
   }
   return {
     modelText: formatSelectorShort(selector),
@@ -172,7 +175,6 @@ function AgentSettings({ tab, api, access, target, onBusyChange, onRetryAccess }
         : { state: "loading" };
 
   const data = canRead && load.state === "ready" ? load.data : undefined;
-  const roleModels = useMemo(() => new Map(data?.roles.map((item) => [item.role, item.model])), [data]);
   const canEdit = (item: OmpAgent | OmpRole) => canManage && (scope === "global" || item.projectScope);
 
   return (
@@ -203,7 +205,7 @@ function AgentSettings({ tab, api, access, target, onBusyChange, onRetryAccess }
             : undefined}
         >
           {data.agents.length === 0 ? <Row title="No agents found" /> : data.agents.map((agent) => {
-            const info = resolveAgentDisplay(agent, roleModels);
+            const info = resolveAgentDisplay(agent, data.roles);
             const editable = canEdit(agent);
             return (
               <Row

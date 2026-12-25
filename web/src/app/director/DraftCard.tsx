@@ -7,10 +7,9 @@ import { haptic } from "@/platform/haptic";
 import { getDraftNamespace, recoverDraft } from "../composer/use-draft";
 import { showErrorToast, showToast } from "../Notices";
 import { openWorkspace } from "../nav/panels";
+import { IconAction } from "../ui/IconAction";
 import { useDirector } from "./DirectorScope";
-import { dotButtonStyle, dotInkStyle } from "./director-state";
 import type { UiToolPart } from "./DotActionCard";
-import { IconAction } from "./IconAction";
 import { refreshDirectorDrafts, useDirectorDrafts, useDirectorMemory, type DraftFate } from "./knowledge";
 
 /** What came of a draft once it is no longer waiting. `accent`: it was right as written. */
@@ -24,10 +23,9 @@ const FATE: Record<Exclude<DraftFate, "waiting">, { Icon: LucideIcon; label: str
 
 /** What came of a draft, as a mark. */
 export function FateMark({ fate }: { fate: Exclude<DraftFate, "waiting"> }): JSX.Element {
-  const director = useDirector();
   const { Icon, label, accent } = FATE[fate];
   return (
-    <span role="img" aria-label={label} title={label} className="shrink-0 text-tertiary" style={accent ? dotInkStyle(director?.accent) : undefined}>
+    <span role="img" aria-label={label} title={label} className={cn("shrink-0", accent ? "text-primary-text" : "text-tertiary")}>
       <Icon aria-hidden className="size-4" strokeWidth={accent ? 2.25 : 1.75} />
     </span>
   );
@@ -170,9 +168,8 @@ export function Draft({ id, path, text: written, title: called, rules, failed = 
         className={cn(
           "ml-auto min-w-0 max-w-full select-text whitespace-pre-wrap break-words rounded-[calc(1.25rem*var(--radius-scale,1))] rounded-br-md px-4 py-2.5 text-body text-foreground ring-1 ring-inset [overflow-wrap:anywhere]",
           "transition-[background-color,box-shadow] duration-[var(--dur-slow)] ease-[var(--ease-smooth)] motion-reduce:transition-none",
-          gone ? "ring-transparent" : failed ? "ring-danger/40" : "ring-border-strong",
+          gone ? "bg-user-bubble ring-transparent" : failed ? "ring-danger/40" : "ring-border-strong",
         )}
-        style={gone ? { backgroundColor: "var(--dot-user-bubble, var(--user-bubble))" } : undefined}
       >
         {text}
       </p>
@@ -216,8 +213,7 @@ export function Draft({ id, path, text: written, title: called, rules, failed = 
               aria-busy={state === "sending"}
               disabled={state !== "idle"}
               onClick={() => void send()}
-              className="pressable relative flex size-8 items-center justify-center rounded-full outline-none after:absolute after:-inset-1.5 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring"
-              style={dotButtonStyle(director?.accent)}
+              className="pressable relative flex size-8 items-center justify-center rounded-full bg-primary text-primary-foreground outline-none after:absolute after:-inset-1.5 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring"
             >
               {state === "sending" ? <Spinner size={14} label={null} /> : <ArrowUpIcon aria-hidden className="size-4" strokeWidth={2.25} />}
             </button>

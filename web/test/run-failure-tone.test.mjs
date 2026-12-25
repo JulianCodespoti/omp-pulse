@@ -41,7 +41,6 @@ async function mountRun(t, props) {
   const q = id => w.document.querySelector(`[data-testid="${id}"]`);
   return {
     q, act,
-    toggleDanger: () => q("turn-work-title").classList.contains("text-danger"),
     label: () => q("turn-work-title").textContent,
     expand: () => act(async () => q("turn-work-title").click()),
     dangerRows: () => Array.from(q("work-steps").querySelectorAll('[data-testid="tool-row"]')).filter(row => row.querySelector(".work-ic")?.classList.contains("text-danger")).map(row => row.textContent ?? "").join("|"),
@@ -80,7 +79,6 @@ test("failures the agent went on past are counted quietly", async t => {
       assistant("m2", [bash("cargo test", "error")]),
     ],
   });
-  assert.equal(f.toggleDanger(), false, "no danger colour on the folded line");
   assert.match(f.label(), / · 2 errors$/);
   assert.doesNotMatch(f.label(), /failed/);
   await f.expand();
@@ -94,13 +92,12 @@ test("a failure followed by later calls in the run is routine even when the turn
     continued: false,
     messages: [assistant("m1", [bash("grep -q needle file", "error"), bash("ls src")])],
   });
-  assert.equal(f.toggleDanger(), false);
   assert.match(f.label(), / · 1 error$/);
   await f.expand();
   assert.equal(f.dangerRows(), "");
 });
 
-test("a run that ended the turn on a failure marks the header and only the final failed row in danger tone", async t => {
+test("a run that ended the turn on a failure says so on the header, and only the final failed row is in danger tone", async t => {
   const f = await mountRun(t, {
     toolsLive: false,
     continued: false,
@@ -109,7 +106,6 @@ test("a run that ended the turn on a failure marks the header and only the final
       assistant("m2", [bash("cargo test", "error")]),
     ],
   });
-  assert.equal(f.toggleDanger(), true, "danger tone on the folded header");
   assert.match(f.label(), /^Failed/);
   await f.expand();
   assert.equal(f.failedLabels(), 2);
@@ -124,7 +120,6 @@ test("a failure in a live run is not yet terminal while the turn is still runnin
     continued: false,
     messages: [assistant("m1", [bash("cargo test", "error")])],
   });
-  assert.equal(f.toggleDanger(), false);
   assert.match(f.label(), / · 1 error$/);
   assert.equal(f.dangerRows(), "");
 });

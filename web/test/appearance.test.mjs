@@ -32,9 +32,9 @@ test('the legacy text-size key migrates only when Appearance has no size of its 
 
 test('only non-default choices are stored, and they round-trip', () => {
   assert.equal(serializeAppearance(DEFAULT_APPEARANCE), null);
-  const chosen = { ...DEFAULT_APPEARANCE, streaming: 'caret', wrapCode: true, haptics: false };
+  const chosen = { ...DEFAULT_APPEARANCE, streaming: 'instant', wrapCode: true, haptics: false };
   const stored = serializeAppearance(chosen);
-  assert.deepEqual(JSON.parse(stored), { streaming: 'caret', wrapCode: true, haptics: false });
+  assert.deepEqual(JSON.parse(stored), { streaming: 'instant', wrapCode: true, haptics: false });
   assert.deepEqual(parseAppearance(stored, null), chosen);
 });
 

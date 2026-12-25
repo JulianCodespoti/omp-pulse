@@ -46,7 +46,8 @@ function LiveTurnProbe({ controller }) {
   const live = useLiveTurn(controller);
   window.liveTurnProbe = live;
   if (!live) return null;
-  return h('p', { 'data-testid': 'live-turn', 'data-state': live.state },
+  // A retry wait has no last activity: its countdown outranks "taking longer".
+  return h('p', { 'data-testid': 'live-turn', 'data-state': live.activityAt ? 'running' : 'retrying' },
     h('span', { 'data-testid': 'live-turn-step' }, live.currentStep),
     live.action ? h('button', { type: 'button', 'data-testid': 'live-turn-action', onClick: live.action.onClick }, live.action.label) : null);
 }

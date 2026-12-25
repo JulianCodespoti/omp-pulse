@@ -109,7 +109,7 @@ async function start(on, path) {
 
 try {
   await start(studio);
-  await page.waitForSelector("[data-testid='new-session-screen'], [data-testid='session-new-chat'], [data-testid='chat-message']", { timeout: 30_000 });
+  await page.waitForSelector("[data-testid='new-session-screen'], [data-testid='session-actions'], [data-testid='chat-message']", { timeout: 30_000 });
   await showSessionsList(page);
   let now = await listed("the chats of both", (found) => found.length === 4);
   check("the chats of both computers stand in one list, newest first", order(now) === "Weekly report, Port the printer driver, Fix the checkout, Registry clean-up", order(now));
@@ -131,7 +131,7 @@ try {
   // Read on desk, then something new happens there while studio's page is open.
   await until("desk to hand over what was read", async () => { await app(); return desk.seen?.includes("a0000002") || desk.seen?.includes(driver); });
   await start(studio);
-  await page.waitForSelector("[data-testid='new-session-screen'], [data-testid='session-new-chat'], [data-testid='chat-message']", { timeout: 30_000 });
+  await page.waitForSelector("[data-testid='new-session-screen'], [data-testid='session-actions'], [data-testid='chat-message']", { timeout: 30_000 });
   await showSessionsList(page);
   now = await listed("both again", (found) => found.length === 4);
   check("a chat that was read there is not news here", now[1].state === "idle", JSON.stringify(now[1]));

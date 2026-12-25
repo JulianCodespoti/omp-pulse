@@ -107,9 +107,9 @@ for (const [label, details, output, expected] of [
   ['timeout', { exitCode: 137, timedOut: true }, 'Command timed out after 5 seconds', 'Timed out'],
   ['cancelled', { cancelled: true }, 'stopped', 'Cancelled'],
   ['native thrown cancellation', undefined, 'partial output\n\n[Command aborted]', 'Cancelled'],
-  ['generic failure', undefined, 'could not launch command', 'Exit status unknown'],
-  ['missing status', undefined, 'Command failed: missing exit status', 'Exit status unknown'],
-  ['stdout JSON is not a status', undefined, '{"exitCode":99,"code":1}', 'Exit status unknown'],
+  ['generic failure', undefined, 'could not launch command', 'Failed'],
+  ['missing status', undefined, 'Command failed: missing exit status', 'Failed'],
+  ['stdout JSON is not a status', undefined, '{"exitCode":99,"code":1}', 'Failed'],
 ]) for (const live of [false, true]) test(`shell ${label} is honest in ${live ? 'live' : 'recorded'} row and detail`, async t => {
   const entries = [call('bash'), result('bash', details, output, 'call', true)];
   const events = live ? [{ type: 'tool_execution_end', toolCallId: 'call', toolName: 'bash', result: { content: [{ type: 'text', text: output }], details }, isError: true }] : undefined;

@@ -66,7 +66,8 @@ try {
     };
     await atRest(page);
     const margin = phone.height - (await field.evaluate(node => node.getBoundingClientRect().bottom));
-    assert.ok(margin >= 0 && margin < 50, `unexpected space below the input: ${margin}`);
+    // The row of buttons, with the model, stands under it.
+    assert.ok(margin >= 0 && margin < 80, `unexpected space below the input: ${margin}`);
     for (const height of [730, 602, 484, 516, 484]) {
       await resize(height);
       await assertPosition(height - margin);

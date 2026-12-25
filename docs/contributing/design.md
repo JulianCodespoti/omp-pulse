@@ -80,6 +80,8 @@ few words to read. Icons, rounded groups and pills do the first. Take away sente
 - **Empty**: `EmptyState`, an icon on a tile and two or three words, and a pill if there is a way on.
 - **Loading**: `SheetLoading` or `RowSkeleton`, still. Keep what is on screen while it refreshes.
 - **Failed**: `Notice`, one line and one action, where the content would have been.
+- **Working**: one shimmering line that says what is being done. Nothing while a reply arrives: the words say it.
+  What failed on the way is grey like the rest; red is for the turn that did not get there.
 
 ## Before you call it done
 

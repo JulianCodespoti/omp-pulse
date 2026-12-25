@@ -12,7 +12,7 @@ const require = createRequire(resolve(root, 'web/package.json'));
 const code = await bundleDomFixture(`
 import { createElement as h, act, useSyncExternalStore } from ${JSON.stringify(require.resolve('react'))};
 import { createRoot } from ${JSON.stringify(require.resolve('react-dom/client'))};
-import { ModelChip } from ${JSON.stringify(resolve(root, 'web/src/app/composer/ComposerChips.tsx'))};
+import { ComposerModelButton } from ${JSON.stringify(resolve(root, 'web/src/app/composer/ComposerChips.tsx'))};
 import { ModelPicker } from ${JSON.stringify(resolve(root, 'web/src/app/sessions/ModelPicker.tsx'))};
 import { SessionSettingsSheet } from ${JSON.stringify(resolve(root, 'web/src/app/tools/SessionSettingsSheet.tsx'))};
 import { DaemonApi } from ${JSON.stringify(resolve(root, 'web/src/runtime/rpc-client.ts'))};
@@ -61,7 +61,7 @@ function Held({ children }) {
 }
 let pickerOpens = 0;
 const mounts = {
-  chip: () => h(Held, null, () => h(ModelChip, { store, sessionPath: PATH, fallbackModel: 'model-one', onOpenModelPicker() { pickerOpens++; }, onModelChanged() {} })),
+  chip: () => h(ComposerModelButton, { store, sessionPath: PATH, onOpen() { pickerOpens++; } }),
   picker: () => h(Held, null, (sessionModel) => h(ModelPicker, { open: true, onOpenChange() {}, sessionPath: PATH, sessionModelHint: sessionModel, onStateChanged })),
   settings: () => h(Held, null, (sessionModel) => h(SessionSettingsSheet, { open: true, onOpenChange() {}, sessionPath: PATH, sessionModelHint: sessionModel, onStateChanged })),
 };
@@ -337,17 +337,17 @@ test('settings sheet: a model row without a held model shows what the session re
 
 test('chip: tapping opens the unified model picker directly and reflects store model/level changes', async (t) => {
   const f = await fixture(t, 'chip', ONE);
-  const chip = () => f.$('[data-testid="composer-model"]').textContent.replace(/\s*·\s*/, ' · ');
+  const chip = () => Array.from(f.$('[data-testid="composer-model"]').children, (part) => part.textContent).join(' · ');
   assert.equal(chip(), 'Model One · Low');
   assert.equal(f.w.fixture.getPickerOpens(), 0);
   await f.click('[data-testid="composer-model"]');
   assert.equal(f.w.fixture.getPickerOpens(), 1, 'composer chip opens the unified ModelPicker sheet directly');
   assert.equal(f.$('[data-testid="composer-model-menu"]'), null, 'no intermediate 5-model popover');
-  await f.act(async () => { f.store.getState().setSessionModel({ model: 'model-two', provider: 'p', thinkingLevel: 'high' }); });
+  await f.act(async () => { f.store.getState().setSessionModel({ model: 'model-two', provider: 'p', thinkingLevel: 'inherit', effectiveThinkingLevel: 'high' }); });
   assert.equal(chip(), 'Model Two · High');
   assert.equal(f.$('[data-testid="composer-model"]').getAttribute('data-level'), 'high');
   await f.act(async () => { f.store.getState().setSessionModel({ model: 'plain', provider: 'p', thinkingLevel: '' }); });
-  assert.equal(f.$('[data-testid="composer-model"]').textContent, 'Plain');
+  assert.equal(chip(), 'Plain');
 });
 
 test('store: the previous model’s effective effort does not outlive a model switch', async (t) => {

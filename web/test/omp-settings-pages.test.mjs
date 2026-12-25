@@ -155,6 +155,7 @@ test("omp settings uses compact rows, instant switches/menus and focused edit sh
   assert.deepEqual(x.reads(), [{ resource: "config", cwd: project }]);
   // No raw <select> elements anywhere on the page.
   assert.equal(x.query("select"), null);
+  await x.click('[data-testid="omp-settings-all"]');
   // Instant boolean toggle
   await x.click(`${row("retry.enabled")} [role="switch"]`);
   // Number edited in a focused sheet
@@ -170,14 +171,17 @@ test("omp settings uses compact rows, instant switches/menus and focused edit sh
   await x.change(`${sheet} input`, "example/other");
   await x.click('[data-testid="omp-setting-save"]');
   // String edited in sheet
+  await x.click('[data-testid="omp-settings-tab-files"]');
   await x.click(row("edit.mode"));
   await x.change(`${sheet} input`, "replace");
   await x.click('[data-testid="omp-setting-save"]');
   // Record edited in sheet
+  await x.click('[data-testid="omp-settings-tab-providers"]');
   await x.click(row("tier.openai"));
   await x.change(`${sheet} textarea`, '{"mode":"fast"}');
   await x.click('[data-testid="omp-setting-save"]');
   // USD cost edited in sheet
+  await x.click('[data-testid="omp-settings-tab-model"]');
   await x.click(row("session.maxCost"));
   await x.change(`${sheet} input`, "1.25");
   await x.click('[data-testid="omp-setting-save"]');
@@ -195,13 +199,16 @@ test("omp settings uses compact rows, instant switches/menus and focused edit sh
 
 test("omp settings explains project overrides, forwards omp's error and resets a global value", async (t) => {
   const x = await fixture(t, "config");
-  assert.match(x.text(row("providers.cacheWarming")), /Set by this project/);
-  assert.equal(x.get(row("providers.cacheWarming")).tagName, "DIV");
   assert.equal(x.query(row("compaction.enabled")), null);
   assert.equal(x.query(row("modelRoles")), null);
   await x.click('[data-testid="omp-settings-compaction"]');
   assert.deepEqual(x.links(), ["compaction"]);
 
+  await x.click('[data-testid="omp-settings-all"]');
+  await x.click('[data-testid="omp-settings-tab-providers"]');
+  assert.match(x.text(row("providers.cacheWarming")), /Set by this project/);
+  assert.equal(x.get(row("providers.cacheWarming")).tagName, "DIV");
+  await x.click('[data-testid="omp-settings-tab-model"]');
   x.fail("Value was rejected by omp");
   await x.click(row("retry.maxDelayMs"));
   await x.change(`${sheet} input[type="number"]`, "700");
@@ -215,10 +222,12 @@ test("omp settings explains project overrides, forwards omp's error and resets a
 
 test("out-of-bounds numbers and invalid records are never sent to omp", async (t) => {
   const x = await fixture(t, "config");
+  await x.click('[data-testid="omp-settings-all"]');
   await x.click(row("retry.maxDelayMs"));
   await x.change(`${sheet} input[type="number"]`, "5001");
   await x.click('[data-testid="omp-setting-save"]');
   assert.match(x.text('[data-testid="omp-setting-error"]'), /allowed range/);
+  await x.click('[data-testid="omp-settings-tab-providers"]');
   await x.click(row("tier.openai"));
   await x.change(`${sheet} textarea`, "[]");
   await x.click('[data-testid="omp-setting-save"]');
@@ -307,7 +316,12 @@ test("full omp catalog groups into searchable categories, surfaces modified over
     })),
   ];
   const x = await fixture(t, "config", { settingsOverride: large });
-  // Full catalog opens directly on the top tab bar (Model active, Customised tab available)
+  // The page opens on the short list, with one row for what was changed and one for everything
+  assert.equal(x.query('[data-testid="omp-settings-tabs"]'), null);
+  assert.ok(x.query(row("defaultThinkingLevel")));
+  assert.equal(x.query(row("composer.tokenRate")), null);
+  assert.match(x.text('[data-testid="omp-settings-tab-modified"]'), /Customised1/);
+  await x.click('[data-testid="omp-settings-all"]');
   assert.ok(x.query('[data-testid="omp-settings-tabs"]'));
   assert.ok(x.query('[data-testid="omp-settings-tab-modified"]'));
   assert.ok(x.query(row("defaultThinkingLevel")));

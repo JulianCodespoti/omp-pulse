@@ -178,6 +178,8 @@ try {
   await evaluate(`window.OmpLocal.share("appearance", "{}")`);
 
   // A new chat: what was typed goes along to the computer it is for.
+  await evaluate(`document.querySelector('[data-testid="session-actions"]').click()`);
+  await sees("the chat's menu", `document.querySelector('[data-testid="session-actions-sheet"][data-open] [data-testid="session-new-chat"]') !== null`);
   await evaluate(`document.querySelector('[data-testid="session-new-chat"]').click()`);
   await sees("the new chat", `document.querySelector('[data-testid="new-session-input"]') !== null`);
   await evaluate(type("new-session-input", "Tidy the release notes"));

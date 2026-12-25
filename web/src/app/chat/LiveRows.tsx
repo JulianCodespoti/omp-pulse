@@ -103,11 +103,3 @@ export const StreamingRun = memo(function StreamingRun({ store, opensTurn, previ
     </div>
   );
 });
-
-export function ThinkingLine({ label }: { label: string }) {
-  return (
-    <p className="w-fit text-ui tabular-nums text-muted-foreground">
-      {label}
-    </p>
-  );
-}

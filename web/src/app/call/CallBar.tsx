@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import { haptic } from "@/platform/haptic";
 import { voiceCall, type CallSnapshot } from "../../runtime/voice-call";
 import { COMPOSER_CARD_CLASS } from "../composer/composer-card";
-import { CallOrb } from "./CallOrb";
+import { CallMark } from "./CallMark";
 import { CallRoute } from "./CallRoute";
 import { CallTimer } from "./CallTimer";
 import { callLabel } from "./use-call";
@@ -16,7 +16,7 @@ export function CallBar({ call }: { call: CallSnapshot }): JSX.Element {
   return (
     <section aria-label="Voice call" data-testid="call-bar" className={cn(COMPOSER_CARD_CLASS, "gap-2 p-3")}>
       <div className="flex min-w-0 items-center gap-3">
-        <CallOrb call={call} />
+        <CallMark call={call} />
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline gap-2">
             <span role="status" data-testid="call-status" className="truncate text-ui">{callLabel(call)}</span>

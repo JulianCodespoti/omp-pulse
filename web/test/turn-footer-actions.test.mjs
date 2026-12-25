@@ -6,7 +6,7 @@ import { bundleDomFixture, createDomFixture, root } from './support/react-dom.mj
 import { stallNotice } from '../src/app/chat/stall-notice.ts';
 
 const require = createRequire(resolve(root, 'web/package.json'));
-// Production TurnFooter in a synthetic DOM: the Try again menu and the stall line.
+// Production TurnFooter in a synthetic DOM: the live line and Copy.
 // Interaction only; no layout, haptics hardware or live turn.
 const code = await bundleDomFixture(`
 import { createElement as h, act } from ${JSON.stringify(require.resolve('react'))};
@@ -41,15 +41,15 @@ test('stall ladder: quiet below 40s, then escalation, then a 7s rotation from 80
   assert.equal(stallNotice(10 * 60_000), stallNotice(10 * 60_000 - 14_000));
 });
 
-test('a running footer shows the stall line, and new activity clears it', async (t) => {
+test('a reply being written keeps the line empty until it stalls, and new activity clears that', async (t) => {
   const { f, byId } = fixture(t);
   let last = Date.now() - 45_000;
-  await f.act(async () => { f.mount({ running: true, currentStep: 'Reading files…', stepShown: true, activityAt: () => last }); });
+  await f.act(async () => { f.mount({ running: true, currentStep: 'Working…', quiet: true, startedAt: last, activityAt: () => last }); });
   assert.match(byId('turn-footer').textContent, /Taking longer than usual/);
   // A fresh token resets the clock; the footer re-reads it on its next tick.
   last = Date.now();
   await f.act(async () => { await new Promise((r) => setTimeout(r, 1100)); });
-  assert.doesNotMatch(byId('turn-footer').textContent, /Taking longer|Still working/);
+  assert.equal(byId('turn-footer').textContent, '');
 });
 
 test('without a stall the footer shows only the step, and a retry (no activityAt) never escalates', async (t) => {
@@ -59,52 +59,13 @@ test('without a stall the footer shows only the step, and a retry (no activityAt
   assert.doesNotMatch(byId('turn-footer').textContent, /Taking longer/);
 });
 
-test('a stopped reply says so even when a work group above already shows the duration', async (t) => {
+test('a stopped reply says so, and a finished one says nothing', async (t) => {
   const { f, byId } = fixture(t);
-  const at = Date.now();
-  await f.act(async () => { f.mount({ running: false, stopped: true, durationShown: true, startedAt: at - 9_000, endedAt: at }); });
+  await f.act(async () => { f.mount({ running: false, stopped: true, endedAt: Date.now() }); });
   assert.equal(byId('turn-footer').getAttribute('data-state'), 'stopped');
-  assert.equal(byId('turn-duration').textContent.trim(), 'Stopped');
-});
-
-test('a finished reply under a work group that shows the duration does not repeat it', async (t) => {
-  const { f, byId } = fixture(t);
-  const at = Date.now();
-  await f.act(async () => { f.mount({ running: false, durationShown: true, startedAt: at - 9_000, endedAt: at }); });
-  assert.equal(byId('turn-duration'), null);
-});
-
-async function open(w, f, trigger) {
-  await f.act(async () => {
-    for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
-      trigger.dispatchEvent(new (type.startsWith('pointer') ? (w.PointerEvent ?? w.MouseEvent) : w.MouseEvent)(type, { bubbles: true, button: 0, detail: 1 }));
-    }
-  });
-}
-
-test('Try again opens a menu instead of redoing; its first item redoes, its second picks a model first', async (t) => {
-  const { w, f, byId } = fixture(t);
-  const calls = [];
-  await f.act(async () => { f.mount({ running: false, onTryAgain: () => calls.push('same'), onTryAnotherModel: () => calls.push('model') }); });
-  const trigger = byId('turn-try-again');
-  await open(w, f, trigger);
-  assert.deepEqual(calls, [], 'the tap alone redoes nothing');
-  assert.ok(byId('turn-try-again-menu'), 'the tap opens the menu');
-  assert.equal(byId('turn-try-again-same').textContent, 'Try again');
-  assert.equal(byId('turn-try-again-model').textContent, 'Another model');
-  await f.act(async () => byId('turn-try-again-same').click());
-  assert.deepEqual(calls, ['same']);
-  await open(w, f, byId('turn-try-again'));
-  await f.act(async () => byId('turn-try-again-model').click());
-  assert.deepEqual(calls, ['same', 'model']);
-});
-
-test('a disabled Try again stays closed', async (t) => {
-  const { w, f, byId } = fixture(t);
-  await f.act(async () => { f.mount({ running: false, onTryAgain() {}, onTryAnotherModel() {}, tryAgainDisabled: true }); });
-  assert.equal(byId('turn-try-again').disabled, true);
-  await open(w, f, byId('turn-try-again'));
-  assert.equal(byId('turn-try-again-menu'), null);
+  assert.equal(byId('turn-footer').textContent, 'Stopped');
+  await f.act(async () => { f.mount({ running: false, endedAt: Date.now() }); });
+  assert.equal(byId('turn-footer').textContent, '');
 });
 
 test('a successful footer copy swaps to the check with a light haptic; a failed copy does neither', async (t) => {

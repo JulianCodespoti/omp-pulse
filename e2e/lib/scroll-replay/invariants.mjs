@@ -287,7 +287,7 @@ export function judge(frames) {
     const recent = frames.slice(frames.findLastIndex((f) => c.t - f.t > PAUSE_MS) + 1, i + 1);
 
     // ---- Following on and off ------------------------------------------------
-    const rejoined = c.follow && !p.follow && !latest && asked?.kind !== "sent";
+    const rejoined = c.follow && !p.follow && !latest;
     if (c.follow && !p.follow) {
       followed = now;
       const reader = now - lastMove < 150 || recent.some((f) => f.reader > 0);

@@ -49,7 +49,7 @@ import {
 import { prefersReducedMotion } from "@/platform/appearance";
 import { COMPOSER_CARD_CLASS } from "./composer-card";
 import { commitComposition } from "./composition";
-import { ContextChip, ModelChip } from "./ComposerChips";
+import { ComposerModelButton, ContextChip, ReadOnlyModelChip } from "./ComposerChips";
 import { useDeviceContext } from "./DeviceContext";
 import { withDeviceContext } from "../../platform/device-context";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
@@ -197,7 +197,7 @@ export interface ComposerProps {
   onOpenPicker?: (picker: NonNullable<OmpCommand["picker"]>) => void;
   /** Whether the slash palette is showing, so ChatScreen can hide overlays under it. */
   onSlashOpenChange?: (open: boolean) => void;
-  /** Opens the model picker (the queue stack's "choose a model" recovery). */
+  /** Opens the model picker (the model on the composer's row, the queue stack's "choose a model" recovery). */
   onOpenModelPicker?: () => void;
   /** Context window fill (0-100) for the ring; null or absent hides it. */
   contextPercent?: number | null;
@@ -1509,6 +1509,11 @@ export function Composer({
   // With nothing to send, the running turn's Stop takes Send's place. A draft,
   // a dictation or a call needs that place, and Stop then waits above the card.
   const stopInSlot = stopVisible && !sendable && !dictating && !inCall;
+  // The model has a place while a message is being written, so a chat at rest is not asked to look at it.
+  // The field then takes a row of its own: beside the model, a phone leaves it a few words.
+  const modelStore = !agent && !directorMode && onOpenModelPicker && !dictating && (focused || sendable)
+    ? controller?.getStore() : undefined;
+  const stacked = dictating || expanded || modelStore !== undefined;
   const stopProps = {
     type: "button" as const,
     "aria-busy": stopping,
@@ -1701,7 +1706,7 @@ export function Composer({
         ) : null}
         {agent ? (
           <div className="flex min-w-0 items-center justify-between px-1">
-            <ModelChip readOnly={{ model: agent.model, level: agent.level }} sessionPath={apiPath} />
+            <ReadOnlyModelChip model={agent.model} level={agent.level} />
             <ContextChip percent={contextPercent} readOnly />
           </div>
         ) : null}
@@ -1710,8 +1715,9 @@ export function Composer({
         <form
           ref={formRef}
           onSubmit={handlePromptSubmit}
-          onFocus={() => {
-            setFocused(true);
+          onFocus={(event) => {
+            // Only the field: a tap on + or the microphone is not the start of a message.
+            if ((event.target as Node) === getEditor()) setFocused(true);
             // A dead link is known before the message is finished, not after it fails.
             controller?.noteUserActivity();
           }}
@@ -1793,7 +1799,7 @@ export function Composer({
             ) : null}
             <div className={cn(
               "relative min-w-0",
-              (dictating || expanded) && "col-span-full row-start-1 pl-2 pt-1",
+              stacked && "col-span-full row-start-1 pl-2 pt-1",
               (overflowing || expanded) && "pr-10",
             )}>
               <HighlightedPromptInput
@@ -1890,6 +1896,17 @@ export function Composer({
                 </button>
               ) : null}
             </div>
+            {modelStore && sessionPath ? (
+              <ComposerModelButton
+                store={modelStore}
+                sessionPath={sessionPath}
+                onOpen={() => {
+                  // From a keyboard the button itself has the focus, and it goes away with it: let the picker give it back to the field.
+                  if (formRef.current?.contains(document.activeElement)) getEditor()?.focus({ preventScroll: true });
+                  onOpenModelPicker?.();
+                }}
+              />
+            ) : null}
             {dictating ? (
               <div className="col-span-full min-w-0">
                 <DictationBar dictation={dictation} />
@@ -1903,10 +1920,7 @@ export function Composer({
                   {...stopProps}
                   variant="primary"
                   size="icon"
-                  className={cn(
-                    "size-[40px] rounded-full transition-transform duration-[var(--dur-fast)] after:-inset-[2px] active:scale-[0.92] motion-reduce:transition-none",
-                    directorMode && "dot-send-btn",
-                  )}
+                  className="size-[40px] rounded-full transition-transform duration-[var(--dur-fast)] after:-inset-[2px] active:scale-[0.92] motion-reduce:transition-none"
                   aria-label={stopping ? "Stopping" : "Stop"}
                 >
                   {stopping ? <Spinner size={20} label={null} /> : <SquareIcon aria-hidden className="size-4 fill-current" />}
@@ -1920,7 +1934,6 @@ export function Composer({
                     "rounded-full transition-transform duration-[var(--dur-fast)] active:scale-[0.92] motion-reduce:transition-none",
                     action.label === "Send" && "size-[40px] after:-inset-[2px]",
                     !sendDisabled && "animate-[send-in_var(--dur-base)_var(--ease-spring)_both]",
-                    directorMode && !sendDisabled && "dot-send-btn",
                   )}
                   size={action.label === "Send" ? "icon" : "sm"}
                   aria-label={uploading ? "Adding file" : intakePending ? "Preparing images" : cleanupPending ? "Retry saved draft cleanup" : action.label}

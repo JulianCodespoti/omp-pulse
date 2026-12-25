@@ -4,7 +4,7 @@
  * A hook, not a component: an unchanged list has to be the same array to React, which then passes over a long chat's rows
  * without looking at them.
  */
-import { Fragment, memo, useCallback, useMemo, useRef, type ComponentProps, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useMemo, useRef, type ReactNode } from "react";
 import { MoreHorizontalIcon } from "lucide-react";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -12,7 +12,6 @@ import { useAppearance } from "@/platform/appearance";
 
 import { provisionalTextFromPartial, slotOf, type UiMessage } from "../../domain/messages";
 import { modelFallbackMarker, type ModelFallback } from "../../domain/model-fallback";
-import { turnTokenRate } from "../../domain/token-rate";
 import { classifyTurnError } from "../../domain/turn-errors";
 import { copyText } from "../../platform/clipboard";
 import { EditSummary } from "../parts/EditSummary";
@@ -27,7 +26,7 @@ import { RefusalNote, RetryNotice } from "../parts/TurnNotices";
 import { TurnWorkFold, WorkFold } from "../parts/WorkFold";
 import { useArrivingRows } from "./arriving-rows";
 import type { ChatTimeline } from "./chat-timeline";
-import { LiveWorkFold, StreamingRun, ThinkingLine, TranscriptMessage } from "./LiveRows";
+import { LiveWorkFold, StreamingRun, TranscriptMessage } from "./LiveRows";
 import type { OpenChat } from "./open-chat";
 import { PartialLine } from "./PartialLine";
 import type { PendingSends } from "./pending-sends";
@@ -36,40 +35,28 @@ import type { TimelineItem } from "../../domain/timeline";
 import { groupNotes } from "./note-groups";
 import { foldedUntil, type useStepFolds } from "./step-folds";
 import { FoldedSteps, foldTurnWork, SenderLine, summarizeTurns, turnHeads, useLiveWhileSheetOpen, type TurnSummary, type WorkItem } from "./TranscriptRows";
-import type { TurnRedo } from "./turn-redo";
 import type { TurnRetry } from "./turn-retry";
 import { UnderReply } from "./UnderReply";
 import type { LiveTurn } from "./TurnStatus";
 
-// Keep the menu and copy callbacks behind the memo boundary. Otherwise a
-// sheet opening or a composer resize rebuilds every reply's action strip.
 /** The saved entries a row was made of. */
 const entryIds = (item: TimelineItem): string[] =>
   (item.kind === "run" ? item.messages : item.kind === "message" ? [item.message] : []).flatMap(({ sourceEntryId }) => sourceEntryId ?? []);
 
-const ReplyFooter = memo(function ReplyFooter({
-  summary, settled, durationShown, onMore, onTryAgain, onTryAnotherModel, tryAgainDisabled, tokensPerSecond,
-}: {
+// Keep the menu and copy callbacks behind the memo boundary. Otherwise a
+// sheet opening or a composer resize rebuilds every reply's action strip.
+const ReplyFooter = memo(function ReplyFooter({ summary, settled, onMore }: {
   summary: TurnSummary;
   settled: boolean;
-  durationShown: boolean;
   onMore: (reply: UiMessage) => void;
-} & Pick<ComponentProps<typeof TurnFooter>, "onTryAgain" | "onTryAnotherModel" | "tryAgainDisabled" | "tokensPerSecond">) {
+}) {
   const reply = summary.reply;
   return (
     <TurnFooter
       running={false}
-      startedAt={settled ? summary.startedAt : undefined}
       endedAt={settled ? summary.endedAt : undefined}
       stopped={settled && summary.stopped}
-      error={settled && summary.error}
       onCopy={reply ? () => copyText(reply.text) : undefined}
-      speakText={reply?.text}
-      onTryAgain={onTryAgain}
-      onTryAnotherModel={onTryAnotherModel}
-      tryAgainDisabled={tryAgainDisabled}
-      durationShown={durationShown}
-      tokensPerSecond={tokensPerSecond}
       menu={reply ? (
         // INVARIANT: assistant prose is entirely selectable text, so a
         // long-press never finds a blank point to open the sheet on once tool
@@ -78,7 +65,7 @@ const ReplyFooter = memo(function ReplyFooter({
           type="button"
           aria-label="More actions"
           data-testid="message-more"
-          className={cn(buttonVariants({ variant: "ghost", size: "icon-sm" }), "text-muted-foreground")}
+          className={cn(buttonVariants({ variant: "ghost", size: "icon-sm" }), "text-tertiary")}
           onClick={() => onMore(reply)}
         >
           <MoreHorizontalIcon aria-hidden className="size-4" />
@@ -98,7 +85,6 @@ export function useTranscriptRows(
   { userRowStatus, localEntries, pending }: PendingSends,
   { filePendingAsk, openQuestionSheet, refreshQuestions }: Questions,
   { failedTurn, retryPrompt, handleRetry, autoRetry, cancelRetry }: TurnRetry,
-  { redoPlan, tryAgain, tryWithAnotherModel }: TurnRedo,
   { bind: bindMessage, open: openReply, edit: editMessage }: ReturnType<typeof useMessageActions>,
   handleOpenTranscriptPath: (path: string) => void,
   liveTurn: LiveTurn | null,
@@ -144,7 +130,7 @@ export function useTranscriptRows(
   // the live turn keeps its groups inline, the newest one previewing.
   const foldLive = useLiveWhileSheetOpen(liveEdge);
   const previousFoldRef = useRef<ReturnType<typeof foldTurnWork> | null>(null);
-  const { folded: workFolded, workHidden, steps: workSteps, preSteps: preWorkSteps, worked: workedTurns } = useMemo(
+  const { folded: workFolded, workHidden, steps: workSteps, preSteps: preWorkSteps } = useMemo(
     () => {
       const next = foldTurnWork(
         timeline,
@@ -211,22 +197,6 @@ export function useTranscriptRows(
   // separate commits. None should walk the history window and reconstruct
   // every turn's wrappers. Keep the live fragment outside this memo.
   const savedRows = useMemo(() => {
-    const renderFooter = (summary: TurnSummary, settled: boolean, durationShown: boolean) => {
-      const redoable = settled && !failedTurn && redoPlan?.replyId != null && summary.reply?.id === redoPlan.replyId;
-      return (
-        <ReplyFooter
-          summary={summary}
-          settled={settled}
-          durationShown={durationShown}
-          onMore={openReply}
-          onTryAgain={redoable ? tryAgain : undefined}
-          onTryAnotherModel={redoable ? tryWithAnotherModel : undefined}
-          tryAgainDisabled={redoable && redoPlan.disabled}
-          tokensPerSecond={settled && summary.reply && toRead.has(summary.reply.id) ? turnTokenRate(messages) : null}
-        />
-      );
-    };
-
     const rows: ReactNode[] = [];
     const { notes, joined } = groupNotes(timeline, stepFolds);
     timeline.forEach((item, index) => {
@@ -251,7 +221,7 @@ export function useTranscriptRows(
         <div key="footer" style={{ marginTop: scaledGap(TURN_FOOTER_GAP) }}>
           <UnderReply session={sessionPath} summary={summaryForTurn} settled={settled} hasEarlier={historyCursor !== null}
             className={bubbles ? AGENT_THREAD : undefined} onOpen={handleOpenTranscriptPath}>
-            {renderFooter(summaryForTurn, settled, workedTurns.has(index))}
+            <ReplyFooter summary={summaryForTurn} settled={settled} onMore={openReply} />
           </UnderReply>
         </div>
       ) : null;
@@ -407,12 +377,12 @@ export function useTranscriptRows(
     return rows;
   }, [
     controller, liveProse, tailOpen, tailModel, tailIsUser,
-    timeline, stepFolds, toggleFold, turnSummaries, tailLive, tailTurnIndex, tailUnsettled, workedTurns,
+    timeline, stepFolds, toggleFold, turnSummaries, tailLive, tailTurnIndex, tailUnsettled,
     turnModels, bubbles, turnStarts, preWorkSteps, workSteps, workHidden, workFolded, sessionPath,
     latestThoughtId, arrivingIds, bindMessage, userRowStatus, localEntries, handleOpenTranscriptPath,
     liveEdge, lastAssistantId, toRead, failedTurn, handleRetry, sendAllowed, capped,
     retryPrompt, liveRunKey, store, filePendingAsk, openQuestionSheet, refreshQuestions, renderRun,
-    autoRetry, cancelRetry, redoPlan, openReply, editMessage, tryAgain, tryWithAnotherModel, messages,
+    autoRetry, cancelRetry, openReply, editMessage,
   ]);
   const tail = (
     <>
@@ -426,12 +396,6 @@ export function useTranscriptRows(
         <div style={{ marginTop: scaledGap(tailIsUser ? 16 : 4) }}>
           <StreamingRun store={store} sessionPath={sessionPath} opensTurn={tailOpen} previousModel={tailModel}
             pendingAsk={filePendingAsk} onOtherQuestion={openQuestionSheet} onAnswerSent={refreshQuestions} />
-        </div>
-      ) : null}
-
-      {isOpening && !agentWorking ? (
-        <div className="mt-4">
-          <ThinkingLine label="Opening chat…" />
         </div>
       ) : null}
 
@@ -450,7 +414,7 @@ export function useTranscriptRows(
             running
             startedAt={liveTurn.startedAt}
             currentStep={liveTurn.currentStep}
-            stepShown={liveWorkShown && liveTurn.state === "running"}
+            quiet={liveTurn.quiet}
             action={liveTurn.action}
             activityAt={liveTurn.activityAt}
           />

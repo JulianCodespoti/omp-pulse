@@ -112,30 +112,24 @@ function neighbours(pages: readonly Page[], tab: WorkspaceTab): WorkspaceTab[] {
 export function SessionPager({
   sessionPath,
   controller,
-  header,
   isDirector = false,
   children,
 }: {
   sessionPath: string | null;
   controller: OmpSessionController;
-  /** The chat's bar, given the tracking it badges (read here, once). */
-  header: (tracking: SessionTracking) => ReactNode;
   /** The drawer holds Director's pages, not a project's. */
   isDirector?: boolean;
   /** The chat. */
   children: ReactNode;
 }): JSX.Element {
   const tracking = useSessionTracking(controller, sessionPath);
-  // Keep transcript renders out of the closed workspace. In the other
-  // direction a page swipe must not re-render the header or its menus.
+  // Keep transcript renders out of the closed workspace.
   const screenRef = useRef<HTMLElement | null>(null);
   const setBody = useCallback((el: HTMLDivElement | null) => {
     screenRef.current = el?.closest<HTMLElement>("[data-screen]") ?? null;
   }, []);
-  const headerEl = useMemo(() => header(tracking), [header, tracking]);
   return (
     <>
-      {headerEl}
       <div ref={setBody} className="flex min-h-0 flex-1 flex-col">{children}</div>
       <Workspace sessionPath={sessionPath} isDirector={isDirector} screenRef={screenRef} tracking={tracking} />
     </>

@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 import { prefersReducedMotion } from "@/platform/appearance";
 import { NO_NOTICE_PAUSE, isNoticePaused, setNoticePause } from "./notice-pause";
 import type { NoticePauseReason } from "./notice-pause";
-import { admit, dragOffsetY, dropUndo, dropGroup, expire, isToastPaused, swipeOutcome, toastDurationMs } from "./toast-stack";
+import { admit, dragOffsetY, dropUndo, expire, isToastPaused, swipeOutcome, toastDurationMs } from "./toast-stack";
 import type { Toast, ToastTone } from "./toast-stack";
 import { humanizeDaemonError, humanizeReceiptError } from "./ui/OwnedBySession";
 import { noticeText, track } from "@/platform/telemetry";
@@ -98,11 +98,6 @@ export function showToast(
 /** Keep the original classification available before turning a failure into copy. */
 export function showErrorToast(error: unknown): void {
   showToast(typeof error === "string" ? humanizeReceiptError(error) : humanizeDaemonError(error), "error", errorRecoveryAction(error));
-}
-
-/** Take a group's toast down early, once the thing it announced is on screen. */
-export function dismissToasts(group: string): void {
-  setToasts(dropGroup(toasts, group));
 }
 
 function removeToast(id: number): void {

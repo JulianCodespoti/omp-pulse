@@ -28,7 +28,6 @@ import { useExportConversation } from "./chat/export-conversation";
 import { ExtensionDialogSheet } from "./chat/ExtensionDialogSheet";
 import type { ExtensionReader } from "./chat/ExtensionFeedback";
 import { GoalChip } from "./chat/GoalChip";
-import { useHeaderSheets } from "./chat/header-sheets";
 import { HiddenUnderPanels } from "./chat/HiddenUnderPanels";
 import { useJumpToEntry } from "./chat/jump-to-entry";
 import { useLaptopHandoff } from "./chat/laptop-handoff";
@@ -44,13 +43,14 @@ import { SendAnchor } from "./chat/SendAnchor";
 import { SessionControls, type ShowSettings } from "./chat/SessionControls";
 import { SessionHeader } from "./chat/SessionHeader";
 import { useShellFocus } from "./chat/shell-focus";
+import { useSettingsSheets } from "./chat/settings-sheets";
 import { useSideSheets } from "./chat/side-sheets";
 import { useStepFolds } from "./chat/step-folds";
 import { useStopAndFork } from "./chat/stop-and-fork";
 import { TargetedReply } from "./chat/TargetedReply";
 import { useTranscriptRows } from "./chat/transcript-rows";
 import { useTranscriptViewer } from "./chat/transcript-viewer";
-import { ReaderAway, StreamFollow } from "./chat/TranscriptFollow";
+import { ReaderAway } from "./chat/ReaderAway";
 import { useTurnRedo } from "./chat/turn-redo";
 import { useTurnRetry } from "./chat/turn-retry";
 import { useTurnStop } from "./chat/turn-stop";
@@ -64,7 +64,7 @@ import { Composer, type ComposerDraftActions } from "./composer/Composer";
 import { DirectorHeader } from "./director/DirectorHeader";
 import { DirectorHero } from "./director/DirectorHero";
 import { useDirector } from "./director/DirectorScope";
-import { dotAccentStyle, isDirectorSessionPath } from "./director/director-state";
+import { isDirectorSessionPath } from "./director/director-state";
 import { useLinkIndicator } from "./link-hooks";
 import { LoadLater } from "./LoadLater";
 import { openNewSession, openSwitcher, openWorkspace } from "./nav/panels";
@@ -108,6 +108,7 @@ export const ChatScreen = memo(function ChatScreen({
   );
   const navigationRequest = useRef(0);
   const extensionReader = useRef<ExtensionReader | null>(null);
+  const openActivity = () => extensionReader.current?.open();
   const extensionDraft = useStoreValue(store, (s) => s.extensionFeedback.editorDraft);
   useChunkWarmUp();
   // Keep the paging observers attached through model, owner and link updates.
@@ -208,7 +209,9 @@ export const ChatScreen = memo(function ChatScreen({
   // A dead child has no live edge, whatever the last reported turn state says.
   const liveEdge = !childDied && (agentWorking || streamingPresent || partialText !== null);
   const handleJump = useJumpToEntry(chat, viewportRef, steps.show);
-  const redo = useTurnRedo(chat, shownMessages, atHead, liveEdge, link, figures.pickerHint, modelPickerOpen, setModelPickerOpen);
+  const { redoPlan, tryAgain, tryWithAnotherModel, sheet: redoSheet } = useTurnRedo(
+    chat, shownMessages, atHead, liveEdge, link, figures.pickerHint, modelPickerOpen, setModelPickerOpen,
+  );
   const handleBranched = useCallback((newPath: string) => {
     showToast("Opening new branch");
     void controller.openSession(newPath);
@@ -217,7 +220,13 @@ export const ChatScreen = memo(function ChatScreen({
   const room = useDirectorRoom(
     chat, director, isDirector, targetSubagent !== null, composerDraftActions, figures.modelLabel, openModelPicker,
   );
-  const messageActions = useMessageActions({ messages, sessionPath, onBranched: handleBranched });
+  const messageActions = useMessageActions({
+    sessionPath, onBranched: handleBranched,
+    // A failed turn has its own Retry in the notice.
+    redo: redoPlan && !retry.failedTurn
+      ? { replyId: redoPlan.replyId, disabled: redoPlan.disabled, again: () => void tryAgain(), withAnotherModel: tryWithAnotherModel }
+      : null,
+  });
   useWorkspaceActions(controller, handleJump, handleBranched, messageActions.edit, composerDraftActions);
   const { exporting, exportConversation } = useExportConversation(sessionPath);
   // New chat goes home with this folder preselected (still changeable), so no chat is created in a folder the person did not see.
@@ -250,13 +259,13 @@ export const ChatScreen = memo(function ChatScreen({
   const { handlePaletteRun, handleRunCommand, openUsage } = useAgentCommands(
     chat, commands, handleOpenPicker, input.openInput, compact.open, results, fork, navigationRequest, takeStartedCommand,
   );
-  const headerSheets = useHeaderSheets(
+  const settingsSheets = useSettingsSheets(
     controller, sessionPath, compact, agentWorking || compacting, figures.window, handleJump,
   );
 
   const liveTurn = useLiveTurn(controller);
   const { savedRows, tail, chatEmpty, plainRows } = useTranscriptRows(
-    chat, view, steps, sends, questions, retry, redo, messageActions, viewer.openPath, liveTurn, liveEdge, childDied, capped,
+    chat, view, steps, sends, questions, retry, messageActions, viewer.openPath, liveTurn, liveEdge, childDied, capped,
     figures.sessionModel?.modelFallback,
   );
   const sendFromComposer = useComposerSend(
@@ -270,8 +279,6 @@ export const ChatScreen = memo(function ChatScreen({
   return (
     <main
       className="relative flex h-[calc(100dvh-var(--kb,0px))] flex-col overflow-hidden bg-background outline-none"
-      data-director-room={isDirector ? "" : undefined}
-      style={isDirector ? dotAccentStyle(director?.accent ?? "blue") : undefined}
       ref={shellRef}
       tabIndex={-1}
     >
@@ -281,62 +288,45 @@ export const ChatScreen = memo(function ChatScreen({
           otherwise. Visually hidden; only a running-to-idle edge fills it. */}
       <span role="status" aria-live="polite" data-testid="turn-announcement" className="sr-only">{stop.announcement}</span>
       <ChatOpening visit={revealKey} isNew={isNew}>
-        <SessionPager
-          sessionPath={sessionPath}
-          controller={controller}
-          isDirector={isDirector}
-          // The header renders inside the pager, which owns the tracking and
-          // panel reads: a badge or page change repaints the bar, not this whole
-          // screen. Re-rendering the chat then raced its first pin to the bottom
-          // and left the newest message 65px above the edge (verify-sync,
-          // verify-switch-landing).
-          header={(tracking) => isDirector ? (
-            <DirectorHeader
-              sessionPath={sessionPath}
-              store={store}
-              controller={controller}
-              activeStep={liveTurn?.currentStep ?? null}
-              onOpenProfile={() => room.setDirectorProfileOpen(true)}
-              onOpenFleet={() => room.setDirectorFleetOpen(true)}
-            />
-          ) : (
-            <SessionHeader
-              store={store}
-              sessionPath={sessionPath}
-              summary={summary}
-              connection={connection}
-              controller={controller}
-              onRename={() => input.openInput(classifyCommand({ name: "rename", source: "builtin", input: { hint: "New name" } }))}
-              onOpenModelPicker={openModelPicker}
-              onOpenSessionSettings={openSessionSettings}
-              onOpenOnComputer={laptop.open}
-              openOnComputerDisabled={laptop.opening}
-              onCloseOnComputer={laptop.close}
-              closeOnComputerDisabled={agentWorking || laptop.opening}
-              onReload={() => void controller.reloadHistory()}
-              onOpenActivity={() => extensionReader.current?.open()}
-              linkStatus={link.kind !== "ok" || staleHistory ? (
-                <HiddenUnderPanels>
-                  <ConnectionPill inline indicator={link} staleHistory={staleHistory !== null} onRetry={() => void controller.reloadHistory()} />
-                </HiddenUnderPanels>
-              ) : null}
-              onOpenContext={sessionPath ? () => headerSheets.setContextSheetOpen(true) : undefined}
-              onOpenPreview={() => headerSheets.setPreviewOpen(true)}
-              modelLabel={figures.modelLabel}
-              contextPercent={figures.percent}
-              cost={figures.cost}
-              onOpenUsage={openUsage}
-              tracking={tracking}
-              onOpenWorkspace={() => openWorkspace()}
-              onNewChat={() => openNewSession(cwd)}
-              project={cwd ? projectName(cwd) : null}
-            >
-              <GoalChip store={store} onOpen={() => side.setGoalSeed({ objective: "" })} />
-              <PlanChip store={store} onOpen={openSessionSettings} />
-              <LoopChip store={store} onOpen={() => side.setLoopOpen(true)} />
-            </SessionHeader>
-          )}
-        >
+        {isDirector ? (
+          <DirectorHeader
+            sessionPath={sessionPath}
+            store={store}
+            controller={controller}
+            activeStep={liveTurn?.currentStep ?? null}
+            onOpenProfile={() => room.setDirectorProfileOpen(true)}
+            onOpenFleet={() => room.setDirectorFleetOpen(true)}
+          />
+        ) : (
+          <SessionHeader
+            store={store}
+            sessionPath={sessionPath}
+            summary={summary}
+            connection={connection}
+            controller={controller}
+            onRename={() => input.openInput(classifyCommand({ name: "rename", source: "builtin", input: { hint: "New name" } }))}
+            onOpenSessionSettings={openSessionSettings}
+            onOpenOnComputer={laptop.open}
+            openOnComputerDisabled={laptop.opening}
+            onCloseOnComputer={laptop.close}
+            closeOnComputerDisabled={agentWorking || laptop.opening}
+            onOpenActivity={openActivity}
+            linkStatus={link.kind !== "ok" || staleHistory ? (
+              <HiddenUnderPanels>
+                <ConnectionPill inline indicator={link} staleHistory={staleHistory !== null} onRetry={() => void controller.reloadHistory()} />
+              </HiddenUnderPanels>
+            ) : null}
+            contextPercent={figures.percent}
+            onOpenUsage={openUsage}
+            onNewChat={() => openNewSession(cwd)}
+            project={cwd ? projectName(cwd) : null}
+          >
+            <GoalChip store={store} onOpen={() => side.setGoalSeed({ objective: "" })} />
+            <PlanChip store={store} onOpen={openSessionSettings} />
+            <LoopChip store={store} onOpen={() => side.setLoopOpen(true)} />
+          </SessionHeader>
+        )}
+        <SessionPager sessionPath={sessionPath} controller={controller} isDirector={isDirector}>
           <TranscriptActionsContext.Provider value={transcriptActions}>
             <Conversation
               key={revealKey}
@@ -438,7 +428,6 @@ export const ChatScreen = memo(function ChatScreen({
                 </TranscriptContent>
                 </PictureSet>
               </OpeningPosition>
-              <StreamFollow store={store} />
               <ReaderAway onChange={setReaderAway} />
               <SessionControls
                 show={showSettings}
@@ -459,6 +448,11 @@ export const ChatScreen = memo(function ChatScreen({
                   planMode: plan.on,
                   onSetPlanMode: plan.set,
                   onOpenModelPicker: openModelPicker,
+                  onOpenContext: () => settingsSheets.setContextSheetOpen(true),
+                  onOpenActivity: openActivity,
+                  linkOutdated: summary?.linkOutdated,
+                  onOpenPreview: () => settingsSheets.setPreviewOpen(true),
+                  onReload: () => void controller.reloadHistory(),
                 }}
               />
             </Conversation>
@@ -535,8 +529,8 @@ export const ChatScreen = memo(function ChatScreen({
       {viewer.sheet}
       <ExtensionDialogSheet controller={controller} onPendingChange={setExtensionQuestion} onOpenPath={viewer.openPath} />
       {input.sheet}
-      {headerSheets.sheets}
-      {redo.sheet}
+      {settingsSheets.sheets}
+      {redoSheet}
       {compact.sheet}
       {results.sheet}
       {questions.sheet}
