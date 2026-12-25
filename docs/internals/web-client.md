@@ -1472,9 +1472,10 @@ persistent room UI and extension tools against a loopback provider.
 ### How Director knows the chats
 
 Checking on the chats used to take a list, a read of each chat and four or five
-model requests, each with everything read since the conversation began: 740,000
-tokens and half a minute. It also went wrong, because it answered from what an
-agent said last. Now one request with a note answers it.
+model requests, each with everything read since the conversation began: 590,000
+tokens and 25 seconds. It also went wrong, because it answered from what an agent
+said last. Now one request with a note answers it: 29,000 tokens and 13 seconds,
+nearly all of which is the model thinking and writing.
 
 - **The note** (`src/server/director_brief.rs`, `GET /api/director/brief`) goes
   with each message, hidden, and says how every chat stands: at work, waiting for
@@ -1510,10 +1511,12 @@ agent said last. Now one request with a note answers it.
   matches by rare words, and weighs the name of the chat double. Only chats in one
   repository are compared: a folder that holds all sorts of things is no project.
 - **A question outlives the next message.** "Her name is Kim, by the way" gets a
-  short answer, and what the chat had asked before that still stands. The note tells
-  what the last few turns asked, each with what the person wrote then.
+  short answer, a new job of a page gets hours of work, and what the chat had asked
+  before still stands. The note tells what the last few turns asked, each with what
+  the person wrote then.
 - **A chat that goes on in a copy is told once.** To branch off, omp copies the file,
-  and the one left behind keeps asking what has been answered in the other.
+  and the one left behind keeps asking what has been answered in the other. One that
+  has a message of its own stays, and says where they went on.
 - **A cut leaves whole sentences**, and keeps the ones that ask something of the
   person. The note says what `[…]` means. The last words of one remark behind the
   first of another read as one thing that nobody said.
