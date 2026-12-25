@@ -64,6 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Usage opens as you tap the context ring, with the cost and the context it already knows. It used to wait until an agent had started, up to 15 seconds, and only then asked for your plan limits. The limits and the counts now fill in side by side, and nothing moves when they do.
 - Opening a chat to look at it no longer starts an agent for it. It did, every time, only to learn which words such as "ultrathink" have a colour, and each took about 500 MB of memory and one of the six places. Now an agent starts when you tap the message box, and what a chat shows of its project's commands is there at once.
 - Text you are reading no longer jumps when older messages load above it, not even when you have flung all the way to the top. The phone now holds the text in place itself, instead of the app putting it back afterwards.
 - Steps you are looking at no longer fold away when older messages load above them.
