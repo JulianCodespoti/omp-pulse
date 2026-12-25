@@ -12,6 +12,7 @@ pub mod usage;
 
 pub(crate) mod ask_form;
 mod continuation;
+mod deeds;
 mod gist;
 mod listing;
 mod page;

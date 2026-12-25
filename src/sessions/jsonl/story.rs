@@ -21,10 +21,15 @@ const REQUEST_CHARS: usize = 8_000;
 const REPLY_CHARS: usize = 14_000;
 const OLD_REQUEST_CHARS: usize = 1_200;
 const OLD_REPLY_CHARS: usize = 400;
-/// What an agent says between its steps is a sentence or two, and only the
-/// newest of it says where the work is.
-const SAID_KEPT: usize = 12;
-const SAID_CHARS: usize = 400;
+/// What an agent says between its steps is a sentence or two. The newest of it
+/// says where the work is, and the longest of the rest how it went.
+const SAID_KEPT: usize = 96;
+const SAID_CHARS: usize = 800;
+/// The newest are kept whatever they say.
+const SAID_LAST: usize = 12;
+const ANSWERS_KEPT: usize = 4;
+const DEEDS_KEPT: usize = 6;
+const QUESTION_CHARS: usize = 160;
 /// Chats whose folds are kept: the ones at work and those of the last days.
 const CHATS_KEPT: usize = 32;
 
@@ -44,6 +49,14 @@ pub struct StoryTurn {
     /// where the report and its question were.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub report: Option<Said>,
+    /// What they answered to the questions that the agent put on their screen in
+    /// this turn, newest last. It is their word as much as the request is.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<Said>,
+    /// The first thing the agent said in this turn: how it took the request and
+    /// what it is going to do. What it says later is about one step.
+    #[serde(skip)]
+    pub first: Option<Said>,
     /// Pictures that it showed.
     #[serde(skip_serializing_if = "is_zero")]
     pub pictures: u32,
@@ -72,7 +85,10 @@ pub struct OpenCall {
     pub tool: String,
     /// What the agent says that it is for, or its command.
     pub what: String,
+    pub(crate) named: bool,
     pub at: Option<i64>,
+    /// What it puts out into the world if it succeeds (`deeds.rs`).
+    pub deeds: Vec<String>,
 }
 
 /// How a chat stands in its file, whoever may be running it.
@@ -96,6 +112,11 @@ pub struct Story {
     /// right after "continue" it has said nothing yet.
     pub said: VecDeque<Said>,
     pub open: Vec<OpenCall>,
+    /// What it calls the newest thing it started, other than to wait: when it
+    /// waits, that is most likely what for.
+    pub started: String,
+    /// The merges, releases and deploys that it ran without an error, newest last.
+    pub deeds: VecDeque<Said>,
     pub standing: Standing,
     /// When anything was last written by it or for it.
     pub alive_at: Option<i64>,
@@ -131,6 +152,8 @@ struct MessageHead<'a> {
     is_error: Option<bool>,
     #[serde(borrow, default, rename = "toolCallId")]
     call: Option<Cow<'a, str>>,
+    #[serde(borrow, default, rename = "toolName")]
+    tool: Option<Cow<'a, str>>,
 }
 
 impl Story {
@@ -156,12 +179,22 @@ impl Story {
             }
             ("message", Some("toolResult")) => {
                 let failed = message.and_then(|m| m.is_error) == Some(true);
-                if failed && let Some(turn) = self.turns.last_mut() {
-                    turn.tool_errors += 1;
+                let asked = message.and_then(|m| m.tool.as_deref()) == Some("ask");
+                if let Some(turn) = self.turns.last_mut() {
+                    if failed {
+                        turn.tool_errors += 1;
+                    } else if asked && let Ok(entry) = serde_json::from_slice::<Value>(line) {
+                        turn.answered(&entry);
+                    }
                 }
                 if let Some(call) = message.and_then(|m| m.call.as_deref()) {
                     let call = stable_revision(call.as_bytes());
-                    self.open.retain(|open| open.id != call);
+                    let at = head.timestamp.as_deref().and_then(ms);
+                    let back = self.open.iter().position(|open| open.id == call);
+                    let deeds = back.map(|back| self.open.remove(back).deeds);
+                    for deed in deeds.into_iter().flatten().filter(|_| !failed) {
+                        self.did(deed, at);
+                    }
                 }
                 self.alive_at = head.timestamp.as_deref().and_then(ms).or(self.alive_at);
             }
@@ -180,6 +213,19 @@ impl Story {
         if let (Some(id), Some(entries)) = (id, self.entries.last_mut()) {
             entries.push(id);
         }
+    }
+
+    fn did(&mut self, deed: String, at: Option<i64>) {
+        // Tried again until it worked.
+        self.deeds.retain(|done| done.text != deed);
+        if self.deeds.len() == DEEDS_KEPT {
+            self.deeds.pop_front();
+        }
+        self.deeds.push_back(Said {
+            at,
+            text: deed,
+            ended: false,
+        });
     }
 
     /// Written by Pulse's extension beside the `model_change` that omp writes.
@@ -230,6 +276,9 @@ impl Story {
             if let Some(report) = &mut old.report {
                 report.text = clip(&report.text, OLD_REPLY_CHARS);
             }
+            for answer in &mut old.answers {
+                answer.text = clip(&answer.text, OLD_REPLY_CHARS);
+            }
         }
     }
 
@@ -262,6 +311,10 @@ impl Story {
         };
         let count = u32::try_from(calls.len()).unwrap_or(u32::MAX);
         turn.tool_calls = turn.tool_calls.saturating_add(count);
+        if let Some(call) = calls.iter().rfind(|call| call.tool != "wait") {
+            // A bare command can be a page of script: that is no name for it.
+            self.started = call.named.then(|| call.what.clone()).unwrap_or_default();
+        }
         // One that ends has nothing running, whatever became of the results.
         if self.standing == Standing::Working {
             self.open.extend(calls);
@@ -276,7 +329,10 @@ impl Story {
             return;
         }
         if self.said.len() == SAID_KEPT {
-            self.said.pop_front();
+            // "Running the tests" goes, and what they showed stays.
+            let old = self.said.iter().take(SAID_KEPT - SAID_LAST);
+            let least = old.enumerate().min_by_key(|(_, said)| said.text.len());
+            self.said.remove(least.map_or(0, |(at, _)| at));
         }
         self.said.push_back(Said {
             at,
@@ -284,6 +340,9 @@ impl Story {
             ended: self.standing != Standing::Working,
         });
         turn.pictures = turn.pictures.saturating_add(pictures(text));
+        if turn.first.is_none() {
+            turn.first = self.said.back().cloned();
+        }
         let before = Said {
             at: std::mem::replace(&mut turn.reply_at, at),
             text: std::mem::replace(&mut turn.reply, clip(text, REPLY_CHARS)),
@@ -293,6 +352,31 @@ impl Story {
         turn.report = report
             .chain(stopped.then_some(before))
             .max_by_key(|report| report.text.len());
+    }
+}
+
+impl StoryTurn {
+    fn answered(&mut self, entry: &Value) {
+        let asked = entry.pointer("/message/details/answers");
+        let asked = asked.and_then(Value::as_array).into_iter().flatten();
+        let answers = asked.filter_map(|asked| {
+            let text = |key: &str| asked.get(key).and_then(Value::as_str).unwrap_or_default();
+            let answer = text("answer").trim();
+            let question = clip(text("question").trim(), QUESTION_CHARS);
+            (!answer.is_empty()).then(|| format!("{question} → {}", clip(answer, SAID_CHARS)))
+        });
+        let text = answers.collect::<Vec<_>>().join("; ");
+        if text.is_empty() {
+            return;
+        }
+        if self.answers.len() == ANSWERS_KEPT {
+            self.answers.remove(0);
+        }
+        self.answers.push(Said {
+            at: written(entry),
+            text,
+            ended: false,
+        });
     }
 }
 
@@ -306,14 +390,19 @@ fn open_call(call: &Value, at: Option<i64>) -> OpenCall {
         let word = args.get(key)?.as_str()?.trim();
         (!word.is_empty()).then_some(word)
     };
-    let what = ["i", "title", "description", "command", "path", "pattern"];
-    let what = what.into_iter().find_map(word).unwrap_or_default();
+    let words = |keys: &[&str]| keys.iter().find_map(|key| word(key));
+    let name = words(&["i", "title", "description"]);
+    let what = name.or_else(|| words(&["command", "path", "pattern"]));
+    let what = what.unwrap_or_default();
     let text = |key: &str| call.get(key).and_then(Value::as_str).unwrap_or_default();
+    let deeds = word("command").map(super::deeds::deeds);
     OpenCall {
         id: stable_revision(text("id").as_bytes()),
         tool: text("name").to_owned(),
         what: clip(what.lines().next().unwrap_or_default(), SAID_CHARS),
+        named: name.is_some(),
         at,
+        deeds: deeds.unwrap_or_default(),
     }
 }
 
@@ -457,6 +546,78 @@ mod tests {
         let ended: Vec<bool> = story.said.iter().map(|said| said.ended).collect();
         assert_eq!(ended, [false, true, true]);
         assert_eq!(story.standing, Standing::Ended);
+    }
+
+    #[test]
+    fn of_a_long_run_the_remarks_with_something_in_them_stay() {
+        let mut lines = vec![user("a", "", "Keep going")];
+        lines.push(step(
+            1,
+            "The first 18 reviews all replayed.",
+            &[("c", "bash")],
+        ));
+        let calls = [("c", "bash")];
+        lines.extend((0..200).map(|n| step(2, &format!("Step {n}."), &calls)));
+        let story = told("story-long", &lines);
+        assert_eq!(story.said.len(), SAID_KEPT);
+        assert_eq!(story.said[0].text, "The first 18 reviews all replayed.");
+        assert_eq!(story.said[SAID_KEPT - 1].text, "Step 199.");
+        assert_eq!(story.said[SAID_KEPT - SAID_LAST].text, "Step 188.");
+    }
+
+    #[test]
+    fn what_went_live_is_known_though_the_agent_does_not_say_it() {
+        let ship = |id: &str, failed: bool| {
+            let call = serde_json::json!({"type":"message","timestamp":"2026-12-16T01:03:00.000Z",
+                "message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall",
+                    "id":id,"name":"bash","arguments":{"command":"gh pr merge 7 && ./deploy.sh"}}]}});
+            let back = serde_json::json!({"type":"message","timestamp":"2026-12-16T01:04:00.000Z",
+                "message":{"role":"toolResult","toolCallId":id,"content":[],"isError":failed}});
+            [call.to_string(), back.to_string()]
+        };
+        let tried = |failures: &[bool]| {
+            let mut lines = vec![user("a", "", "Ship it")];
+            for (n, failed) in failures.iter().enumerate() {
+                lines.extend(ship(&format!("c{n}"), *failed));
+            }
+            let story = told("story-deeds", &lines);
+            let deeds = story.deeds.iter().map(|deed| deed.text.clone());
+            deeds.collect::<Vec<_>>()
+        };
+        assert!(tried(&[true]).is_empty());
+        assert_eq!(tried(&[true, false, false]), ["gh pr merge 7", "deploy.sh"]);
+    }
+
+    #[test]
+    fn what_they_answered_on_their_screen_is_their_word_as_well() {
+        let answered = |minute: u32, details: Value| {
+            serde_json::json!({"type":"message","timestamp":format!("2026-12-16T01:{minute:02}:00.000Z"),
+                "message":{"role":"toolResult","toolName":"ask","toolCallId":"c1","content":[],
+                    "details":details}})
+            .to_string()
+        };
+        let story = told(
+            "story-answers",
+            &[
+                user("a", "", "Tune the phone"),
+                step(1, "I need two things from you.", &[("c1", "ask")]),
+                answered(
+                    2,
+                    serde_json::json!({"answers":[
+                        {"name":"who","question":"Who uses it?","answer":"My mother"},
+                        {"name":"notes","question":"Anything else?","answer":""},
+                    ]}),
+                ),
+                step(3, "Paired.", &[("c2", "bash")]),
+                answered(4, serde_json::json!({})),
+            ],
+        );
+        let turn = &story.turns[0];
+        let answers: Vec<&str> = turn.answers.iter().map(|said| said.text.as_str()).collect();
+        assert_eq!(answers, ["Who uses it? → My mother"]);
+        assert!(turn.answers[0].at > turn.at);
+        let first = turn.first.as_ref().map(|said| said.text.as_str());
+        assert_eq!(first, Some("I need two things from you."));
     }
 
     #[test]

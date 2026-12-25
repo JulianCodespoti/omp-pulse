@@ -59,6 +59,8 @@ pub struct Baggage {
     pub states: Value,
     pub streams: Value,
     pub activity: Value,
+    /// When the computer slept, as `(from, to)`.
+    pub asleep: Vec<(u64, u64)>,
     pub alerts: Value,
     /// Messages that wait for a free agent.
     pub sends: Value,
@@ -543,6 +545,7 @@ async fn depart(
         "states": section(serde_json::to_value(state.session_states.carry(&sessions))),
         "streams": state.hub.carry_streams(&sessions),
         "activity": crate::authority::activity::carry(&sessions),
+        "asleep": crate::authority::activity::asleep(),
         "alerts": state.push.carry(),
         "sends": sends,
         "handoffs": handoffs,

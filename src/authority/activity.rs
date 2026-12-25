@@ -174,11 +174,7 @@ pub fn init(
             tick.tick().await;
             let before = std::mem::replace(&mut ticked, now_ms());
             if ticked.saturating_sub(before) > ASLEEP_MS {
-                let mut asleep = ASLEEP.lock().unwrap_or_else(|p| p.into_inner());
-                if asleep.len() == ASLEEP_KEPT {
-                    asleep.pop_front();
-                }
-                asleep.push_back((before, ticked));
+                slept([(before, ticked)]);
             }
             if !flush_dirty() {
                 WAKE.notified().await;
@@ -199,6 +195,14 @@ static ASLEEP: Mutex<VecDeque<(u64, u64)>> = Mutex::new(VecDeque::new());
 pub fn asleep() -> Vec<(u64, u64)> {
     let asleep = ASLEEP.lock().unwrap_or_else(|p| p.into_inner());
     asleep.iter().copied().collect()
+}
+
+/// Remember it, seen by this daemon or by the one before it.
+pub fn slept(times: impl IntoIterator<Item = (u64, u64)>) {
+    let mut asleep = ASLEEP.lock().unwrap_or_else(|p| p.into_inner());
+    asleep.extend(times);
+    let over = asleep.len().saturating_sub(ASLEEP_KEPT);
+    asleep.drain(..over);
 }
 
 /// Every working session's `(path, now)`, for a socket or stream that just

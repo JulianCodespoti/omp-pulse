@@ -122,15 +122,6 @@ async fn chats_now(state: &Arc<AppState>) -> Option<Vec<Chat>> {
             Turn::Idle => false,
             Turn::Unknown => is_running(row),
         };
-        let now = authority.legacy_now();
-        let task = now.get("todo").and_then(|todo| {
-            Some(format!(
-                "step {} of {}, {}",
-                todo["at"],
-                todo["total"],
-                todo["text"].as_str()?
-            ))
-        });
         let approval = authority.pending_approval.as_ref();
         Chat {
             path: path.to_owned(),
@@ -146,7 +137,6 @@ async fn chats_now(state: &Arc<AppState>) -> Option<Vec<Chat>> {
             approval: approval.map_or_else(String::new, |approval| approval.tool_name.clone()),
             cut_off: interrupted::visible(path, &authority).is_some(),
             active_at: active_at(row),
-            task: task.unwrap_or_default(),
         }
     });
     Some(chats.collect())
@@ -189,8 +179,11 @@ fn told_at(talk: Option<&str>) -> Option<u64> {
 
 #[derive(Deserialize)]
 pub(super) struct BoardQuery {
-    /// Only how this chat stands, for a reader who has asked for its story too.
+    /// Only how this chat stands, for a reader who has asked for more of it too.
     session: Option<String>,
+    /// And how the work in it went.
+    #[serde(default)]
+    way: bool,
 }
 
 /// `GET /api/director/brief`: how every chat stands, written for Director to
@@ -199,7 +192,9 @@ pub(super) async fn board(
     State(state): State<Arc<AppState>>,
     Query(query): Query<BoardQuery>,
 ) -> Response {
-    match write_board(&state, query.session).await {
+    let depth = if query.way { Depth::Way } else { Depth::State };
+    let only = query.session.map(|session| (session, depth));
+    match write_board(&state, only).await {
         Some(text) => ok(json!({ "ok": true, "text": text })),
         None => err_status(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -208,7 +203,7 @@ pub(super) async fn board(
     }
 }
 
-async fn write_board(state: &Arc<AppState>, only: Option<String>) -> Option<String> {
+async fn write_board(state: &Arc<AppState>, only: Option<(String, Depth)>) -> Option<String> {
     let chats = chats_now(state).await?;
     let talk = current_director_session(state);
     off_runtime(move || {
@@ -217,7 +212,7 @@ async fn write_board(state: &Arc<AppState>, only: Option<String>) -> Option<Stri
             told: told_at(talk.as_deref()),
             asleep: activity::asleep(),
         };
-        let Some(only) = only else {
+        let Some((only, depth)) = only else {
             return brief::board(&chats, &moment, |path, read| {
                 jsonl::with_story(Path::new(path), read);
             });
@@ -226,7 +221,7 @@ async fn write_board(state: &Arc<AppState>, only: Option<String>) -> Option<Stri
         let chat = chats.iter().find(|chat| chat.path == only);
         chat.map_or_else(String::new, |chat| {
             jsonl::with_story(Path::new(&only), |story| {
-                brief::tell(chat, story, &moment, Depth::State)
+                brief::tell(chat, story, &moment, depth)
             })
         })
     })
