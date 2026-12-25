@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Director writes your next message for a chat and shows it as an unsent bubble: send it with one tap, open it in that chat to edit, or say what is wrong with it.
 - Director remembers. Tell it to remember something and it holds in every later conversation. When you correct it, it may suggest a rule, which counts only once you agree. Swipe left in Director to see its rules, why each is there and how it changed, to edit or undo any of them, and to see how many of its drafts you sent as first written.
+- Director repeats jobs for you. Say "check my running chats every 30 minutes and tell me if any need steering", or name a time of day, a folder or a web page. Your phone rings only when there is something to tell, with the reason and what Director would say. A look at which nothing has changed asks no model and costs nothing. **Jobs** in Director lists them, with what each found and cost, and pauses or removes one with a tap.
 - One chat list for all your computers, in the Android app. Chats on another computer you have paired stand among the rest with that computer's name: what their agents are doing, what they ask, and new replies. Tap one and it opens as fast as a chat on this computer: the app keeps every computer ready instead of starting again to switch. The switcher over the list now chooses whose chats it holds, **All computers** or one, and a new chat has its own choice of computer beside the project. Pinned chats and how Pulse looks are the same on all of them. A computer that is off is named over the list. Needs the new Android app, and Pulse updated on each computer.
 - `omp-pulse setup` does the whole job on your computer. It asks once, then starts Pulse in the background, gives it a private HTTPS address through Tailscale and prints a QR code your phone can use. If Tailscale is missing, signed out or has HTTPS turned off, setup says which and what to do. Run it again at any time: it only does what is still missing. `--yes`, `--no-service` and `--no-tailscale` skip the question or a step.
 - Pairing a phone ends with an offer to turn on notifications.
@@ -65,9 +66,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Usage opens as you tap the context ring, with the cost and the context it already knows. It used to wait until an agent had started, up to 15 seconds, and only then asked for your plan limits. The limits and the counts now fill in side by side, and nothing moves when they do.
 - Opening a chat to look at it no longer starts an agent for it. It did, every time, only to learn which words such as "ultrathink" have a colour, and each took about 500 MB of memory and one of the six places. Now an agent starts when you tap the message box, and what a chat shows of its project's commands is there at once.
 - Text you are reading no longer jumps when older messages load above it, not even when you have flung all the way to the top. The phone now holds the text in place itself, instead of the app putting it back afterwards.
 - Steps you are looking at no longer fold away when older messages load above them.
+- While you follow a live reply, the text stays where it is when a thought folds away. It used to drop and creep back up; now the next words fill the room.
+- Pictures you have already seen are there at once when you open a chat again or come back to the app. They used to show “Loading image…” each time.
 - With reduced motion on, a chat keeps following a reply to its end. When a step finished it often stopped, and the answer came in below the screen.
 - In the browser, Pulse no longer says that your saved prompt was kept when there is none.
 - A line such as “12 earlier steps” no longer disappears while you look at it in a long chat, taking the text under it along.

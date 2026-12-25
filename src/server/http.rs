@@ -86,6 +86,7 @@ use status::*;
 use telemetry::*;
 
 pub use bootstrap::spawn_admin_warmup;
+pub use director::start_director_jobs;
 pub use export::spawn_export_sweeper;
 #[cfg(unix)]
 pub use prompt::Unfinished;
@@ -781,6 +782,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route(
             "/director/drafts",
             get(director::get_drafts).post(director::add_draft),
+        )
+        .route(
+            "/director/jobs",
+            get(director::get_jobs).post(director::change_job),
         )
         .route(
             "/prompt",

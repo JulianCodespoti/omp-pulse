@@ -1495,10 +1495,41 @@ chat's own file when somebody asks: the next request there is the draft, the
 draft with changes, or something else. So a draft pasted on the computer counts
 the same as one sent with the button, and nothing runs in between.
 
-On the phone, `SessionPager` gives Director's drawer its own pages
-(`DirectorPages`: Rules, History, Drafts), and `DraftCard` and `MemoryCard`
-stand in for the plain action card. Both cards show the current state from the
-daemon, not what the tool said when it ran.
+On the phone, `SessionPager` gives Director's drawer its own pages (`JobsPage`,
+and `DirectorPages`: Rules, History, Drafts), and `DraftCard`, `MemoryCard` and
+`JobCard` stand in for the plain action card. All three show the current state
+from the daemon, not what the tool said when it ran.
+
+### What Director repeats
+
+A job is a schedule, something to watch and a task (`src/server/director_jobs.rs`).
+All of them are one file, `<state_dir>/director/jobs.json`, rewritten whole. The
+runner (`src/server/http/director/jobs.rs`) is one task that asks every 30 seconds
+or less whether something is due, so a computer that slept is caught up with at
+once, and sleeps for an hour at a time when there is no job.
+
+1. **The look** (`director_jobs/look.rs`) asks no model. Every chat, file or page
+   that the job watches gets a mark, and only a mark that differs from the last
+   look starts a run. For chats, those at work, waiting, or active since then
+   count. A chat that works on without a sign of life for 30 minutes gets a new
+   mark once.
+2. **The run** is a new session under `<sessions_root>/.pulse-jobs/`, not a turn in
+   Director's conversation, which grows for weeks and would have to be read again
+   each time. The extension sees from the path that it is in a run: it uses a short
+   prompt of its own in place of omp's, and only tools that read, unless the job
+   `acts`. The first message has what is new, so "nothing to tell" takes one
+   answer. Nobody is told that a run began or ended. Its file is deleted after a
+   week.
+3. **The report** (`pulse_report`) waits in `jobs.json` until Director is between
+   turns, and is then written into its conversation by its own omp, the only one
+   allowed to (`/pulse-job-report`). The phone is told as for a finished turn of
+   Director, so **Reply** on the notification answers it. A message in it is a
+   draft like any other.
+
+What a failed run was to look at counts as unseen, so the next one gets it again.
+A run that the daemon finds under way when it starts is waited for, or counted as
+failed if its agent is gone. Like a rule, a job needs a quotation from one of the
+last two messages when Director makes, changes or stops it.
 
 ## Composer controls and intake
 

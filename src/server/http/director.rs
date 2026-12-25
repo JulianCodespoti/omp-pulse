@@ -1,8 +1,11 @@
 //! Persistent Director conversation endpoints: session lookup/bootstrap,
 //! reset, and compact fleet overview across all coding chats. What it learns
-//! is in `director/knowledge.rs`.
+//! is in `director/knowledge.rs`, and what it repeats in `director/jobs.rs`.
 
+mod jobs;
 mod knowledge;
+pub use jobs::start as start_director_jobs;
+pub(super) use jobs::{change as change_job, list as get_jobs};
 pub(super) use knowledge::{add_draft, change_memory, get_drafts, get_memory, story};
 
 use super::{AppState, ok};
@@ -72,36 +75,64 @@ struct FleetOverview {
     chats: Vec<Value>,
 }
 
-async fn load_fleet(state: &Arc<AppState>, include_chats: bool) -> FleetOverview {
-    let awaiting = awaiting_set(state);
+/// The listing of the most recent chats and of every one at work.
+async fn recent_chats(state: &Arc<AppState>, limit: usize) -> Option<Value> {
     let request = index::ListingRequest {
         q: String::new(),
         project: None,
-        limit: FLEET_LIMIT,
+        limit,
         cursor: None,
         pinned: Vec::new(),
         include_live: true,
     };
-    let body = match index::listing(state, request, None).await {
-        Ok(index::Listing::Payload { body, .. }) => body,
-        _ => {
-            return FleetOverview {
-                total: 0,
-                running: 0,
-                awaiting: awaiting.len(),
-                chats: Vec::new(),
-            };
-        }
+    match index::listing(state, request, None).await {
+        Ok(index::Listing::Payload { body, .. }) => serde_json::from_slice(&body).ok(),
+        _ => None,
+    }
+}
+
+async fn load_fleet(state: &Arc<AppState>, include_chats: bool) -> FleetOverview {
+    let awaiting = awaiting_set(state);
+    let listing = recent_chats(state, FLEET_LIMIT).await.unwrap_or_default();
+    summarize_fleet(&listing, &awaiting, include_chats)
+}
+
+/// The rows of a listing that are not Director's own, each with its path.
+fn coding_chats(listing: &Value) -> impl Iterator<Item = (&str, &Value)> {
+    let rows = listing.get("sessions").and_then(Value::as_array);
+    rows.into_iter().flatten().filter_map(|row| {
+        let path = row.get("path").and_then(Value::as_str)?;
+        (!jsonl::is_director_session(Path::new(path))).then_some((path, row))
+    })
+}
+
+fn is_running(row: &Value) -> bool {
+    row.get("running").and_then(Value::as_bool) == Some(true)
+        || row.pointer("/sessionState/turn").and_then(Value::as_str) == Some("running")
+}
+
+/// What a chat is called, and the folder it is in.
+fn title_and_project(row: &Value) -> (String, String) {
+    let cwd = row.get("cwd").and_then(Value::as_str).unwrap_or_default();
+    let project = project_basename(cwd);
+    let title = row.get("title").or_else(|| row.get("name"));
+    let title = title.and_then(Value::as_str).map(str::trim);
+    let title = match title.filter(|title| !title.is_empty()) {
+        Some(title) => title.to_owned(),
+        None if project.is_empty() => "Untitled chat".to_owned(),
+        None => project.clone(),
     };
-    let Ok(parsed) = serde_json::from_slice::<Value>(&body) else {
-        return FleetOverview {
-            total: 0,
-            running: 0,
-            awaiting: awaiting.len(),
-            chats: Vec::new(),
-        };
-    };
-    summarize_fleet(&parsed, &awaiting, include_chats)
+    (title, project)
+}
+
+/// When the chat last had a message. The listing sends milliseconds as a JSON
+/// float, which `as_u64` refuses: every chat reached the Director as last active
+/// in 1970.
+fn active_at(row: &Value) -> u64 {
+    row.get("activeAt")
+        .or_else(|| row.get("mtime"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0) as u64
 }
 
 fn summarize_fleet(
@@ -109,24 +140,12 @@ fn summarize_fleet(
     awaiting: &HashSet<String>,
     include_chats: bool,
 ) -> FleetOverview {
-    let rows = parsed
-        .get("sessions")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
     let mut total = 0;
     let mut running_count = 0usize;
     let mut chats = Vec::new();
 
-    for row in rows {
-        let Some(path) = row.get("path").and_then(Value::as_str) else {
-            continue;
-        };
-        if jsonl::is_director_session(Path::new(path)) {
-            continue;
-        }
-        let is_running = row.get("running").and_then(Value::as_bool) == Some(true)
-            || row.pointer("/sessionState/turn").and_then(Value::as_str) == Some("running");
+    for (path, row) in coding_chats(parsed) {
+        let is_running = is_running(row);
         let is_awaiting = awaiting.contains(path);
         if is_running {
             running_count += 1;
@@ -135,25 +154,7 @@ fn summarize_fleet(
         if !include_chats {
             continue;
         }
-        let cwd = row
-            .get("cwd")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        let project = project_basename(&cwd);
-        let raw_title = row
-            .get("title")
-            .or_else(|| row.get("name"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let title = raw_title.map(str::to_owned).unwrap_or_else(|| {
-            if project.is_empty() {
-                "Untitled chat".to_string()
-            } else {
-                project.clone()
-            }
-        });
+        let (title, project) = title_and_project(row);
         let owner = row
             .pointer("/sessionState/owner/kind")
             .and_then(Value::as_str)
@@ -169,13 +170,6 @@ fn summarize_fleet(
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
-        // The listing sends milliseconds as a JSON float, which `as_u64`
-        // refuses: every chat reached the Director as last active in 1970.
-        let active_at = row
-            .get("activeAt")
-            .or_else(|| row.get("mtime"))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0) as u64;
         let snippet = row
             .get("snippet")
             .and_then(|v| v.as_str().or_else(|| v.get("text").and_then(Value::as_str)))
@@ -186,12 +180,12 @@ fn summarize_fleet(
             "path": path,
             "title": title,
             "project": project,
-            "cwd": cwd,
+            "cwd": row.get("cwd").and_then(Value::as_str).unwrap_or_default(),
             "running": is_running,
             "awaiting": is_awaiting,
             "owner": owner,
             "model": model,
-            "activeAt": active_at,
+            "activeAt": active_at(row),
             "snippet": snippet,
         }));
     }
@@ -342,6 +336,9 @@ mod tests {
         let header = "{\"type\":\"session\",\"id\":\"s1\",\"cwd\":\"/tmp\"}\n";
         std::fs::write(&regular_file, header).unwrap();
         std::fs::write(&director_file, header).unwrap();
+        let runs = jsonl::job_runs_dir(&root);
+        std::fs::create_dir_all(&runs).unwrap();
+        std::fs::write(runs.join("run.jsonl"), header).unwrap();
 
         assert!(jsonl::is_director_session(&director_file));
         assert!(!jsonl::is_director_session(&regular_file));

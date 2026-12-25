@@ -39,6 +39,33 @@ export function FateMark({ fate }: { fate: Exclude<DraftFate, "waiting"> }): JSX
  * goes. A correction needs no button: it is the next thing said to Director.
  */
 export function DraftCard({ part, live }: { part: UiToolPart; live: boolean }): JSX.Element {
+  const args = (part.args ?? {}) as { message?: unknown; chatTitle?: unknown; rules?: unknown };
+  return (
+    <Draft
+      id={/as draft (d\d+) for/.exec(part.output ?? "")?.[1]}
+      path={/^path: (\S.*\.jsonl)$/m.exec(part.output ?? "")?.[1]}
+      text={typeof args.message === "string" ? args.message : ""}
+      title={typeof args.chatTitle === "string" ? args.chatTitle : ""}
+      rules={Array.isArray(args.rules) ? args.rules : []}
+      failed={part.state === "error"}
+      pending={live && !part.output}
+    />
+  );
+}
+
+/** The draft itself: `id` in the ledger, for the chat at `path`. */
+export function Draft({ id, path, text: written, title: called, rules, failed = false, pending = false, named = true }: {
+  id?: string;
+  path?: string;
+  text: string;
+  title: string;
+  rules: readonly unknown[];
+  failed?: boolean;
+  /** It is still being written. */
+  pending?: boolean;
+  /** Say which chat it is for. */
+  named?: boolean;
+}): JSX.Element {
   const director = useDirector();
   const drafts = useDirectorDrafts();
   const memory = useDirectorMemory();
@@ -47,16 +74,12 @@ export function DraftCard({ part, live }: { part: UiToolPart; live: boolean }): 
   const sending = useRef(false);
   const [whole, setWhole] = useState(false);
 
-  const args = (part.args ?? {}) as { message?: unknown; chatTitle?: unknown; rules?: unknown };
-  const id = /as draft (d\d+) for/.exec(part.output ?? "")?.[1];
-  const path = /^path: (\S.*\.jsonl)$/m.exec(part.output ?? "")?.[1];
   const known = drafts.data?.drafts.find((draft) => draft.id === id);
-  const text = known?.text ?? (typeof args.message === "string" ? args.message : "");
-  const title = known?.title || (typeof args.chatTitle === "string" ? args.chatTitle : "") || "chat";
+  const text = known?.text ?? written;
+  const title = known?.title || called || "chat";
   const fate = known?.outcome?.fate ?? "waiting";
-  const failed = part.state === "error";
   const ready = Boolean(path) && fate === "waiting" && state !== "sent" && !failed;
-  const followed = (Array.isArray(args.rules) ? args.rules : [])
+  const followed = rules
     .map((rule) => memory.data?.rules.find((known) => known.id === rule && known.state === "active"))
     .filter((rule) => rule !== undefined);
 
@@ -124,7 +147,7 @@ export function DraftCard({ part, live }: { part: UiToolPart; live: boolean }): 
       <footer className="flex min-h-8 min-w-0 items-center gap-3 pl-4 text-[13px] text-tertiary">
         {failed ? (
           <p role="status" className="min-w-0 flex-1 text-danger">Couldn’t show</p>
-        ) : (
+        ) : named ? (
           <button
             type="button"
             data-testid="director-draft-open"
@@ -135,7 +158,7 @@ export function DraftCard({ part, live }: { part: UiToolPart; live: boolean }): 
           >
             {title}
           </button>
-        )}
+        ) : null}
         {followed.length > 0 && !gone ? (
           <button
             type="button"
@@ -167,7 +190,7 @@ export function DraftCard({ part, live }: { part: UiToolPart; live: boolean }): 
               {state === "sending" ? <Spinner size={14} label={null} /> : <ArrowUpIcon aria-hidden className="size-4" strokeWidth={2.25} />}
             </button>
           </span>
-        ) : live && !part.output ? <Spinner size={14} label={null} className="ml-auto" /> : null}
+        ) : pending ? <Spinner size={14} label={null} className="ml-auto" /> : null}
       </footer>
     </section>
   );

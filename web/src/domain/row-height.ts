@@ -1,5 +1,5 @@
 /** How tall a message is likely to be, before the browser has laid it out. */
-import type { UiMessage } from "./messages";
+import { JOB_REPORT, type UiMessage } from "./messages";
 
 /** Replies longer than this, all but the newest, are folded to their first lines. */
 export const REPLY_COLLAPSE = 1500;
@@ -57,6 +57,8 @@ export interface RowShape {
 export function rowHeight(message: UiMessage, { hideWork, preview, width }: RowShape): number {
   const { role, text, parts, customType } = message;
   if (role === "user") return Math.min(USER_MOST_PX, Math.round(textHeight(text, width * 0.85 - 32) + 20));
+  // What a job of Director's found is shown whole, a little taller than its words for the buttons.
+  if (customType === JOB_REPORT) return Math.round(textHeight(text, width) + 2 * LINE_PX);
   if (customType !== undefined) return FOLDED_PX;
   let height = preview && text.length > REPLY_COLLAPSE ? PREVIEW_PX : textHeight(text, width);
   let working = false;

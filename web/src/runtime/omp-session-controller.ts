@@ -11,6 +11,7 @@ import { clearPromptHistory } from "../app/composer/prompt-history-store";
 import { clearAllDrafts } from "../app/composer/use-draft";
 import { restoreWithdrawnDraft } from "../app/composer/withdrawn-draft";
 import { forgetImageSizes } from "../app/parts/image-sizes";
+import { forgetPictures } from "../app/parts/kept-pictures";
 import { forgetPinsAndSeen } from "../app/session-format";
 import type { CommandReceipt } from "./api-types";
 import { clearAttachmentDrafts } from "./attachment-draft";
@@ -293,6 +294,7 @@ export class OmpSessionController {
     // What names a chat, a folder or a file of that computer, wherever it is kept.
     forgetPinsAndSeen();
     forgetImageSizes();
+    forgetPictures();
     forgetMadeFiles();
     stopWatching();
     for (const key of [DIRP_LAST_KEY, DIRP_HOME_KEY]) writeBrowserPreference(key, null);

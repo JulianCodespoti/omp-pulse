@@ -22,7 +22,7 @@ import { ContextRow } from "@/app/ui/ContextRing";
 import { humanizeDaemonError } from "@/app/ui/OwnedBySession";
 import { errorRecoveryAction } from "@/app/ui/error-recovery";
 import { ProviderLogo } from "@/app/ui/ProviderLogo";
-import { Row, RowGroup } from "@/app/ui/Row";
+import { Row, RowGroup, RowSkeleton } from "@/app/ui/Row";
 import { SheetError } from "@/app/ui/Sheet";
 import type { FormatResult, FormattedSection } from "./format-result";
 import { providerLabel } from "@/app/sessions/ModelPicker";
@@ -42,6 +42,8 @@ const COUNT_ICON: Record<string, LucideIcon> = {
   "Cache write": DatabaseZapIcon,
   "Total tokens": SigmaIcon,
 };
+
+const COUNTED = "Since the last compaction or branch";
 
 /** One limit as a labelled meter: what it is, how full, and when it starts again. */
 function LimitMeter({ provider, limit, now }: { provider: string; limit: PlanLimit; now: number }): JSX.Element {
@@ -70,6 +72,17 @@ function LimitMeter({ provider, limit, now }: { provider: string; limit: PlanLim
 function savedResetsText({ count, expiresAt }: NonNullable<Plan["savedResets"]>, now: number): string {
   const left = expiresAt ? timeLeft(Date.parse(expiresAt), now) : null;
   return `${count} saved ${count === 1 ? "reset" : "resets"}${left ? `, ${count === 1 ? "expires" : "the first expires"} in ${left}` : ""}. Use ${count === 1 ? "it" : "one"} with /usage reset in omp.`;
+}
+
+/** The counts while the chat's agent is asked for them, as large as they will be: a sheet that grew then would move what is being read. */
+function CountsSkeleton(): JSX.Element {
+  return (
+    <div className="space-y-6" data-testid="usage-details-loading">
+      <div role="status" className="sr-only">Counting messages and tokens…</div>
+      <RowGroup title="Messages">{Array.from({ length: 5 }, (_, i) => <RowSkeleton key={i} leading />)}</RowGroup>
+      <RowGroup title="Tokens" footer={COUNTED}>{Array.from({ length: 6 }, (_, i) => <RowSkeleton key={i} leading />)}</RowGroup>
+    </div>
+  );
 }
 
 /** The shape of two meters while omp is asked for the limits. */
@@ -142,11 +155,13 @@ function Limits({ limits, onRetry }: { limits: PlanLimitsState; onRetry?: () => 
 export function UsagePanel({
   formatted,
   limits,
+  counts,
   provenance,
   onRetryLimits,
 }: {
   formatted: FormatResult;
   limits?: PlanLimitsState;
+  counts?: "loading" | { error: string };
   provenance?: "live" | "derived";
   onRetryLimits?: () => void;
 }): JSX.Element {
@@ -157,7 +172,7 @@ export function UsagePanel({
   const footer =
     provenance === "derived"
       ? "Only the messages loaded on this device"
-      : "Since the last compaction or branch";
+      : COUNTED;
 
   return (
     <div className="space-y-6">
@@ -195,6 +210,9 @@ export function UsagePanel({
 
       {limits ? <Limits limits={limits} onRetry={onRetryLimits} /> : null}
 
+      {counts === "loading" ? <CountsSkeleton /> : counts ? (
+        <div data-testid="usage-details-error"><SheetError message={counts.error} /></div>
+      ) : null}
       {groups.length > 0 ? (
         <div className="space-y-6" data-testid="usage-details">
           {groups.map((group, index) => (

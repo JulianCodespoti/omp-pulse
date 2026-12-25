@@ -89,8 +89,10 @@ function write(sessionsRoot, slug, title, cwd, entries, ageMinutes) {
   return file;
 }
 
-/** Director's conversation, which no listing names: where `seedExtras` writes it. */
-export const directorFile = (sessionsRoot) => `${sessionsRoot}/.pulse-director/2026-09-01T00-00-00-000Z_019ff500-0000-7000-0000-000000118793.jsonl`;
+/** Director's conversations, which no listing names: where `seedExtras` writes them. */
+const directorAt = (id) => (sessionsRoot) => `${sessionsRoot}/.pulse-director/2026-09-01T00-00-00-000Z_${id}.jsonl`;
+export const directorFile = directorAt("019ff500-0000-7000-0000-000000118793");
+export const directorJobsFile = directorAt("019ff500-0000-7000-0000-000000118798");
 
 const user = (text, mins = 2) => ({ type: "message", timestamp: at(mins), message: { role: "user", content: [{ type: "text", text }] } });
 const assistant = (content, extra = {}, mins = 1) => ({ type: "message", timestamp: at(mins), message: { role: "assistant", content, ...extra } });
@@ -293,6 +295,18 @@ function seedDirector(sessionsRoot) {
     assistant([{ type: "text", text: "Shorter now. The last sentence is the goal you gave this chat at the start; it is what lets the agent decide the rest itself." }], { stopReason: "stop" }),
   ], 1);
   if (file !== directorFile(sessionsRoot)) throw new Error(`Director's fixture is at ${file}`);
+  const jobs = write(sessionsRoot, ".pulse-director", "Director jobs", `${SANDBOX}/empty`, [
+    user("Check my running chats every 30 minutes and tell me if any need steering", 0),
+    ...tool("dir-job", "pulse_job", { action: "create", title: "Check running chats", every: 30, watch: "chats" }, "j1 active\nCheck running chats\nEvery 30 min"),
+    assistant([{ type: "text", text: "You’ll only hear from it when one needs you." }], { stopReason: "stop" }),
+    { type: "custom_message", timestamp: at(0), customType: "pulse-job-report", display: true,
+      content: "Your job \"Check running chats\" (j1) found something.",
+      details: { job: "j1", title: "Check running chats", at: CLOCK, report: { chats: [{
+        path: target, title: "Fix double retries", why: "It found the cause an hour ago and is waiting for your go-ahead.",
+        message: "Go ahead and fix it, then ship it to test. I want no customer to ever be charged twice again.", draft: "d2", rules: ["r1"],
+      }] } } },
+  ], 1);
+  if (jobs !== directorJobsFile(sessionsRoot)) throw new Error(`Director's fixture with jobs is at ${jobs}`);
 }
 
 async function listing(base, token) {

@@ -7,6 +7,7 @@ import {
   MessageSquarePlusIcon,
   MessageSquareReplyIcon,
   MonitorIcon,
+  RepeatIcon,
   SearchIcon,
   SendIcon,
   SquareIcon,
@@ -22,6 +23,7 @@ import { cn } from "@/lib/utils";
 import { haptic } from "@/platform/haptic";
 import { useDirector } from "./DirectorScope";
 import { DraftCard } from "./DraftCard";
+import { JobCard } from "./DirectorJobs";
 import { MemoryCard } from "./MemoryCard";
 
 export type UiToolPart = Extract<UiPart, { kind: "tool" }>;
@@ -197,6 +199,16 @@ function describeDirectorTool(part: UiToolPart): ActionMeta {
         preview: asString(args.command),
         delivery: null,
       };
+    case "pulse_job":
+      return {
+        Icon: RepeatIcon,
+        runningLabel: "Jobs",
+        doneLabel: "Jobs",
+        targetTitle: "",
+        sessionPath: null,
+        preview: "",
+        delivery: null,
+      };
     case "pulse_open_on_computer":
       return {
         Icon: MonitorIcon,
@@ -221,8 +233,8 @@ function describeDirectorTool(part: UiToolPart): ActionMeta {
 }
 
 /**
- * What Director did across the chats, in its own transcript. A draft and a rule
- * have their own form; everything else is one quiet line, as a step of an
+ * What Director did across the chats, in its own transcript. A draft, a rule and a
+ * job have their own form; everything else is one quiet line, as a step of an
  * agent's work is, that opens the chat it was about.
  */
 export const DotActionCard = memo(function DotActionCard({
@@ -234,6 +246,7 @@ export const DotActionCard = memo(function DotActionCard({
 }): JSX.Element {
   if (part.name === "pulse_draft_message") return <DraftCard part={part} live={live} />;
   if (part.name === "pulse_remember" || part.name === "pulse_forget") return <MemoryCard part={part} live={live} />;
+  if (part.name === "pulse_job" && asRecord(part.args).action !== "list") return <JobCard part={part} live={live} />;
   return <ActivityCard part={part} live={live} />;
 });
 

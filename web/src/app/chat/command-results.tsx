@@ -97,22 +97,28 @@ export function useCommandResults({ controller, sessionPath, captureVisit, agent
       showErrorToast(e);
     }
   }, [controller, sessionPath, agentWorking, sendMode, canQueue, runPrintingCommand]);
-  // /usage: the session's own figures open instantly; the plan limits, which
-  // belong to the accounts and not to this chat, fill in under them.
-  const showUsageResult = useCallback(async (result: CommandResult): Promise<void> => {
-    if (!sessionPath) return;
-    // The pending result owns this request. Closing or replacing the sheet must
-    // prevent an older quota response from patching a newer Usage visit.
-    const pending: CommandResult = { ...result, limits: "loading" };
-    setCommandResult(pending);
-    const patch = (limits: NonNullable<CommandResult["limits"]>): void =>
-      setCommandResult((previous) => (previous === pending ? { ...previous, limits } : previous));
-    try {
-      patch({ plans: await new DaemonApi(readPairingToken() ?? "").planLimits() });
-    } catch (e) {
-      patch({ error: humanizeDaemonError(e), recoveryError: e });
-    }
-  }, [sessionPath]);
+  // Closing or replacing the sheet must prevent an older answer from patching a newer Usage visit.
+  const patch = useCallback((asked: object | undefined, more: Partial<CommandResult>): void =>
+    setCommandResult((previous) => (previous && previous.asked === asked ? { ...previous, ...more } : previous)), []);
+  const askLimits = useCallback((asked: object | undefined): void => {
+    patch(asked, { limits: "loading" });
+    new DaemonApi(readPairingToken() ?? "").planLimits().then(
+      (plans) => patch(asked, { limits: { plans } }),
+      (e: unknown) => patch(asked, { limits: { error: humanizeDaemonError(e), recoveryError: e } }),
+    );
+  }, [patch]);
+  // /usage opens at the tap, with the cost and the context that the phone knows. It used to wait for the counts, which only an
+  // agent can say: 12 s for one tap in four, while the agent started. They and the plan limits, which belong to the accounts and
+  // not to this chat, fill in under it.
+  const showUsage = useCallback((known: unknown, counts: () => Promise<Pick<CommandResult, "data" | "provenance">>): void => {
+    const asked = {};
+    setCommandResult({ command: "/usage", title: "Usage", ok: true, data: known, asked, counts: "loading" });
+    askLimits(asked);
+    counts().then(
+      (found) => patch(asked, { ...found, counts: undefined }),
+      (e: unknown) => patch(asked, { counts: { error: humanizeDaemonError(e) } }),
+    );
+  }, [askLimits, patch]);
   const sheet = (
     <LazyMount open={commandResult !== null} onClose={() => setCommandResult(null)}>
       <LazyCommandResultSheet
@@ -126,9 +132,9 @@ export function useCommandResults({ controller, sessionPath, captureVisit, agent
           if (!v) setCommandResult(null);
         }}
         // Only Usage has provider limits to re-ask; its pending state replaces the failed one.
-        onRetryLimits={commandResult?.command === "/usage" ? () => void showUsageResult(commandResult) : undefined}
+        onRetryLimits={commandResult?.command === "/usage" ? () => askLimits(commandResult.asked) : undefined}
       />
     </LazyMount>
   );
-  return { shown: commandResult !== null, setCommandResult, failCommand, runPrintingCommand, runCommandText, showUsageResult, sheet };
+  return { shown: commandResult !== null, setCommandResult, failCommand, runPrintingCommand, runCommandText, showUsage, sheet };
 }

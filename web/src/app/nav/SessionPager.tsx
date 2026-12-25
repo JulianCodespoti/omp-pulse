@@ -1,4 +1,4 @@
-import { BookmarkIcon, BotIcon, FolderIcon, GitCompareArrowsIcon, HistoryIcon, ListChecksIcon, PencilLineIcon, PuzzleIcon, SquareTerminalIcon, XIcon } from "lucide-react";
+import { BookmarkIcon, BotIcon, FolderIcon, GitCompareArrowsIcon, HistoryIcon, ListChecksIcon, PencilLineIcon, PuzzleIcon, RepeatIcon, SquareTerminalIcon, XIcon } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, Suspense } from "react";
 import type { ComponentType, CSSProperties, JSX, KeyboardEvent, ReactNode, RefObject } from "react";
 import type { LucideIcon } from "lucide-react";
@@ -9,6 +9,7 @@ import { haptic } from "@/platform/haptic";
 
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
 import { useSessionTracking, type SessionTracking } from "../chat/session-tracking";
+import { useDirectorJobs } from "../director/jobs";
 import { useDirectorMemory } from "../director/knowledge";
 import { useWorkspacePlugins } from "../plugins/use-plugin-host";
 import { canSwipeIntoWorkspace, openWorkspace, selectSessionTab, useWorkspaceTab, type WorkspaceTab } from "./panels";
@@ -50,11 +51,12 @@ const PLUGINS_PAGE: Page = {
   Content: lazy(() => import("../plugins/PluginsTab").then((m) => ({ default: m.PluginsTab }))),
 };
 const WITH_PLUGINS: readonly Page[] = [...WORKSPACE, PLUGINS_PAGE];
-// Director has no project of its own: its drawer holds what it has learned.
+// Director has no project of its own: its drawer holds what it does by itself and what it has learned.
 const AddRule = lazy(() => import("../director/DirectorPages").then((m) => ({ default: m.AddRule })));
 const directorPage = (page: "RulesPage" | "HistoryPage" | "DraftsPage") =>
   lazy(() => import("../director/DirectorPages").then((m) => ({ default: m[page] })));
 const DIRECTOR: readonly Page[] = [
+  { value: "jobs", label: "Jobs", Icon: RepeatIcon, Content: lazy(() => import("../director/DirectorJobs").then((m) => ({ default: m.JobsPage }))) },
   { value: "rules", label: "Rules", Icon: BookmarkIcon, Content: directorPage("RulesPage") },
   { value: "history", label: "History", Icon: HistoryIcon, Content: directorPage("HistoryPage") },
   { value: "drafts", label: "Drafts", Icon: PencilLineIcon, Content: directorPage("DraftsPage") },
@@ -153,6 +155,7 @@ const Workspace = memo(function Workspace({ sessionPath, isDirector, screenRef, 
   const pages = isDirector ? DIRECTOR : workspacePlugins?.length ? WITH_PLUGINS : WORKSPACE;
   const first = pages[0].value;
   const suggested = useDirectorMemory(isDirector).data?.rules.filter((rule) => rule.state === "suggested").length ?? 0;
+  const jobs = useDirectorJobs(isDirector).data?.jobs.filter((job) => job.state === "active").length ?? 0;
   const pagesRef = useRef(pages);
   pagesRef.current = pages;
   const open = tab !== null;
@@ -373,7 +376,7 @@ const Workspace = memo(function Workspace({ sessionPath, isDirector, screenRef, 
       side="right"
       size={DRAWER_SIZE}
       keepMounted
-      label={isDirector ? "What Director knows" : "Workspace"}
+      label={isDirector ? "Director" : "Workspace"}
       testId="workspace-drawer"
       open={open}
       onOpenChange={(next) => (next ? openWorkspace(first) : selectSessionTab("chat"))}
@@ -424,7 +427,7 @@ const Workspace = memo(function Workspace({ sessionPath, isDirector, screenRef, 
           </section>
         ))}
       </div>
-      <WorkspaceTabs pages={pages} value={shown} tracking={tracking} suggested={suggested} listRef={tabsRef} pillRef={pillRef} />
+      <WorkspaceTabs pages={pages} value={shown} tracking={tracking} suggested={suggested} jobs={jobs} listRef={tabsRef} pillRef={pillRef} />
       </div>
     </SidePanel>
   );
@@ -432,7 +435,10 @@ const Workspace = memo(function Workspace({ sessionPath, isDirector, screenRef, 
 
 type Badge = { text: string; tone: "neutral" | "running" | "warning"; words: string } | null;
 
-function badgeFor(tab: WorkspaceTab, tracking: SessionTracking, suggested: number): Badge {
+function badgeFor(tab: WorkspaceTab, tracking: SessionTracking, suggested: number, jobs: number): Badge {
+  if (tab === "jobs" && jobs > 0) {
+    return { text: String(jobs), tone: "neutral", words: `${jobs} on` };
+  }
   if (tab === "rules" && suggested > 0) {
     return { text: String(suggested), tone: "warning", words: `${suggested} ${suggested === 1 ? "suggestion" : "suggestions"}` };
   }
@@ -471,6 +477,7 @@ function WorkspaceTabs({
   value,
   tracking,
   suggested,
+  jobs,
   listRef,
   pillRef,
 }: {
@@ -479,6 +486,8 @@ function WorkspaceTabs({
   tracking: SessionTracking;
   /** Rules Director suggests and nobody has answered. */
   suggested: number;
+  /** Jobs of Director's that are not paused. */
+  jobs: number;
   listRef: RefObject<HTMLDivElement | null>;
   pillRef: RefObject<HTMLSpanElement | null>;
 }): JSX.Element {
@@ -523,7 +532,7 @@ function WorkspaceTabs({
       </span>
       {pages.map((t) => {
         const selected = t.value === value;
-        const badge = badgeFor(t.value, tracking, suggested);
+        const badge = badgeFor(t.value, tracking, suggested, jobs);
         return (
           <button
             key={t.value}

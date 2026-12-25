@@ -15,8 +15,8 @@ import {DaemonApi} from ${JSON.stringify(resolve(root, 'web/src/runtime/rpc-clie
 const store = createOmpStore();
 store.setState({sessionPath:'/synthetic/usage', connection:'open'});
 const calls = [], stats = [];
-let owned = false;
-DaemonApi.prototype.rpc = async (...args) => {stats.push(args); if (owned && args[1] === "get_session_stats") throw Object.assign(new Error("Synthetic ownership"),{code:"session_owned_by_terminal"}); return {totalTokens:123};};
+let owned = false, counting;
+DaemonApi.prototype.rpc = async (...args) => {stats.push(args); if (args[1] === "get_session_stats") await counting; if (owned && args[1] === "get_session_stats") throw Object.assign(new Error("Synthetic ownership"),{code:"session_owned_by_terminal"}); return {totalTokens:123};};
 DaemonApi.prototype.runCommand = (...args) => new Promise((resolve,reject) => calls.push({args,resolve,reject}));
 DaemonApi.prototype.planLimits = () => new Promise((resolve,reject) => calls.push({args:['plan limits'],resolve,reject}));
 // The track strip reads the working tree; this chat is not in a repository.
@@ -26,7 +26,7 @@ const emptyInbox={phase:'ready',daemonId:null,items:[],pending:new Map(),canMuta
 const controller = {noteUserActivity(){},notificationInbox:{subscribe:()=>()=>{},getSnapshot:()=>emptyInbox,view:()=>({visible:[],unread:0}),start(){},stop(){},invalidate(){},noteTap(){}},getReceiptScope:()=>"", getStore:()=>store, loadCommands:async()=>[{name:'usage',source:'builtin'},{name:'context',source:'builtin'}],
 setAtBottom(){},setViewportMetrics(){}, loadSessions:async()=>{}, peekSessionState:async()=>({}), prewarm(){}};
 // The palette is App's (it runs the chat's commands through the slash source).
-window.fixture = {act,calls,stats,store,setOwned:()=>{owned=true},mount(){const r=createRoot(document.getElementById('root'));r.render(h('div',null,h(ChatScreen,{controller,onBack(){}}),h(GlobalPalette,{store,inChat:true,onOpenSession(){}})));return r;}};
+window.fixture = {act,calls,stats,store,setOwned:()=>{owned=true},setCounting:(until)=>{counting=until},mount(){const r=createRoot(document.getElementById('root'));r.render(h('div',null,h(ChatScreen,{controller,onBack(){}}),h(GlobalPalette,{store,inChat:true,onOpenSession(){}})));return r;}};
 `, [{name:'test-import-meta',options(options){return {...options,transform:{...options.transform,define:{...options.transform?.define,'import.meta':'{}'}}}}}]);
 
 async function fixture(t) {
@@ -62,6 +62,22 @@ test('the header gauge still shows the active context when stats only report tot
   assert.equal(meter?.getAttribute('aria-label'),'Context 34% used');
   assert.match(meter.textContent,/68K of 200K/);
   await f.limits(0,'');
+});
+
+test('Usage opens at the tap with what the phone knows, and the counts fill in when the agent has started',async t=>{
+  const f=await fixture(t);let started;f.w.fixture.setCounting(new Promise((resolve,reject)=>{started={resolve,reject}}));
+  await f.act(async()=>f.w.fixture.store.setState({sessionModel:{ctxPercent:34,contextWindow:200000}}));
+  await f.click('header [data-testid="composer-context"]');
+  const q=id=>f.w.document.querySelector(`[data-testid="${id}"]`);
+  assert.equal(q('usage-context')?.getAttribute('aria-label'),'Context 34% used');assert.ok(q('usage-details-loading'));
+  await f.limits(0,'Plan note');assert.ok(f.text().includes('Plan note'),'the limits do not wait for the counts');
+  await f.act(async()=>started.resolve());
+  assert.ok(!q('usage-details-loading'));assert.ok(f.text().includes('Plan note'),'the counts leave the limits alone');
+});
+test('counts that cannot be had say so and leave the rest of Usage',async t=>{
+  const f=await fixture(t);let started;f.w.fixture.setCounting(new Promise((resolve,reject)=>{started={resolve,reject}}));
+  await f.open();await f.limits(0,'Plan note');await f.act(async()=>started.reject(new Error('Synthetic refusal')));
+  assert.ok(f.w.document.querySelector('[data-testid="usage-details-error"]'));assert.ok(f.text().includes('Plan note'));
 });
 
 test('old provider limits cannot replace a reopened Usage result',async t=>{

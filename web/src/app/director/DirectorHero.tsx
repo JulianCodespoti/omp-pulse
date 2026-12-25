@@ -1,5 +1,5 @@
 import type { JSX } from "react";
-import { ActivityIcon, BellDotIcon, MessageCircleQuestionIcon, NewspaperIcon, type LucideIcon } from "lucide-react";
+import { ActivityIcon, BellDotIcon, MessageCircleQuestionIcon, NewspaperIcon, RepeatIcon, type LucideIcon } from "lucide-react";
 
 import { haptic } from "@/platform/haptic";
 import { SuggestionPill } from "../chat/EmptyChatHero";
@@ -11,11 +11,12 @@ const DIRECTOR_SUGGESTIONS: readonly { text: string; Icon: LucideIcon }[] = [
   { text: "What's running?", Icon: ActivityIcon },
   { text: "Catch me up", Icon: NewspaperIcon },
   { text: "What should I say next?", Icon: MessageCircleQuestionIcon },
+  { text: "Check my chats every 30 min", Icon: RepeatIcon },
 ];
 
 /**
  * Empty state for the persistent Director conversation: glowing Dot orb,
- * its name, and four starting points.
+ * its name, and a few starting points.
  */
 export function DirectorHero({
   onPick,

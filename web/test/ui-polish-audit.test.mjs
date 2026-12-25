@@ -311,6 +311,17 @@ test('6 & 8. DraftModelPicker closes on model tap, ModelChip keeps thinking effo
   assert.equal(folded.workHidden.size, 1, 'prose message hides its pre-prose thinking once merged into the leading group');
 });
 
+test('what a job of Director finds hours later is no part of the turn above it', (t) => {
+  const { f } = mount(t);
+  const at = (minutes) => new Date(1_700_000_000_000 + minutes * 60_000);
+  const text = (id, role, words, minutes, more = {}) => ({ id, role, text: words, parts: [{ kind: 'text', text: words }], createdAt: at(minutes), ...more });
+  const turn = [text('u1', 'user', 'Check my chats', 0), text('a1', 'assistant', 'Done.', 1)];
+  const report = text('j1', 'assistant', 'Retries waits for you.', 200, { customType: 'pulse-job-report' });
+  const footers = (messages) => [...f.summarizeTurns(f.buildTimeline(messages)).values()].map(({ endedAt, reply }) => [endedAt, reply?.id]);
+  assert.deepEqual(footers([...turn, report]), [[at(1).getTime(), 'a1']]);
+  assert.deepEqual(footers([report]), [], 'nor a turn of its own');
+});
+
 test('5 & 9. Markdown table renders inside a bordered surface card with edge-fade-x defined in styles.css, and SessionRow stretches to full row height', async (t) => {
   const { w, f, reactRoot, act } = mount(t);
   await act(async () => {

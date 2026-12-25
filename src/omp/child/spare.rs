@@ -43,7 +43,7 @@ impl Spare {
             return !self.boot.is_finished();
         };
         child.alive.load(Ordering::SeqCst)
-            && child.helper == extension::version()
+            && child.helper == extension::version(false)
             // Signed in or out since: it would not know the models.
             && child.model_inputs_at_spawn == Some(model_inputs)
     }
