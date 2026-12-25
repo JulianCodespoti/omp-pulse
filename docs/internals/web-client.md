@@ -1491,6 +1491,17 @@ agent said last. Now one request with a note answers it.
   an agent that has reported already, and "Nothing has changed, stopping here" is
   then the end of its turn. The fold keeps the longest thing that a turn stopped
   with beside the last one.
+- **What an agent does not say is told as well.** The merges, releases and deploys
+  that it ran without an error (`src/sessions/jsonl/deeds.rs`), and what a person
+  answered on a form. Director used to say that a change was not live an hour after
+  it was, as its agent had only gone on with the next thing. An agent's own to-do
+  list is left out: it is ticked late or never, and was told as how far the work is.
+- **A cut leaves whole sentences**, and the note says what `[…]` means. The last
+  words of one remark behind the first of another read as one thing that nobody said.
+- **How a long turn went** is in what the agent said on the way. The fold keeps the
+  newest remarks, and of the older ones the longest, where the results are;
+  `pulse_read_chat` shows them (`way=true`). Without them Director searched raw steps
+  for it, one request after the other.
 - **Silence is measured without the time the computer slept**
   (`activity::asleep`). An agent that slept with it has not hung.
 - **What Director looked at is not kept for its next question** (`lean` in the
