@@ -98,7 +98,7 @@ test('a chat older than the loaded pages is found by the daemon search, once',as
  await f.act(async()=>rows[0].click());assert.deepEqual(Array.from(f.calls.open),['/synthetic/old.jsonl']);
 });
 test('inline menu shares the same row hierarchy and selected styling',async t=>{
- const f=await fixture(t,'inline');assert.equal(f.rows().length,2);assert.equal(f.rows()[0].getAttribute('aria-current'),'true');assert.ok(f.rows()[0].classList.contains('bg-surface-3'));
+ const f=await fixture(t,'inline');assert.equal(f.rows().length,2);assert.equal(f.rows()[0].getAttribute('aria-current'),'true');assert.ok(f.rows()[0].classList.contains('bg-foreground/10'));
  assert.equal(f.rows()[0].querySelector('[data-testid="command-description"]').closest('.line-clamp-2') === null, false);
 });
 test('inline selection still dispatches the exact command',async t=>{

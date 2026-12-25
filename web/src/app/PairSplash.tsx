@@ -1,5 +1,5 @@
 import { useEffect, useState, type JSX, type ReactNode } from "react";
-import { MonitorSmartphoneIcon } from "lucide-react";
+import { MonitorSmartphoneIcon, RotateCwIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -9,7 +9,9 @@ import { Spinner } from "@/components/ui/spinner";
 // real screen has no visual jump.
 export function PairHeader(): JSX.Element {
   return (
-    <MonitorSmartphoneIcon aria-hidden className="size-8 text-foreground" strokeWidth={1.5} />
+    <div className="grid size-12 place-items-center rounded-lg bg-card text-foreground" aria-hidden>
+      <MonitorSmartphoneIcon className="size-6" strokeWidth={1.75} />
+    </div>
   );
 }
 
@@ -65,7 +67,8 @@ export function PairSplash(): JSX.Element {
             </div>
           </header>
           {phase === "stalled" ? (
-            <Button variant="primary" className="w-full" onClick={() => window.location.reload()}>
+            <Button variant="primary" size="lg" className="w-full" onClick={() => window.location.reload()}>
+              <RotateCwIcon data-icon="inline-start" />
               Reload
             </Button>
           ) : (
@@ -115,8 +118,8 @@ export function NativeHandoff({
             </div>
           </header>
           {failed ? (
-            <Button variant="primary" className="w-full" onClick={onRetry} disabled={retrying}>
-              {retrying ? <Spinner data-icon="inline-start" label={null} /> : null}
+            <Button variant="primary" size="lg" className="w-full" onClick={onRetry} disabled={retrying}>
+              {retrying ? <Spinner data-icon="inline-start" label={null} /> : <RotateCwIcon data-icon="inline-start" />}
               {retrying ? "Trying again\u2026" : "Try again"}
             </Button>
           ) : (

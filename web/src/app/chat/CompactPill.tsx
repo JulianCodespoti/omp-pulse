@@ -1,7 +1,8 @@
-import { CheckIcon, XIcon } from "lucide-react";
+import { CheckIcon, CircleAlertIcon, FoldVerticalIcon, InfoIcon, XIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { JSX } from "react";
 
+import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 import { readPairingToken } from "../../platform/browser-storage";
@@ -215,7 +216,7 @@ export function CompactPill({
     const { before, after } = phase;
     body = (
       <div role="status" aria-live="polite" className={cn(shell, "px-1")} data-testid="compact-pill" data-state="done">
-        <CheckIcon aria-hidden className="size-4 shrink-0 text-tertiary" />
+        <CheckIcon aria-hidden className="size-4 shrink-0 text-success" />
         {after !== null ? <Gauge percent={after} /> : null}
         <span className="text-foreground">{phase.shake ? "Trimmed" : "Compacted"}</span>
         {before !== null && after !== null ? (
@@ -234,9 +235,12 @@ export function CompactPill({
         data-testid="compact-pill"
         data-state={phase.kind}
       >
+        {phase.kind === "refused"
+          ? <InfoIcon aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />
+          : <CircleAlertIcon aria-hidden className="size-4 shrink-0 text-danger" strokeWidth={1.75} />}
         <span className="min-w-0 truncate">{phase.kind === "refused" ? phase.text : "Couldn’t compact"}</span>
         {onDismissOutcome ? (
-          <IconAction Icon={XIcon} label="Dismiss" data-testid="compact-pill-dismiss" onClick={onDismissOutcome} />
+          <IconAction Icon={XIcon} label="Dismiss" className="ml-auto" data-testid="compact-pill-dismiss" onClick={onDismissOutcome} />
         ) : null}
       </div>
     );
@@ -251,8 +255,11 @@ export function CompactPill({
           aria-label={`Context ${Math.round(offer.percent)}% full. Choose compaction`}
           data-testid="compact-pill-run"
         >
-          <span className={tone}>Context {Math.round(offer.percent)}% full</span>
-          <span className="font-medium text-primary-text">Compact</span>
+          <span className="flex min-w-0 items-center gap-2">
+            <Gauge percent={offer.percent} />
+            <span className={cn("min-w-0 truncate", tone)}>Context {Math.round(offer.percent)}% full</span>
+          </span>
+          <span className={buttonVariants({ size: "sm" })}><FoldVerticalIcon aria-hidden strokeWidth={1.75} />Compact</span>
         </button>
         <IconAction Icon={XIcon} label="Not now" data-testid="compact-pill-dismiss" onClick={offer.dismiss} />
       </div>

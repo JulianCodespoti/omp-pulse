@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type JSX } from "react";
+import { BellIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -91,11 +92,11 @@ export function PairedNotifications({ onDone }: { onDone: () => void }): JSX.Ele
         {error ? <ErrorNotice message={error} /> : null}
       </header>
       <div className="mt-auto flex flex-col gap-3">
-        <Button variant="primary" className="w-full" disabled={busy} onClick={() => void accept()}>
-          {busy ? <Spinner data-icon="inline-start" label={null} /> : null}
+        <Button variant="primary" size="lg" className="w-full" disabled={busy} onClick={() => void accept()}>
+          {busy ? <Spinner data-icon="inline-start" label={null} /> : <BellIcon data-icon="inline-start" />}
           Turn on notifications
         </Button>
-        <Button variant="ghost" className="w-full" onClick={busy ? leave : decline}>
+        <Button variant="ghost" size="lg" className="w-full" onClick={busy ? leave : decline}>
           Not now
         </Button>
       </div>

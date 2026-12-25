@@ -39,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Every screen now follows one design, the one Director's screens set. Lists lie flat on the page, with the setting on the left and its value on the right. Labels replaced most explanations, icons replaced many worded buttons, and a sentence stays only where something cannot be undone, failed, or is shared. A chat is called a chat everywhere.
+- Every screen now follows one design, after the ChatGPT app. Settings, sheets and menus are rounded groups with an icon on every row, usage shows each provider with its logo, buttons and answers are pills, and the **+** menu starts with Camera, Photos and Files. Labels replaced most explanations; a sentence stays only where something cannot be undone, failed, or is shared.
 - Director's screens are quieter: icons instead of worded buttons, one line per step, and plain lists instead of boxes. Its replies are shorter too, and no longer explain what you can see.
 - Swipe sideways in an open picture for the next one of that reply, also those behind "+3". The viewer says where you are ("2 of 8"). The pictures an agent looked at are nearly twice as high in the chat, and a wide one shows whole.
 - The button beside the microphone is **Send** or **Stop**. While a reply runs and the message box is empty, it stops the reply. Once you type, it sends, and **Stop** moves above the box. After a message goes out it rests for a moment, so tapping twice does not stop the reply.

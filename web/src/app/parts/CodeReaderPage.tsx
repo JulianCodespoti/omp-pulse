@@ -1,11 +1,12 @@
 "use client";
 
-import { ChevronDownIcon, ChevronUpIcon, MessageSquareQuoteIcon, SearchIcon, WrapTextIcon, XIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronUpIcon, FileCodeIcon, MessageSquareQuoteIcon, SearchIcon, WrapTextIcon, XIcon } from "lucide-react";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 
 import { useBackLayer } from "@/app/back-layer";
 import { IconAction } from "@/app/ui/IconAction";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { getAppearance } from "@/platform/appearance";
 
@@ -461,16 +462,16 @@ export function CodeReaderPage({
       onClick={event => event.stopPropagation()}
       className="sf-page fixed inset-0 z-sheet flex flex-col bg-background text-foreground"
     >
-      <header className="flex min-h-14 shrink-0 items-center gap-2 bg-background pb-1.5 pl-4 pr-3 pt-[max(0.375rem,env(safe-area-inset-top))]">
+      <header className="flex min-h-14 shrink-0 items-center gap-3 bg-background px-4 pb-1.5 pt-[max(0.375rem,env(safe-area-inset-top))]">
         <div className="flex min-w-0 flex-1 flex-col">
           <span
             data-testid="code-reader-title"
-            className="truncate text-ui text-foreground"
+            className="truncate text-title font-semibold text-foreground"
             title={title}
           >
             {displayTitle}
           </span>
-          <span className="flex min-w-0 items-center gap-1.5 truncate text-meta text-tertiary tabular-nums">
+          <span className="flex min-w-0 items-center gap-1.5 truncate text-note text-tertiary tabular-nums">
             {diffTotals ? (
               <ChangeCounts added={diffTotals.added} removed={diffTotals.removed} />
             ) : null}
@@ -503,7 +504,9 @@ export function CodeReaderPage({
             />
           ) : null}
           <IconAction Icon={WrapTextIcon} label="Wrap lines" tone={wrap ? "accent" : "quiet"} aria-pressed={wrap} data-testid="code-reader-wrap" onClick={() => setWrap((prev) => !prev)} />
-          <IconAction Icon={XIcon} label="Close reader" data-testid="code-reader-done" onClick={close} />
+          <Button type="button" variant="ghost" size="icon" className="bg-card" aria-label="Close reader" data-testid="code-reader-done" onClick={close}>
+            <XIcon aria-hidden className="size-5" strokeWidth={1.75} />
+          </Button>
         </div>
       </header>
 
@@ -537,9 +540,10 @@ export function CodeReaderPage({
                     return (
                       <div
                         key={rowIndex}
-                        className="sticky left-0 top-0 z-[2] flex min-h-10 w-screen items-center gap-2 bg-background px-4 py-2 font-sans text-meta"
+                        className="sticky left-0 top-0 z-[2] flex min-h-10 w-screen items-center gap-2 bg-card px-4 py-2 font-sans text-meta"
                       >
-                        <span className="min-w-0 flex-1 truncate text-foreground" title={row.text}>{row.text}</span>
+                        <FileCodeIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.75} />
+                        <span className="min-w-0 flex-1 truncate font-medium text-foreground" title={row.text}>{row.text}</span>
                         {row.added !== undefined && row.removed !== undefined ? (
                           <ChangeCounts added={row.added} removed={row.removed} />
                         ) : null}
@@ -573,14 +577,17 @@ export function CodeReaderPage({
                           <button
                             type="button"
                             data-testid="quote-change"
-                            className="press-bounce flex h-11 w-28 shrink-0 select-none items-center justify-end gap-1.5 whitespace-nowrap rounded-full px-3 font-sans text-meta font-medium text-muted-foreground outline-none group-aria-[current=step]/change:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                            className="press-bounce flex h-11 w-32 shrink-0 select-none items-center justify-end whitespace-nowrap rounded-full px-2 font-sans text-meta font-medium text-muted-foreground outline-none group-aria-[current=step]/change:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                             aria-label={`Ask omp about this change in ${row.file}`}
                             onClick={() => {
                               if (quote(`${row.file}\n${row.recordedHunk}`, "change")) close();
                             }}
                           >
-                            {changes.length === 1 ? "Ask omp" : <span className="hidden group-aria-[current=step]/change:inline">Ask omp</span>}
-                            {changes.length === 1 ? null : <MessageSquareQuoteIcon className="size-4 group-aria-[current=step]/change:hidden" aria-hidden />}
+                            {/* The change in hand wears the words; the others only the picture, or every hunk would shout. */}
+                            <span className={cn("flex h-8 items-center gap-1.5 rounded-full", changes.length === 1 ? "bg-surface-3 px-3 text-foreground" : "group-aria-[current=step]/change:bg-surface-3 group-aria-[current=step]/change:px-3")}>
+                              <MessageSquareQuoteIcon className="size-4" aria-hidden />
+                              {changes.length === 1 ? "Ask omp" : <span className="hidden group-aria-[current=step]/change:inline">Ask omp</span>}
+                            </span>
                           </button>
                         ) : null}
                       </div>

@@ -1,4 +1,4 @@
-import { BotIcon, SparklesIcon } from "lucide-react";
+import { BotIcon, BrainIcon, SparklesIcon } from "lucide-react";
 import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 
 import { readPairingToken } from "../../platform/browser-storage";
@@ -8,6 +8,7 @@ import { DaemonApi } from "../../runtime/rpc-client";
 import { ScreenActivityContext } from "../nav/screen-activity";
 import { shortModel } from "../session-format";
 import { thinkingButtonLabel } from "../sessions/thinking-levels";
+import { Chip } from "../ui/Chip";
 import { Notice } from "../ui/Notice";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
 import { ProviderLogo } from "../ui/ProviderLogo";
@@ -177,7 +178,7 @@ function AgentSettings({ tab, api, access, target, onBusyChange, onRetryAccess }
   return (
     <>
       {access.state === "ready" && !canManage ? (
-        <p className="text-meta text-tertiary" data-testid="agents-read-only">
+        <p className="px-4 text-note text-tertiary" data-testid="agents-read-only">
           Only an admin device can change these.
         </p>
       ) : null}
@@ -185,9 +186,9 @@ function AgentSettings({ tab, api, access, target, onBusyChange, onRetryAccess }
         <Notice tone="danger" action={{ label: "Retry", onClick: onRetryAccess }}>{access.message}</Notice>
       ) : access.state === "loading" || (canRead && load.state === "loading") ? (
         <RowGroup aria-label="Loading agents and model roles" aria-busy="true">
-          <RowSkeleton leading />
-          <RowSkeleton leading />
-          <RowSkeleton leading />
+          <RowSkeleton leading subtitle />
+          <RowSkeleton leading subtitle />
+          <RowSkeleton leading subtitle />
         </RowGroup>
       ) : !canRead ? (
         <Notice tone="info">Only a Control or Admin device can see these.</Notice>
@@ -209,15 +210,22 @@ function AgentSettings({ tab, api, access, target, onBusyChange, onRetryAccess }
                 key={agent.name}
                 testId={`agent-setting-${agent.name}`}
                 className={agent.disabled ? "opacity-60" : undefined}
-                leading={info.resolved ? <ProviderLogo model={info.resolved.modelId} provider={info.resolved.provider} className="size-5" /> : <BotIcon aria-hidden />}
-                title={agent.name}
-                subtitle={agent.source === "bundled" ? undefined : DEFINITION_SOURCE[agent.source]}
-                trailing={agent.disabled ? "Off" : (
+                leading={info.resolved ? <ProviderLogo model={info.resolved.modelId} provider={info.resolved.provider} className="size-[22px]" /> : <BotIcon />}
+                title={
+                  <span className="inline-flex max-w-full items-center gap-2">
+                    <span className="truncate">{agent.name}</span>
+                    {agent.source === "bundled" ? null : <Chip>{DEFINITION_SOURCE[agent.source]}</Chip>}
+                    {agent.disabled ? <Chip>Off</Chip> : null}
+                  </span>
+                }
+                subtitle={info.modelText}
+                trailing={info.custom || info.thinking ? (
                   <>
                     {info.custom ? <span role="img" aria-label="Custom" title="Custom" className="mr-1 size-1.5 shrink-0 rounded-full bg-primary-text" /> : null}
-                    <span className="truncate">{[info.modelText, info.thinking ? thinkingButtonLabel(info.thinking) : null].filter(Boolean).join(" · ")}</span>
+                    {info.thinking ? <Chip leading={<BrainIcon aria-hidden />}>{thinkingButtonLabel(info.thinking)}</Chip> : null}
                   </>
-                )}
+                ) : undefined}
+                chevron={editable}
                 onClick={editable ? () => setEditing({ kind: "agent", agent }) : undefined}
               />
             );
@@ -234,10 +242,15 @@ function AgentSettings({ tab, api, access, target, onBusyChange, onRetryAccess }
               <Row
                 key={item.role}
                 testId={`role-setting-${item.role}`}
-                leading={resolved ? <ProviderLogo model={resolved.modelId} provider={resolved.provider} className="size-5" /> : <SparklesIcon aria-hidden />}
-                title={item.label}
-                subtitle={item.source === "project" ? "This project" : undefined}
+                leading={resolved ? <ProviderLogo model={resolved.modelId} provider={resolved.provider} className="size-[22px]" /> : <SparklesIcon />}
+                title={
+                  <span className="inline-flex max-w-full items-center gap-2">
+                    <span className="truncate">{item.label}</span>
+                    {item.source === "project" ? <Chip>This project</Chip> : null}
+                  </span>
+                }
                 trailing={<span className="truncate">{item.model ? formatSelectorShort(item.model) : "Automatic"}</span>}
+                chevron={editable}
                 onClick={editable ? () => setEditing({ kind: "role", role: item }) : undefined}
               />
             );

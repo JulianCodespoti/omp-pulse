@@ -2,7 +2,7 @@
 
 import { useLayoutEffect, useRef, useState } from "react";
 import type { JSX } from "react";
-import { PauseIcon, PlayIcon, XIcon } from "lucide-react";
+import { CoinsIcon, PauseIcon, PlayIcon, XIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -100,9 +100,9 @@ export function GoalSheet({
       <div className="flex flex-col gap-4">
         {active ? (
           <>
-            <div className="flex flex-col gap-1">
+            <div className="flex flex-col gap-1 px-4">
               <p className="text-body text-foreground [overflow-wrap:anywhere]">{active.objective}</p>
-              <p className="text-meta tabular-nums text-tertiary">
+              <p className="text-note tabular-nums text-tertiary">
                 {GOAL_STATUS_LABEL[active.status]} · {goalTokensLabel(active)}
               </p>
             </div>
@@ -119,7 +119,7 @@ export function GoalSheet({
             </RowGroup>
           </>
         ) : (
-          <div className="flex flex-col">
+          <div className="flex flex-col gap-3">
             <Textarea
               value={objective}
               onChange={(e) => setObjective(e.currentTarget.value)}
@@ -128,20 +128,24 @@ export function GoalSheet({
               rows={3}
               autoFocus
             />
-            {/* Label and value share a line; when large text leaves no room
-                the field drops under its label at full width. */}
-            <label className="flex flex-wrap items-center gap-x-4 border-b border-hairline text-ui">
-              <span className="min-w-0 flex-1 basis-32">Token limit</span>
-              <Input
-                value={budget}
-                onChange={(e) => setBudget(e.currentTarget.value.replace(/[^\d]/g, ""))}
-                placeholder="None"
-                aria-label="Token limit"
-                inputMode="numeric"
-                enterKeyHint="done"
-                className="flex-1 basis-32 border-b-0 text-right tabular-nums"
+            <RowGroup>
+              <Row
+                leading={<CoinsIcon aria-hidden />}
+                title={<label htmlFor="goal-token-limit">Token limit</label>}
+                trailing={
+                  <Input
+                    id="goal-token-limit"
+                    value={budget}
+                    onChange={(e) => setBudget(e.currentTarget.value.replace(/[^\d]/g, ""))}
+                    placeholder="None"
+                    aria-label="Token limit"
+                    inputMode="numeric"
+                    enterKeyHint="done"
+                    className="-my-2.5 h-11 w-28 rounded-none border-0 bg-transparent p-0 text-right tabular-nums"
+                  />
+                }
               />
-            </label>
+            </RowGroup>
           </div>
         )}
         {error ? <ErrorNotice message={error} /> : null}

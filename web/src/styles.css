@@ -40,6 +40,9 @@
  --color-user-bubble: var(--user-bubble);
  --color-surface-2: var(--surface-2);
  --color-surface-3: var(--surface-3);
+ /* What a group of rows, a field or a round button stands on: one step above
+     the page, and one above a sheet, which sets --card for what is in it. */
+ --color-card: var(--card);
  --color-foreground: var(--foreground);
  --color-muted-foreground: var(--muted-foreground);
  --color-tertiary: var(--tertiary);
@@ -102,6 +105,12 @@
  --text-ui--line-height: 1.1875rem;
  /* ChatGPT's Android type scale (OAIAndroidTypography + SettingsTheme):
     body 16/26, body.small 14/18, caption/value 12/16, compact title 17/22. */
+ /* A list row, its value and a button: 16/22, tighter than text to read.
+    note: the line under a title or under a card. */
+ --text-row: 1rem;
+ --text-row--line-height: 1.375rem;
+ --text-note: 0.8125rem;
+ --text-note--line-height: 1.125rem;
  --text-body: 1rem;
  /* --leading-scale: Settings → Appearance → Line spacing. */
  --text-body--line-height: calc(1.625rem * var(--leading-scale, 1));
@@ -167,18 +176,20 @@
     black (bg-canvas #000000); the drawer, sheets and cards are bg-primary
     #212121; the composer and header pills are bg-elevated-primary
     #303030; a selected row is layer-3 #414141. Text #FFFFFF / #CDCDCD /
-    #AFAFAF (tertiary clears 4.5:1 on every surface, 4.65 on surface-3). */
+    #B4B4B4: its #AFAFAF a shade lighter, so that tertiary text still clears
+    4.5:1 on the selected row of a card in a sheet. */
  --background: oklch(0 0 0);
  --surface-1: oklch(0.248 0 0);
  --surface-2: oklch(0.309 0 0);
  --surface-3: oklch(0.375 0 0);
+ --card: var(--surface-1);
  /* Your message: bg-user-message, 13% white over black (#212121). An
     accent tints it at the same lightness, as ChatGPT's purple accent draws
     it #2E0450. */
  --user-bubble: var(--surface-1);
  --foreground: oklch(1 0 0);
  --muted-foreground: oklch(0.848 0 0);
- --tertiary: oklch(0.754 0 0);
+ --tertiary: oklch(0.77 0 0);
  /* Accent "ChatGPT" (the default): white primary buttons with near-black
     ink (interactive-bg-primary / text-inverse), links in its Android link
     blue #7AB7FF (7.7:1 on the page), focus ring white, and its accent
@@ -207,20 +218,25 @@
  --hairline: oklch(1 0 0 / 0.09);
  --border-strong: oklch(1 0 0 / 0.18);
  --control: oklch(0.55 0.01 285);
+ /* Behind a chat in the drawer that is working or needs you, from ChatGPT's
+    deep tint palette (#3F226A purple, #4A2206 amber). */
+ --working-wash: oklch(0.32 0.125 300 / 0.52);
+ --needs-wash: oklch(0.303 0.072 51 / 0.56);
  /* Generated status family: one lightness and one relative chroma (60% of
      the sRGB gamut at that hue) for text, so no state shouts louder than
      another. Running is blue at hue 250, 35° clear of brand violet (285):
      "working" must never read as "primary action". */
  /* Success/warning/danger are ChatGPT's: connection-ready green #1AC27D,
-    warning #FF9E6C, error #FF8583, on its status fills below. */
+    warning #FF9E6C, error #FF8583, on its status fills below. The green and
+    the blue fill are darker than its own, so that their text clears 4.5:1. */
  --success: oklch(0.719 0.162 158);
  --warning: oklch(0.788 0.133 47);
  --danger: oklch(0.752 0.149 22);
  --running: oklch(0.74 0.084 250);
- --success-tint: oklch(0.373 0.104 149);
+ --success-tint: oklch(0.34 0.09 149);
  --warning-tint: oklch(0.303 0.072 51);
  --danger-tint: oklch(0.281 0.091 27);
- --running-tint: oklch(0.74 0.084 250 / 0.16);
+ --running-tint: oklch(0.34 0.07 250);
  /* Dots are 6-8px, so they get a louder band: L 0.72 at 90% of gamut. */
  --dot-success: oklch(0.72 0.16 155);
  --dot-warning: oklch(0.72 0.137 75);
@@ -293,10 +309,11 @@ html[data-accent="violet"],
 html[data-accent="violet"] .dark {
  /* ChatGPT's purple accent: bubble #2E0450 exactly; its button fill
     #A05DFF carries white at 3.8:1, so the fill is the nearest same-hue
-    purple that holds 4.5:1 (#914AEC, 4.78). Text purple is its #AD7BF9. */
+    purple that holds 4.5:1 (#914AEC, 4.78). Text purple is
+    its #AD7BF9 a step lighter: on a chip of its own tint that one is 4.2:1. */
  --primary: oklch(0.58 0.23 299);
  --primary-foreground: oklch(1 0 0);
- --primary-text: oklch(0.687 0.183 300);
+ --primary-text: oklch(0.72 0.165 300);
  --primary-tint: oklch(0.687 0.183 300 / 0.16);
  --ring: oklch(0.687 0.183 300);
  --dot-unread: oklch(0.687 0.183 300);
@@ -380,7 +397,7 @@ html[data-background="light"] .dark {
  --user-bubble: var(--surface-2);
  --foreground: oklch(0.145 0 0);
  --muted-foreground: oklch(0.43 0 0);
- --tertiary: oklch(0.52 0 0);
+ --tertiary: oklch(0.505 0 0);
  --primary: oklch(0.16 0 0);
  --primary-foreground: oklch(1 0 0);
  --primary-text: oklch(0.46 0.16 253);
@@ -394,6 +411,8 @@ html[data-background="light"] .dark {
  --hairline: oklch(0 0 0 / 0.09);
  --border-strong: oklch(0 0 0 / 0.16);
  --control: oklch(0.56 0.01 285);
+ --working-wash: oklch(0.935 0.042 300 / 0.88);
+ --needs-wash: oklch(0.94 0.055 72 / 0.88);
  --success: oklch(0.47 0.14 155);
  --warning: oklch(0.5 0.14 55);
  --danger: oklch(0.5 0.19 25);
@@ -1718,6 +1737,21 @@ html[data-background="light"] .nova-action-circle {
 }
 @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
  .composer-scrim { display: none; }
+}
+
+/* Horizontal scroll cue for wide tables and unwrapped diffs: subtle inward
+   surface shadows that appear only when content extends past the left/right
+   edges, disappearing automatically as the reader reaches either end. */
+.edge-fade-x {
+ background-image:
+  linear-gradient(to right, var(--surface-1), var(--surface-1)),
+  linear-gradient(to right, var(--surface-1), var(--surface-1)),
+  linear-gradient(to right, oklch(0 0 0 / 0.36), transparent),
+  linear-gradient(to left, oklch(0 0 0 / 0.36), transparent);
+ background-position: left center, right center, left center, right center;
+ background-repeat: no-repeat;
+ background-size: 18px 100%, 18px 100%, 14px 100%, 14px 100%;
+ background-attachment: local, local, scroll, scroll;
 }
 
 /* The session header's working edge: an accent highlight sweeping left to

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type JSX } from "react";
-import { ArrowUpIcon, SquareIcon, SquareTerminalIcon } from "lucide-react";
+import { ArrowUpIcon, CheckIcon, HistoryIcon, RotateCwIcon, SquareIcon, SquareTerminalIcon } from "lucide-react";
 
+import { CopyButton } from "@/app/parts/CopyButton";
+import { Chip } from "@/app/ui/Chip";
 import { EmptyState } from "@/app/ui/EmptyState";
 import { Notice } from "@/app/ui/Notice";
 import { humanizeDaemonError } from "@/app/ui/OwnedBySession";
@@ -15,7 +17,7 @@ import { getDraftNamespace } from "@/app/composer/use-draft";
 import { readTerminalHistory, rememberCommand } from "@/runtime/terminal-history";
 import { commandPending, startCommand, stopCommand, STOPPED_WAITING, watchCommand } from "@/runtime/terminal-run";
 import { useStoreValue } from "@/app/store-hooks";
-import { StatusDot, type StatusTone } from "@/app/ui/Status";
+import { StatusDot, StatusRing, type StatusTone } from "@/app/ui/Status";
 import type { ConnectionState, OmpStoreApi } from "@/runtime/omp-store";
 import { isOwnershipError } from "@/runtime/rpc-client";
 import { consumeTerminalRequest, rejectTerminalRequest, useTerminalRequest, useWorkspaceHost } from "./workspace-host";
@@ -38,7 +40,7 @@ function ConnectionLine({ store }: { store: OmpStoreApi }): JSX.Element | null {
   if (state === "open") return null;
   const line = CONNECTION_LINE[state];
   return (
-    <p data-testid="terminal-connection" data-state={state} role="status" className="flex items-center gap-2 text-meta text-tertiary">
+    <p data-testid="terminal-connection" data-state={state} role="status" className="flex items-center gap-2 text-note text-tertiary">
       <StatusDot tone={line.tone} />
       {line.text}
     </p>
@@ -157,8 +159,7 @@ function SessionTerminal({ sessionPath, active, namespace }: TerminalProps & { n
   }, [live]);
 
   const subscribe = host?.controller.onBashOutput;
-  const handleRun = useCallback((excluded = false) => {
-    const submitted = commandRef.current;
+  const handleRun = useCallback((excluded = false, submitted = commandRef.current) => {
     if (!submitted.trim() || commandPending(key) || isOwned) return;
     liveFollow.current = true;
     setError(null);
@@ -251,7 +252,7 @@ function SessionTerminal({ sessionPath, active, namespace }: TerminalProps & { n
             </Button>
           )}
         </div>
-        <label className="inline-flex min-h-11 items-center gap-2 text-meta text-tertiary">
+        <label className="inline-flex min-h-11 items-center gap-2 text-note text-tertiary">
           <input type="checkbox" className="size-4 accent-primary" checked={exclude} disabled={running || isOwned} onChange={e => setExclude(e.target.checked)} />
           Keep out of the chat
         </label>
@@ -260,44 +261,54 @@ function SessionTerminal({ sessionPath, active, namespace }: TerminalProps & { n
         <div className="flex flex-col gap-4 px-4 pb-6 pt-3">
           {host ? <ConnectionLine store={host.controller.getStore()} /> : null}
           {running ? (
-            <p className="flex min-w-0 items-center gap-3 font-mono text-code" aria-live="polite">
-              <span className="min-w-0 flex-1 truncate text-tertiary">$ {runningCommand}</span>
-              <Spinner size={16} label="Running" />
-            </p>
-          ) : null}
-          {running && live ? (
-            <section>
-              <pre
-                ref={liveView}
-                onScroll={(e) => {
-                  const el = e.currentTarget;
-                  liveFollow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-                }}
-                className="max-h-[50dvh] overflow-auto whitespace-pre-wrap break-words font-mono text-code text-foreground"
-                data-testid="bash-live"
-              >
-                {live}
-              </pre>
+            <section className="overflow-hidden rounded-xl bg-card">
+              <p className="flex min-w-0 items-center gap-3 px-4 py-3 font-mono text-code" aria-live="polite">
+                <span className="min-w-0 flex-1 truncate text-foreground">$ {runningCommand}</span>
+                <Chip tone="running" leading={<StatusRing />} className="font-sans">Running</Chip>
+              </p>
+              {live ? (
+                <pre
+                  ref={liveView}
+                  onScroll={(e) => {
+                    const el = e.currentTarget;
+                    liveFollow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+                  }}
+                  className="max-h-[50dvh] overflow-auto whitespace-pre-wrap break-words px-4 pb-3 font-mono text-code text-muted-foreground"
+                  data-testid="bash-live"
+                >
+                  {live}
+                </pre>
+              ) : null}
             </section>
           ) : null}
           {error ? (
             error === STOPPED_WAITING ? (
-              <p className="text-meta text-tertiary">{STOPPED_WAITING}</p>
+              <p className="text-note text-tertiary">{STOPPED_WAITING}</p>
             ) : (
               <Notice tone={isOwned ? "warning" : "danger"} action={errorRecoveryAction(error)}>{humanizeDaemonError(error)}</Notice>
             )
           ) : null}
           {output ? (
-            <section className="flex min-w-0 flex-col gap-2" data-testid="bash-output">
+            <section className="flex min-w-0 flex-col gap-3 overflow-hidden rounded-xl bg-card px-4 py-3" data-testid="bash-output">
               <p className="flex min-w-0 items-center gap-3 font-mono text-code">
-                <span className="min-w-0 flex-1 truncate text-tertiary">$ {output.command}</span>
-                {failed ? <span className="shrink-0 text-danger">{output.cancelled ? "Cancelled" : `Exit ${output.exitCode}`}</span> : null}
+                <span className="min-w-0 flex-1 truncate text-foreground">$ {output.command}</span>
+                {failed
+                  ? <Chip tone="danger" className="font-sans">{output.cancelled ? "Cancelled" : `Exit ${output.exitCode}`}</Chip>
+                  : <Chip tone="success" leading={<CheckIcon aria-hidden />} className="font-sans">Done</Chip>}
               </p>
-              <pre className="max-h-[50dvh] overflow-auto whitespace-pre-wrap break-words font-mono text-code text-foreground">
+              <pre className="max-h-[50dvh] overflow-auto whitespace-pre-wrap break-words font-mono text-code text-muted-foreground">
                 {output.output || "No output"}
               </pre>
-              {output.truncated ? <p className="text-meta text-tertiary">Cut short</p> : null}
-              {output.excluded ? <p className="text-meta text-tertiary" data-testid="bash-excluded">Not in the chat</p> : null}
+              {output.truncated ? <p className="text-note text-tertiary">Cut short</p> : null}
+              {output.excluded ? <p className="text-note text-tertiary" data-testid="bash-excluded">Not in the chat</p> : null}
+              <div className="flex items-center gap-3">
+                {/* The command itself, not the field: what is being written there stays. */}
+                <Button size="sm" disabled={isOwned} onClick={() => handleRun(output.excluded, output.command)}>
+                  <RotateCwIcon aria-hidden />
+                  Run again
+                </Button>
+                {output.output ? <CopyButton text={output.output} label="Copy output" size="icon-sm" className="text-tertiary" /> : null}
+              </div>
             </section>
           ) : null}
           {recent.length > 0 ? (
@@ -305,6 +316,7 @@ function SessionTerminal({ sessionPath, active, namespace }: TerminalProps & { n
               {recent.map((h) => (
                 <Row
                   key={h}
+                  leading={<HistoryIcon aria-hidden />}
                   title={<span className="block truncate font-mono text-code text-foreground">{h}</span>}
                   onClick={() => updateCommand(h)}
                 />

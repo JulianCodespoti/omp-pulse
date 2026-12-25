@@ -106,7 +106,8 @@ export function usePictureComments({ subject, open, startCommenting, image, onDo
     panel: host && subject ? (
       <div
         data-testid="comment-panel"
-        className="shrink-0 rounded-t-[24px] bg-surface-1 px-4 pt-3 text-foreground pb-[calc(max(env(safe-area-inset-bottom),var(--kb,0px))+0.75rem)]"
+        // Drawn as a sheet, so its field stands one step above it as in one.
+        className="shrink-0 rounded-t-[24px] bg-surface-1 px-4 pt-3 text-foreground [--card:var(--surface-2)] pb-[calc(max(env(safe-area-inset-bottom),var(--kb,0px))+0.75rem)]"
       >
         {target ? (
           <CommentEditor
@@ -169,7 +170,7 @@ function Mark({ spot, number }: { spot: Spot; number?: number }) {
       />
       {number === undefined ? null : (
         <span
-          className="absolute flex size-6 items-center justify-center rounded-full bg-red-600 text-micro font-semibold text-white tabular-nums ring-2 ring-white"
+          className="absolute flex size-6 items-center justify-center rounded-full bg-red-600 text-meta font-semibold text-white tabular-nums ring-2 ring-white"
           style={{ ...at, transform: `translate(-50%, -50%) scale(calc(1 / var(--zoom, 1)))${point ? " translate(20px, -20px)" : ""}` }}
         >
           {number}

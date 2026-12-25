@@ -8,12 +8,13 @@ import { Row } from "@/app/ui/Row";
 import { Notice } from "@/app/ui/Notice";
 import { humanizeDaemonError } from "@/app/ui/OwnedBySession";
 import { answerPane } from "@/runtime/rpc-client";
+import { choiceList } from "../chat/choice-parts";
 
 import type { QuickQuestion } from "./run-summary";
 
 /**
  * The agent's single-choice question, answered in place: the question in
- * plain foreground text, the options as a radio list under it, and
+ * plain foreground text, the options as pills one under the other, and
  * "Other…" for a free answer. A tap sends; the chosen row shows the send.
  */
 export function QuickReplies({ question, sessionPath, onOther, onSent }: {
@@ -65,8 +66,8 @@ export function QuickReplies({ question, sessionPath, onOther, onSent }: {
   const busy = sending !== null;
   return (
     <div data-testid="quick-replies" aria-busy={busy}>
-      <p className="pb-1 text-body text-foreground [overflow-wrap:anywhere]" id={`question-${question.callId}`}>{question.question}</p>
-      <div role="radiogroup" aria-labelledby={`question-${question.callId}`} className="-mx-4">
+      <p className="pb-2 text-body text-foreground [overflow-wrap:anywhere]" id={`question-${question.callId}`}>{question.question}</p>
+      <div role="radiogroup" aria-labelledby={`question-${question.callId}`} className={choiceList}>
         {question.options.map((option, index) => (
           <Row
             key={index}
@@ -76,6 +77,7 @@ export function QuickReplies({ question, sessionPath, onOther, onSent }: {
             title={option}
             disabled={busy}
             onClick={() => void send(index)}
+            className="rounded-xl bg-card"
             testId="quick-reply-option"
           />
         ))}
@@ -84,11 +86,12 @@ export function QuickReplies({ question, sessionPath, onOther, onSent }: {
           title={<span className="text-muted-foreground">Other…</span>}
           disabled={busy}
           onClick={onOther}
+          className="rounded-xl bg-card"
           testId="quick-reply-other"
         />
       </div>
       {error ? <Notice tone="danger" className="mb-3">{error}</Notice> : null}
-      {phase === "handoff" ? <p role="status" className="text-meta text-tertiary">Sent</p> : null}
+      {phase === "handoff" ? <p role="status" className="pt-2 text-meta text-tertiary">Sent</p> : null}
     </div>
   );
 }

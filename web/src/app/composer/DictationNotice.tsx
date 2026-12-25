@@ -39,16 +39,18 @@ export function DictationNotice({ dictation, message, onDismiss, onRetry, classN
       <div className="space-y-4 pb-2 text-ui">
         {help === "microphone" ? <>
           <p>{isNativeShell() ? "Android Settings → Apps → omp-pulse → Permissions → Microphone." : "Allow the microphone for this site in your browser."}</p>
-          <Button type="button" variant="primary" className="w-full" onClick={() => { setHelp(null); void dictation.start(); }}>
+          <Button type="button" variant="primary" size="lg" className="w-full" onClick={() => { setHelp(null); void dictation.start(); }}>
+            <MicIcon aria-hidden strokeWidth={1.75} />
             Try again
           </Button>
         </> : <>
           <p>Run this in a terminal on your computer. It downloads about 650 MB.</p>
-          <div className="flex min-w-0 items-center gap-3">
+          <div className="flex min-h-[52px] min-w-0 items-center gap-3 rounded-xl bg-card py-1.5 pl-4 pr-1.5">
             <code className="min-w-0 flex-1 select-text break-words font-mono text-code [overflow-wrap:anywhere]">omp-pulse asr install</code>
             <CopyButton text="omp-pulse asr install" label="Copy setup command" />
           </div>
-          {dictation.canRetry ? <Button type="button" variant="primary" className="w-full" onClick={() => { setHelp(null); retry(); }}>
+          {dictation.canRetry ? <Button type="button" variant="primary" size="lg" className="w-full" onClick={() => { setHelp(null); retry(); }}>
+            <RotateCwIcon aria-hidden strokeWidth={1.75} />
             Retry with my recording
           </Button> : null}
         </>}

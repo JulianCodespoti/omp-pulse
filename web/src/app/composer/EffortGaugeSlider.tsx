@@ -236,25 +236,21 @@ export function EffortGaugeSlider({
       className={cn("select-none", disabled && "opacity-55", className)}
     >
       <div className="flex items-center justify-between gap-2 pb-2">
-        <span className="inline-flex min-w-0 items-center gap-1.5 text-meta">
-          <span className="text-ui text-foreground">Thinking</span>
-          {activeChoice ? (
-            <>
-              <span className="text-ui text-tertiary">{thinkingButtonLabel(activeChoice)}</span>
-            </>
-          ) : null}
+        <span className="inline-flex min-w-0 items-center gap-1.5 text-row">
+          <span className="text-foreground">Thinking</span>
+          {activeChoice ? <span className="text-tertiary">{thinkingButtonLabel(activeChoice)}</span> : null}
         </span>
         {headerTrailing}
       </div>
 
-      {/* A 40px rail with a 4px inset. */}
+      {/* A 40px rail with a 4px inset, in a tint: it stands on the page, on a sheet and in a card of either. */}
       <div
         ref={railRef}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={(event) => finishDrag(event, true)}
         onPointerCancel={(event) => finishDrag(event, false)}
-        className="relative h-10 min-w-0 touch-none rounded-full bg-surface-2 p-1"
+        className="relative h-10 min-w-0 touch-none rounded-full bg-foreground/10 p-1"
       >
         {/* Floating scrub callout popup (ModelPickerSliderPopup) */}
         {scrubbing && activeChoice ? (

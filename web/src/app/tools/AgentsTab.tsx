@@ -33,6 +33,7 @@ import { DesktopAgentReply } from "./DesktopAgentReply";
 import { useBackLayer } from "@/app/back-layer";
 import type { AgentTranscriptReader, AgentTranscriptSource } from "@/runtime/agent-transcript-reader";
 import {
+  AGENT_ROW,
   AGENT_STATE_LABEL,
   AgentSummary,
   AgentStatusGlyph,
@@ -803,7 +804,7 @@ function AgentsPanel({
       stopPending={actionPending}
     />
   ) : (
-    <RowGroup aria-label="From this chat">
+    <RowGroup plain aria-label="From this chat">
       {derivedRows.map(({ agent: a, state }) => {
         const entryId = callIdToEntryId[a.id.split(":")[0] ?? ""] ?? callIdToEntryId[a.id];
         const ring = agentRing(state);
@@ -815,6 +816,7 @@ function AgentsPanel({
         return (
           <Row
             key={a.id}
+            className={AGENT_ROW}
             data-ring={ring}
             aria-current={a.agentId && lastSelection?.visit === listVisit && lastSelection.source === "file" && lastSelection.id === a.agentId ? "true" : undefined}
             // omp keeps every agent's own transcript beside the chat: open it,
@@ -827,6 +829,7 @@ function AgentsPanel({
             title={<AgentTitle name={a.name} role={a.agentType} />}
             subtitle={a.intent}
             trailing={<AgentTrailing state={state} time={time} />}
+            chevron={Boolean(a.agentId || entryId)}
           />
         );
       })}
@@ -842,8 +845,8 @@ function AgentsPanel({
   else if (awaitingFirstRows) {
     body = (
       <div aria-busy className="-mx-4 flex flex-col" data-testid="agents-loading">
-        <RowSkeleton leading subtitle />
-        <RowSkeleton leading subtitle />
+        <RowSkeleton leading="tile" subtitle />
+        <RowSkeleton leading="tile" subtitle />
       </div>
     );
   } else if (isOwned) {
@@ -874,7 +877,7 @@ function AgentsPanel({
     body = derivedList;
   } else {
     body = (
-      <RowGroup>
+      <RowGroup plain>
         {rpcRows.map(({ agent: a, state }) => {
           const id = a.id;
           const name = getAgentName(a);
@@ -894,6 +897,7 @@ function AgentsPanel({
             // The row stays one element from running to done, and so keeps focus.
             <Fragment key={id}>
               <Row
+                className={AGENT_ROW}
                 data-ring={ring}
                 data-rpc-agent={id}
                 aria-label={`Open ${name} chat`}
@@ -901,23 +905,37 @@ function AgentsPanel({
                 onClick={(event) => openConversation(a, "rpc", name, AGENT_STATE_LABEL[state], event.currentTarget)}
                 leading={<AgentTile kind={a.agent ?? name} state={state} />}
                 title={<AgentTitle name={name} role={a.agent} />}
-                subtitle={line || undefined}
-                trailing={<AgentTrailing state={state} time={time} detail={detail} />}
-                actions={canControl ? (
+                // What it runs on has a line of its own: beside the state it left the name no room.
+                subtitle={line || detail ? (
                   <>
-                    <IconAction
-                      Icon={CornerDownRightIcon}
-                      label="Redirect"
-                      aria-pressed={isSteering}
-                      disabled={actionPending}
-                      onClick={() => { setSteerId(isSteering ? null : id); setSteerText(""); }}
-                    />
-                    <IconAction Icon={SquareIcon} label="Stop agent" className="-mr-1.5" disabled={actionPending} onClick={() => void handleStop(id)} />
+                    {line ? <span className="block truncate">{line}</span> : null}
+                    {detail ? <span className="block truncate">{detail}</span> : null}
                   </>
-                ) : null}
+                ) : undefined}
+                trailing={<AgentTrailing state={state} time={time} />}
+                chevron
               />
+              {canControl ? (
+                // Under the name: past the tile and the gap beside it.
+                <div className="flex flex-wrap gap-3 pb-3 pl-[4.125rem] pr-4">
+                  <Button
+                    size="sm"
+                    aria-label="Redirect"
+                    aria-pressed={isSteering}
+                    disabled={actionPending}
+                    onClick={() => { setSteerId(isSteering ? null : id); setSteerText(""); }}
+                  >
+                    <CornerDownRightIcon aria-hidden />
+                    Redirect
+                  </Button>
+                  <Button size="sm" aria-label="Stop agent" disabled={actionPending} onClick={() => void handleStop(id)}>
+                    <SquareIcon aria-hidden />
+                    Stop
+                  </Button>
+                </div>
+              ) : null}
               {isSteering ? (
-                <div className="flex items-center gap-3 pb-3 pl-12 pr-4">
+                <div className="flex items-center gap-3 px-4 pb-3">
                   <Input
                     autoFocus
                     value={steerText}
@@ -941,7 +959,7 @@ function AgentsPanel({
                   />
                   <Button
                     variant="primary"
-                    size="icon-sm"
+                    size="icon"
                     aria-label="Send"
                     onClick={() => void handleSteerSend(id)}
                     disabled={!steerText.trim() || actionPending}
@@ -987,26 +1005,30 @@ function AgentsPanel({
   return (
     <div data-testid="agents-tab" className="flex min-h-0 flex-1 flex-col">
       {activeConversation && conversationState ? (
-        <div className="flex min-h-11 shrink-0 items-center gap-1.5 px-1.5 py-1">
-          <Button ref={backRef} type="button" variant="ghost" size="icon" onClick={backToAgents} aria-label="Back to agents">
-            <ArrowLeftIcon className="size-5" aria-hidden />
+        <div className="flex shrink-0 items-center gap-3 px-4 pt-2">
+          <Button ref={backRef} type="button" size="icon" className="bg-card" onClick={backToAgents} aria-label="Back to agents">
+            <ArrowLeftIcon className="size-5" strokeWidth={1.75} aria-hidden />
           </Button>
           <span className="flex min-w-0 flex-1 flex-col">
-            <span className="truncate text-ui">{conversationName}</span>
-            <span className="flex items-center gap-1.5 text-meta text-tertiary">
+            <span className="truncate text-row font-medium">{conversationName}</span>
+            <span className="flex items-center gap-1.5 text-note text-tertiary">
               <AgentStatusGlyph state={conversationState} />
               {AGENT_STATE_LABEL[conversationState]}
             </span>
           </span>
           {onPrepareResponse ? (
-            <IconAction
-              Icon={CornerUpLeftIcon}
-              label="Discuss in main chat"
-              className="mr-1.5"
+            <Button
+              type="button"
+              size="sm"
+              aria-label="Discuss in main chat"
+              title="Discuss in main chat"
               onClick={prepareResponse}
               disabled={activeConversation.source === "desktop" && !activeConversation.connectionId}
               data-testid="agent-prepare-response"
-            />
+            >
+              <CornerUpLeftIcon aria-hidden />
+              Discuss
+            </Button>
           ) : null}
         </div>
       ) : null}

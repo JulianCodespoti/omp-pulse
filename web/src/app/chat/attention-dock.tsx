@@ -1,12 +1,13 @@
 /** The rows on the composer: what needs the reader, and what goes on behind the chat. One of them has the attention slot at a time. */
 import { useEffect, useState } from "react";
-import { GitBranchIcon, XIcon } from "lucide-react";
+import { GitBranchIcon, HourglassIcon, SquareIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 import { selectBackgroundWork } from "../../runtime/omp-store";
 import { openWorkspace } from "../nav/panels";
 import { sessionTitle } from "../session-format";
 import { useStoreValue } from "../store-hooks";
+import { IconAction } from "../ui/IconAction";
 import { StatusDot } from "../ui/Status";
 import { ActiveAgentsPill, type ComposerSubagentTarget } from "./ActiveAgentsPill";
 import { OpenInbox } from "./ChatOpening";
@@ -64,14 +65,13 @@ export function useAttentionDock(
   const rows = (
     <>
       {linkedChat && !dockBusy ? (
-        <div className="flex min-h-11 items-center gap-1.5 pl-4 pr-2 text-meta text-muted-foreground">
-          <GitBranchIcon className="size-4" aria-hidden />
+        <div className="flex min-h-11 items-center gap-2 px-4 text-meta text-muted-foreground">
+          <GitBranchIcon className="size-4 shrink-0" strokeWidth={1.75} aria-hidden />
           <span className="min-w-0 flex-1 truncate">{linkedChat.label}</span>
           <Button
             type="button"
-            variant="ghost"
+            size="sm"
             data-testid={linkedChat.testId}
-            className="min-h-11 shrink-0 text-meta text-primary-text"
             onClick={() => {
               if (sessionPath === store.getState().sessionPath) {
                 void controller.openSession(linkedChat.path);
@@ -92,28 +92,26 @@ export function useAttentionDock(
         onSelectTargetAgent={runOwner === "bridge" ? selectTarget : undefined}
       /> : null}
       {showBackground ? (
-        <div role="status" data-testid="background-work" data-state={backgroundWork} className="flex min-h-11 shrink-0 items-center gap-2 pl-4 pr-2 text-meta text-muted-foreground">
+        <div role="status" data-testid="background-work" data-state={backgroundWork} className="flex min-h-11 shrink-0 items-center gap-2 px-4 text-meta text-muted-foreground">
+          <HourglassIcon aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />
           <span className="min-w-0 flex-1 truncate">
             {backgroundWork === "pending"
               ? "Background work pending"
               : "Background work unconfirmed"}
           </span>
-          <button
-            type="button"
-            aria-label="Dismiss"
+          <IconAction
+            Icon={XIcon}
+            label="Dismiss"
             data-testid="background-work-dismiss"
             onClick={() => setDismissedBackgroundWork(`${sessionPath ?? ""}:${backgroundWork}`)}
-            className="flex size-11 shrink-0 items-center justify-center rounded-lg active:bg-surface-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <XIcon aria-hidden className="size-4" />
-          </button>
+          />
         </div>
       ) : null}
       {elsewhereAsk && showElsewhereAsk ? (
         <div
           role="status"
           data-testid="elsewhere-needs-you-pill"
-          className="flex min-h-11 shrink-0 items-center gap-1.5 pl-4 pr-2 text-meta text-foreground"
+          className="flex min-h-11 shrink-0 items-center gap-2 px-4 text-meta text-foreground"
         >
           <StatusDot tone="warning" size={8} />
           <span className="min-w-0 flex-1 truncate">
@@ -122,21 +120,12 @@ export function useAttentionDock(
           <Button
             type="button"
             size="sm"
-            variant="ghost"
-            className="min-h-11 px-2 text-meta text-primary-text"
             data-testid="elsewhere-answer-open"
             onClick={answerElsewhere}
           >
             Answer
           </Button>
-          <button
-            type="button"
-            aria-label="Dismiss"
-            onClick={dismissElsewhere}
-            className="flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground active:bg-surface-3"
-          >
-            <XIcon aria-hidden className="size-4" />
-          </button>
+          <IconAction Icon={XIcon} label="Dismiss" onClick={dismissElsewhere} />
         </div>
       ) : null}
       {summary?.sessionState?.pendingApproval && !hasExtensionDialog && !laptopAsk ? (
@@ -145,6 +134,7 @@ export function useAttentionDock(
           data-testid="pending-approval-banner"
           className="flex min-h-11 shrink-0 items-center gap-2 px-4 py-1.5 text-meta text-warning"
         >
+          <StatusDot tone="warning" size={8} />
           <span className="min-w-0 flex-1">
             Waiting for approval: <strong className="font-semibold">{summary.sessionState.pendingApproval.toolName}</strong>. Approve on your computer.
           </span>
@@ -152,11 +142,10 @@ export function useAttentionDock(
             <Button
               type="button"
               size="sm"
-              variant="secondary"
               disabled={stopping}
               onClick={() => void stopTurn().catch(() => undefined)}
             >
-              {stopping ? "Stopping…" : "Stop"}
+              {stopping ? "Stopping…" : <><SquareIcon aria-hidden className="size-3.5 fill-current" />Stop</>}
             </Button>
           ) : null}
         </div>

@@ -1,6 +1,6 @@
 import { memo, useId, useMemo } from "react";
 import type { JSX, ReactNode } from "react";
-import { MonitorIcon, MonitorOffIcon, PinIcon } from "lucide-react";
+import { MonitorIcon, PinIcon } from "lucide-react";
 
 import { useAppearance } from "@/platform/appearance";
 import { getOmpLocal } from "@/platform/local-mode";
@@ -15,11 +15,22 @@ import { useNow } from "../parts/duration";
 import { activeTime, identityHint, markSeen, relativeTime, runningTime, sessionTitle } from "../session-format";
 import { sessionLine } from "../session-line";
 import { STATUS_LABEL } from "../session-status";
+import { Chip } from "../ui/Chip";
 import { StatusDot, StatusRing } from "../ui/Status";
 import { PluginNodeView } from "../plugins/NodeView";
 import { toPluginSession } from "../plugins/session-info";
 import { usePluginKey } from "../plugins/use-plugin-host";
 import { statusOn, type OtherComputer } from "./other-chats";
+
+/**
+ * A left-to-right wash behind a chat that is working (purple) or needs you
+ * (amber), so colour in the list always means something is going on.
+ */
+function stateWash(state: string): string {
+  if (state === "working") return "bg-[linear-gradient(90deg,var(--working-wash)_0%,transparent_88%)]";
+  if (state === "needs-you") return "bg-[linear-gradient(90deg,var(--needs-wash)_0%,transparent_88%)]";
+  return "";
+}
 
 /** Marks every case-insensitive occurrence of `query` in `text`. */
 export function markMatches(text: string, query: string | undefined): ReactNode {
@@ -95,6 +106,7 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
   const state = statusOn(session, elsewhere, awaiting);
   const title = sessionTitle(session);
   const unlinkedDesktop = session.sessionState?.owner.kind === "foreign";
+  const awaitingApproval = state === "needs-you" && Boolean(session.sessionState?.pendingApproval);
   const line = opening ? { text: `Opening on ${elsewhere?.name}…`, tone: "muted" as const, count: undefined } : sessionLine(session, state, !showsLine);
   const at = activeTime(session);
   const showsMeta = state !== "working" && state !== "needs-you";
@@ -139,10 +151,11 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
       }}
       className={
         hasPluginChips
-          ? "min-w-0 flex-1 py-2 text-left outline-none after:absolute after:inset-0 after:rounded-xl after:content-[''] focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-ring"
+          ? "min-w-0 flex-1 py-2 text-left outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-ring"
           : cn(
-              "pressable mx-2 flex min-h-12 w-[calc(100%-1rem)] items-center gap-3 rounded-xl px-4 py-2 text-left outline-none transition-colors duration-[var(--dur-fast)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+              "pressable mx-3.5 flex min-h-12 w-[calc(100%-1.75rem)] items-center gap-3 rounded-lg px-3.5 py-2 text-left outline-none transition-colors duration-[var(--dur-fast)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
               selected ? "bg-foreground/[0.08]" : "active:bg-foreground/[0.07]",
+              stateWash(state),
               raised && "relative z-20 bg-surface-2/90",
             )
       }
@@ -152,7 +165,7 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
         <span
           data-testid="session-title"
           className={cn(
-            "min-w-0 truncate text-ui text-foreground",
+            "min-w-0 truncate text-row text-foreground",
             state === "unread" && "font-medium",
           )}
         >
@@ -162,7 +175,7 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
           <span
             data-testid="session-line"
             className={cn(
-              "flex min-w-0 text-meta",
+              "flex min-w-0 text-note",
               line.tone === "warning" ? "text-warning" : line.tone === "danger" ? "text-danger" : "text-tertiary",
             )}
           >
@@ -189,8 +202,10 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
             <span aria-hidden data-testid="running-ring" data-slot="session-status" data-state="working" className="inline-flex shrink-0 items-center justify-center">
               <StatusRing />
             </span>
+          ) : awaitingApproval ? (
+            <Chip tone="warning" testId="session-approval-chip">Approval</Chip>
           ) : unlinkedDesktop && state !== "needs-you" ? (
-            <MonitorOffIcon aria-hidden data-testid="session-unlinked" className="size-4 shrink-0 text-warning" strokeWidth={1.75} />
+            <Chip tone="warning" testId="session-unlinked">Not linked</Chip>
           ) : state === "needs-you" ? (
             <span aria-hidden data-slot="session-status" data-state="needs-you" className="inline-flex shrink-0 items-center justify-center">
               <StatusDot tone="warning" size={8} />
@@ -210,8 +225,9 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
   return (
     <div
       className={cn(
-        "pressable relative mx-2 flex min-h-12 w-[calc(100%-1rem)] items-center gap-3 rounded-xl px-4 text-left transition-colors duration-[var(--dur-fast)]",
+        "pressable relative mx-3.5 flex min-h-12 w-[calc(100%-1.75rem)] items-center gap-3 rounded-lg px-3.5 text-left transition-colors duration-[var(--dur-fast)]",
         selected ? "bg-foreground/[0.08]" : "active:bg-foreground/[0.07]",
+        stateWash(state),
         raised && "z-20 bg-surface-2/90",
       )}
     >

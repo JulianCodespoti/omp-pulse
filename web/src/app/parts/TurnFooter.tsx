@@ -1,6 +1,6 @@
 "use client";
 
-import { RotateCcwIcon, SquareIcon, Volume2Icon } from "lucide-react";
+import { GaugeIcon, RotateCcwIcon, SparklesIcon, SquareIcon, TimerIcon, Volume2Icon } from "lucide-react";
 import { useEffect, useRef, useState, type JSX, type ReactNode } from "react";
 
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -170,7 +170,7 @@ export function TurnFooter({
             {action.label}
           </button>
         ) : null}
-        {elapsed ? <Metric value={elapsed} label="Elapsed" live className="shrink-0" testId="turn-elapsed" /> : null}
+        {elapsed ? <Metric icon={TimerIcon} value={elapsed} label="Elapsed" live className="shrink-0" testId="turn-elapsed" /> : null}
       </div>
     );
   }
@@ -188,8 +188,8 @@ export function TurnFooter({
       {/* Compact keeps Copy and ⋯: the menu is the reliable way into a reply's actions. */}
       {!compact && (duration || tokensPerSecond) ? (
         <MetricRow className="min-w-0 pl-2 pr-1">
-          {duration ? <Metric value={duration} label="Duration" testId="turn-duration" /> : null}
-          {tokensPerSecond ? <Metric value={formatTokenRate(tokensPerSecond)} label="Speed" testId="turn-speed" /> : null}
+          {duration ? <Metric icon={TimerIcon} value={duration} label="Duration" testId="turn-duration" /> : null}
+          {tokensPerSecond ? <Metric icon={GaugeIcon} value={formatTokenRate(tokensPerSecond)} label="Speed" testId="turn-speed" /> : null}
         </MetricRow>
       ) : null}
       {onCopy ? <FooterCopy onCopy={onCopy} /> : null}
@@ -213,9 +213,9 @@ export function TurnFooter({
             <RotateCcwIcon aria-hidden className="size-4" strokeWidth={1.75} />
           </DropdownMenuTrigger>
           <DropdownMenuContent side="top" align="start" sideOffset={8} data-testid="turn-try-again-menu">
-            <DropdownMenuChoice data-testid="turn-try-again-same" title="Try again" onClick={onTryAgain} />
+            <DropdownMenuChoice data-testid="turn-try-again-same" icon={<RotateCcwIcon />} title="Try again" onClick={onTryAgain} />
             {onTryAnotherModel ? (
-              <DropdownMenuChoice data-testid="turn-try-again-model" title="Another model" onClick={onTryAnotherModel} />
+              <DropdownMenuChoice data-testid="turn-try-again-model" icon={<SparklesIcon />} title="Another model" onClick={onTryAnotherModel} />
             ) : null}
           </DropdownMenuContent>
         </DropdownMenu>

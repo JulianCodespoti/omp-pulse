@@ -1,11 +1,12 @@
 "use client";
 
 import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon, InfoIcon, RotateCwIcon } from "lucide-react";
 
 import { prefersReducedMotion, useAppearance } from "@/platform/appearance";
 
 import { MessageResponse, simpleParagraph } from "@/components/ai-elements/message";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { showErrorToast, showToast } from "@/app/Notices";
 import { SEND_KEPT_NOTICE, UNCERTAIN_SEND_TOAST } from "@/app/send-copy";
@@ -239,6 +240,7 @@ function CustomMessageNote({
             onClick={() => setExpanded((open) => !open)}
             className="flex min-h-11 min-w-0 items-center gap-2 rounded-lg text-left outline-none active:bg-surface-1 focus-visible:ring-2 focus-visible:ring-ring"
           >
+            <InfoIcon aria-hidden className="size-4 shrink-0 text-tertiary" strokeWidth={1.75} />
             <span className="min-w-0 truncate">{summary}</span>
             <ChevronDownIcon aria-hidden className={cn("size-3.5 shrink-0 transition-transform duration-[var(--dur-fast)] motion-reduce:transition-none", expanded && "rotate-180")} />
           </button>
@@ -252,6 +254,7 @@ function CustomMessageNote({
         </>
       ) : (
         <div className="flex min-w-0 items-start gap-2">
+          <InfoIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-tertiary" strokeWidth={1.75} />
           <div className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
             <MagicKeywordProvider text={text} keywords={keywords ?? null}>
               <MessageResponse onOpenPath={onOpenPath}>{text}</MessageResponse>
@@ -682,8 +685,8 @@ function turnErrorTitle(view: TurnErrorView): string {
   return view.label;
 }
 
-const NOTICE_BUTTON =
-  "min-h-11 min-w-11 rounded-sm text-left text-meta font-medium outline-none active:opacity-85 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
+const DETAILS_BUTTON =
+  "inline-flex min-h-11 min-w-11 items-center gap-1 rounded-sm text-left text-meta font-medium text-muted-foreground outline-none active:opacity-85 focus-visible:ring-2 focus-visible:ring-ring";
 
 /**
  * A failed turn: the provider's own sentence as the summary, its raw text one
@@ -710,19 +713,22 @@ export function TurnError({ view, raw, onRetry, retryDisabled }: { view: TurnErr
         <span className="disclosure mt-2 block whitespace-pre-wrap break-words font-mono text-code text-muted-foreground [overflow-wrap:anywhere]" data-testid="turn-error-raw">{raw}</span>
       ) : null}
       {recovery || onRetry || expandable || view.switchModel ? (
-        <span className="flex flex-wrap items-center gap-x-4">
+        <span className="flex flex-wrap items-center gap-x-3">
           {recovery ? (
-            <button type="button" onClick={recovery.onClick} className={cn(NOTICE_BUTTON, "text-primary-text")}>
+            <Button type="button" size="sm" className="my-1.5" onClick={recovery.onClick}>
+              {recovery.icon ? <recovery.icon aria-hidden strokeWidth={1.75} /> : null}
               {recovery.label}
-            </button>
+            </Button>
           ) : onRetry ? (
-            <button type="button" data-testid="retry-turn" disabled={retryDisabled} onClick={onRetry} className={cn(NOTICE_BUTTON, "text-primary-text")}>
+            <Button type="button" size="sm" className="my-1.5" data-testid="retry-turn" disabled={retryDisabled} onClick={onRetry}>
+              <RotateCwIcon aria-hidden strokeWidth={1.75} />
               Retry
-            </button>
+            </Button>
           ) : null}
           {expandable ? (
-            <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)} className={cn(NOTICE_BUTTON, "text-muted-foreground")}>
+            <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)} className={DETAILS_BUTTON}>
               {open ? "Hide details" : "Details"}
+              <ChevronDownIcon aria-hidden className={cn("size-3.5 shrink-0 transition-transform duration-[var(--dur-fast)] motion-reduce:transition-none", open && "rotate-180")} />
             </button>
           ) : null}
           {view.switchModel ? <SwitchModelButton /> : null}

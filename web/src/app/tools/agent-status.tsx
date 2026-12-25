@@ -11,6 +11,7 @@ import type { JSX, ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 
+import { Chip, type ChipTone } from "@/app/ui/Chip";
 import { StatusDot, StatusRing } from "@/app/ui/Status";
 import { deriveAgents, humanizeAgentName, type AgentContext, type DerivedAgent } from "@/domain/agents-from-transcript";
 import { desktopAgentsFromSnapshot, type DesktopAgentStatus } from "@/domain/desktop-agents";
@@ -150,14 +151,17 @@ const KIND_ICON: readonly (readonly [RegExp, LucideIcon])[] = [
 ];
 
 const TILE_TONE: Partial<Record<AgentState, string>> = {
-  working: "text-primary-text",
-  needsYou: "text-warning",
-  failed: "text-danger",
+  working: "bg-running-tint text-running",
+  needsYou: "bg-warning-tint text-warning",
+  failed: "bg-danger-tint text-danger",
 };
 
+/** `Row` keeps 22px for what leads it; an agent stands on a 36px tile. */
+export const AGENT_ROW = "[&>[data-slot=row-leading]]:size-9";
+
 /**
- * The leading icon of an agent row: what kind of agent it is, from its type or
- * name, coloured only when it works or wants something. Decorative; the row
+ * The tile that leads an agent's row: what kind of agent it is, from its type
+ * or name, tinted only when it works or wants something. Decorative; the row
  * names the agent and its state.
  */
 export function AgentTile({ kind, state }: { kind: string | undefined; state: AgentState }): JSX.Element {
@@ -168,8 +172,8 @@ export function AgentTile({ kind, state }: { kind: string | undefined; state: Ag
       data-slot="agent-tile"
       data-state={state}
       className={cn(
-        "flex size-5 items-center justify-center transition-colors duration-[var(--dur-base)]",
-        TILE_TONE[state] ?? "text-muted-foreground",
+        "flex size-9 items-center justify-center rounded-md transition-colors duration-[var(--dur-base)]",
+        TILE_TONE[state] ?? "bg-card text-foreground",
       )}
     >
       <Icon className="size-5" />
@@ -192,20 +196,19 @@ export function AgentTitle({ name, role }: { name: string; role?: string }): JSX
       <span title={name} className="min-w-0 truncate text-foreground">
         {shown}
       </span>
-      {showRole ? (
-        <span className="shrink-0 text-meta text-tertiary">
-          {cleanRole}
-        </span>
-      ) : null}
+      {showRole ? <Chip>{cleanRole}</Chip> : null}
     </span>
   );
 }
 
-// States where nothing is asked of the reader and nothing went wrong: when it
-// was says enough, so the word is left to a screen reader.
-const QUIET: ReadonlySet<AgentState> = new Set(["done", "recorded", "idle", "parked", "unknown"]);
+// The states that ask for a look. The others are plain words.
+const STATE_CHIP: Partial<Record<AgentState, { tone: ChipTone; leading?: JSX.Element }>> = {
+  working: { tone: "running", leading: <StatusRing /> },
+  needsYou: { tone: "warning", leading: <CircleAlertIcon aria-hidden /> },
+  failed: { tone: "danger" },
+};
 
-/** The right side of an agent row, on one line: its state when that matters, how long, and what it runs on. */
+/** The right side of an agent row: its state, and under it how long it ran or when that was. */
 export function AgentTrailing({
   state,
   time,
@@ -215,13 +218,19 @@ export function AgentTrailing({
   time?: string;
   detail?: string;
 }): JSX.Element {
+  const chip = STATE_CHIP[state];
   const meta = [time, detail].filter(Boolean).join(" · ");
-  const silent = meta !== "" && (QUIET.has(state) || state === "working");
   return (
-    <span className="flex min-w-0 max-w-[10rem] items-center gap-1.5 text-meta tabular-nums text-tertiary">
-      {state === "working" ? <StatusRing /> : state === "needsYou" ? <StatusDot tone="warning" size={6} /> : null}
-      <span className={cn("shrink-0", silent && "sr-only", state === "failed" && "text-danger")}>{AGENT_STATE_LABEL[state]}</span>
-      {meta ? <span className="min-w-0 truncate">{meta}</span> : null}
+    <span className="flex min-w-0 flex-col items-end gap-1 text-meta tabular-nums text-tertiary">
+      {chip ? (
+        <Chip tone={chip.tone} leading={chip.leading}>{AGENT_STATE_LABEL[state]}</Chip>
+      ) : (
+        <span className="flex items-center gap-1.5">
+          {state === "done" ? <StatusDot tone="success" /> : null}
+          {AGENT_STATE_LABEL[state]}
+        </span>
+      )}
+      {meta ? <span className="max-w-full truncate">{meta}</span> : null}
     </span>
   );
 }
@@ -248,7 +257,7 @@ export function AgentSummary({ states }: { states: readonly AgentState[] }): JSX
   const parts = agentSummaryParts(states);
   if (parts.length === 0) return null;
   return (
-    <p data-testid="agents-summary" className="flex flex-wrap items-baseline gap-x-1.5 pb-2 text-meta text-tertiary">
+    <p data-testid="agents-summary" className="flex flex-wrap items-baseline gap-x-1.5 pb-2 text-ui font-medium text-muted-foreground">
       {parts.map((part, index) => (
         <span key={part.text} className="whitespace-nowrap">
           {index > 0 ? <span aria-hidden className="pr-1.5">·</span> : null}

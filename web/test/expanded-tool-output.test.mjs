@@ -71,7 +71,7 @@ const lineCount = f => projected(f).split('\n').length;
 function assertSingleSurface(f) {
   const blocks = f.panel().querySelectorAll('[data-testid="tool-output"]');
   assert.equal(blocks.length, 1, 'one output block');
-  for (const cls of ['rounded-lg', 'bg-surface-1']) assert.ok(blocks[0].classList.contains(cls), `the one surface: ${cls}`);
+  for (const cls of ['rounded-lg', 'bg-card']) assert.ok(blocks[0].classList.contains(cls), `the one surface: ${cls}`);
   assert.equal(blocks[0].querySelectorAll('.border:not(button)').length, 0, 'no nested bordered surface');
   for (const pre of f.pres()) assert.equal([...pre.classList].some(c => c.startsWith('rounded') || c.startsWith('bg-')), false, 'no inner well');
   assert.equal(f.panel().querySelectorAll('h1,h2,h3,h4,h5,h6').length, 0, 'no section headings');

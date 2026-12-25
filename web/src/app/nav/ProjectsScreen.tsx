@@ -1,4 +1,4 @@
-import { FolderGit2Icon } from "lucide-react";
+import { FolderIcon } from "lucide-react";
 import { useEffect, useMemo } from "react";
 import type { JSX } from "react";
 
@@ -51,19 +51,21 @@ export function ProjectsScreen({
           <EmptyState
             className="pt-16"
             testId="projects-empty"
-            icon={<FolderGit2Icon />}
+            icon={<FolderIcon />}
             title="No projects yet"
             description={error}
           />
         ) : (
-          <RowGroup testId="projects-list">
+          <RowGroup plain testId="projects-list">
             {projects.map((project) => (
               <Row
                 key={project.cwd}
                 testId="project-row"
                 data-cwd={project.cwd}
+                leading={<FolderIcon />}
                 title={project.label}
-                trailing={project.lastActiveAt ? relativeTime(project.lastActiveAt) : undefined}
+                trailing={project.lastActiveAt ? <span className="text-ui">{relativeTime(project.lastActiveAt)}</span> : undefined}
+                chevron
                 onClick={() => onOpen(project.cwd)}
               />
             ))}

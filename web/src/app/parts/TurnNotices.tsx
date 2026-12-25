@@ -1,6 +1,8 @@
 "use client";
 
 import { createContext, useContext, useEffect, useState } from "react";
+import { PencilIcon, SparklesIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import type { UiMessage } from "@/domain/messages";
 import { isNetworkError, NETWORK_HINT, REFUSAL_NOTE, retryCaption } from "@/domain/turn-errors";
 import { humanizeProviderError, retryCountdown, type RetryStatus } from "@/domain/run-status";
@@ -25,16 +27,17 @@ export interface TranscriptActions {
 
 export const TranscriptActionsContext = createContext<TranscriptActions | null>(null);
 
-const noticeAction =
-  "inline-flex min-h-11 items-center rounded-lg px-2 text-meta font-medium text-primary-text focus-visible:outline-2 focus-visible:outline-ring";
+/** 32px to look at in the 44px the row has always had: the transcript below must not move. */
+const noticeAction = "my-1.5";
 
 export function SwitchModelButton() {
   const actions = useContext(TranscriptActionsContext);
   if (!actions) return null;
   return (
-    <button type="button" className={noticeAction} onClick={actions.switchModel}>
+    <Button type="button" size="sm" className={noticeAction} onClick={actions.switchModel}>
+      <SparklesIcon aria-hidden strokeWidth={1.75} />
       Switch model
-    </button>
+    </Button>
   );
 }
 
@@ -48,12 +51,13 @@ export function RefusalNote({ onEdit }: { onEdit?: () => void }) {
     <div className="flex min-w-0 flex-col gap-1 text-meta text-muted-foreground" data-testid="refusal-note" role="status">
       <p className="min-h-6">{REFUSAL_NOTE}</p>
       {actions ? (
-        <div className="-ml-2 flex flex-wrap items-center gap-1">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <SwitchModelButton />
           {onEdit ? (
-            <button type="button" className={noticeAction} onClick={onEdit}>
+            <Button type="button" size="sm" className={noticeAction} onClick={onEdit}>
+              <PencilIcon aria-hidden strokeWidth={1.75} />
               Edit
-            </button>
+            </Button>
           ) : null}
         </div>
       ) : null}

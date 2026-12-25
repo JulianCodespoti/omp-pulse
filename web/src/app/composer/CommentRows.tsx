@@ -1,4 +1,4 @@
-import { XIcon } from "lucide-react";
+import { ChevronRightIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 
 import { commentWhere, type ResultComment } from "../../domain/result-comment";
@@ -46,8 +46,8 @@ export function CommentRows({ comments, images, onSave, onRemove }: {
                     <span className="relative flex size-9 shrink-0 items-center justify-center">
                       {picture ? <img src={picture} alt="" className="size-9 rounded-md bg-surface-3 object-cover" /> : null}
                       <span className={picture
-                        ? "absolute -right-1 -top-1 flex size-4.5 items-center justify-center rounded-full bg-red-600 text-micro leading-none font-medium text-white tabular-nums ring-2 ring-surface-2"
-                        : "flex size-6 items-center justify-center rounded-full bg-red-600 text-micro leading-none font-medium text-white tabular-nums"}>
+                        ? "absolute -right-1 -top-1 flex size-4.5 items-center justify-center rounded-full bg-red-600 text-[0.6875rem] leading-none font-medium text-white tabular-nums ring-2 ring-surface-2"
+                        : "flex size-6 items-center justify-center rounded-full bg-red-600 text-[0.6875rem] leading-none font-medium text-white tabular-nums"}>
                         {item.number}
                       </span>
                     </span>
@@ -55,6 +55,7 @@ export function CommentRows({ comments, images, onSave, onRemove }: {
                       <span className="block truncate text-ui">{item.note}</span>
                       <span className="block truncate text-meta text-tertiary">{commentWhere(item)}</span>
                     </span>
+                    <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-tertiary" />
                   </button>
                   <button
                     type="button"

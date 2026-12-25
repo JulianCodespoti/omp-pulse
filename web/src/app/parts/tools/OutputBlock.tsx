@@ -1,6 +1,6 @@
 "use client";
 
-import { Maximize2Icon, WrapTextIcon } from "lucide-react";
+import { BracesIcon, Maximize2Icon, WrapTextIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 
 import { getAppearance } from "@/platform/appearance";
@@ -167,7 +167,7 @@ export function OutputBlock({
   return (
     <>
       <div
-        className="flex min-w-0 flex-col overflow-hidden rounded-lg bg-surface-1"
+        className="flex min-w-0 flex-col overflow-hidden rounded-lg bg-card"
         data-testid="tool-output"
       >
         <DetailToolbar
@@ -217,7 +217,7 @@ export function OutputBlock({
             {bottomClipped ? (
               <div
                 aria-hidden
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-surface-1 to-transparent"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-card to-transparent"
               />
             ) : null}
           </div>
@@ -276,6 +276,7 @@ export function ArgsDetails({ args, omit = [] }: { args: unknown; omit?: readonl
     <div className="min-w-0" data-testid="tool-args">
       <RowGroup>
         <Row
+          leading={<BracesIcon aria-hidden />}
           title="Details"
           expanded={open}
           onClick={() => setOpen((value) => !value)}

@@ -1,3 +1,4 @@
+import { ImageOffIcon } from "lucide-react";
 import type { JSX } from "react";
 
 import type { ExtensionAskSvgBlock } from "../../runtime/extension-dialogs";
@@ -20,8 +21,9 @@ export function AskBlocks({ blocks }: { blocks: readonly ExtensionAskSvgBlock[] 
             alt={block.label || "Picture for this question"}
             testId="ask-svg"
             fallback={(message) => (
-              <p className="text-meta text-tertiary" data-testid="ask-svg-unavailable">
-                {message}
+              <p className="flex items-center gap-3 rounded-xl bg-card px-4 py-3 text-note text-tertiary" data-testid="ask-svg-unavailable">
+                <ImageOffIcon aria-hidden className="size-[22px] shrink-0" strokeWidth={1.75} />
+                <span className="min-w-0">{message}</span>
               </p>
             )}
           />

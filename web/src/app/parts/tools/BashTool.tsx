@@ -1,6 +1,7 @@
 "use client";
 
 import { useContext, useEffect, useMemo, useState } from "react";
+import { SquareIcon, WrenchIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -41,6 +42,7 @@ function StopCommand({ running }: { running: boolean }) {
         data-testid="stop-command"
         onClick={() => setConfirming(true)}
       >
+        {stopping ? <Spinner size={14} label={null} /> : <SquareIcon aria-hidden className="size-3.5 fill-current" />}
         {stopping ? "Stopping" : "Stop"}
       </Button>
       <ConfirmSheet
@@ -83,6 +85,7 @@ function FixCommand({ command, output }: { command: string; output: string }) {
         transcriptActions.editPrompt(draft);
       }}
     >
+      <WrenchIcon aria-hidden strokeWidth={1.75} />
       Ask to fix
     </Button>
   );

@@ -1,3 +1,4 @@
+import { MessageSquareIcon, MessagesSquareIcon, ScissorsIcon, SparklesIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -61,23 +62,35 @@ export function CompactPanel({ controls, disabled, draft, optionalStyles = [], o
 
   return (
     <div className="space-y-6">
-      <RowGroup>
-        <ChoiceRow
-          testId="compact-style"
-          optionTestIdPrefix="compact-style"
-          title="Style"
-          value={style}
-          options={styleOptions}
-          disabled={disabled}
-          onChange={(next) => {
-            setStyle(next);
-            setWarning(undefined);
-          }}
-        />
-        {controls.desktop && !controls.styles ? (
-          <p className="px-4 py-2.5 text-meta text-tertiary">Update the desktop extension to choose a style.</p>
-        ) : null}
-        {warning ? <div className="px-4 py-2.5"><Notice tone="warning">{warning}</Notice></div> : null}
+      <div className="space-y-3">
+        <RowGroup footer={controls.desktop && !controls.styles ? "Update the desktop extension to choose a style." : undefined}>
+          <ChoiceRow
+            testId="compact-style"
+            optionTestIdPrefix="compact-style"
+            leading={<SparklesIcon />}
+            title="Style"
+            value={style}
+            options={styleOptions}
+            disabled={disabled}
+            onChange={(next) => {
+              setStyle(next);
+              setWarning(undefined);
+            }}
+          />
+          {style === "shake" ? (
+            <ChoiceRow
+              testId="compact-shake"
+              optionTestIdPrefix="compact-shake"
+              leading={<ScissorsIcon />}
+              title="Remove"
+              value={shake}
+              options={SHAKE_OPTIONS}
+              disabled={disabled}
+              onChange={(kind) => { if (kind === "elide" || kind === "images" || kind === "thinking") setShake(kind); }}
+            />
+          ) : null}
+        </RowGroup>
+        {warning ? <Notice tone="warning">{warning}</Notice> : null}
         {acceptsFocus ? (
           <Textarea
             rows={2}
@@ -87,46 +100,37 @@ export function CompactPanel({ controls, disabled, draft, optionalStyles = [], o
             placeholder="What to keep (optional)"
             value={focus}
             disabled={disabled}
-            className="px-4"
             onChange={(event) => setFocus(event.currentTarget.value)}
           />
         ) : null}
-        {style === "shake" ? (
-          <ChoiceRow
-            testId="compact-shake"
-            optionTestIdPrefix="compact-shake"
-            title="Remove"
-            value={shake}
-            options={SHAKE_OPTIONS}
-            disabled={disabled}
-            onChange={(kind) => { if (kind === "elide" || kind === "images" || kind === "thinking") setShake(kind); }}
-          />
-        ) : null}
-      </RowGroup>
-      <Button
-        type="button"
-        variant="primary"
-        className="w-full"
-        data-testid="compact-confirm"
-        disabled={isLocked || visionBlocked || !supportsStyle}
-        onClick={() => onRun(compactionChoice(style, focus, shake))}
-      >
-        {controls.busy ? "Waiting for this turn…" : style === "shake" ? "Shake" : "Compact"}
-      </Button>
+        <Button
+          type="button"
+          variant="primary"
+          size="lg"
+          className="w-full"
+          data-testid="compact-confirm"
+          disabled={isLocked || visionBlocked || !supportsStyle}
+          onClick={() => onRun(compactionChoice(style, focus, shake))}
+        >
+          {controls.busy ? "Waiting for this turn…" : style === "shake" ? "Shake" : "Compact"}
+        </Button>
+      </div>
 
       <RowGroup title="Automatic">
         {controls.enabled !== null ? (
           <SwitchRow
             id="auto-compact"
+            leading={<MessageSquareIcon />}
             title="This chat"
             checked={controls.enabled}
             disabled={isLocked}
             onCheckedChange={onSetAuto}
           />
         ) : (
-          <Row title="This chat" trailing="Unknown" />
+          <Row leading={<MessageSquareIcon />} title="This chat" trailing="Unknown" />
         )}
         <Row
+          leading={<MessagesSquareIcon />}
           title="Every chat"
           testId="compaction-defaults"
           expanded={defaultsOpen}

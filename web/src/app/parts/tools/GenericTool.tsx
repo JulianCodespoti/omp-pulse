@@ -4,6 +4,7 @@ import { BotIcon } from "lucide-react";
 import { Fragment, useMemo } from "react";
 
 import { Markdown } from "@/components/markdown";
+import { Chip } from "@/app/ui/Chip";
 import { NoticeDetails } from "@/app/ui/Notice";
 import { Row, RowGroup } from "@/app/ui/Row";
 
@@ -25,10 +26,11 @@ function TaskDetail({ part }: { part: ToolUiPart }) {
           {tasks.map((task, index) => (
             <Fragment key={index}>
               <Row leading={<BotIcon aria-hidden />} title={task.name || task.description || "Task"}
-                subtitle={[task.agent, task.name && !task.stages.length ? task.description : ""].filter(Boolean).join(" · ") || undefined}
+                subtitle={(task.name && !task.stages.length && task.description) || undefined}
+                trailing={task.agent ? <Chip>{task.agent}</Chip> : undefined}
                 testId="delegated-task" />
               {task.stages.length ? (
-                <ol className="m-0 list-none space-y-2 pb-3 pl-12 pr-4">
+                <ol className="m-0 list-none space-y-2 pb-3 pl-[52px] pr-4">
                   {task.stages.map((stage) => (
                     <li key={stage.number} data-testid="delegated-stage">
                       <p className="m-0 text-meta text-tertiary">Step {stage.number}</p>

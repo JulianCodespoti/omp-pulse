@@ -381,7 +381,7 @@ export function SessionActionsSheet({
             ) : null}
           </div>
         ) : (
-          <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-6">
             {/* Same words and relative order as the chat's ⋯ menu and the drawer's row menu; Pin, Duplicate and Stop exist only where a list row is. */}
             <RowGroup>
               <Row
@@ -390,6 +390,7 @@ export function SessionActionsSheet({
                 disabled={busy}
                 leading={<SparklesIcon aria-hidden />}
                 title="Model & thinking"
+                chevron
               />
               <Row
                 testId="action-rename"

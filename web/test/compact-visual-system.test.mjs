@@ -22,7 +22,7 @@ window.fixture = {act, clicks, mount() {
 }, unmount(){node.unmount()}};
 `);
 
-test('shared lists are flat with native button semantics without replacement explanatory controls', async t => {
+test('shared lists have native button semantics without replacement explanatory controls', async t => {
  const dom = createDomFixture(code), w = dom.window, f = w.fixture;
  await f.act(async()=>f.mount());
  t.after(async()=>{await f.act(async()=>f.unmount());assert.deepEqual(dom.blocked,[]);dom.close()});
@@ -41,7 +41,7 @@ assert.match(agent.querySelector('[data-slot="row-body"]').textContent, /Stopped
  assert.ok(agent.querySelector('[title]').getAttribute('title').length > 100);
  const input = w.document.querySelector('input');
  assert.equal(input.getAttribute('aria-label'), 'Search files');
- assert.ok(input.classList.contains('text-body'), 'Inputs retain 16px text');
+ assert.ok(input.classList.contains('text-row'), 'Inputs retain 16px text');
  const group = w.document.querySelector('[data-slot="row-group"]');
  assert.equal(group.querySelector('h2').textContent, 'Devices');
  assert.equal(group.querySelectorAll('button').length, 2);
@@ -52,7 +52,8 @@ test('body/input text compiles to 16px', async () => {
  const { compile } = require('@tailwindcss/node');
  const compiler = await compile(css, { base: resolve(root, 'web/src'), onDependency() {} });
  // 16px input text is what stops iOS zooming a focused field.
- assert.match(compiler.build(['text-body']), /\.text-body\s*\{[^}]*font-size:\s*1rem;/);
+ const built = compiler.build(['text-body', 'text-row']);
+ for (const size of ['body', 'row']) assert.match(built, new RegExp(`\\.text-${size}\\s*\\{[^}]*font-size:\\s*1rem;`));
 });
 
 

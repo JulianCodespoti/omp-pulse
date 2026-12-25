@@ -37,7 +37,7 @@ test('long matches keep literal text and wrap on request rather than truncating'
 test('results are one keyboard-focusable mono region',async t=>{
  const f=await fixture(t,'src/a.ts:1 match'),region=f.region();
  assert.equal(f.w.document.querySelectorAll('[data-testid="tool-output"]').length,1);
- assert.equal(region.tabIndex,0);for(const cls of ['rounded-lg','bg-surface-1'])assert.ok(f.w.document.querySelector('[data-testid="tool-output"]').classList.contains(cls),cls);
+ assert.equal(region.tabIndex,0);for(const cls of ['rounded-lg','bg-card'])assert.ok(f.w.document.querySelector('[data-testid="tool-output"]').classList.contains(cls),cls);
  region.focus();assert.equal(f.w.document.activeElement === region, true);
 });
 test('summary counts matches in the toolbar',async t=>{

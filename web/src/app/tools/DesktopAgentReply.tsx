@@ -127,7 +127,7 @@ export function DesktopAgentReply({ sessionPath, target, name, isCurrent, readou
       <div data-testid="desktop-agent-reply" className="flex flex-col gap-2">
         {above}
         {reason && recovery ? <ErrorNotice message={reason} action={recovery} />
-          : <p role="status" className="px-4 py-2 text-center text-meta text-tertiary">{reason ?? "You can’t reply to this agent from here"}</p>}
+          : <p role="status" className="px-4 py-2 text-center text-note text-tertiary">{reason ?? "You can’t reply to this agent from here"}</p>}
       </div>
     );
   }
@@ -149,7 +149,7 @@ export function DesktopAgentReply({ sessionPath, target, name, isCurrent, readou
         </Notice>
       ) : null}
       {!delivery && phase === "handoff" ? (
-        <p role="status" className="px-4 pb-1 text-meta text-tertiary">Sent</p>
+        <p role="status" className="px-4 pb-1 text-note text-tertiary">Sent</p>
       ) : null}
       <Composer
         agent={agent}

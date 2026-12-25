@@ -1,4 +1,4 @@
-import { BookOpenIcon, Trash2Icon } from "lucide-react";
+import { BookOpenIcon, FolderIcon, PowerIcon, Trash2Icon } from "lucide-react";
 import { useCallback, useState } from "react";
 
 import { Markdown } from "@/components/markdown";
@@ -21,6 +21,7 @@ import {
 } from "../../runtime/resource-cache";
 import type { DaemonApi } from "../../runtime/rpc-client";
 import { showToast } from "../Notices";
+import { Chip } from "../ui/Chip";
 import { EmptyState } from "../ui/EmptyState";
 import { IconAction } from "../ui/IconAction";
 import { Notice } from "../ui/Notice";
@@ -111,9 +112,9 @@ export function SkillsPage({ api, cwd, canManage }: OmpSettingsPageProps) {
         {({ skills }) => {
           const matches = search
             ? skills.filter((skill) =>
-                [skill.name, skill.description, formatSkillSource(skill.source), skill.source]
-                  .some((text) => text?.toLowerCase().includes(search)),
-              )
+              [skill.name, skill.description, formatSkillSource(skill.source), skill.source]
+                .some((text) => text?.toLowerCase().includes(search)),
+            )
             : skills;
           if (matches.length === 0) {
             return (
@@ -128,28 +129,30 @@ export function SkillsPage({ api, cwd, canManage }: OmpSettingsPageProps) {
           return (
             <RowGroup>
               {matches.map((skill) => (
-                <div key={skill.name} data-testid={`omp-skill-${skill.name}`} className="flex items-stretch">
-                  <Row
-                    className="min-w-0 flex-1"
-                    title={<span className={skill.enabled ? undefined : "text-tertiary"}>{skill.name}</span>}
-                    onPointerDown={() => prefetchSkill(skill)}
-                    onClick={() => setSelected(skill)}
-                  />
-                  {canManage ? (
-                    <div className="flex shrink-0 items-center pr-4">
-                      <Switch
-                        aria-label={skill.name}
-                        checked={skill.enabled}
-                        disabled={pending !== null}
-                        onCheckedChange={(enabled) => toggle(skill, enabled)}
-                      />
-                    </div>
-                  ) : (
-                    <span className="flex shrink-0 items-center pr-4 text-meta text-muted-foreground">
-                      {skill.enabled ? "On" : "Off"}
+                <Row
+                  key={skill.name}
+                  testId={`omp-skill-${skill.name}`}
+                  leading={<BookOpenIcon className={skill.enabled ? undefined : "text-tertiary"} />}
+                  title={
+                    <span className="inline-flex max-w-full items-center gap-2">
+                      <span className={skill.enabled ? "truncate" : "truncate text-tertiary"}>{skill.name}</span>
+                      <Chip>{formatSkillSource(skill.source)}</Chip>
                     </span>
+                  }
+                  subtitle={skill.description}
+                  onPointerDown={() => prefetchSkill(skill)}
+                  onClick={() => setSelected(skill)}
+                  actions={canManage ? (
+                    <Switch
+                      aria-label={skill.name}
+                      checked={skill.enabled}
+                      disabled={pending !== null}
+                      onCheckedChange={(enabled) => toggle(skill, enabled)}
+                    />
+                  ) : (
+                    <span className="text-row text-tertiary">{skill.enabled ? "On" : "Off"}</span>
                   )}
-                </div>
+                />
               ))}
             </RowGroup>
           );
@@ -261,11 +264,12 @@ function SkillDetailSheet({
           ) : undefined
         }
       >
-        <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-6">
           {skill.description ? <p className="text-ui text-muted-foreground">{skill.description}</p> : null}
           <RowGroup>
             {canManage ? (
               <SwitchRow
+                leading={<PowerIcon />}
                 title="On"
                 checked={skill.enabled}
                 disabled={busy || deleting}
@@ -273,9 +277,9 @@ function SkillDetailSheet({
                 onCheckedChange={onToggle}
               />
             ) : (
-              <Row title="On" trailing={skill.enabled ? "Yes" : "No"} />
+              <Row leading={<PowerIcon />} title="On" trailing={skill.enabled ? "Yes" : "No"} />
             )}
-            <Row title="From" trailing={formatSkillSource(skill.source)} />
+            <Row leading={<FolderIcon />} title="From" trailing={formatSkillSource(skill.source)} />
           </RowGroup>
 
           <>
@@ -284,14 +288,14 @@ function SkillDetailSheet({
             ) : loading ? null : loadError ? (
               <SheetError message={loadError} onRetry={reloadDetail} />
             ) : bodyMarkdown.trim() ? (
-              <div className="text-body" data-testid="omp-skill-markdown">
+              <div className="rounded-xl bg-card px-4 py-2 text-body" data-testid="omp-skill-markdown">
                 <Markdown>{bodyMarkdown}</Markdown>
                 {detail?.truncated ? (
-                  <p className="mt-3 text-meta text-tertiary">First 256 KB</p>
+                  <p className="mt-3 text-note text-tertiary">First 256 KB</p>
                 ) : null}
               </div>
             ) : (
-              <p className="text-meta text-tertiary">No instructions</p>
+              <p className="text-note text-tertiary">No instructions</p>
             )}
           </>
         </div>

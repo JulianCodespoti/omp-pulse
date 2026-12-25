@@ -1,6 +1,6 @@
 "use client";
 
-import { RefreshCwIcon } from "lucide-react";
+import { BotIcon, EraserIcon, FileTextIcon, ListChecksIcon, Minimize2Icon, RefreshCwIcon, ScissorsIcon, SearchIcon, TerminalIcon, WrenchIcon, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { JSX } from "react";
 
@@ -8,11 +8,16 @@ import { readPairingToken } from "../../platform/browser-storage";
 import { haptic } from "../../platform/haptic";
 import { DaemonApi } from "../../runtime/rpc-client";
 import { showToast } from "../Notices";
+import { toolKind, type ToolKind } from "../parts/tools/describe";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
 import { IconAction } from "../ui/IconAction";
 import { Notice } from "../ui/Notice";
 import { Row, RowGroup } from "../ui/Row";
 import { BottomSheet, ConfirmSheet, SheetLoading } from "../ui/Sheet";
+
+const TOOL_ICON: Record<ToolKind, LucideIcon> = {
+  bash: TerminalIcon, file: FileTextIcon, search: SearchIcon, task: BotIcon, todo: ListChecksIcon, generic: WrenchIcon,
+};
 
 type Breakdown = Awaited<ReturnType<DaemonApi["contextBreakdown"]>>;
 
@@ -132,7 +137,7 @@ export function ContextBreakdownSheet({
         {loading && !data ? <SheetLoading label="Measuring context" /> : data ? (
           <>
             <div>
-              <div aria-hidden className="mx-4 mb-3 flex h-1.5 overflow-hidden rounded-full bg-surface-3">
+              <div aria-hidden className="mx-4 mb-4 flex h-2.5 overflow-hidden rounded-full bg-surface-3">
                 {segments.map((seg) => (
                   <div key={seg.key} className={seg.color} style={{ width: `${Math.max(2, (seg.tokens / barTotal) * 100)}%` }} />
                 ))}
@@ -141,9 +146,9 @@ export function ContextBreakdownSheet({
                 {segments.map((seg) => (
                   <Row
                     key={seg.key}
-                    leading={<span className={`size-2 rounded-full ${seg.color}`} />}
+                    leading={<span className={`size-3 rounded-full ${seg.color}`} />}
                     title={seg.label}
-                    trailing={<span className="tabular-nums">{fmtTokens(seg.tokens)}</span>}
+                    trailing={fmtTokens(seg.tokens)}
                   />
                 ))}
               </RowGroup>
@@ -153,12 +158,14 @@ export function ContextBreakdownSheet({
               <RowGroup title="Largest results">
                 {data.topTools.map((tool, i) => {
                   const entry = tool.entryId;
+                  const Icon = TOOL_ICON[toolKind(tool.tool)];
                   return (
                     <Row
                       key={`${entry}-${i}`}
+                      leading={<Icon />}
                       title={tool.label || "Output"}
                       subtitle={tool.tool}
-                      trailing={<span className="tabular-nums">{fmtTokens(tool.estimatedTokens)}</span>}
+                      trailing={fmtTokens(tool.estimatedTokens)}
                       onClick={entry && onJumpToEntry ? () => { onOpenChange(false); onJumpToEntry(entry); } : undefined}
                     />
                   );
@@ -167,9 +174,9 @@ export function ContextBreakdownSheet({
             ) : null}
 
             <RowGroup>
-              <Row title="Compact" disabled={busy} onClick={() => { onOpenChange(false); onCompact(); }} />
-              <Row title="Trim outputs" disabled={busy} onClick={() => { onOpenChange(false); onShake(); }} />
-              <Row title="Clear context" destructive disabled={busy || clearing} testId="context-clear-button" onClick={() => setConfirmClear(true)} />
+              <Row leading={<Minimize2Icon />} title="Compact" chevron disabled={busy} onClick={() => { onOpenChange(false); onCompact(); }} />
+              <Row leading={<ScissorsIcon />} title="Trim outputs" disabled={busy} onClick={() => { onOpenChange(false); onShake(); }} />
+              <Row leading={<EraserIcon />} title="Clear context" destructive disabled={busy || clearing} testId="context-clear-button" onClick={() => setConfirmClear(true)} />
             </RowGroup>
           </>
         ) : null}

@@ -1,5 +1,5 @@
 import { useCallback, useId, useMemo, useRef, useState } from "react";
-import { PlusIcon, RotateCcwIcon, SlidersHorizontalIcon, XIcon } from "lucide-react";
+import { ChevronsUpDownIcon, Minimize2Icon, PlusIcon, RotateCcwIcon, SlidersHorizontalIcon, UsersRoundIcon, XIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuChoice, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -16,10 +16,12 @@ import { EmptyState } from "../ui/EmptyState";
 import { IconAction } from "../ui/IconAction";
 import { Notice } from "../ui/Notice";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
+import { ProviderLogo } from "../ui/ProviderLogo";
 import { Row, RowGroup } from "../ui/Row";
 import { SearchField } from "../ui/SearchField";
 import { BottomSheet, SheetFooter } from "../ui/Sheet";
 import { OmpReadOnly, OmpSettingsState, useCachedOmpSettingsData, type OmpSettingsPageProps } from "./omp-settings-data";
+import { settingIcon } from "./setting-icons";
 
 /** Settings owned by dedicated Pulse screens (Compaction sheet, Agents & roles). */
 const DEDICATED_SURFACE_KEYS = new Set(["compaction.enabled", "modelRoles"]);
@@ -285,7 +287,7 @@ export function OmpSettingsPage({ api, cwd, canManage, onCompaction, onAgents }:
   }, [applySetting]);
 
   return (
-    <div ref={topRef} className="flex min-w-0 flex-col gap-8" data-testid="omp-settings-page">
+    <div ref={topRef} className="flex min-w-0 flex-col gap-6" data-testid="omp-settings-page">
       {!canManage ? <OmpReadOnly subject="omp settings" /> : null}
       {inlineError ? <Notice tone="danger" onDismiss={() => setInlineError(null)}>{inlineError}</Notice> : null}
       <OmpSettingsState load={load} reload={reload} loadingLabel="Loading omp settings">
@@ -408,7 +410,9 @@ function OmpSettingsContent({
             ))}
             {includesCompaction ? (
               <Row
+                leading={<Minimize2Icon />}
                 title="Compaction"
+                chevron
                 onClick={onCompaction}
                 testId="omp-settings-compaction"
               />
@@ -464,12 +468,12 @@ function OmpSettingsContent({
         </div>
 
         {!searching ? (
-          <div className="relative border-b border-hairline">
+          <div className="relative">
             <div
               role="tablist"
               aria-label="omp setting sections"
               data-testid="omp-settings-tabs"
-              className="no-scrollbar flex items-center gap-1 overflow-x-auto pl-3 pr-8"
+              className="no-scrollbar flex items-center gap-1 overflow-x-auto py-1 pl-4 pr-8"
             >
               {modifiedSettings.length > 0 ? (
                 <TabButton
@@ -509,9 +513,9 @@ function OmpSettingsContent({
             title="No results"
           />
         ) : (
-          <div className="flex min-w-0 flex-col gap-8" data-testid="omp-settings-search-results">
+          <div className="flex min-w-0 flex-col gap-6" data-testid="omp-settings-search-results">
             {searchMatches.length > MAX_SEARCH_RESULTS ? (
-              <p className="text-meta text-tertiary tabular-nums">First {MAX_SEARCH_RESULTS} of {searchMatches.length}</p>
+              <p className="px-4 text-note text-tertiary tabular-nums">First {MAX_SEARCH_RESULTS} of {searchMatches.length}</p>
             ) : null}
             {TABS.map((tab) => {
               const items = searchMatches.slice(0, MAX_SEARCH_RESULTS).filter((item) => inferTab(item) === tab.id);
@@ -534,7 +538,7 @@ function OmpSettingsContent({
           </div>
         )
       ) : resolvedTab === "modified" ? (
-        <div className="flex min-w-0 flex-col gap-8" data-testid="omp-settings-section-modified">
+        <div className="flex min-w-0 flex-col gap-6" data-testid="omp-settings-section-modified">
           {TABS.map((tab) => {
             const items = modifiedSettings.filter((item) => inferTab(item) === tab.id);
             if (items.length === 0) return null;
@@ -555,11 +559,13 @@ function OmpSettingsContent({
           })}
         </div>
       ) : currentTabMeta ? (
-        <div className="flex min-w-0 flex-col gap-8" data-testid={`omp-settings-section-${currentTabMeta.id}`}>
+        <div className="flex min-w-0 flex-col gap-6" data-testid={`omp-settings-section-${currentTabMeta.id}`}>
           {currentTabMeta.id === "context" ? (
             <RowGroup>
               <Row
+                leading={<Minimize2Icon />}
                 title="Compaction"
+                chevron
                 onClick={onCompaction}
                 testId="omp-settings-compaction"
               />
@@ -569,7 +575,9 @@ function OmpSettingsContent({
           {currentTabMeta.id === "model" && onAgents ? (
             <RowGroup>
               <Row
+                leading={<UsersRoundIcon />}
                 title="Agents & model roles"
+                chevron
                 onClick={onAgents}
                 testId="omp-settings-agents"
               />
@@ -627,8 +635,8 @@ function TabButton({
       data-testid={testId}
       onClick={onClick}
       className={cn(
-        "relative inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap px-2.5 text-ui outline-none transition-colors [-webkit-tap-highlight-color:transparent] focus-visible:text-foreground",
-        selected ? "text-foreground" : "text-tertiary active:text-foreground",
+        "relative inline-flex h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3.5 text-ui outline-none transition-colors after:absolute after:inset-x-0 after:-inset-y-1 after:content-[''] [-webkit-tap-highlight-color:transparent] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        selected ? "bg-card font-medium text-foreground" : "text-muted-foreground active:text-foreground",
       )}
     >
       <span>{label}</span>
@@ -638,12 +646,6 @@ function TabButton({
         >
           {count}
         </span>
-      ) : null}
-      {selected ? (
-        <span
-          aria-hidden
-          className="absolute inset-x-2 bottom-0 h-[2px] rounded-full bg-foreground"
-        />
       ) : null}
     </button>
   );
@@ -670,12 +672,14 @@ function SettingRow({
   const { key, value, source, schema } = setting;
   const modified = source === "global";
   const testId = `omp-setting-${key}`;
+  const leading = settingIcon(key, inferTab(setting));
   const shown = (text: string) => <span className={cn("truncate", source !== "default" && "text-foreground")}>{text}</span>;
 
   if (!canManage || source === "project") {
     return (
       <Row
         testId={testId}
+        leading={leading}
         title={schema.label}
         subtitle={source === "project" ? "Set by this project" : undefined}
         trailing={shown(formatSettingSummary(setting))}
@@ -687,6 +691,7 @@ function SettingRow({
     return (
       <Row
         testId={testId}
+        leading={leading}
         title={schema.label}
         onClick={onEdit}
         disabled={busy}
@@ -704,10 +709,16 @@ function SettingRow({
           render={
             <Row
               testId={testId}
+              leading={leading}
               title={schema.label}
-              trailing={<span data-slot="choice-value" data-choice={current} className="min-w-0 truncate">{shown(current ? formatEnumLabel(key, current) : "Choose")}</span>}
+              trailing={
+                <>
+                  <span data-slot="choice-value" data-choice={current} className="min-w-0 truncate">{shown(current ? formatEnumLabel(key, current) : "Choose")}</span>
+                  <ChevronsUpDownIcon aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />
+                </>
+              }
               // The trigger opens the menu; this makes the row a button.
-              onClick={() => {}}
+              onClick={() => { }}
             />
           }
         />
@@ -729,6 +740,7 @@ function SettingRow({
             <>
               <DropdownMenuSeparator />
               <DropdownMenuItem data-testid={`omp-setting-reset-${key}`} disabled={busy} onClick={() => onInlineChange({ reset: true })}>
+                <RotateCcwIcon aria-hidden />
                 Reset to default
               </DropdownMenuItem>
             </>
@@ -738,7 +750,7 @@ function SettingRow({
     );
   }
 
-  return <Row testId={testId} title={schema.label} disabled={busy} onClick={onEdit} trailing={shown(formatSettingSummary(setting))} />;
+  return <Row testId={testId} leading={leading} title={schema.label} chevron disabled={busy} onClick={onEdit} trailing={shown(formatSettingSummary(setting))} />;
 }
 
 function SettingEditSheet({
@@ -837,7 +849,7 @@ function SettingEditSheet({
         )
       }
     >
-      <div className="flex flex-col gap-3.5" aria-busy={pending !== null}>
+      <div className="flex flex-col gap-4" aria-busy={pending !== null}>
         {schema.description ? (
           <p className="text-ui text-muted-foreground">{schema.description}</p>
         ) : null}
@@ -846,6 +858,7 @@ function SettingEditSheet({
         {isBoolean ? (
           <RowGroup>
             <Row
+              leading={settingIcon(key, inferTab(setting))}
               title="Enabled"
               trailing={
                 <Switch
@@ -864,6 +877,7 @@ function SettingEditSheet({
                 patterns.map((item) => (
                   <Row
                     key={item}
+                    leading={key === "enabledModels" ? <ProviderLogo model={item} className="size-[22px]" /> : settingIcon(key, inferTab(setting))}
                     title={item}
                     trailing={
                       <IconAction Icon={XIcon} label={`Remove ${item}`} disabled={pending !== null} onClick={() => setPatterns((prev) => prev.filter((p) => p !== item))} />
@@ -871,11 +885,11 @@ function SettingEditSheet({
                   />
                 ))
               ) : (
-                <Row title={<span className="text-tertiary">{key === "enabledModels" ? "All models" : "None"}</span>} />
+                <Row leading={settingIcon(key, inferTab(setting))} title={<span className="text-tertiary">{key === "enabledModels" ? "All models" : "None"}</span>} />
               )}
             </RowGroup>
             <form
-              className="flex items-center gap-3"
+              className="flex items-center rounded-full border border-transparent bg-card pr-2 transition-colors focus-within:border-foreground/25"
               onSubmit={(event) => {
                 event.preventDefault();
                 addPattern();
@@ -890,7 +904,7 @@ function SettingEditSheet({
                 autoCapitalize="none"
                 disabled={pending !== null}
                 onChange={(event) => setNewPattern(event.currentTarget.value)}
-                className="flex-1"
+                className="flex-1 bg-transparent focus-visible:border-transparent"
               />
               <IconAction type="submit" Icon={PlusIcon} label="Add" tone="accent" disabled={!newPattern.trim() || pending !== null} />
             </form>
@@ -907,9 +921,9 @@ function SettingEditSheet({
             className="resize-none font-mono text-code"
           />
         ) : (
-          <div className="flex flex-col gap-1.5">
+          <div className="flex flex-col gap-2">
             <form
-              className="flex items-center gap-3"
+              className="flex items-center rounded-full border border-transparent bg-card transition-colors focus-within:border-foreground/25"
               onSubmit={(event) => {
                 event.preventDefault();
                 handleSave();
@@ -928,14 +942,14 @@ function SettingEditSheet({
                 disabled={pending !== null}
                 autoFocus
                 onChange={(event) => { setDraft(event.currentTarget.value); setError(null); }}
-                className="min-w-0 flex-1"
+                className="min-w-0 flex-1 bg-transparent focus-visible:border-transparent"
               />
               {schema.unit ? (
-                <span className="shrink-0 text-meta text-tertiary">{schema.unit}</span>
+                <span className="shrink-0 pr-4 text-row text-tertiary">{schema.unit}</span>
               ) : null}
             </form>
             {rangeHint ? (
-              <p className="text-meta text-tertiary tabular-nums">{rangeHint}</p>
+              <p className="px-4 text-note text-tertiary tabular-nums">{rangeHint}</p>
             ) : null}
           </div>
         )}

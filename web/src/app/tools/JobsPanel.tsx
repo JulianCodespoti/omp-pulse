@@ -1,6 +1,18 @@
-import { TerminalIcon } from "lucide-react";
+import {
+  ActivityIcon,
+  FoldersIcon,
+  OctagonXIcon,
+  PlugIcon,
+  RotateCwIcon,
+  ServerIcon,
+  SquareIcon,
+  SquareTerminalIcon,
+  TerminalIcon,
+  type LucideIcon,
+} from "lucide-react";
 import { useCallback, useState } from "react";
 
+import { Chip, type ChipTone } from "@/app/ui/Chip";
 import { EmptyState } from "@/app/ui/EmptyState";
 import { Notice } from "@/app/ui/Notice";
 import { Row, RowGroup, SwitchRow } from "@/app/ui/Row";
@@ -11,6 +23,7 @@ import { listOmpJobs, writeOmpJob, type OmpJob, type OmpJobWrite } from "@/runti
 import { DaemonApi } from "@/runtime/rpc-client";
 import { formatAgo } from "./format";
 import { JobLogs } from "./ops/JobLogs";
+import { OpsFeedback } from "./ops/OpsFeedback";
 import { opsErrorText, useOpsAction, useOpsRead, type OpsActionState } from "./ops/requests";
 
 const JOB_REFRESH_MS = 5_000;
@@ -19,6 +32,10 @@ const ACTION_TEXT = {
   kill: { pending: "Killing", done: "Killed" },
   restart: { pending: "Restarting", done: "Restarted" },
 } satisfies Record<OmpJobWrite["action"], { pending: string; done: string }>;
+const KIND_ICON: Partial<Record<string, LucideIcon>> = { proc: SquareTerminalIcon, service: ServerIcon, mcp: PlugIcon };
+const STATE_TONE: Partial<Record<string, ChipTone>> = {
+  running: "running", starting: "running", ready: "success", stopping: "warning", failed: "danger",
+};
 
 type JobsPanelProps = { cwd: string; sessionPath?: string };
 
@@ -35,6 +52,7 @@ function JobScope({ cwd }: { cwd: string }) {
     <div className="min-w-0 space-y-6">
       <RowGroup>
         <SwitchRow
+          leading={<FoldersIcon aria-hidden />}
           title="All projects"
           checked={all}
           disabled={busy}
@@ -89,9 +107,9 @@ function JobList({ api, cwd, all, setBusy }: JobListProps) {
   }
 
   const rows = list.state;
-  const feedback = <JobFeedback state={operation.state} />;
   const feedbackId = operation.state.kind === "idle" ? undefined : operation.state.request.job.id;
   const feedbackHasRow = rows.kind === "ready" && rows.value.some((job) => job.id === feedbackId);
+  const feedback = <JobFeedback state={operation.state} inRow={feedbackHasRow} />;
   return (
     <>
       {feedbackHasRow ? null : feedback}
@@ -117,57 +135,60 @@ function JobList({ api, cwd, all, setBusy }: JobListProps) {
                 return bt - at;
               })
               .map((job) => {
-              const terminal = job.state === "exited" || job.state === "failed";
-              const mayStop = !terminal && job.state !== "stopping";
-              const lowState = job.state.toLowerCase();
-              // A refresh can show another launch of this unit before the user confirms.
-              const confirmKill = mayStop && kill !== null && kill.id === job.id && kill.startedAt === job.startedAt;
-              const opened = openId === job.id;
-              return (
-                <div key={job.id}>
-                  <Row
-                    title={job.label}
-                    subtitle={[
-                      job.kind,
-                      job.startedAt !== undefined && Number.isFinite(job.startedAt) ? formatAgo(job.startedAt) : undefined,
-                      all ? job.scope : undefined,
-                    ].filter(Boolean).join(" · ")}
-                    trailing={<span className={lowState === "failed" ? "text-danger" : undefined}>{formatJobState(job.state)}</span>}
-                    expanded={opened}
-                    onClick={() => setOpenId(opened ? null : job.id)}
-                  />
-                  {opened ? (
-                    <div role="group" aria-label={`${job.label} actions`} className="flex flex-wrap items-center gap-3 px-4 pb-3">
-                      <Button type="button" size="sm" disabled={locked} onClick={() => void run(job, "restart")}>Restart</Button>
-                      <Button type="button" size="sm" disabled={locked || !mayStop} onClick={() => void run(job, "stop")}>Stop</Button>
-                      <Button type="button" size="sm" aria-expanded={confirmKill} disabled={locked || !mayStop} onClick={() => setKill(confirmKill ? null : { id: job.id, startedAt: job.startedAt })}>Kill</Button>
-                    </div>
-                  ) : null}
-                  {opened && confirmKill ? (
-                    <div role="group" aria-label="Confirm kill" className="space-y-2 px-4 pb-3">
-                      <p className="text-ui [overflow-wrap:anywhere]">Kill {job.label}? It may lose unsaved work.</p>
-                      <div className="flex flex-wrap gap-3">
-                        <Button type="button" size="sm" variant="danger" aria-label={`Kill ${job.label}`} disabled={locked} onClick={() => void run(job, "kill")}>Kill</Button>
-                        <Button type="button" size="sm" onClick={() => setKill(null)}>Cancel</Button>
+                const terminal = job.state === "exited" || job.state === "failed";
+                const mayStop = !terminal && job.state !== "stopping";
+                const tone = STATE_TONE[job.state.toLowerCase()];
+                const KindIcon = KIND_ICON[job.kind.toLowerCase()] ?? ActivityIcon;
+                // A refresh can show another launch of this unit before the user confirms.
+                const confirmKill = mayStop && kill !== null && kill.id === job.id && kill.startedAt === job.startedAt;
+                const opened = openId === job.id;
+                return (
+                  <div key={job.id}>
+                    <Row
+                      leading={<KindIcon aria-hidden />}
+                      title={job.label}
+                      subtitle={[
+                        job.kind,
+                        job.startedAt !== undefined && Number.isFinite(job.startedAt) ? formatAgo(job.startedAt) : undefined,
+                        all ? job.scope : undefined,
+                      ].filter(Boolean).join(" · ")}
+                      // A neutral chip is the grey of a sheet's card.
+                      trailing={<Chip tone={tone} className={tone ? undefined : "bg-surface-3"}>{formatJobState(job.state)}</Chip>}
+                      expanded={opened}
+                      onClick={() => setOpenId(opened ? null : job.id)}
+                    />
+                    {opened ? (
+                      <div role="group" aria-label={`${job.label} actions`} className="flex flex-wrap items-center gap-3 px-4 pb-3">
+                        <Button type="button" size="sm" disabled={locked} onClick={() => void run(job, "restart")}><RotateCwIcon aria-hidden />Restart</Button>
+                        <Button type="button" size="sm" disabled={locked || !mayStop} onClick={() => void run(job, "stop")}><SquareIcon aria-hidden />Stop</Button>
+                        <Button type="button" size="sm" aria-expanded={confirmKill} disabled={locked || !mayStop} onClick={() => setKill(confirmKill ? null : { id: job.id, startedAt: job.startedAt })}><OctagonXIcon aria-hidden />Kill</Button>
                       </div>
-                    </div>
-                  ) : null}
-                  {job.id === feedbackId ? <div className="px-4 pb-3">{feedback}</div> : null}
-                  {opened ? <div className="px-4 pb-3"><JobLogs target={{ api, cwd, id: job.id }} label={job.label} /></div> : null}
-                </div>
-              );
-            })}
+                    ) : null}
+                    {opened && confirmKill ? (
+                      <div role="group" aria-label="Confirm kill" className="space-y-2 px-4 pb-3">
+                        <p className="text-ui [overflow-wrap:anywhere]">Kill {job.label}? It may lose unsaved work.</p>
+                        <div className="flex flex-wrap gap-3">
+                          <Button type="button" size="sm" variant="danger" aria-label={`Kill ${job.label}`} disabled={locked} onClick={() => void run(job, "kill")}>Kill</Button>
+                          <Button type="button" size="sm" onClick={() => setKill(null)}>Cancel</Button>
+                        </div>
+                      </div>
+                    ) : null}
+                    {job.id === feedbackId ? <div className="px-4 pb-3">{feedback}</div> : null}
+                    {opened ? <div className="px-4 pb-3"><JobLogs target={{ api, cwd, id: job.id }} label={job.label} /></div> : null}
+                  </div>
+                );
+              })}
           </RowGroup>
         )}
     </>
   );
 }
 
-function JobFeedback({ state }: { state: OpsActionState<JobOperation, void> }) {
+function JobFeedback({ state, inRow }: { state: OpsActionState<JobOperation, void>; inRow: boolean }) {
   if (state.kind === "idle") return null;
   const text = ACTION_TEXT[state.request.action];
   const label = state.request.job.label;
-  if (state.kind === "pending") return <Notice tone="info">{text.pending} {label}…</Notice>;
-  if (state.kind === "done") return <Notice tone="success">{text.done} {label}</Notice>;
-  return <Notice tone="danger" title={`Couldn’t ${state.request.action} ${label}`}>{opsErrorText(state.error)}</Notice>;
+  if (state.kind === "pending") return <OpsFeedback tone="info" inRow={inRow}>{text.pending} {label}…</OpsFeedback>;
+  if (state.kind === "done") return <OpsFeedback tone="success" inRow={inRow}>{text.done} {label}</OpsFeedback>;
+  return <OpsFeedback tone="danger" inRow={inRow} title={`Couldn’t ${state.request.action} ${label}`}>{opsErrorText(state.error)}</OpsFeedback>;
 }

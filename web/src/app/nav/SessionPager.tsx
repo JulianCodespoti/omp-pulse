@@ -395,7 +395,7 @@ const Workspace = memo(function Workspace({ sessionPath, isDirector, screenRef, 
           type="button"
           variant="ghost"
         >
-          <XIcon className="size-5" strokeWidth={1.75} aria-hidden />
+          <XIcon className="size-[22px]" strokeWidth={1.9} aria-hidden />
         </Button>
       </div>
       <NoticeRoom below="calc(env(safe-area-inset-top) + 3.5rem)" />
@@ -519,7 +519,7 @@ function WorkspaceTabs({
         className="ws-pill pointer-events-none absolute left-[var(--ws-inset)] top-1.5 flex h-8 w-[calc((100%-2*var(--ws-inset))/var(--ws-count))] justify-center"
       >
         {/* A cell can be under 56px (six on a narrow phone): the pill shrinks rather than overlap its neighbours. */}
-        <span className="h-full w-14 max-w-full rounded-full bg-surface-2" />
+        <span className="h-full w-14 max-w-full rounded-full bg-surface-2/90 ring-1 ring-inset ring-border-subtle shadow-[inset_0_1px_0_oklch(1_0_0/0.08)]" />
       </span>
       {pages.map((t) => {
         const selected = t.value === value;
@@ -540,14 +540,14 @@ function WorkspaceTabs({
               selectSessionTab(t.value);
             }}
             className={cn(
-              "press-bounce relative flex min-w-0 flex-col items-center gap-0.5 rounded-xl pb-1 text-meta outline-none transition-colors duration-[var(--dur-fast)] [-webkit-tap-highlight-color:transparent] focus-visible:outline-2 focus-visible:outline-ring",
+              "press-bounce relative flex min-w-0 flex-col items-center gap-0.5 rounded-xl pb-1 text-meta font-medium outline-none transition-colors duration-[var(--dur-fast)] [-webkit-tap-highlight-color:transparent] focus-visible:outline-2 focus-visible:outline-ring",
               // The pager marks the cell nearest the finger (data-near) as it
               // moves; aria-selected follows once a page lands.
               "text-muted-foreground data-[near]:text-foreground",
             )}
           >
             <span className="relative grid h-8 w-14 max-w-full place-items-center">
-              <t.Icon aria-hidden className="size-5" strokeWidth={1.75} />
+              <t.Icon aria-hidden className="size-[21px]" strokeWidth={1.9} />
               {badge ? (
                 <span
                   aria-hidden

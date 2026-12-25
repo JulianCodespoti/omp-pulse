@@ -20,6 +20,7 @@ import { SheetLoading } from "@/app/ui/Sheet";
 import { Notice } from "@/app/ui/Notice";
 import { EmptyState } from "@/app/ui/EmptyState";
 import { ContextMeter, formatTokens } from "@/app/ui/ContextMeter";
+import { ProviderLogo } from "@/app/ui/ProviderLogo";
 import { errorRecoveryAction } from "@/app/ui/error-recovery";
 import { daemonErrorCause } from "@/app/ui/OwnedBySession";
 import { shortModel } from "@/app/session-format";
@@ -193,9 +194,12 @@ function RunInfo({ info }: { info: AgentRunInfo }) {
       className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-meta text-tertiary"
     >
       {info.model ? (
-        <div className="flex min-w-0 items-center gap-1">
-          <dt className="sr-only">Model</dt>
-          <dd className="min-w-0 truncate" title={info.modelId} data-testid="agent-run-model">{info.model}</dd>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <dt className="flex shrink-0">
+            <ProviderLogo model={info.modelId} className="size-3.5" />
+            <span className="sr-only">Model</span>
+          </dt>
+          <dd className="min-w-0 truncate text-foreground" title={info.modelId} data-testid="agent-run-model">{info.model}</dd>
         </div>
       ) : null}
       {info.tokens !== undefined ? (
@@ -304,14 +308,14 @@ export function AgentConversation({ sessionPath, selection, readerRef, contextTo
   return (
     <section ref={contentRef} data-testid="agent-transcript" aria-label="Agent chat" className="min-w-0 py-2">
       <RunInfo info={info} />
-      {snapshot.limited ? <p data-testid="agent-history-limit" title="The last 200 messages" className="mb-4 text-meta text-tertiary">The last 200 messages</p> : null}
+      {snapshot.limited ? <p data-testid="agent-history-limit" title="The last 200 messages" className="mb-4 text-note text-tertiary">The last 200 messages</p> : null}
       {snapshot.loading && !snapshot.messages.length ? <SheetLoading label="Loading messages…" /> : null}
       {snapshot.error ? <Notice tone="danger" action={recovery} details={<p className="whitespace-pre-wrap">{snapshot.error}</p>}>
         {snapshot.retryable ? "Couldn’t load this chat" : "This chat is unavailable"}
       </Notice> : null}
       {!snapshot.loading && !snapshot.error && !snapshot.messages.length && !snapshot.partial ? <EmptyState icon={<MessageSquareIcon />} title="No messages yet" /> : null}
       {snapshot.messages.length ? <AgentTimeline messages={snapshot.messages} live={live} /> : null}
-      {snapshot.partial ? <p className="mt-4 text-meta text-tertiary">Loading the rest…</p> : null}
+      {snapshot.partial ? <p className="mt-4 text-note text-tertiary">Loading the rest…</p> : null}
     </section>
   );
 }

@@ -11,7 +11,7 @@ import type { Workbook } from "./xlsx";
 /** Rows drawn at first and per "Show more": a phone lays out a few thousand cells at once, not a hundred thousand. */
 const ROWS_STEP = 200;
 
-const HEAD = "bg-surface-2 text-micro font-medium text-muted-foreground tabular-nums";
+const HEAD = "bg-surface-3 text-meta font-medium text-muted-foreground tabular-nums";
 
 /**
  * One grid. Scrolls sideways in its own box, with the row numbers held in
@@ -36,45 +36,41 @@ export function SheetGrid({ data, sheet }: { data: SheetData; sheet?: string }) 
   if (!data.columns) return <p className="py-6 text-center text-ui text-muted-foreground">This sheet is empty.</p>;
   return (
     <div className="space-y-3">
-      <div className="rounded-md bg-surface-2">
-        <div className="flex min-h-11 items-center gap-1">
-          <div className="flex min-w-0 flex-1 items-start gap-2 px-3 py-2.5 text-meta" aria-live="polite" data-testid="sheet-cell">
-            {picked ? (
-              <>
-                <span className="shrink-0 font-medium text-muted-foreground tabular-nums">{pickedName}</span>
-                <span className="min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{cell?.text || "Empty"}</span>
-              </>
-            ) : <span className="text-muted-foreground">Tap a cell to read all of it.</span>}
-          </div>
-          {picked && host && !writing ? (
-            <Button variant="ghost" className="mr-0.5 self-start text-primary-text" data-testid="comment-start" onClick={() => setWriting(true)}>
-              <MessageSquarePlusIcon aria-hidden />
-              {comment ? "Change comment" : "Comment"}
-            </Button>
-          ) : null}
+      <div className="flex min-h-[52px] items-center gap-3 rounded-xl bg-card px-4">
+        <div className="flex min-w-0 flex-1 items-start gap-2 py-2.5 text-row" aria-live="polite" data-testid="sheet-cell">
+          {picked ? (
+            <>
+              <span className="shrink-0 text-tertiary tabular-nums">{pickedName}</span>
+              <span className="min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{cell?.text || "Empty"}</span>
+            </>
+          ) : <span className="text-tertiary">Tap a cell to read all of it.</span>}
         </div>
-        {picked && host && subject && writing ? (
-          <div className="px-3 pb-3">
-            <CommentEditor
-              // Another cell takes the words along, unless it has some of its own.
-              key={comment?.number ?? "new"}
-              note={comment?.note}
-              onCancel={() => setWriting(false)}
-              onRemove={comment && (() => { host.remove(comment.number); setWriting(false); })}
-              onSave={async (note) => {
-                const problem = await host.save({
-                  number: comment?.number, subject, note,
-                  place: { kind: "cell", sheet, cell: pickedName, value: cell?.text ?? "", formula: cell?.formula },
-                });
-                if (!problem) setWriting(false);
-                return problem;
-              }}
-            />
-          </div>
+        {picked && host && !writing ? (
+          <Button size="sm" className="-mr-1 mt-2.5 self-start" data-testid="comment-start" onClick={() => setWriting(true)}>
+            <MessageSquarePlusIcon aria-hidden />
+            {comment ? "Change comment" : "Comment"}
+          </Button>
         ) : null}
       </div>
+      {picked && host && subject && writing ? (
+        <CommentEditor
+          // Another cell takes the words along, unless it has some of its own.
+          key={comment?.number ?? "new"}
+          note={comment?.note}
+          onCancel={() => setWriting(false)}
+          onRemove={comment && (() => { host.remove(comment.number); setWriting(false); })}
+          onSave={async (note) => {
+            const problem = await host.save({
+              number: comment?.number, subject, note,
+              place: { kind: "cell", sheet, cell: pickedName, value: cell?.text ?? "", formula: cell?.formula },
+            });
+            if (!problem) setWriting(false);
+            return problem;
+          }}
+        />
+      ) : null}
       <div
-        className="-mx-4 max-h-[max(12rem,calc(88dvh-18.5rem))] overflow-auto border-y border-hairline [overscroll-behavior-x:contain]"
+        className="max-h-[max(12rem,calc(88dvh-19rem))] overflow-auto rounded-xl bg-card [overscroll-behavior-x:contain]"
         role="region"
         aria-label="Sheet"
         tabIndex={0}
@@ -111,7 +107,7 @@ export function SheetGrid({ data, sheet }: { data: SheetData; sheet?: string }) 
                         "h-9 max-w-60 truncate border-b border-r border-hairline px-2 align-middle",
                         // The corner a spreadsheet marks a commented cell with.
                         commented.size > 0 && commented.has(`${columnName(column)}${rowIndex + 1}`)
-                          && "bg-[linear-gradient(225deg,var(--color-red-500)_0.4rem,transparent_0.4rem)]",
+                        && "bg-[linear-gradient(225deg,var(--color-red-500)_0.4rem,transparent_0.4rem)]",
                         value?.end && "text-end tabular-nums",
                         value?.bold && "font-medium",
                         value?.formula && "font-mono text-muted-foreground",
@@ -133,10 +129,10 @@ export function SheetGrid({ data, sheet }: { data: SheetData; sheet?: string }) 
         </Button>
       ) : null}
       {hasFormulas ? (
-        <p className="text-meta text-muted-foreground">Cells that start with = were saved without a result. Excel works them out when it opens the file.</p>
+        <p className="px-4 text-note text-tertiary">Cells that start with = were saved without a result. Excel works them out when it opens the file.</p>
       ) : null}
       {data.cut ? (
-        <p className="text-meta text-muted-foreground">
+        <p className="px-4 text-note text-tertiary">
           The first {MAX_ROWS.toLocaleString("en-GB")} rows and {MAX_COLUMNS} columns
         </p>
       ) : null}
@@ -160,7 +156,7 @@ export function WorkbookView({ workbook }: { workbook: Workbook }) {
               onClick={() => setAt(index)}
               className={cn(
                 "press-bounce min-h-11 shrink-0 rounded-full px-4 text-ui outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                index === at ? "bg-surface-3 font-medium text-foreground" : "text-muted-foreground",
+                index === at ? "bg-surface-3 font-medium text-foreground" : "bg-card text-muted-foreground",
               )}
             >
               {sheet.name}

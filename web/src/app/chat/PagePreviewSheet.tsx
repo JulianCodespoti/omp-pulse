@@ -153,7 +153,7 @@ export function PagePreviewSheet({
       <div className="flex h-[72dvh] min-h-0 flex-col gap-3 pb-2">
         {portMode ? (
           <form
-            className="flex shrink-0 items-center gap-3"
+            className="flex shrink-0 items-center gap-2"
             onSubmit={(e) => {
               e.preventDefault();
               const page = previewAddress(portInput);
@@ -161,24 +161,25 @@ export function PagePreviewSheet({
               else setError("Enter a port or a local address");
             }}
           >
-              <Input
-                type="text"
-                inputMode="url"
-                autoCapitalize="none"
-                autoComplete="off"
-                spellCheck={false}
-                maxLength={2048}
-                disabled={opening}
-                value={portInput}
-                onChange={(e) => { edited.current = true; setPortInput(e.target.value); setError(null); }}
-                placeholder="Port or address"
-                aria-label="Localhost port or address"
-                data-testid="preview-port-input"
-                className="min-w-0 flex-1"
-              />
+            <Input
+              type="text"
+              inputMode="url"
+              autoCapitalize="none"
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={2048}
+              disabled={opening}
+              value={portInput}
+              onChange={(e) => { edited.current = true; setPortInput(e.target.value); setError(null); }}
+              placeholder="Port or address"
+              aria-label="Localhost port or address"
+              data-testid="preview-port-input"
+              className="min-w-0 flex-1"
+            />
             <Button
               type="submit"
               variant="primary"
+              size="lg"
               disabled={opening}
               data-testid="preview-open-button"
             >
@@ -188,17 +189,13 @@ export function PagePreviewSheet({
         ) : null}
 
         {!target ? (
-          <div className="no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto">
+          // The padding holds the pills' 44px hit area, which this scroller would clip.
+          <div className="no-scrollbar flex shrink-0 items-center gap-3 overflow-x-auto py-1.5">
             {loadingPorts ? <Spinner size={16} label="Looking for open ports" /> : null}
             {quickPorts.map((port) => (
-              <button
-                key={port}
-                type="button"
-                onClick={() => openPort(port)}
-                className="pressable min-h-11 shrink-0 px-3 text-ui tabular-nums text-primary-text"
-              >
+              <Button key={port} type="button" size="sm" className="tabular-nums" onClick={() => openPort(port)}>
                 {port}
-              </button>
+              </Button>
             ))}
           </div>
         ) : null}

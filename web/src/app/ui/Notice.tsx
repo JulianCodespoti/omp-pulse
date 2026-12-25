@@ -19,9 +19,8 @@ const TONE: Record<NoticeTone, { icon: string; Icon: LucideIcon }> = {
  * save that worked) renders this, so it looks and reads the same everywhere.
  * Transient messages that belong to no place use `showToast` instead.
  *
- * Text on the page, not a box: the icon carries the tone, the message says what
- * happened, and at most one action is the way out. Fixed-pixel 48px targets
- * keep the chrome from growing with larger text. `details` is folded supporting
+ * A quiet card: the icon carries the tone, the message says what happened, and
+ * at most one pill is the way out. Its targets are 48px whatever the text size. `details` is folded supporting
  * detail: never fold a consequence away because its copy is long.
  *
  * Copy must already be human: pass daemon or exception text through
@@ -61,7 +60,7 @@ export function Notice({
       data-slot="notice"
       data-tone={tone}
       data-testid={testId}
-      className={cn("flex min-h-[48px] min-w-0 flex-wrap items-start gap-x-3 text-left text-ui text-foreground", floating && "pointer-events-auto w-full rounded-xl glass-toast px-4", className)}
+      className={cn("flex min-h-[48px] min-w-0 flex-wrap items-start gap-x-3 rounded-xl px-4 text-left text-ui text-foreground", floating ? "pointer-events-auto w-full glass-toast" : "bg-card", className)}
     >
       <Icon aria-hidden className={cn("mt-3 size-[20px] shrink-0", t.icon)} strokeWidth={1.75} />
       {/* At a large font on a narrow phone the message wraps beside the
@@ -69,8 +68,8 @@ export function Notice({
           line, end-aligned, rather than squeezing the message to one syllable
           per line. */}
       <div className="flex min-w-[120px] flex-1 flex-col gap-0.5 py-3 [overflow-wrap:anywhere]">
-        {title ? <p>{title}</p> : null}
-        <div className={cn("min-w-0 break-words", title && "text-meta text-tertiary")}>{children}</div>
+        {title ? <p className="font-medium">{title}</p> : null}
+        <div className={cn("min-w-0 break-words", title && "text-note text-muted-foreground")}>{children}</div>
       </div>
       {action || onDismiss ? (
         <div className="ml-auto flex max-w-full items-center">
@@ -79,8 +78,8 @@ export function Notice({
               type="button"
               onClick={action.onClick}
               className={cn(
-                "pressable flex min-h-[48px] max-w-full items-center gap-2 whitespace-nowrap rounded-full px-[12px] py-2 text-ui font-medium text-primary-text active:bg-surface-3 focus-visible:outline-2 focus-visible:outline-ring",
-                !onDismiss && "-mr-[12px]",
+                "pressable relative my-[8px] flex min-h-[32px] min-w-[48px] max-w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-foreground/10 px-[14px] text-ui font-medium text-foreground after:absolute after:inset-x-0 after:-inset-y-[8px] after:content-[''] active:bg-foreground/16 focus-visible:outline-2 focus-visible:outline-ring",
+                !onDismiss && "-mr-[4px]",
               )}
             >
               {ActionIcon ? <ActionIcon aria-hidden className="size-4 shrink-0" strokeWidth={1.75} /> : null}

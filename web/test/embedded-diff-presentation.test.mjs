@@ -69,7 +69,7 @@ async function fixture(t, kind, output = raw, extra = {}, { row = false } = {}) 
 function assertCard(f, title) {
   assert.equal(f.w.document.querySelectorAll('[data-testid="diff-part"]').length, 1, 'one diff card');
   const card = f.card(), header = card.firstElementChild;
-  for (const cls of ['rounded-lg', 'bg-surface-1', 'overflow-hidden']) assert.ok(card.classList.contains(cls), cls);
+  for (const cls of ['rounded-lg', 'bg-card', 'overflow-hidden']) assert.ok(card.classList.contains(cls), cls);
   for (const cls of ['border', 'shadow-sm']) assert.equal(card.classList.contains(cls), false, cls);
   assert.equal(header.firstElementChild.textContent, title);
   assert.match(header.textContent, /\+1 −1/);

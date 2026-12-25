@@ -1,6 +1,6 @@
 "use client";
 
-import { MicIcon, MicOffIcon } from "lucide-react";
+import { ExternalLinkIcon, MicIcon, MicOffIcon } from "lucide-react";
 import { useState } from "react";
 import { BottomSheet } from "../ui/Sheet";
 
@@ -21,7 +21,10 @@ export function VoiceButton({ dictation, disabled = false }: { dictation: UseDic
         <BottomSheet open={helpOpen} onOpenChange={setHelpOpen} title="No voice input">
           <div className="space-y-4 pb-2 text-ui">
             <p>{label}</p>
-            <Button type="button" variant="primary" className="w-full" onClick={() => window.open("https://github.com/JulianCodespoti/omp-pulse#on-your-computer", "_blank", "noopener,noreferrer")}>How to connect</Button>
+            <Button type="button" variant="primary" size="lg" className="w-full" onClick={() => window.open("https://github.com/JulianCodespoti/omp-pulse#on-your-computer", "_blank", "noopener,noreferrer")}>
+              <ExternalLinkIcon aria-hidden strokeWidth={1.75} />
+              How to connect
+            </Button>
           </div>
         </BottomSheet>
       </>

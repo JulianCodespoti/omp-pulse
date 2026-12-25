@@ -1,4 +1,4 @@
-import { HistoryIcon } from "lucide-react";
+import { HistoryIcon, MessageSquareIcon } from "lucide-react";
 import { errorRecoveryAction } from "../ui/error-recovery";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
@@ -143,9 +143,10 @@ export function HistorySheet({
               <Row
                 key={`${item.origin}:${i}:${item.text.slice(0, 40)}`}
                 testId="history-row"
+                leading={item.origin === "device" ? <HistoryIcon aria-hidden /> : <MessageSquareIcon aria-hidden />}
                 title={item.text.replace(/\s+/g, " ")}
                 subtitle={item.origin === "device" ? undefined : item.session?.title}
-                trailing={item.origin === "device" && at ? relativeTime(at, now) : undefined}
+                trailing={item.origin === "device" && at ? <span className="text-meta">{relativeTime(at, now)}</span> : undefined}
                 disabled={inserting}
                 onClick={() => void pick(item)}
               />

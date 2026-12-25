@@ -7,6 +7,7 @@ import {
   type ModelMentionToken,
 } from "../../domain/model-mention";
 import type { DaemonApi } from "../../runtime/rpc-client";
+import { ProviderLogo } from "../ui/ProviderLogo";
 import { COMPOSER_POPOVER_CLASS } from "./composer-card";
 
 type Listing = { key: string; entries: ModelMentionEntry[] | null };
@@ -62,7 +63,7 @@ export function ModelMentionPicker({
       aria-label="Models"
       className={COMPOSER_POPOVER_CLASS}
     >
-      <div className="max-h-[min(20rem,40dvh)] overflow-auto overscroll-contain py-2">
+      <div className="max-h-[min(20rem,40dvh)] overflow-auto overscroll-contain p-1.5">
         {entries.map((entry, i) => (
           <button
             key={entry.selector}
@@ -76,13 +77,14 @@ export function ModelMentionPicker({
             onPointerDown={(event) => event.preventDefault()}
             onClick={() => onPick(entry)}
             className={cn(
-              "pressable flex min-h-12 w-full min-w-0 items-center gap-4 px-4 text-left transition-colors hover:bg-surface-3 active:bg-surface-3",
+              "pressable flex min-h-[52px] w-full min-w-0 items-center gap-3.5 rounded-xl px-4 py-1.5 text-left transition-colors hover:bg-surface-3 active:bg-surface-3",
               i === selected && "bg-surface-3",
             )}
           >
+            <ProviderLogo model={entry.selector} provider={entry.provider} className="size-[22px]" />
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-ui text-foreground">{entry.selector}</span>
-              {entry.name ? <span className="block truncate text-meta text-tertiary">{entry.name}</span> : null}
+              <span className="block truncate text-row text-foreground">{entry.selector}</span>
+              {entry.name ? <span className="block truncate text-note text-tertiary">{entry.name}</span> : null}
             </span>
           </button>
         ))}

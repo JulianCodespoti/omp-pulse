@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { JSX, ReactNode } from "react";
-import { ArrowLeftIcon, BatteryIcon, BellIcon, MonitorIcon } from "lucide-react";
+import { ArrowLeftIcon, BatteryIcon, BellIcon, MonitorIcon, RotateCwIcon, SmartphoneIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -14,6 +14,7 @@ import { bridgeSignInTransport, ProviderSignIn } from "./ProviderSignIn";
 import { computerName } from "./session-format";
 import { ErrorNotice } from "./ui/ErrorNotice";
 import { Row, RowGroup } from "./ui/Row";
+import { StatusDot } from "./ui/Status";
 
 type Step = "welcome" | "laptop" | "preparing" | "model" | "extras";
 
@@ -126,15 +127,18 @@ function Welcome({
       <div className="mt-auto flex flex-col gap-3">
         {supported ? (
           <>
-            <Button variant="primary" className="w-full" onClick={onPhone} data-testid="onboarding-phone">
+            <Button variant="primary" size="lg" className="w-full" onClick={onPhone} data-testid="onboarding-phone">
+              <SmartphoneIcon data-icon="inline-start" />
               Run on this phone{download ? ` (${download})` : ""}
             </Button>
-            <Button variant="secondary" className="w-full" onClick={onLaptop} data-testid="onboarding-laptop">
+            <Button variant="secondary" size="lg" className="w-full" onClick={onLaptop} data-testid="onboarding-laptop">
+              <MonitorIcon data-icon="inline-start" />
               {saved.length > 0 ? "Connect another computer" : "Connect a computer"}
             </Button>
           </>
         ) : (
-          <Button variant="primary" className="w-full" onClick={onLaptop} data-testid="onboarding-laptop">
+          <Button variant="primary" size="lg" className="w-full" onClick={onLaptop} data-testid="onboarding-laptop">
+            <MonitorIcon data-icon="inline-start" />
             Connect a computer
           </Button>
         )}
@@ -199,12 +203,15 @@ function SavedComputers({ bridge, urls }: { bridge: OmpLocalBridge; urls: string
               subtitle={host === name ? undefined : host}
               trailing={
                 <span
+                  className="flex items-center gap-2"
                   data-testid={`onboarding-computer-status-${index}`}
                   data-status={status}
                 >
+                  {status === "online" ? <StatusDot tone="success" /> : null}
                   {STATUS_LABEL[status]}
                 </span>
               }
+              chevron
               onClick={() => choose(url)}
               testId={`onboarding-computer-${index}`}
             />
@@ -267,11 +274,12 @@ function Preparing({
               style={{ width: `${progress ?? 0}%` }}
             />
           </div>
-          <p className="text-meta text-tertiary">{state?.message || "Preparing…"}</p>
+          <p className="text-note text-tertiary">{state?.message || "Preparing…"}</p>
         </div>
       )}
       {failed ? (
-        <Button variant="primary" className="mt-auto w-full" onClick={onRetry} data-testid="onboarding-retry">
+        <Button variant="primary" size="lg" className="mt-auto w-full" onClick={onRetry} data-testid="onboarding-retry">
+          <RotateCwIcon data-icon="inline-start" />
           Try again
         </Button>
       ) : null}
@@ -296,11 +304,11 @@ function ConnectModel({
       <ProviderSignIn transport={transport} active onStatus={setSignedIn} />
       <div className="mt-auto">
         {signedIn ? (
-          <Button variant="primary" className="w-full" onClick={onDone} data-testid="onboarding-continue">
+          <Button variant="primary" size="lg" className="w-full" onClick={onDone} data-testid="onboarding-continue">
             Continue
           </Button>
         ) : (
-          <Button variant="secondary" className="w-full" onClick={onDone} data-testid="onboarding-skip">
+          <Button variant="secondary" size="lg" className="w-full" onClick={onDone} data-testid="onboarding-skip">
             Skip
           </Button>
         )}
@@ -334,7 +342,7 @@ function Extras({ bridge, onBack }: { bridge: OmpLocalBridge; onBack: () => void
               key={row.kind}
               leading={row.icon}
               title={row.label}
-              trailing={access[row.kind] ? "On" : <span className="text-primary-text">Allow</span>}
+              trailing={access[row.kind] ? "On" : <span className="flex h-8 items-center rounded-full bg-foreground/10 px-3.5 text-ui font-medium text-foreground">Allow</span>}
               onClick={access[row.kind] ? undefined : () => bridge.grant(row.kind)}
               testId={`onboarding-access-${row.kind}`}
             />
@@ -343,6 +351,7 @@ function Extras({ bridge, onBack }: { bridge: OmpLocalBridge; onBack: () => void
       ) : null}
       <Button
         variant="primary"
+        size="lg"
         className="mt-auto w-full"
         disabled={starting}
         onClick={() => {
@@ -375,8 +384,8 @@ function Header({
   return (
     <header className="flex flex-col gap-4 motion-safe:animate-fade-up">
       {onBack ? (
-        <Button variant="ghost" size="icon" aria-label="Back" onClick={onBack} className="-ml-3">
-          <ArrowLeftIcon />
+        <Button variant="ghost" size="icon" aria-label="Back" onClick={onBack} className="bg-card">
+          <ArrowLeftIcon className="size-5" strokeWidth={1.75} />
         </Button>
       ) : (
         <div className="h-10" aria-hidden />

@@ -1,4 +1,4 @@
-import { RotateCcwIcon } from "lucide-react";
+import { PowerIcon, RotateCcwIcon, SparklesIcon } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -44,7 +44,7 @@ function ThinkingSliderField({ model, value, disabled, onChange }: {
   const choices = thinkingChoices(model);
   if (!choices.length) return null;
   return (
-    <div className="px-4 py-3.5">
+    <div className="px-4 py-3">
       <EffortGaugeSlider
         testId="agent-thinking"
         optionTestId="agent-thinking-option"
@@ -54,17 +54,7 @@ function ThinkingSliderField({ model, value, disabled, onChange }: {
         onSelect={(level) => onChange(level)}
         headerTrailing={
           value ? (
-            <button
-              type="button"
-              disabled={disabled}
-              data-testid="agent-thinking-inherit"
-              aria-label="Reset thinking level"
-              title="Reset thinking level"
-              onClick={() => onChange(null)}
-              className="flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-surface-3 hover:text-foreground disabled:opacity-45"
-            >
-              <RotateCcwIcon aria-hidden className="size-3.5" strokeWidth={1.7} />
-            </button>
+            <IconAction Icon={RotateCcwIcon} label="Reset thinking level" disabled={disabled} data-testid="agent-thinking-inherit" onClick={() => onChange(null)} />
           ) : null
         }
       />
@@ -168,47 +158,43 @@ export function AgentEditor({ api, target, editing, onBusyChange, onClose, onSav
           </SheetFooter>
         )}
       >
-        <div className="flex flex-col gap-3.5" aria-busy={busy}>
+        <div className="flex flex-col gap-6" aria-busy={busy}>
           {error ? <Notice tone="danger" testId="agent-settings-error">{error}</Notice> : null}
 
-          <RowGroup>
-            {hasPicker ? (
+          {hasPicker ? (
+            <RowGroup>
               <Row
                 testId={agent ? "agent-choose-model" : "role-choose-model"}
+                leading={logoParts ? <ProviderLogo model={logoParts.modelId} provider={logoParts.provider} className="size-[22px]" /> : <SparklesIcon />}
                 title="Model"
-                trailing={
-                  <span className="inline-flex min-w-0 items-center gap-1.5">
-                    {logoParts ? (
-                      <ProviderLogo model={logoParts.modelId} provider={logoParts.provider} className="size-4 shrink-0" />
-                    ) : null}
-                    <span className="truncate">{displayedModel}</span>
-                  </span>
-                }
+                trailing={<span className="truncate">{displayedModel}</span>}
+                chevron
                 disabled={busy}
                 onClick={() => { requestCatalogue(true); setChoosing(true); }}
               />
-            ) : null}
-            {roleEditor ? (
-                <Input
-                  aria-label="Model"
-                  value={model ?? ""}
-                  placeholder={originalModel ?? "provider/model"}
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  disabled={busy}
-                  aria-invalid={!validModel}
-                  data-testid="role-model-selector"
-                  className="font-mono text-code"
-                  onChange={(event) => setModel(event.target.value.trim() || null)}
-                />
-            ) : null}
-            {agent && selected ? <ThinkingSliderField model={selected} value={thinking} disabled={busy} onChange={setThinking} /> : null}
-          </RowGroup>
+              {agent && selected ? <ThinkingSliderField model={selected} value={thinking} disabled={busy} onChange={setThinking} /> : null}
+            </RowGroup>
+          ) : null}
+          {roleEditor ? (
+            <Input
+              aria-label="Model"
+              value={model ?? ""}
+              placeholder={originalModel ?? "provider/model"}
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              disabled={busy}
+              aria-invalid={!validModel}
+              data-testid="role-model-selector"
+              className="font-mono text-code"
+              onChange={(event) => setModel(event.target.value.trim() || null)}
+            />
+          ) : null}
 
           {agent ? (
             <RowGroup>
               <SwitchRow
+                leading={<PowerIcon />}
                 title="On"
                 checked={!disabled}
                 disabled={busy}

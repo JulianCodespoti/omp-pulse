@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { JSX } from "react";
-import { ArrowLeftIcon, ArrowUpIcon, CopyIcon, MessagesSquareIcon, SquareIcon } from "lucide-react";
+import { ArrowUpIcon, CircleAlertIcon, CircleStopIcon, CopyIcon, MessageCircleQuestionMarkIcon, MessagesSquareIcon, SquareIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -25,9 +25,10 @@ import {
 
 import { IconAction } from "../ui/IconAction";
 import { Row, RowGroup } from "../ui/Row";
-import { BottomSheet, SheetEmpty, SheetLoading } from "../ui/Sheet";
+import { BottomSheet, SheetBack, SheetEmpty, SheetLoading } from "../ui/Sheet";
 import { ErrorNotice } from "../ui/ErrorNotice";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
+import { StatusRing } from "../ui/Status";
 import { relativeTime } from "../session-format";
 
 /** What a conversation keeps of its side-question sheet between visits. */
@@ -65,6 +66,13 @@ function statusText(turn: BtwTurn): string {
   return turn.answer.trim().split("\n", 1)[0] ?? "";
 }
 
+function statusIcon(turn: BtwTurn): JSX.Element {
+  if (turn.status === "running") return <StatusRing />;
+  if (turn.status === "error") return <CircleAlertIcon aria-hidden />;
+  if (turn.status === "cancelled" || turn.status === "interrupted") return <CircleStopIcon aria-hidden />;
+  return <MessageCircleQuestionMarkIcon aria-hidden />;
+}
+
 function TurnView({ turn, sessionPath }: { turn: BtwTurn; sessionPath?: string | null }): JSX.Element {
   const running = turn.status === "running";
   const [clipboard] = useState(() => new ClipboardAttempt());
@@ -79,16 +87,16 @@ function TurnView({ turn, sessionPath }: { turn: BtwTurn; sessionPath?: string |
   };
   return (
     <div className="flex flex-col gap-2">
-      <p className="self-end rounded-xl bg-surface-2 px-4 py-2.5 text-body text-foreground [overflow-wrap:anywhere]">{label}</p>
+      <p className="self-end rounded-xl bg-card px-4 py-2.5 text-body text-foreground [overflow-wrap:anywhere]">{label}</p>
       {turn.answer ? <SessionResources sessionPath={sessionPath}><Markdown isAnimating={running} readableTables>{turn.answer}</Markdown></SessionResources> : null}
       {turn.answer && !running ? (
         <IconAction Icon={CopyIcon} label={prompt ? "Copy prompt" : "Copy answer"} className="-ml-1.5" onClick={() => void copyAnswer()} data-testid="btw-copy-answer" />
       ) : null}
-      {running && !turn.answer ? <p className="text-meta text-tertiary">Thinking…</p> : null}
+      {running && !turn.answer ? <p className="text-note text-tertiary">Thinking…</p> : null}
       {turn.status === "error" ? (
         <ErrorNotice message={turn.error ? humanizeDaemonError(turn.error) : "Couldn't answer this one."} />
       ) : turn.status === "cancelled" || turn.status === "interrupted" ? (
-        <p className="text-meta text-tertiary">{statusText(turn)}</p>
+        <p className="text-note text-tertiary">{statusText(turn)}</p>
       ) : null}
     </div>
   );
@@ -253,7 +261,7 @@ export function BtwSheet({
   };
 
   const footer = (
-    <div className="flex items-end gap-3">
+    <div className="flex items-end gap-2">
       {/* The placeholder stays on one line with an ellipsis, so large text
           never splits it mid-word. */}
       <Textarea
@@ -269,15 +277,15 @@ export function BtwSheet({
         placeholder={selected ? "Ask more" : "Ask on the side"}
         aria-label={selected ? "Follow-up question" : "Side question"}
         rows={1}
-        className="min-h-10 flex-1 basis-0 border-b-0 py-2 placeholder:truncate"
+        className="min-h-[52px] flex-1 basis-0 placeholder:truncate"
         data-testid="btw-input"
       />
       {running ? (
-        <Button size="icon" variant="secondary" type="button" aria-label="Stop" onClick={() => void cancel()} data-testid="btw-stop">
+        <Button size="icon" variant="secondary" type="button" className="mb-1.5" aria-label="Stop" onClick={() => void cancel()} data-testid="btw-stop">
           <SquareIcon aria-hidden className="size-3.5 fill-current" />
         </Button>
       ) : (
-        <Button size="icon" variant="primary" type="button" aria-label="Ask" disabled={!draft.trim() || pending !== null} onClick={submit} data-testid="btw-ask">
+        <Button size="icon" variant="primary" type="button" className="mb-1.5" aria-label="Ask" disabled={!draft.trim() || pending !== null} onClick={submit} data-testid="btw-ask">
           <ArrowUpIcon aria-hidden />
         </Button>
       )}
@@ -306,9 +314,11 @@ export function BtwSheet({
               return (
                 <Row
                   key={record.id}
+                  leading={statusIcon(latest)}
                   title={questionLabel(record.question)}
                   subtitle={statusText(latest)}
-                  trailing={relativeTime(latest.updatedAt || undefined)}
+                  trailing={<span className="text-meta">{relativeTime(latest.updatedAt || undefined)}</span>}
+                  chevron
                   onClick={() => patchView(sessionPath, { selectedId: record.id })}
                 />
               );
@@ -337,7 +347,7 @@ export function BtwSheet({
       testId="btw-sheet"
       leading={
         selected ? (
-          <IconAction Icon={ArrowLeftIcon} label="All side questions" className="-ml-1.5" onClick={() => patchView(sessionPath, { selectedId: null })} />
+          <SheetBack label="All side questions" onClick={() => patchView(sessionPath, { selectedId: null })} />
         ) : undefined
       }
       footer={footer}

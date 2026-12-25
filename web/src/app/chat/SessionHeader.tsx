@@ -2,6 +2,7 @@ import {
   ActivityIcon,
   CopyIcon,
   EllipsisVerticalIcon,
+  ChartPieIcon,
   GaugeIcon,
   GlobeIcon,
   LayoutGridIcon,
@@ -368,7 +369,7 @@ export function SessionHeader({
               <DropdownMenuChoice data-testid="session-copy-path" disabled={!sessionPath} onClick={copyPath} icon={<CopyIcon />} title="Copy path" />
               <DropdownMenuChoice data-testid="session-share" disabled={!sessionPath} onClick={() => void shareConversation(store.getState().messages, title || "Chat")} icon={<Share2Icon />} title="Share" />
               {onOpenContext ? (
-                <DropdownMenuChoice data-testid="session-context" onClick={onOpenContext} icon={<GaugeIcon />} title="Context" />
+                <DropdownMenuChoice data-testid="session-context" onClick={onOpenContext} icon={<ChartPieIcon />} title="Context" />
               ) : null}
               {onOpenPreview ? (
                 <DropdownMenuChoice data-testid="session-preview" onClick={onOpenPreview} icon={<GlobeIcon />} title="Preview localhost" />

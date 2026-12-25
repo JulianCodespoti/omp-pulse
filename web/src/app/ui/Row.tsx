@@ -1,11 +1,11 @@
-import { ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
 import type { JSX, MouseEvent, ReactNode } from "react";
 
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 
 type RowOwnProps = {
-  /** 20px slot; an icon, a logo or a status glyph. */
+  /** 22px slot; an icon, a logo or a status glyph. */
   leading?: ReactNode;
   title: ReactNode;
   /** A fact the title cannot carry: whose it is, where, since when. Never what the row does. */
@@ -18,7 +18,9 @@ type RowOwnProps = {
    */
   actions?: ReactNode;
   onClick?: (event: MouseEvent<HTMLButtonElement>) => void;
-  /** The row opens what is below it. The only row that carries an arrow. */
+  /** The row opens a page or a sheet of its own: an arrow to the right. */
+  chevron?: boolean;
+  /** The row opens what is below it: an arrow that turns. */
   expanded?: boolean;
   /** Danger-tinted title and leading icon, for an action that destroys. */
   destructive?: boolean;
@@ -34,13 +36,11 @@ type PassThrough = Omit<JSX.IntrinsicElements["button"], keyof RowOwnProps | "ch
 export type RowProps = RowOwnProps & PassThrough;
 
 /**
- * The one list row. A row is text on the canvas, never a box: 16px inset,
- * 12px gap, 48px tall, and a surface fill on press rather than a scale
- * (scaling a full-width row reads as the page wobbling).
- * With `onClick` the whole row is the button; otherwise it is static and
- * `trailing` carries its own control. A row that opens another page says so by
- * being a row: an arrow on every line of every list was ink that told nobody
- * anything (docs/contributing/design.md).
+ * The one list row, after ChatGPT's settings: an icon, a 16px name, what it
+ * stands at, and an arrow where it opens a page. 52px tall, and a fill on
+ * press rather than a scale (scaling a full-width row reads as the page
+ * wobbling). With `onClick` the whole row is the button; otherwise it is
+ * static and `trailing` carries its own control.
  *
  * The divider lives on the text column (`data-slot=row-body`), so inside a
  * RowGroup hairlines start where the title starts, past the leading icon.
@@ -52,6 +52,7 @@ export function Row({
   trailing,
   actions,
   onClick,
+  chevron,
   expanded,
   destructive,
   selected,
@@ -69,9 +70,8 @@ export function Row({
         <span
           data-slot="row-leading"
           className={cn(
-            "flex size-5 shrink-0 items-center justify-center [&_svg:not([class*='size-'])]:size-5 [&_svg]:stroke-[1.75]",
-            subtitle ? "mt-3 self-start" : "self-center",
-            destructive ? "text-danger" : "text-muted-foreground",
+            "flex size-[22px] shrink-0 items-center justify-center self-center [&_svg:not([class*='size-'])]:size-[21px] [&_svg]:stroke-[1.75]",
+            destructive ? "text-danger" : "text-foreground",
           )}
         >
           {leading}
@@ -80,21 +80,20 @@ export function Row({
       <span
         data-slot="row-body"
         className={cn(
-          "flex min-h-12 min-w-0 flex-1 items-center gap-3 self-stretch border-hairline py-2.5 pr-4",
-          subtitle && "py-3",
+          "mr-4 flex min-h-[52px] min-w-0 flex-1 items-center gap-3 self-stretch border-hairline py-2.5",
         )}
       >
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span
             className={cn(
-              "line-clamp-2 min-w-0 break-words text-ui [overflow-wrap:anywhere]",
+              "line-clamp-2 min-w-0 break-words text-row [overflow-wrap:anywhere]",
               destructive ? "text-danger" : "text-foreground",
             )}
           >
             {title}
           </span>
           {subtitle ? (
-            <span className="line-clamp-2 min-w-0 break-words text-meta text-tertiary [overflow-wrap:anywhere]">
+            <span className="line-clamp-2 min-w-0 break-words text-note text-tertiary [overflow-wrap:anywhere]">
               {subtitle}
             </span>
           ) : null}
@@ -102,23 +101,24 @@ export function Row({
         {trailing !== undefined && trailing !== null && trailing !== false ? (
           <span
             data-slot="row-trailing"
-            className="flex min-w-0 max-w-[60%] shrink-0 items-center justify-end gap-1 text-right text-ui tabular-nums text-tertiary"
+            className="flex min-w-0 max-w-[60%] shrink-0 items-center justify-end gap-1.5 text-right text-row tabular-nums text-tertiary"
           >
             {trailing}
           </span>
         ) : null}
+        {chevron ? <ChevronRightIcon aria-hidden className="-mr-1 size-[18px] shrink-0 text-tertiary" strokeWidth={1.75} /> : null}
         {expanded !== undefined ? (
           <ChevronDownIcon
             aria-hidden
-            className={cn("size-4 shrink-0 text-tertiary transition-transform duration-[var(--dur-fast)] motion-reduce:transition-none", expanded && "rotate-180")}
+            className={cn("size-[18px] shrink-0 text-tertiary transition-transform duration-[var(--dur-fast)] motion-reduce:transition-none", expanded && "rotate-180")}
           />
         ) : null}
       </span>
     </>
   );
   const cls = cn(
-    "relative flex w-full min-w-0 items-center gap-3 pl-4 text-left outline-none [-webkit-tap-highlight-color:transparent]",
-    selected && "bg-surface-3",
+    "relative flex w-full min-w-0 items-center gap-3.5 pl-4 text-left outline-none [-webkit-tap-highlight-color:transparent]",
+    selected && "bg-foreground/10",
     disabled && "opacity-50",
     className,
   );
@@ -135,7 +135,7 @@ export function Row({
         onClick={onClick}
         className={cn(
           cls,
-          "pressable focus-visible:bg-surface-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none",
+          "pressable focus-visible:bg-foreground/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none",
           apart && "flex-1",
         )}
         {...rest}
@@ -148,7 +148,7 @@ export function Row({
       <div data-slot="row" data-testid={testId} className="relative flex w-full min-w-0 items-center">
         {button}
         {actions ? <div className="flex shrink-0 items-center gap-3 pr-4">{actions}</div> : null}
-        <span aria-hidden data-slot="row-rule" className={cn("pointer-events-none absolute bottom-0 right-0 border-hairline", leading ? "left-12" : "left-4")} />
+        <span aria-hidden data-slot="row-rule" className={cn("pointer-events-none absolute bottom-0 right-4 border-hairline", leading ? "left-[52px]" : "left-4")} />
       </div>
     );
   }
@@ -166,16 +166,15 @@ export function Row({
 }
 
 /**
- * A run of rows, with a title where one is needed to tell it from its
- * neighbours. It bleeds out of the 16px content gutter it sits in (sheet body,
- * screen content), so the press fill reaches both edges while titles and row
- * text stay on the gutter line. Hairlines separate rows only: nothing is drawn
- * around a group, on a page or in a sheet. A child that is not a Row gets a
- * full-width hairline instead.
+ * A run of rows on a rounded card, its title above and a note below, after
+ * ChatGPT's settings; a card of one row is a pill. `plain` is for a list that
+ * is the content itself (files, agents, projects): the rows lie on the page,
+ * reach both edges when pressed, and have no rules between them.
  */
 export function RowGroup({
   title,
   footer,
+  plain = false,
   headingId,
   children,
   className,
@@ -183,8 +182,9 @@ export function RowGroup({
   ...rest
 }: {
   title?: ReactNode;
-  /** A consequence or a way out. Not a description of the rows above it. */
+  /** A consequence, a scope or a way out. Not a description of the rows above it. */
   footer?: ReactNode;
+  plain?: boolean;
   headingId?: string;
   children: ReactNode;
   className?: string;
@@ -199,24 +199,28 @@ export function RowGroup({
       // `auto` in contain-intrinsic-size remembers the real height after the
       // first layout, so the scrollbar is right once a group has been seen.
       className={cn(
-        "-mx-4 flex min-w-0 flex-col [content-visibility:auto] [contain-intrinsic-size:auto_240px]",
+        "flex min-w-0 flex-col [content-visibility:auto] [contain-intrinsic-size:auto_240px]",
+        plain && "-mx-4",
         className,
       )}
       {...rest}
     >
       {title ? (
-        <h2 id={headingId} className="px-4 pb-1 text-meta font-medium text-muted-foreground">
+        <h2 id={headingId} className="px-4 pb-2 text-ui font-medium text-muted-foreground">
           {title}
         </h2>
       ) : null}
       <div
         data-slot="row-group-list"
         data-testid={testId}
-        className="flex min-w-0 flex-col [&>[data-slot=row]:not(:last-child)>[data-slot=row-body]]:border-b [&>[data-slot=row]:not(:last-child)>[data-slot=row-rule]]:border-b [&>:not([data-slot=row]):not(:last-child)]:border-b [&>:not([data-slot=row])]:border-hairline"
+        className={cn(
+          "flex min-w-0 flex-col",
+          !plain && "overflow-hidden rounded-xl bg-card [&>[data-slot=row]:not(:last-child)>[data-slot=row-body]]:border-b [&>[data-slot=row]:not(:last-child)>[data-slot=row-rule]]:border-b [&>:not([data-slot=row]):not(:last-child)]:border-b [&>:not([data-slot=row]):not(:last-child)]:border-hairline",
+        )}
       >
         {children}
       </div>
-      {footer ? <div className="px-4 pt-2 text-meta text-tertiary">{footer}</div> : null}
+      {footer ? <div className="px-4 pt-2 text-note text-tertiary">{footer}</div> : null}
     </section>
   );
 }
@@ -295,8 +299,8 @@ export function FieldRow({
   return (
     <div data-testid={testId} className={cn("flex min-w-0 flex-col gap-2 px-4 py-3", className)}>
       <div className="flex min-w-0 items-center justify-between gap-2">
-        <span className="min-w-0 text-ui text-foreground">{label}</span>
-        {trailing ? <span className="shrink-0 text-ui text-tertiary">{trailing}</span> : null}
+        <span className="min-w-0 text-row text-foreground">{label}</span>
+        {trailing ? <span className="shrink-0 text-row text-tertiary">{trailing}</span> : null}
       </div>
       {children}
     </div>
@@ -308,24 +312,24 @@ export function RowSkeleton({
   leading = false,
   subtitle = false,
 }: {
-  leading?: boolean;
+  /** "tile": the 36px picture of a list of agents. */
+  leading?: boolean | "tile";
   subtitle?: boolean;
 }): JSX.Element {
   return (
     // data-loading: what "not loaded yet" means to scripts/measure-ttc.mjs.
-    <div data-slot="row" data-loading="" aria-hidden className="flex w-full items-center gap-3 pl-4">
+    <div data-slot="row" data-loading="" aria-hidden className="flex w-full items-center gap-3.5 pl-4">
       {leading ? (
-        <span className="size-5 shrink-0 rounded-full bg-surface-2" />
+        <span className={cn("shrink-0 bg-foreground/10", leading === "tile" ? "size-9 rounded-lg" : "size-[22px] rounded-full")} />
       ) : null}
       <span
         data-slot="row-body"
         className={cn(
-          "flex min-w-0 flex-1 flex-col justify-center gap-1.5 border-hairline py-2.5 pr-4",
-          subtitle ? "min-h-14" : "min-h-12",
+          "mr-4 flex min-h-[52px] min-w-0 flex-1 flex-col justify-center gap-1.5 border-hairline py-2.5",
         )}
       >
-        <span className="h-3.5 w-2/5 rounded-sm bg-surface-2" />
-        {subtitle ? <span className="h-3 w-3/5 rounded-sm bg-surface-2" /> : null}
+        <span className="h-3.5 w-2/5 rounded-full bg-foreground/10" />
+        {subtitle ? <span className="h-3 w-3/5 rounded-full bg-foreground/10" /> : null}
       </span>
     </div>
   );

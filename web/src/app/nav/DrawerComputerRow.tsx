@@ -56,16 +56,18 @@ export function DrawerComputerRow({ className, note = null }: { className: strin
               else openSettingsPage(getOmpLocal() ? "run-on" : "computer");
             }}
           >
-            <Icon className="size-5 shrink-0 text-muted-foreground" strokeWidth={1.75} aria-hidden />
+            <Icon className="size-[22px] shrink-0 text-foreground" strokeWidth={1.85} aria-hidden />
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate">{name}</span>
-              {note ? <span data-testid="switcher-missing-note" className="truncate text-meta text-tertiary">{note}</span> : null}
+              <span className="flex min-w-0 items-baseline gap-2.5">
+                <span className="min-w-0 truncate">{name}</span>
+                <span className="inline-flex shrink-0 items-center gap-1.5 text-note font-normal tracking-normal text-muted-foreground">
+                  <StatusDot tone={connection === "ok" ? "success" : connection === "connecting" ? "warning" : "danger"} size={6} />
+                  <span className="truncate">{state}</span>
+                </span>
+              </span>
+              {note ? <span data-testid="switcher-missing-note" className="truncate text-note font-normal tracking-normal text-tertiary">{note}</span> : null}
             </span>
-            <span className="inline-flex min-w-0 shrink items-center gap-2 text-meta text-tertiary">
-              <StatusDot tone={connection === "ok" ? "success" : connection === "connecting" ? "warning" : "danger"} size={6} />
-              <span className="truncate">{state}</span>
-            </span>
-            {switchable ? <ChevronDownIcon aria-hidden className="-ml-1 size-4 shrink-0 text-tertiary" /> : null}
+            {switchable ? <ChevronDownIcon aria-hidden className="size-[18px] shrink-0 text-tertiary" /> : null}
           </button>
         );
       }}

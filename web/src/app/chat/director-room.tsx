@@ -3,7 +3,7 @@
  * message reaches it. For any other chat it only registers the composer as the place Director can hand a brief to.
  */
 import { useCallback, useEffect, useMemo, useState, type RefObject } from "react";
-import { XIcon } from "lucide-react";
+import { MessageSquareQuoteIcon, XIcon } from "lucide-react";
 
 import type { PromptDelivery } from "../../domain/send-mode";
 import { editPlacementProblem } from "../../domain/turn-redo";
@@ -105,8 +105,9 @@ export function useDirectorRoom(
   const quote = isDirector && director?.pendingContext ? (
     <div
       data-testid="director-quoted-source"
-      className="mx-4 mb-1.5 flex min-w-0 items-start gap-3 border-l-2 border-hairline pl-3"
+      className="mx-3 mb-1.5 flex min-w-0 items-start gap-3 rounded-xl bg-card py-2 pl-4 pr-2"
     >
+      <MessageSquareQuoteIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" strokeWidth={1.75} />
       <div className="min-w-0 flex-1">
         <div className="truncate text-meta text-tertiary">
           {director.pendingContext.origin?.title || "Another chat"}

@@ -4,6 +4,7 @@ import { ChevronRightIcon, FilePenLineIcon, WrapTextIcon } from "lucide-react";
 import { memo, useMemo, useState } from "react";
 
 import { IconAction } from "@/app/ui/IconAction";
+import { buttonVariants } from "@/components/ui/button";
 import { getAppearance } from "@/platform/appearance";
 import type { UiMessage } from "@/domain/messages";
 import { cn } from "@/lib/utils";
@@ -31,7 +32,7 @@ function EditedFileDiffs({ file, wrap, preview }: { file: EditedFile; wrap: bool
           <div key={index} className="min-w-0">
             <div
               className={cn(
-                "overflow-hidden rounded-lg bg-surface-1",
+                "overflow-hidden rounded-lg bg-card",
                 // 20 lines of 18px plus the list padding; the fade says there is more.
                 preview && countLines(change.diff) > INLINE_LINES && "max-h-[23rem] [mask-image:linear-gradient(to_bottom,black_calc(100%-24px),transparent)]",
               )}
@@ -120,7 +121,7 @@ export const EditSummary = memo(function EditSummary({ messages }: { messages: r
             data-testid="edit-summary-review"
             aria-label="Review changes from this reply"
             onClick={() => setReader(true)}
-            className="press-bounce min-h-11 shrink-0 rounded-full px-2 text-meta font-medium text-primary-text outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={buttonVariants({ size: "sm" })}
           >Review</button>
         ) : null}
       </div>

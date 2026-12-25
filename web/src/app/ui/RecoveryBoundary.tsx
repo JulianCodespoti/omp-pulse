@@ -1,10 +1,11 @@
 import { Component, Suspense, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { ArrowLeftIcon, TriangleAlertIcon } from "lucide-react";
+import { TriangleAlertIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { prepareForReload } from "../../runtime/prepare-for-reload";
 import { LazyModuleError } from "./retryable-lazy";
+import { ScreenHeader } from "./ScreenHeader";
 
 export class RecoveryBoundary extends Component<{
   children: ReactNode;
@@ -52,8 +53,8 @@ export function RecoveryMessage({ onRetry, error, visible = true }: { onRetry: (
   };
   return (
     <div role="alert" className="flex flex-1 flex-col items-center justify-center gap-1 px-4 py-10 text-center">
-      <TriangleAlertIcon aria-hidden className="mb-2 size-6 text-tertiary" strokeWidth={1.5} />
-      <p className="text-ui font-medium text-foreground">Couldn’t open this</p>
+      <span aria-hidden className="mb-3 flex size-12 items-center justify-center rounded-lg bg-card"><TriangleAlertIcon className="size-[22px]" strokeWidth={1.75} /></span>
+      <p className="text-row font-medium text-foreground">Couldn’t open this</p>
       {saveError ? <p className="max-w-sm text-meta text-danger">Couldn’t save your drafts. Keep this window open and try again.</p> : null}
       <Button className="mt-4" disabled={saving} onClick={() => { void recover(); }}>{saving ? "Saving drafts…" : reloadRequired ? "Reload" : "Retry"}</Button>
     </div>
@@ -68,10 +69,7 @@ function ScreenFallback({ title, onBack, onRetry, error }: {
 }) {
   return (
     <main className="flex h-dvh flex-col bg-background">
-      <header className="flex h-14 shrink-0 items-center gap-2 px-2 pt-[env(safe-area-inset-top)] box-content">
-        {onBack ? <Button aria-label="Back" size="icon" variant="ghost" onClick={onBack}><ArrowLeftIcon /></Button> : null}
-        <h1 className="text-title font-medium">{title}</h1>
-      </header>
+      <ScreenHeader title={title} onBack={onBack} />
       {onRetry ? <RecoveryMessage onRetry={onRetry} error={error} /> : <div role="status" aria-busy="true" className="flex flex-1 items-center justify-center"><Spinner size={20} className="text-muted-foreground" label="Loading" /></div>}
     </main>
   );

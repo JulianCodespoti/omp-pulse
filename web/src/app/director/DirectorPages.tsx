@@ -80,7 +80,7 @@ export function RulesPage({ active }: PageProps): JSX.Element {
         {waiting.length > 0 ? (
           <section>
             <SectionLabel>Suggested</SectionLabel>
-            <div className="divide-y divide-hairline [&>*]:py-3.5 [&>:first-child]:pt-1">
+            <div className="divide-y divide-hairline rounded-xl bg-card px-4 [&>*]:py-3.5">
               {waiting.map((rule) => <Suggestion key={rule.id} rule={rule} onEdit={() => setOpen(rule)} />)}
             </div>
           </section>
@@ -90,8 +90,8 @@ export function RulesPage({ active }: PageProps): JSX.Element {
           const of = inForce.filter((rule) => rule.kind === kind);
           return of.length > 0 ? (
             <section key={kind}>
-              <SectionLabel className="pb-0">{KIND_LABEL[kind]}</SectionLabel>
-              <div className="divide-y divide-hairline">
+              <SectionLabel>{KIND_LABEL[kind]}</SectionLabel>
+              <div className="divide-y divide-hairline rounded-xl bg-card px-4">
                 {of.map((rule) => (
                   <button key={rule.id} type="button" data-testid="rule-row" onClick={() => setOpen(rule)} className="block min-h-11 w-full break-words py-3.5 text-left text-ui text-foreground outline-none active:opacity-70 focus-visible:ring-2 focus-visible:ring-ring">
                     {rule.text}
@@ -101,7 +101,7 @@ export function RulesPage({ active }: PageProps): JSX.Element {
             </section>
           ) : null;
         })}
-        {used > limit * 0.7 ? <p className="text-meta tabular-nums text-tertiary">{Math.round((used / limit) * 100)}% full</p> : null}
+        {used > limit * 0.7 ? <p className="px-4 text-note tabular-nums text-tertiary">{Math.round((used / limit) * 100)}% full</p> : null}
       </Page>
       {open ? <RuleSheet rule={open} memory={memory.data} onClose={() => setOpen(null)} /> : null}
     </>
@@ -178,7 +178,7 @@ function DraftRow({ draft }: { draft: DirectorDraft }): JSX.Element {
   const { fate = "waiting", sent, reply, next } = draft.outcome ?? {};
   return (
     <article data-testid="draft-row" data-fate={fate} className="py-3.5">
-      <button type="button" aria-expanded={open} onClick={() => setOpen((is) => !is)} className="flex w-full flex-col gap-1 rounded-sm text-left outline-none active:opacity-70 focus-visible:ring-2 focus-visible:ring-ring">
+      <button type="button" aria-expanded={open} onClick={() => setOpen((is) => !is)} className="flex min-h-11 w-full flex-col justify-center gap-1 rounded-sm text-left outline-none active:opacity-70 focus-visible:ring-2 focus-visible:ring-ring">
         <span className="flex w-full items-center gap-3 text-meta text-tertiary">
           <span className="min-w-0 flex-1 truncate">{draft.title || "Chat"} · {relativeTime(draft.at)}</span>
           {fate === "waiting" ? <span role="img" aria-label="Waiting for you" title="Waiting for you" className="mx-1 size-2 rounded-full bg-warning" /> : <FateMark fate={fate} />}

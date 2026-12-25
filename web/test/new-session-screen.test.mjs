@@ -334,11 +334,11 @@ test('the first chat can choose models from its project without a saved session'
  assert.equal(s.q('[data-testid="new-session-model"]').textContent, 'Model B');
  assert.equal(s.routes().includes('/api/new'), false);
 });
-test('Continue opens the most recent chat and takes the place of the suggestions', async t => {
+test('Continue opens the most recent chat and leaves room for three suggestions', async t => {
  const s = await screen(t);
  const cont = s.q('[data-testid="new-session-continue"]');
  assert.match(cont.textContent, /^Continue /);
- assert.equal(s.q('[data-testid="new-session-suggestion"]'), null);
+ assert.equal(s.w.document.querySelectorAll('[data-testid="new-session-suggestion"]').length, 3);
  await s.tap(cont); assert.deepEqual(Array.from(s.f.opened), ['/s/old-a.jsonl']); assert.equal(s.f.started.length, 0);
 });
 test('with no chat yet a suggestion prefills the composer, and typing hides the starting points', async t => {
@@ -771,7 +771,7 @@ test('the draft plus opens without creating a chat and opens separate image and 
  await s.act(async () => s.q('[data-testid="composer-plus-btn"]').click());
  const menu = s.q('[data-testid="composer-plus-sheet"]');
  assert.deepEqual(Array.from(menu.querySelectorAll('[role="menuitem"]'), row => row.textContent), [
-  'Add image', 'Take photo', 'Add file', 'Device context', 'History', 'Insert skill', 'Commands',
+  'Camera', 'Photos', 'Files', 'Device context', 'History', 'Insert skill', 'Commands',
  ]);
  assert.deepEqual(s.routes(), []);
  await s.act(async () => s.f.back());

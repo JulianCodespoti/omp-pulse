@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type JSX } from "react";
-import { ArrowLeftIcon } from "lucide-react";
+import { ArrowLeftIcon, KeyboardIcon, SettingsIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { getOmpLocal } from "@/platform/local-mode";
@@ -11,7 +11,7 @@ type Decode = (video: HTMLVideoElement) => Promise<string | null>;
 
 type BarcodeDetectorLike = { detect(source: CanvasImageSource): Promise<{ rawValue?: string }[]> };
 type BarcodeDetectorClass = {
-  new (options: { formats: string[] }): BarcodeDetectorLike;
+  new(options: { formats: string[] }): BarcodeDetectorLike;
   getSupportedFormats?: () => Promise<string[]>;
 };
 
@@ -181,28 +181,30 @@ export function QrScanner({
         aria-hidden
       />
       {/* Above the scrim, which the frame's shadow casts over everything before it. */}
-      <div className="relative z-10 flex items-center gap-2 px-2 pt-[max(0.5rem,env(safe-area-inset-top))]">
-        <Button variant="ghost" size="icon" aria-label="Back" onClick={onCancel}>
-          <ArrowLeftIcon />
+      <div className="relative z-10 grid grid-cols-[minmax(40px,1fr)_auto_minmax(40px,1fr)] items-center gap-2 px-4 pt-[max(0.5rem,env(safe-area-inset-top))]">
+        <Button variant="ghost" size="icon" className="bg-card" aria-label="Back" onClick={onCancel}>
+          <ArrowLeftIcon className="size-5" strokeWidth={1.75} />
         </Button>
-        <span className="text-title font-medium">Scan code</span>
+        <span className="text-title font-semibold">Scan code</span>
       </div>
       <div className="relative flex flex-1 items-center justify-center px-8">
         {/* The frame is guidance only: the decoder reads the whole picture. */}
         <div className="aspect-square w-full max-w-64 rounded-xl border border-foreground/80 shadow-[0_0_0_100vmax_oklch(0_0_0/0.45)]" aria-hidden />
       </div>
       <div className="relative flex flex-col gap-3 px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
-        <p className="text-center text-ui text-foreground" role="status">
+        <p className="text-center text-row text-foreground" role="status">
           {error ?? (rejected ? "That isn\u2019t a pairing code" : hint)}
         </p>
         {canOpenPermissions ? (
-          <Button variant="primary" className="w-full" onClick={() => getOmpLocal()?.openAppSettings?.()}>
+          <Button variant="primary" size="lg" className="w-full" onClick={() => getOmpLocal()?.openAppSettings?.()}>
+            <SettingsIcon data-icon="inline-start" />
             Camera settings
           </Button>
         ) : permissionBlocked ? (
-          <p className="text-center text-meta text-muted-foreground">{isNativeShell() ? "Android Settings → Apps → omp-pulse → Permissions → Camera" : "Allow the camera for this site in your browser"}</p>
+          <p className="text-center text-note text-muted-foreground">{isNativeShell() ? "Android Settings → Apps → omp-pulse → Permissions → Camera" : "Allow the camera for this site in your browser"}</p>
         ) : null}
-        <Button variant={canOpenPermissions ? "secondary" : "primary"} className="w-full" onClick={onCancel}>
+        <Button variant={canOpenPermissions ? "secondary" : "primary"} size="lg" className="w-full" onClick={onCancel}>
+          <KeyboardIcon data-icon="inline-start" />
           Enter code instead
         </Button>
       </div>

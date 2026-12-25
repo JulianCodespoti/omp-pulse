@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import {
   AlertTriangleIcon,
+  ChevronDownIcon,
   FileMinusIcon,
   FilePenIcon,
   FilePlusIcon,
   FileQuestionIcon,
   FileSymlinkIcon,
+  FileTextIcon,
   FolderGit2Icon,
+  GitBranchIcon,
   GitCompareIcon,
   NotebookPenIcon,
   RefreshCwIcon,
@@ -19,12 +22,13 @@ import { ChangeCounts, DiffView } from "@/app/parts/DiffPart";
 import { LazyFileViewer } from "@/app/parts/SessionResources";
 import { LazyMount } from "@/app/ui/LazyMount";
 import { changedFilePath } from "@/domain/workspace-file-path";
+import { Chip } from "@/app/ui/Chip";
 import { EmptyState } from "@/app/ui/EmptyState";
 import { IconAction } from "@/app/ui/IconAction";
 import { Notice, NoticeDetails } from "@/app/ui/Notice";
 import { humanizeDaemonError } from "@/app/ui/OwnedBySession";
 import { errorRecoveryAction } from "@/app/ui/error-recovery";
-import { RowSkeleton } from "@/app/ui/Row";
+import { Row, RowGroup, RowSkeleton } from "@/app/ui/Row";
 import { SearchField } from "@/app/ui/SearchField";
 import { BottomSheet } from "@/app/ui/Sheet";
 import { Button } from "@/components/ui/button";
@@ -45,12 +49,13 @@ import { DaemonApi, ForbiddenError } from "@/runtime/rpc-client";
 
 import { useWorkspaceHost } from "./workspace-host";
 
+// The ordinary change is white: amber would say on every row that it needs you.
 const STATUS: Record<WorkspaceChangeStatus, { Icon: typeof FilePenIcon; tone: string; label: string }> = {
-  modified: { Icon: FilePenIcon, tone: "text-muted-foreground", label: "Modified" },
-  added: { Icon: FilePlusIcon, tone: "text-muted-foreground", label: "Added" },
-  deleted: { Icon: FileMinusIcon, tone: "text-muted-foreground", label: "Deleted" },
-  renamed: { Icon: FileSymlinkIcon, tone: "text-muted-foreground", label: "Renamed" },
-  untracked: { Icon: FileQuestionIcon, tone: "text-muted-foreground", label: "Untracked" },
+  modified: { Icon: FilePenIcon, tone: "text-foreground", label: "Modified" },
+  added: { Icon: FilePlusIcon, tone: "text-success", label: "Added" },
+  deleted: { Icon: FileMinusIcon, tone: "text-danger", label: "Deleted" },
+  renamed: { Icon: FileSymlinkIcon, tone: "text-running", label: "Renamed" },
+  untracked: { Icon: FileQuestionIcon, tone: "text-tertiary", label: "Untracked" },
   conflicted: { Icon: AlertTriangleIcon, tone: "text-danger", label: "Conflict" },
 };
 
@@ -84,7 +89,7 @@ function FilePath({ path, stacked }: { path: string; stacked: boolean }): JSX.El
     return (
       <span className="flex min-w-0 flex-1 flex-col" title={path}>
         <span className="truncate text-foreground">{name}</span>
-        {dir ? <span className="truncate text-meta text-tertiary">{dir}</span> : null}
+        {dir ? <span className="truncate text-note text-tertiary">{dir}</span> : null}
       </span>
     );
   }
@@ -97,10 +102,10 @@ function FilePath({ path, stacked }: { path: string; stacked: boolean }): JSX.El
 }
 
 function FileBody({ file, wrap, onAnnotate }: { file: WorkspaceChangedFile; wrap: boolean; onAnnotate?: (line: ReviewLineAnchor) => void }): JSX.Element {
-  if (file.binary) return <p className="px-4 py-3 text-meta text-tertiary">Binary file</p>;
+  if (file.binary) return <p className="px-4 py-3 text-note text-tertiary">Binary file</p>;
   if (!file.patch) {
     return (
-      <p className="px-4 py-3 text-meta text-tertiary">
+      <p className="px-4 py-3 text-note text-tertiary">
         {file.patchTruncated ? "Too large to show" : "Nothing to show"}
       </p>
     );
@@ -109,7 +114,7 @@ function FileBody({ file, wrap, onAnnotate }: { file: WorkspaceChangedFile; wrap
     <div className="min-w-0">
       <DiffView path={file.path} patch={file.patch} wrap={wrap} onAnnotate={onAnnotate} />
       {file.patchTruncated ? (
-        <p className="px-4 py-3 text-meta text-tertiary">Cut short</p>
+        <p className="px-4 py-3 text-note text-tertiary">Cut short</p>
       ) : null}
     </div>
   );
@@ -144,33 +149,33 @@ function ChangedFile({
         aria-label={`${conflictLabel ?? status.label} ${file.path}, ${file.additions} added, ${file.deletions} removed`}
         onClick={onToggle}
         className={cn(
-          "relative flex w-full min-w-0 items-center gap-3 px-4 text-left text-ui outline-none pressable focus-visible:bg-surface-2",
+          "relative flex min-w-0 items-center text-left outline-none pressable focus-visible:bg-surface-2",
           // A real 44px target does not cover the first line of the diff.
           expanded
-            ? "sticky top-0 z-sticky min-h-11 bg-background text-meta"
-            : "min-h-14 py-2",
+            ? "sticky top-0 z-sticky min-h-11 w-full gap-3 bg-background px-4 text-note"
+            : "mx-1 min-h-[52px] w-[calc(100%-0.5rem)] gap-3.5 rounded-xl px-3 py-2 text-row",
         )}
       >
-        {/* What happened to the file is the shape; the counts carry the colour. */}
-        <status.Icon aria-hidden strokeWidth={1.75} className={cn("shrink-0", expanded ? "size-4" : "size-5", status.tone)} />
+        <status.Icon aria-hidden strokeWidth={1.75} className={cn("shrink-0", expanded ? "size-4" : "size-[22px]", status.tone)} />
         <span className="flex min-w-0 flex-1 flex-col">
           <FilePath path={file.path} stacked={!expanded} />
           {!expanded && file.status === "renamed" && file.oldPath ? (
-            <span className="truncate text-meta text-tertiary">Renamed from {file.oldPath}</span>
+            <span className="truncate text-note text-tertiary">Renamed from {file.oldPath}</span>
           ) : null}
-          {conflictLabel ? <span className="text-meta text-danger">{conflictLabel}</span> : null}
+          {conflictLabel ? <span className="text-note text-danger">{conflictLabel}</span> : null}
         </span>
         <span className="text-meta">
           <ChangeCounts added={file.additions} removed={file.deletions} />
         </span>
+        <ChevronDownIcon aria-hidden className={cn("size-[18px] shrink-0 text-tertiary transition-transform duration-[var(--dur-fast)] motion-reduce:transition-none", expanded && "rotate-180")} />
       </button>
       {expanded ? (
         <>
-          {conflictLabel ? <p className="px-4 py-2 text-meta text-muted-foreground">Run git add once you’ve fixed it.</p> : null}
+          {conflictLabel ? <p className="px-4 py-2 text-note text-tertiary">Run git add once you’ve fixed it.</p> : null}
           {onOpenFile || onFileNote ? (
-            <div className="flex flex-wrap gap-3 px-4 pb-2">
-              {onOpenFile ? <Button type="button" size="sm" data-testid="changes-open-file" onClick={onOpenFile}>Open file</Button> : null}
-              {onFileNote ? <Button type="button" size="sm" aria-label="Add note to the file" onClick={onFileNote}>Add note</Button> : null}
+            <div className="flex flex-wrap gap-3 px-4 pb-3">
+              {onOpenFile ? <Button type="button" size="sm" data-testid="changes-open-file" onClick={onOpenFile}><FileTextIcon aria-hidden />Open file</Button> : null}
+              {onFileNote ? <Button type="button" size="sm" aria-label="Add note to the file" onClick={onFileNote}><NotebookPenIcon aria-hidden />Add note</Button> : null}
             </div>
           ) : null}
           <FileBody file={file} wrap={wrap} onAnnotate={onLineNote} />
@@ -401,8 +406,7 @@ export function ChangesTab({ sessionPath, active }: { sessionPath: string; activ
     body = (
       <div className="-mx-4 flex min-w-0 flex-col" data-testid="changes-list">
         {(files.length > 1 || filter) && <SearchField testId="changes-filter" placeholder="Search" className="mx-4 mb-2" value={filter} onChange={setFilter} />}
-        {needle && <p role="status" className="px-4 py-2 text-meta text-tertiary">{matches.length ? matches.length + " of " + files.length : "No results"}</p>}
-        <div className="divide-y divide-hairline">
+        {needle && <p role="status" className="px-4 py-2 text-note text-tertiary">{matches.length ? matches.length + " of " + files.length : "No results"}</p>}
         {matches.map((file) => {
           const path = expanded.has(file.path) && active ? changedFilePath(repoRoot, cwd, file) : null;
           return (
@@ -414,9 +418,8 @@ export function ChangesTab({ sessionPath, active }: { sessionPath: string; activ
             />
           );
         })}
-        </div>
         {load.data.truncated && files.length >= 1000 ? (
-          <p className="px-4 py-3 text-meta text-tertiary">First 1,000 files</p>
+          <p className="px-4 py-3 text-note text-tertiary">First 1,000 files</p>
         ) : null}
       </div>
     );
@@ -457,46 +460,49 @@ export function ChangesTab({ sessionPath, active }: { sessionPath: string; activ
         <div key={load.state === "loading" ? "loading" : "ready"} className="px-4 pb-6 pt-3 motion-safe:animate-fade-in">
           {ready ? null : <div className="mb-3 flex items-center justify-end gap-1">{toolbar}</div>}
           {ready ? (
-            <div data-testid="changes-summary" className="mb-2 flex flex-col pb-2">
+            <div data-testid="changes-summary" className="mb-3 flex flex-col gap-2">
               <div className="flex items-center gap-2">
-                <span className="min-w-0 flex-1 truncate text-ui text-foreground">
+                <span className="min-w-0 flex-1 truncate text-row font-medium text-foreground">
                   {ready.files.length === 0 ? "No changes" : ready.files.length === 1 ? "1 file" : `${ready.files.length} files`}
                 </span>
                 {toolbar}
               </div>
-              <div className="flex min-w-0 items-center gap-3 text-meta text-tertiary">
+              <div className="flex min-w-0 items-center gap-3 text-meta">
+                <Chip className="shrink" leading={<GitBranchIcon aria-hidden />}>{ready.branch ?? "Detached HEAD"}</Chip>
                 {totals && ready.files.length > 1 ? <ChangeCounts added={totals.additions} removed={totals.deletions} /> : null}
-                <span className="min-w-0 truncate">{ready.branch ?? "Detached HEAD"}</span>
               </div>
             </div>
           ) : null}
-          {noteError && !editor ? <Notice tone="danger" action={/open.*(?:session|chat)|reopen this session/i.test(noteError) ? { label: host?.controller.getStore().getState().sessionPath === sessionPath ? "Open chat" : "Choose chat", onClick: () => { if (host?.controller.getStore().getState().sessionPath === sessionPath) closePanels(); else openSwitcher(); } } : errorRecoveryAction(noteError)}>{noteError}</Notice> : null}
-          {notesMode ? <p className="pb-3 text-meta text-tertiary">Open a file, then tap a line to note it.</p> : null}
+          {noteError && !editor ? <Notice tone="danger" className="mb-3" action={/open.*(?:session|chat)|reopen this session/i.test(noteError) ? { label: host?.controller.getStore().getState().sessionPath === sessionPath ? "Open chat" : "Choose chat", onClick: () => { if (host?.controller.getStore().getState().sessionPath === sessionPath) closePanels(); else openSwitcher(); } } : errorRecoveryAction(noteError)}>{noteError}</Notice> : null}
+          {notesMode ? <p className="pb-3 text-note text-tertiary">Open a file, then tap a line to note it.</p> : null}
           {notes.length ? (
-            <section aria-label="Saved review notes" className="mb-4 divide-y divide-hairline border-b border-hairline">
-              {notes.map((note) => {
-                const stale = load.state === "ready" && !reviewNoteIsCurrent(note, load.data);
-                return (
-                  <button key={note.id} type="button" disabled={!active} className="flex min-h-12 w-full min-w-0 flex-col justify-center py-2 text-left text-meta outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => { setNoteError(null); setEditor({ note, text: note.text, saved: true }); }}>
-                    <span className="max-w-full truncate text-foreground">{note.file.path} · {note.scope === "file" ? "File" : `Line ${note.line?.newLine ?? note.line?.oldLine ?? "—"}`}{stale ? " · Out of date" : ""}</span>
-                    <span className="max-w-full truncate whitespace-pre text-muted-foreground">{note.text}</span>
-                  </button>
-                );
-              })}
-            </section>
+            <RowGroup aria-label="Saved review notes" className="mb-6">
+              {notes.map((note) => (
+                <Row
+                  key={note.id}
+                  disabled={!active}
+                  leading={<NotebookPenIcon aria-hidden />}
+                  title={`${note.file.path} · ${note.scope === "file" ? "File" : `Line ${note.line?.newLine ?? note.line?.oldLine ?? "—"}`}`}
+                  subtitle={note.text}
+                  trailing={load.state === "ready" && !reviewNoteIsCurrent(note, load.data) ? <Chip tone="warning">Out of date</Chip> : undefined}
+                  chevron
+                  onClick={() => { setNoteError(null); setEditor({ note, text: note.text, saved: true }); }}
+                />
+              ))}
+            </RowGroup>
           ) : null}
           {body}
         </div>
       </ScrollArea>
       {notes.length ? (
         <div className="shrink-0 px-4 py-3">
-          <Button type="button" variant="primary" className="w-full" disabled={!active || !host || preparing || refreshing || !ready || notes.some((note) => !reviewNoteIsCurrent(note, ready))} onClick={() => void prepareReview()}>
+          <Button type="button" variant="primary" size="lg" className="w-full" disabled={!active || !host || preparing || refreshing || !ready || notes.some((note) => !reviewNoteIsCurrent(note, ready))} onClick={() => void prepareReview()}>
             {preparing ? "Preparing" : "Prepare review"}
           </Button>
-          <p className="pt-1 text-center text-meta text-tertiary empty:hidden">
+          <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2 pt-3 text-note text-tertiary empty:hidden">
             {!host ? "Open a chat first" : ready && notes.some((note) => !reviewNoteIsCurrent(note, ready)) ? "A note’s file has changed" : null}
-            {!host ? <Button type="button" variant="ghost" onClick={openSwitcher}>Choose chat</Button> : ready && notes.some((note) => !reviewNoteIsCurrent(note, ready)) ? <Button type="button" variant="ghost" onClick={() => { const note = notes.find((note) => !reviewNoteIsCurrent(note, ready)); if (note) setEditor({ note, text: note.text, saved: true }); }}>Open it</Button> : null}
-          </p>
+            {!host ? <Button type="button" size="sm" onClick={openSwitcher}>Choose chat</Button> : ready && notes.some((note) => !reviewNoteIsCurrent(note, ready)) ? <Button type="button" size="sm" onClick={() => { const note = notes.find((note) => !reviewNoteIsCurrent(note, ready)); if (note) setEditor({ note, text: note.text, saved: true }); }}>Open it</Button> : null}
+          </div>
         </div>
       ) : null}
       {active && viewer?.key === scopeKey ? (
@@ -525,7 +531,7 @@ export function ChangesTab({ sessionPath, active }: { sessionPath: string; activ
           <div className="space-y-3 pb-4">
             {load.state === "ready" && !reviewNoteIsCurrent(editor.note, load.data) ? <Notice tone="warning">The file has changed since. Remove this note and write it again.</Notice> : null}
             {editor.note.line ? (
-              <div className="overflow-x-auto font-mono text-code text-muted-foreground">
+              <div className="overflow-x-auto rounded-xl bg-card px-4 py-3 font-mono text-code text-muted-foreground">
                 <pre className="whitespace-pre">{editor.note.line.hunkHeader}{"\n"}{editor.note.line.lineText}</pre>
               </div>
             ) : null}

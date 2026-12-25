@@ -1,4 +1,4 @@
-import { FileTextIcon, MessageSquareQuoteIcon, XIcon } from "lucide-react";
+import { BotIcon, ChevronRightIcon, FileTextIcon, MessageSquareQuoteIcon, XIcon } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DraftReference } from "../../domain/agent-draft-projection";
 import { DiffView } from "../parts/DiffPart";
@@ -98,10 +98,12 @@ export function AgentReferenceRows({ references, onRemove, onEditFullDraft, getE
             }}
             type="button"
           >
-            {item.excerpt === "file" ? <FileTextIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" /> : item.excerpt ? <MessageSquareQuoteIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" /> : (
+            {item.excerpt === "file" ? <FileTextIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" /> : item.excerpt ? <MessageSquareQuoteIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" /> : <>
+              <BotIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
               <span className="shrink-0 text-muted-foreground">About</span>
-            )}
+            </>}
             <span className="min-w-0 flex-1 truncate">{item.name}</span>
+            <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-tertiary" />
           </button>
           <button
             onMouseDown={event => event.preventDefault()}
@@ -129,20 +131,21 @@ export function AgentReferenceRows({ references, onRemove, onEditFullDraft, getE
         onClick={() => { closeDetails(); onEditFullDraft(); }}
       >Edit as text</Button>}
     >
-      {!reference?.excerpt ? <p className="mb-2 break-words text-ui [overflow-wrap:anywhere]">{reference?.name}</p> : null}
+      {!reference?.excerpt ? <p className="mb-2 break-words px-4 text-ui font-medium text-muted-foreground [overflow-wrap:anywhere]">{reference?.name}</p> : null}
       {change ? (
         <div data-testid="compact-reference-text" className="mb-4 min-w-0">
-          <p className="mb-2 break-all font-mono text-code text-tertiary">{changePath}</p>
-          <DiffView path={changePath} patch={change.slice(change.indexOf("\n") + 1)} wrap />
+          <p className="mb-2 break-all px-4 font-mono text-code text-tertiary">{changePath}</p>
+          <div className="overflow-hidden rounded-xl bg-card">
+            <DiffView path={changePath} patch={change.slice(change.indexOf("\n") + 1)} wrap />
+          </div>
         </div>
       ) : reference?.excerpt === "file" ? (
-        <p className="mb-4 text-ui [overflow-wrap:anywhere]" data-testid="compact-reference-text">
-          {reference.name}
+        <p className="mb-4 flex min-h-[52px] items-center gap-3.5 rounded-xl bg-card px-4 py-2.5 text-row [overflow-wrap:anywhere]" data-testid="compact-reference-text">
+          <FileTextIcon aria-hidden className="size-[22px] shrink-0" strokeWidth={1.75} />
+          <span className="min-w-0">{reference.name}</span>
         </p>
       ) : (
-        <>
-          <div className="mb-4 whitespace-pre-wrap break-words text-ui text-muted-foreground [overflow-wrap:anywhere]" data-testid="compact-reference-text">{reference?.selection ?? reference?.text}</div>
-        </>
+        <div className="mb-4 whitespace-pre-wrap break-words rounded-xl bg-card px-4 py-3.5 text-ui [overflow-wrap:anywhere]" data-testid="compact-reference-text">{reference?.selection ?? reference?.text}</div>
       )}
     </BottomSheet>
   </>;

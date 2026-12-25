@@ -3,7 +3,7 @@
 import * as React from "react";
 
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
-import { InboxIcon, XIcon } from "lucide-react";
+import { ArrowLeftIcon, InboxIcon, XIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogDescription, DialogHeader, DialogPortal, DialogTitle } from "@/components/ui/dialog";
@@ -648,7 +648,7 @@ function SheetVisit({
           } : undefined}
           ref={panelRef}
           tabIndex={-1}
-          className="group/sheet z-sheet fixed !left-0 !right-0 !top-auto !bottom-0 !translate-x-0 !translate-y-0 !max-w-none flex h-auto max-h-[min(88dvh,calc(100dvh-var(--notice-bottom,0px)))] w-full flex-col gap-0 overflow-hidden rounded-t-[24px] rounded-b-none border-t border-border-subtle bg-surface-1 p-0 shadow-[var(--shadow-sheet)] data-open:animate-[sheet-in_var(--dur-panel)_var(--ease-sheet)_backwards] data-closed:animate-[sheet-out_240ms_var(--ease-smooth)_both] outline-none"
+          className="group/sheet z-sheet fixed !left-0 !right-0 !top-auto !bottom-0 !translate-x-0 !translate-y-0 !max-w-none flex h-auto max-h-[min(88dvh,calc(100dvh-var(--notice-bottom,0px)))] w-full flex-col gap-0 overflow-hidden rounded-t-[28px] rounded-b-none border-t border-border-subtle bg-surface-1 p-0 [--card:var(--surface-2)] shadow-[var(--shadow-sheet)] data-open:animate-[sheet-in_var(--dur-panel)_var(--ease-sheet)_backwards] data-closed:animate-[sheet-out_240ms_var(--ease-smooth)_both] outline-none"
           style={panelStyle}
         >
           {/* Drag zone — header + handle share one 48 px+ hit area (MOTION-06, TOUCH-10).
@@ -670,28 +670,35 @@ function SheetVisit({
             {/* Header — part of the same drag zone so the whole top edge drags.
                 Edge padding and the 44px icon controls stay fixed px so chrome
                 matches SessionHeader/ScreenHeader without inflating at 150% text. */}
-            <div className="flex shrink-0 items-center justify-between gap-2 px-[16px] pb-1.5 pt-1.5">
-              {leading ? (
-                <span className="flex min-h-[40px] shrink-0 items-center" data-sheet-header-action>
+            {/* The title stands in the middle between two round buttons, as ChatGPT's
+                does; a sheet with actions of its own needs that room, and starts at the left. */}
+            <div
+              className={cn(
+                "shrink-0 items-center gap-2 px-[16px] pb-2 pt-1.5",
+                headerActions ? "flex justify-between" : "grid grid-cols-[minmax(40px,1fr)_minmax(0,auto)_minmax(40px,1fr)]",
+              )}
+            >
+              {leading || !headerActions ? (
+                <span className="flex min-h-[40px] shrink-0 items-center " data-sheet-header-action>
                   {leading}
                 </span>
               ) : null}
-              <DialogHeader className="min-w-0 flex-1 gap-0 p-0 py-1 text-left">
+              <DialogHeader className={cn("min-w-0 flex-1 gap-0 p-0 py-1", headerActions ? "text-left" : "text-center")}>
                 <DialogTitle className="text-title font-semibold leading-snug">
                   <span data-testid="sheet-title-text" title={title} className="line-clamp-2 break-words [overflow-wrap:anywhere]">{title}</span>
                 </DialogTitle>
                 {description ? (
-                  <DialogDescription data-testid="sheet-description" title={description} className="mt-0.5 line-clamp-2 break-words text-meta font-normal text-muted-foreground [overflow-wrap:anywhere]">{description}</DialogDescription>
+                  <DialogDescription data-testid="sheet-description" title={description} className="mt-0.5 line-clamp-2 break-words text-note font-normal text-tertiary [overflow-wrap:anywhere]">{description}</DialogDescription>
                 ) : null}
               </DialogHeader>
-              <div className="flex shrink-0 items-center gap-0.5" data-sheet-header-action>
+              <div className="flex shrink-0 items-center justify-end gap-2" data-sheet-header-action>
                 {headerActions ? <span data-sheet-header-action>{headerActions}</span> : null}
                 {hideClose ? null : (
                   <Button
                     ref={closeBtnRef}
                     variant="ghost"
                     size="icon"
-                    className="-mr-2 size-[40px] text-muted-foreground transition-[color,transform] duration-[var(--dur-fast)] hover:text-foreground active:scale-[0.92] motion-reduce:transition-none"
+                    className="size-[40px] bg-card transition-transform duration-[var(--dur-fast)] active:scale-[0.92] motion-reduce:transition-none"
                     onClick={() => {
                       haptic("selection");
                       onOpenChange(false);
@@ -699,7 +706,7 @@ function SheetVisit({
                     aria-label="Close"
                     data-testid="sheet-close"
                   >
-                    <XIcon aria-hidden className="size-[18px]" strokeWidth={1.6} />
+                    <XIcon aria-hidden className="size-5" strokeWidth={1.75} />
                   </Button>
                 )}
               </div>
@@ -749,7 +756,8 @@ function SheetVisit({
           </div>
 
           {footer ? (
-            <div data-sheet-footer className="relative shrink-0 border-t border-hairline bg-surface-1 p-4 pb-[calc(env(safe-area-inset-bottom)+1rem)]">
+            // The buttons at the foot of a sheet are the big ones.
+            <div data-sheet-footer className="relative shrink-0 bg-surface-1 p-4 pt-2 pb-[calc(env(safe-area-inset-bottom)+1rem)] [&_[data-slot=button][data-size=md]]:h-12 [&_[data-slot=button][data-size=md]]:text-row">
               <div
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-x-0 bottom-full h-5 bg-gradient-to-t from-surface-1 to-transparent"
@@ -770,6 +778,15 @@ function SheetVisit({
 // Shared state treatments — identical loading / empty / error in all sheets
 // ---------------------------------------------------------------------------
 
+/** `leading` of a sheet that is one step into another: the round way back. */
+export function SheetBack({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <Button type="button" variant="ghost" size="icon" className="bg-card" aria-label={label} onClick={onClick}>
+      <ArrowLeftIcon aria-hidden className="size-5" strokeWidth={1.75} />
+    </Button>
+  );
+}
+
 export function SheetLoading({ label = "Loading…" }: { label?: string }) {
   // Nothing for the first 180 ms so a fast fetch never flashes (MOTION-09),
   // then a small spinner. No pulsing skeleton: one busy indicator at a time.
@@ -788,7 +805,6 @@ export function SheetLoading({ label = "Loading…" }: { label?: string }) {
   );
 }
 
-/** A section label inside sheets for content that is not a RowGroup (whose `title` is its label). */
 /**
  * A sheet's empty body, drawn by the one EmptyState so every sheet's first
  * run looks the same. `action` is a ready control (a button, a link row).
@@ -821,10 +837,10 @@ export function SheetError({ message, onRetry }: { message: string; onRetry?: ()
   );
 }
 
+/** A section label inside sheets for content that is not a RowGroup (whose `title` is its label). */
 export function SectionLabel({ children, className }: { children: React.ReactNode; className?: string }) {
-  return <p className={cn("pb-2 pt-4 text-meta font-medium text-muted-foreground first:pt-0", className)}>{children}</p>;
+  return <p className={cn("px-4 pb-2 pt-4 text-ui font-medium text-muted-foreground first:pt-0", className)}>{children}</p>;
 }
-
 
 /** The one search field in sheets, backed by the shared SearchField primitive. */
 export function SheetSearch({
@@ -942,8 +958,8 @@ export function ConfirmSheet({
         </SheetFooter>
       }
     >
-      <div className="flex flex-col gap-3 pb-2">
-        <p className="text-ui text-muted-foreground">{description}</p>
+      <div className="flex flex-col gap-3 pb-2 text-center">
+        <p className="text-row text-muted-foreground">{description}</p>
         {children}
       </div>
     </BottomSheet>

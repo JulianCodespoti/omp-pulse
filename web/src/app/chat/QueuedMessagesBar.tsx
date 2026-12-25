@@ -1,8 +1,9 @@
 "use client";
 
-import { ArrowUpIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleAlertIcon, ClockIcon, CornerDownRightIcon, PencilIcon, RefreshCwIcon, XIcon } from "lucide-react";
+import { ArrowUpIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleAlertIcon, ClockIcon, CornerDownRightIcon, PencilIcon, RotateCwIcon, SearchIcon, Trash2Icon, XIcon } from "lucide-react";
 import { useLayoutEffect, useState } from "react";
 
+import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useStoreValue } from "@/app/store-hooks";
 import { showErrorToast, showToast } from "@/app/Notices";
@@ -202,7 +203,7 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
         <ul
           data-testid="queued-messages"
           aria-label="Message delivery"
-          className="mb-1.5 flex flex-col divide-y divide-hairline overflow-hidden rounded-xl bg-surface-2"
+          className="mb-1.5 flex flex-col divide-y divide-hairline overflow-hidden rounded-xl bg-card"
         >
           {rows.map((row) => {
             if (row.kind === "summary") {
@@ -247,10 +248,11 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
                 data-testid="queued-message"
                 data-kind={row.kind}
                 data-command-id={row.kind === "outbox" ? row.entry.commandId : undefined}
-                className="flex min-h-11 flex-wrap items-center gap-3 px-3"
+                className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5"
               >
                 <RowGlyph row={row} phase={phase} />
-                <span className="min-w-0 flex-1 truncate text-ui text-foreground">{row.text}</span>
+                {/* Room for a few words of the message: the actions go to a second line before it is cut to nothing. */}
+                <span className="min-w-24 flex-1 truncate text-ui text-foreground">{row.text}</span>
                 {row.kind === "outbox" && row.entry.imageCount > 0 ? (
                   <span className="shrink-0 text-meta tabular-nums text-tertiary">
                     {row.entry.imageCount} photo{row.entry.imageCount === 1 ? "" : "s"}
@@ -280,19 +282,29 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
                   </span>
                 ) : null}
                 {recovery ? (
-                  <button type="button" onClick={recovery.onClick} className="pressable flex min-h-11 max-w-full items-center whitespace-normal break-words px-2 text-left text-meta font-medium text-primary-text [overflow-wrap:anywhere]">
-                    {recovery.label}
-                  </button>
+                  <Button type="button" size="sm" className="max-w-full" onClick={recovery.onClick}>
+                    {recovery.icon ? <recovery.icon aria-hidden strokeWidth={1.75} /> : null}
+                    <span className="truncate">{recovery.label}</span>
+                  </Button>
                 ) : null}
                 {actions.edit ? <IconAction Icon={PencilIcon} label="Edit" disabled={busy} onClick={actions.edit} /> : null}
                 {actions.sendNow ? row.kind === "outbox" ? (
-                  <IconAction Icon={RefreshCwIcon} label={row.entry.state === "uncertain" ? "Check" : "Try again"} tone="accent" disabled={busy} onClick={actions.sendNow} />
+                  <Button type="button" size="sm" disabled={busy} onClick={actions.sendNow}>
+                    {row.entry.state === "uncertain"
+                      ? <><SearchIcon aria-hidden strokeWidth={1.75} />Check</>
+                      : <><RotateCwIcon aria-hidden strokeWidth={1.75} />Try again</>}
+                  </Button>
                 ) : <IconAction Icon={ArrowUpIcon} label="Send now" tone="accent" disabled={busy} onClick={actions.sendNow} /> : null}
-                {actions.remove ? <IconAction Icon={XIcon} label={actions.removeLabel} disabled={busy} onClick={actions.remove} /> : null}
+                {/* A cross reads as "put this row away"; here it gives up a message that was never sent. */}
+                {actions.remove ? row.kind === "outbox" && (row.entry.state === "failed" || outcome === "interrupted") ? (
+                  <Button type="button" size="sm" aria-label={actions.removeLabel} disabled={busy} onClick={actions.remove}>
+                    <Trash2Icon aria-hidden strokeWidth={1.75} />Discard
+                  </Button>
+                ) : <IconAction Icon={XIcon} label={actions.removeLabel} disabled={busy} onClick={actions.remove} /> : null}
                 {row.kind === "outbox" && outcome && why ? (
-                  <p className="basis-full break-words pb-2 text-meta text-muted-foreground">{why}</p>
+                  <p className="basis-full break-words text-meta text-muted-foreground">{why}</p>
                 ) : null}
-                {hint ? <p className="basis-full pb-2 text-meta text-muted-foreground">{hint}</p> : null}
+                {hint ? <p className="basis-full text-meta text-muted-foreground">{hint}</p> : null}
               </li>
             );
           })}

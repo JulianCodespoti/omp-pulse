@@ -60,7 +60,7 @@ test('the header gauge still shows the active context when stats only report tot
   await f.click('header [data-testid="composer-context"]');
   const meter=f.w.document.querySelector('[data-testid="usage-context"]');
   assert.equal(meter?.getAttribute('aria-label'),'Context 34% used');
-  assert.match(meter.textContent,/68K \/ 200K/);
+  assert.match(meter.textContent,/68K of 200K/);
   await f.limits(0,'');
 });
 

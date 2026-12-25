@@ -316,7 +316,7 @@ function ImageResource({ src, alt, mimeType, width, thumbnail = false, id, place
       aria-busy={save.phase === "saving"}
       aria-label={save.phase === "saving" ? undefined : `Save image from ${remote.host} to chat`}
       onClick={saveImage}
-      className="relative font-medium text-primary-text outline-none after:absolute after:-inset-x-2 after:-inset-y-3 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+      className="relative font-medium text-primary-text outline-none after:absolute after:-inset-x-2 after:-inset-y-3.5 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
     >
       {save.phase === "saving" ? "Saving…" : save.phase === "error" ? "Try saving again" : "Save image to chat"}
     </button>
@@ -465,7 +465,7 @@ function ImageTile({ icon, children, role, onRetry, anchorRef, box, state, actio
         <button
           type="button"
           onClick={onRetry}
-          className="relative font-medium text-primary-text outline-none after:absolute after:-inset-x-3 after:-inset-y-3 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring"
+          className="relative font-medium text-primary-text outline-none after:absolute after:-inset-x-3 after:-inset-y-3.5 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring"
         >
           Retry
         </button>

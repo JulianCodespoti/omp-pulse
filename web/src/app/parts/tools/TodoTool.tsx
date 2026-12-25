@@ -7,10 +7,14 @@ import { cn } from "@/lib/utils";
 
 import { todoDone } from "./describe";
 
-/** 16px status mark: a tick once done, an accent ring with a dot while worked, a hollow ring otherwise. */
+/** 16px status mark: a filled check once done, an accent ring with a dot while worked, a hollow ring otherwise. */
 function TaskGlyph({ task }: { task: UiTodoTask }) {
   if (todoDone(task)) {
-    return <CheckIcon aria-hidden className="size-4 shrink-0 text-tertiary" strokeWidth={1.75} />;
+    return (
+      <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-success text-background">
+        <CheckIcon aria-hidden className="size-3" strokeWidth={3} />
+      </span>
+    );
   }
   if (task.status === "in_progress") {
     return (

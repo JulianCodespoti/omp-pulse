@@ -8,6 +8,8 @@ import { haptic } from "@/platform/haptic";
 export interface DetentOption<T extends string = string> {
   value: T;
   label: string;
+  /** Drawn on the thumb while this stop is the one in use. */
+  icon?: ReactNode;
 }
 
 /**
@@ -214,14 +216,14 @@ export function DetentSlider<T extends string>({
           {activeIndex >= 0 ? (
             <span
               className={cn(
-                "pointer-events-none absolute top-1/2 flex h-[26px] w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-foreground text-background shadow-[0_2px_6px_oklch(0_0_0/0.35),inset_0_1px_0_oklch(1_0_0/0.4)] ",
+                "pointer-events-none absolute top-1/2 flex h-[26px] w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-foreground text-background shadow-[0_2px_6px_oklch(0_0_0/0.35),inset_0_1px_0_oklch(1_0_0/0.4)] [&_svg]:size-3.5",
                 scrubbing
                   ? "scale-x-[1.12] scale-y-[1.06] transition-transform duration-[180ms] ease-[cubic-bezier(0.22,1.25,0.36,1)]"
                   : "scale-100 transition-[left,transform] duration-[220ms] ease-[cubic-bezier(0.22,1.08,0.36,1)] motion-reduce:transition-none",
               )}
               style={{ left: thumbCenterExpr }}
             >
-              <span className="size-1.5 rounded-full bg-background" />
+              {activeOption?.icon ?? <span className="size-1.5 rounded-full bg-background" />}
             </span>
           ) : null}
         </div>

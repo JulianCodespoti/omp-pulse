@@ -7,10 +7,12 @@ import {
   ChevronDownIcon,
   CornerDownRightIcon,
   GitForkIcon,
+  InfoIcon,
   Maximize2Icon,
   Minimize2Icon,
   PlayIcon,
   SquareIcon,
+  TerminalIcon,
 } from "lucide-react";
 import {
   useCallback,
@@ -1668,8 +1670,9 @@ export function Composer({
         />
 
         {sendBlockedReason ? (
-          <p data-testid="composer-send-blocked" className="mb-1.5 px-2 text-meta text-tertiary">
-            {sendBlockedReason}
+          <p data-testid="composer-send-blocked" className="mb-1.5 flex items-start gap-1.5 px-2 text-meta text-muted-foreground">
+            <InfoIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+            <span>{sendBlockedReason}</span>
           </p>
         ) : null}
         {showSendModes || (stopVisible && !stopInSlot) ? (
@@ -1745,7 +1748,7 @@ export function Composer({
             onEditFullDraft={editFullDraft}
             getEditor={getReferenceEditor}
           />
-          {!dictating && action.description && !(compactCommand && hasExcerpt) ? <p role="status" data-testid="composer-action" className="px-4 pt-2.5 text-meta text-tertiary">{action.description}</p> : null}
+          {!dictating && action.description && !(compactCommand && hasExcerpt) ? <p role="status" data-testid="composer-action" className="px-4 pt-2.5 text-meta text-muted-foreground">{action.description}</p> : null}
           {activePrediction ? (
             <div className="flex items-center px-3 pt-2">
               <button
@@ -1947,7 +1950,7 @@ export function Composer({
                   {sendPending || intakePending ? (
                     <Spinner size={20} label={null} />
                   ) : action.label === "Run" ? (
-                    "Run"
+                    <><TerminalIcon aria-hidden className="size-4" />Run</>
                   ) : action.label === "Ask" ? (
                     "Ask"
                   ) : (

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from "react";
-import { CopyIcon, MonitorIcon, PlusIcon, SmartphoneIcon, TabletIcon, XIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronUpIcon, CopyIcon, MonitorIcon, PlusIcon, QrCodeIcon, SmartphoneIcon, TabletIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -158,16 +158,19 @@ export function DeviceAccess({ onPairAnother }: { onPairAnother: () => void }): 
           device.lastSeenAt && !self ? usedLabel(device.lastSeenAt, now) : null,
         ].filter(Boolean).join(" · ")}
         trailing={removable ? (
-          <IconAction
-            Icon={XIcon}
-            label={`Remove ${device.name}`}
-            className="-mr-1.5"
+          // The word is what one looks for; red waits for the confirmation.
+          <Button
+            size="sm"
+            variant="secondary"
+            aria-label={`Remove ${device.name}`}
             data-testid="remove-device"
             onClick={() => {
               setError(null);
               setRevokeTarget(device);
             }}
-          />
+          >
+            Remove
+          </Button>
         ) : undefined}
       />
     );
@@ -202,15 +205,18 @@ export function DeviceAccess({ onPairAnother }: { onPairAnother: () => void }): 
           </div>
         ) : null}
         {active.map(deviceRow)}
-        {isAdmin ? (
+      </RowGroup>
+      {isAdmin ? (
+        <RowGroup>
           <Row
             leading={<PlusIcon />}
             title="Pair another device"
+            chevron
             onClick={onPairAnother}
             testId="pair-another-device"
           />
-        ) : null}
-      </RowGroup>
+        </RowGroup>
+      ) : null}
       {revoked.length ? (
         <RowGroup title="Removed">{revoked.map(deviceRow)}</RowGroup>
       ) : null}
@@ -296,7 +302,7 @@ export function PairAnotherDevice(): JSX.Element {
           void createCode();
         }}
       >
-        <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-2">
           <Segmented
             aria-label="Access"
             options={ROLE_OPTIONS.map((option) => ({ ...option, disabled: busy }))}
@@ -304,21 +310,22 @@ export function PairAnotherDevice(): JSX.Element {
             onChange={(next) => { if (!pending.current) setRole(next); }}
             testId="new-device-role"
           />
-          <p className="text-meta text-tertiary" aria-live="polite">
+          <p className="px-4 text-note text-tertiary" aria-live="polite">
             {ROLE_DETAIL[role]}
           </p>
         </div>
         <Input
-            id="new-device-name"
-            aria-label="Name"
-            value={name}
-            maxLength={80}
-            onChange={(event) => setName(event.target.value)}
-            disabled={busy}
-            placeholder="Name"
-          />
+          id="new-device-name"
+          aria-label="Name"
+          value={name}
+          maxLength={80}
+          onChange={(event) => setName(event.target.value)}
+          disabled={busy}
+          placeholder="Name"
+        />
         {error ? <Notice tone="danger">{error}</Notice> : null}
-        <Button variant="primary" className="w-full" type="submit" disabled={busy}>
+        <Button variant="primary" size="lg" className="w-full" type="submit" disabled={busy}>
+          <QrCodeIcon data-icon="inline-start" />
           {busy ? "Creating code\u2026" : "Create pairing code"}
         </Button>
       </form>
@@ -337,8 +344,8 @@ export function PairAnotherDevice(): JSX.Element {
         testId="pairing-qr"
       />
       <div className="flex flex-col items-center gap-1 text-center">
-        <p className="text-ui">Scan it in Pulse on the new device</p>
-        <p className="text-meta tabular-nums text-tertiary" role="status">
+        <p className="text-row">Scan it in Pulse on the new device</p>
+        <p className="text-note tabular-nums text-tertiary" role="status">
           {[
             ROLE_LABEL[pairing.role],
             pairing.name || null,
@@ -349,11 +356,12 @@ export function PairAnotherDevice(): JSX.Element {
         </p>
       </div>
       {expired ? (
-        <Button variant="primary" className="w-full" onClick={() => setPairing(null)}>
+        <Button variant="primary" size="lg" className="w-full" onClick={() => setPairing(null)}>
+          <QrCodeIcon data-icon="inline-start" />
           Create another code
         </Button>
       ) : (
-        <Button variant="primary" className="w-full" onClick={() => void copy(link, "pairing link")}>
+        <Button variant="primary" size="lg" className="w-full" onClick={() => void copy(link, "pairing link")}>
           <CopyIcon data-icon="inline-start" />
           Copy pairing link
         </Button>
@@ -362,14 +370,16 @@ export function PairAnotherDevice(): JSX.Element {
         <div className="flex w-full flex-col gap-2">
           <Button
             variant="ghost"
+            size="lg"
             className="w-full"
             aria-expanded={showCode}
             onClick={() => setShowCode((v) => !v)}
           >
+            {showCode ? <ChevronUpIcon data-icon="inline-start" /> : <ChevronDownIcon data-icon="inline-start" />}
             {showCode ? "Hide code" : "Show code"}
           </Button>
           {showCode ? (
-            <div className="flex w-full items-start gap-3 motion-safe:animate-fade-in">
+            <div className="flex w-full items-start gap-3 rounded-xl bg-card py-2 pl-4 pr-2 motion-safe:animate-fade-in">
               <span
                 className="min-w-0 flex-1 select-all break-all py-1.5 text-ui tabular-nums text-muted-foreground"
                 data-testid="pairing-code"

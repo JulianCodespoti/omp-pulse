@@ -87,7 +87,7 @@ export function MentionPicker({
       aria-label="Files"
       className={COMPOSER_POPOVER_CLASS}
     >
-      <div className="max-h-[min(20rem,40dvh)] overflow-auto overscroll-contain py-2">
+      <div className="max-h-[min(20rem,40dvh)] overflow-auto overscroll-contain p-1.5">
         {entries.map((entry, i) => {
           const slash = entry.path.lastIndexOf("/");
           return (
@@ -106,28 +106,28 @@ export function MentionPicker({
               onPointerDown={(e) => e.preventDefault()}
               onClick={() => onPick(entry)}
               className={cn(
-                "pressable flex min-h-12 w-full min-w-0 items-center gap-4 px-4 text-left transition-colors hover:bg-surface-3 active:bg-surface-3",
+                "pressable flex min-h-[52px] w-full min-w-0 items-center gap-3.5 rounded-xl px-4 text-left transition-colors hover:bg-surface-3 active:bg-surface-3",
                 i === selected && "bg-surface-3",
               )}
             >
               {entry.type === "dir" ? (
-                <FolderIcon aria-hidden strokeWidth={1.75} className="size-5 shrink-0 text-muted-foreground" />
+                <FolderIcon aria-hidden strokeWidth={1.75} className="size-[22px] shrink-0 text-foreground" />
               ) : (
-                <FileIcon aria-hidden strokeWidth={1.75} className="size-5 shrink-0 text-muted-foreground" />
+                <FileIcon aria-hidden strokeWidth={1.75} className="size-[22px] shrink-0 text-foreground" />
               )}
-              <span className="min-w-0 flex-1 truncate text-ui text-foreground">
+              <span className="min-w-0 flex-1 truncate text-row text-foreground">
                 {entry.name}
                 {entry.type === "dir" ? "/" : ""}
               </span>
               {slash > 0 ? (
-                <span className="max-w-[40%] shrink truncate text-meta text-tertiary">{entry.path.slice(0, slash)}</span>
+                <span className="max-w-[40%] shrink truncate text-note text-tertiary">{entry.path.slice(0, slash)}</span>
               ) : null}
             </button>
           );
         })}
       </div>
-      {error ? <div className="px-4 pb-3"><ErrorNotice message={error} action={errorRecoveryAction(error)} /></div> : entries.length === 0 || truncated ? (
-        <p role="status" className="px-4 pb-3 text-meta text-tertiary">
+      {error ? <div className="px-1.5 pb-1.5"><ErrorNotice message={error} action={errorRecoveryAction(error)} /></div> : entries.length === 0 || truncated ? (
+        <p role="status" className="px-[22px] pb-3 text-note text-tertiary">
           {entries.length === 0 ? "No results" : "Keep typing for more"}
         </p>
       ) : null}

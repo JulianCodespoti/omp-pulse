@@ -20,13 +20,13 @@ export function IconAction({ Icon, label, tone = "quiet", className, ...props }:
       title={label}
       className={cn(
         "relative flex size-8 shrink-0 items-center justify-center rounded-full outline-none transition-colors duration-[var(--dur-fast)]",
-        "after:absolute after:-inset-1.5 after:content-[''] active:bg-surface-2 disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
+        "after:absolute after:inset-[calc((100%-44px)/2)] after:content-[''] active:bg-foreground/10 disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
         tone === "accent" ? "text-primary-text" : "text-tertiary",
         className,
       )}
       {...props}
     >
-      <Icon aria-hidden className="size-[17px]" strokeWidth={tone === "accent" ? 2.25 : 1.75} />
+      <Icon aria-hidden className="size-[18px]" strokeWidth={tone === "accent" ? 2.25 : 1.75} />
     </button>
   );
 }

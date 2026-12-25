@@ -3,17 +3,18 @@
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import type { JSX, ReactNode } from "react";
 import {
-  ArrowLeftIcon,
   BotIcon,
   FileDiffIcon,
   FolderIcon,
   InboxIcon,
   ListTodoIcon,
+  MessageSquareIcon,
   PlusIcon,
   SearchIcon,
   SettingsIcon,
   SquareTerminalIcon,
 } from "lucide-react";
+
 
 import type { OmpSessionSummary } from "../../domain/protocol";
 import { useBackLayer } from "../back-layer";
@@ -21,13 +22,12 @@ import { openNewSession, openSettings, openWorkspace, type WorkspaceTab } from "
 import { activeTime, projectLabel, relativeTime, sessionTitle } from "../session-format";
 import { sessionStatus } from "../session-status";
 import { EmptyState } from "../ui/EmptyState";
-import { IconAction } from "../ui/IconAction";
 import { Row, RowGroup, RowSkeleton } from "../ui/Row";
-import { BottomSheet, SheetSearch } from "../ui/Sheet";
+import { BottomSheet, SheetBack, SheetSearch } from "../ui/Sheet";
 import { SessionStatusGlyph } from "../ui/Status";
 import { liveStateFor, type OmpCommand } from "./command-registry";
 import { groupCommands, sourceLabel } from "./command-order";
-import { CommandRow, displayDescription } from "./CommandRow";
+import { CommandRow, commandIcon, displayDescription } from "./CommandRow";
 
 export interface CommandPaletteProps {
   open: boolean;
@@ -244,7 +244,7 @@ export function CommandPalette({
       testId="command-palette"
       leading={
         drill ? (
-          <IconAction Icon={ArrowLeftIcon} label="Back" className="-ml-1.5" onClick={() => setDrill(null)} />
+          <SheetBack label="Back" onClick={() => setDrill(null)} />
         ) : undefined
       }
       subHeader={
@@ -263,6 +263,7 @@ export function CommandPalette({
                 <CommandRow
                   key={sub.name}
                   framed
+                  Icon={commandIcon(drill.name, drill.source, sub.name)}
                   onClick={() => handleSelectSub(sub)}
                   title={`/${drill.name} ${sub.name}`}
                   description={displayDescription(sub.description) ?? sub.usage}
@@ -278,8 +279,8 @@ export function CommandPalette({
           <>
             {sessionsPending ? (
               <RowGroup title="Chats" aria-busy="true" aria-label="Loading chats">
-                <RowSkeleton subtitle />
-                <RowSkeleton subtitle />
+                <RowSkeleton leading subtitle />
+                <RowSkeleton leading subtitle />
               </RowGroup>
             ) : null}
             {sessionRows.length > 0 ? (
@@ -290,7 +291,7 @@ export function CommandPalette({
                     <Row
                       key={session.path}
                       testId="palette-session"
-                      leading={state === "idle" ? undefined : <SessionStatusGlyph state={state} />}
+                      leading={state === "idle" ? <MessageSquareIcon aria-hidden /> : <SessionStatusGlyph state={state} />}
                       title={sessionTitle(session)}
                       subtitle={[projectLabel(session), relativeTime(activeTime(session))].filter(Boolean).join(" · ")}
                       selected={session.path === currentPath}
@@ -308,6 +309,7 @@ export function CommandPalette({
                     testId="palette-panel"
                     leading={panel.icon}
                     title={panel.label}
+                    chevron
                     onClick={() => go(() => openWorkspace(panel.tab))}
                   />
                 ))}
@@ -321,6 +323,7 @@ export function CommandPalette({
                     testId="palette-action"
                     leading={action.icon}
                     title={action.label}
+                    chevron
                     onClick={() => go(action.run)}
                   />
                 ))}
@@ -332,6 +335,8 @@ export function CommandPalette({
                   <CommandRow
                     key={cmd.name}
                     framed
+                    Icon={commandIcon(cmd.name, cmd.source)}
+                    drill={cmd.shape === "drill"}
                     onClick={() => handleSelectCommand(cmd)}
                     title={`/${cmd.name}`}
                     aliases={cmd.aliases && cmd.aliases.length > 0 ? cmd.aliases.map((a) => `/${a.replace(/^\/+/, "")}`).join(" ") : undefined}

@@ -1,15 +1,47 @@
 "use client";
 
+import {
+  ArrowDownToLineIcon,
+  ArrowUpFromLineIcon,
+  BotIcon,
+  BrainIcon,
+  CircleDollarSignIcon,
+  DatabaseIcon,
+  DatabaseZapIcon,
+  MessagesSquareIcon,
+  SigmaIcon,
+  SparklesIcon,
+  UserRoundIcon,
+  WrenchIcon,
+  type LucideIcon,
+} from "lucide-react";
 import { useState, type JSX } from "react";
 
-import { formatTokens, MeterBlock } from "@/app/ui/ContextMeter";
+import { MeterBlock } from "@/app/ui/ContextMeter";
+import { ContextRow } from "@/app/ui/ContextRing";
 import { humanizeDaemonError } from "@/app/ui/OwnedBySession";
 import { errorRecoveryAction } from "@/app/ui/error-recovery";
+import { ProviderLogo } from "@/app/ui/ProviderLogo";
 import { Row, RowGroup } from "@/app/ui/Row";
 import { SheetError } from "@/app/ui/Sheet";
 import type { FormatResult, FormattedSection } from "./format-result";
 import { providerLabel } from "@/app/sessions/ModelPicker";
 import { amountText, limitTitle, plansByProvider, timeLeft, type Plan, type PlanLimit, type PlanLimitsState } from "@/domain/plan-limits";
+
+/** What each count is, for the eye: the labels are format-result.ts's. */
+const COUNT_ICON: Record<string, LucideIcon> = {
+  "User messages": UserRoundIcon,
+  "Assistant messages": BotIcon,
+  "Tool calls": WrenchIcon,
+  "Total turns": MessagesSquareIcon,
+  "Total messages": MessagesSquareIcon,
+  "Input tokens": ArrowDownToLineIcon,
+  "Output tokens": ArrowUpFromLineIcon,
+  "Reasoning tokens": BrainIcon,
+  "Cache read": DatabaseIcon,
+  "Cache write": DatabaseZapIcon,
+  "Total tokens": SigmaIcon,
+};
 
 /** One limit as a labelled meter: what it is, how full, and when it starts again. */
 function LimitMeter({ provider, limit, now }: { provider: string; limit: PlanLimit; now: number }): JSX.Element {
@@ -49,10 +81,10 @@ function LimitsSkeleton(): JSX.Element {
         {[0, 1].map((i) => (
           <div key={i} aria-hidden className="flex flex-col gap-2.5 px-4 py-3.5">
             <div className="flex items-center justify-between gap-3">
-              <span className="h-3.5 w-2/5 rounded-sm bg-surface-2" />
-              <span className="h-3 w-1/5 rounded-sm bg-surface-2" />
+              <span className="h-3.5 w-2/5 rounded-full bg-foreground/10" />
+              <span className="h-3 w-1/5 rounded-full bg-foreground/10" />
             </div>
-            <span className="h-1 w-full rounded-full bg-surface-2" />
+            <span className="h-1.5 w-full rounded-full bg-foreground/10" />
           </div>
         ))}
       </div>
@@ -66,12 +98,10 @@ function Limits({ limits, onRetry }: { limits: PlanLimitsState; onRetry?: () => 
   if ("error" in limits) {
     const recovery = errorRecoveryAction(limits.recoveryError ?? limits.error);
     return (
-      <RowGroup title="Plan limits" testId="usage-limits-error">
-        <div className="px-4 py-1">
-          <SheetError message={humanizeDaemonError(limits.error)} onRetry={onRetry} />
-        </div>
-        {recovery ? <Row title={recovery.label} onClick={recovery.onClick} /> : null}
-      </RowGroup>
+      <section aria-label="Plan limits" data-testid="usage-limits-error" className="space-y-2">
+        <SheetError message={humanizeDaemonError(limits.error)} onRetry={onRetry} />
+        {recovery ? <RowGroup><Row title={recovery.label} chevron onClick={recovery.onClick} /></RowGroup> : null}
+      </section>
     );
   }
   if (limits.plans.length === 0) {
@@ -82,18 +112,16 @@ function Limits({ limits, onRetry }: { limits: PlanLimitsState; onRetry?: () => 
     );
   }
   return (
-    <div data-testid="usage-limits" className="space-y-5">
+    <div data-testid="usage-limits" className="space-y-6">
       {plansByProvider(limits.plans).map(([provider, plans]) => (
-        <RowGroup key={provider} title={providerLabel(provider)}>
+        <RowGroup key={provider} aria-label={providerLabel(provider)}>
           {plans.map((plan, index) => (
             <div key={plan.account ?? index} role="group" aria-label={plan.account ?? providerLabel(provider)} className="flex min-w-0 flex-col">
-              {plan.account ? (
-                <div className="truncate px-4 pt-2 text-meta text-tertiary">{plan.account}</div>
-              ) : null}
+              <Row leading={<ProviderLogo provider={provider} className="size-[22px]" />} title={<span className="font-medium">{providerLabel(provider)}</span>} subtitle={plan.account} />
               <div className="divide-y divide-hairline">
                 {plan.limits.map((limit, at) => <LimitMeter key={at} provider={providerLabel(provider)} limit={limit} now={now} />)}
                 {plan.savedResets || plan.notes.length ? (
-                  <div className="space-y-1 px-4 py-2.5 text-meta text-tertiary">
+                  <div className="space-y-1 px-4 py-3 text-note text-tertiary">
                     {plan.savedResets ? <p data-testid="usage-saved-resets">{savedResetsText(plan.savedResets, now)}</p> : null}
                     {plan.notes.map((note) => <p key={note}>{note}</p>)}
                   </div>
@@ -131,34 +159,22 @@ export function UsagePanel({
       ? "Only the messages loaded on this device"
       : "Since the last compaction or branch";
 
-  const contextUsed = progress && progress.max > 0 ? formatTokens(progress.used) : "";
-  const contextTotal = progress && progress.max > 0 ? formatTokens(progress.max) : "";
-  const contextRounded = progress ? Math.round(Math.min(100, Math.max(0, progress.percent))) : 0;
-  const contextDetail = contextUsed && contextTotal
-    ? `${contextUsed} / ${contextTotal} · ${contextRounded}%`
-    : `${contextRounded}%`;
-
   return (
     <div className="space-y-6">
       {progress || cost ? (
         <RowGroup title="This chat" testId="usage-summary">
           {progress ? (
-            <MeterBlock
-              label="Context"
-              detail={contextDetail}
+            <ContextRow
               percent={progress.percent}
-              ariaLabel={`Context ${contextRounded}% used`}
+              used={progress.used}
+              total={progress.max}
+              note={progress.tint === "red" ? <span className="text-note text-danger">Almost full. It may be compacted soon.</span> : null}
               testId="usage-context"
-              className="px-4 py-3"
-              secondary={
-                progress.tint === "red"
-                  ? "Almost full. It may be compacted soon."
-                  : undefined
-              }
             />
           ) : null}
           {cost ? (
             <Row
+              leading={<CircleDollarSignIcon />}
               title="Cost"
               subtitle={cost.scope || undefined}
               trailing={cost.value}
@@ -167,6 +183,7 @@ export function UsagePanel({
           ) : null}
           {aiCredits ? (
             <Row
+              leading={<SparklesIcon />}
               title="AI credits"
               subtitle={aiCredits.scope}
               trailing={aiCredits.value}
@@ -179,10 +196,13 @@ export function UsagePanel({
       {limits ? <Limits limits={limits} onRetry={onRetryLimits} /> : null}
 
       {groups.length > 0 ? (
-        <div className="space-y-5" data-testid="usage-details">
+        <div className="space-y-6" data-testid="usage-details">
           {groups.map((group, index) => (
             <RowGroup key={group.title} title={group.title} footer={index === groups.length - 1 ? footer : undefined}>
-              {group.rows.map((row) => <Row key={row.label} title={row.label} trailing={row.value} />)}
+              {group.rows.map((row) => {
+                const Icon = COUNT_ICON[row.label];
+                return <Row key={row.label} leading={Icon ? <Icon /> : undefined} title={row.label} trailing={row.value} />;
+              })}
             </RowGroup>
           ))}
         </div>

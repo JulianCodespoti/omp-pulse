@@ -46,7 +46,7 @@ export function CommentEditor({ note: saved = "", placeholder = "What should cha
   };
   return (
     // The sheet around it must not take a drag in the words for its own swipe down.
-    <div className="space-y-2" data-swipe-ignore data-testid="comment-editor">
+    <div className="space-y-3" data-swipe-ignore data-testid="comment-editor">
       <Textarea
         ref={field}
         value={note}
@@ -68,11 +68,11 @@ export function CommentEditor({ note: saved = "", placeholder = "What should cha
         }}
       />
       {problem ? <Notice tone="warning" testId="comment-problem">{problem}</Notice> : null}
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-3">
         {onRemove ? (
           <IconAction Icon={Trash2Icon} label="Remove comment" data-testid="comment-remove" disabled={saving} onClick={onRemove} />
         ) : null}
-        <Button type="button" variant="ghost" className="ml-auto" data-testid="comment-cancel" disabled={saving} onClick={onCancel}>Cancel</Button>
+        <Button type="button" className="ml-auto" data-testid="comment-cancel" disabled={saving} onClick={onCancel}>Cancel</Button>
         <Button type="button" variant="primary" disabled={!ready} aria-busy={saving} data-testid="comment-save" onClick={() => void save()}>
           {onRemove ? "Save" : "Add"}
         </Button>

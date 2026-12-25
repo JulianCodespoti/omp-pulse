@@ -1,5 +1,6 @@
 "use client";
 
+import { PuzzleIcon } from "lucide-react";
 import { createContext, useCallback, useSyncExternalStore } from "react";
 import type { JSX } from "react";
 
@@ -71,10 +72,11 @@ export function PluginCard({
     <div
       data-testid={testId}
       {...dataAttrs}
-      className="not-prose my-1 flex min-w-0 flex-col"
+      className="not-prose my-1 flex min-w-0 flex-col rounded-xl bg-card px-4 pb-4"
     >
-      <div className="flex min-w-0 items-center justify-between gap-3 text-meta text-tertiary">
-        <span className="min-w-0 truncate">{pluginName}</span>
+      <div className="flex min-w-0 items-center gap-2 text-note text-tertiary">
+        <PuzzleIcon aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />
+        <span className="min-w-0 flex-1 truncate">{pluginName}</span>
         <button
           type="button"
           data-testid="plugin-show-original"
@@ -85,7 +87,7 @@ export function PluginCard({
           Original
         </button>
       </div>
-      <PluginNodeView node={view} onAction={onAction} />
+      <PluginNodeView node={view} onAction={onAction} inCard />
     </div>
   );
 }

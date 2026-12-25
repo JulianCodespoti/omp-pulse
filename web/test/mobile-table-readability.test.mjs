@@ -87,7 +87,7 @@ test('table Copy sits in a header outside the scroller, waits for the stream, th
  const f = await fixture(t, {text: sample, isStreaming: true}), copy = () => f.d.querySelector('[data-testid="table-copy"]');
  assert.equal(copy().disabled, true);
  assert.equal(f.d.querySelector(scroll).contains(copy()), false);
- assert.equal(copy().className.includes('after:-inset-1.5') && copy().className.includes('size-8'), true, '44px hit area');
+ assert.equal(copy().className.includes('after:-inset-y-1.5') && copy().className.includes('h-8'), true, '44px hit area');
  await f.render({text: sample, isStreaming: false});
  assert.equal(copy().disabled, false);
  await f.click('[data-testid="table-copy"]');

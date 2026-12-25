@@ -1,4 +1,4 @@
-import { RefreshCwIcon, SmartphoneIcon, XIcon } from "lucide-react";
+import { BatteryMediumIcon, ClockIcon, GlobeIcon, RefreshCwIcon, SmartphoneIcon, XIcon } from "lucide-react";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -10,7 +10,7 @@ import {
 import { IconAction } from "../ui/IconAction";
 import { RowGroup, SwitchRow } from "../ui/Row";
 import { Segmented } from "../ui/Segmented";
-import { BottomSheet, SheetFooter } from "../ui/Sheet";
+import { BottomSheet, SectionLabel, SheetFooter } from "../ui/Sheet";
 
 const locations = [
   { value: "off", label: "Off" },
@@ -67,24 +67,27 @@ function DeviceContextEditor({ initial, onClose, onAttach }: {
           variant="primary" className="w-full" onClick={() => onAttach(draft)}>{initial ? "Update" : "Attach"}</Button>
       </SheetFooter>}
     >
-      <RowGroup>
-        <SwitchRow title="Date and time" checked={!!draft.time} onCheckedChange={on => setDraft({ ...draft, time: on ? deviceClock().time : undefined })} />
-        <SwitchRow title="Time zone" checked={!!draft.zone} onCheckedChange={on => setDraft({ ...draft, zone: on ? deviceClock().zone : undefined })} />
-        <SwitchRow title="Device" checked={!!draft.device} onCheckedChange={on => setDraft({ ...draft, device: on ? devicePlatform() : undefined })} />
-        {"getBattery" in navigator ? <SwitchRow title="Battery" checked={readingBattery || !!draft.battery} disabled={readingBattery} onCheckedChange={chooseBattery} /> : null}
-      </RowGroup>
-      <div className="space-y-2 py-3">
-        <p className="text-ui">Location</p>
-        <Segmented aria-label="Location" options={locations} value={locating ?? draft.location?.precision ?? "off"} onChange={chooseLocation} testId="device-context-location" />
-        <p role="status" className="text-meta text-tertiary">{locating ? "Finding your location…" : draft.location?.precision === "approximate" ? "Within about 10 km" : null}</p>
-        {problem ? <p role="alert" className="text-meta text-warning">{problem}</p> : null}
-      </div>
-      <div className="py-3">
-        <div className="flex min-h-11 items-center justify-between text-meta font-medium text-muted-foreground">
-          What omp gets
-          {draft.time ? <IconAction Icon={RefreshCwIcon} label="Refresh time" onClick={() => setDraft({ ...draft, time: deviceClock().time })} /> : null}
+      <div className="space-y-6">
+        <RowGroup>
+          <SwitchRow leading={<ClockIcon />} title="Date and time" checked={!!draft.time} onCheckedChange={on => setDraft({ ...draft, time: on ? deviceClock().time : undefined })} />
+          <SwitchRow leading={<GlobeIcon />} title="Time zone" checked={!!draft.zone} onCheckedChange={on => setDraft({ ...draft, zone: on ? deviceClock().zone : undefined })} />
+          <SwitchRow leading={<SmartphoneIcon />} title="Device" checked={!!draft.device} onCheckedChange={on => setDraft({ ...draft, device: on ? devicePlatform() : undefined })} />
+          {"getBattery" in navigator ? <SwitchRow leading={<BatteryMediumIcon />} title="Battery" checked={readingBattery || !!draft.battery} disabled={readingBattery} onCheckedChange={chooseBattery} /> : null}
+        </RowGroup>
+        <div>
+          <SectionLabel>Location</SectionLabel>
+          <Segmented aria-label="Location" options={locations} value={locating ?? draft.location?.precision ?? "off"} onChange={chooseLocation} testId="device-context-location" />
+          <p role="status" className="px-4 pt-2 text-note text-tertiary">{locating ? "Finding your location…" : draft.location?.precision === "approximate" ? "Within about 10 km" : null}</p>
+          {problem ? <p role="alert" className="px-4 text-note text-warning">{problem}</p> : null}
         </div>
-        <pre data-testid="device-context-preview" className="whitespace-pre-wrap break-words font-sans text-meta text-tertiary">{preview || "Nothing yet"}</pre>
+        <RowGroup title={
+          <span className="flex min-h-8 items-center justify-between">
+            What omp gets
+            {draft.time ? <IconAction Icon={RefreshCwIcon} label="Refresh time" onClick={() => setDraft({ ...draft, time: deviceClock().time })} /> : null}
+          </span>
+        }>
+          <pre data-testid="device-context-preview" className="whitespace-pre-wrap break-words px-4 py-3 font-sans text-note text-muted-foreground">{preview || "Nothing yet"}</pre>
+        </RowGroup>
       </div>
     </BottomSheet>
   );
@@ -110,7 +113,7 @@ export function useDeviceContext(namespace: string, path: string | null, text: s
     edit: disabled ? undefined : () => setOpen(true),
     chip: snapshot ? (
       <div className="flex items-center gap-2 px-3 pt-1 text-meta" data-testid="device-context-chip">
-        <div className="flex min-w-0 items-center rounded-full bg-surface-2">
+        <div className="flex min-w-0 items-center rounded-full bg-surface-3">
           <button type="button" className="flex min-h-11 min-w-0 items-center gap-2 pl-3" disabled={disabled} onClick={() => setOpen(true)}>
             <SmartphoneIcon aria-hidden className="size-4 shrink-0" /><span className="truncate">{label}</span>
           </button>

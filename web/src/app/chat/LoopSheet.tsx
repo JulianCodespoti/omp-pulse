@@ -41,14 +41,14 @@ export function LoopSheet({ open, onOpenChange, store, onPause, onEnd }: {
       <div className="flex flex-col gap-4">
         {loop ? (
           <>
-            <div className="flex flex-col gap-1">
-              <p className="text-ui text-foreground">{LOOP_STATE_LABEL[loop.state]}{limit ? ` · ${limit}` : ""}</p>
+            <div className="flex flex-col gap-1 px-4">
+              <p className="text-row text-foreground">{LOOP_STATE_LABEL[loop.state]}{limit ? ` · ${limit}` : ""}</p>
               {loop.condition ? (
-                <p className="text-meta text-tertiary [overflow-wrap:anywhere]">
+                <p className="text-note text-tertiary [overflow-wrap:anywhere]">
                   {loop.condition.until ? "Until" : "While"} <code className="font-mono">{loop.condition.command}</code> succeeds
                 </p>
               ) : null}
-              {loop.state === "running" ? null : <p className="text-meta text-tertiary">Your next message is the one that repeats</p>}
+              {loop.state === "running" ? null : <p className="text-note text-tertiary">Your next message is the one that repeats</p>}
             </div>
             <RowGroup>
               {loop.state === "running" ? (

@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, JSX, ReactNode } from "react";
 import {
   PaletteIcon,
@@ -14,6 +14,7 @@ import {
   GaugeIcon,
   FileTextIcon,
   ImageIcon,
+  HammerIcon,
   InfoIcon,
   KeyRoundIcon,
   LibraryIcon,
@@ -27,12 +28,14 @@ import {
   StethoscopeIcon,
   SquarePenIcon,
   SmartphoneIcon,
+  RefreshCwIcon,
   PuzzleIcon,
   Trash2Icon,
   UsersRoundIcon,
 } from "lucide-react";
 
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 import { bindPairingRecovery, readPairingRecovery, readPairingRecoveryEntries, readPairingRecoveryEntry, readPairingRecoveryText, readPairingRecoveryImage, savePairingRecoveryAttachment, type PairingRecoveryArchive, type PairingRecoveryEntry } from "../runtime/offline-queue";
 import { CopyButton } from "./parts/CopyButton";
@@ -632,7 +635,7 @@ export function SettingsScreen({
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[max(2rem,env(safe-area-inset-bottom))] pt-2">
               <NoticeRoom below={SCREEN_HEADER_HEIGHT} />
               <ScreenActivityContext.Provider value={active && top}>
-                <Suspense fallback={<RowGroup><RowSkeleton /><RowSkeleton /><RowSkeleton /></RowGroup>}>
+                <Suspense fallback={<RowGroup><RowSkeleton leading /><RowSkeleton leading /><RowSkeleton leading /></RowGroup>}>
                   {renderPage(entry.page)}
                 </Suspense>
               </ScreenActivityContext.Provider>
@@ -752,10 +755,10 @@ function SavedPairingWork({ controller, credential, onOpenSession }: { controlle
     return () => { current = false; };
   }, [credential, offset, attempt]);
   return <section aria-label="Saved work from pairing repair" className="flex min-w-0 flex-col gap-4">
-    <p className="text-meta text-tertiary">Copies from before the repair. A message here may already have been sent.</p>
+    <p className="px-4 text-note text-tertiary">Copies from before the repair. A message here may already have been sent.</p>
     {error ? <ErrorNotice message="Couldn’t read saved work" onRetry={() => setAttempt(value => value + 1)} /> : null}
     {!page && !error ? <RowGroup><RowSkeleton leading subtitle /><RowSkeleton leading subtitle /></RowGroup> : null}
-    {page?.items.map(item => <article key={item.key} className="flex min-w-0 flex-col gap-2 border-b border-hairline">
+    {page?.items.map(item => <article key={item.key} className="flex min-w-0 flex-col gap-3">
       <RowGroup>
         <Row
           leading={item.kind === "draft" ? <FileTextIcon /> : <MessageSquareIcon />}
@@ -767,7 +770,7 @@ function SavedPairingWork({ controller, credential, onOpenSession }: { controlle
       </RowGroup>
       {selected?.key === item.key ? <>
         <SavedPairingEntry key={item.key} credential={credential} item={item} />
-        <p className="select-text break-words text-meta text-muted-foreground [overflow-wrap:anywhere]">
+        <p className="select-text break-words px-4 text-note text-tertiary [overflow-wrap:anywhere]">
           {item.sessionPath === "new-session" ? "New chat" : item.sessionPath}
           {item.kind !== "draft" && item.state ? ` · Saved status: ${item.state}` : null}
         </p>
@@ -775,6 +778,7 @@ function SavedPairingWork({ controller, credential, onOpenSession }: { controlle
           <Row
             leading={item.sessionPath === "new-session" ? <SquarePenIcon /> : <MessageSquareIcon />}
             title={item.sessionPath === "new-session" ? "Open new draft" : "Open chat"}
+            chevron
             onClick={() => item.sessionPath === "new-session" ? openNewSession() : onOpenSession(item.sessionPath)}
           />
         </RowGroup>
@@ -803,7 +807,7 @@ function SavedPairingEntry({ credential, item }: { credential: string; item: Pai
     return () => { current = false; };
   }, [credential, item.browser, item.key, attempt]);
   if (failed) return <ErrorNotice message="Couldn’t read this one" onRetry={() => setAttempt(value => value + 1)} />;
-  if (!details) return <RowSkeleton />;
+  if (!details) return <RowGroup><RowSkeleton /></RowGroup>;
   return <SavedPairingEntryContent credential={credential} item={details} />;
 }
 
@@ -842,27 +846,27 @@ function SavedPairingEntryContent({ credential, item }: { credential: string; it
     return () => { current = false; };
   }, [credential, item.key, imageIndex, attempt]);
   return <div className="flex min-w-0 flex-col gap-3">
-    {item.kind === "send" ? <p className="text-meta">Retained send · {item.state}</p> : null}
+    {item.kind === "send" ? <p className="px-4 text-note text-tertiary">Retained send · {item.state}</p> : null}
     {item.missingImages ? <Notice tone="info">Some photos were already gone before the repair.</Notice> : null}
-    {!item.textParts && !item.images.length ? <p className="text-meta text-muted-foreground">Empty draft</p> : null}
+    {!item.textParts && !item.images.length ? <p className="px-4 text-note text-tertiary">Empty draft</p> : null}
     {saveError ? <ErrorNotice message={saveError.message} action={{ label: "Save attachment again", icon: DownloadIcon, onClick: () => saveAttachment(saveError.index) }} /> : null}
     {error ? <ErrorNotice message={error} onRetry={() => setAttempt(value => value + 1)} /> : null}
     {text !== null && item.textParts ? <>
-      {item.textParts > 1 ? <p className="text-meta">Text part {part + 1} of {item.textParts} · copy each part in order.</p> : null}
-      <pre className="min-w-0 whitespace-pre-wrap text-body select-text [overflow-wrap:anywhere]">{text}</pre>
-      <CopyButton text={text} label={item.textParts > 1 ? "Copy this text part" : "Copy text"} showLabel className="h-auto min-h-12 max-w-full self-start whitespace-normal text-left after:hidden" />
+      {item.textParts > 1 ? <p className="px-4 text-note text-tertiary">Text part {part + 1} of {item.textParts} · copy each part in order.</p> : null}
+      <pre className="min-w-0 whitespace-pre-wrap rounded-xl bg-card px-4 py-3.5 text-body select-text [overflow-wrap:anywhere]">{text}</pre>
+      <CopyButton text={text} label={item.textParts > 1 ? "Copy this text part" : "Copy text"} showLabel className="mx-2 h-auto min-h-12 max-w-full self-start whitespace-normal text-left after:hidden" />
       {part > 0 || part + 1 < item.textParts ? <RowGroup>
         {part > 0 ? <Row leading={<ArrowLeftIcon />} title="Previous text part" onClick={() => setPart(value => value - 1)} /> : null}
         {part + 1 < item.textParts ? <Row leading={<ArrowRightIcon />} title="Next text part" onClick={() => setPart(value => value + 1)} /> : null}
       </RowGroup> : null}
     </> : null}
     {item.images.length ? <RowGroup>
-      {item.images.map((_, index) => <div key={index}>
+      {item.images.map((_, index) => <Fragment key={index}>
         <Row leading={<ImageIcon />} title={`View attachment ${index + 1}`} onClick={() => setImageIndex(index)} />
         <Row leading={<DownloadIcon />} title={`Save attachment ${index + 1}`} onClick={() => saveAttachment(index)} />
-      </div>)}
+      </Fragment>)}
     </RowGroup> : null}
-    {photo ? <img className="max-h-72 max-w-full rounded-md object-contain" src={photo} alt={`Saved attachment ${(imageIndex ?? 0) + 1}`} /> : null}
+    {photo ? <img className="max-h-72 max-w-full self-center rounded-xl object-contain" src={photo} alt={`Saved attachment ${(imageIndex ?? 0) + 1}`} /> : null}
   </div>;
 }
 
@@ -957,7 +961,7 @@ function RootPage({
   };
 
   return (
-    <div className="flex flex-col gap-8">
+    <div className="flex flex-col gap-6">
       <RowGroup aria-label="Where omp runs" testId={onPhone ? "settings-phone-group" : "settings-pc-group"}>
         {onPhone ? null : (
           <Row
@@ -971,6 +975,7 @@ function RootPage({
                 {unpaired ? "Pairing needed" : CONNECTION_LABEL[connection]}
               </span>
             }
+            chevron
             onClick={() => push("computer")}
             testId="settings-computer"
           />
@@ -981,36 +986,39 @@ function RootPage({
           <Row
             leading={<LinkIcon />}
             title="Repair pairing"
+            chevron
             onClick={() => push("repair-pairing")}
             testId="settings-repair-pairing"
           />
         ) : null}
         {savedWorkKept && !unpaired && !onPhone ? (
-          <Row leading={<ArchiveIcon />} title="Saved work" onClick={() => push("saved-work")} testId="settings-saved-work" />
+          <Row leading={<ArchiveIcon />} title="Saved work" chevron onClick={() => push("saved-work")} testId="settings-saved-work" />
         ) : null}
         {local ? (
-          <Row leading={<CpuIcon />} title="Run on" trailing={local.summary} onClick={() => push("run-on")} testId="settings-run-on" />
+          <Row leading={<CpuIcon />} title="Run on" trailing={local.summary} chevron onClick={() => push("run-on")} testId="settings-run-on" />
         ) : null}
         {onPhone ? (
           <>
-            <Row leading={<SmartphoneIcon />} title="Device access" onClick={() => push("computer")} testId="settings-device-access" />
-            <Row leading={<ShieldCheckIcon />} title="Phone access" onClick={() => push("phone-access")} testId="settings-phone-access" />
+            <Row leading={<SmartphoneIcon />} title="Device access" chevron onClick={() => push("computer")} testId="settings-device-access" />
+            <Row leading={<ShieldCheckIcon />} title="Phone access" chevron onClick={() => push("phone-access")} testId="settings-phone-access" />
           </>
         ) : null}
         <Row
           leading={<KeyRoundIcon />}
           title="Model providers"
+          chevron
           onPointerDown={() => warmPage("providers")}
           onClick={() => push("providers")}
           testId="settings-providers"
         />
       </RowGroup>
 
-      <RowGroup aria-label="Pulse">
-        <Row leading={<BellIcon />} title="Notifications" trailing={notifications} onClick={() => push("notifications")} testId="settings-notifications" />
+      <RowGroup title="Preferences" aria-label="Preferences">
+        <Row leading={<BellIcon />} title="Notifications" trailing={notifications} chevron onClick={() => push("notifications")} testId="settings-notifications" />
         <Row
           leading={<PaletteIcon />}
           title="Appearance"
+          chevron
           onPointerDown={() => warmPage("appearance")}
           onClick={() => push("appearance")}
           testId="settings-appearance"
@@ -1018,6 +1026,7 @@ function RootPage({
         <Row
           leading={<GaugeIcon />}
           title="Performance"
+          chevron
           onPointerDown={() => warmPage("performance")}
           onClick={() => push("performance")}
           testId="settings-performance"
@@ -1025,6 +1034,7 @@ function RootPage({
         <Row
           leading={<BlocksIcon />}
           title="Pulse plugins"
+          chevron
           onPointerDown={() => warmPage("plugins")}
           onClick={() => push("plugins")}
           testId="settings-plugins"
@@ -1032,7 +1042,7 @@ function RootPage({
       </RowGroup>
 
       {ompSettings}
-      <RowGroup aria-label="About">
+      <RowGroup title="About" aria-label="About">
         <Row
           leading={<InfoIcon />}
           title="Version"
@@ -1047,12 +1057,14 @@ function RootPage({
               "Checking\u2026"
             )
           }
+          chevron
           onClick={() => push("about")}
           testId="settings-about"
         />
         <Row
           leading={<StethoscopeIcon />}
           title="Diagnostics"
+          chevron
           onPointerDown={() => warmPage("diagnostics")}
           onClick={() => push("diagnostics")}
           testId="settings-diagnostics"
@@ -1088,11 +1100,11 @@ function RootPage({
 
 function OmpSettingsRows({ push, warmPage }: { push: (page: Page) => void; warmPage: (page: Page) => void }): JSX.Element {
   return (
-    <RowGroup aria-label="omp">
-      <Row leading={<SlidersHorizontalIcon />} title={TITLE["omp-settings"]} onPointerDown={() => warmPage("omp-settings")} onClick={() => push("omp-settings")} testId="settings-omp" />
-      <Row leading={<UsersRoundIcon />} title={TITLE["agents-and-roles"]} onPointerDown={() => warmPage("agents-and-roles")} onClick={() => push("agents-and-roles")} testId="settings-agents-and-roles" />
-      <Row leading={<LibraryIcon />} title={TITLE.skills} onPointerDown={() => warmPage("skills")} onClick={() => push("skills")} testId="settings-skills" />
-      <Row leading={<PuzzleIcon />} title={TITLE["omp-plugins"]} onPointerDown={() => warmPage("omp-plugins")} onClick={() => push("omp-plugins")} testId="settings-omp-plugins" />
+    <RowGroup title="omp" aria-label="omp">
+      <Row leading={<SlidersHorizontalIcon />} title={TITLE["omp-settings"]} chevron onPointerDown={() => warmPage("omp-settings")} onClick={() => push("omp-settings")} testId="settings-omp" />
+      <Row leading={<UsersRoundIcon />} title={TITLE["agents-and-roles"]} chevron onPointerDown={() => warmPage("agents-and-roles")} onClick={() => push("agents-and-roles")} testId="settings-agents-and-roles" />
+      <Row leading={<LibraryIcon />} title={TITLE.skills} chevron onPointerDown={() => warmPage("skills")} onClick={() => push("skills")} testId="settings-skills" />
+      <Row leading={<PuzzleIcon />} title={TITLE["omp-plugins"]} chevron onPointerDown={() => warmPage("omp-plugins")} onClick={() => push("omp-plugins")} testId="settings-omp-plugins" />
     </RowGroup>
   );
 }
@@ -1186,9 +1198,10 @@ function AboutPage({
   const same = daemonVersion === buildId;
 
   return (
-    <div className="flex flex-col gap-8">
+    <div className="flex flex-col gap-6">
       <RowGroup>
         <Row
+          leading={<RefreshCwIcon />}
           title="Status"
           trailing={
             isStale || apkUpdate?.hasUpdate ? (
@@ -1202,9 +1215,10 @@ function AboutPage({
             )
           }
         />
-        <Row title={same ? "Build" : "App build"} trailing={<VersionValue value={buildId} />} />
+        <Row leading={<HammerIcon />} title={same ? "Build" : "App build"} trailing={<VersionValue value={buildId} />} />
         {same ? null : (
           <Row
+            leading={<MonitorIcon />}
             title="Computer build"
             trailing={
               daemonVersion !== null ? (
@@ -1219,6 +1233,7 @@ function AboutPage({
         )}
         {apkUpdate ? (
           <Row
+            leading={<SmartphoneIcon />}
             title="Android app"
             trailing={`#${apkUpdate.installedCode}${apkUpdate.hasUpdate ? ` \u2192 #${apkUpdate.availableCode}` : ""}`}
           />
@@ -1229,14 +1244,14 @@ function AboutPage({
           href={apkUpdate.href}
           download
           data-testid="install-apk-update"
-          className="pressable press-bounce inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-primary px-5 py-2.5 text-ui font-medium text-primary-foreground"
+          className={cn(buttonVariants({ variant: "primary", size: "lg" }), "h-auto min-h-12 w-full whitespace-normal py-2.5")}
         >
-          <DownloadIcon aria-hidden className="size-4" />
+          <DownloadIcon aria-hidden />
           Install app update{apkSize ? ` (${apkSize})` : ""}
         </a>
       ) : null}
       {isStale ? (
-        <Button variant="primary" className="h-auto min-h-12 w-full whitespace-normal" disabled={updating} onClick={() => void update()}>
+        <Button variant="primary" size="lg" className="h-auto min-h-12 w-full whitespace-normal" disabled={updating} onClick={() => void update()}>
           <ArrowDownIcon aria-hidden />
           {updating ? "Updating\u2026" : "Update"}
         </Button>

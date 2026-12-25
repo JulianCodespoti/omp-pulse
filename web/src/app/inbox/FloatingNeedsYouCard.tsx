@@ -1,6 +1,6 @@
 "use client";
 
-import { XIcon } from "lucide-react";
+import { ArrowRightIcon, XIcon } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { JSX } from "react";
 
@@ -17,6 +17,7 @@ import { sessionStatus } from "../session-status";
 import { useStoreValue } from "../store-hooks";
 import { useMeantPress } from "../ui/use-meant-press";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
+import { Chip } from "../ui/Chip";
 import { IconAction } from "../ui/IconAction";
 import { StatusDot } from "../ui/Status";
 import { questionState, useInbox } from "./use-inbox";
@@ -152,7 +153,7 @@ export function FloatingNeedsYouCard({
     <div
       role="status"
       data-testid="floating-needs-you"
-      className="pointer-events-auto w-full rounded-xl glass-toast p-4 motion-safe:animate-[fade-in_var(--dur-fast)_var(--ease-smooth)]"
+      className="pointer-events-auto w-full rounded-xl bg-card p-4 motion-safe:animate-[fade-in_var(--dur-fast)_var(--ease-smooth)]"
     >
       <div className="flex items-start gap-3">
         <span className="mt-1.5 shrink-0">
@@ -160,19 +161,17 @@ export function FloatingNeedsYouCard({
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <span className="min-w-0 truncate text-ui text-foreground">
+            <span className="min-w-0 truncate text-ui font-medium text-foreground">
               {current.title}
             </span>
             {current.project ? (
               <span className="min-w-0 truncate text-meta text-tertiary">{current.project}</span>
             ) : null}
             {extraCount > 0 ? (
-              <span className="ml-auto shrink-0 text-meta text-tertiary tabular-nums">
-                +{extraCount}
-              </span>
+              <Chip tone="warning" className="ml-auto tabular-nums">{`+${extraCount}`}</Chip>
             ) : null}
           </div>
-          <p className="mt-0.5 line-clamp-2 text-meta text-muted-foreground">{current.body}</p>
+          <p className="mt-0.5 line-clamp-2 text-note text-muted-foreground">{current.body}</p>
         </div>
         <IconAction Icon={XIcon} label="Dismiss waiting chat alert" data-testid="floating-needs-you-dismiss" className="-mr-1.5 -mt-1.5" onClick={snoozeCurrent} />
       </div>
@@ -201,6 +200,7 @@ export function FloatingNeedsYouCard({
           className="ml-auto"
         >
           Open
+          <ArrowRightIcon aria-hidden />
         </Button>
       </div>
     </div>

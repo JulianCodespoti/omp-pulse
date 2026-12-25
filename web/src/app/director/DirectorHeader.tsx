@@ -117,7 +117,7 @@ export function DirectorHeader({
               haptic("light");
               onOpenProfile();
             }}
-            className="pressable pointer-events-auto flex min-h-[42px] max-w-[16rem] items-center gap-2.5 rounded-full bg-surface-1/90 px-3.5 py-1.5 text-left backdrop-blur-md outline-none transition-transform duration-[var(--dur-fast)] active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
+            className="pressable pointer-events-auto flex min-h-[42px] max-w-[16rem] items-center gap-2.5 rounded-full bg-surface-1/90 px-3.5 py-1.5 text-left backdrop-blur-md ring-1 ring-inset ring-border-subtle shadow-[0_10px_30px_-10px_oklch(0_0_0/0.45)] outline-none transition-transform duration-[var(--dur-fast)] active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
           >
             <DotOrb size="md" accent={accent} working={working} />
             <span className="flex min-w-0 flex-col leading-tight">

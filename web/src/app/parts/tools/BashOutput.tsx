@@ -65,7 +65,7 @@ export function LiveTail({ output }: { output: BashOutput }) {
   return (
     <div
       aria-hidden
-      className="mt-1.5 min-w-0 rounded-lg bg-surface-1 px-3 py-2"
+      className="mt-1.5 min-w-0 rounded-lg bg-card px-3 py-2"
     >
       <div
         data-testid="live-tool-output"

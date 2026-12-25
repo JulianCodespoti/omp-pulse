@@ -81,14 +81,14 @@ export function OmpSettingsState<T>({ load, reload, loadingLabel, children }: {
     case "loading":
       return (
         <RowGroup aria-label={loadingLabel} aria-busy="true">
-          <RowSkeleton /><RowSkeleton />
+          <RowSkeleton leading /><RowSkeleton leading />
         </RowGroup>
       );
   }
 }
 
 export function OmpReadOnly({ subject }: { subject: string }) {
-  return <p className="text-meta text-tertiary" data-testid="omp-read-only">Only an admin device can change {subject}.</p>;
+  return <p className="px-4 text-note text-tertiary" data-testid="omp-read-only">Only an admin device can change {subject}.</p>;
 }
 
 /** One change at a time: omp stores settings for a scope in the same file. */

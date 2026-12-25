@@ -5,12 +5,11 @@ import { cn } from "@/lib/utils";
 
 import { NoticeDetails } from "../ui/Notice";
 
-// A choice is a list row (`Row` is a button and cannot be a radio): text on the
-// sheet, hairlines between, the press fill reaching both edges. Put the rows in
-// `choiceList`.
+// Each answer is a pill of its own, one under the other in `choiceList`; the
+// chosen one is lighter.
 export const rowClass =
-  "pressable -mx-4 flex min-h-12 w-[calc(100%+2rem)] items-center gap-3 px-4 py-3 text-left text-ui text-foreground outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-60";
-export const choiceList = "flex flex-col divide-y divide-hairline";
+  "pressable flex min-h-[52px] w-full items-center gap-3.5 rounded-xl bg-card px-4 py-3 text-left text-row text-foreground outline-none transition-colors aria-checked:bg-foreground/20 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 motion-reduce:transition-none";
+export const choiceList = "flex flex-col gap-2";
 
 /** Radio (one) or checkbox (many) indicator; filled when chosen. */
 export function ChoiceMark({ multi, checked }: { multi: boolean; checked: boolean }): JSX.Element {
@@ -32,7 +31,7 @@ export function ChoiceMark({ multi, checked }: { multi: boolean; checked: boolea
 /** A separate disclosure, never nested in a choice or submission control. */
 export function OptionPreview({ preview }: { preview?: string }): JSX.Element | null {
   return preview ? (
-    <div className="pl-8" data-testid="extension-option-preview">
+    <div className="pl-[50px]" data-testid="extension-option-preview">
       <NoticeDetails summary="Preview"><pre className="max-h-[50dvh] overflow-auto whitespace-pre-wrap">{preview}</pre></NoticeDetails>
     </div>
   ) : null;

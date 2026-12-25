@@ -229,7 +229,7 @@ export function recipeApi(page, env, net) {
     /** Ask the real shared link probe after the recipe's held traffic has settled. */
     async probeLink() {
       return page.evaluate(async () => {
-        const isProbe = (value) => typeof value === "function" && /\/api\/version/.test(String(value)) && /no-store/.test(String(value));
+        const isProbe = (value) => typeof value === "function" && !/^class\b/.test(String(value)) && /\/api\/version/.test(String(value)) && /no-store/.test(String(value));
         // A build puts it in whichever chunk it likes, under a name of one letter; those chunks are loaded already.
         const built = performance.getEntriesByType("resource").map((r) => r.name).filter((name) => /\/assets\/[^/]+\.js$/.test(name));
         for (const name of built.length ? built : ["/src/runtime/link-state.ts"]) {

@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { haptic } from "../../platform/haptic";
 import type { DraftAttachment } from "../../runtime/offline-queue";
+import { Chip } from "../ui/Chip";
 import { IconAction } from "../ui/IconAction";
 import { BottomSheet, SheetFooter } from "../ui/Sheet";
 
@@ -278,49 +279,49 @@ export function ImageAnnotatorSheet({
       }
     >
       <div className="flex flex-col gap-3 pb-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-3">
-            <IconAction Icon={PencilIcon} label="Freehand pen" aria-pressed={tool === "pen"} data-testid="annotator-tool-pen" tone={tool === "pen" ? "accent" : "quiet"} onClick={() => { haptic("selection"); setTool("pen"); }} />
-            <IconAction Icon={ArrowUpRightIcon} label="Arrow pointer" aria-pressed={tool === "arrow"} data-testid="annotator-tool-arrow" tone={tool === "arrow" ? "accent" : "quiet"} onClick={() => { haptic("selection"); setTool("arrow"); }} />
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2">
+            <Chip size="md" leading={<PencilIcon aria-hidden />} aria-label="Freehand pen" selected={tool === "pen"} testId="annotator-tool-pen" onClick={() => { haptic("selection"); setTool("pen"); }}>Draw</Chip>
+            <Chip size="md" leading={<ArrowUpRightIcon aria-hidden />} aria-label="Arrow pointer" selected={tool === "arrow"} testId="annotator-tool-arrow" onClick={() => { haptic("selection"); setTool("arrow"); }}>Arrow</Chip>
           </div>
 
-          <div className="flex items-center gap-1.5" role="radiogroup" aria-label="Ink colour">
-            {COLORS.map((swatch) => {
-              const selected = color === swatch.value;
-              return (
-                <button
-                  key={swatch.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  aria-label={swatch.label}
-                  onClick={() => {
-                    haptic("selection");
-                    setColor(swatch.value);
-                  }}
-                  className={cn(
-                    "relative grid size-9 place-items-center rounded-full outline-none transition-transform after:absolute after:-inset-1 after:content-[''] active:scale-95 focus-visible:ring-2 focus-visible:ring-ring",
-                    selected && "ring-2 ring-foreground",
-                  )}
-                >
-                  <span
-                    className="size-5 rounded-full"
-                    style={{ backgroundColor: swatch.value }}
-                  />
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex items-center gap-3">
+          <div className="flex shrink-0 items-center gap-3">
             <IconAction Icon={Undo2Icon} label="Undo last stroke" data-testid="annotator-undo" disabled={strokes.length === 0} onClick={() => { haptic("selection"); setStrokes((all) => all.slice(0, -1)); }} />
             <IconAction Icon={Trash2Icon} label="Clear markup" data-testid="annotator-clear" disabled={strokes.length === 0} onClick={() => { haptic("selection"); setStrokes([]); }} />
           </div>
         </div>
 
+        <div className="flex items-center justify-center gap-3" role="radiogroup" aria-label="Ink colour">
+          {COLORS.map((swatch) => {
+            const selected = color === swatch.value;
+            return (
+              <button
+                key={swatch.id}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                aria-label={swatch.label}
+                onClick={() => {
+                  haptic("selection");
+                  setColor(swatch.value);
+                }}
+                className={cn(
+                  "relative grid size-9 place-items-center rounded-full bg-card outline-none transition-transform after:absolute after:-inset-1 after:content-[''] active:scale-95 focus-visible:ring-2 focus-visible:ring-ring",
+                  selected && "ring-2 ring-foreground",
+                )}
+              >
+                <span
+                  className="size-5 rounded-full"
+                  style={{ backgroundColor: swatch.value }}
+                />
+              </button>
+            );
+          })}
+        </div>
+
         {/* Canvas surface: stopPropagation + touch-none so drawing never triggers sheet drag */}
         <div
-          className="flex max-h-[54dvh] items-center justify-center overflow-hidden"
+          className="flex max-h-[54dvh] items-center justify-center overflow-hidden rounded-xl bg-card p-1"
           onTouchStart={(e) => e.stopPropagation()}
           onTouchMove={(e) => e.stopPropagation()}
         >
@@ -331,7 +332,7 @@ export function ImageAnnotatorSheet({
             onPointerMove={handlePointerMove}
             onPointerUp={finishStroke}
             onPointerCancel={finishStroke}
-            className="max-h-[52dvh] max-w-full touch-none select-none rounded-lg object-contain"
+            className="max-h-[52dvh] max-w-full touch-none select-none rounded-xl object-contain"
           />
         </div>
       </div>

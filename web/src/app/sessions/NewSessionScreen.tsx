@@ -1,12 +1,13 @@
 import {
-  ArrowLeftIcon,
   ArrowUpIcon,
   CheckIcon,
   ChevronRightIcon,
   FileTextIcon,
   FolderGit2Icon,
   FolderIcon,
+  FolderOpenIcon,
   MenuIcon,
+  MessageSquareTextIcon,
   MonitorIcon,
   SearchIcon,
   XIcon,
@@ -58,7 +59,6 @@ import { sessionStatus } from "../session-status";
 import { useStoreValue } from "../store-hooks";
 import { Chip } from "../ui/Chip";
 import { EmptyState } from "../ui/EmptyState";
-import { IconAction } from "../ui/IconAction";
 import { LinkBanner } from "../ui/LinkBanner";
 import { Notice } from "../ui/Notice";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
@@ -66,11 +66,11 @@ import { errorRecoveryAction } from "../ui/error-recovery";
 import { DictationNotice } from "../composer/DictationNotice";
 import { Row, RowGroup, RowSkeleton } from "../ui/Row";
 import { StatusDot, StatusRing } from "../ui/Status";
-import { SUGGESTION_CHIP, SUGGESTIONS } from "../chat/EmptyChatHero";
+import { SUGGESTIONS, SuggestionPill } from "../chat/EmptyChatHero";
 import { openSwitcher } from "../nav/panels";
 import { ScreenActivityContext } from "../nav/screen-activity";
 import { NeedsYouDot } from "./NeedsYouDot";
-import { BottomSheet, SheetSearch } from "../ui/Sheet";
+import { BottomSheet, SheetBack, SheetSearch } from "../ui/Sheet";
 import { ModelPicker, modelKey, rememberRecentModel, useModelCatalogue } from "./ModelPicker";
 import { HeaderModelButton } from "../composer/ComposerChips";
 import { levelAfterModelSwitch } from "./thinking-levels";
@@ -227,14 +227,14 @@ function useFolderBrowser({ active, onUse, onBack }: { active: boolean; onUse: (
             <Fragment key={crumb.path}>
               {index > 0 ? <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-tertiary" /> : null}
               {last ? (
-                <span data-testid="folder-crumb-current" aria-current="location" className="flex min-h-11 shrink-0 items-center px-2 text-meta text-foreground">{crumb.label}</span>
+                <span data-testid="folder-crumb-current" aria-current="location" className="flex min-h-11 shrink-0 items-center px-2 text-ui font-medium text-foreground">{crumb.label}</span>
               ) : (
                 <button
                   type="button"
                   data-testid="folder-crumb"
                   aria-label={`Open ${crumb.path}`}
                   onClick={() => void load(crumb.path, false)}
-                  className="flex min-h-11 shrink-0 items-center rounded-md px-2 text-meta text-tertiary outline-none pressable focus-visible:ring-2 focus-visible:ring-ring"
+                  className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md px-2 text-ui text-muted-foreground outline-none pressable focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {crumb.label}
                 </button>
@@ -259,17 +259,19 @@ function useFolderBrowser({ active, onUse, onBack }: { active: boolean; onUse: (
       </Notice>
     );
   } else if (!data) {
-    body = <RowGroup>{[0, 1, 2, 3].map((index) => <RowSkeleton key={index} />)}</RowGroup>;
+    body = <RowGroup plain>{[0, 1, 2, 3].map((index) => <RowSkeleton key={index} leading />)}</RowGroup>;
   } else if (dirs.length > 0) {
     body = (
-      <RowGroup>
+      <RowGroup plain>
         {dirs.map((dir) => (
           <Row
             key={dir.path}
             testId="dir-row"
             onClick={() => void load(dir.path, false)}
+            leading={<FolderIcon />}
             title={dir.name}
             aria-label={`Open ${dir.path}`}
+            chevron
           />
         ))}
       </RowGroup>
@@ -288,7 +290,7 @@ function useFolderBrowser({ active, onUse, onBack }: { active: boolean; onUse: (
   return {
     title: "Folder",
     leading: onBack ? (
-      <IconAction Icon={ArrowLeftIcon} label="Back to projects" className="-ml-1.5" onClick={onBack} />
+      <SheetBack label="Back to projects" onClick={onBack} />
     ) : undefined,
     subHeader,
     body,
@@ -358,7 +360,7 @@ export function ProjectSheet({
     >
       {browsing ? browser.body : (
         <div className="space-y-6">
-          <RowGroup aria-label="Recent" testId="project-recent">
+          <RowGroup plain aria-label="Recent" testId="project-recent">
             {rows.map((project) => {
               const isSelected = project.cwd === selected;
               const time = project.lastActiveAt ? relativeTime(project.lastActiveAt, now) : "";
@@ -369,13 +371,14 @@ export function ProjectSheet({
                   data-cwd={project.cwd}
                   aria-pressed={isSelected}
                   onClick={() => choose(project.cwd)}
+                  leading={<FolderIcon />}
                   title={project.label}
                   subtitle={pathTail(project.cwd)}
                   trailing={
                     isSelected ? (
-                      <CheckIcon aria-label="Selected" className="size-4 text-primary-text" />
+                      <CheckIcon aria-label="Selected" className="size-5 text-primary-text" />
                     ) : time ? (
-                      time
+                      <span className="text-ui">{time}</span>
                     ) : null
                   }
                 />
@@ -386,7 +389,9 @@ export function ProjectSheet({
             <Row
               testId="project-other-folder"
               onClick={() => setBrowsing(true)}
+              leading={<FolderOpenIcon />}
               title="Other folder…"
+              chevron
             />
           </RowGroup>
         </div>
@@ -886,33 +891,26 @@ export function NewSessionScreen({
         {/* Typing replaces the starting points, as in ChatGPT; a chip never
             has to merge with a draft. When live agents are running, keep focus on them. */}
         {!dictating && prompt === "" && images.length === 0 && documents.length === 0 && (liveFleet.length === 0 || continueChat) ? (
-          <div className="flex flex-wrap justify-center gap-2" role="group" aria-label="Suggestions">
+          <div className="flex w-full flex-wrap justify-center gap-2" role="group" aria-label="Suggestions">
             {continueChat ? (
-              <button
-                type="button"
-                data-testid="new-session-continue"
-                onClick={() => onOpenSession(continueChat.path)}
-                className={cn(SUGGESTION_CHIP, "max-w-full truncate")}
-              >
+              <SuggestionPill Icon={MessageSquareTextIcon} testId="new-session-continue" onClick={() => onOpenSession(continueChat.path)}>
                 Continue {sessionTitle(continueChat)}
-              </button>
+              </SuggestionPill>
             ) : null}
-            {/* Starting points are for someone who has nothing to go back to. */}
-            {liveFleet.length === 0 && !continueChat ? SUGGESTIONS.map((suggestion) => (
-              <button
+            {liveFleet.length === 0 ? SUGGESTIONS.slice(0, continueChat ? 3 : 4).map(({ text: suggestion, Icon }) => (
+              <SuggestionPill
                 key={suggestion}
-                type="button"
-                data-testid="new-session-suggestion"
+                Icon={Icon}
+                testId="new-session-suggestion"
                 onClick={() => {
                   haptic("light");
                   textRef.current = suggestion;
                   setText(suggestion);
                   inputRef.current?.focus();
                 }}
-                className={SUGGESTION_CHIP}
               >
                 {suggestion}
-              </button>
+              </SuggestionPill>
             )) : null}
           </div>
         ) : null}
@@ -990,11 +988,11 @@ export function NewSessionScreen({
               trigger={(switchable, name) => switchable ? (
                 <Chip
                   testId="new-session-computer"
-                  leading={<MonitorIcon aria-hidden className="size-3.5 shrink-0 text-tertiary" />}
+                  leading={<MonitorIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
                   aria-label={`On ${name}. Change computer`}
                   disabled={sending || createdSessionPath !== null || transferredSessionPath !== null}
                   onClick={noop}
-                  className="max-w-[40%] shrink bg-transparent px-2 text-muted-foreground"
+                  className="max-w-[40%] shrink bg-surface-3 px-2.5 text-foreground"
                 >
                   {name}
                 </Chip>
@@ -1002,11 +1000,11 @@ export function NewSessionScreen({
             />
             <Chip
               testId="new-session-project"
-              leading={<FolderIcon aria-hidden className="size-3.5 shrink-0 text-tertiary" />}
+              leading={<FolderIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
               aria-label={project !== null ? `Project ${projectLabel}. Change project` : "Choose project"}
               disabled={sending || createdSessionPath !== null || transferredSessionPath !== null}
               onClick={() => setProjectOpen(true)}
-              className="max-w-[70%] shrink bg-transparent px-2 text-muted-foreground"
+              className="max-w-[70%] shrink bg-surface-3 px-2.5 text-foreground"
             >
               {projectLabel}
             </Chip>
@@ -1022,8 +1020,8 @@ export function NewSessionScreen({
                   setWorktree((prev) => !prev);
                 }}
                 className={cn(
-                  "press-bounce relative inline-flex h-9 shrink-0 items-center gap-1 rounded-full px-2 text-meta outline-none after:absolute after:-inset-y-1 after:inset-x-0 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
-                  worktree ? "bg-primary/15 text-primary-text" : "text-muted-foreground",
+                  "press-bounce relative inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-meta outline-none after:absolute after:-inset-y-1 after:inset-x-0 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
+                  worktree ? "bg-primary/15 text-primary-text" : "bg-surface-3 text-foreground",
                 )}
               >
                 <FolderGit2Icon aria-hidden className="size-3.5 shrink-0" />

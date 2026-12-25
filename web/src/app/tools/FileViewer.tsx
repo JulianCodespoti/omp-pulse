@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { DownloadIcon, FileIcon, LoaderCircleIcon, PencilIcon, Share2Icon } from "lucide-react";
+import { DownloadIcon, FileIcon, GlobeIcon, LoaderCircleIcon, PencilIcon, Share2Icon } from "lucide-react";
 
 import { FileSubject } from "@/app/comments/comment-host";
 import { PassageComments } from "@/app/comments/PassageComments";
@@ -30,6 +30,7 @@ import { SvgPreview } from "@/app/parts/SvgPreview";
 import { Segmented } from "@/app/ui/Segmented";
 import { MessageResponse } from "@/components/ai-elements/message";
 
+import { fileIcon } from "./file-icon";
 import { formatBytes } from "./format";
 import { RichFileView } from "./viewers/RichFileView";
 import { parseCsv } from "./viewers/sheet-data";
@@ -59,7 +60,7 @@ function FileCode({ content, language }: { content: string; language: BundledLan
     <pre
       data-testid="file-content"
       style={{ "--gutter": `${String(count).length + 2}ch` } as CSSProperties}
-      className="-mx-4 whitespace-pre-wrap break-words bg-surface-2 px-4 py-3 font-mono text-code text-foreground [counter-reset:line] [overflow-wrap:anywhere]"
+      className="whitespace-pre-wrap break-words rounded-xl bg-card px-4 py-3 font-mono text-code text-foreground [counter-reset:line] [overflow-wrap:anywhere]"
     >
       <code>
         {Array.from({ length: count }, (_, index) => (
@@ -445,9 +446,11 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
     : undefined;
   // The header's Download, offered again where the reader is looking: under a
   // truncated preview and in place of a binary file's body.
+  const DownloadActionIcon = saveMode === "share" ? Share2Icon : DownloadIcon;
   const downloadAction = filePath && resolvedSession && saveMode
     ? { label: saveMode === "share" ? "Share" : "Download", onClick: () => void handleDownload() }
     : undefined;
+  const KindIcon = fileIcon(fileName);
 
   const canEdit = Boolean(isEditable && data?.content !== undefined);
 
@@ -460,7 +463,7 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
   else if (data.binary)
     body = (
       <EmptyState
-        icon={<FileIcon />}
+        icon={<KindIcon />}
         title="Binary file"
         action={downloadAction}
       />
@@ -529,13 +532,14 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
     body = (
       <div className="space-y-3">
         {saved || saveError ? (
-          <p role={saveError ? "alert" : "status"} className={saveError ? "text-meta text-danger" : "text-meta text-tertiary"}>
+          <p role={saveError ? "alert" : "status"} className={saveError ? "text-note text-danger" : "text-note text-tertiary"}>
             {saveError ? humanizeDaemonError(saveError) : "Saved"}
           </p>
         ) : null}
         {canPreview && resolvedSession ? (
           <Button variant="secondary" className="w-full" data-testid="file-preview-page"
             onClick={() => setPreview({ session: resolvedSession, target: { kind: "file", path: filePath, label: fileName } })}>
+            <GlobeIcon aria-hidden />
             Preview page
           </Button>
         ) : null}
@@ -548,10 +552,11 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
           // so nothing is cut off at the right edge of a phone.
           : <FileCode content={data.content ?? ""} language={EXTENSION_GRAMMAR.get(ext) ?? null} />}
         {data.truncated ? (
-          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 text-meta text-tertiary">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 text-note text-tertiary">
             <span>The first 1 MB</span>
             {downloadAction ? (
               <Button variant="secondary" size="sm" onClick={downloadAction.onClick} disabled={downloading}>
+                <DownloadActionIcon aria-hidden />
                 {downloadAction.label}
               </Button>
             ) : null}
@@ -598,7 +603,7 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
         {!editing && filePath && resolvedSession && saveMode ? (
           // One button throughout, so that focus stays on it.
           <IconAction
-            Icon={downloading ? LoaderCircleIcon : saveMode === "share" ? Share2Icon : DownloadIcon}
+            Icon={downloading ? LoaderCircleIcon : DownloadActionIcon}
             label={saveMode === "share" ? (downloading ? "Sharing file" : "Share file") : downloading ? "Downloading file" : "Download file"}
             aria-busy={downloading}
             disabled={downloading}
@@ -619,7 +624,7 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
       }
       onOpenChange(value);
     }} title={fileName || "File"} description={description} headerActions={headerActions} footer={editorFooter}>
-      {storageError ? <Notice tone="warning">{storageError}</Notice> : null}
+      {storageError ? <Notice tone="warning" className="mb-3">{storageError}</Notice> : null}
       <FileSubject value={subject}>{body}</FileSubject>
       {open && preview && preview.session === resolvedSession && preview.target.path === filePath ? (
         <LazyMount open onClose={() => setPreview(null)}>

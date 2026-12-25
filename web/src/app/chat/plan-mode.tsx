@@ -60,7 +60,7 @@ export function usePlanMode(controller: OmpSessionController, store: OmpStoreApi
         </SheetFooter>
       }
     >
-      <p className="pb-2 text-ui text-muted-foreground">
+      <p className="pb-2 text-center text-row text-muted-foreground">
         Pulse can’t tell if it’s on.
       </p>
     </BottomSheet>

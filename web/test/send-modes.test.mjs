@@ -323,9 +323,9 @@ test('the error notice offers Retry with a 44px hit area, disabled while a turn 
   assert.equal(offered.textContent.includes('Provider error'), false);
   const retry = notice.querySelector('[data-testid="retry-turn"]');
   assert.equal(retry?.textContent, 'Retry');
-  // The old pseudo-element measured only 40px at compact text sizes.
+  // A fixed inset measured only 40px at compact text sizes; this one is taken from the button's own height.
   for (const action of notice.querySelectorAll('button')) {
-    assert.ok(action.classList.contains('min-h-11') && action.classList.contains('min-w-11'), action.textContent);
+    assert.ok(action.classList.contains('min-h-11') || action.classList.contains('after:inset-y-[calc((100%-44px)/2)]'), action.textContent);
   }
   await f.act(async () => retry.click());
   assert.equal(taps, 1);

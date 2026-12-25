@@ -35,7 +35,7 @@ export interface RowActionsTarget {
 }
 
 const item =
-  "flex min-h-12 w-full items-center gap-3 px-4 py-1 text-left text-ui outline-none active:bg-surface-3 focus-visible:bg-surface-3 disabled:opacity-50 [&_svg]:size-5 [&_svg]:shrink-0 [&_svg]:stroke-[1.75] [&_svg]:text-muted-foreground";
+  "flex min-h-12 w-full items-center gap-3.5 px-4 py-1 text-left text-row outline-none active:bg-surface-3 focus-visible:bg-surface-3 disabled:opacity-50 [&_svg]:size-5 [&_svg]:shrink-0 [&_svg]:stroke-[1.75]";
 
 /**
  * A held drawer row's floating menu (the message menu's look: a card with

@@ -2816,7 +2816,7 @@ export const RECIPES = [
   {
     id: "settings-skill-detail", group: "Settings pages", title: "Settings › Skill detail reader",
     setup: { stubs: OMP_ADMIN_STUBS },
-    run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-skills']"); await ui.click("[data-testid='omp-skill-aae'] [data-slot='row']"); await ui.el("[data-testid='omp-skill-detail']"); await ui.text("Agentic Algorithm Engineering"); }
+    run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-skills']"); await ui.click("[data-testid='omp-skill-aae'] > button"); await ui.el("[data-testid='omp-skill-detail']"); await ui.text("Agentic Algorithm Engineering"); }
   },
   {
     id: "settings-omp-plugins", group: "Settings pages", title: "Settings › omp plugins",

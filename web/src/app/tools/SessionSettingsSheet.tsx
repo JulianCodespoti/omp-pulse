@@ -1,12 +1,14 @@
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowLeftIcon, SettingsIcon } from "lucide-react";
+import {
+  ActivityIcon, BellIcon, FlameIcon, FootprintsIcon, HandIcon, HourglassIcon, ListChecksIcon, ListEndIcon,
+  MessagesSquareIcon, Minimize2Icon, PlugIcon, RotateCwIcon, SendIcon, SettingsIcon, UsersRoundIcon, WalletIcon, ZapIcon,
+} from "lucide-react";
 
 import { CompactPanel } from "@/app/chat/CompactSheet";
 import {
   AdvisorRow, CacheWarmingPage, ControlsUnavailable, PrewalkPage, SpendingPage,
   cacheWarmingSummary, prewalkSummary, spendingSummary, useConversationControls,
 } from "@/app/chat/ConversationControls";
-import { IconAction } from "@/app/ui/IconAction";
 import { Notice } from "@/app/ui/Notice";
 import { EmptyState } from "@/app/ui/EmptyState";
 import { Row, RowGroup } from "@/app/ui/Row";
@@ -19,10 +21,12 @@ import type { SessionState } from "@/runtime/api-types";
 import type { CompactionChoice } from "@/domain/composer-route";
 import { parsePassiveSessionModel, parseSessionModel, type SessionModel, type SessionModelSource } from "@/runtime/omp-store";
 import { compactionPending, getCompactionOperation, useFreshCompactionState } from "@/runtime/compaction";
-import { BottomSheet, SheetLoading } from "@/app/ui/Sheet";
+import { BottomSheet, SheetBack, SheetLoading } from "@/app/ui/Sheet";
 import { humanizeDaemonError } from "@/app/ui/OwnedBySession";
 import { errorRecoveryAction, type RecoveryAction } from "@/app/ui/error-recovery";
-import { formatTokens, MeterBlock } from "@/app/ui/ContextMeter";
+import { formatTokens } from "@/app/ui/ContextMeter";
+import { ContextRow } from "@/app/ui/ContextRing";
+import { ProviderLogo } from "@/app/ui/ProviderLogo";
 import { shortModel } from "@/app/session-format";
 import { thinkingButtonLabel } from "@/app/sessions/thinking-levels";
 import { openSwitcher } from "@/app/nav/panels";
@@ -55,6 +59,7 @@ const SETTINGS_WAIT_MS = 12_000;
 
 type ChoiceFieldProps = {
   testId: string;
+  icon: React.ReactNode;
   label: string;
   help?: string;
   options: readonly Option[];
@@ -67,13 +72,14 @@ type ChoiceFieldProps = {
 };
 
 /** A setting with a few named values: shared ChoiceRow dropdown for a uniform 44px rhythm. */
-function ChoiceField({ testId, label, help, options, value, onChange, disabled, readOnly }: ChoiceFieldProps) {
+function ChoiceField({ testId, icon, label, help, options, value, onChange, disabled, readOnly }: ChoiceFieldProps) {
   const known = options.some((option) => option.value === value);
   const locked = disabled || readOnly || !known;
   return (
     <ChoiceRow
       testId={testId}
       optionTestIdPrefix={testId}
+      leading={icon}
       title={label}
       subtitle={known ? help : "Unknown"}
       value={known ? (value ?? "") : ""}
@@ -100,7 +106,7 @@ function ChatNotificationsRow({ sessionPath }: { sessionPath: string }) {
   }, [sessionPath]);
   if (enabled === null) return null;
   return (
-    <SwitchRow id="chat-notifications" label="Notifications">
+    <SwitchRow id="chat-notifications" icon={<BellIcon />} label="Notifications">
       <Switch
         id="chat-notifications"
         data-testid="chat-notifications-switch"
@@ -117,9 +123,10 @@ function ChatNotificationsRow({ sessionPath }: { sessionPath: string }) {
   );
 }
 
-function SwitchRow({ id, label, help, children }: { id: string; label: string; help?: string; children: React.ReactNode }) {
+function SwitchRow({ id, icon, label, help, children }: { id: string; icon: React.ReactNode; label: string; help?: string; children: React.ReactNode }) {
   return (
     <Row
+      leading={icon}
       title={<label htmlFor={id}>{label}</label>}
       subtitle={help}
       trailing={children}
@@ -381,6 +388,7 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
       const messageChoices: readonly Omit<ChoiceFieldProps, "disabled" | "readOnly">[] = [
         {
           testId: "setting-steering",
+          icon: <SendIcon />,
           label: "Sent while it works",
           options: DELIVERY_OPTIONS,
           value: data.steeringMode,
@@ -388,6 +396,7 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
         },
         {
           testId: "setting-follow-up",
+          icon: <ListEndIcon />,
           label: "Queued for after",
           options: DELIVERY_OPTIONS,
           value: data.followUpMode,
@@ -395,6 +404,7 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
         },
         {
           testId: "setting-interrupt",
+          icon: <HandIcon />,
           label: "Sending mid-task",
           options: INTERRUPT_OPTIONS,
           value: data.interruptMode,
@@ -407,7 +417,7 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
       ].filter(Boolean).join(" · ");
       const { cost, prewalk, cacheWarming } = conversation.controls ?? {};
       body = (
-        <div className="space-y-8">
+        <div className="space-y-6">
           {ownershipInfo ? (
             <Notice tone="warning" action={leaving(errorRecoveryAction(ownershipInfo))}>{ownershipInfo}</Notice>
           ) : null}
@@ -437,30 +447,27 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
             </RowGroup>
           ) : <>
 
-            <RowGroup aria-label="Model and context">
+            <RowGroup aria-label="Model">
               <Row
                 testId="settings-model"
+                leading={<ProviderLogo model={sessionModelHint?.model || model.model} provider={sessionModelHint?.provider || model.provider} className="size-[22px]" />}
                 title="Model"
                 trailing={<span className="truncate">{[shortModel(sessionModelHint?.model || model.model) || "Unknown", thinking ? thinkingButtonLabel(thinking) : ""].filter(Boolean).join(" · ")}</span>}
+                chevron={Boolean(onOpenModelPicker)}
                 onClick={onOpenModelPicker ? () => { onOpenChange(false); onOpenModelPicker(); } : undefined}
               />
-              {contextPercent !== null ? (
-                <MeterBlock
-                  testId="settings-context"
-                  className="px-4 py-3"
-                  label="Context"
-                  percent={contextPercent}
-                  valueText={`${Math.round(contextPercent)}%`}
-                  detail={context?.tokens !== undefined && context.contextWindow ? `${formatTokens(context.tokens)} of ${formatTokens(context.contextWindow)}` : undefined}
-                  ariaLabel={`Context ${Math.round(contextPercent)}% used`}
-                />
-              ) : null}
-              <Row title="Compact" onClick={() => setPage("compact")} disabled={busy} />
             </RowGroup>
 
-            <RowGroup aria-label="This chat">
+            <RowGroup aria-label="Context">
+              {contextPercent !== null ? (
+                <ContextRow percent={contextPercent} used={context?.tokens} total={context?.contextWindow} testId="settings-context" />
+              ) : null}
+              <Row leading={<Minimize2Icon />} title="Compact" chevron onClick={() => setPage("compact")} disabled={busy} />
+            </RowGroup>
+
+            <RowGroup title="This chat">
               {onSetPlanMode ? (
-                <SwitchRow id="plan-mode" label="Plan mode">
+                <SwitchRow id="plan-mode" icon={<ListChecksIcon />} label="Plan mode">
                   <Switch
                     id="plan-mode"
                     data-testid="plan-mode-switch"
@@ -470,7 +477,7 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
                   />
                 </SwitchRow>
               ) : null}
-              <SwitchRow id="fast-mode" label="Fast mode">
+              <SwitchRow id="fast-mode" icon={<ZapIcon />} label="Fast mode">
                 <Switch
                   id="fast-mode"
                   checked={Boolean(data.fastModeEnabled)}
@@ -480,7 +487,7 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
               </SwitchRow>
               {/* Only models with a flex or low-priority tier have `/slow`. */}
               {data.slowModeSupported === true ? (
-                <SwitchRow id="slow-mode" label="Slow mode" help={data.slowModeScope === "global" ? "Every chat" : undefined}>
+                <SwitchRow id="slow-mode" icon={<HourglassIcon />} label="Slow mode" help={data.slowModeScope === "global" ? "Every chat" : undefined}>
                   <Switch
                     id="slow-mode"
                     checked={data.slowModeEnabled === true}
@@ -492,7 +499,7 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
               {/* A session that does not report auto-retry cannot show its state
               truthfully, so the switch is left out rather than shown greyed. */}
               {typeof data.autoRetryEnabled === "boolean" ? (
-                <SwitchRow id="auto-retry" label="Auto-retry">
+                <SwitchRow id="auto-retry" icon={<RotateCwIcon />} label="Auto-retry">
                   <Switch
                     id="auto-retry"
                     checked={data.autoRetryEnabled}
@@ -505,19 +512,20 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
               {sessionPath ? <ChatNotificationsRow sessionPath={sessionPath} /> : null}
             </RowGroup>
 
-            <RowGroup aria-label="More">
-              <Row testId="settings-messages" title="Messages" trailing={messagesSummary || undefined} onClick={() => setPage("messages")} />
-              {cost ? <Row testId="settings-spending" title="Spending caps" trailing={spendingSummary(cost)} onClick={() => setPage("spending")} /> : null}
-              {prewalk !== undefined ? <Row testId="settings-prewalk" title="Prewalk" trailing={prewalkSummary(prewalk)} onClick={() => setPage("prewalk")} /> : null}
-              {cacheWarming ? <Row testId="settings-cache" title="Cache warming" trailing={cacheWarmingSummary(cacheWarming)} onClick={() => setPage("cache")} /> : null}
+            <RowGroup title="More">
+              <Row testId="settings-messages" leading={<MessagesSquareIcon />} title="Messages" trailing={messagesSummary || undefined} chevron onClick={() => setPage("messages")} />
+              {cost ? <Row testId="settings-spending" leading={<WalletIcon />} title="Spending caps" trailing={spendingSummary(cost)} chevron onClick={() => setPage("spending")} /> : null}
+              {prewalk !== undefined ? <Row testId="settings-prewalk" leading={<FootprintsIcon />} title="Prewalk" trailing={prewalkSummary(prewalk)} chevron onClick={() => setPage("prewalk")} /> : null}
+              {cacheWarming ? <Row testId="settings-cache" leading={<FlameIcon />} title="Cache warming" trailing={cacheWarmingSummary(cacheWarming)} chevron onClick={() => setPage("cache")} /> : null}
             </RowGroup>
           </>}
         </div>
       );
     }
 
-  const back = page === "settings" ? undefined :
-    <IconAction Icon={ArrowLeftIcon} label="Back to chat settings" className="-ml-1.5" onClick={() => setPage("settings")} />;
+  const back = page === "settings" ? undefined : (
+    <SheetBack label="Back to chat settings" onClick={() => setPage("settings")} />
+  );
 
   return (
     <BottomSheet open={open} onOpenChange={(next) => {
@@ -526,12 +534,12 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
     }} title={PAGE_TITLES[page]} description={project ?? undefined} leading={back} testId="session-settings-sheet">
       {body}
       {page === "settings" && sessionPath ? <>
-        <RowGroup aria-label="Tools" className="mt-8">
-          <Row title="Jobs and services" onClick={cwd ? () => setPage("jobs") : undefined} disabled={!cwd} />
-          <Row title="MCP servers" onClick={() => setPage("mcp")} />
-          <Row title="Agents and roles" onClick={cwd ? () => setPage("agents") : undefined} disabled={!cwd} />
+        <RowGroup title="Tools" className="mt-6">
+          <Row leading={<ActivityIcon />} title="Jobs and services" chevron={Boolean(cwd)} onClick={cwd ? () => setPage("jobs") : undefined} disabled={!cwd} />
+          <Row leading={<PlugIcon />} title="MCP servers" chevron onClick={() => setPage("mcp")} />
+          <Row leading={<UsersRoundIcon />} title="Agents and roles" chevron={Boolean(cwd)} onClick={cwd ? () => setPage("agents") : undefined} disabled={!cwd} />
         </RowGroup>
-        {data ? <div className="mt-4"><ControlsUnavailable state={conversation} /></div> : null}
+        {data ? <div className="mt-6"><ControlsUnavailable state={conversation} /></div> : null}
       </> : null}
     </BottomSheet>
   );

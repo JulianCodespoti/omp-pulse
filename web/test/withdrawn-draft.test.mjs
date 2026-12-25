@@ -114,7 +114,7 @@ async function fixture(t,{text='',images=[],native=false,storage=[],drafts=[],re
   await act(()=>{mounted=f.mount()});
   const input=()=>w.document.querySelector('textarea[name="message"]');
   const type=(text,dispatch=true)=>act(()=>{Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype,'value').set.call(input(),text);if(dispatch)input().dispatchEvent(new w.Event('input',{bubbles:true}))});
-  const click=label=>act(()=>{const button=w.document.querySelector('button[aria-label="'+label+'"]');assert.ok(button,label);button.click()});
+  const click=label=>act(()=>{const button=[...w.document.querySelectorAll('button')].find(b=>(b.getAttribute('aria-label')??b.textContent)===label);assert.ok(button,label);button.click()});
   const photos=()=>[...w.document.querySelectorAll('[data-testid="attachment-strip"] img')].map(image=>image.getAttribute('src'));
   const seed=async(id,text,images=[])=>{
     if(!native)return f.queue.enqueue({commandId:id,sessionPath:'/a',text,images,namespace});

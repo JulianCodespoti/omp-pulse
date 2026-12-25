@@ -1,15 +1,17 @@
 import type { JSX } from "react";
+import { ActivityIcon, BellDotIcon, MessageCircleQuestionIcon, NewspaperIcon, type LucideIcon } from "lucide-react";
+
 import { haptic } from "@/platform/haptic";
-import { SUGGESTION_CHIP } from "../chat/EmptyChatHero";
+import { SuggestionPill } from "../chat/EmptyChatHero";
 import { useDirector } from "./DirectorScope";
 import { DotOrb } from "./DotOrb";
 
-export const DIRECTOR_SUGGESTIONS = [
-  "What needs me?",
-  "What's running?",
-  "Catch me up",
-  "What should I say next?",
-] as const;
+const DIRECTOR_SUGGESTIONS: readonly { text: string; Icon: LucideIcon }[] = [
+  { text: "What needs me?", Icon: BellDotIcon },
+  { text: "What's running?", Icon: ActivityIcon },
+  { text: "Catch me up", Icon: NewspaperIcon },
+  { text: "What should I say next?", Icon: MessageCircleQuestionIcon },
+];
 
 /**
  * Empty state for the persistent Director conversation: glowing Dot orb,
@@ -32,20 +34,19 @@ export function DirectorHero({
       <h2 className="text-large-title font-semibold tracking-[-0.02em] text-foreground">
           Director
         </h2>
-      <div className="flex flex-wrap justify-center gap-2" role="group" aria-label="Suggestions">
-        {DIRECTOR_SUGGESTIONS.map((text) => (
-          <button
+      <div className="flex w-full flex-wrap justify-center gap-2" role="group" aria-label="Suggestions">
+        {DIRECTOR_SUGGESTIONS.map(({ text, Icon }) => (
+          <SuggestionPill
             key={text}
-            type="button"
-            data-testid="director-suggestion"
+            Icon={Icon}
+            testId="director-suggestion"
             onClick={() => {
               haptic("light");
               onPick(text);
             }}
-            className={SUGGESTION_CHIP}
           >
             {text}
-          </button>
+          </SuggestionPill>
         ))}
       </div>
     </div>

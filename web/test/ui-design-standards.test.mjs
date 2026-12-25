@@ -65,11 +65,11 @@ test("Switch stays sleek and compact (<= 38×21px) while expanding its touch tar
   assert.match(src, /after:-inset-y-/, "Switch preserves expanded vertical touch target");
 });
 
-test("row groups are flat lists, and the type scale holds", () => {
+test("row groups stand on a rounded card, and the type scale holds", () => {
   const rowSrc = readFileSync(join(root, "src/app/ui/Row.tsx"), "utf8");
   const cssSrc = readFileSync(join(root, "src/styles.css"), "utf8");
   assert.match(rowSrc, /data-slot="row-group-list"/);
-  assert.doesNotMatch(rowSrc, /rounded-lg border|bg-surface-1/, "nothing is drawn around a group (docs/contributing/design.md)");
+  assert.match(rowSrc, /rounded-xl bg-card/, "one card, whose colour follows what it lies on (docs/contributing/design.md)");
   assert.match(cssSrc, /--text-ui:\s*0\.875rem;/);
   assert.match(cssSrc, /--text-meta:\s*0\.75rem;/);
 });

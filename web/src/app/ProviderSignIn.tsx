@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { JSX } from "react";
-import { ArrowUpIcon, CheckIcon, KeyRoundIcon, PlusIcon, SearchIcon, XIcon } from "lucide-react";
+import { ArrowUpIcon, CheckIcon, ExternalLinkIcon, KeyRoundIcon, PlusIcon, SearchIcon } from "lucide-react";
 
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,7 +15,6 @@ import { BecomeAdmin } from "./device-roles";
 import { CopyButton } from "./parts/CopyButton";
 import { providerLabel } from "./sessions/ModelPicker";
 import { EmptyState } from "./ui/EmptyState";
-import { IconAction } from "./ui/IconAction";
 import { Notice, NoticeDetails } from "./ui/Notice";
 import { humanizeDaemonError } from "./ui/OwnedBySession";
 import { ProviderLogo } from "./ui/ProviderLogo";
@@ -406,7 +405,7 @@ export function ProviderSignIn({
     const label = labelOf(login.id);
     const printed = (
       <pre
-        className="max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-code text-muted-foreground [overflow-wrap:anywhere]"
+        className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-card px-4 py-3 font-mono text-code text-muted-foreground [overflow-wrap:anywhere]"
         data-testid="provider-output"
       >
         {output}
@@ -414,19 +413,24 @@ export function ProviderSignIn({
     );
     return (
       <div className="flex min-w-0 flex-col gap-6" data-testid="provider-sign-in">
-        <RowGroup title={title} >
+        <RowGroup title={title}>
           <Row
-            leading={login.id ? <ProviderLogo provider={login.id} className="size-5" /> : <KeyRoundIcon aria-hidden />}
+            leading={login.id ? <ProviderLogo provider={login.id} className="size-[22px]" /> : <KeyRoundIcon />}
             title={label}
             subtitle="Signing in…"
-            trailing={<IconAction Icon={XIcon} label="Cancel" className="-mr-1.5" onClick={() => void cancel()} data-testid="provider-cancel" />}
+            trailing={
+              <Button size="sm" variant="secondary" onClick={() => void cancel()} data-testid="provider-cancel">
+                Cancel
+              </Button>
+            }
           />
         </RowGroup>
         {error ? <Notice tone="danger" onDismiss={() => setError(null)}>{error}</Notice> : null}
         {url ? (
           useRelay ? (
-            <Button variant="primary" className="w-full" data-testid="provider-auth-link"
+            <Button variant="primary" size="lg" className="w-full" data-testid="provider-auth-link"
               onClick={() => setError(openLoopback(url) || null)}>
+              <ExternalLinkIcon data-icon="inline-start" />
               Open sign-in page
             </Button>
           ) : (
@@ -434,27 +438,29 @@ export function ProviderSignIn({
               href={url}
               target="_blank"
               rel="noopener noreferrer"
-              className={cn(buttonVariants({ variant: "primary" }), "w-full")}
+              className={cn(buttonVariants({ variant: "primary", size: "lg" }), "w-full")}
               data-testid="provider-auth-link"
             >
+              <ExternalLinkIcon aria-hidden data-icon="inline-start" />
               Open sign-in page
             </a>
           )
         ) : null}
         {code ? (
-          <div className="flex min-w-0 flex-col items-center gap-1 py-4" data-testid="provider-device-code">
-            <p className="text-meta text-tertiary">Type this on the sign-in page</p>
+          <div className="flex min-w-0 flex-col items-center gap-1 rounded-xl bg-card px-4 py-4" data-testid="provider-device-code">
+            <p className="text-note text-tertiary">Type this on the sign-in page</p>
             <p className="select-all break-all font-mono text-large-title font-semibold tracking-widest">{code}</p>
             <CopyButton text={code} label="Copy code" showLabel />
           </div>
         ) : null}
-        {!useRelay ? <form
-          className="flex min-w-0 items-center gap-3 border-b border-hairline"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void send();
-          }}
-        >
+        {!useRelay ? (
+          <form
+            className="flex min-w-0 items-center rounded-full border border-transparent bg-card pr-1.5 transition-colors focus-within:border-foreground/25"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void send();
+            }}
+          >
             <Input
               id="provider-paste"
               aria-label="Code, redirect link or API key"
@@ -463,14 +469,15 @@ export function ProviderSignIn({
               autoComplete="off"
               autoCapitalize="none"
               spellCheck={false}
-              className="flex-1 border-b-0"
+              className="flex-1 bg-transparent focus-visible:border-transparent"
               value={input}
               onChange={(event) => setInput(event.target.value)}
             />
             <Button type="submit" variant="primary" size="icon-sm" aria-label="Send" disabled={!input.trim()}>
               <ArrowUpIcon aria-hidden />
             </Button>
-        </form> : null}
+          </form>
+        ) : null}
         {/* What omp's own sign-in prints. The button and the field above carry it, so it waits behind Details. */}
         {output && (url || code) ? <NoticeDetails>{printed}</NoticeDetails> : output ? printed : null}
       </div>
@@ -481,8 +488,9 @@ export function ProviderSignIn({
   const addRow = (
     <RowGroup>
       <Row
-        leading={<PlusIcon aria-hidden />}
+        leading={<PlusIcon />}
         title="Add a provider"
+        chevron
         disabled={starting !== null || available.length === 0}
         onClick={() => setAdding(true)}
         testId="provider-add"
@@ -513,7 +521,7 @@ export function ProviderSignIn({
             Couldn’t sign in to {labelOf(failed.id)}.
           </Notice>
           {failed.state.output.trim() ? (
-            <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-code text-muted-foreground [overflow-wrap:anywhere]">
+            <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-card px-4 py-3 font-mono text-code text-muted-foreground [overflow-wrap:anywhere]">
               {failed.state.output.trim()}
             </pre>
           ) : null}
@@ -538,11 +546,9 @@ export function ProviderSignIn({
                 <Row
                   key={p.id}
                   testId="provider-signed-in-row"
-                  leading={<ProviderLogo provider={p.id} className="size-5" />}
+                  leading={<ProviderLogo provider={p.id} className="size-[22px]" />}
                   title={p.label}
-                  trailing={
-                    <CheckIcon aria-label="Signed in" className="size-4" />
-                  }
+                  trailing={<CheckIcon aria-label="Signed in" className="size-5 text-success" strokeWidth={2.25} />}
                 />
               ))}
             </RowGroup>
@@ -569,7 +575,7 @@ export function ProviderSignIn({
                 <Row
                   key={p.id}
                   testId="provider-paused-row"
-                  leading={<ProviderLogo provider={p.id} className="size-5" />}
+                  leading={<ProviderLogo provider={p.id} className="size-[22px]" />}
                   title={p.label}
                   subtitle={<>In omp settings, add <code>{p.id}</code> to <code>auth.unpausedProviders</code>.</>}
                 />
@@ -579,7 +585,7 @@ export function ProviderSignIn({
           {canManage ? (
             anySigned ? addRow : null
           ) : anySigned ? (
-            <p className="text-meta text-tertiary" data-testid="provider-read-only">
+            <p className="px-4 text-note text-tertiary" data-testid="provider-read-only">
               Only an admin device can add providers. <BecomeAdmin />
             </p>
           ) : null}
@@ -628,12 +634,12 @@ function AddProviderSheet({
     <Row
       key={id}
       testId={`provider-${id}`}
-      leading={<ProviderLogo provider={id} className="size-5" />}
+      leading={<ProviderLogo provider={id} className="size-[22px]" />}
       title={label}
       subtitle={detail}
       trailing={
         signedIds.has(id) ? (
-          <CheckIcon aria-label="Signed in" className="size-4" />
+          <CheckIcon aria-label="Signed in" className="size-5 text-success" strokeWidth={2.25} />
         ) : undefined
       }
       onClick={() => onPick(id)}

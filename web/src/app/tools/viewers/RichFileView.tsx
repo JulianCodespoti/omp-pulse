@@ -1,4 +1,4 @@
-import { FileIcon } from "lucide-react";
+import { fileIcon } from "../file-icon";
 import { Component, Suspense, useCallback, useEffect, useState, type ComponentType, type ReactNode } from "react";
 
 import { EmptyState } from "@/app/ui/EmptyState";
@@ -91,12 +91,15 @@ export function RichFileView({ session, path, name, kind, elsewhere }: {
     );
     return () => stop.abort();
   }, [session, path, attempt]);
-  const unreadable = useCallback((cause: unknown) => (
-    <EmptyState icon={<FileIcon />} testId="file-unreadable"
-      title={cause instanceof Error && cause.name === "UnreadableFile" ? cause.message : "This file couldn’t be shown."}
-      description={elsewhere ? `${elsewhere.label} it to open it in another app.` : undefined}
-      action={elsewhere} />
-  ), [elsewhere]);
+  const unreadable = useCallback((cause: unknown) => {
+    const Icon = fileIcon(name);
+    return (
+      <EmptyState icon={<Icon />} testId="file-unreadable"
+        title={cause instanceof Error && cause.name === "UnreadableFile" ? cause.message : "This file couldn’t be shown."}
+        description={elsewhere ? `${elsewhere.label} it to open it in another app.` : undefined}
+        action={elsewhere} />
+    );
+  }, [elsewhere, name]);
   if (error) {
     const final = error instanceof RawFileError && [403, 404, 413].includes(error.status);
     return (

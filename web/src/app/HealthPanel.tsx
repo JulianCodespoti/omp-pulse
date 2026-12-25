@@ -1,10 +1,31 @@
 import { useCallback, useEffect, useMemo, useState, type JSX } from "react";
-import { RefreshCwIcon } from "lucide-react";
+import {
+  ActivityIcon,
+  ArrowLeftRightIcon,
+  BellIcon,
+  ClockIcon,
+  CloudIcon,
+  DatabaseIcon,
+  DownloadIcon,
+  EyeIcon,
+  HeartPulseIcon,
+  InboxIcon,
+  KeyRoundIcon,
+  MessageSquareIcon,
+  RefreshCwIcon,
+  RouteIcon,
+  SendIcon,
+  SquareTerminalIcon,
+  TextCursorIcon,
+  WifiIcon,
+  WrenchIcon,
+} from "lucide-react";
 
 import { cn } from "@/lib/utils";
 
 import { IconAction } from "./ui/IconAction";
 import { Notice } from "./ui/Notice";
+import { ProviderLogo } from "./ui/ProviderLogo";
 import { Row, RowGroup } from "./ui/Row";
 import { StatusDot } from "./ui/Status";
 import { humanizeDaemonError } from "./ui/OwnedBySession";
@@ -217,6 +238,7 @@ export function HealthPanel({
       ) : null}
       <RowGroup>
         <Row
+          leading={<WifiIcon />}
           title="Connection"
           trailing={
             <span className="flex items-center gap-2" role="status">
@@ -235,21 +257,25 @@ export function HealthPanel({
             </span>
           }
         />
-        <Row title="Last update" trailing={lastUpdate ?? "Not yet"} />
+        <Row leading={<ClockIcon />} title="Last update" trailing={lastUpdate ?? "Not yet"} />
         <Row
+          leading={<SendIcon />}
           title="Waiting to send"
           trailing={sample.queuedCount === 0 ? "None" : String(sample.queuedCount)}
         />
-        <Row title="Notifications" trailing={notifications} onClick={onNotifications} testId="diagnostics-notifications" />
+        <Row leading={<BellIcon />} title="Notifications" trailing={notifications} chevron onClick={onNotifications} testId="diagnostics-notifications" />
       </RowGroup>
       <RecordingSettings />
       <RowGroup footer="Without messages, attachments, credentials or folder names.">
         <Row
+          leading={<WrenchIcon />}
           title="Technical details"
+          chevron
           onClick={onTechnicalDetails}
           testId="diagnostics-technical"
         />
         <Row
+          leading={<DownloadIcon />}
           title="Download diagnostics"
           onClick={!client || busy ? undefined : downloadSnapshot}
           disabled={!client || busy}
@@ -274,10 +300,11 @@ export function HealthDetails({ controller }: { controller: OmpSessionController
   const { server, sample, sampleAt, busy, error, client, refresh } = useHealth(controller);
   const selected = sample.selected;
   const route = server?.session?.controlRoute;
-  const rows: { label: string; value: string | null }[] = [
-    { label: "Chat stream", value: sample.sessionOpen ? sample.connection : "No chat open" },
-    { label: "Chat list refreshed", value: ageLabel(sample.sessionsUpdatedAt, sampleAt) },
+  const rows: { label: string; icon: JSX.Element; value: string | null }[] = [
+    { label: "Chat stream", icon: <MessageSquareIcon />, value: sample.sessionOpen ? sample.connection : "No chat open" },
+    { label: "Chat list refreshed", icon: <RefreshCwIcon />, value: ageLabel(sample.sessionsUpdatedAt, sampleAt) },
     {
+      icon: <RouteIcon />,
       label: "Control route",
       value: server
         ? route
@@ -287,18 +314,24 @@ export function HealthDetails({ controller }: { controller: OmpSessionController
           ? "Checking\u2026"
           : null,
     },
-    { label: "Last received frame", value: ageLabel(client?.lastFrameAt, sampleAt) },
-    { label: "Socket heartbeat", value: ageLabel(client?.heartbeatAt, sampleAt) },
+    { label: "Last received frame", icon: <InboxIcon />, value: ageLabel(client?.lastFrameAt, sampleAt) },
+    { label: "Socket heartbeat", icon: <HeartPulseIcon />, value: ageLabel(client?.heartbeatAt, sampleAt) },
     {
+      icon: <ActivityIcon />,
       label: "Activity evidence",
       value: selected?.activitySource
         ? `${selected.activitySource}${selected.activityStale ? " · stale" : ""}`
         : null,
     },
-    { label: "Activity observed", value: ageLabel(selected?.activityObservedAt, sampleAt) },
-    { label: "Model", value: sample.model },
-    { label: "Provider", value: sample.provider },
+    { label: "Activity observed", icon: <EyeIcon />, value: ageLabel(selected?.activityObservedAt, sampleAt) },
     {
+      label: "Model",
+      icon: <ProviderLogo model={sample.model ?? undefined} provider={sample.provider ?? undefined} className="size-[22px]" />,
+      value: sample.model,
+    },
+    { label: "Provider", icon: <CloudIcon />, value: sample.provider },
+    {
+      icon: <TextCursorIcon />,
       label: "Reply streaming",
       value: (() => {
         const smooth = streamSmoothness();
@@ -307,13 +340,15 @@ export function HealthDetails({ controller }: { controller: OmpSessionController
           : null;
       })(),
     },
-    { label: "Outbox", value: `${sample.queuedCount} command${sample.queuedCount === 1 ? "" : "s"}` },
+    { label: "Outbox", icon: <SendIcon />, value: `${sample.queuedCount} command${sample.queuedCount === 1 ? "" : "s"}` },
     {
+      icon: <DatabaseIcon />,
       label: "Cached chat",
       value: sample.cachedAt !== null ? `Offline copy · ${ageLabel(sample.cachedAt, sampleAt) ?? "saved"}` : "None",
     },
-    { label: "Credential source", value: server?.credentials.effectiveSource ?? null },
+    { label: "Credential source", icon: <KeyRoundIcon />, value: server?.credentials.effectiveSource ?? null },
     {
+      icon: <ArrowLeftRightIcon />,
       label: "Protocol",
       value: client
         ? `${client.protocolVersion}${client.serverProtocolVersion !== null ? ` · computer ${client.serverProtocolVersion}` : ""}`
@@ -340,6 +375,7 @@ export function HealthDetails({ controller }: { controller: OmpSessionController
         {observed.map((row) => (
           <Row
             key={row.label}
+            leading={row.icon}
             title={row.label}
             trailing={<span className="block break-words first-letter:uppercase">{row.value}</span>}
           />
@@ -350,6 +386,7 @@ export function HealthDetails({ controller }: { controller: OmpSessionController
           {server.session.receipts.slice(-4).map((receipt) => (
             <Row
               key={receipt.commandIdHash}
+              leading={<SquareTerminalIcon />}
               title={
                 <code className="block truncate font-mono text-code">
                   {receipt.commandIdHash.slice(0, 12)}
@@ -376,6 +413,7 @@ export function HealthDetails({ controller }: { controller: OmpSessionController
           {server.credentials.environmentKeys.map((key) => (
             <Row
               key={key}
+              leading={<KeyRoundIcon />}
               title={
                 // Wrap at underscores only; a key never splits mid-word.
                 <code className="font-mono text-code">
@@ -391,7 +429,7 @@ export function HealthDetails({ controller }: { controller: OmpSessionController
           ))}
         </RowGroup>
       ) : server?.credentials.brokerEnvironmentConfigured ? (
-        <p className="text-meta text-tertiary">
+        <p className="px-4 text-note text-tertiary">
           Your computer signs in to model providers through a sign-in service.
         </p>
       ) : null}

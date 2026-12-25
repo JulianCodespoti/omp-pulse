@@ -963,7 +963,7 @@ export const WorkFold = memo(function WorkFold({
           type="button"
           data-testid="work-shots-more"
           onClick={() => setPhotosOpen(true)}
-          className="grid h-36 place-items-center rounded-lg bg-surface-1 text-meta tabular-nums text-muted-foreground"
+          className="grid h-36 place-items-center rounded-lg bg-card text-meta tabular-nums text-muted-foreground"
         >
           +{inlinePhotos.length - cut}
         </button>
@@ -1169,9 +1169,10 @@ export const WorkFold = memo(function WorkFold({
             type="button"
             data-testid="live-diagnostic"
             onClick={toggleHead}
-            className="min-h-11 py-2 text-left text-ui text-foreground active:opacity-70"
+            className="flex min-h-11 items-center gap-2 py-2 text-left text-ui text-foreground active:opacity-70"
           >
-            <span className="line-clamp-3 [overflow-wrap:anywhere]">{diagnostic}</span>
+            <TriangleAlertIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.75} />
+            <span className="line-clamp-3 min-w-0 [overflow-wrap:anywhere]">{diagnostic}</span>
           </button>
         ) : null}
         {photosStrip}

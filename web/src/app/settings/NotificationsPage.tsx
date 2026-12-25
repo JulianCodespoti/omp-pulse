@@ -1,6 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { JSX, ReactNode } from "react";
-import { BellIcon, BellOffIcon, TriangleAlertIcon } from "lucide-react";
+import {
+  BatteryIcon,
+  BellIcon,
+  BellOffIcon,
+  ChevronsUpDownIcon,
+  CircleAlertIcon,
+  CircleCheckIcon,
+  MessageCircleIcon,
+  MessageCircleQuestionMarkIcon,
+  MoonIcon,
+  RadioIcon,
+  SunriseIcon,
+  SunsetIcon,
+  TriangleAlertIcon,
+  Volume2Icon,
+} from "lucide-react";
 
 import { Switch } from "@/components/ui/switch";
 
@@ -169,11 +184,13 @@ const showTime = (minutes: number) =>
  * opens the system picker with no sheet of our own in between.
  */
 function TimeRow({
+  leading,
   title,
   label,
   minutes,
   onChange,
 }: {
+  leading: ReactNode;
   title: string;
   label: string;
   minutes: number;
@@ -181,11 +198,13 @@ function TimeRow({
 }): JSX.Element {
   return (
     <Row
+      leading={leading}
       title={title}
       className="focus-within:bg-surface-2"
       trailing={
         <>
           {showTime(minutes)}
+          <ChevronsUpDownIcon aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />
           <input
             type="time"
             aria-label={label}
@@ -215,7 +234,7 @@ function AndroidNotifications(): JSX.Element {
       <div className="flex flex-col gap-6" aria-busy>
         {[1, 3, 2, 4].map((rows, group) => (
           <RowGroup key={group}>
-            {Array.from({ length: rows }, (_, row) => <RowSkeleton key={row} subtitle />)}
+            {Array.from({ length: rows }, (_, row) => <RowSkeleton key={row} leading />)}
           </RowGroup>
         ))}
       </div>
@@ -251,24 +270,27 @@ function AndroidNotifications(): JSX.Element {
           onChange={(enabled) => void update({ enabled })}
         />
         {summary.fix ? (
-          <Row leading={<TriangleAlertIcon />} title={summary.fix.label} onClick={() => void fix(summary.fix!.run)} />
+          <Row leading={<TriangleAlertIcon />} title={summary.fix.label} chevron onClick={() => void fix(summary.fix!.run)} />
         ) : null}
       </RowGroup>
 
       <RowGroup title="Notify me when">
         <SwitchRow
+          leading={<CircleCheckIcon />}
           title="An agent finishes"
           checked={prefs.agentEnd}
           disabled={!prefs.enabled}
           onChange={(agentEnd) => void update({ agentEnd })}
         />
         <SwitchRow
+          leading={<MessageCircleQuestionMarkIcon />}
           title="An agent needs you"
           checked={prefs.needsInput}
           disabled={!prefs.enabled}
           onChange={(needsInput) => void update({ needsInput })}
         />
         <SwitchRow
+          leading={<CircleAlertIcon />}
           title="Something goes wrong"
           checked={prefs.alerts}
           disabled={!prefs.enabled}
@@ -284,37 +306,43 @@ function AndroidNotifications(): JSX.Element {
         }
       >
         <SwitchRow
+          leading={<MoonIcon />}
           title="Quiet hours"
           checked={prefs.quietEnabled}
           onChange={(quietEnabled) => void update({ quietEnabled })}
         />
         {prefs.quietEnabled ? (
           <>
-            <TimeRow title="From" label="Quiet hours start" minutes={prefs.quietStart} onChange={(quietStart) => void update({ quietStart })} />
-            <TimeRow title="Until" label="Quiet hours end" minutes={prefs.quietEnd} onChange={(quietEnd) => void update({ quietEnd })} />
+            <TimeRow leading={<SunsetIcon />} title="From" label="Quiet hours start" minutes={prefs.quietStart} onChange={(quietStart) => void update({ quietStart })} />
+            <TimeRow leading={<SunriseIcon />} title="Until" label="Quiet hours end" minutes={prefs.quietEnd} onChange={(quietEnd) => void update({ quietEnd })} />
           </>
         ) : null}
       </RowGroup>
 
       <RowGroup aria-label="Delivery">
         <SwitchRow
+          leading={<RadioIcon />}
           title="Background delivery"
           checked={prefs.background}
           onChange={(background) => void update({ background })}
         />
         {status.bubbles === "unsupported" ? null : (
           <Row
+            leading={<MessageCircleIcon />}
             title="Bubbles"
             trailing={status.bubbles === "on" ? "On" : "Off"}
+            chevron
             onClick={open("bubbles")}
           />
         )}
         <Row
+          leading={<BatteryIcon />}
           title="Battery"
           trailing={status.batteryUnrestricted === undefined ? undefined : status.batteryUnrestricted ? "Unrestricted" : "Restricted"}
+          chevron
           onClick={open("battery")}
         />
-        <Row title="Sound and vibration" onClick={open("notifications")} />
+        <Row leading={<Volume2Icon />} title="Sound and vibration" chevron onClick={open("notifications")} />
       </RowGroup>
     </div>
   );
@@ -343,17 +371,17 @@ function BrowserNotifications(): JSX.Element {
             ) : undefined
           }
         />
-        {push.denied ? (
-          <Notice tone="warning" className="px-4" action={{ label: "Retry", onClick: () => void push.refresh() }}>
-            Allow them in your browser’s settings
-          </Notice>
-        ) : null}
-        {push.error ? (
-          <Notice tone="danger" className="px-4" action={{ label: "Retry", onClick: () => void push.refresh() }}>
-            {push.error}
-          </Notice>
-        ) : null}
       </RowGroup>
+      {push.denied ? (
+        <Notice tone="warning" action={{ label: "Retry", onClick: () => void push.refresh() }}>
+          Allow them in your browser’s settings
+        </Notice>
+      ) : null}
+      {push.error ? (
+        <Notice tone="danger" action={{ label: "Retry", onClick: () => void push.refresh() }}>
+          {push.error}
+        </Notice>
+      ) : null}
     </div>
   );
 }

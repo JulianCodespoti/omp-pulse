@@ -116,7 +116,7 @@ export function ChatInboxStrip({ controller, sessionPath, atLatest }: { controll
   useSeenRows(inbox, seenIds, appVisible && screenActive, state.canMutate);
   if (rows.length === 0) return null;
   return (
-    <ul aria-label="Notifications for this chat" data-testid="chat-inbox-strip" className="flex shrink-0 list-none flex-col">
+    <ul aria-label="Notifications for this chat" data-testid="chat-inbox-strip" className="flex shrink-0 list-none flex-col overflow-hidden rounded-xl bg-card">
       {shown.map((row, index) => {
         const question = questionState(row, sessions);
         return (
@@ -125,12 +125,14 @@ export function ChatInboxStrip({ controller, sessionPath, atLatest }: { controll
             data-testid="chat-inbox-row"
             data-id={row.notificationId}
             data-read={row.read}
-            className="flex min-h-11 items-center gap-3 text-ui text-foreground"
+            className="flex min-h-[52px] items-center gap-3.5 pl-4 pr-3 text-row text-foreground"
           >
-            <StatusDot tone={row.kind === "needs_input" ? "warning" : "unread"} size={8} />
-            <span className="min-w-0 flex-1">
+            <span className="flex size-[22px] shrink-0 items-center justify-center">
+              <StatusDot tone={row.kind === "needs_input" ? "warning" : "unread"} size={8} />
+            </span>
+            <span className="min-w-0 flex-1 py-2.5">
               <span>{question === "closed" ? "Earlier question" : kindLabel(row.kind)}</span>
-              {row.body ? <span className="text-muted-foreground"> · {row.body}</span> : null}
+              {row.body ? <span className="text-tertiary"> · {row.body}</span> : null}
               {question === "open" ? <span className="sr-only">. Still waiting for your answer</span> : null}
               {row.read ? <span className="sr-only">. Read</span> : null}
             </span>
@@ -141,7 +143,7 @@ export function ChatInboxStrip({ controller, sessionPath, atLatest }: { controll
                 aria-expanded={expanded}
                 aria-label={expanded ? "Collapse notifications" : `Show ${rows.length - 1} more ${rows.length === 2 ? "notification" : "notifications"}`}
                 onClick={() => setExpanded(!expanded)}
-                className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground active:bg-surface-3 focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-0.5 rounded-full text-note tabular-nums text-tertiary outline-none active:bg-surface-3 focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {!expanded ? `+${rows.length - 1}` : null}
                 <ChevronDownIcon aria-hidden className={expanded ? "size-4 rotate-180" : "size-4"} />

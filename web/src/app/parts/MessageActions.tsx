@@ -671,7 +671,7 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
             onKeyDown={onMenuKeyDown}
             data-testid="message-menu"
             className={cn(
-              "fixed z-sheet w-64 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain rounded-xl bg-surface-2 text-foreground shadow-[var(--shadow-float)] transition-[opacity,transform] duration-150 motion-reduce:transition-none",
+              "fixed z-sheet w-64 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain rounded-xl border border-border-subtle bg-surface-1 text-foreground shadow-[var(--shadow-float)] transition-[opacity,transform] duration-150 motion-reduce:transition-none",
               lifted ? "scale-100 opacity-100" : "scale-95 opacity-0",
             )}
             style={{
@@ -682,9 +682,9 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
             }}
           >
             {description ? (
-              <p data-testid="sheet-description" className="px-4 pb-1 pt-3 text-meta text-tertiary">{description}</p>
+              <p data-testid="sheet-description" className="px-[18px] pt-3 text-note text-tertiary">{description}</p>
             ) : null}
-            <div role="menu" aria-label="Message actions" className="py-1">
+            <div role="menu" aria-label="Message actions" className="p-1.5">
               {items.map((item) => (
                 <button
                   key={item.key}
@@ -695,7 +695,7 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
                     haptic("light");
                     item.onClick();
                   }}
-                  className="flex h-12 w-full items-center gap-3 px-4 text-left text-ui outline-none transition-transform duration-[var(--dur-fast)] active:scale-[0.98] active:bg-surface-3 focus-visible:bg-surface-3 focus-visible:-outline-offset-2 disabled:opacity-50 motion-reduce:transition-none [&_svg]:size-5 [&_svg]:shrink-0 [&_svg]:stroke-[1.75] [&_svg]:text-muted-foreground"
+                  className="flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left text-row outline-none transition-transform duration-[var(--dur-fast)] active:scale-[0.98] active:bg-surface-2 focus-visible:bg-surface-2 focus-visible:-outline-offset-2 disabled:opacity-50 motion-reduce:transition-none [&_svg]:size-5 [&_svg]:shrink-0 [&_svg]:stroke-[1.75]"
                 >
                   {item.icon}
                   <span className="min-w-0 truncate">{item.label}</span>

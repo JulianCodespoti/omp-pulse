@@ -130,9 +130,9 @@ export function useLocalMode(onConnect: () => void): LocalRuntime | null {
       ? ["error", state.error]
       : preparing
         ? [
-            "busy",
-            `${state.message || "Preparing"}${state.progress >= 0 ? ` · ${state.progress}%` : "\u2026"}`,
-          ]
+          "busy",
+          `${state.message || "Preparing"}${state.progress >= 0 ? ` · ${state.progress}%` : "\u2026"}`,
+        ]
         : onPhone
           ? ["ok", "Running on this phone"]
           : ["idle", "Running on your computer"];
@@ -236,27 +236,25 @@ function Computers({ local }: { local: LocalRuntime }): JSX.Element {
           const { host, hostname } = new URL(url);
           const name = computerName(hostname);
           return (
-            // The row switches; the button beside it forgets. Two controls, so
-            // neither is nested in the other.
-            <div key={url} className="flex items-stretch">
-              <Row
-                className="min-w-0 flex-1"
-                leading={<MonitorIcon />}
-                title={name}
-                subtitle={host}
-                trailing={inUse(url) ? <CheckIcon aria-label="In use" className="size-5 text-foreground" /> : undefined}
-                // aria-current without Row's `selected`, whose fill reads as a press.
-                aria-current={inUse(url) ? "true" : undefined}
-                onClick={() => use(url)}
-                testId="computer-row"
-              />
-              <IconAction Icon={XIcon} label={`Forget ${name}`} className="mr-2.5 self-center" onClick={() => setForgetting(url)} data-testid="forget-computer-button" />
-            </div>
+            // The row switches; the button at its end forgets.
+            <Row
+              key={url}
+              data-testid="computer-row"
+              leading={<MonitorIcon />}
+              title={name}
+              subtitle={host}
+              trailing={inUse(url) ? <CheckIcon aria-label="In use" className="size-5 text-foreground" /> : undefined}
+              // aria-current without Row's `selected`, whose fill reads as a press.
+              aria-current={inUse(url) ? "true" : undefined}
+              onClick={() => use(url)}
+              actions={<IconAction Icon={XIcon} label={`Forget ${name}`} className="-mr-1.5" onClick={() => setForgetting(url)} data-testid="forget-computer-button" />}
+            />
           );
         })}
         <Row
           leading={<PlusIcon />}
           title={list.length ? "Add a computer" : "Connect your computer"}
+          chevron
           onClick={local.connect}
           testId="add-computer"
         />
@@ -321,13 +319,13 @@ export function PhoneAccessSettings({ local }: { local: LocalRuntime }): JSX.Ele
             title={row.label}
             testId={`access-${row.kind}`}
             trailing={local.access?.[row.kind] ? (
-              <CheckIcon className="size-4" aria-label="Allowed" />
-            ) : <span className="text-primary-text">Allow</span>}
+              <CheckIcon className="size-5 text-foreground" aria-label="Allowed" />
+            ) : <span className="flex h-8 items-center rounded-full bg-foreground/10 px-3.5 text-ui font-medium text-foreground">Allow</span>}
             onClick={!local.access?.[row.kind] ? () => bridge.grant(row.kind) : undefined}
           />
         ))}
         {!local.access?.accessibility ? (
-          <Row leading={<SettingsIcon />} title="App settings" onClick={() => bridge.openAppSettings()} />
+          <Row leading={<SettingsIcon />} title="App settings" chevron onClick={() => bridge.openAppSettings()} />
         ) : null}
       </RowGroup>
     </div>
@@ -338,7 +336,7 @@ function StatusLine({ tone, children }: { tone: Tone; children: ReactNode }): JS
   return (
     <p
       className={cn(
-        "flex items-start gap-2 text-meta",
+        "flex items-start gap-2 px-4 text-note",
         tone === "error" ? "text-danger" : "text-muted-foreground",
       )}
       aria-live="polite"

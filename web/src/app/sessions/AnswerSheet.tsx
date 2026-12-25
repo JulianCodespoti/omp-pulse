@@ -80,7 +80,7 @@ export function AnswerSheet({ session, open, onOpenChange, onSent, onOpenSession
     const retired = new Set<string>();
     for (const [key, entry] of retained.current) {
       if (entry.path === session.path &&
-          (!pending || entry.askId !== askId || entry.index < index)) retired.add(key);
+        (!pending || entry.askId !== askId || entry.index < index)) retired.add(key);
     }
     if (!retired.size) return;
     for (const key of retired) { retained.current.delete(key); inFlight.current.delete(key); }
@@ -148,8 +148,8 @@ export function AnswerSheet({ session, open, onOpenChange, onSent, onOpenSession
   const sendTerminalResponse = useCallback(async (key: string) => {
     const entry = terminalRetained.current.get(key);
     if (!open || !session || askId || !entry || entry.epoch !== ownerEpoch.current || entry.path !== session.path ||
-        (entry.phase !== "draft" && entry.phase !== "rejected") ||
-        !entry.text.trim() || readPairingToken() !== credential) return;
+      (entry.phase !== "draft" && entry.phase !== "rejected") ||
+      !entry.text.trim() || readPairingToken() !== credential) return;
     rememberTerminal(key, { ...entry, phase: "sending", reason: undefined });
     try {
       await answerPane(entry.path, entry.text.trim(), { terminalOnly: true });
@@ -187,17 +187,17 @@ export function AnswerSheet({ session, open, onOpenChange, onSent, onOpenSession
   const recommended = typeof pending?.recommended === "number" ? pending.recommended : null;
   const status = capacityBlocked ? "64 answers are already waiting. Finish one first."
     : attempt?.phase === "sending" ? "Sending…"
-    : attempt?.phase === "held" ? "Kept until the other questions are answered."
-    : attempt?.phase === "handoff" ? "Sent. Waiting for the agent to take it."
-    : attempt?.phase === "uncertain" ? "It may have arrived. Look in the chat before sending it again."
-    : attempt?.reason;
+      : attempt?.phase === "held" ? "Kept until the other questions are answered."
+        : attempt?.phase === "handoff" ? "Sent. Waiting for the agent to take it."
+          : attempt?.phase === "uncertain" ? "It may have arrived. Look in the chat before sending it again."
+            : attempt?.reason;
 
   return (
     <BottomSheet open={open && !!session} onOpenChange={onOpenChange} title="Question" description={session ? sessionTitle(session) : undefined} testId="answer-sheet">
       <div className="space-y-4 pb-2">
         {status ? <Notice tone={attempt?.phase === "rejected" ? "danger" : "warning"} testId="answer-error"><span role="status">{status}</span>{attempt?.phase === "uncertain" && attempt.reason ? <p className="mt-1">{attempt.reason}</p> : null}</Notice> : null}
         {form ? <Notice tone="warning" testId="answer-form">This is a form. Answer it on the computer.</Notice> : null}
-        {total > 1 ? <p className="text-meta text-tertiary" data-testid="answer-progress">{busy && index + 1 < total ? `Waiting for question ${index + 2} of ${total}…` : `Question ${index + 1} of ${total}`}</p> : null}
+        {total > 1 ? <p className="text-note text-tertiary" data-testid="answer-progress">{busy && index + 1 < total ? `Waiting for question ${index + 2} of ${total}…` : `Question ${index + 1} of ${total}`}</p> : null}
         <p className="whitespace-pre-wrap text-body text-foreground break-words [overflow-wrap:anywhere]">{pending?.question?.trim() ? <LinkedText text={pending.question.trim()} /> : "Waiting for input"}</p>
         {askId && options.length > 0 ? (
           <div className={choiceList} role="group" aria-label="Answer options" data-testid="answer-options">
@@ -210,42 +210,44 @@ export function AnswerSheet({ session, open, onOpenChange, onSent, onOpenSession
                 onClick={() => void handleSend(option, idx)}
                 className={rowClass}
               >
-                <span className="w-5 shrink-0 text-center text-ui tabular-nums text-tertiary">{idx + 1}</span>
+                <span className="flex size-[22px] shrink-0 items-center justify-center rounded-full bg-foreground/10 text-meta tabular-nums text-muted-foreground">{idx + 1}</span>
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span data-testid="answer-option-label" className="break-words [overflow-wrap:anywhere]">{option}</span>
-                  {idx === recommended ? <span className="text-meta text-primary-text">Recommended</span> : null}
+                  {idx === recommended ? <span className="text-note text-primary-text">Recommended</span> : null}
                 </span>
               </button>
             ))}
           </div>
         ) : null}
         {askId && !form ? <form className="pt-1" onSubmit={(e) => { e.preventDefault(); void handleSend(text); }}>
-          <div className="flex items-center gap-3">
-            <Input className="flex-1 border-b-0" data-testid="answer-text-input" aria-label="Your answer" value={text} disabled={busy} onChange={(e) => { const value = e.currentTarget.value; if (retain()) setDrafts((all) => ({ ...all, [questionKey]: value })); }} placeholder={options.length > 0 ? "Something else" : "Your answer"} />
+          <div className="flex items-center gap-2">
+            <Input className="flex-1" data-testid="answer-text-input" aria-label="Your answer" value={text} disabled={busy} onChange={(e) => { const value = e.currentTarget.value; if (retain()) setDrafts((all) => ({ ...all, [questionKey]: value })); }} placeholder={options.length > 0 ? "Something else" : "Your answer"} />
             {text && !busy ? <IconAction Icon={XIcon} label="Clear your answer" data-testid="answer-text-clear" onClick={() => { if (retain()) setDrafts((all) => ({ ...all, [questionKey]: "" })); }} /> : null}
-            <Button aria-label={attempt?.phase === "sending" ? "Sending answer" : attempt?.phase === "rejected" ? "Retry answer" : "Send answer"} data-testid="answer-send-button" variant="primary" size="icon-sm" type="submit" disabled={busy || !text.trim()}><ArrowUpIcon /></Button>
+            <Button aria-label={attempt?.phase === "sending" ? "Sending answer" : attempt?.phase === "rejected" ? "Retry answer" : "Send answer"} data-testid="answer-send-button" variant="primary" size="icon" type="submit" disabled={busy || !text.trim()}><ArrowUpIcon /></Button>
           </div>
         </form> : null}
         {!askId && !form ? <div className="space-y-3" data-testid="answer-unidentified">
           {terminal && terminalKey ? <>
-            <p role="status" className="text-meta text-tertiary" data-testid="terminal-response-status">{terminalResponseStatus(terminal)}</p>
+            <p role="status" className="text-note text-tertiary" data-testid="terminal-response-status">{terminalResponseStatus(terminal)}</p>
             <form onSubmit={event => { event.preventDefault(); void sendTerminalResponse(terminalKey); }} className="flex items-center gap-2">
               <Input data-testid="terminal-response-input" aria-label="Terminal response" value={terminal.text} disabled={terminalBusy} onChange={event => {
                 const entry = terminalRetained.current.get(terminalKey);
                 if (entry && (entry.phase === "draft" || entry.phase === "rejected")) rememberTerminal(terminalKey, { ...entry, text: event.currentTarget.value });
               }} />
-              <Button data-testid="terminal-response-send" aria-label="Send terminal response" variant="primary" size="icon-sm" type="submit" disabled={terminalBusy || !terminal.text.trim()}><ArrowUpIcon /></Button>
+              <Button data-testid="terminal-response-send" aria-label="Send terminal response" variant="primary" size="icon" type="submit" disabled={terminalBusy || !terminal.text.trim()}><ArrowUpIcon /></Button>
             </form>
-            {terminal.phase === "handoff" || terminal.phase === "uncertain" ? <Button type="button" variant="ghost" data-testid="terminal-response-new" disabled={capacityBlocked} onClick={startTerminalResponse}>Write another</Button> : null}
-            <Button type="button" variant="ghost" data-testid="terminal-response-discard" disabled={terminal.phase === "sending"} onClick={() => discardTerminalResponse(terminalKey)}>Remove</Button>
-          </> : <Button type="button" variant="secondary" className="w-full" data-testid="terminal-response-start" disabled={capacityBlocked} onClick={startTerminalResponse}>Answer</Button>}
-          {terminalHistory.map(([key, entry]) => <div key={key} data-testid="terminal-response-saved" className="space-y-1 text-meta">
-            <p className="whitespace-pre-wrap break-words">{entry.text}</p>
-            <p className="text-tertiary">{terminalResponseStatus(entry)}</p>
-            <Button type="button" variant="ghost" disabled={entry.phase === "sending"} onClick={() => discardTerminalResponse(key)}>Remove</Button>
+            <div className="flex flex-wrap gap-3">
+              {terminal.phase === "handoff" || terminal.phase === "uncertain" ? <Button type="button" size="sm" data-testid="terminal-response-new" disabled={capacityBlocked} onClick={startTerminalResponse}>Write another</Button> : null}
+              <Button type="button" size="sm" data-testid="terminal-response-discard" disabled={terminal.phase === "sending"} onClick={() => discardTerminalResponse(terminalKey)}>Remove</Button>
+            </div>
+          </> : <Button type="button" variant="primary" size="lg" className="w-full" data-testid="terminal-response-start" disabled={capacityBlocked} onClick={startTerminalResponse}>Answer</Button>}
+          {terminalHistory.map(([key, entry]) => <div key={key} data-testid="terminal-response-saved" className="space-y-2 rounded-xl bg-card px-4 py-3">
+            <p className="whitespace-pre-wrap break-words text-row">{entry.text}</p>
+            <p className="text-note text-tertiary">{terminalResponseStatus(entry)}</p>
+            <Button type="button" size="sm" disabled={entry.phase === "sending"} onClick={() => discardTerminalResponse(key)}>Remove</Button>
           </div>)}
         </div> : null}
-        {onOpenSession ? <Button type="button" variant="ghost" className="w-full" data-testid="answer-open-session" onClick={onOpenSession}>Open chat</Button> : null}
+        {onOpenSession ? <Button type="button" variant="secondary" size="lg" className="w-full" data-testid="answer-open-session" onClick={onOpenSession}>Open chat</Button> : null}
       </div>
     </BottomSheet>
   );

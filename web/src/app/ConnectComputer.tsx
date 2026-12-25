@@ -2,11 +2,12 @@ import { useMachineSwitch } from "./use-machine-switch";
 import { useState } from "react";
 import type { JSX } from "react";
 import { createPortal } from "react-dom";
-import { CheckIcon, CopyIcon, QrCodeIcon } from "lucide-react";
+import { CheckIcon, CopyIcon, LinkIcon, QrCodeIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
+import { cn } from "@/lib/utils";
 
 import { connectLaptop } from "../platform/local-mode";
 import type { OmpLocalBridge } from "../platform/local-mode";
@@ -24,7 +25,7 @@ export function PairCommand(): JSX.Element {
       <p className="text-ui text-muted-foreground">On your computer, run</p>
       <button
         type="button"
-        className="press-bounce inline-flex min-h-11 items-center gap-3 rounded-full bg-surface-2 px-4 font-mono text-code text-foreground"
+        className="press-bounce inline-flex min-h-11 items-center gap-3 rounded-full bg-card px-4 font-mono text-code text-foreground"
         aria-label={`Copy ${PAIR_COMMAND}`}
         onClick={() => {
           void navigator.clipboard?.writeText(PAIR_COMMAND).then(() => setCopied(true), () => undefined);
@@ -90,7 +91,7 @@ export function ConnectComputer({ bridge }: { bridge: OmpLocalBridge }): JSX.Ele
   }
 
   return (
-    <div className="flex flex-col gap-6" data-testid="connect-computer">
+    <div className="flex flex-1 flex-col gap-6" data-testid="connect-computer">
       <PairCommand />
       {error ? <ErrorNotice message={error} /> : null}
       {typing ? (
@@ -118,29 +119,31 @@ export function ConnectComputer({ bridge }: { bridge: OmpLocalBridge }): JSX.Ele
             }}
             data-testid="connect-computer-link"
           />
-          <Button type="submit" variant="primary" className="w-full" disabled={busy || !text.trim()}>
+          <Button type="submit" variant="primary" size="lg" className="w-full" disabled={busy || !text.trim()}>
             {busy ? <Spinner data-icon="inline-start" /> : null}
             {busy ? "Connecting\u2026" : "Connect"}
           </Button>
         </form>
       ) : null}
       {canScanQr() ? (
-        <div className="flex flex-col gap-2">
+        <div className={cn("flex flex-col gap-3", !typing && "mt-auto")}>
           {typing ? null : (
-            <Button variant="primary" className="w-full" disabled={busy} onClick={() => setScanning(true)} data-testid="connect-computer-scan">
+            <Button variant="primary" size="lg" className="w-full" disabled={busy} onClick={() => setScanning(true)} data-testid="connect-computer-scan">
               {busy ? <Spinner data-icon="inline-start" /> : <QrCodeIcon data-icon="inline-start" />}
               {busy ? "Connecting\u2026" : "Scan code"}
             </Button>
           )}
           <Button
-            variant="ghost"
-            className="w-full text-muted-foreground"
+            variant={typing ? "ghost" : "secondary"}
+            size="lg"
+            className="w-full"
             disabled={busy}
             onClick={() => {
               setTyping((now) => !now);
               setError(null);
             }}
           >
+            {typing ? <QrCodeIcon data-icon="inline-start" /> : <LinkIcon data-icon="inline-start" />}
             {typing ? "Scan the code" : "Paste the link"}
           </Button>
         </div>

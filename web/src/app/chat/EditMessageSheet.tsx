@@ -101,10 +101,10 @@ export function EditMessageSheet({ open, onOpenChange, message, sessionPath, onB
           onCompositionEnd={() => { composing.current = false; }}
           onChange={e => { if (!pending.current) setText(e.target.value); }}
           placeholder="Message"
-          className="min-h-30 max-h-[32dvh] border-b-0 pt-0"
+          className="min-h-30 max-h-[32dvh]"
           autoFocus
         />
-        <p id="edit-message-help" className="text-meta text-tertiary">
+        <p id="edit-message-help" className="px-4 text-note text-tertiary">
           {imageCount > 0 ? `${imageCount} ${imageCount === 1 ? "photo" : "photos"} included. ` : ""}Opens as a new chat. This one keeps its later messages.
         </p>
       </div>

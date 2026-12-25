@@ -1,6 +1,6 @@
 "use client";
 
-import { Maximize2Icon, WrapTextIcon } from "lucide-react";
+import { Maximize2Icon, NotebookPenIcon, WrapTextIcon } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -215,7 +215,7 @@ function DiffLines({ lines, wrap, path }: { lines: readonly DiffLine[]; wrap: bo
                   data-old={line.anchor?.oldLine}
                   data-new={line.anchor?.newLine}
                   style={{ gridTemplateColumns: `repeat(2, ${digits}ch)` }}
-                  className="sticky left-0 z-[1] grid shrink-0 select-none gap-1.5 bg-surface-1 px-1.5 text-right text-[0.75rem] text-muted-foreground before:content-[attr(data-old)] after:content-[attr(data-new)]"
+                  className="sticky left-0 z-[1] grid shrink-0 select-none gap-1.5 bg-card px-1.5 text-right text-[0.75rem] text-muted-foreground before:content-[attr(data-old)] after:content-[attr(data-new)]"
                 />
               ) : null}
               <span aria-hidden className={cn("w-5 shrink-0 select-none text-center", line.kind === "add" ? "text-success" : line.kind === "del" ? "text-danger" : "text-tertiary")}>
@@ -274,6 +274,7 @@ export function DiffView({ patch, wrap = false, onAnnotate, path }: {
             onChange={(value) => setChoice({ patch, index: value })}
           />
           <Button type="button" size="sm" aria-label="Add note to the line" disabled={selection === "" || !selected} onClick={() => { if (selected) onAnnotate(selected); }}>
+            <NotebookPenIcon aria-hidden />
             Add note
           </Button>
         </div>
@@ -320,7 +321,7 @@ export function DiffPart({ text, path, added, removed, note }: {
   const totalRemoved = removed ?? counts.removed;
   return (
     <>
-      <div className="min-w-0 max-w-full overflow-hidden rounded-lg bg-surface-1" data-testid="diff-part">
+      <div className="min-w-0 max-w-full overflow-hidden rounded-lg bg-card" data-testid="diff-part">
         <div className="flex min-h-9 min-w-0 items-center gap-3 pl-3 pr-1.5 text-meta">
           <span className="min-w-0 flex-1 truncate text-foreground" title={path}>{path ?? "Changes"}</span>
           <ChangeCounts added={totalAdded} removed={totalRemoved} />

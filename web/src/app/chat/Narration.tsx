@@ -1,6 +1,7 @@
-import { CheckIcon, MinusIcon, TriangleAlertIcon, XIcon } from "lucide-react";
+import { CheckIcon, ChevronRightIcon, MinusIcon, TriangleAlertIcon, XIcon } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
   narrationProgress,
@@ -35,6 +36,12 @@ export function narrationVisible(narration: NarrationData): boolean {
 // ── Shared pieces ────────────────────────────────────────────────────────────
 
 const ROW = "mx-4 flex min-h-11 min-w-0 items-center gap-2 rounded-lg text-left text-meta text-muted-foreground outline-none active:bg-surface-1 focus-visible:ring-2 focus-visible:ring-ring";
+/** The same row among the cards of a sheet. */
+const CARD_ROW = "flex min-h-[52px] min-w-0 items-center gap-2 rounded-xl bg-card px-4 text-left text-ui outline-none active:bg-surface-3 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
+const CHEVRON = "size-3.5 shrink-0 text-tertiary";
+/** What asks for the reader stands on a card of its own above the rest of the brief. */
+const ALERT = "rounded-xl bg-card px-4 py-3.5";
+const ALERT_TITLE = "mb-1 flex items-center gap-2 text-ui font-medium text-muted-foreground";
 
 /** Stage progress as a row of short bars: done, the one in hand (breathing while live), still to do. */
 function Segments({ stages, live }: { stages: NarrationStage[]; live: boolean }) {
@@ -64,23 +71,9 @@ function NewDot({ label }: { label?: string }) {
 function Label({ children, action }: { children: ReactNode; action?: ReactNode }) {
   return (
     <div className="mb-2 flex min-h-6 items-center justify-between gap-3">
-      <h3 className="text-meta font-medium text-muted-foreground">{children}</h3>
+      <h3 className="text-ui font-medium text-muted-foreground">{children}</h3>
       {action}
     </div>
-  );
-}
-
-/** A small text button with a full-size touch area. */
-function TextAction({ children, onClick, testId }: { children: ReactNode; onClick: () => void; testId?: string }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      data-testid={testId}
-      className="min-h-11 min-w-11 shrink-0 rounded text-meta font-medium text-muted-foreground outline-none active:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-    >
-      {children}
-    </button>
   );
 }
 
@@ -104,16 +97,17 @@ function TimelineSheet({ narration, open, onOpenChange }: { narration: Narration
   );
 }
 
-function TimelineRow({ narration }: { narration: NarrationData }) {
+function TimelineRow({ narration, card }: { narration: NarrationData; card: boolean }) {
   const [open, setOpen] = useState(false);
   const latest = narration.entries.at(-1);
   if (!latest) return null;
   const warn = latest.state === "waiting" || latest.state === "stuck";
   return (
     <>
-      <button type="button" onClick={() => setOpen(true)} aria-haspopup="dialog" aria-label={`${latest.now}. Open the summary`} className={ROW} data-testid="narration-card" data-state={latest.state}>
+      <button type="button" onClick={() => setOpen(true)} aria-haspopup="dialog" aria-label={`${latest.now}. Open the summary`} className={card ? CARD_ROW : ROW} data-testid="narration-card" data-state={latest.state}>
         {warn ? <NewDot /> : null}
         <span className="min-w-0 truncate">{latest.now}</span>
+        <ChevronRightIcon aria-hidden className={cn(CHEVRON, card && "ml-auto")} />
       </button>
       <TimelineSheet narration={narration} open={open} onOpenChange={setOpen} />
     </>
@@ -179,14 +173,14 @@ function BriefSheet({ narration, b, seenAt, open, onOpenChange }: { narration: N
     <BottomSheet open={open} onOpenChange={onOpenChange} title="What’s going on" description={description} testId="narration-sheet">
       <div className="space-y-8 pb-4 pt-1">
         {b.needsYou ? (
-          <div role="note" data-testid="narration-needs-you">
-            <p className="mb-2 flex items-center gap-2 text-meta font-medium text-muted-foreground"><NewDot />Needs you</p>
+          <div role="note" className={ALERT} data-testid="narration-needs-you">
+            <p className={ALERT_TITLE}><NewDot />Needs you</p>
             <p className="text-ui leading-6 text-foreground">{b.needsYou}</p>
           </div>
         ) : null}
         {b.drift ? (
-          <div role="note" data-testid="narration-drift">
-            <p className="mb-2 flex items-center gap-2 text-meta font-medium text-muted-foreground"><NewDot />Off course?</p>
+          <div role="note" className={ALERT} data-testid="narration-drift">
+            <p className={ALERT_TITLE}><NewDot />Off course?</p>
             <p className="text-ui leading-6 text-foreground">{b.drift}</p>
           </div>
         ) : null}
@@ -216,7 +210,7 @@ function BriefSheet({ narration, b, seenAt, open, onOpenChange }: { narration: N
 
         {b.approach ? (
           <section>
-            <Label action={<TextAction testId="narration-redirect" onClick={() => steer(`Change of approach. Rather than: ${b.approach}\nInstead, `)}>Redirect</TextAction>}>Approach</Label>
+            <Label action={<Button type="button" size="sm" data-testid="narration-redirect" onClick={() => steer(`Change of approach. Rather than: ${b.approach}\nInstead, `)}>Redirect</Button>}>Approach</Label>
             <p className="text-ui leading-6 text-muted-foreground">{b.approach}</p>
           </section>
         ) : null}
@@ -234,7 +228,7 @@ function BriefSheet({ narration, b, seenAt, open, onOpenChange }: { narration: N
                     </p>
                     {d.over ? <p className="text-meta leading-5 text-tertiary">instead of {lower(d.over)}</p> : null}
                   </div>
-                  <span className="pt-0.5"><TextAction testId="narration-change" onClick={() => steer(`About your decision: "${d.chose}". Instead, `)}>Change</TextAction></span>
+                  <Button type="button" size="sm" data-testid="narration-change" onClick={() => steer(`About your decision: "${d.chose}". Instead, `)}>Change</Button>
                 </li>
               ))}
             </ul>
@@ -264,7 +258,7 @@ function BriefSheet({ narration, b, seenAt, open, onOpenChange }: { narration: N
   );
 }
 
-function BriefRow({ narration, b }: { narration: NarrationData; b: NarrationBrief }) {
+function BriefRow({ narration, b, card }: { narration: NarrationData; b: NarrationBrief; card: boolean }) {
   const [open, setOpen] = useState(false);
   const key = narration.session ?? narration.project;
   const [seenAt, setSeenAt] = useState(() => readSeen(key));
@@ -301,7 +295,7 @@ function BriefRow({ narration, b }: { narration: NarrationData; b: NarrationBrie
         onClick={() => onOpenChange(true)}
         aria-haspopup="dialog"
         aria-label={`${spoken}. Open what’s going on`}
-        className={ROW}
+        className={card ? CARD_ROW : ROW}
         data-testid="narration-card"
         data-state={needs ? "waiting" : b.state}
       >
@@ -309,6 +303,7 @@ function BriefRow({ narration, b }: { narration: NarrationData; b: NarrationBrie
         {lead ? <span className="shrink-0 font-medium text-foreground">{lead}</span> : null}
         <span className="min-w-0 truncate">{text}</span>
         {unseen && !needs ? <span data-testid="narration-new" className="flex"><NewDot /></span> : null}
+        <ChevronRightIcon aria-hidden className={cn(CHEVRON, card && "ml-auto")} />
       </button>
       <BriefSheet narration={narration} b={b} seenAt={sheetSeenAt} open={open} onOpenChange={onOpenChange} />
     </>
@@ -322,7 +317,7 @@ function BriefRow({ narration, b }: { narration: NarrationData; b: NarrationBrie
  * reader, checks run) with one-tap steering. It replaces the raw extension
  * widget row, and stays away once a run has finished cleanly.
  */
-export function NarrationCard({ narration }: { narration: NarrationData }) {
+export function NarrationCard({ narration, card = false }: { narration: NarrationData; card?: boolean }) {
   if (!narrationVisible(narration)) return null;
-  return narration.brief ? <BriefRow narration={narration} b={narration.brief} /> : <TimelineRow narration={narration} />;
+  return narration.brief ? <BriefRow narration={narration} b={narration.brief} card={card} /> : <TimelineRow narration={narration} card={card} />;
 }

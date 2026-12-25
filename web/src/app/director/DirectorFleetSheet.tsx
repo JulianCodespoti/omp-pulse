@@ -73,7 +73,7 @@ export function DirectorFleetSheet({
       testId="director-fleet-sheet"
       headerActions={<IconAction Icon={RefreshCwIcon} label="Refresh" className={cn("mr-1.5", loading && "[&_svg]:animate-spin")} disabled={loading} onClick={() => void load()} />}
     >
-      <div className="flex flex-col gap-4 pb-4">
+      <div className="flex flex-col gap-6 pb-4">
         {loading && chats.length === 0 ? (
           <div className="flex justify-center py-8 text-tertiary">
             <Spinner size={20} label="Loading chats" />
@@ -84,16 +84,16 @@ export function DirectorFleetSheet({
           <EmptyState icon={<MessageSquareIcon />} title="No chats yet" />
         ) : (
           sections.map((section) => (
-            <section key={section.key} aria-label={section.label} className="flex flex-col gap-1.5">
-              <h3 className="px-1 text-meta text-tertiary">
+            <section key={section.key} aria-label={section.label}>
+              <h3 className="px-4 pb-2 text-ui font-medium text-muted-foreground">
                 {section.label}
               </h3>
-              <div className="divide-y divide-hairline">
+              <div className="divide-y divide-hairline rounded-xl bg-card px-4">
                 {section.items.map((chat) => (
                   <div
                     key={chat.path}
                     data-testid="director-fleet-row"
-                    className="flex min-w-0 items-center gap-3 px-1 py-3"
+                    className="flex min-w-0 items-center gap-3 py-2.5"
                   >
                     {chat.awaiting || chat.running ? (
                       <StatusDot
@@ -105,17 +105,17 @@ export function DirectorFleetSheet({
                     )}
                     <button
                       type="button"
-                      className="flex min-w-0 flex-1 flex-col text-left outline-none"
+                      className="-my-1.5 flex min-h-11 min-w-0 flex-1 flex-col justify-center text-left outline-none"
                       onClick={() => {
                         haptic("light");
                         onOpenChange(false);
                         director?.openChat(chat.path);
                       }}
                     >
-                      <span className="truncate text-ui text-foreground">
+                      <span className="truncate text-row text-foreground">
                         {chat.title}
                       </span>
-                      <span className="truncate text-meta text-tertiary">
+                      <span className="truncate text-note text-tertiary">
                         {[
                           chat.project,
                           chat.activeAt ? relativeTime(chat.activeAt) : "",

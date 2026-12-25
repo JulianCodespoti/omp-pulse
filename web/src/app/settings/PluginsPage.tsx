@@ -90,6 +90,7 @@ export function PluginsPage({ api, cwd, canManage }: OmpSettingsPageProps) {
                 <div key={plugin.name} data-testid={`omp-plugin-${plugin.name}`}>
                   {canManage ? (
                     <SwitchRow
+                      leading={<PuzzleIcon />}
                       title={<>{plugin.name}{plugin.version ? <span className="ml-1.5 text-meta text-tertiary">{plugin.version}</span> : null}</>}
                       subtitle={plugin.description}
                       checked={plugin.enabled}
@@ -99,6 +100,7 @@ export function PluginsPage({ api, cwd, canManage }: OmpSettingsPageProps) {
                     />
                   ) : (
                     <Row
+                      leading={<PuzzleIcon />}
                       title={<>{plugin.name}{plugin.version ? <span className="ml-1.5 text-meta text-tertiary">{plugin.version}</span> : null}</>}
                       subtitle={plugin.description}
                       trailing={plugin.enabled ? "On" : "Off"}
@@ -108,7 +110,7 @@ export function PluginsPage({ api, cwd, canManage }: OmpSettingsPageProps) {
                     canManage && scope === "user" ? (
                       <SwitchRow
                         key={feature.name}
-                        className="pl-8"
+                        className="pl-[52px]"
                         title={<span className="text-muted-foreground">{feature.name}</span>}
                         checked={feature.enabled}
                         disabled={pending !== null}
@@ -118,7 +120,7 @@ export function PluginsPage({ api, cwd, canManage }: OmpSettingsPageProps) {
                     ) : (
                       <Row
                         key={feature.name}
-                        className="pl-8"
+                        className="pl-[52px]"
                         title={<span className="text-muted-foreground">{feature.name}</span>}
                         trailing={feature.enabled ? "On" : "Off"}
                       />

@@ -20,6 +20,7 @@ import { peekResource, resourceKeys, seedResource } from "@/runtime/resource-cac
 import { DaemonApi } from "@/runtime/rpc-client";
 
 import { FileViewer } from "./FileViewer";
+import { fileIcon } from "./file-icon";
 import { formatBytes } from "./format";
 
 function basename(p: string): string {
@@ -208,10 +209,13 @@ export function FilesTab({ sessionPath, active, focused }: { sessionPath: string
         <p role="status" className="sr-only">
           {results.entries.length}{results.truncated ? "+" : ""} {results.entries.length === 1 ? "result" : "results"}
         </p>
-        {results.entries.length ? <RowGroup>{results.entries.map(file => (
-          <Row key={file.path} leading={<FileIcon />} title={file.name}
-            subtitle={parentOf(file.path) || undefined} onClick={() => { setViewerPath(file.path); setViewerOpen(true); }} />
-        ))}</RowGroup> : <EmptyState title="No results" icon={<FileIcon />} />}
+        {results.entries.length ? <RowGroup plain>{results.entries.map((file) => {
+          const Icon = fileIcon(file.name);
+          return (
+            <Row key={file.path} leading={<Icon />} title={file.name}
+              subtitle={parentOf(file.path) || undefined} onClick={() => { setViewerPath(file.path); setViewerOpen(true); }} />
+          );
+        })}</RowGroup> : <EmptyState title="No results" icon={<FileIcon />} />}
       </div>
     );
   } else if (listLoading) {
@@ -249,7 +253,7 @@ export function FilesTab({ sessionPath, active, focused }: { sessionPath: string
             Couldn’t refresh
           </Notice>
         ) : null}
-        <RowGroup>
+        <RowGroup plain>
           {[...entries]
             .sort((a, b) => {
               if (a.type !== b.type) return a.type === "dir" ? -1 : 1;
@@ -261,16 +265,21 @@ export function FilesTab({ sessionPath, active, focused }: { sessionPath: string
               const ago = e.mtime ? relativeTime(e.mtime) : "";
               const age = ago && ago !== "now" ? `${ago} ago` : ago;
               const size = !isDir ? formatBytes(e.size) : "";
+              const Icon = isDir ? FolderIcon : fileIcon(e.name);
               return (
                 <Row
                   key={e.path}
-                  leading={isDir ? <FolderIcon /> : <FileIcon />}
+                  leading={<Icon />}
                   title={<span className="block min-w-0 truncate">{e.name}</span>}
                   trailing={
                     size || age ? (
-                      <span className="shrink-0 text-meta">{size || age}</span>
+                      <span className="flex shrink-0 flex-col items-end text-meta">
+                        {size ? <span>{size}</span> : null}
+                        {age ? <span>{age}</span> : null}
+                      </span>
                     ) : undefined
                   }
+                  chevron={isDir}
                   onClick={() => {
                     if (isDir) {
                       void navigate(e.path);
@@ -289,17 +298,19 @@ export function FilesTab({ sessionPath, active, focused }: { sessionPath: string
 
   return (
     <div data-testid="files-tab" className="flex min-h-0 flex-1 flex-col">
-      <nav aria-label="File location" className="flex shrink-0 items-center gap-2 px-4 pt-3 text-meta">
+      <nav aria-label="File location" className="flex shrink-0 items-center gap-3 px-4 pt-3 text-note">
         {canGoUp ? (
-          <IconAction Icon={ArrowLeftIcon} label="Parent folder" className="-ml-1.5" onClick={goUp} />
+          <IconAction Icon={ArrowLeftIcon} label="Parent folder" className="bg-card text-foreground" onClick={goUp} />
         ) : null}
         <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1">
           {crumbs.map((c, i) => (
             <span key={`${c.rel}-${i}`} className="inline-flex min-w-0 max-w-full items-center gap-1">
               {i > 0 ? <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-tertiary" /> : null}
+              {/* Pills that wrap, not `Chip`s, which cut a long name short: this is the one place it is written out. */}
               {i === crumbs.length - 1 ? (
-                <span aria-current="location" title={c.name} className="min-w-0 max-w-full py-1 text-foreground [overflow-wrap:anywhere]">
-                  {c.name}
+                <span aria-current="location" title={c.name} className="flex min-w-0 max-w-full items-center gap-1.5 rounded-lg bg-card px-3 py-1.5 text-foreground [overflow-wrap:anywhere]">
+                  <FolderIcon aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />
+                  <span className="min-w-0">{c.name}</span>
                 </span>
               ) : (
                 <button
@@ -308,7 +319,7 @@ export function FilesTab({ sessionPath, active, focused }: { sessionPath: string
                   title={c.name}
                   className="press-bounce inline-flex min-h-11 max-w-full items-center text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
                 >
-                  <span className="min-w-0 break-words py-1 text-tertiary">{c.name}</span>
+                  <span className="min-w-0 break-words rounded-lg bg-card px-3 py-1.5 text-tertiary">{c.name}</span>
                 </button>
               )}
             </span>

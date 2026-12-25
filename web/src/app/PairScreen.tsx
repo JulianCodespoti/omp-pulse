@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type JSX, type ReactNode } from "react";
-import { ArrowLeftIcon, QrCodeIcon, RotateCwIcon } from "lucide-react";
+import { ArrowLeftIcon, CircleHelpIcon, KeyboardIcon, QrCodeIcon, RotateCwIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -203,8 +203,8 @@ export function PairScreen({
       <PairColumn testId="pair-screen">
         <header className="flex flex-col gap-6 motion-safe:animate-fade-up">
           <div className="flex items-center justify-between gap-2 -mb-4">
-            <Button variant="ghost" size="icon" aria-label="Back" data-testid="pair-back" className="-ml-3" onClick={() => leaveComputer(native)}>
-              <ArrowLeftIcon className="size-5" />
+            <Button variant="ghost" size="icon" aria-label="Back" data-testid="pair-back" className="bg-card" onClick={() => leaveComputer(native)}>
+              <ArrowLeftIcon className="size-5" strokeWidth={1.75} />
             </Button>
             <RunOnSwitcher />
           </div>
@@ -225,8 +225,8 @@ export function PairScreen({
           // The way back out (and direct switch to other paired machines):
           // an unpaired or failed computer must never be a dead end.
           <div className="flex items-center justify-between gap-2 -mb-4">
-            <Button variant="ghost" size="icon" aria-label="Back" data-testid="pair-back" className="-ml-3" onClick={() => leaveComputer(native)}>
-              <ArrowLeftIcon className="size-5" />
+            <Button variant="ghost" size="icon" aria-label="Back" data-testid="pair-back" className="bg-card" onClick={() => leaveComputer(native)}>
+              <ArrowLeftIcon className="size-5" strokeWidth={1.75} />
             </Button>
             <RunOnSwitcher />
           </div>
@@ -236,14 +236,14 @@ export function PairScreen({
           <h1 className="text-large-title font-semibold text-balance">{homeScreenFirst ? "Add Pulse to your Home Screen" : "Connect your computer"}</h1>
         )}
         {homeScreenFirst ? (
-          <section data-testid="pair-home-screen" className="flex flex-col gap-3">
-            <ol className="flex list-decimal flex-col gap-1 pl-5 text-body">
+          <section data-testid="pair-home-screen" className="flex flex-col gap-2">
+            <ol className="flex list-decimal flex-col gap-2 rounded-xl bg-card py-4 pl-9 pr-4 text-row">
               <li>Tap Share, then Add to Home Screen</li>
               <li>Open Pulse there</li>
               <li>Scan the code</li>
             </ol>
             {/* A code works once: spent in this tab, it is gone and alerts still cannot arrive. */}
-            <p className="text-meta text-tertiary">Notifications only work from the Home Screen.</p>
+            <p className="px-4 text-note text-tertiary">Notifications only work from the Home Screen.</p>
           </section>
         ) : confirmLink && !repair ? (
           <p className="text-body text-muted-foreground">Does this match the code on your computer?</p>
@@ -254,12 +254,13 @@ export function PairScreen({
       {mode === "start" ? (
         <div className={cn("flex flex-col gap-3", !repair && "mt-auto")}>
           {scannable ? (
-            <Button variant="primary" className="w-full" onClick={() => setMode("scan")}>
+            <Button variant="primary" size="lg" className="w-full" onClick={() => setMode("scan")}>
               <QrCodeIcon data-icon="inline-start" />
               Scan code
             </Button>
           ) : null}
-          <Button variant={scannable ? "secondary" : "primary"} className="w-full" onClick={() => setMode("enter")}>
+          <Button variant={scannable ? "secondary" : "primary"} size="lg" className="w-full" onClick={() => setMode("enter")}>
+            <KeyboardIcon data-icon="inline-start" />
             Enter code
           </Button>
         </div>
@@ -271,8 +272,8 @@ export function PairScreen({
             void connect(code);
           }}
         >
-          <div className="flex flex-col gap-1">
-            <Label htmlFor="pairing-code" className="text-meta font-normal text-tertiary">
+          <div className="flex flex-col gap-2">
+            <Label htmlFor="pairing-code" className="px-4 text-ui font-medium text-muted-foreground">
               Code
             </Label>
             <Input
@@ -297,12 +298,12 @@ export function PairScreen({
               <div id="pairing-code-error">
                 <ErrorNotice message={error}
                   onRetry={preservationFailed ? () => void connect(code) : undefined}
-                  action={!unacknowledged && !preservationFailed ? { label: "Help", onClick: () => setPairingHelp(true) } : undefined} />
+                  action={!unacknowledged && !preservationFailed ? { label: "Help", icon: CircleHelpIcon, onClick: () => setPairingHelp(true) } : undefined} />
               </div>
             ) : null}
           </div>
-          <div className="flex flex-col gap-1">
-            <Label htmlFor="device-name" className="text-meta font-normal text-tertiary">
+          <div className="flex flex-col gap-2">
+            <Label htmlFor="device-name" className="px-4 text-ui font-medium text-muted-foreground">
               This device
             </Label>
             <Input
@@ -319,6 +320,7 @@ export function PairScreen({
             <Button
               // Connecting this tab spends the code where alerts cannot work.
               variant={homeScreenFirst ? "secondary" : "primary"}
+              size="lg"
               className="w-full"
               type="submit"
               disabled={busy || (!unacknowledged && (!code.trim() || !name.trim()))}
@@ -331,7 +333,8 @@ export function PairScreen({
               {busy ? (unacknowledged ? "Finishing\u2026" : repair ? "Repairing\u2026" : "Connecting\u2026") : unacknowledged ? "Try again" : repair ? "Repair pairing" : homeScreenFirst ? "Connect without notifications" : "Connect"}
             </Button>
             {scannable ? (
-              <Button variant="ghost" className="w-full" disabled={busy || Boolean(unacknowledged)} onClick={() => setMode("scan")}>
+              <Button variant="ghost" size="lg" className="w-full" disabled={busy || Boolean(unacknowledged)} onClick={() => setMode("scan")}>
+                <QrCodeIcon data-icon="inline-start" />
                 Scan the code
               </Button>
             ) : null}
@@ -341,7 +344,7 @@ export function PairScreen({
       <BottomSheet open={pairingHelp} onOpenChange={setPairingHelp} title="New code">
         <div className="space-y-4 pb-2">
           <PairCommand />
-          <p className="text-meta text-tertiary">
+          <p className="text-note text-tertiary">
             A code works once, for five minutes.{repair ? "" : " A connected device can make one too: Settings › Computer › Pair another device."}
           </p>
         </div>

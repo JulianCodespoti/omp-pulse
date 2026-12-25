@@ -31,6 +31,7 @@ export function SkillPicker({ open, onOpenChange, commands, onPick, returnFocus,
             <Row
               key={skill.name}
               testId="skill-row"
+              leading={<BookOpenIcon aria-hidden />}
               title={skill.name}
               subtitle={skill.description}
               onClick={() => onPick(skill)}

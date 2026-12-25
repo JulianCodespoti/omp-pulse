@@ -34,8 +34,8 @@ export function PluginBody({ slot, pluginId, active }: { slot: "page" | "workspa
   if (haltedAfterCrash) return <PluginsHaltedNotice />;
   return (
     <RowGroup>
-      <RowSkeleton />
-      <RowSkeleton />
+      <RowSkeleton leading />
+      <RowSkeleton leading />
     </RowGroup>
   );
 }

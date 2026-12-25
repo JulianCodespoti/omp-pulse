@@ -27,7 +27,7 @@ export function Suggestion({ rule, onEdit }: { rule: DirectorRule; onEdit: () =>
         type="button"
         aria-expanded={whole}
         onClick={() => setWhole((is) => !is)}
-        className="flex w-full flex-col gap-1 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="-my-[3px] flex min-h-11 w-full flex-col justify-center gap-1 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <span className="break-words text-ui text-foreground">{rule.text}</span>
         {whole && rule.when ? <span className="break-words text-meta text-tertiary">{rule.when}</span> : null}

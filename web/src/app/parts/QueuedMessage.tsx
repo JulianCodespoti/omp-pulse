@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useContext, useEffect, useReducer, useRef, useState } from "react";
-import { CircleAlertIcon, ClockIcon, XIcon } from "lucide-react";
+import { CircleAlertIcon, ClockIcon, PencilIcon, RotateCwIcon, SearchIcon, Trash2Icon, XIcon } from "lucide-react";
 
+import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { showErrorToast, showToast } from "@/app/Notices";
 import { useLinkIndicator } from "@/app/link-hooks";
@@ -29,8 +30,8 @@ const SLOW_SAVED_MS = 6_000;
 /** How long a discard can be undone before the local copy is really removed. */
 export const UNDO_MS = 5_000;
 
-const textButton =
-  "inline-flex min-h-11 max-w-full items-center whitespace-normal break-words rounded-lg px-2 py-2 text-left font-medium text-primary-text outline-none active:bg-surface-3 focus-visible:ring-2 focus-visible:ring-ring [overflow-wrap:anywhere]";
+/** 32px to look at in the 44px the row has always had: the transcript below must not move. */
+const pill = "my-1.5";
 
 /** The link states in which no send can reach the computer. */
 export function useSendLinkDown(): boolean {
@@ -271,26 +272,30 @@ export function QueuedMessage({
                   : "Not sent"}
       </span>
       {entry.state === "failed" ? (
-        <button type="button" className={textButton} aria-label="Edit" onClick={() => void onEdit()}>
+        <Button type="button" size="sm" className={pill} aria-label="Edit" onClick={() => void onEdit()}>
+          <PencilIcon aria-hidden strokeWidth={1.75} />
           Edit
-        </button>
+        </Button>
       ) : null}
       {retryable ? (
         // An uncertain send asks the computer whether it arrived and resends
         // nothing; only a saved one sends again. The label says which.
-        <button type="button" className={textButton} aria-label={entry.state === "uncertain" ? "Check" : "Try again"} onClick={onRetry}>
+        <Button type="button" size="sm" className={pill} aria-label={entry.state === "uncertain" ? "Check" : "Try again"} onClick={onRetry}>
+          {entry.state === "uncertain" ? <SearchIcon aria-hidden strokeWidth={1.75} /> : <RotateCwIcon aria-hidden strokeWidth={1.75} />}
           {entry.state === "uncertain" ? "Check" : "Try again"}
-        </button>
+        </Button>
       ) : null}
       {recovery ? (
-        <button type="button" className={textButton} aria-label={recovery.label} onClick={recovery.onClick}>
+        <Button type="button" size="sm" className={pill} aria-label={recovery.label} onClick={recovery.onClick}>
+          {recovery.icon ? <recovery.icon aria-hidden strokeWidth={1.75} /> : null}
           {recovery.label}
-        </button>
+        </Button>
       ) : null}
       {entry.state === "failed" ? (
-        <button type="button" className={textButton} aria-label="Discard" onClick={onDiscard}>
+        <Button type="button" size="sm" className={pill} aria-label="Discard" onClick={onDiscard}>
+          <Trash2Icon aria-hidden strokeWidth={1.75} />
           Discard
-        </button>
+        </Button>
       ) : entry.state !== "dispatching" && !busy ? (
         <IconAction Icon={XIcon} label="Remove" className="-my-1 ml-auto" onClick={() => entry.state === "uncertain" ? setDiscard({ cancel: onCancel }) : onCancel()} />
       ) : null}

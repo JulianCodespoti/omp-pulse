@@ -14,7 +14,7 @@ export function WordView({ document }: { document: WordDocument }) {
     <div className="space-y-3 text-body [overflow-wrap:anywhere] select-text" data-testid="file-word">
       <PassageComments><div className="space-y-3"><Blocks blocks={document.blocks} document={document} /></div></PassageComments>
       {document.blocks.length === 0 ? <p className="py-6 text-center text-ui text-muted-foreground">This document is empty.</p> : null}
-      {document.cut ? <p className="text-meta text-muted-foreground">The document goes on. Open it in another app to read the rest.</p> : null}
+      {document.cut ? <p className="text-note text-tertiary">The document goes on. Open it in another app to read the rest.</p> : null}
     </div>
   );
 }
@@ -23,7 +23,7 @@ function Blocks({ blocks, document }: { blocks: readonly DocBlock[]; document: W
   return blocks.map((block, index) => (block.kind === "paragraph"
     ? <Paragraph key={index} block={block} document={document} />
     : (
-      <div key={index} className="overflow-x-auto [overscroll-behavior-x:contain]" data-swipe-ignore>
+      <div key={index} className="overflow-x-auto rounded-xl bg-card [overscroll-behavior-x:contain]" data-swipe-ignore>
         <table className="w-full border-collapse text-ui">
           <tbody>
             {block.rows.map((row, at) => (
@@ -32,7 +32,7 @@ function Blocks({ blocks, document }: { blocks: readonly DocBlock[]; document: W
                   const Cell = row.header ? "th" : "td";
                   return (
                     <Cell key={column} colSpan={cell.colSpan} rowSpan={cell.rowSpan}
-                      className={cn("min-w-20 space-y-1 border-r border-hairline px-3 py-2 text-start align-top last:border-r-0", row.header && "bg-surface-2 font-medium")}>
+                      className={cn("min-w-20 space-y-1 border-r border-hairline px-4 py-2.5 text-start align-top last:border-r-0", row.header && "bg-surface-3 font-medium")}>
                       <Blocks blocks={cell.blocks} document={document} />
                     </Cell>
                   );

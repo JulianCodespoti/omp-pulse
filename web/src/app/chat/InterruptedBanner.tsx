@@ -1,6 +1,7 @@
-import { XIcon } from "lucide-react";
+import { CirclePauseIcon, PlayIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 
+import { Button } from "@/components/ui/button";
 import type { OmpInterruption } from "@/domain/protocol";
 import { interruptionText } from "@/app/session-format";
 import { IconAction } from "@/app/ui/IconAction";
@@ -9,8 +10,8 @@ import { IconAction } from "@/app/ui/IconAction";
  * A turn the app (or the agent) was cut off in the middle of. Says so once,
  * calmly, above the composer, and offers to pick it up. Continue sends the
  * word "Continue" only when tapped; nothing is ever resent on its own.
- * Dismiss forgets the notice for this turn. Same calm row as ErrorNotice:
- * no card, Continue as a trailing text button on the 16dp gutter.
+ * Dismiss forgets the notice for this turn. A calm row like the others above
+ * the composer: no card, Continue as a pill at its end.
  */
 export function InterruptedBanner({
   interruption,
@@ -38,19 +39,15 @@ export function InterruptedBanner({
     <div
       data-testid="interrupted-banner"
       role="status"
-      className="mb-1 flex items-center gap-1 pl-4 pr-2"
+      className="mb-1 flex min-h-11 items-center gap-2 px-4"
     >
+      <CirclePauseIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.75} />
       <p className="min-w-0 flex-1 py-2.5 text-meta text-muted-foreground">{interruptionText(interruption)}</p>
       {canSend ? (
-        <button
-          type="button"
-          data-testid="interrupted-continue"
-          disabled={busy}
-          onClick={() => void run(onContinue)}
-          className="pressable min-h-11 shrink-0 rounded-full px-3 text-meta font-medium text-primary-text hover:bg-surface-2 active:bg-surface-3 disabled:opacity-50"
-        >
+        <Button type="button" size="sm" data-testid="interrupted-continue" disabled={busy} onClick={() => void run(onContinue)}>
+          <PlayIcon aria-hidden strokeWidth={1.75} />
           Continue
-        </button>
+        </Button>
       ) : null}
       <IconAction Icon={XIcon} label="Dismiss" data-testid="interrupted-dismiss" disabled={busy} onClick={() => void run(onDismiss)} />
     </div>

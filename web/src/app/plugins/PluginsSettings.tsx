@@ -1,15 +1,15 @@
-import { PuzzleIcon } from "lucide-react";
+import { ArrowUpRightIcon, ListFilterIcon, PowerIcon, PowerOffIcon, PuzzleIcon, TextCursorInputIcon, ToggleRightIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { JSX, ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { cn } from "@/lib/utils";
 
 import { argvLine, type PluginInfo, type PluginOptionInfo } from "../../domain/plugins";
 import { pluginHost } from "../../runtime/plugin-host";
 import { showErrorToast } from "../Notices";
 import { openPluginPage } from "../nav/panels";
+import { Chip, type ChipTone } from "../ui/Chip";
 import { EmptyState } from "../ui/EmptyState";
 import { ErrorNotice } from "../ui/ErrorNotice";
 import { Notice } from "../ui/Notice";
@@ -38,25 +38,25 @@ const PERMISSION_LABEL: Record<string, string> = {
   "session.rpc": "Read the whole chat and change it (settings, rewind, fork, compact)",
 };
 
-/** The plugin's state as its row says it; the dot is there only when it wants the reader. */
-function stateLabel(plugin: PluginInfo, stopped: boolean): { label: string; dot?: string } {
-  if (stopped) return { label: "Stopped", dot: "bg-warning" };
+/** The plugin's state as the chip beside its name says it; amber waits for the reader. */
+function stateChip(plugin: PluginInfo, stopped: boolean): { label: string; tone: ChipTone } {
+  if (stopped) return { label: "Stopped", tone: "warning" };
   switch (plugin.status) {
     case "enabled":
-      return { label: "On" };
+      return { label: "On", tone: "success" };
     case "disabled":
-      return { label: "Off" };
+      return { label: "Off", tone: "neutral" };
     case "needs_review":
-      return { label: plugin.changed ? "Changed" : "Review", dot: "bg-warning" };
+      return { label: plugin.changed ? "Changed" : "Review", tone: "warning" };
     case "invalid":
-      return { label: "Can\u2019t load", dot: "bg-danger" };
+      return { label: "Can\u2019t load", tone: "danger" };
   }
 }
 
 function Fact({ label, children, testId }: { label: string; children: ReactNode; testId?: string }): JSX.Element {
   return (
     <div data-testid={testId} className="flex min-w-0 flex-col gap-1">
-      <h3 className="text-meta font-medium text-muted-foreground">{label}</h3>
+      <h3 className="text-note font-medium text-muted-foreground">{label}</h3>
       <div className="flex min-w-0 flex-col gap-1 text-ui text-foreground">{children}</div>
     </div>
   );
@@ -117,10 +117,10 @@ export function PluginsSettings(): JSX.Element {
     body = catalogError ? (
       <ErrorNotice message={catalogError} onRetry={() => void pluginHost.refresh()} />
     ) : (
-      <RowGroup>
-        <RowSkeleton />
-        <RowSkeleton />
-      </RowGroup>
+      <>
+        <RowGroup><RowSkeleton leading /></RowGroup>
+        <RowGroup><RowSkeleton leading /></RowGroup>
+      </>
     );
   } else if (catalogError) {
     body = <ErrorNotice message={catalogError} onRetry={() => void pluginHost.refresh()} />;
@@ -137,44 +137,34 @@ export function PluginsSettings(): JSX.Element {
     body = (
       <>
         {haltedAfterCrash ? <PluginsHaltedNotice /> : null}
-        <RowGroup>
-          {catalog.map((plugin) => {
-            const busy = pending.has(plugin.id);
-            const failure = runtimes[plugin.id]?.state === "failed" ? runtimes[plugin.id]?.error : undefined;
-            const valid = plugin.status !== "invalid";
-            const stopped = failure !== undefined && plugin.status === "enabled";
-            const state = stateLabel(plugin, stopped);
-            // One that waits for a decision always shows what it may do and what it runs,
-            // so nobody turns on a command they were not shown.
-            const needsReview = plugin.status === "needs_review";
-            const open = valid && (needsReview || expanded.has(plugin.id));
-            const readsRows = plugin.slots.some((slot) => slot === "session.row" || slot === "session.menu");
-            const can = plugin.permissions.filter((permission) => permission !== "session.read");
-            return (
-              <div key={plugin.id} data-testid="plugin-row" data-plugin={plugin.id} data-status={plugin.status} data-changed={needsReview && plugin.changed ? "true" : undefined} className="flex min-w-0 flex-col">
+        {catalog.map((plugin) => {
+          const busy = pending.has(plugin.id);
+          const failure = runtimes[plugin.id]?.state === "failed" ? runtimes[plugin.id]?.error : undefined;
+          const valid = plugin.status !== "invalid";
+          const stopped = failure !== undefined && plugin.status === "enabled";
+          const state = stateChip(plugin, stopped);
+          // One that waits for a decision always shows what it may do and what it runs,
+          // so nobody turns on a command they were not shown.
+          const needsReview = plugin.status === "needs_review";
+          const open = valid && (needsReview || expanded.has(plugin.id));
+          const readsRows = plugin.slots.some((slot) => slot === "session.row" || slot === "session.menu");
+          const can = plugin.permissions.filter((permission) => permission !== "session.read");
+          return (
+            <div key={plugin.id} data-testid="plugin-row" data-plugin={plugin.id} data-status={plugin.status} data-changed={needsReview && plugin.changed ? "true" : undefined} className="flex min-w-0 flex-col gap-3">
+              <RowGroup>
                 <Row
-                  title={plugin.name}
-                  subtitle={valid ? undefined : (plugin.error ?? "Unknown error")}
-                  trailing={
-                    <span className="inline-flex shrink-0 items-center gap-2">
-                      {state.dot ? <span aria-hidden className={cn("size-1.5 rounded-full", state.dot)} /> : null}
-                      {state.label}
+                  leading={<PuzzleIcon className={plugin.status === "disabled" ? "text-tertiary" : undefined} />}
+                  title={
+                    <span className="inline-flex max-w-full items-center gap-2">
+                      <span className="truncate">{plugin.name}</span>
+                      <Chip tone={state.tone}>{state.label}</Chip>
                     </span>
                   }
+                  subtitle={valid ? undefined : (plugin.error ?? "Unknown error")}
                   {...(valid && !needsReview ? { expanded: open, onClick: () => toggleExpanded(plugin.id), testId: "plugin-details-toggle" } : {})}
                 />
-                {failure ? (
-                  <div className="px-4 pb-3">
-                    <Notice
-                      tone="warning"
-                      action={plugin.status === "enabled" ? { label: "Restart", onClick: () => pluginHost.restart(plugin.id) } : undefined}
-                    >
-                      {failure}
-                    </Notice>
-                  </div>
-                ) : null}
                 {open ? (
-                  <div className="flex min-w-0 flex-col gap-4 px-4 pb-4 pt-1">
+                  <div className="flex min-w-0 flex-col gap-4 px-4 pb-4 pt-3">
                     {plugin.description ? <p className="break-words text-ui text-muted-foreground">{plugin.description}</p> : null}
                     <Fact label="Shows">
                       <span>{plugin.slots.map((slot) => SLOT_LABEL[slot] ?? slot).join(", ")}</span>
@@ -212,49 +202,60 @@ export function PluginsSettings(): JSX.Element {
                       </Fact>
                     ) : null}
                     {plugin.warnings.length > 0 ? (
-                      <ul data-testid="plugin-review-warnings" className="flex flex-col gap-1 text-meta text-warning">
+                      <ul data-testid="plugin-review-warnings" className="flex flex-col gap-1 text-note text-warning">
                         {plugin.warnings.map((warning) => (
                           <li key={warning} className="break-words">{warning}</li>
                         ))}
                       </ul>
-                    ) : null}
-                    {plugin.options.length > 0 ? (
-                      <RowGroup aria-label={`${plugin.name} options`}>
-                        {plugin.options.map((option) => (
-                          <OptionControl
-                            key={option.id}
-                            option={option}
-                            value={plugin.optionValues[option.id] ?? option.default}
-                            disabled={busy}
-                            onSave={(value) => track(plugin.id, pluginHost.setOptions(plugin.id, { [option.id]: value }))}
-                          />
-                        ))}
-                      </RowGroup>
                     ) : null}
                     <div className="flex flex-wrap items-center gap-3">
                       {plugin.status === "enabled" ? (
                         <>
                           {plugin.slots.includes("page") ? (
                             <Button size="sm" variant="primary" data-testid="plugin-open" disabled={busy} onClick={() => openPluginPage(plugin.id)}>
+                              <ArrowUpRightIcon data-icon="inline-start" />
                               Open
                             </Button>
                           ) : null}
                           <Button size="sm" variant="secondary" data-testid="plugin-disable" disabled={busy} onClick={() => decide(plugin.id, false)}>
+                            <PowerOffIcon data-icon="inline-start" />
                             Turn off
                           </Button>
                         </>
                       ) : (
                         <Button size="sm" variant="primary" data-testid="plugin-enable" disabled={busy} onClick={() => decide(plugin.id, true, plugin.hash)}>
+                          <PowerIcon data-icon="inline-start" />
                           Turn on
                         </Button>
                       )}
                     </div>
                   </div>
                 ) : null}
-              </div>
-            );
-          })}
-        </RowGroup>
+              </RowGroup>
+              {failure ? (
+                <Notice
+                  tone="warning"
+                  action={plugin.status === "enabled" ? { label: "Restart", onClick: () => pluginHost.restart(plugin.id) } : undefined}
+                >
+                  {failure}
+                </Notice>
+              ) : null}
+              {open && plugin.options.length > 0 ? (
+                <RowGroup aria-label={`${plugin.name} options`}>
+                  {plugin.options.map((option) => (
+                    <OptionControl
+                      key={option.id}
+                      option={option}
+                      value={plugin.optionValues[option.id] ?? option.default}
+                      disabled={busy}
+                      onSave={(value) => track(plugin.id, pluginHost.setOptions(plugin.id, { [option.id]: value }))}
+                    />
+                  ))}
+                </RowGroup>
+              ) : null}
+            </div>
+          );
+        })}
       </>
     );
   }
@@ -278,6 +279,7 @@ function OptionControl({ option, value, disabled, onSave }: {
       <SwitchRow
         testId="plugin-option"
         data-option={option.id}
+        leading={<ToggleRightIcon />}
         title={option.label}
         checked={value === true}
         disabled={disabled}
@@ -290,6 +292,7 @@ function OptionControl({ option, value, disabled, onSave }: {
       <ChoiceRow
         testId="plugin-option"
         data-option={option.id}
+        leading={<ListFilterIcon />}
         title={option.label}
         value={String(value)}
         options={option.choices.map((choice) => ({ value: choice, label: choice }))}
@@ -322,20 +325,26 @@ function TextOption({ option, value, disabled, onSave }: {
     });
   };
   return (
-    <div data-testid="plugin-option" data-option={option.id} className="flex min-w-0 items-center gap-4 px-4">
-      <span className="shrink-0 text-ui text-foreground">{option.label}</span>
-      <Input
-        aria-label={option.label}
-        className="flex-1 border-b-0 text-right text-tertiary focus-visible:text-foreground"
-        value={draft}
-        maxLength={200}
-        disabled={disabled}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") commit();
-        }}
-      />
-    </div>
+    <Row
+      testId="plugin-option"
+      data-option={option.id}
+      leading={<TextCursorInputIcon />}
+      title={option.label}
+      trailing={
+        // As tall as the row, so a tap anywhere at its end lands in the field.
+        <Input
+          aria-label={option.label}
+          className="-my-2.5 h-[52px] bg-transparent px-0 text-right text-tertiary focus-visible:border-transparent focus-visible:text-foreground"
+          value={draft}
+          maxLength={200}
+          disabled={disabled}
+          onChange={(event) => setDraft(event.target.value)}
+          onBlur={commit}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") commit();
+          }}
+        />
+      }
+    />
   );
 }
