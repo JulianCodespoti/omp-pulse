@@ -15,4 +15,6 @@ test("agent outcome comes from the newest assistant message", () => {
   const yielded = assistant({ stopReason: "toolUse", parts: [{ kind: "tool", callId: "c", name: "yield", args: {}, state: "ok" }] });
   assert.equal(agentOutcome([user, yielded]), "done");
   assert.equal(agentOutcome([user, assistant({ text: "looking", stopReason: "toolUse" })]), null);
+  const note = assistant({ id: "n", text: "Needs you", customType: "plain-english" });
+  assert.equal(agentOutcome([user, assistant({ errorMessage: "boom" }), note]), "failed", "a note says nothing of how it went");
 });

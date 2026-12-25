@@ -5,6 +5,8 @@
  * that matters off the screen. A turn with more than FOLD_STEPS_AFTER narrated steps keeps its newest KEEP_STEPS and folds the
  * older ones behind one line ("9 earlier steps"), as it goes: the line counts up as steps arrive. A tap opens them in place.
  *
+ * An answer is never behind the line, wherever in the turn it is, and what an extension notes in the chat counts for no step.
+ *
  * What is in view stays in view until the agent goes on, and for a reader who has scrolled up even then. An older page makes a
  * turn longer too. The plan used to be made afresh for it, and the steps being read went behind the line, a whole screen of them
  * at a time, on every page that landed.
@@ -12,6 +14,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { TranscriptViewport } from "@/components/ai-elements/transcript-viewport";
 import { slotOf } from "@/domain/messages";
+import { hasReplyActions, isAnswer } from "@/domain/reply-actions";
 import type { TimelineItem } from "@/domain/timeline";
 
 /** A turn with more narrated steps than this folds the older ones into one line. */
@@ -46,7 +49,7 @@ const isPrompt = (item: TimelineItem): boolean => item.kind === "message" && ite
 /** A marker, a retry or the turn's edit summary is none. It stays where it is and ends the stretch. */
 const isStep = (item: TimelineItem): item is Step =>
   item.kind === "run" || (item.kind === "message" && item.message.role === "assistant");
-const isNarration = (step: Step): boolean => step.kind === "message" && step.message.text.trim() !== "";
+const isNarration = (step: Step): boolean => step.kind === "message" && hasReplyActions(step.message);
 
 /** Undefined for a step that is drawn for the first time. An older page can bring calls that go in front of a run's first. */
 function foldOf(step: Step, steps: Steps): StepFold | null | undefined {
@@ -114,7 +117,7 @@ export function planStepFolds(timeline: readonly TimelineItem[], before: Steps =
     }
     const was = foldOf(item, before);
     // Steps that follow on an opened fold join it: opened while the turn was running, it stays open as more arrive.
-    const now: boolean | null = hold && was !== undefined ? was && was.open : i >= kept ? null : open === true || was?.open === true;
+    const now: boolean | null = item.kind === "message" && isAnswer(item.message) ? null : hold && was !== undefined ? was && was.open : i >= kept ? null : open === true || was?.open === true;
     if (now !== open || (hold && was && key !== undefined && was.key !== key)) end(i, now);
     if (now === null) continue;
     key ??= was?.key;

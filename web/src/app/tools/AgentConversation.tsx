@@ -11,6 +11,7 @@ import { TurnFooter } from "@/app/parts/TurnFooter";
 import { TurnModel } from "@/app/parts/TurnModel";
 import { AGENT_THREAD } from "@/app/parts/prose";
 import { scaledGap, transcriptGap, TURN_FOOTER_GAP } from "@/app/parts/spacing";
+import { repliesToRead } from "@/domain/reply-actions";
 import { buildTimeline, type TimelineItem, type TimelineMarkerInput } from "@/domain/timeline";
 import { useAppearance } from "@/platform/appearance";
 import { cn } from "@/lib/utils";
@@ -48,17 +49,16 @@ const NO_MARKERS: readonly TimelineMarkerInput[] = [];
 function AgentTimeline({ messages, live }: { messages: UiMessage[]; live: boolean }) {
   const previous = useRef<TimelineItem[]>([]);
   const bubbles = useAppearance().messageStyle === "bubbles";
-  const { timeline, lastAssistantId, lastTextAssistantId, latestThoughtId } = useMemo(() => {
+  const { timeline, lastAssistantId, toRead, latestThoughtId } = useMemo(() => {
     const tl = buildTimeline(messages, previous.current, TIMELINE_NAMES, NO_MARKERS);
     previous.current = tl;
     const lastAssistant = messages.findLast((message) => message.role === "assistant");
-    const lastText = messages.findLast((message) => message.role === "assistant" && Boolean(message.text.trim()));
     // Thinking → "latest": only the newest turn's newest thought stays open.
     let thought: string | null = null;
     for (let i = messages.length - 1; i >= 0 && messages[i]!.role !== "user"; i--) {
       if (messages[i]!.parts.some((part) => part.kind === "thinking")) { thought = messages[i]!.id; break; }
     }
-    return { timeline: tl, lastAssistantId: lastAssistant?.id ?? null, lastTextAssistantId: lastText?.id ?? null, latestThoughtId: thought };
+    return { timeline: tl, lastAssistantId: lastAssistant?.id ?? null, toRead: repliesToRead(messages), latestThoughtId: thought };
   }, [messages]);
   const summaries = useMemo(() => summarizeTurns(timeline), [timeline]);
   const { turnModels, turnStarts } = useMemo(() => turnHeads(timeline), [timeline]);
@@ -119,7 +119,7 @@ function AgentTimeline({ messages, live }: { messages: UiMessage[]; live: boolea
               message={item.message}
               sessionPath={null}
               toolsLive={false}
-              finalReply={item.message.id === lastTextAssistantId}
+              finalReply={toRead.has(item.message.id)}
               latestThought={item.message.id === latestThoughtId}
               hideWork={workHidden.has(index)}
               toolResultUnknown
@@ -167,7 +167,7 @@ interface AgentRunInfo {
  * session; the host-measured prompt size is the fallback before one is read.
  */
 function runInfo(snapshot: AgentTranscriptSnapshot, hostTokens: number | undefined): AgentRunInfo {
-  const newest = snapshot.messages.findLast((message) => message.role === "assistant");
+  const newest = snapshot.messages.findLast((message) => message.role === "assistant" && message.customType === undefined);
   // The routing suffix names a gateway path, not a model.
   const modelId = (newest?.model ?? snapshot.model)?.replace(/@[^/]*$/, "");
   const tokens = newest?.contextSnapshot?.promptTokens ?? hostTokens;

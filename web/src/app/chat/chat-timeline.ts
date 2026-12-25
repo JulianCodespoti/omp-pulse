@@ -2,6 +2,7 @@
 import { useMemo, useRef } from "react";
 
 import type { UiMessage } from "../../domain/messages";
+import { repliesToRead } from "../../domain/reply-actions";
 import { buildTimeline } from "../../domain/timeline";
 import type { OmpStoreApi } from "../../runtime/omp-store";
 import { useStoreValue } from "../store-hooks";
@@ -17,17 +18,7 @@ export function useChatTimeline(store: OmpStoreApi, messages: UiMessage[], shown
   return useMemo(() => {
     const tl = buildTimeline(shownMessages, previousTimeline.current, TIMELINE_NAMES);
     previousTimeline.current = tl;
-    let lastId: string | null = null;
-    let lastTextId: string | null = null;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const message = messages[i]!;
-      if (message.role !== "assistant") continue;
-      lastId ??= message.id;
-      if (message.text.trim()) {
-        lastTextId = message.id;
-        break;
-      }
-    }
+    const lastId = messages.findLast((message) => message.role === "assistant")?.id ?? null;
     // Thinking → "latest": the one message holding the newest thought of the
     // newest turn. Only that thought stays open; earlier ones fold.
     let latestThoughtId: string | null = null;
@@ -47,6 +38,6 @@ export function useChatTimeline(store: OmpStoreApi, messages: UiMessage[], shown
       }
       plainRows++;
     }
-    return { timeline: tl, lastAssistantId: lastId, lastTextAssistantId: lastTextId, latestThoughtId, plainRows };
+    return { timeline: tl, lastAssistantId: lastId, toRead: repliesToRead(messages), latestThoughtId, plainRows };
   }, [messages, shownMessages, timelineRevision]);
 }

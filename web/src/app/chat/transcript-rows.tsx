@@ -92,7 +92,7 @@ export function useTranscriptRows(
     controller, store, sessionPath, messages, sendAllowed, agentWorking, historyCursor, isOpening,
     streamingPresent, streamingVisible, streamingTool, partialText, prose, openingThought,
   }: OpenChat,
-  { timeline, lastAssistantId, lastTextAssistantId, latestThoughtId, plainRows }: ChatTimeline,
+  { timeline, lastAssistantId, toRead, latestThoughtId, plainRows }: ChatTimeline,
   { folds: stepFolds, toggle: toggleFold }: ReturnType<typeof useStepFolds>,
   { userRowStatus, localEntries, pending }: PendingSends,
   { filePendingAsk, openQuestionSheet, refreshQuestions }: Questions,
@@ -221,7 +221,7 @@ export function useTranscriptRows(
           onTryAgain={redoable ? tryAgain : undefined}
           onTryAnotherModel={redoable ? tryWithAnotherModel : undefined}
           tryAgainDisabled={redoable && redoPlan.disabled}
-          tokensPerSecond={settled && summary.reply?.id === lastTextAssistantId ? turnTokenRate(messages) : null}
+          tokensPerSecond={settled && summary.reply && toRead.has(summary.reply.id) ? turnTokenRate(messages) : null}
         />
       );
     };
@@ -294,7 +294,7 @@ export function useTranscriptRows(
             localPendingEntry={localEntries.get(item.message)}
             onOpenPath={handleOpenTranscriptPath}
             toolsLive={liveEdge && item.message.id === lastAssistantId}
-            finalReply={item.message.role === "assistant" && item.message.id === lastTextAssistantId}
+            finalReply={toRead.has(item.message.id)}
             latestThought={item.message.id === latestThoughtId}
             hideWork={workHidden.has(index)}
             onRetry={item.message.id === failedTurn?.failedId ? handleRetry : undefined}
@@ -407,7 +407,7 @@ export function useTranscriptRows(
     timeline, stepFolds, toggleFold, turnSummaries, tailLive, tailTurnIndex, tailUnsettled, workedTurns,
     turnModels, bubbles, turnStarts, preWorkSteps, workSteps, workHidden, workFolded, sessionPath,
     latestThoughtId, arrivingIds, bindMessage, userRowStatus, localEntries, handleOpenTranscriptPath,
-    liveEdge, lastAssistantId, lastTextAssistantId, failedTurn, handleRetry, sendAllowed, capped,
+    liveEdge, lastAssistantId, toRead, failedTurn, handleRetry, sendAllowed, capped,
     retryPrompt, liveRunKey, store, filePendingAsk, openQuestionSheet, refreshQuestions, renderRun,
     autoRetry, cancelRetry, redoPlan, openReply, editMessage, tryAgain, tryWithAnotherModel, messages,
   ]);

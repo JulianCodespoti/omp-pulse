@@ -423,3 +423,25 @@ test('steps on the screen stay there when an older page brings the words they ca
   assert.equal(f.count('Step 8.'), 0);
   assert.equal(groups().length, before.length, 'and the ones that were on the screen are still there');
 });
+
+test('an answer is on the screen and whole, whatever comes after it in its turn', async t => {
+  const f = await mountChat(t);
+  const words = name => `${name} begins. ${'It is long enough to be cut off. '.repeat(60)}${name} ends.`;
+  const said = (id, text, stopReason = 'toolUse') => ({ id, role: 'assistant', text, stopReason, parts: [{ kind: 'text', text }, ...(stopReason === 'toolUse' ? [tool()] : [])] });
+  const steps = (name, count) => Array.from({ length: count }, (_, n) => said(`${name}${n}`, `${name} ${n}.`));
+  const notes = (name, count) => Array.from({ length: count }, (_, n) => ({ id: `${name}${n}`, role: 'assistant', customType: 'plain-english', text: `Note ${n}\nfor the owner.`, parts: [{ kind: 'text', text: `Note ${n}\nfor the owner.` }] }));
+  const turn = [user, ...steps('Look', 8), said('first', words('First'), 'stop'), ...steps('Mend', 8), said('last', words('Last'), 'stop')];
+  const whole = name => {
+    const body = [...f.w.document.querySelectorAll('.chat-scroll [data-testid="reply-text"]')].find(one => one.textContent.includes(`${name} begins.`));
+    assert.ok(body, `${name} is drawn`);
+    assert.ok(body.textContent.includes(`${name} ends.`));
+    assert.equal(body.querySelector('[data-testid="reply-expand"]'), null, `${name} is not cut off`);
+  };
+  await f.change(() => f.read(turn));
+  whole('First'); whole('Last');
+  await f.change(() => f.read([...turn, ...notes('note', 5)]));
+  whole('First'); whole('Last');
+  assert.ok(f.w.document.querySelector('[data-testid="folded-steps"]'), 'the steps are behind their line as before');
+  await f.change(() => f.read([...turn, ...notes('note', 5), ...steps('More', 9)]));
+  whole('First'); whole('Last');
+});
