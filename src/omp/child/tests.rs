@@ -159,7 +159,7 @@ pub(super) fn stand_in_child_process(mut proc: TokioChild) -> Arc<Child> {
         cwd: "/synthetic".to_string(),
         changed_folder: AtomicBool::new(false),
         model_inputs_at_spawn: None,
-        helper: extension::version(),
+        helper: extension::version(false),
         proc: Mutex::new(Some(proc)),
         physical: None,
         stdin: Arc::new(AsyncMutex::new(stdin)),

@@ -1,4 +1,4 @@
-import { BookmarkIcon, CheckIcon, RotateCcwIcon, SparklesIcon } from "lucide-react";
+import { BookmarkIcon, CheckIcon, RepeatIcon, RotateCcwIcon, SparklesIcon } from "lucide-react";
 import { useState, type JSX } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,7 @@ import { BottomSheet, ConfirmSheet } from "../ui/Sheet";
 import { useDirector } from "./DirectorScope";
 import { DotOrb } from "./DotOrb";
 import { DOT_ACCENTS, fleetSubtitle } from "./director-state";
+import { useDirectorJobs } from "./jobs";
 import { useDirectorMemory } from "./knowledge";
 
 export interface DirectorProfileSheetProps {
@@ -41,6 +42,7 @@ export function DirectorProfileSheet({
   const rules = useDirectorMemory(open).data?.rules ?? [];
   const inForce = rules.filter((rule) => rule.state === "active").length;
   const suggested = rules.filter((rule) => rule.state === "suggested").length;
+  const jobs = useDirectorJobs(open).data?.jobs.filter((job) => job.state === "active").length ?? 0;
 
   const handleReset = async () => {
     if (!director || resetting) return;
@@ -109,6 +111,16 @@ export function DirectorProfileSheet({
           </section>
 
           <RowGroup>
+            <Row
+              leading={<RepeatIcon className="size-5 text-muted-foreground" />}
+              title="Jobs"
+              trailing={<span className="text-ui tabular-nums text-tertiary">{jobs}</span>}
+              data-testid="director-jobs-row"
+              onClick={() => {
+                onOpenChange(false);
+                openWorkspace("jobs");
+              }}
+            />
             <Row
               leading={<BookmarkIcon className="size-5 text-muted-foreground" />}
               title="Rules"

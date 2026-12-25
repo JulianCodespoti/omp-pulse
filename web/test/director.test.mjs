@@ -18,6 +18,8 @@ const code = await bundleDomFixture(`
     isDirectorSessionPath,
   } from ${src('app/director/director-state.ts')};
   import { DotActionCard, isDirectorToolPart } from ${src('app/director/DotActionCard.tsx')};
+  import { JobsPage, JobReportCard } from ${src('app/director/DirectorJobs.tsx')};
+  import { jobReport } from ${src('app/director/jobs.ts')};
   import { MainTabBar } from ${src('app/nav/MainTabBar.tsx')};
   import { captureReply } from ${src('app/director/source.ts')};
   import { writePairingToken } from ${src('platform/browser-storage.ts')};
@@ -68,6 +70,13 @@ const code = await bundleDomFixture(`
       );
       return { unmount: () => view.unmount() };
     },
+    renderJobs({ report, onOpenChat, onSend } = {}) {
+      const view = createRoot(document.getElementById('root'));
+      view.render(h(DirectorScope, { onOpenChat, onSend },
+        report ? h(JobReportCard, { report: jobReport(report) }) : h(JobsPage, { active: true })));
+      return { unmount: () => view.unmount() };
+    },
+    jobReport,
     renderTabBar(props) {
       const view = createRoot(document.getElementById('root'));
       view.render(
@@ -369,10 +378,11 @@ test('a conditional Director refresh retains state on 304 and coalesces overlapp
   await act(async () => view.unmount());
 });
 
-const daemon = { memory: { rules: [], changes: [], limit: 9000, used: 0 }, drafts: { drafts: [], score: { asked: 0, first: 0 } } };
+const daemon = { memory: { rules: [], changes: [], limit: 9000, used: 0 }, drafts: { drafts: [], score: { asked: 0, first: 0 } }, jobs: [] };
 const answer = (state) => ({ url }) => {
   if (url === '/api/director/memory') return { body: { ok: true, ...state.memory } };
   if (url === '/api/director/drafts') return { body: { ok: true, ...state.drafts } };
+  if (url === '/api/director/jobs') return { body: { ok: true, jobs: state.jobs } };
   return { status: 404, body: { error: 'not found' } };
 };
 const seen = (w, id) => w.document.querySelector(`[data-testid="${id}"]`);
@@ -463,4 +473,83 @@ test('a memory card shows the rule as it is now, and takes back only its own cha
   await act(async () => seen(w, 'rule-undo').click());
   assert.deepEqual(calls.findLast((c) => c.method === 'POST').body, { action: 'remove', id: 'r1', seen: 1 }, 'a new rule is undone by dropping it');
   await act(async () => view.unmount());
+});
+
+const job = (more) => ({
+  id: 'j1', title: 'Check running chats', task: 'Say which need steering', quote: 'every 30 minutes', when: 'Every 30 min',
+  acts: false, state: 'active', why: '', next: Date.now() + 11.5 * 60_000, running: null, looks: 14, runs: 3, cost: 0.06,
+  log: [{ at: Date.now(), outcome: 'told', text: 'Retries waits for you.', cost: 0.02 }], ...more,
+});
+/** A daemon whose one job does what it is told. */
+function jobDaemon(w) {
+  const state = { ...structuredClone(daemon), jobs: [job()] };
+  const calls = mockFetch(w, ({ url, method, body }) => {
+    if (method !== 'POST') return answer(state)({ url });
+    if (body.action === 'remove') state.jobs = [];
+    else state.jobs = [job({ state: body.action === 'pause' ? 'paused' : 'active' })];
+    return { body: { ok: true, job: state.jobs[0] ?? job() } };
+  });
+  return { state, asked: () => calls.filter((call) => call.method === 'POST').map((call) => call.body) };
+}
+
+test('a job is seen, paused and removed from the list, and a removal is taken back as it was', async (t) => {
+  const { w, f, act } = await createEnv(t);
+  const { asked } = jobDaemon(w);
+  let view;
+  await act(async () => { view = f.renderJobs(); });
+  assert.match(seen(w, 'job-row').textContent, /Check running chats.*Every 30 min · in 12m/);
+  await act(async () => seen(w, 'job-pause').click());
+  assert.match(seen(w, 'job-row').textContent, /Paused/);
+  assert.ok(seen(w, 'job-resume'));
+  await act(async () => seen(w, 'job-row').querySelector('button').click());
+  assert.match(seen(w, 'job-looks').textContent, /3\/14.*\$0\.06/);
+  assert.equal(seen(w, 'job-run-row').dataset.outcome, 'told');
+  await act(async () => seen(w, 'job-remove').click());
+  assert.ok(seen(w, 'director-jobs-empty'));
+  assert.deepEqual(asked(), [{ action: 'pause', id: 'j1' }, { action: 'remove', id: 'j1' }]);
+  await act(async () => view.unmount());
+});
+
+test('a job card shows the job as it is now', async (t) => {
+  const { w, f, act } = await createEnv(t);
+  const { asked } = jobDaemon(w);
+  const part = (action, state) => ({ kind: 'tool', callId: 'c', name: 'pulse_job', state: 'ok', args: { action }, output: `j1 ${state}\nCheck running chats\nEvery 30 min` });
+  let view;
+  await act(async () => { view = f.renderActionCard(part('create', 'active')); });
+  assert.match(seen(w, 'director-job-card').textContent, /Check running chats.*Every 30 min · in 12m/);
+  await act(async () => seen(w, 'job-pause').click());
+  assert.equal(seen(w, 'director-job-card').dataset.state, 'paused');
+  await act(async () => seen(w, 'job-open').click());
+  await act(async () => seen(w, 'job-remove').click());
+  assert.equal(seen(w, 'director-job-card').dataset.state, 'removed', 'removed elsewhere, the card that made it says so');
+  assert.equal(seen(w, 'job-undo'), null);
+  await act(async () => view.unmount());
+  await act(async () => { view = f.renderActionCard(part('remove', 'removed')); });
+  await act(async () => seen(w, 'job-undo').click());
+  assert.deepEqual(asked().at(-1), { action: 'resume', id: 'j1' });
+  assert.equal(seen(w, 'director-job-card').dataset.state, 'active');
+  await act(async () => view.unmount());
+});
+
+test('a report says which chat and why, and sends its message there', async (t) => {
+  const { w, f, act } = await createEnv(t);
+  jobDaemon(w);
+  const path = '/sessions/--repo--/retries.jsonl';
+  const report = { job: 'j1', title: 'Check running chats', at: 1, report: { chats: [
+    { path, title: 'Retries', why: 'It waits for a go-ahead.', message: 'Yes, ship it', draft: 'd4' },
+    { path: '/b.jsonl', title: 'Docs', why: 'It is stuck.' },
+  ] } };
+  const sent = [], opened = [];
+  let view;
+  await act(async () => { view = f.renderJobs({ report, onSend: async (...args) => sent.push(args), onOpenChat: (chat) => opened.push(chat) }); });
+  const chats = [...w.document.querySelectorAll('[data-testid="job-report-chat"]')];
+  assert.deepEqual(chats.map((chat) => /Retries.*go-ahead|Docs.*stuck/.test(chat.textContent)), [true, true]);
+  assert.equal(chats[1].querySelector('[data-testid="director-draft"]'), null, 'no message, nothing to send');
+  await act(async () => seen(w, 'director-draft-send').click());
+  assert.deepEqual(sent, [[path, 'Yes, ship it']]);
+  await act(async () => chats[1].querySelector('button').click());
+  assert.deepEqual(opened, ['/b.jsonl']);
+  await act(async () => view.unmount());
+  assert.equal(f.jobReport({ job: 'j1', report: {} }), null);
+  assert.equal(f.jobReport(undefined), null);
 });

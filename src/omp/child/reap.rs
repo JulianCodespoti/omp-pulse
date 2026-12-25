@@ -123,7 +123,8 @@ pub(super) fn try_retire_child(
     );
     // Memory pressure and the RSS limit may still end a held loop.
     let held = background_pending(child.loop_held_since.load(Ordering::SeqCst), now);
-    let outdated = !busy && !held && child.helper != extension::version();
+    let director = crate::sessions::jsonl::is_director_session(std::path::Path::new(path));
+    let outdated = !busy && !held && child.helper != extension::version(director);
     let reason = match policy {
         RetirementPolicy::Maintenance { .. } if outdated => Some(Reap::Outdated),
         RetirementPolicy::Capacity { min_lifetime_ms } => (!busy
@@ -139,7 +140,6 @@ pub(super) fn try_retire_child(
             // the registry or a child gate), so asking under the gate is safe.
             // Keep the always-on Director warm when you switch to another chat
             // (it still honours idle TTL, memory pressure and RSS limits).
-            let director = crate::sessions::jsonl::is_director_session(std::path::Path::new(path));
             let watched = viewers.is_none_or(|watching| watching(path));
             if watched {
                 child.last_viewed.store(now, Ordering::SeqCst);

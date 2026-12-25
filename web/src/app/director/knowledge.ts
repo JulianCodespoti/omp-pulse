@@ -75,7 +75,7 @@ export function useDirectorDrafts(active = true): UseCachedResourceResult<Direct
   return useDirectorResource<DirectorDrafts>(resourceKeys.directorDrafts(), "/api/director/drafts", active);
 }
 
-function useDirectorResource<T>(key: string, path: string, enabled: boolean): UseCachedResourceResult<T> {
+export function useDirectorResource<T>(key: string, path: string, enabled: boolean): UseCachedResourceResult<T> {
   const token = readPairingToken();
   return useCachedResource<T>(
     token,

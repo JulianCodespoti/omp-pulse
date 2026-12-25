@@ -100,7 +100,7 @@ impl ChildManager {
     /// `cwd` was made from it.
     pub fn name_chat(&self, cwd: &str, chosen: Option<&str>, start: StartWith) -> String {
         self.add_fresh(FreshChat {
-            file: self.new_file(cwd, false),
+            file: self.new_file(&self.session_dir(cwd)),
             cwd: cwd.to_string(),
             chosen: chosen.map(str::to_string),
             start,
@@ -111,9 +111,18 @@ impl ChildManager {
     /// Name a new conversation of the Director. It has its file at once: the one
     /// before it is over, also if nobody says anything in this one.
     pub fn name_director(&self) -> String {
+        self.name_hidden(&jsonl::director_session_dir(&self.config.sessions_root))
+    }
+
+    /// Name the conversation of one run of a job that Director repeats.
+    pub fn name_job_run(&self) -> String {
+        self.name_hidden(&jsonl::job_runs_dir(&self.config.sessions_root))
+    }
+
+    fn name_hidden(&self, folder: &Path) -> String {
         let cwd = self.config.home.to_string_lossy().into_owned();
         let file = self.add_fresh(FreshChat {
-            file: self.new_file(&cwd, true),
+            file: self.new_file(folder),
             cwd,
             chosen: None,
             start: StartWith::default(),
@@ -157,11 +166,10 @@ impl ChildManager {
         file
     }
 
-    fn new_file(&self, cwd: &str, director: bool) -> String {
-        let folder = self.session_dir(cwd, director);
+    fn new_file(&self, folder: &Path) -> String {
         // The name is the real one, and a folder that is not there has none.
         // Where it cannot be made, `write_fresh` says so.
-        let _ = std::fs::create_dir_all(&folder);
+        let _ = std::fs::create_dir_all(folder);
         let (timestamp, id) = branch::new_identity();
         let file = folder.join(branch::file_name(&timestamp, &id));
         follow::canonical(&file.to_string_lossy())

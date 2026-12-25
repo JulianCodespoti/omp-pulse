@@ -7,6 +7,7 @@ pub mod assets;
 pub mod delta;
 pub mod device_auth;
 pub mod director_drafts;
+pub mod director_jobs;
 pub mod director_memory;
 pub mod git_changes;
 pub mod http;

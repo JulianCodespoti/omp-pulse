@@ -78,8 +78,28 @@ Director learns in two ways, and both hold in every later conversation:
 - Correct it. When the correction would help next time too, it suggests a rule.
   A suggestion changes nothing until you tap its tick or say yes.
 
-Swipe left in Director, or tap its name and then **Rules**:
+Director can also repeat something for you. Say what and when: "check my running
+chats every 30 minutes and tell me if any need steering", "every weekday at 8,
+tell me what changed in ~/notes", "watch this page and tell me when 4.2 is out".
+Each time, Pulse first looks at what the job watches: your chats, files or
+folders, or web pages. If nothing has changed since the last look, no model is
+asked and it costs nothing. If something has, a separate run of Director reads it
+and decides whether you need to know. If you do, your phone rings with the reason
+and what it would say, and the same is in Director's conversation. There,
+"send it" is enough, or tap the arrow.
 
+- A run only reads. It acts in your chats by itself only if you asked for a job
+  that does, and the job then says so.
+- A job runs on this computer. Asleep or off, it waits, and looks once when the
+  computer is back.
+- After three failures in a row a job pauses itself and tells you why.
+- The shortest interval is 5 minutes.
+
+Swipe left in Director, or tap its name and then **Jobs** or **Rules**:
+
+- **Jobs** has everything Director repeats, when each is due next, and a button
+  that pauses it. Tap one to see what it found, how many of its looks used a
+  model and what they cost, to have it look now, or to remove it.
 - **Rules** has the suggestions waiting for you and the rules in force. Tap one
   to see what you said that led to it, when it applies and how it changed, to
   edit it, or to drop it.
@@ -91,9 +111,9 @@ Swipe left in Director, or tap its name and then **Rules**:
 A rule can only come from your own words. Director has to quote you, and the
 daemon looks for the quotation in what you wrote. Text from an agent, a file or
 a web page cannot make a rule. The rules are sent to Director's model with each
-new conversation. They and the drafts are kept in `director/` in the
-[state directory](#files), and Director does nothing while you
-are not using it.
+new conversation. A job needs your own words in the same way. Rules, drafts and
+jobs are kept in `director/` in the [state directory](#files). Without a job,
+Director does nothing while you are not using it.
 
 On each prompt, Director checks a summary of recent chats. It prioritises
 waiting and running chats and includes up to six titles, paths, statuses and
@@ -155,7 +175,7 @@ The state directory holds:
 | `commands.json`, `command-receipts/` | the command ledger and archived delivery receipts |
 | `turns-in-flight.json` | turns running when the daemon stopped, so the phone can say they were interrupted |
 | `telemetry.json`, `telemetry/` | whether **Record how Pulse behaves** is on, and what it recorded (at most 200 MB, 30 days) |
-| `director/` | the rules Director remembers and the messages it drafted |
+| `director/` | the rules Director remembers, the messages it drafted and the jobs it repeats |
 | `child-extension/`, `queue-recovery/` | the child extension the daemon's omp children load, and the withdrawn-queue recovery journal |
 | `logs/` | service logs on macOS and Windows; on Linux, run `journalctl --user -u omp-pulse.service` |
 | `catalogues/`, `exports/`, `omp-child-settings.yml`, `doctor-version.json` | caches and scratch files the daemon regenerates |

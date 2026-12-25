@@ -87,9 +87,14 @@ static FILE_NAME: LazyLock<String> = LazyLock::new(|| {
     format!("{FILE_PREFIX}{hex}.ts")
 });
 
-/// What a child that starts now loads.
-pub(super) fn version() -> String {
-    FILE_NAME.clone()
+/// What a child that starts now loads. Director's has its own extension as well:
+/// one that outlived an update kept the tools of the build before it.
+pub(super) fn version(director: bool) -> String {
+    if director {
+        format!("{} {}", *FILE_NAME, *DIRECTOR_FILE_NAME)
+    } else {
+        FILE_NAME.clone()
+    }
 }
 
 static DIRECTOR_FILE_NAME: LazyLock<String> = LazyLock::new(|| {

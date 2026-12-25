@@ -9,11 +9,12 @@ export const DIRECTOR_SUGGESTIONS = [
   "What's running?",
   "Catch me up",
   "What should I say next?",
+  "Check my chats every 30 min",
 ] as const;
 
 /**
  * Empty state for the persistent Director conversation: glowing Dot orb,
- * its name, and four starting points.
+ * its name, and a few starting points.
  */
 export function DirectorHero({
   onPick,

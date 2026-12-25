@@ -45,6 +45,7 @@ export const resourceKeys = {
     summary ? `changes:summary:${sessionPath}` : `changes:full:${sessionPath}`,
   directorMemory: () => "director:memory",
   directorDrafts: () => "director:drafts",
+  directorJobs: () => "director:jobs",
 } as const;
 
 export interface ResourceDevice {

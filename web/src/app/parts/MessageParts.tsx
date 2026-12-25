@@ -14,7 +14,7 @@ import { daemonErrorCause, humanizeDaemonError } from "@/app/ui/OwnedBySession";
 import { errorRecoveryAction } from "@/app/ui/error-recovery";
 import type { QueuedPrompt } from "@/runtime/offline-queue";
 import { isPendingIntent } from "@/runtime/browser-pending-presentation";
-import { advisorNotes, slotOf, type UiMessage } from "@/domain/messages";
+import { advisorNotes, JOB_REPORT, slotOf, type UiMessage } from "@/domain/messages";
 import { turnStoppedByUser } from "@/domain/failed-turn";
 import { REPLY_COLLAPSE } from "@/domain/row-height";
 import { classifyTurnError, providerErrorSummary, type TurnErrorView } from "@/domain/turn-errors";
@@ -30,6 +30,8 @@ import { SessionResources, useResourceSession } from "./SessionResources";
 import { AdvisorNotes } from "./AdvisorNotes";
 import { BackgroundActivity } from "./BackgroundActivity";
 import { DotActionCard, isDirectorToolPart } from "../director/DotActionCard";
+import { jobReport } from "../director/jobs";
+import { JobReportCard } from "../director/DirectorJobs";
 import { retainMinHeight } from "../chat/retain-min-height";
 import { useRevealedText } from "./use-revealed-text";
 import { ImagePart } from "./ImagePart";
@@ -518,6 +520,19 @@ function MessagePartsContent({
   if (message.customType === "advisor") {
     const notes = advisorNotes(message.customDetails);
     if (notes.length) return <div className={workWrap}><AdvisorNotes notes={notes} /></div>;
+  }
+
+  if (message.customType === JOB_REPORT) {
+    const report = jobReport(message.customDetails);
+    if (report) {
+      return (
+        <div className={workWrap}>
+          <JobReportCard report={report}>
+            {report.text ? <div className={PROSE}><MessageResponse onOpenPath={onOpenPath}>{report.text}</MessageResponse></div> : null}
+          </JobReportCard>
+        </div>
+      );
+    }
   }
 
   // A saved paragraph has no headings, code, tables or lists. Putting all
