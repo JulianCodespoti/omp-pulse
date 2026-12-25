@@ -62,6 +62,9 @@ pub struct StoryTurn {
     /// Pictures that it showed.
     #[serde(skip_serializing_if = "is_zero")]
     pub pictures: u32,
+    /// Whether it stopped with `reply`.
+    #[serde(skip)]
+    pub(crate) stopped: bool,
     pub tool_calls: u32,
     pub tool_errors: u32,
 }
@@ -153,6 +156,8 @@ struct Head<'a> {
     kind: Cow<'a, str>,
     #[serde(borrow, default)]
     id: Option<Cow<'a, str>>,
+    #[serde(borrow, default, rename = "parentId")]
+    parent: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
     timestamp: Option<Cow<'a, str>>,
     #[serde(borrow, default, rename = "customType")]
@@ -241,6 +246,10 @@ impl Story {
                 let call = call.map(|call| stable_revision(call.as_bytes()));
                 let back = self.open.iter().position(|open| Some(open.id) == call);
                 let call = back.map(|back| self.open.remove(back));
+                let words = self.said.back().and_then(|said| said.at);
+                if let Some(call) = call.as_ref().filter(|call| call.at > words) {
+                    self.since.made(call);
+                }
                 let started = jobs.as_ref().and_then(|jobs| jobs.started.as_ref());
                 match (call, started) {
                     (Some(mut call), Some(job)) => {
@@ -271,9 +280,25 @@ impl Story {
             }
             _ => {}
         }
-        if let (Some(id), Some(entries)) = (id, self.entries.last_mut()) {
-            entries.push(id);
+        // A change of model comes before the edited message that it is for, and
+        // hangs where that will: counted with the last turn, it kept the first one.
+        let said = message.is_some() || head.kind == "custom_message";
+        let onto = head.parent.as_deref().filter(|_| !said);
+        let at = onto.and_then(|parent| self.turn_of(parent));
+        let at = at.or(self.entries.len().checked_sub(1));
+        if let (Some(id), Some(at)) = (id, at) {
+            self.entries[at].push(id);
         }
+    }
+
+    /// The turn that has this entry.
+    fn turn_of(&self, id: &str) -> Option<usize> {
+        let id = stable_revision(id.as_bytes());
+        let newest = self.entries.last()?;
+        if newest.last() == Some(&id) {
+            return Some(self.entries.len() - 1);
+        }
+        self.entries.iter().rposition(|ids| ids.contains(&id))
     }
 
     fn did(&mut self, deeds: Vec<String>, at: Option<i64>) {
@@ -322,17 +347,14 @@ impl Story {
     fn request(&mut self, entry: &Value, text: &str) {
         // An edited message hangs on an earlier entry: what came after that
         // one is no longer part of the chat.
-        if let Some(parent) = entry.get("parentId").and_then(Value::as_str) {
-            let parent = stable_revision(parent.as_bytes());
-            let onto = self.entries.iter().rposition(|ids| ids.contains(&parent));
-            if let Some(at) = onto
-                && at + 1 < self.turns.len()
-            {
-                self.turns.truncate(at + 1);
-                self.entries.truncate(at + 1);
-                self.said.clear();
-                self.open.clear();
-            }
+        let onto = entry.get("parentId").and_then(Value::as_str);
+        if let Some(at) = onto.and_then(|parent| self.turn_of(parent))
+            && at + 1 < self.turns.len()
+        {
+            self.turns.truncate(at + 1);
+            self.entries.truncate(at + 1);
+            self.said.clear();
+            self.open.clear();
         }
         if self.standing != Standing::Working {
             self.standing = Standing::Unanswered;
@@ -372,7 +394,6 @@ impl Story {
             )
         });
         let calls: Vec<OpenCall> = calls.map(|call| open_call(call, at)).collect();
-        let stopped = std::mem::take(&mut self.standing) == Standing::Ended;
         let stop = entry.pointer("/message/stopReason").and_then(Value::as_str);
         self.standing = match stop {
             Some("aborted") => Standing::Aborted,
@@ -393,7 +414,7 @@ impl Story {
         let text = text.trim();
         // What it says is about the calls that it says it with.
         if text.is_empty() {
-            self.since.add(&calls, parts, at);
+            self.since.tick(parts, at);
         } else {
             self.since = Since::default();
         }
@@ -422,6 +443,8 @@ impl Story {
         if turn.first.is_none() {
             turn.first = self.said.back().cloned();
         }
+        // Woken by a reminder, it often works on for a while without a word.
+        let stopped = std::mem::replace(&mut turn.stopped, self.standing == Standing::Ended);
         let before = Said {
             at: std::mem::replace(&mut turn.reply_at, at),
             text: std::mem::replace(&mut turn.reply, clip(text, REPLY_CHARS)),
@@ -435,24 +458,26 @@ impl Story {
 }
 
 impl Since {
-    fn add(&mut self, calls: &[OpenCall], parts: Option<&Vec<Value>>, at: Option<i64>) {
-        let said = |text: String| Said {
-            at,
+    /// A call has come back. What still waits its turn behind another has not been
+    /// done: "photographing the finished stand" stood behind the wait for the print.
+    fn made(&mut self, call: &OpenCall) {
+        let text = match call.tool.as_str() {
+            "wait" | "todo" => return,
+            "bash" | "eval" => call.what.clone(),
+            tool => format!("{tool} {}", call.what).trim().to_owned(),
+        };
+        if self.newest.len() == CALLS_KEPT {
+            self.newest.pop_front();
+        }
+        self.newest.push_back(Said {
+            at: call.at,
             text,
             ended: false,
-        };
-        for call in calls {
-            match call.tool.as_str() {
-                "wait" | "todo" => continue,
-                "bash" | "eval" => self.newest.push_back(said(call.what.clone())),
-                tool => self
-                    .newest
-                    .push_back(said(format!("{tool} {}", call.what).trim().to_owned())),
-            }
-            self.calls = self.calls.saturating_add(1);
-        }
-        let over = self.newest.len().saturating_sub(CALLS_KEPT);
-        self.newest.drain(..over);
+        });
+        self.calls = self.calls.saturating_add(1);
+    }
+
+    fn tick(&mut self, parts: Option<&Vec<Value>>, at: Option<i64>) {
         let done = parts.into_iter().flatten().filter_map(|part| {
             let list = part.get("arguments").filter(|_| part["name"] == "todo")?;
             (list["op"] == "done").then_some(&list["task"])
@@ -463,7 +488,11 @@ impl Since {
         });
         let tasks: Vec<&str> = tasks.filter_map(Value::as_str).collect();
         if !tasks.is_empty() {
-            self.ticked = Some(said(clip(&tasks.join("; "), SAID_CHARS)));
+            self.ticked = Some(Said {
+                at,
+                text: clip(&tasks.join("; "), SAID_CHARS),
+                ended: false,
+            });
         }
     }
 }
@@ -648,6 +677,7 @@ mod tests {
                 step(2, "Looking at it.", &[("c1", "bash")]),
                 step(5, "It is 24x faster, not live yet. Can it go live?", &[]),
                 wake.to_string(),
+                step(6, "", &[("c2", "bash")]),
                 step(7, "That was the old build. Stopping here.", &[]),
             ],
         );
@@ -762,6 +792,11 @@ mod tests {
                     {"type":"toolCall","id":format!("q{minute}"),"name":name,"arguments":arguments}]}})
             .to_string()
         };
+        let back = |call: &str| {
+            serde_json::json!({"type":"message","timestamp":"2026-12-16T01:06:00.000Z",
+                "message":{"role":"toolResult","toolName":"bash","toolCallId":call,"content":[]}})
+            .to_string()
+        };
         let mut lines = vec![
             user("a", "", "Compare them"),
             step(1, "Running the comparison again.", &[("c1", "bash")]),
@@ -777,13 +812,18 @@ mod tests {
                 serde_json::json!({"command":"cd x; sed -n 1,9p socket.ts"}),
             ),
             quiet(5, "read", serde_json::json!({"path":"notes.md"})),
+            back("c1"),
+            back("q4"),
+            back("q5"),
+            // It stands behind another, or runs.
+            quiet(6, "bash", serde_json::json!({"command":"photograph it"})),
         ];
         let since = told("story-since", &lines).since;
         assert_eq!(since.calls, 2);
         let newest: Vec<&str> = since.newest.iter().map(|call| call.text.as_str()).collect();
         assert_eq!(newest, ["sed -n 1,9p socket.ts", "read notes.md"]);
         assert_eq!(since.ticked.unwrap().text, "Compare the two");
-        lines.push(step(6, "It came from the socket.", &[("c2", "bash")]));
+        lines.push(step(7, "It came from the socket.", &[("c2", "bash")]));
         assert_eq!(told("story-since", &lines).since.calls, 0);
     }
 
@@ -878,7 +918,10 @@ mod tests {
                 agent("b", "a", "Started."),
                 user("c", "b", "Use JSON"),
                 agent("d", "c", "Used JSON."),
-                user("e", "b", "Find the best format"),
+                user("g", "b", "Use YAML"),
+                agent("h", "g", "Used YAML."),
+                r#"{"type":"model_change","id":"m","parentId":"b"}"#.to_owned(),
+                user("e", "m", "Find the best format"),
                 agent("f", "e", "TOML."),
             ]
             .join("\n"),

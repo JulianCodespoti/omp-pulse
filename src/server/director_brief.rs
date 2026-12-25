@@ -15,7 +15,6 @@ use super::director_talk::Elsewhere;
 use crate::sessions::jsonl::{self, Said, Standing, Story, StoryTurn};
 use regex::Regex;
 use std::borrow::Cow;
-use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::sync::LazyLock;
 
@@ -44,7 +43,7 @@ const STEP_CHARS: usize = 600;
 const JOBS: usize = 3;
 /// How many turns back what a chat asked may still stand, and how much of it is told.
 const EARLIER: usize = 4;
-const ASKED_CHARS: usize = 260;
+const ASKED_CHARS: usize = 420;
 /// The same for a reader who has asked for this chat: how the work went.
 const WAY_CHARS: usize = 8_000;
 
@@ -214,9 +213,9 @@ pub fn board<'a>(
     let more = older.len() + named.len().saturating_sub(NAMED);
     named.truncate(NAMED);
     let shown: Vec<&Chat> = near.iter().chain(&named).copied().collect();
-    let left = left_behind(&shown, &mut story);
-    near.retain(|chat| !left.contains(chat.path.as_str()));
-    named.retain(|chat| !left.contains(chat.path.as_str()));
+    let copies = Copies::new(&shown, &mut story);
+    near.retain(|chat| !copies.left_behind(chat));
+    named.retain(|chat| !copies.left_behind(chat));
     let elsewhere = Elsewhere::new(&shown, &mut story);
     let known = near.iter().position(|chat| !chat.live() && !new(chat));
     let known = known.or((!named.is_empty()).then_some(near.len()));
@@ -240,6 +239,7 @@ pub fn board<'a>(
             let told = tell(chat, story, moment, depth);
             size += told.len();
             said.push(told);
+            said.extend(copies.told(chat, moment));
             said.extend(elsewhere.settled(chat, story, moment));
         });
     }
@@ -271,6 +271,7 @@ pub fn board<'a>(
             if story.turns.last().is_some_and(small) {
                 said.extend(before(story, moment, 240));
             }
+            said.extend(copies.told(chat, moment));
             said.extend(elsewhere.settled(chat, story, moment));
         });
     }
@@ -280,30 +281,59 @@ pub fn board<'a>(
     said.join("\n")
 }
 
-/// The chats that go on in a copy, by their paths. To edit an old message or branch
-/// off, omp copies the file, and the one left behind keeps asking what has been
-/// answered in the other.
-fn left_behind<'a>(
-    chats: &[&'a Chat],
-    story: &mut impl FnMut(&'a str, &mut dyn FnMut(&Story)),
-) -> HashSet<&'a str> {
-    let mut asked: Vec<(&'a Chat, Vec<Option<i64>>)> = Vec::new();
-    for chat in chats {
-        story(&chat.path, &mut |story| {
-            asked.push((chat, story.turns.iter().map(|turn| turn.at).collect()));
-        });
+/// Chats that omp has copied: to edit an old message or branch off, it goes on in a
+/// new file, and the one left behind keeps asking what the other has settled.
+struct Copies<'a> {
+    /// Each chat, with its last request and when each of its requests was made.
+    asked: Vec<(&'a Chat, String, Vec<Option<i64>>)>,
+}
+
+impl<'a> Copies<'a> {
+    fn new(
+        chats: &[&'a Chat],
+        story: &mut impl FnMut(&'a str, &mut dyn FnMut(&Story)),
+    ) -> Copies<'a> {
+        let mut asked = Vec::new();
+        for chat in chats {
+            story(&chat.path, &mut |story| {
+                let last = story.turns.last();
+                let last = last.map_or_else(String::new, |turn| clip(&turn.request, 160));
+                asked.push((
+                    *chat,
+                    last,
+                    story.turns.iter().map(|turn| turn.at).collect(),
+                ));
+            });
+        }
+        Copies { asked }
     }
-    let goes_on = |mine: &[Option<i64>]| {
-        mine.last().is_some_and(|last| {
-            asked.iter().any(|(_, theirs)| {
-                theirs.len() > mine.len() && theirs.first() == mine.first() && theirs.contains(last)
-            })
-        })
-    };
-    let left = asked
-        .iter()
-        .filter(|(chat, mine)| !chat.live() && goes_on(mine));
-    left.map(|(chat, _)| chat.path.as_str()).collect()
+
+    /// Where a chat went on that nobody is at work in, and what it has that the
+    /// other has not: `None` when all of it is there as well.
+    fn went_on(&self, chat: &Chat) -> Option<(&Chat, &str, Option<i64>, bool)> {
+        let (_, _, mine) = self.asked.iter().find(|(old, ..)| old.path == chat.path)?;
+        let last = mine.last().filter(|_| !chat.live())?;
+        let others = self.asked.iter().filter(|(other, _, theirs)| {
+            other.path != chat.path && theirs.first() == mine.first() && theirs.last() > Some(last)
+        });
+        let (other, wrote, theirs) = others.max_by_key(|(_, _, theirs)| theirs.last().copied())?;
+        Some((other, wrote, *theirs.last()?, theirs.contains(last)))
+    }
+
+    /// Whether all of it stands in the chat that went on.
+    fn left_behind(&self, chat: &Chat) -> bool {
+        self.went_on(chat).is_some_and(|(.., whole)| whole)
+    }
+
+    fn told(&self, chat: &Chat, moment: &Moment) -> Option<String> {
+        let (other, wrote, at, _) = self.went_on(chat)?;
+        let when = time(at).map_or_else(String::new, |at| format!(" ({})", moment.when(at)));
+        Some(format!(
+            "This is an older copy. From an earlier point of it they went on in id {}, where they \
+             last wrote{when}: «{wrote}». What this one waits for may be over",
+            other.id()
+        ))
+    }
 }
 
 /// Whether what stopped it was the end of its process: a computer that went off, or
@@ -318,19 +348,26 @@ fn went_away(story: &Story) -> bool {
 /// What a chat had said before their last message, and what it had asked before that,
 /// with what they wrote then. "Her name is Kim, by the way" gets a short answer and
 /// "what can you do meanwhile?" a long one, and neither settles what was asked.
+/// A long message explains itself, so of the reply before it only the requests are
+/// told: a new job of a page left four questions of the last one open.
 fn before(story: &Story, moment: &Moment, max: usize) -> Vec<String> {
-    let Some((_, earlier)) = story.turns.split_last() else {
+    static AGREED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(yes|yep|yeah|sure|ok(ay)?|go ahead|do it|build (it|that))\b")
+            .expect("a fixed pattern")
+    });
+    let Some((last, earlier)) = story.turns.split_last() else {
         return Vec::new();
     };
+    let explained = last.request.chars().count() >= 280;
     let when = |at| time(at).map_or_else(String::new, |at| format!(" ({})", moment.when(at)));
     let mut told = Vec::new();
     for (n, turn) in earlier.iter().enumerate().rev().take(EARLIER) {
         let said = last_word(turn);
         let old = time(turn.reply_at).is_none_or(|at| moment.now.saturating_sub(at) > DAY_MS);
-        if said.is_empty() || (old && !told.is_empty()) {
+        if said.is_empty() || (old && (explained || !told.is_empty())) {
             continue;
         }
-        if told.is_empty() {
+        if told.is_empty() && !explained {
             let said = ending(said, max);
             told.push(format!(
                 "Before their last message it had said{}: «{said}»",
@@ -339,12 +376,14 @@ fn before(story: &Story, moment: &Moment, max: usize) -> Vec<String> {
             continue;
         }
         let asked = requests(said, "", ASKED_CHARS);
-        if !asked.is_empty() {
+        let then = &story.turns[n + 1].request;
+        let agreed = asked.len() == 1 && AGREED.is_match(then);
+        if !asked.is_empty() && !agreed {
             told.push(format!(
                 "Before that it had asked{}: «{}» They then wrote: «{}»",
                 when(turn.reply_at),
                 asked.join(" […] "),
-                clip(&story.turns[n + 1].request, 120)
+                clip(then, 120)
             ));
         }
     }
@@ -414,9 +453,7 @@ pub fn tell(chat: &Chat, story: &Story, moment: &Moment, depth: Depth) -> String
         said.push(format!("Began with: «{}»", clip(&first.request, 220)));
     }
     // "Yes to both" means nothing without what it answers.
-    if turn.request.chars().count() < 280 {
-        said.extend(before(story, moment, 420));
-    }
+    said.extend(before(story, moment, 420));
     let wrote = time(turn.at).map_or_else(String::new, |at| format!(" ({})", moment.when(at)));
     said.push(format!("They wrote{wrote}: «{}»", clip(&turn.request, 600)));
     for answer in &turn.answers {
@@ -705,6 +742,9 @@ fn at_work(story: &Story, moment: &Moment, alive: u64) -> String {
     let waits = call.is_some_and(|call| call.tool == "wait");
     if let Some(call) = call {
         let _ = match call.what.as_str() {
+            what if waits && !what.is_empty() && story.jobs.is_empty() => {
+                write!(line, "; it is in a wait, «{}»", clip(what, 120))
+            }
             _ if waits => write!(line, "; it waits for jobs of its own{}", jobs(story)),
             "" => write!(line, "; it is in {}", call.tool),
             what => write!(line, "; it is in {}, «{}»", call.tool, clip(what, 120)),
@@ -759,16 +799,24 @@ fn keeping_requests(text: &str, max: usize, cut: fn(&str, usize) -> String) -> S
 }
 
 /// The last sentences of a text that ask something of the person and are not in
-/// `told`, as many as `room` characters hold.
+/// `told`, as many as `room` characters hold. What is folded away is evidence or a
+/// draft, and a question in a draft is for the one it will be sent to.
 fn requests(text: &str, told: &str, mut room: usize) -> Vec<String> {
     static ASKS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r#"(?i)\?\W*$|\b(need from you|for you:|tell me|let me know|say ["“]|your (yes|call|decision|choice|go-ahead)|once you|you need to|(sent|send) (it )?(yet|yourself)|needs you|waiting for you)"#,
+            r#"(?i)\?\W*$|\b(need from you|for you:|tell me|let me know|say ["“]|your (yes|call|decision|choice|go-ahead|answers?)|once you|you need to|(sent|send) (it )?(yet|yourself))"#,
         )
         .expect("a fixed pattern")
     });
     let mut asked = Vec::new();
-    for line in text.lines().rev() {
+    let mut folded = false;
+    let open = text.lines().filter(|line| {
+        let line = line.trim();
+        folded = (folded || line.starts_with(":::details")) && line != ":::";
+        !folded
+    });
+    let open: Vec<&str> = open.collect();
+    for line in open.into_iter().rev() {
         let line = on_one_line(line);
         let ends: Vec<usize> = breaks(&line).chain([line.len()]).collect();
         let starts = std::iter::once(0).chain(ends.iter().copied());
@@ -1130,6 +1178,27 @@ mod tests {
     }
 
     #[test]
+    fn a_long_new_job_does_not_close_what_was_asked() {
+        let mut story = story(
+            Standing::Ended,
+            90,
+            80,
+            "It is on test.\n1. Can it go live?\n:::details Draft\nIs Friday fine?\n:::\nBye.",
+        );
+        story.turns.push(StoryTurn {
+            at: at(70),
+            request: "Now make every screen better. ".repeat(20),
+            tool_calls: 30,
+            ..StoryTurn::default()
+        });
+        let told = tell(&chat("a", 59), &story, &moment(30), Depth::Whole);
+        assert!(
+            told.contains(": «Can it go live?» They then wrote: «Now make"),
+            "{told}"
+        );
+    }
+
+    #[test]
     fn a_chat_that_goes_on_in_a_copy_is_told_once() {
         let copy = |name: &str, minutes| Chat {
             title: format!("Fix the sync, {minutes}"),
@@ -1162,6 +1231,19 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("id nal-0000"), "{text}");
+        // They branched off before its last message, which the copy does not have.
+        let text = board(&chats, &moment(20), |path, read| {
+            let mut told = story(Standing::Ended, 400, 300, "");
+            told.turns = match path {
+                path if path.contains("original") => vec![turn(400), turn(310)],
+                path if path.contains("goes_on") => vec![turn(400), turn(20)],
+                _ => vec![turn(390), turn(250)],
+            };
+            read(&told);
+        });
+        assert_eq!(text.matches("an older copy").count(), 1, "{text}");
+        let original = &text[text.find("id nal-0000").unwrap()..];
+        assert!(original.contains("they went on in id _on-0000"), "{text}");
         // Somebody goes on in the original too.
         let mut chats = chats;
         chats[0].running = true;
