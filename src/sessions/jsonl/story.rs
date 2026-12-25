@@ -9,7 +9,7 @@
 use super::resume::FoldCache;
 use super::{iso_utc_ms, stable_revision, user_turn_text};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::path::Path;
@@ -29,6 +29,7 @@ const SAID_CHARS: usize = 800;
 const SAID_LAST: usize = 12;
 const ANSWERS_KEPT: usize = 4;
 const DEEDS_KEPT: usize = 6;
+const JOBS_KEPT: usize = 16;
 const QUESTION_CHARS: usize = 160;
 /// Chats whose folds are kept: the ones at work and those of the last days.
 const CHATS_KEPT: usize = 32;
@@ -85,7 +86,6 @@ pub struct OpenCall {
     pub tool: String,
     /// What the agent says that it is for, or its command.
     pub what: String,
-    pub(crate) named: bool,
     pub at: Option<i64>,
     /// What it puts out into the world if it succeeds (`deeds.rs`).
     pub deeds: Vec<String>,
@@ -112,9 +112,9 @@ pub struct Story {
     /// right after "continue" it has said nothing yet.
     pub said: VecDeque<Said>,
     pub open: Vec<OpenCall>,
-    /// What it calls the newest thing it started, other than to wait: when it
-    /// waits, that is most likely what for.
-    pub started: String,
+    /// The calls that run on beside its steps, newest last, each under the id of its
+    /// job. omp answers such a call at once, so its answer is no result.
+    pub jobs: Vec<OpenCall>,
     /// The merges, releases and deploys that it ran without an error, newest last.
     pub deeds: VecDeque<Said>,
     pub standing: Standing,
@@ -154,6 +154,25 @@ struct MessageHead<'a> {
     call: Option<Cow<'a, str>>,
     #[serde(borrow, default, rename = "toolName")]
     tool: Option<Cow<'a, str>>,
+    #[serde(borrow, default)]
+    details: Option<&'a RawValue>,
+}
+
+/// What omp says of the jobs of an agent: that one was started, or how they stand.
+#[derive(Deserialize)]
+struct Jobs {
+    #[serde(default, rename = "async")]
+    started: Option<Job>,
+    #[serde(default)]
+    jobs: Vec<Job>,
+}
+
+#[derive(Deserialize)]
+struct Job {
+    #[serde(alias = "id", alias = "jobId")]
+    job: String,
+    #[serde(alias = "state")]
+    status: String,
 }
 
 impl Story {
@@ -166,10 +185,16 @@ impl Story {
         let role = message.and_then(|m| m.role.as_deref());
         match (&*head.kind, role) {
             ("message", Some("user")) | ("custom_message", _) => {
-                if let Ok(entry) = serde_json::from_slice::<Value>(line)
-                    && let Some(request) = user_turn_text(&entry)
-                {
+                let Ok(mut entry) = serde_json::from_slice::<Value>(line) else {
+                    return;
+                };
+                if let Some(request) = user_turn_text(&entry) {
                     self.request(&entry, &request);
+                } else if head.custom.as_deref() == Some("async-result") {
+                    let at = written(&entry);
+                    if let Ok(jobs) = serde_json::from_value(entry["details"].take()) {
+                        self.settle(jobs, at);
+                    }
                 }
             }
             ("message", Some("assistant")) => {
@@ -187,14 +212,28 @@ impl Story {
                         turn.answered(&entry);
                     }
                 }
-                if let Some(call) = message.and_then(|m| m.call.as_deref()) {
-                    let call = stable_revision(call.as_bytes());
-                    let at = head.timestamp.as_deref().and_then(ms);
-                    let back = self.open.iter().position(|open| open.id == call);
-                    let deeds = back.map(|back| self.open.remove(back).deeds);
-                    for deed in deeds.into_iter().flatten().filter(|_| !failed) {
-                        self.did(deed, at);
+                let at = head.timestamp.as_deref().and_then(ms);
+                let details = message.and_then(|m| m.details).map(RawValue::get);
+                let details = details.filter(|d| d.contains("\"async\"") || d.contains("\"jobs\""));
+                let jobs = details.and_then(|details| serde_json::from_str::<Jobs>(details).ok());
+                let call = message.and_then(|m| m.call.as_deref());
+                let call = call.map(|call| stable_revision(call.as_bytes()));
+                let back = self.open.iter().position(|open| Some(open.id) == call);
+                let call = back.map(|back| self.open.remove(back));
+                let started = jobs.as_ref().and_then(|jobs| jobs.started.as_ref());
+                match (call, started) {
+                    (Some(mut call), Some(job)) => {
+                        call.id = stable_revision(job.job.as_bytes());
+                        if self.jobs.len() == JOBS_KEPT {
+                            self.jobs.remove(0);
+                        }
+                        self.jobs.push(call);
                     }
+                    (Some(call), None) if !failed => self.did(call.deeds, at),
+                    _ => {}
+                }
+                if let Some(jobs) = jobs {
+                    self.settle(jobs, at);
                 }
                 self.alive_at = head.timestamp.as_deref().and_then(ms).or(self.alive_at);
             }
@@ -207,6 +246,7 @@ impl Story {
             // Another process has it now. What the last one was running is gone.
             ("custom", _) if head.custom.as_deref() == Some("session_activation") => {
                 self.open.clear();
+                self.jobs.clear();
             }
             _ => {}
         }
@@ -215,17 +255,33 @@ impl Story {
         }
     }
 
-    fn did(&mut self, deed: String, at: Option<i64>) {
-        // Tried again until it worked.
-        self.deeds.retain(|done| done.text != deed);
-        if self.deeds.len() == DEEDS_KEPT {
-            self.deeds.pop_front();
+    fn did(&mut self, deeds: Vec<String>, at: Option<i64>) {
+        for deed in deeds {
+            // Tried again until it worked.
+            self.deeds.retain(|done| done.text != deed);
+            if self.deeds.len() == DEEDS_KEPT {
+                self.deeds.pop_front();
+            }
+            self.deeds.push_back(Said {
+                at,
+                text: deed,
+                ended: false,
+            });
         }
-        self.deeds.push_back(Said {
-            at,
-            text: deed,
-            ended: false,
-        });
+    }
+
+    /// Only a job that has completed has done what it was for: "it merged" was said
+    /// of one that still waited for the checks before the merge.
+    fn settle(&mut self, jobs: Jobs, at: Option<i64>) {
+        for told in jobs.jobs.iter().filter(|told| told.status != "running") {
+            let id = stable_revision(told.job.as_bytes());
+            if let Some(over) = self.jobs.iter().position(|job| job.id == id) {
+                let job = self.jobs.remove(over);
+                if told.status == "completed" {
+                    self.did(job.deeds, at);
+                }
+            }
+        }
     }
 
     /// Written by Pulse's extension beside the `model_change` that omp writes.
@@ -311,10 +367,6 @@ impl Story {
         };
         let count = u32::try_from(calls.len()).unwrap_or(u32::MAX);
         turn.tool_calls = turn.tool_calls.saturating_add(count);
-        if let Some(call) = calls.iter().rfind(|call| call.tool != "wait") {
-            // A bare command can be a page of script: that is no name for it.
-            self.started = call.named.then(|| call.what.clone()).unwrap_or_default();
-        }
         // One that ends has nothing running, whatever became of the results.
         if self.standing == Standing::Working {
             self.open.extend(calls);
@@ -391,16 +443,19 @@ fn open_call(call: &Value, at: Option<i64>) -> OpenCall {
         (!word.is_empty()).then_some(word)
     };
     let words = |keys: &[&str]| keys.iter().find_map(|key| word(key));
-    let name = words(&["i", "title", "description"]);
-    let what = name.or_else(|| words(&["command", "path", "pattern"]));
+    let name = words(&["i", "title", "description"]).map(Cow::Borrowed);
+    let command = word("command");
+    // A bare command can be a page of script.
+    let gist = || command.map(|script| Cow::Owned(super::deeds::gist(script)));
+    let what = name.or_else(gist).filter(|what| !what.is_empty());
+    let what = what.or_else(|| words(&["command", "path", "pattern"]).map(Cow::Borrowed));
     let what = what.unwrap_or_default();
     let text = |key: &str| call.get(key).and_then(Value::as_str).unwrap_or_default();
-    let deeds = word("command").map(super::deeds::deeds);
+    let deeds = command.map(super::deeds::deeds);
     OpenCall {
         id: stable_revision(text("id").as_bytes()),
         tool: text("name").to_owned(),
         what: clip(what.lines().next().unwrap_or_default(), SAID_CHARS),
-        named: name.is_some(),
         at,
         deeds: deeds.unwrap_or_default(),
     }
@@ -586,6 +641,55 @@ mod tests {
         };
         assert!(tried(&[true]).is_empty());
         assert_eq!(tried(&[true, false, false]), ["gh pr merge 7", "deploy.sh"]);
+    }
+
+    #[test]
+    fn a_job_that_runs_on_has_not_merged_anything_yet() {
+        let line = |mut entry: Value| {
+            entry["timestamp"] = "2026-12-16T01:04:00.000Z".into();
+            entry.to_string()
+        };
+        let mut lines = vec![
+            user("a", "", "Ship it"),
+            line(
+                serde_json::json!({"type":"message","message":{"role":"assistant",
+                "stopReason":"toolUse","content":[{"type":"toolCall","id":"c1","name":"bash",
+                    "arguments":{"command":"make check && gh pr merge 7"}}]}}),
+            ),
+            line(
+                serde_json::json!({"type":"message","message":{"role":"toolResult",
+                "toolName":"bash","toolCallId":"c1","content":[],
+                "details":{"async":{"state":"running","jobId":"make-1","type":"bash"}}}}),
+            ),
+        ];
+        let story = told("story-jobs", &lines);
+        assert!(story.deeds.is_empty() && story.open.is_empty());
+        assert_eq!(story.jobs[0].what, "make check, gh pr merge 7");
+        // Both ways in which an agent hears of its jobs.
+        let waited = |status: &str| {
+            line(
+                serde_json::json!({"type":"message","message":{"role":"toolResult",
+                "toolName":"wait","toolCallId":"c2","content":[],
+                "details":{"op":"wait","jobs":[{"id":"make-1","status":status}]}}}),
+            )
+        };
+        let told_of = |status: &str| {
+            line(
+                serde_json::json!({"type":"custom_message","customType":"async-result",
+                "content":"","display":false,"details":{"jobs":[{"jobId":"make-1","status":status}]}}),
+            )
+        };
+        lines.push(waited("running"));
+        assert_eq!(told("story-jobs", &lines).jobs.len(), 1);
+        for (last, deeds) in [
+            (waited("completed"), 1),
+            (told_of("completed"), 1),
+            (waited("failed"), 0),
+            (told_of("cancelled"), 0),
+        ] {
+            let story = told("story-jobs", &[lines.as_slice(), &[last]].concat());
+            assert_eq!((story.jobs.len(), story.deeds.len()), (0, deeds));
+        }
     }
 
     #[test]

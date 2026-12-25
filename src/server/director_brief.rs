@@ -39,6 +39,7 @@ const TOLD_CHARS: usize = 900;
 /// What an agent said between its steps, of one chat.
 const STEPS: usize = 5;
 const STEP_CHARS: usize = 600;
+const JOBS: usize = 3;
 /// The same for a reader who has asked for this chat: how the work went.
 const WAY_CHARS: usize = 8_000;
 
@@ -198,7 +199,23 @@ pub fn board<'a>(
         std::cmp::Reverse((needs, chat.live() || new(chat), chat.active_at))
     });
     near.truncate(TOLD);
-    for chat in &near {
+    let rest = chats
+        .iter()
+        .filter(|chat| !near.iter().any(|told| told.path == chat.path));
+    let (named, older): (Vec<&Chat>, Vec<&Chat>) =
+        rest.partition(|chat| now.saturating_sub(chat.active_at) < NAMED_MS);
+    let known = near.iter().position(|chat| !chat.live() && !new(chat));
+    let known = known.or((!named.is_empty()).then_some(near.len()));
+    // Every quiet chat ends with an offer, and most have been overtaken elsewhere.
+    let nothing_new = || {
+        "# Nothing new in these since you last spoke to them. What one offers at its end may have \
+         been done in another chat since"
+            .to_owned()
+    };
+    for (at, chat) in near.iter().enumerate() {
+        if known == Some(at) {
+            said.push(nothing_new());
+        }
         story(&chat.path, &mut |story| {
             let whole = chat.live() || (new(chat) && !by_a_program(chat, story));
             let depth = if whole && size < WHOLE_CHARS {
@@ -211,16 +228,11 @@ pub fn board<'a>(
             said.push(told);
         });
     }
-    let rest = chats
-        .iter()
-        .filter(|chat| !near.iter().any(|told| told.path == chat.path));
-    let (named, older): (Vec<&Chat>, Vec<&Chat>) =
-        rest.partition(|chat| now.saturating_sub(chat.active_at) < NAMED_MS);
+    if known == Some(near.len()) {
+        said.push(nothing_new());
+    }
     if !named.is_empty() {
-        said.push(
-            "## Quiet for longer. What they offered then may have been done in another chat since: if you name one, say so"
-                .to_owned(),
-        );
+        said.push("## Quiet for longer".to_owned());
     }
     for chat in named.iter().take(NAMED) {
         story(&chat.path, &mut |story| {
@@ -443,8 +455,9 @@ fn stands(chat: &Chat, story: &Story, moment: &Moment) -> String {
         )
     } else if chat.waits_for_itself {
         format!(
-            "{new}Its turn ended at {}, but work of its own still runs. It goes on by itself after that",
-            moment.when(alive)
+            "{new}Its turn ended at {}, but work of its own still runs{}. It goes on by itself after that",
+            moment.when(alive),
+            jobs(story)
         )
     } else if chat.unseen && story.standing == Standing::Working {
         format!(
@@ -506,6 +519,17 @@ fn stands(chat: &Chat, story: &Story, moment: &Moment) -> String {
     line
 }
 
+/// What an agent has running beside its steps, the newest of it.
+fn jobs(story: &Story) -> String {
+    let named = story.jobs.iter().rev().filter(|job| !job.what.is_empty());
+    let named = named.map(|job| format!("«{}»", clip(&job.what, 120)));
+    let named: Vec<String> = named.take(JOBS).collect();
+    match named.as_slice() {
+        [] => String::new(),
+        named => format!(": {}", named.join(", ")),
+    }
+}
+
 fn at_work(story: &Story, moment: &Moment, alive: u64) -> String {
     let mut line = match story.turns.last().and_then(|turn| time(turn.at)) {
         Some(since) => format!("AT WORK since {}", moment.when(since)),
@@ -530,12 +554,7 @@ fn at_work(story: &Story, moment: &Moment, alive: u64) -> String {
     let waits = call.is_some_and(|call| call.tool == "wait");
     if let Some(call) = call {
         let _ = match call.what.as_str() {
-            _ if waits && !story.started.is_empty() => write!(
-                line,
-                "; it waits for jobs of its own, the newest: «{}»",
-                clip(&story.started, 120)
-            ),
-            _ if waits => write!(line, "; it waits for jobs of its own"),
+            _ if waits => write!(line, "; it waits for jobs of its own{}", jobs(story)),
             "" => write!(line, "; it is in {}", call.tool),
             what => write!(line, "; it is in {}, «{}»", call.tool, clip(what, 120)),
         };
@@ -792,7 +811,10 @@ mod tests {
             tool: "wait".into(),
             ..OpenCall::default()
         }];
-        story.started = "Running all tests".into();
+        story.jobs = vec![OpenCall {
+            what: "Running all tests".into(),
+            ..OpenCall::default()
+        }];
         let at_work = Chat {
             running: true,
             ..chat("a", 1)
@@ -806,7 +828,7 @@ mod tests {
         assert!(place("Now the small faults.") < place("Step 6"));
         assert_eq!(told.matches("it said at").count(), STEPS);
         assert!(told.ends_with("«Step 9»") && !told.contains("Step 5"));
-        assert!(told.contains("jobs of its own, the newest: «Running all tests»"));
+        assert!(told.contains("jobs of its own: «Running all tests»"));
         // It never said that it shipped.
         assert!(told.contains("error: «gh pr merge 7» at "), "{told}");
         assert!(told.contains(", NEW «deploy.sh» at ") && !told.contains("merge 6"));
@@ -842,7 +864,9 @@ mod tests {
                 .unwrap_or_else(|| panic!("no {name}: {text}"))
         };
         assert!(place("## waits") < place("## news"));
-        assert!(place("## news") < place("## known"));
+        assert!(place("## news") < place("# Nothing new"));
+        assert!(place("# Nothing new") < place("## known"));
+        assert_eq!(text.matches("# Nothing new").count(), 1);
         assert!(place("## known") < place("- rests"));
         assert!(!text.contains("ancient") && text.contains("1 or more older chats"));
         // Every quote keeps the end, where the question is.

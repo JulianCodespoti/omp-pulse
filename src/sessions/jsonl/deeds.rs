@@ -1,11 +1,12 @@
-//! Which of an agent's shell commands put its work out into the world: a merge, a
-//! release, a deploy.
+//! What an agent's shell script does, in the few words that a person would use, and
+//! which of its commands put its work out into the world: a merge, a release, a deploy.
 //!
 //! An agent that ships in the middle of its work often does not say so, and
 //! Director then told people that a change was not live an hour after it was. The
 //! command that did it is in the chat's file, whatever the agent says.
 
 const DEED_CHARS: usize = 70;
+const NAME_CHARS: usize = 50;
 /// What only stands in front of the command that is run.
 const WRAPPERS: [&str; 7] = ["sudo", "env", "time", "nohup", "setsid", "exec", "timeout"];
 /// Such a run changes nothing outside.
@@ -31,6 +32,12 @@ const DEPLOYERS: [&str; 18] = [
     "wrangler",
     "yarn",
 ];
+/// What a script does around the command that it is for.
+const AROUND: [&str; 34] = [
+    "[", "awk", "cat", "cd", "cp", "cut", "date", "do", "done", "echo", "else", "export", "fi",
+    "for", "grep", "head", "if", "jq", "ls", "mkdir", "printf", "read", "rg", "rm", "sed", "set",
+    "sleep", "sort", "tail", "then", "true", "ulimit", "umask", "wc",
+];
 
 /// Those among the commands of a shell script, each as it would be typed.
 pub(super) fn deeds(script: &str) -> Vec<String> {
@@ -39,13 +46,33 @@ pub(super) fn deeds(script: &str) -> Vec<String> {
     if !ships.iter().any(|word| script.contains(word)) {
         return Vec::new();
     }
-    commands(script)
-        .iter()
-        .filter_map(|words| deed(words))
+    let all = commands(script);
+    let shipped = all.iter().filter_map(|words| bare(words));
+    shipped
+        .filter(|(program, args)| ships_with(program, args))
+        .map(|(program, args)| typed(program, &args, DEED_CHARS))
         .collect()
 }
 
-fn deed(words: &[String]) -> Option<String> {
+/// What a script is for: its last commands that are not only there to help.
+pub(super) fn gist(script: &str) -> String {
+    let all = commands(script);
+    let mains = all.iter().filter_map(|words| bare(words));
+    let mains = mains.filter(|(program, args)| !AROUND.contains(program) && args[..] != ["-"]);
+    let named: Vec<String> = mains
+        .map(|(program, args)| typed(program, &args, NAME_CHARS))
+        .collect();
+    named[named.len().saturating_sub(3)..].join(", ")
+}
+
+fn typed(program: &str, args: &[&str], max: usize) -> String {
+    let words = std::iter::once(program).chain(args.iter().copied());
+    let words: Vec<&str> = words.collect();
+    words.join(" ").chars().take(max).collect()
+}
+
+/// The program that a command runs, by its name alone, and what it is given.
+fn bare(words: &[String]) -> Option<(&str, Vec<&str>)> {
     let mut words = words.iter().map(String::as_str).peekable();
     while let Some(word) = words.peek() {
         let assigns = word
@@ -66,12 +93,16 @@ fn deed(words: &[String]) -> Option<String> {
             args.push(word);
         }
     }
+    Some((program, args))
+}
+
+fn ships_with(program: &str, args: &[&str]) -> bool {
     if args.iter().any(|arg| TRIALS.contains(arg)) {
-        return None;
+        return false;
     }
     let begins = |with: &[&str]| args.starts_with(with);
     let mut parts = program.split(['-', '_', '.']);
-    let ships = match program {
+    match program {
         "gh" => begins(&["pr", "merge"]) || begins(&["release", "create"]),
         "git" => begins(&["push"]) && args.iter().any(|arg| to_main(arg)),
         "kubectl" | "terraform" | "tofu" => begins(&["apply"]),
@@ -82,9 +113,7 @@ fn deed(words: &[String]) -> Option<String> {
             .any(|arg| matches!(*arg, "deploy" | "publish" | "--prod")),
         // A script of the project's own, by its name.
         _ => parts.clone().any(|part| part == "deploy") && !parts.any(|part| part == "test"),
-    };
-    let said = std::iter::once(program).chain(args).collect::<Vec<_>>();
-    ships.then(|| said.join(" ").chars().take(DEED_CHARS).collect())
+    }
 }
 
 fn to_main(arg: &str) -> bool {
@@ -203,6 +232,24 @@ mod tests {
             ("# don't stop\n./deploy.sh", &["deploy.sh"]),
         ] {
             assert_eq!(deeds(script), told, "{script}");
+        }
+    }
+
+    #[test]
+    fn a_script_is_named_by_what_it_is_for() {
+        for (script, name) in [
+            ("make test", "make test"),
+            (
+                "cd ~/x && git commit -q; git log -2 | cat; /tmp/cam.sh \"\" out.html 2>&1 | tail -3",
+                "git commit -q, git log -2, cam.sh out.html",
+            ),
+            (
+                "cd web; python3 - <<'E'\nprint(1)\nE\ntimeout 60 npm test -- menu > /tmp/a",
+                "npm test -- menu",
+            ),
+            ("cat a.txt | head", ""),
+        ] {
+            assert_eq!(gist(script), name, "{script}");
         }
     }
 }

@@ -1493,8 +1493,9 @@ agent said last. Now one request with a note answers it.
   then the end of its turn. The fold keeps the longest thing that a turn stopped
   with beside the last one.
 - **What an agent does not say is told as well.** The merges, releases and deploys
-  that it ran without an error (`src/sessions/jsonl/deeds.rs`), and what a person
-  answered on a form. Director used to say that a change was not live an hour after
+  that it ran without an error (`src/sessions/jsonl/deeds.rs`), the jobs that it
+  waits for, and what a person answered on a form. A command that runs on in the
+  background has done nothing until its job is over (`Story::settle`). Director used to say that a change was not live an hour after
   it was, as its agent had only gone on with the next thing. An agent's own to-do
   list is left out: it is ticked late or never, and was told as how far the work is.
 - **A cut leaves whole sentences**, and the note says what `[…]` means. The last
