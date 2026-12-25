@@ -87,7 +87,8 @@ export function summarizeTurns(timeline: readonly TimelineItem[]): Map<number, T
     const messages = item.kind === "message" ? [item.message] : item.kind === "run" || item.kind === "edits" ? item.messages : null;
     if (!messages || messages.length === 0 || messages[0]!.customType === JOB_REPORT) return;
     lastIndex = index;
-    last = messages.at(-1)!;
+    // A note says nothing of how the turn ended, or when.
+    if (item.kind !== "message" || item.message.customType === undefined || !last) last = messages.at(-1)!;
     for (const message of messages) {
       if (hasReplyActions(message)) reply = message;
       turn.add(message);
@@ -495,7 +496,7 @@ export const ChatMessageRow = memo(
     onOpenPath?: (path: string) => void;
     /** This is the newest assistant turn and that turn is still in flight. */
     toolsLive: boolean;
-    /** The newest assistant message with text: its reply is never collapsed. */
+    /** One of the replies that are always shown whole (`repliesToRead`). */
     finalReply: boolean;
     latestThought: boolean;
     /** Set only on the newest failed turn (src/domain/failed-turn.ts). */

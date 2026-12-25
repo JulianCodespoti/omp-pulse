@@ -4,11 +4,11 @@ import { resolve } from "node:path";
 import { bundleDomFixture, createDomFixture, root } from "./support/react-dom.mjs";
 
 const code = await bundleDomFixture(`
-  import { foldTurnWork } from ${JSON.stringify(resolve(root, "web/src/app/chat/TranscriptRows.tsx"))};
+  import { foldTurnWork, summarizeTurns } from ${JSON.stringify(resolve(root, "web/src/app/chat/TranscriptRows.tsx"))};
   import { entriesToTranscript } from ${JSON.stringify(resolve(root, "web/src/domain/messages.ts"))};
   import { buildTimeline } from ${JSON.stringify(resolve(root, "web/src/domain/timeline.ts"))};
   import { planWorkFold } from ${JSON.stringify(resolve(root, "web/src/app/parts/work-fold.ts"))};
-  window.fixture = { planWorkFold, foldTurnWork, entriesToTranscript, buildTimeline };
+  window.fixture = { planWorkFold, foldTurnWork, summarizeTurns, entriesToTranscript, buildTimeline };
 `);
 const dom = createDomFixture(code);
 test.after(() => dom.close());
@@ -48,6 +48,14 @@ test("a marker between runs ends a group: the work after it is the next group in
   assert.deepEqual(ids(steps.get(1)), ["a"]);
   assert.deepEqual(ids(steps.get(3)), ["b"]);
   assert.ok(folded.has(1) && folded.has(3) && !folded.has(2), "the marker itself stays in the flow between them");
+});
+
+test("a turn ends with the agent's own words, for its buttons and its time, whatever is noted after them", () => {
+  const at = (item, seconds, more) => ({ kind: "message", message: { ...item.message, ...more, createdAt: new Date(seconds * 1000) } });
+  const note = at(prose("n", "Needs you"), 40, { customType: "plain-english" });
+  const [[index, summary]] = dom.window.fixture.summarizeTurns([at(user, 10), at(prose("m", "All done."), 95, { stopReason: "aborted" }), note]);
+  assert.equal(index, 2, "the footer still follows the last row");
+  assert.deepEqual([summary.reply.id, summary.endedAt, summary.stopped], ["m", 95_000, true]);
 });
 
 test("a stretch is timed from its first call to the next prose; the last one ends with the turn and carries its stop", () => {

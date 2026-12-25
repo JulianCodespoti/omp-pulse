@@ -100,9 +100,9 @@ function ClampedTextPart({
   // folds (and truncates) on first paint instead of parsing 15k+ unclipped.
   const needsClamp = userClamp ? overflows || text.length > CLAMP : text.length > (preview ? REPLY_COLLAPSE : CLAMP);
   // A live reply must never disappear behind a preview, including the newest
-  // settled text while tools continue working in its turn. The final reply of
-  // the conversation is the answer being read, so it is never previewed;
-  // only earlier replies fold away to keep the transcript scannable.
+  // settled text while tools continue working in its turn. The answers of the
+  // newest turn are what is being read, so they are never previewed; only
+  // earlier replies fold away to keep the transcript scannable.
   const canCollapse = userClamp ? needsClamp : needsClamp && !isStreaming && !keepOpen && !finalReply;
   const collapsed = canCollapse && !expanded;
   const display = useMemo(
@@ -336,7 +336,7 @@ function MessagePartsContent({
    * result may genuinely be running. False for every settled message.
    */
   toolsLive?: boolean;
-  /** This is the newest assistant message with text: its reply is never collapsed. */
+  /** One of the replies that are always shown whole (`repliesToRead`). */
   finalReply?: boolean;
   /** The message holds the newest thought (Thinking → "latest"): its last thought opens. */
   latestThought?: boolean;

@@ -73,6 +73,19 @@ test('only steps fold: a marker ends the stretch, and each side needs two steps 
   assert.ok([...plan.starts.values()].every(fold => fold.count >= 2));
 });
 
+test('an answer is never behind the line, and notes that come after it push nothing there', t => {
+  const { planStepFolds } = fixture(t);
+  const answer = (id) => { const item = message(id, 'assistant', 'All done.'); item.message.stopReason = 'stop'; return item; };
+  const note = (id) => { const item = message(id, 'assistant', 'Needs you'); item.message.customType = 'plain-english'; return item; };
+  const notes = [1, 2, 3, 4, 5].map(n => note(`n${n}`));
+  const short = [...turn(4), ...notes];
+  assert.equal(planStepFolds(short).starts.size, 0, 'five notes make no long turn of a short one');
+  const timeline = [...turn(8), answer('first'), ...steps(9, 16), answer('last'), ...notes];
+  assert.equal(drawn(timeline, planStepFolds(timeline)), 'u1 (8) first (6) a15 a16 last n1 n2 n3 n4 n5');
+  const before = planStepFolds(timeline.slice(0, 20));
+  assert.equal(drawn(timeline, planStepFolds(timeline, before.steps)), 'u1 (8) first (6) a15 a16 last n1 n2 n3 n4 n5');
+});
+
 test('turns are counted on their own: a short turn after a long one is untouched', t => {
   const { planStepFolds } = fixture(t);
   const timeline = [...turn(10), user('u2'), step(11), run('r11'), step(12)];
