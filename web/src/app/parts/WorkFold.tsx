@@ -192,25 +192,39 @@ const THOUGHT_TEXT =
   "[&_.md-body_:is(h1,h2,h3,h4)]:mt-2 [&_.md-body_:is(h1,h2,h3,h4)]:mb-1 [&_.md-body_:is(h1,h2,h3,h4)]:text-[12.5px] [&_.md-body_:is(h1,h2,h3,h4)]:leading-5 [&_.md-body_:is(h1,h2,h3,h4)]:font-medium " +
   "[&_.md-body_pre]:my-2 [&_.md-body_pre]:not-italic [&_.md-body_code]:not-italic [&_.md-body>*:first-child]:mt-0 [&_.md-body>*:last-child]:mb-0";
 
+/** A live thought of at most about this many characters, two lines on a phone, has only just begun. */
+const ARRIVING_THOUGHT = 120;
+
 /**
  * Fluid inline CSS Grid accordion (`0fr ↔ 1fr` + opacity + subtle vertical lift).
  * Keeps closed content unmounted so collapsed turns cost zero offscreen DOM; in
  * real browsers with CSS transitions enabled, glides smoothly shut before unmounting.
+ *
+ * Only a fold that opens on the page glides open, or one that `arrives`: its first words have just
+ * been written. Any other that is drawn already open was open before, somewhere else. A live turn
+ * gives its groups a new host at every step, and a chat catches up on coming back to the app: each
+ * time, text that was being read went away and grew back over a quarter of a second.
  */
 function FluidCollapse({
   open,
+  arrives = false,
   children,
   className,
 }: {
   open: boolean;
+  arrives?: boolean;
   children: ReactNode;
   className?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [rendered, setRendered] = useState(open);
+  const [drawnOpen, setDrawnOpen] = useState(open && !arrives);
 
   if (open && !rendered) {
     setRendered(true);
+  }
+  if (!open && drawnOpen) {
+    setDrawnOpen(false);
   }
 
   useLayoutEffect(() => {
@@ -237,6 +251,7 @@ function FluidCollapse({
       ref={ref}
       className={cn("fluid-collapse", className)}
       data-open={open ? "true" : "false"}
+      style={drawnOpen ? { animation: "none" } : undefined}
       onTransitionEnd={(event) => {
         if (!open && event.target === ref.current && event.propertyName === "grid-template-rows") {
           setRendered(false);
@@ -1188,7 +1203,10 @@ export const WorkFold = memo(function WorkFold({
         ) : null}
 
         {singleThought ? (
-          <FluidCollapse open={isOpen && !!singleThought.thought.text.trim()}>
+          <FluidCollapse
+            open={isOpen && !!singleThought.thought.text.trim()}
+            arrives={live && singleThought.thought.text.length < ARRIVING_THOUGHT}
+          >
             <div
               className="mt-1 min-w-0 pb-1 pl-[22px]"
               data-testid="work-steps"

@@ -4,6 +4,7 @@ import type { OmpSessionController } from "@/runtime/omp-session-controller";
 import { selectActivity, selectSessionAuthority, selectSessionTurn } from "@/runtime/omp-store";
 import { startVisibleInterval } from "@/runtime/visible-interval";
 import { useStoreValue } from "@/app/store-hooks";
+import { useLinkIndicator } from "@/app/link-hooks";
 import { runningStepTitle } from "../parts/run-summary";
 import { createLastUserMessageAtSelector } from "./turn-status-selectors";
 import { canCancelRetry, humanizeProviderError, retryLabel } from "@/domain/run-status";
@@ -35,15 +36,17 @@ export interface LiveTurn {
  * A turn whose state is uncertain (the link to your computer is down, or the turn
  * is unknown) is NOT reported as live: one offline notice owns that moment,
  * and a footer claiming "Working" over stale state was a second, wrong voice.
+ * A link that is dialled again within that notice's grace is not down: on every return to the
+ * app the line gave way to the buttons of a finished reply for a third of a second.
  */
 export function useLiveTurn(controller: OmpSessionController): LiveTurn | null {
   const store = controller.getStore();
   const turn = useStoreValue(store, (s) => selectSessionTurn(s, s.sessionPath ?? ""));
   const authority = useStoreValue(store, (s) => selectSessionAuthority(s, s.sessionPath ?? ""));
-  const connection = useStoreValue(store, (s) => s.connection);
+  const linkOk = useLinkIndicator().kind === "ok";
   // Unknown turn state is only uncertainty for a session we hold a record of;
   // a file-only desktop chat is always "unknown" and its partial line is real.
-  const uncertain = connection !== "open" || (authority !== null && (authority.connection !== "connected" || turn === "unknown"));
+  const uncertain = !linkOk || (authority !== null && (authority.connection !== "connected" || turn === "unknown"));
   const activity = useStoreValue(store, (s) => selectActivity(s, s.sessionPath ?? ""));
   // A desktop turn with no control link reaches the phone only as file
   // growth (a partial line), never as a running turn or activity.
