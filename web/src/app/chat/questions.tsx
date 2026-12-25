@@ -24,7 +24,8 @@ function questionKey(session: OmpSessionSummary): string | null {
 
 export function useQuestions({ controller, store, sessionPath, summary, messages, ownerKind }: OpenChat) {
   const [answerOpen, setAnswerOpen] = useState(false);
-  const [answerKey, setAnswerKey] = useState<string | null>(null);
+  /** The other chat whose question is open here. */
+  const [answerPath, setAnswerPath] = useState<string | null>(null);
   const [dismissedAsks, setDismissedAsks] = useState<readonly string[]>([]);
   const elsewhereAsk = useStoreValue(store, (s) => s.sessions.find(row => {
     if (row.path === sessionPath || !row.pendingAsk) return false;
@@ -32,12 +33,16 @@ export function useQuestions({ controller, store, sessionPath, summary, messages
     return key !== null && !dismissedAsks.includes(key);
   }) ?? null);
   const elsewhereAnswerSession = useStoreValue(store, (s) =>
-    answerKey ? (s.sessions.find(row => questionKey(row) === answerKey) ?? null) : null);
+    answerPath ? (s.sessions.find(row => row.path === answerPath) ?? null) : null);
   const elsewhereAnswerPath = elsewhereAnswerSession?.path ?? null;
   const elsewhereAskKey = elsewhereAsk && questionKey(elsewhereAsk);
   useEffect(() => {
-    if (answerKey && !elsewhereAnswerSession) setAnswerKey(null);
-  }, [answerKey, elsewhereAnswerSession]);
+    if (answerPath && !elsewhereAnswerSession) setAnswerPath(null);
+  }, [answerPath, elsewhereAnswerSession]);
+  const answerChat = useCallback((path: string) => {
+    if (store.getState().sessions.some(row => row.path === path)) setAnswerPath(path);
+    else void controller.openSession(path);
+  }, [store, controller]);
   const openQuestionSheet = useCallback(() => setAnswerOpen(true), []);
   const refreshQuestions = useCallback(() => {
     // Where active, question polling owns background errors. An accepted answer's
@@ -96,22 +101,22 @@ export function useQuestions({ controller, store, sessionPath, summary, messages
   // and the next one is to follow an answer at once.
   useEffect(() => laptopAsk ? controller.browseSessions() : undefined, [laptopAsk, controller]);
   const sheet = (
-    <LazyMount open={answerSheetOpen} onClose={() => { setAnswerOpen(false); setAnswerKey(null); }}>
+    <LazyMount open={answerSheetOpen} onClose={() => { setAnswerOpen(false); setAnswerPath(null); }}>
       <LazyAnswerSheet
-        key={answerKey ?? laptopAskKey}
+        key={elsewhereAnswerPath ?? laptopAskKey}
         session={elsewhereAnswerPath !== null ? elsewhereAnswerSession : summary}
         open={answerSheetOpen}
         onOpenChange={(open) => {
           if (!open) {
             setAnswerOpen(false);
-            setAnswerKey(null);
+            setAnswerPath(null);
           }
         }}
         onSent={refreshQuestions}
         onOpenSession={() => {
           const targetPath = elsewhereAnswerPath;
           setAnswerOpen(false);
-          setAnswerKey(null);
+          setAnswerPath(null);
           if (targetPath) {
             void controller.openSession(targetPath);
           } else {
@@ -129,7 +134,9 @@ export function useQuestions({ controller, store, sessionPath, summary, messages
     openQuestionSheet,
     refreshQuestions,
     elsewhereAsk,
-    answerElsewhere: () => setAnswerKey(elsewhereAskKey),
+    answerElsewhere: () => setAnswerPath(elsewhereAsk?.path ?? null),
+    /** Answer the question of another chat without leaving this one. */
+    answerChat,
     dismissElsewhere: () => { if (elsewhereAskKey) setDismissedAsks(previous => [...previous.slice(-31), elsewhereAskKey]); },
     sheet,
   };

@@ -16,6 +16,8 @@ const JOB_RUN = /[\\/]\.pulse-jobs[\\/]/.test(SELF_SESSION);
 
 const MAX_READ_MESSAGES = 60;
 const MAX_TEXT_CHARS = 2400;
+/** A waiting question is read whole; past this it is a document. */
+const MAX_QUESTION_CHARS = 8_000;
 const REQUEST_TIMEOUT_MS = 25_000;
 
 interface SnippetObj {
@@ -931,6 +933,10 @@ export default function ompPulseDirector(pi: ExtensionAPI): void {
           : "";
       const title = summaryRow ? chatTitle(summaryRow) : targetPath.split(/[\\/]/).pop() || "Chat";
       const dialogs = ((histRes.extensionDialogs as { requests?: unknown[] } | undefined)?.requests ?? []);
+      // Whole, with its reasons and choices: a question is not to be answered, or passed on, from its title.
+      const waiting = dialogs.length
+        ? await pulseFetch(`/api/ask?${new URLSearchParams({ session: targetPath }).toString()}`, { signal }).catch(() => null)
+        : null;
       const approval = sessionState?.pendingApproval;
       const costStr = summaryRow ? formatCost(summaryRow.costTotal) : "";
       const ctxPct = typeof summaryRow?.ctxPercent === "number" ? `${Math.round(summaryRow.ctxPercent)}%` : "";
@@ -1003,6 +1009,9 @@ export default function ompPulseDirector(pi: ExtensionAPI): void {
       }
 
       const sections: string[] = [header.join("\n")];
+      if (typeof waiting?.text === "string" && waiting.text) {
+        sections.push(`Waiting for an answer to:\n${truncate(waiting.text, MAX_QUESTION_CHARS)}`);
+      }
 
       if (Array.isArray(storyRes?.turns)) {
         sections.push(renderStory(storyRes as unknown as Parameters<typeof renderStory>[0]));
@@ -1660,7 +1669,8 @@ export default function ompPulseDirector(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "pulse_answer_question",
     label: "Answer pending question",
-    description: "Answer a pending ask/dialog prompt in a chat that is waiting on the user.",
+    description:
+      "Answer a pending ask/dialog prompt in a chat that is waiting on the user. pulse_read_chat has the whole question: why it is asked and every choice. One call answers one question, in their order.",
     parameters: T.Object({
       sessionPath: T.String({ description: "Full sessionPath (or UUID prefix / title) of the waiting chat" }),
       answer: T.String({ description: "The answer text to submit" }),

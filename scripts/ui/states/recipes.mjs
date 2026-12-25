@@ -169,10 +169,73 @@ const ASK = (extra) => ev({ type: "extension_ui_request", id: "capture-dialog-7"
 // form, which the daemon projects into an ask with plain-text questions.
 const RETRY_FORM = '<form><p>Retry policy for the webhook client.</p><fieldset><legend>Which failures should retry?</legend><label><input type="checkbox" name="retry" value="5xx" checked> Server errors (5xx)</label><label><input type="checkbox" name="retry" value="timeout"> Timeouts</label></fieldset><label>Notes<textarea name="notes"></textarea></label></form>';
 const ASK_FORM_FRAMES = (dialog) => [
-  ...streamingFrames([{ type: "text", text: "Two choices before I change the retry policy." }]),
+  ...streamingFrames([
+    { type: "text", text: "Two choices before I change the retry policy." },
+    { type: "toolCall", id: "cap-ask", name: "ask", arguments: { html: RETRY_FORM } },
+  ]),
   ev({ type: "tool_execution_start", toolCallId: "cap-ask", toolName: "ask", args: { html: RETRY_FORM } }),
   ev({ type: "extension_ui_request", id: "cap-ask-field", ...dialog }),
 ];
+
+/** Questions as the daemon reads them out of an agent's form (src/sessions/jsonl/ask_form.rs). */
+const words = (text, style = {}) => ({ text, ...style });
+const says = (...spans) => ({ type: "text", spans });
+const cell = (text, head) => ({ blocks: [says(words(text))], ...(head ? { head } : {}) });
+const choices = (...labels) => labels.map((label) => ({ label }));
+const ASKS = {
+  debugging: {
+    questions: [
+      {
+        id: "q0", question: "Is it on?", multi: false, options: choices("It's on now", "I can't right now"), recommended: 0, form: { required: false, allowCustom: true, initialOptions: [0] },
+        before: [
+          says(words("Your phone is on the network and this computer is already paired with it, but "), words("Wireless debugging is switched off", { bold: true }), words(", so I can't reach the ChatGPT app.")),
+          says(words("On the phone: "), words("Settings → Developer options → Wireless debugging → On", { bold: true }), words(". No code is needed. Keep the phone on this Wi-Fi.")),
+        ]
+      },
+      {
+        id: "q1", question: "To see how it looks while it's working, may I send a few harmless test questions?", multi: false, recommended: 0, form: { required: false, allowCustom: true, initialOptions: [0] },
+        options: choices("Yes, in a Temporary chat, so nothing is kept in your history", "No, only look at screens and the code")
+      },
+    ]
+  },
+  store: {
+    questions: [
+      {
+        id: "q0", question: "Which store should the queue use?", multi: false, recommended: 0, form: { required: false, allowCustom: true, initialOptions: [0] },
+        before: [
+          says(words("Retries are lost when the server restarts", { bold: true }), words(", because the queue lives in memory. I measured two stores with "), words("npm run bench", { code: true }), words(":")),
+          { type: "table", rows: [[cell("Store", true), cell("Write", true), cell("Setup", true)], [cell("SQLite"), cell("0.4 ms"), cell("None")], [cell("Redis"), cell("0.1 ms"), cell("A server to run")]] },
+          { type: "code", lang: "diff", text: "-const queue = new Map();\n+const queue = openQueue(config.store);" },
+          { type: "mermaid", source: "flowchart LR\n  A[Webhook] --> B[Queue]\n  B --> C{Sent?}\n  C -->|no| B\n  C -->|yes| D[Done]" },
+        ],
+        blocks: [says(words("Both pass the tests. See "), words("the notes on durability", { href: "https://www.sqlite.org/atomiccommit.html" }), words("."))],
+        options: [
+          { label: "SQLite: one file beside the app", blocks: [says(words("Nothing to install. Enough for about 2,000 webhooks a second."))] },
+          { label: "Redis: a server of its own", blocks: [says(words("Faster, and it needs a password and backups."))] },
+          { label: "Postgres", disabled: true },
+        ],
+      },
+      { id: "q1", question: "How many days should failed ones be kept?", multi: false, options: [], form: { required: false, allowCustom: true, kind: "number", min: "1", max: "90", initialText: "14" } },
+    ],
+    after: [says(words("Whatever you pick, I'll move the 312 waiting retries over first."))],
+  },
+  findings: {
+    questions: [
+      ["N+1 queries in /orders", "Every order loads its customer again: 41 queries for one page.", { type: "svg", label: "Queries per page", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 90"><rect width="320" height="90" fill="#fff"/><g font-family="sans-serif" font-size="13" fill="#222"><text x="8" y="30">/orders</text><text x="8" y="66">/users</text></g><rect x="80" y="16" width="205" height="18" rx="4" fill="#7c5cff"/><rect x="80" y="52" width="25" height="18" rx="4" fill="#b9b3d9"/></svg>' }],
+      ["The badge count lags after logging out", "It shows the last person's count for up to a minute."],
+      ["Unused export in util/paths.ts", null],
+    ].map(([question, detail, picture], index) => ({
+      id: `q${index}`, question, multi: false, options: choices("Fix", "Ignore"), form: { required: false, allowCustom: false, card: true },
+      ...(index === 0 ? { before: [says(words("Which findings should I fix?"))] } : {}),
+      ...(detail ? { blocks: [...(picture ? [picture] : []), says(words(detail))] } : {}),
+    }))
+  },
+};
+async function askOnPhone(ui, ask) {
+  await ui.chat(); await ui.socket("chat");
+  await ui.frames("chat", ASK_FORM_FRAMES({ method: "ask", ...ask }));
+  await ui.el("[data-testid='extension-dialog'] [data-testid='ask-form']");
+}
 
 const RICH_BLOCKS = `Search is about four times faster, but one test still fails.
 
@@ -1145,14 +1208,15 @@ export const RECIPES = [
     run: async (ui) => { await ui.allChats(); await ui.el("[data-testid='session-row'][data-state='needs-you']"); }
   },
   {
-    id: "sessions-answer-sheet", group: "Sessions", title: "Answer sheet", note: "a tap on a Needs you row answers in place",
+    id: "sessions-answer-sheet", group: "Sessions", title: "Answer sheet", note: "a tap on a Needs you row answers in place, with all of the question",
     setup: (env) => ({
       stubs: [
         { method: "GET", path: "/api/awaiting", body: { ok: true, sessions: [env.path(MAIN)] } },
+        { method: "GET", path: "/api/ask", body: { ok: true, session: env.path(MAIN), requests: [{ id: "d1", method: "ask", ...ASKS.debugging }], asked: null } },
         env.listingStub((r) => r.title?.includes(MAIN) ? { pendingAsk: { question: "Mirror the pool fix into the webhook client?", options: ["Yes, same change", "No, leave webhooks", "Show me the diff first"] } } : null),
       ]
     }),
-    run: async (ui) => { await ui.allChats(); await ui.click("[data-testid='session-row'][data-state='needs-you']"); await ui.el("[data-testid='answer-sheet']"); }
+    run: async (ui) => { await ui.allChats(); await ui.click("[data-testid='session-row'][data-state='needs-you']"); await ui.el("[data-testid='extension-dialog'] [data-testid='ask-form']"); }
   },
   {
     id: "sessions-live-desktop", group: "Sessions", title: "On computer",
@@ -2062,26 +2126,16 @@ export const RECIPES = [
     }
   },
   {
-    id: "chat-laptop-ask", group: "Live turn", title: "Laptop question (desktop ask)",
-    note: "the desktop omp is blocked on `ask`: when only listing metadata is loaded, the answer sheet opens from pendingAsk",
+    id: "chat-laptop-form-ask", group: "Live turn", title: "Question of an unlinked terminal",
+    note: "no dialog of it is within reach: all of the question can be read, and it is answered on the computer",
     setup: (env) => ({
       hash: env.chatHash(MAIN), stubs: [
         { method: "GET", path: "/api/awaiting", body: { ok: true, sessions: [env.path(MAIN)] } },
-        env.listingStub((r) => r.title?.includes(MAIN) ? { status: "waiting", live: true, bridge: true, pendingAsk: { id: "toolu_capture", index: 0, total: 2, question: "Where should the new herdr binary go?", options: ["~/.local/bin/herdr", "Wait for the next release"], recommended: 0 } } : null),
+        { method: "GET", path: "/api/ask", body: { ok: true, session: env.path(MAIN), requests: [], asked: ASKS.debugging } },
+        env.listingStub((r) => r.title?.includes(MAIN) ? { status: "waiting", live: true, pendingAsk: { id: "toolu_capture_form", index: 0, total: 1, form: true, question: "Is it on?", options: [] } } : null),
       ]
     }),
-    run: async (ui) => { await ui.chat(); await ui.el("[data-testid='answer-sheet']"); await ui.text("Recommended"); await ui.text("Question 1 of 2"); }
-  },
-  {
-    id: "chat-laptop-form-ask", group: "Live turn", title: "Laptop question (desktop form ask)",
-    note: "omp >= 18.18.3 asks with a form the phone cannot type into: it does not pop up by itself; the question row opens a sheet that names the question and sends the user to the computer",
-    setup: (env) => ({
-      hash: env.chatHash(MAIN), stubs: [
-        { method: "GET", path: "/api/awaiting", body: { ok: true, sessions: [env.path(MAIN)] } },
-        env.listingStub((r) => r.title?.includes(MAIN) ? { status: "waiting", live: true, bridge: true, pendingAsk: { id: "toolu_capture_form", index: 0, total: 1, form: true, question: "Which failures should retry?", options: [] } } : null),
-      ]
-    }),
-    run: async (ui) => { await ui.chat(); await ui.click("[data-testid='track-strip'] [data-testid='question-banner']"); await ui.el("[data-testid='answer-sheet'] [data-testid='answer-form']"); await ui.text("Which failures should retry?"); }
+    run: async (ui) => { await ui.chat(); await ui.el("[data-testid='answer-sheet'] [data-testid='ask-record']"); await ui.text("Is it on?"); }
   },
   {
     id: "live-tool-running", group: "Live turn", title: "Tool running with live output",
@@ -2132,19 +2186,24 @@ export const RECIPES = [
     }
   },
   {
-    id: "live-ask-form", group: "Live turn", title: "Agent question: complete form",
+    id: "live-ask-form", group: "Live turn", title: "Agent question: what to do, and two questions",
+    note: "the explanation comes first, the recommended answers are picked, and one tap sends both",
+    setup: (env) => ({ hash: env.chatHash("tsconfig") }),
+    run: async (ui) => { await askOnPhone(ui, ASKS.debugging); await ui.text("Wireless debugging is switched off"); await ui.el("[data-testid='extension-dialog-next'], [data-testid='extension-dialog-submit']"); }
+  },
+  {
+    id: "live-ask-long", group: "Live turn", title: "Agent question: below the fold",
+    note: "a table, a diff and a diagram lead up to it; the button names the question and goes there, and cannot send before it has been on the screen",
+    setup: (env) => ({ hash: env.chatHash("tsconfig") }),
+    run: async (ui) => { await askOnPhone(ui, ASKS.store); await ui.el("[data-testid='extension-dialog-next'][data-step='read']"); await ui.el("[data-testid='ask-diagram'] img"); }
+  },
+  {
+    id: "live-ask-long-end", group: "Live turn", title: "Agent question: read to its end", note: "choices with what they mean, a text box with its hint, and Send",
     setup: (env) => ({ hash: env.chatHash("tsconfig") }),
     run: async (ui) => {
-      await ui.chat(); await ui.socket("chat");
-      await ui.frames("chat", ASK_FORM_FRAMES({
-        method: "ask", questions: [
-          { id: "q0", question: "Which failures should retry?", options: [{ label: "Server errors (5xx)" }, { label: "Timeouts" }], multi: true, form: { required: false, allowCustom: true, initialOptions: [0] } },
-          { id: "q1", question: "Notes", options: [], multi: false, form: { required: false, allowCustom: true, multiline: true } },
-        ]
-      }));
-      await ui.el("[data-testid='extension-dialog'] [role='checkbox'][aria-checked='true']");
-      await ui.text("Which failures should retry?");
-      await ui.el("[data-testid='extension-dialog-next']");
+      await askOnPhone(ui, ASKS.store); await ui.el("[data-testid='ask-diagram'] img");
+      await ui.scroll("[data-testid='extension-dialog'] [data-slot='scroll-area-viewport']", "bottom");
+      await ui.el("[data-testid='extension-dialog-submit']");
     }
   },
   {
@@ -2165,6 +2224,11 @@ export const RECIPES = [
       await ui.el("[data-testid='extension-dialog-input']");
       await ui.text("Leave blank");
     }
+  },
+  {
+    id: "live-ask-deck", group: "Live turn", title: "Agent question: quick verdicts", note: "a deck: every card its picture, its question and two answers; none is required",
+    setup: (env) => ({ hash: env.chatHash("tsconfig") }),
+    run: async (ui) => { await askOnPhone(ui, ASKS.findings); await ui.click("[data-ask-question='q0'] [role='radio']:last-child"); await ui.el("[data-testid='ask-svg'] img"); }
   },
   {
     id: "chat-track-strip", group: "Live turn", title: "Workspace badge and a waiting question", note: "question row, tasks 2 left, two running agents, 2 changed files",
