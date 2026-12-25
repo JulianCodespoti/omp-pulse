@@ -84,7 +84,8 @@ client are in [web-client.md](web-client.md#unconfirmed-file-save-outcomes).
 
 `GET /api/search` (`src/server/http/search.rs`) scans the tails of the 200 most
 recent sessions in the project, at most 512 KiB each, and returns hits with true
-byte anchors. omp 19.1 also keeps a full-text index of every transcript
+byte anchors. With `words=1` a message must hold every word of the query instead of
+the phrase, and `each` caps the hits of one session. omp 19.1 also keeps a full-text index of every transcript
 (`transcripts.db`, located through omp's data layout in `src/paths.rs`). Pulse reads
 its ordinary `files` and `messages` tables with the read-only decoder in
 `src/sessions/sqlite_read.rs` (no SQLite dependency), bounded in rows and bytes, to

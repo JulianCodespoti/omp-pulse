@@ -69,7 +69,10 @@ fn a_build_that_does_not_start_puts_the_last_one_back_with_everything_it_had() {
             drop(phone);
             panic!(
                 "{}",
-                depart_with(port.as_raw_fd(), json!({ "activity": "kept" }))
+                depart_with(
+                    port.as_raw_fd(),
+                    json!({ "activity": "kept", "asleep": [[1, 2]] })
+                )
             );
         }
         Some(baggage) => baggage,
@@ -80,6 +83,7 @@ fn a_build_that_does_not_start_puts_the_last_one_back_with_everything_it_had() {
     );
     assert!(std::env::var_os(BAGGAGE).is_none());
     assert_eq!(baggage.activity, "kept");
+    assert_eq!(baggage.asleep, [(1, 2)]);
     let port = baggage.listener().unwrap();
     if LAST_FAILURE.get().is_none() {
         println!("the next build has the port");

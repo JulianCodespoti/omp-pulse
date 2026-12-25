@@ -31,9 +31,10 @@ and systemd or launchd sees the same process.
 omp says once that a turn started or that it has a question, so the next daemon
 cannot find out by asking. The file carries, per agent, its gate, open dialogs,
 prompt, subagents and call; and for all, the session states, the reply being
-written, turn clocks, the alerts told or held back, messages that wait for a free
-agent and chats that wait to open on the computer. Only the port and the agents are
-required: without another section the phone catches up at the next event.
+written, turn clocks, when the computer slept, the alerts told or held back, messages
+that wait for a free agent and chats that wait to open on the computer. Only the port
+and the agents are required: without another section the phone catches up at the next
+event.
 
 Two builds write and read this file, and a rollback goes the other way. So fields
 are only added, and each has a default. A test in

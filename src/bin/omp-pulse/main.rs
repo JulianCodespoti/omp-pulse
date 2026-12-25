@@ -663,6 +663,7 @@ async fn cmd_serve(
         }));
         hub.take_streams(baggage.streams.take(), session_states.daemon_instance_id());
         omp_pulse::authority::activity::take(baggage.activity.take());
+        omp_pulse::authority::activity::slept(std::mem::take(&mut baggage.asleep));
         omp_pulse::omp::desktop::handover::take(&state, std::mem::take(&mut baggage.links));
     }
     // Desktop omp processes dial this loopback listener and stream their own

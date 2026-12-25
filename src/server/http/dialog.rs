@@ -55,12 +55,48 @@ pub(super) struct AskQuery {
     session: Option<String>,
 }
 
-/// Everything `session` is asking, for a phone that has another chat open:
-/// `requests` are the open dialogs, each answered by its id at
-/// `/api/panes/answer`; `asked` is the question in the session file when no
-/// dialog of it is within reach (an omp in a terminal without the control
-/// extension), which can be read here and answered only there. `text` is the
-/// same in plain words.
+/// What a chat is asking.
+struct Asking {
+    /// The open dialogs, each answered by its id at `/api/panes/answer`.
+    requests: Vec<Value>,
+    /// The question in the session file when no dialog of it is within reach (an
+    /// omp in a terminal without the control extension): it can be read here and
+    /// answered only there.
+    asked: Option<Value>,
+}
+
+impl Asking {
+    /// Reads the session file, so not on the runtime.
+    fn of(state: &AppState, session: &str) -> Self {
+        let requests = match open_dialogs(state, session) {
+            (Asker::Desktop, _) => crate::omp::desktop::pending_dialogs(session),
+            (Asker::Child, requests) => requests,
+        };
+        let asked = || {
+            let call = jsonl::pending_ask_call(FsPath::new(session))?;
+            let mut asked = readable(call.get("arguments")?)?;
+            asked["id"] = call.get("id").cloned().unwrap_or(Value::Null);
+            Some(asked)
+        };
+        let asked = if requests.is_empty() { asked() } else { None };
+        Self { requests, asked }
+    }
+
+    fn words(&self) -> String {
+        let all = self.requests.iter().chain(&self.asked);
+        all.map(crate::omp::ask_words::whole)
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+}
+
+/// All that `session` is asking, in plain words. Reads a file.
+pub(super) fn asked_in_words(state: &AppState, session: &str) -> String {
+    Asking::of(state, session).words()
+}
+
+/// Everything `session` is asking, for a phone that has another chat open, as
+/// data and in plain words.
 pub(super) async fn open_asks(
     State(state): State<Arc<AppState>>,
     Query(q): Query<AskQuery>,
@@ -77,34 +113,19 @@ pub(super) async fn open_asks(
     };
     let chat = Chat::act(&state.children, &session).await;
     let session = state.children.working_file(&chat);
-    let requests = match open_dialogs(&state, &session) {
-        (Asker::Desktop, _) => crate::omp::desktop::pending_dialogs(&session),
-        (Asker::Child, requests) => requests,
+    let read = off_runtime(move || (Asking::of(&state, &session), session)).await;
+    let Some((asking, session)) = read else {
+        return err_status(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the question could not be read",
+        );
     };
-    let asked = if requests.is_empty() {
-        let path = PathBuf::from(&session);
-        off_runtime(move || {
-            let call = jsonl::pending_ask_call(&path)?;
-            let mut asked = readable(call.get("arguments")?)?;
-            asked["id"] = call.get("id").cloned().unwrap_or(Value::Null);
-            Some(asked)
-        })
-        .await
-        .flatten()
-    } else {
-        None
-    };
-    let text: Vec<String> = requests
-        .iter()
-        .chain(&asked)
-        .map(crate::omp::ask_words::whole)
-        .collect();
     ok(json!({
         "ok": true,
         "session": session,
-        "requests": requests,
-        "asked": asked,
-        "text": text.join("\n\n"),
+        "text": asking.words(),
+        "requests": asking.requests,
+        "asked": asking.asked,
     }))
 }
 

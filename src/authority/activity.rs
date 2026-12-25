@@ -14,7 +14,7 @@
 //! state of a burst is always delivered. Turn start and end are never
 //! throttled: they are the transitions a person waits for.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -169,14 +169,40 @@ pub fn init(
     crate::task::spawn(async {
         let mut tick = tokio::time::interval(FLUSH_TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut ticked = now_ms();
         loop {
             tick.tick().await;
+            let before = std::mem::replace(&mut ticked, now_ms());
+            if ticked.saturating_sub(before) > ASLEEP_MS {
+                slept([(before, ticked)]);
+            }
             if !flush_dirty() {
                 WAKE.notified().await;
                 tick.reset();
+                ticked = now_ms();
             }
         }
     });
+}
+
+/// A gap this long between two ticks: the computer slept, and every agent on it.
+const ASLEEP_MS: u64 = 60_000;
+const ASLEEP_KEPT: usize = 8;
+static ASLEEP: Mutex<VecDeque<(u64, u64)>> = Mutex::new(VecDeque::new());
+
+/// When this computer slept while chats were at work (from, to; epoch ms).
+/// Without it an agent that slept along looked as if it had hung for hours.
+pub fn asleep() -> Vec<(u64, u64)> {
+    let asleep = ASLEEP.lock().unwrap_or_else(|p| p.into_inner());
+    asleep.iter().copied().collect()
+}
+
+/// Remember it, seen by this daemon or by the one before it.
+pub fn slept(times: impl IntoIterator<Item = (u64, u64)>) {
+    let mut asleep = ASLEEP.lock().unwrap_or_else(|p| p.into_inner());
+    asleep.extend(times);
+    let over = asleep.len().saturating_sub(ASLEEP_KEPT);
+    asleep.drain(..over);
 }
 
 /// Every working session's `(path, now)`, for a socket or stream that just

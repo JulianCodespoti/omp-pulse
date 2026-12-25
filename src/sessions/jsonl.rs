@@ -12,6 +12,7 @@ pub mod usage;
 
 pub(crate) mod ask_form;
 mod continuation;
+mod deeds;
 mod gist;
 mod listing;
 mod page;
@@ -37,7 +38,7 @@ pub(crate) use page::{RecentLines, bytes_before, pending_tool_approval};
 pub use refile::{
     RefileReport, RefileSkip, project_session_dir, refile_root_sessions, stranded_root_sessions,
 };
-pub use story::{StoryTurn, read_story};
+pub use story::{OpenCall, Said, Since, Standing, Story, StoryTurn, read_story, with_story};
 pub use tail::{
     AskQuestion, PendingAsk, TurnEnd, extract_message_text, last_model, last_snippet,
     last_user_message_ms, pending_ask, pending_ask_call, session_metadata, turn_end,

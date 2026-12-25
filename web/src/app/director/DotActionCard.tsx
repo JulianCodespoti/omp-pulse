@@ -1,7 +1,6 @@
 import {
   ArrowUpRightIcon,
   EyeIcon,
-  FileTextIcon,
   GitCompareArrowsIcon,
   LayersIcon,
   MessageSquarePlusIcon,
@@ -67,19 +66,18 @@ function parseSessionFromOutput(output?: string): string | null {
   return null;
 }
 
-/** The chat a reading tool names in its answer; the call itself only carries a file path. */
+/** The chat a reading tool names in its answer; the call itself only carries its id. */
 function titleFromOutput(output: string): string {
-  return /^(?:Chat: (.+)|Changes & subagents for (.+) \(\/.*|Files in (.+?):|File .+? \(in (.+)\)(?: is binary.*|:))$/m.exec(output)?.slice(1).find(Boolean) ?? "";
+  return /^Chat: (.+)$/m.exec(output)?.[1] ?? "";
 }
 
 function describeDirectorTool(part: UiToolPart): ActionMeta {
   const args = asRecord(part.args);
   const output = part.output ?? "";
 
-  const sessionPath =
-    asString(args.sessionPath) ||
-    parseSessionFromOutput(output) ||
-    null;
+  // The call names a chat by its id or title as well. Only its file can be opened.
+  const named = asString(args.sessionPath);
+  const sessionPath = parseSessionFromOutput(output) ?? (named.endsWith(".jsonl") ? named : null);
 
   const title =
     asString(args.chatTitle) ||
@@ -179,16 +177,6 @@ function describeDirectorTool(part: UiToolPart): ActionMeta {
         preview: "",
         delivery: null,
       };
-    case "pulse_read_file":
-      return {
-        Icon: FileTextIcon,
-        runningLabel: "Reading file in",
-        doneLabel: "Read file in",
-        targetTitle: title || "chat",
-        sessionPath,
-        preview: asString(args.path) || (asString(args.search) ? `“${asString(args.search)}”` : ""),
-        delivery: null,
-      };
     case "pulse_run_command":
       return {
         Icon: TerminalIcon,
@@ -250,7 +238,7 @@ export const DotActionCard = memo(function DotActionCard({
   return <ActivityCard part={part} live={live} />;
 });
 
-const LOOKS: ReadonlySet<string> = new Set(["pulse_read_chat", "pulse_check_changes", "pulse_read_file"]);
+const LOOKS: ReadonlySet<string> = new Set(["pulse_read_chat", "pulse_check_changes"]);
 
 function ActivityCard({ part, live }: { part: UiToolPart; live: boolean }): JSX.Element {
   const director = useDirector();

@@ -1453,10 +1453,8 @@ button opens `DirectorFleetSheet`.
 The daemon spawns Director children with `--no-lsp --no-context-files
 --no-extensions`, loads the bundled `extensions/omp-pulse-director.ts`
 extension, and injects a per-run loopback bearer token with Control (never
-Admin) permissions. Before each turn the extension adds one hidden message with
-the rules Director works by, what came of its recent drafts and a live fleet
-snapshot. Only the parts that differ from the last one on this branch are said
-again, so the provider's cached prefix stays valid; after a compaction all are.
+Admin) permissions. The extension replaces omp's own prompt, which is for writing
+code, with one for Director that ends with its rules and jobs.
 Its `pulse_*` tools list, read, search, draft for, message, start, stop, answer
 and inspect git changes across chats, rendering inline as `DotActionCard`s with
 one-tap navigation to each target chat. All cross-chat sends route through
@@ -1470,6 +1468,73 @@ captures that reply's plain text and local image previews (matched by reply ID,
 never fetching URLs) and attaches a removable quoted context pill to Director's
 composer. `e2e/browser/verify-director.mjs` exercises the real endpoints,
 persistent room UI and extension tools against a loopback provider.
+
+### How Director knows the chats
+
+Checking on the chats used to take a list, a read of each chat and four or five
+model requests, each with everything read since the conversation began: 590,000
+tokens and 25 seconds. It also went wrong, because it answered from what an agent
+said last. Now one request with a note answers it: 29,000 tokens and 13 seconds,
+nearly all of which is the model thinking and writing.
+
+- **The note** (`src/server/director_brief.rs`, `GET /api/director/brief`) goes
+  with each message, hidden, and says how every chat stands: at work, waiting for
+  an answer, ended, failed, cut off; since when; what the person last wrote and
+  what the agent stopped with; and what is new since Director last answered. The
+  look before a run of a job uses the same text.
+- **It is counted and quoted, never summarised.** States come from the authority
+  record (`src/authority/session_state.rs`), the rest from the chat's file. A
+  summary by a model costs tokens all day, is old when it is read and can be
+  wrong. Keep it so.
+- **It is cheap.** `story.rs` folds each chat's file once and then only the lines
+  added since, so the note takes a few milliseconds. The first one after a start
+  reads every recent chat whole; opening Director does that ahead of the question.
+- **A report outlives what is said after it.** A reminder or a finished job wakes
+  an agent that has reported already, and "Nothing has changed, stopping here" is
+  then the end of its turn. The fold keeps the longest thing that a turn stopped
+  with beside the last one.
+- **What an agent does not say is told as well.** The merges, releases and deploys
+  that it ran without an error (`src/sessions/jsonl/deeds.rs`), the jobs that it
+  waits for, and what a person answered on a form. A command that runs on in the
+  background has done nothing until its job is over (`Story::settle`). Director used
+  to say that a change was not live an hour after it was, as its agent had only gone
+  on with the next thing. An agent's own to-do
+  list is left out, except what it has just ticked off: the rest is out of date.
+- **Last words age.** An agent goes on for minutes without a word, so the note adds
+  how many calls it has made since, and the newest of them (`Since` in `story.rs`).
+  Director used to tell a step as under way that was long over. The newest words
+  stand first: in a list, the most striking one was told as the state of the work.
+- **A question can be settled in another chat.** One that stopped with "say merge
+  it" goes on asking after the person has had another chat do it. The note adds what
+  others on the project have written about it since, what was answered there, and
+  what they merged or deployed (`Elsewhere` in `src/server/director_talk.rs`). It
+  matches by rare words, and weighs the name of the chat double. Only chats in one
+  repository are compared: a folder that holds all sorts of things is no project.
+- **A question outlives the next message.** "Her name is Kim, by the way" gets a
+  short answer, a new job of a page gets hours of work, and what the chat had asked
+  before still stands. The note tells what the last few turns asked, each with what
+  the person wrote then.
+- **A chat that goes on in a copy is told once.** To branch off, omp copies the file,
+  and the one left behind keeps asking what has been answered in the other. One that
+  has a message of its own stays, and says where they went on.
+- **A cut leaves whole sentences**, and keeps the ones that ask something of the
+  person. The note says what `[…]` means. The last words of one remark behind the
+  first of another read as one thing that nobody said.
+- **How a long turn went** is in what the agent said on the way. The fold keeps the
+  newest remarks, and of the older ones the longest, where the results are;
+  `pulse_read_chat` shows them (`way=true`). Without them Director searched raw steps
+  for it, one request after the other.
+- **Silence is measured without the time the computer slept**
+  (`activity::asleep`). An agent that slept with it has not hung.
+- **What Director looked at is not kept for its next question** (`lean` in the
+  extension, on omp's `context` event). A request holds the turn under way, and of
+  earlier ones what was said and what Director did, up to 10,000 characters. After
+  a day without a word it starts afresh, or Director brings up what was open a week
+  before. The file keeps everything, and Director can read it like any other chat.
+- **Its search finds words, not a phrase** (`GET /api/director/find`): the recent
+  chats whole, with who wrote it, when, and what was answered. `/api/search` adds the
+  ends of older ones. It used to look for the exact phrase in a project's exact
+  directory, and "no chats matched" was told as "nobody has done that".
 
 ### What Director learns
 
