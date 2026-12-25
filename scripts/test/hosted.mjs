@@ -55,12 +55,13 @@ for (let tries = 0; !checks; tries++) {
 }
 
 const seconds = ({ startedAt, completedAt }) => Math.round((new Date(completedAt) - new Date(startedAt)) / 1000);
-/** What the job said before the step failed, without the clean-up after it. */
+/** What the step that failed has said: not how the machine was set up before it, nor the cleaning up after. */
 function reason({ databaseId }) {
   const { stdout } = run("gh", "api", `repos/{owner}/{repo}/actions/jobs/${databaseId}/logs`, "--allow-escape-sequences");
   const lines = stdout.split("\n").map((line) => line.replace(/^\uFEFF?\S+Z /, ""));
-  const end = lines.findIndex((line) => line.startsWith("##[error]"));
-  return lines.slice(0, end < 0 ? undefined : end).slice(-50).map((line) => `    ${line}`).join("\n");
+  const error = lines.findIndex((line) => line.startsWith("##[error]"));
+  const end = error < 0 ? lines.length : error;
+  return lines.slice(lines.lastIndexOf("##[endgroup]", end) + 1, end).slice(-60).map((line) => `    ${line}`).join("\n");
 }
 
 const said = new Set(), failed = [];

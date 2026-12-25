@@ -1,0 +1,22 @@
+# The daemon that the suites run, if its sources have been built before. Most pull
+# requests do not change it, and building it takes a minute.
+#
+# INVARIANT: comes after rust-cache. That empties every folder below target/ which
+# is not Cargo's when it saves, and brings the empty ones back: a
+# target/parts/client-<id> with nothing in it passed for a client already built
+# (scripts/release/build-part.sh), and every suite failed. And what a later step
+# saves, it saves first, so the daemon is still there to be saved.
+name: Built daemon
+description: Restores target/parts/omp-pulse-<id> from the cache, and saves it if it was not there
+runs:
+  using: composite
+  steps:
+    - id: daemon
+      shell: bash
+      run: |
+        rm -rf target/parts
+        echo "id=$(scripts/release/release-id.sh daemon)" >>"$GITHUB_OUTPUT"
+    - uses: actions/cache@v6
+      with:
+        path: target/parts/omp-pulse-${{ steps.daemon.outputs.id }}
+        key: daemon-${{ runner.os }}-${{ steps.daemon.outputs.id }}

@@ -121,11 +121,14 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
   });
 }
 
-/** Run `suite` once, when there is room for it. Its files go to a directory of its own that goes with it. */
-async function attempt(suite, count = 1) {
+/**
+ * Run `suite` once, when there is room for it. Its files go to a directory of its own that goes with it. Null when `--within` is
+ * over by then, unless it runs `anyhow`.
+ */
+async function attempt(suite, { count = 1, anyhow = false } = {}) {
   const room = await takeSlots({ bytes: note(suite).bytes, count });
   // The time for it may have gone by in the queue.
-  if (late()) {
+  if (!anyhow && late()) {
     room.leave();
     return null;
   }
@@ -215,7 +218,12 @@ await Promise.all(Array.from({ length: width }, async () => {
   }
 }));
 for (const { suite, first } of [...again, ...alone.map((suite) => ({ suite }))]) {
-  const result = await attempt(suite, capacity());
+  // One that has failed is settled, however late: `--quick` ended in a TypeError here, not with what was wrong.
+  const result = await attempt(suite, { count: capacity(), anyhow: Boolean(first) });
+  if (!result) {
+    queue.push(suite);
+    continue;
+  }
   say(suite, result.ok ? "ok " : "FAIL ", secs(result.seconds) + (first && result.ok ? ", after failing beside others:" : ""));
   if (first && result.ok) { nervous.push(suite); console.log(report(first.output).split("\n").filter((line) => /FAIL|Error/.test(line)).slice(0, 3).join("\n")); }
   if (!result.ok) console.log(report(result.output));
