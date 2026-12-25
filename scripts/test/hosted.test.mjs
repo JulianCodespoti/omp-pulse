@@ -23,7 +23,7 @@ if (what === "pr list") console.log(JSON.stringify(pulls));
 else if (what === "pr create") console.log("https://github.test/pull/7");
 else if (what === "run list") console.log(JSON.stringify(looks < 2 ? [] : [{ databaseId: 9, url: "https://github.test/runs/9" }]));
 else if (what === "run view") console.log(JSON.stringify(looks < 2 ? { status: "in_progress", jobs: [lint, { ...unit, status: "in_progress", conclusion: "" }] } : { status: "completed", conclusion, jobs: [lint, unit] }));
-else if (args[0] === "api") console.log("2026-01-01T00:00:01Z expected 1, got 2\\n2026-01-01T00:00:02Z ##[error]Process completed with exit code 1.\\n2026-01-01T00:00:03Z Post job cleanup.");
+else if (args[0] === "api") console.log(["##[group]Run scripts/ci.sh", "##[endgroup]", "expected 1, got 2", "##[error]Process completed with exit code 1.", "Post job cleanup."].map((line) => "2026-01-01T00:00:01Z " + line).join("\\n"));
 else process.exit(1);
 `;
 

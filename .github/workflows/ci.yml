@@ -67,6 +67,8 @@ jobs:
           # Each builds something else.
           key: ${{ matrix.group }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: ./.github/actions/built-daemon
+        if: matrix.group == 'rust-test'
       # MinGW-w64: the C toolchain for the Windows cross-check. websockets: the
       # e2e daemon smoke suite (e2e/daemon/pulse-smoke.py).
       # A stalled mirror once held this step silently until the 60-minute job
@@ -110,19 +112,12 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
-      # The daemon under test, by the identity of its sources: most pull requests
-      # do not change it, and building it was 65 s of every shard.
-      - id: daemon
-        run: echo "id=$(scripts/release/release-id.sh daemon)" >>"$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
-        with:
-          path: target/parts/omp-pulse-${{ steps.daemon.outputs.id }}
-          key: daemon-${{ runner.os }}-${{ steps.daemon.outputs.id }}
       - uses: Swatinem/rust-cache@v2
         with:
           # The shards build the same thing; one cache entry serves them all.
           shared-key: browser
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: ./.github/actions/built-daemon
       - name: omp
         env:
           GH_TOKEN: ${{ github.token }}
