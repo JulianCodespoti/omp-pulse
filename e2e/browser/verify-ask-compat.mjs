@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// A scripted loopback model uses the ask schema a real omp offers. Its next
-// request must carry the exact answer from the phone, not just a daemon ack.
+// A scripted loopback model uses the ask schema a real omp offers. Everything it
+// writes around its questions must be on the phone, its pictures too, and its
+// next request must carry the exact answer, not just a daemon ack.
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -21,7 +22,11 @@ const answer = "Orchid-42";
 const confirmation = "Answer received by omp.";
 const html = `<form>
   <input type="hidden" name="request" value="compatibility">
+  <p>The build is <b>ready to name</b>. The switch is in <code>config/release.toml</code>.</p>
+  <img src="shots/release%20screen.png" alt="The release screen">
+  <table><tr><th>Track</th><th>Users</th></tr><tr><td>Stable</td><td>1200</td></tr></table>
   <fieldset><legend>${trackQuestion}</legend>
+    <p>Nightly reaches <a href="https://example.invalid/testers">40 testers</a>.</p>
     <label><input type="radio" name="track" value="stable" checked> Stable</label>
     <label><input type="radio" name="track" value="nightly"> Nightly</label>
   </fieldset>
@@ -74,7 +79,7 @@ const provider = createServer(async (req, res) => {
 
 const dialog = '[data-testid="extension-dialog"]';
 const testId = name => `${dialog} [data-testid="extension-dialog-${name}"]`;
-const activeQuestion = `${dialog} [data-testid="ask-page"]:not([inert])`;
+const question = index => `${dialog} [data-ask-question="q${index}"]`;
 const waitText = (page, selector, text) => page.waitForFunction((selector, text) => {
   const element = document.querySelector(selector);
   return element?.checkVisibility() && element.innerText.includes(text);
@@ -98,15 +103,29 @@ async function answerFields(page) {
 }
 
 async function answerForm(page) {
-  const field = `${activeQuestion} [data-testid="extension-dialog-ask-custom"]`;
-  await pick(page, activeQuestion, "Nightly", "radio");
-  await click(page, "next");
-  await waitText(page, activeQuestion, buildQuestion);
-  await page.locator(field).fill(answer);
-  await click(page, "next");
-  await waitText(page, activeQuestion, "Replica count");
-  await page.locator(field).fill("9");
-  await click(page, "next");
+  const field = index => `${question(index)} [data-testid="extension-dialog-ask-custom"]`;
+  // What the agent wrote around its questions, in its order.
+  const said = await page.$eval(testId("question"), el => el.closest('[data-testid="ask-form"]').textContent);
+  let at = -1;
+  for (const piece of ["ready to name", "config/release.toml", "The release screen", "Track", "1200", trackQuestion, "40 testers", "Stable", buildQuestion, "Replica count", "1 to 5"]) {
+    const found = said.indexOf(piece, at + 1);
+    assert(found > at, `the phone does not show ${JSON.stringify(piece)} where the agent wrote it: ${said}`);
+    at = found;
+  }
+  assert(!said.includes("compatibility"), "a hidden value is not shown");
+  // From the computer, though no message of the chat embeds it.
+  await page.waitForFunction(selector => document.querySelector(selector)?.naturalWidth === 3, {}, `${dialog} [data-testid="ask-image"] img`);
+  await pick(page, question(0), "Nightly", "radio");
+  // One button leads through the rest, and does not send before all of it was seen.
+  await page.waitForSelector(testId("next"), { visible: true });
+  assert.equal(await page.$(testId("submit")), null);
+  await page.locator(field(1)).fill(answer);
+  await page.locator(field(2)).fill("9");
+  for (let taps = 0; await page.$(testId("next")); taps++) {
+    assert(taps < 8, "the button did not lead to the end of the question");
+    await click(page, "next");
+    await new Promise(done => setTimeout(done, 150));
+  }
   // Here it is the daemon that refuses an invalid form, without reserving
   // the request or losing the other field values. Retry the same question.
   const submit = async () => {
@@ -119,13 +138,22 @@ async function answerForm(page) {
   const refused = await submit();
   assert.equal(refused.status(), 400, "out-of-range form value must be correctable");
   await waitText(page, testId("error"), "must be at most 5");
-  await page.locator(`${testId("review-item")} ::-p-text(Replica count)`).click();
-  await page.locator(field).fill("3");
-  await click(page, "next");
+  await page.locator(field(2)).fill("3");
   const retried = await submit();
   assert.equal(retried.status(), 200, await retried.text());
   const requestId = response => JSON.parse(response.request().postData()).requestId;
   assert.equal(requestId(retried), requestId(refused), "a rejected value did not consume the native form");
+}
+
+/** The transcript keeps the question as it was asked, not the HTML it was asked in. */
+async function readBack(page) {
+  await page.locator('[data-testid="turn-work-title"]').click();
+  await page.locator('::-p-text(Asked 3 questions)').click();
+  const record = '[data-testid="ask-record"]';
+  await waitText(page, record, "ready to name");
+  const text = await page.$eval(record, el => el.textContent);
+  for (const piece of [trackQuestion, "Nightly (your answer)", answer]) assert(text.includes(piece), `${piece}: ${text}`);
+  assert(!(await page.$eval("body", el => el.innerText)).includes("<fieldset>"), "no HTML in the chat");
 }
 
 await once(provider.listen(0, "127.0.0.1"), "listening");
@@ -138,7 +166,9 @@ try {
   } } }));
   const project = join(tmp, "project");
   const dir = join(sessions, "--ask-fixture--");
-  mkdirSync(project);
+  mkdirSync(join(project, "shots"), { recursive: true });
+  // 3 by 2 pixels.
+  writeFileSync(join(project, "shots", "release screen.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGOoifkPQQxwFgBrZgsL3e50OQAAAABJRU5ErkJggg==", "base64"));
   mkdirSync(dir);
   const id = crypto.randomUUID(), timestamp = new Date().toISOString();
   const sessionPath = join(dir, `2026-10-15T01-00-00-000Z_${id}.jsonl`);
@@ -215,6 +245,10 @@ try {
     assert.deepEqual(data, { request: "compatibility", track: "nightly", build: answer, replicas: 3 });
   }
   await page.waitForSelector(dialog, { hidden: true });
+  if (wire === "form") {
+    stage = "reading the question back in the transcript";
+    await readBack(page);
+  }
   console.log(`ok ${wire}: ask replayed, exact answers reached omp, and the turn closed the sheet`);
 } catch (error) {
   throw new Error(`Failed while ${stage}`, { cause: protocolError ?? error });

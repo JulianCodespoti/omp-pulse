@@ -50,6 +50,11 @@ window.fixture={act,requests,answers,nativeAnswers,controllers,openSwitcher,moun
    window.fixture.cancelNative=()=>store.getState().setExtensionDialogs(state=>reduceExtensionUiRequest(state,{method:'cancel',targetId:'native-q1'},Date.now()));
  }
  window.fixture.rows=store.getState().sessions;
+ // What the daemon says of the chat's question: a form in a terminal it is not linked to, or an open dialog.
+ const question=(options,extra)=>({id:'q0',question:pendingAsk.question,multi:false,options:options.map(label=>({label})),...extra});
+ window.fixture.asks=formOwner==='file'
+  ?{session:path,requests:[],asked:{questions:[question(['Staging'],{before:[{type:'text',spans:[{text:'Staging is safe.'}]}]})]}}
+  :{session:path,requests:[{id:'d1',method:'ask',questions:[question(['First','Second'])]}],asked:null};
  // As App does for every screen.
  controller.startSessionsPolling();void controller.loadSessions().catch(()=>undefined);}
  // App mounts <Notices/> beside the chat; the chat's error portals into it.
@@ -68,7 +73,10 @@ window.fixture={act,requests,answers,nativeAnswers,controllers,openSwitcher,moun
     return null;
   },
   load(id) {
-    if (id === '\0answer-service') return `export const answerPane=(...args)=>new Promise((resolve,reject)=>window.fixture.answers.push({args,resolve,reject}));`;
+    if (id === '\0answer-service') return `
+      const answer=(...args)=>new Promise((resolve,reject)=>window.fixture.answers.push({args,resolve,reject}));
+      export const answerPane=answer;
+      export class DaemonApi{openAsks(){return Promise.resolve(window.fixture.asks)} answerDialog(...args){return answer(...args)}}`;
   },
 }]);
 
@@ -223,12 +231,12 @@ test('a linked desktop form has one waiting entry point and does not reopen from
   assert.equal(f.f.answers.length,0);
 });
 
-test('a file-only waiting form still opens its read-only fallback',async t=>{
+test('a file-only waiting form still opens, whole and read-only',async t=>{
   const f=await fixture(t,{chat:true,formOwner:'file'});
   await f.reply(0,200,{sessions:f.f.rows,nextCursor:null});
-  assert.match(f.get('[data-testid="answer-form"]').textContent,/Answer it on the computer/);
+  assert.match(f.get('[data-testid="answer-on-computer"]').textContent,/answered there/);
+  assert.match(f.get('[data-testid="ask-record"]').textContent,/Staging is safe\..*Which environment\?.*Staging/);
   assert.equal(f.get('[data-testid="extension-dialog"]')===null,true);
-  assert.equal(f.get('[data-testid="answer-send-button"]')===null,true);
 });
 
 async function answered(t, sheet=false) {
@@ -237,8 +245,8 @@ async function answered(t, sheet=false) {
   const rows=f.f.rows;
   await f.reply(0,200,{sessions:rows,nextCursor:null});
   if(sheet){await f.click('[data-testid="quick-reply-other"]');
-    const option=[...f.w.document.querySelectorAll('[role="dialog"] button')].find(n=>n.textContent.includes('First'));
-    assert.ok(option,'actual AnswerSheet option');await f.act(()=>option.click());
+    await f.click('[data-testid="extension-dialog-ask-option"]');
+    await f.click('[data-testid="extension-dialog-submit"]');
   }else await f.click('[data-testid="quick-reply-option"]');
   assert.equal(f.f.answers.length,1);
   await f.act(()=>f.f.answers[0].resolve());

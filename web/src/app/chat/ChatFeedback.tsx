@@ -55,8 +55,9 @@ export const ChatFeedback = memo(function ChatFeedback({ store, messages, reader
 });
 
 /** The chat's Activity, on the composer or above a reply to a subagent. `quiet`: something else has the attention slot. */
-export function ChatActivity({ chat: { controller, store, sessionPath, summary, messages }, reader, quiet, compaction, compactOffer, openCompact }: {
+export function ChatActivity({ chat: { controller, store, sessionPath, summary, messages }, reader, quiet, compaction, compactOffer, openCompact, answerChat }: {
   chat: OpenChat;
+  answerChat: (sessionPath: string) => void;
   reader: { current: ExtensionReader | null };
   quiet: boolean;
   compaction: ReturnType<typeof useCompaction>;
@@ -69,7 +70,7 @@ export function ChatActivity({ chat: { controller, store, sessionPath, summary, 
       activity={<>
         {summary?.linkOutdated ? <OutdatedExtension /> : null}
         <ChatInboxStrip controller={controller} sessionPath={sessionPath} atLatest={false} />
-        <FloatingNeedsYouCard controller={controller} sessionPath={sessionPath} />
+        <FloatingNeedsYouCard controller={controller} sessionPath={sessionPath} onAnswer={(path) => { reader.current?.close(); answerChat(path); }} />
         {compactOffer || compaction.phase ? <CompactPill phase={compaction.phase} offer={compactOffer}
           onCompact={() => { reader.current?.close(); openCompact(); }} onDismissOutcome={compaction.dismissOutcome} /> : null}
         <NotificationNudge store={store} />

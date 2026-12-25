@@ -40,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- An agent's question opens with everything the agent wrote around it: why it asks, what you need to do, lists, tables, code, pictures, diagrams and links you can tap. It used to show the question and its answers only. All questions stand on one page with the recommended answers picked, and one button takes you to each and then sends them. It names the next question from the start, and never sends one you have not seen.
+- Tap a chat that waits for you, in the list or on the card over another chat, and its whole question opens there. It used to show a line and send you to the computer for the rest.
+- Notifications say why an agent asks. They offer the answers themselves only when they hold the whole question.
+- An answered question in a chat shows as it was asked, with your answer marked, instead of its HTML.
 - Director's screens are quieter: icons instead of worded buttons, one line per step, and plain lists instead of boxes. Its replies are shorter too, and no longer explain what you can see.
 - Swipe sideways in an open picture for the next one of that reply, also those behind "+3". The viewer says where you are ("2 of 8"). The pictures an agent looked at are nearly twice as high in the chat, and a wide one shows whole.
 - The button beside the microphone is **Send** or **Stop**. While a reply runs and the message box is empty, it stops the reply. Once you type, it sends, and **Stop** moves above the box. After a message goes out it rests for a moment, so tapping twice does not stop the reply.
@@ -65,6 +69,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Tapping the recommended answer of a question to confirm it no longer clears it.
 - Usage opens as you tap the context ring, with the cost and the context it already knows. It used to wait until an agent had started, up to 15 seconds, and only then asked for your plan limits. The limits and the counts now fill in side by side, and nothing moves when they do.
 - Opening a chat to look at it no longer starts an agent for it. It did, every time, only to learn which words such as "ultrathink" have a colour, and each took about 500 MB of memory and one of the six places. Now an agent starts when you tap the message box, and what a chat shows of its project's commands is there at once.
 - Text you are reading no longer jumps when older messages load above it, not even when you have flung all the way to the top. The phone now holds the text in place itself, instead of the app putting it back afterwards.

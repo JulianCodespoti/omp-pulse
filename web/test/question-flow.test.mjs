@@ -33,8 +33,29 @@ test('multi-select can deliberately submit none; toggling the last choice off re
  assert.equal(f.requests.length, 1); assert.equal(JSON.stringify(f.requests[0].response), JSON.stringify({ answers: [{ id: 'q', selectedOptions: [] }] }));
 });
 test('single-choice still requires one choice or custom text', async t => {
- const f = await fixture(t, ask({ questions: [{ ...ask().questions[0], multi: false }] })); assert.equal(f.el('extension-dialog-submit').disabled, true);
+ const f = await fixture(t, ask({ questions: [{ ...ask().questions[0], multi: false }] })); assert.equal(f.el('extension-dialog-submit') === null, true);
+ assert.equal(f.el('extension-dialog-next').dataset.step, 'answer'); assert.equal(f.el('extension-dialog-next').textContent, 'Choose an answer');
+ await f.click('extension-dialog-next'); assert.equal(f.requests.length, 0); assert.equal(f.el('extension-dialog-submit') === null, true, 'being reminded of it does not answer it');
  await f.click('extension-dialog-ask-other'); await f.type('extension-dialog-ask-custom', 'Other'); assert.equal(f.el('extension-dialog-submit').disabled, false);
+});
+test('a question left open is asked for once, and can then be sent open', async t => {
+ const f = await fixture(t, ask({ questions: [{ id: 'q', question: 'Did it work?', multi: false, options: [{ label: 'Yes' }, { label: 'No' }], form: { required: false, allowCustom: true } }] }));
+ assert.equal(f.el('extension-dialog-submit') === null, true);
+ await f.click('extension-dialog-next'); assert.equal(f.requests.length, 0);
+ assert.equal(f.el('extension-dialog-submit').textContent.trim(), 'Send without an answer');
+ await f.click('extension-dialog-ask-option'); assert.equal(f.el('extension-dialog-submit').textContent.trim(), 'Send answer');
+});
+test('in a long question the words that ask stand out, and name it on the button', async t => {
+ const lead = 'I found seven projects. Deleting one is permanent, and one of them, "Play Console 2.0", may be linked to apps you have published.';
+ const f = await fixture(t, ask({ questions: [{ id: 'q', question: lead + ' How should I proceed?', multi: false, options: [{ label: 'Keep all' }] }] }));
+ const [before, key] = f.w.document.querySelectorAll('[data-ask-title] > p');
+ assert.equal(before.textContent.trim(), lead); assert.equal(key.textContent, 'How should I proceed?'); assert.match(key.className, /font-semibold/);
+});
+test('tapping the picked answer keeps it: the recommended one comes picked', async t => {
+ const f = await fixture(t, ask({ questions: [{ id: 'q', question: 'Is it on?', multi: false, recommended: 0, options: [{ label: 'Yes' }, { label: 'No' }], form: { required: false, allowCustom: true, initialOptions: [0] } }] }));
+ assert.match(f.el('extension-dialog-ask-option').textContent, /Recommended/);
+ await f.click('extension-dialog-ask-option'); await f.click('extension-dialog-submit');
+ assert.equal(JSON.stringify(f.requests[0].response), JSON.stringify({ answers: [{ id: 'q', selectedOptions: ['Yes'] }] }));
 });
 test('opening supplied preview neither selects nor submits and works while sending', async t => {
  const f = await fixture(t); const details = f.el('extension-option-preview');
@@ -43,20 +64,20 @@ test('opening supplied preview neither selects nor submits and works while sendi
  await f.click('extension-dialog-submit'); await f.act(async () => details.querySelector('summary').click()); assert.equal(details.open, false); assert.equal(f.requests.length, 1);
 });
 test('ask cancellation is a quiet, confirmed Stop turn; declining an unrelated input only skips it', async t => {
- const f = await fixture(t); assert.equal(f.el('extension-dialog-stop').textContent.trim(), 'Stop turn'); assert.equal(f.el('extension-dialog-skip'), null);
+ const f = await fixture(t); assert.equal(f.el('extension-dialog-stop').textContent.trim(), 'Stop turn'); assert.equal(f.el('extension-dialog-skip') === null, true);
  await f.click('extension-dialog-stop'); assert.equal(f.requests.length, 0, 'the first tap only asks');
  await f.click('extension-dialog-stop-confirm'); assert.equal(f.requests[0].response.cancelled, true);
- await f.show('/a', { id: 'input', method: 'input', title: 'Extension prompt' }); assert.equal(f.el('extension-dialog-skip').textContent.trim(), 'Skip question'); assert.equal(f.el('extension-dialog-stop'), null);
+ await f.show('/a', { id: 'input', method: 'input', title: 'Extension prompt' }); assert.equal(f.el('extension-dialog-skip').textContent.trim(), 'Skip question'); assert.equal(f.el('extension-dialog-stop') === null, true);
 });
 const askRunning = [{ id: 'u', role: 'user', text: 'go', parts: [] }, { id: 'a', role: 'assistant', text: '', parts: [{ kind: 'tool', callId: 'c', name: 'ask', args: {}, state: 'running' }] }];
 test('a select raised by a running ask form needs a confirmed Stop turn; without one it says Skip question', async t => {
  const select = { id: 's', method: 'select', title: 'Pick one', options: ['A', 'B'] };
- const f = await fixture(t, select); assert.equal(f.el('extension-dialog-skip').textContent.trim(), 'Skip question'); assert.equal(f.el('extension-dialog-stop'), null);
+ const f = await fixture(t, select); assert.equal(f.el('extension-dialog-skip').textContent.trim(), 'Skip question'); assert.equal(f.el('extension-dialog-stop') === null, true);
  // omp ends the message carrying the call only later: the running ask is still in streamingMessage.
  await f.act(async () => f.store.setState({ messages: askRunning.slice(0, 1), streamingMessage: askRunning[1] }));
  assert.equal(f.el('extension-dialog-stop').textContent.trim(), 'Stop turn');
  await f.act(async () => f.store.setState({ messages: askRunning, streamingMessage: null }));
- assert.equal(f.el('extension-dialog-stop').textContent.trim(), 'Stop turn'); assert.equal(f.el('extension-dialog-skip'), null);
+ assert.equal(f.el('extension-dialog-stop').textContent.trim(), 'Stop turn'); assert.equal(f.el('extension-dialog-skip') === null, true);
  await f.click('extension-dialog-stop'); assert.equal(f.requests.length, 0, 'the first tap only asks');
  await f.click('extension-dialog-stop-confirm'); assert.equal(f.requests[0].response.cancelled, true);
 });
@@ -116,8 +137,8 @@ test('uncertain send preserves the draft but never enables duplicate dispatch', 
 test('a handed-off answer closes the sheet, leaves no waiting pill and cannot be submitted twice', async t => {
  const f = await fixture(t, { id: 'native', method: 'input', title: 'Answer' }); await f.type('extension-dialog-input', 'Sent once'); await f.click('extension-dialog-send');
  await f.act(async () => f.requests[0].resolve({ ok: true })); assert.equal(f.store.getState().extensionDialogs.pending.length, 1, 'omp has not closed it yet');
- assert.equal(f.el('extension-dialog'), null); assert.equal(f.el('extension-dialog-reopen'), null);
- await f.act(async () => f.w.dispatchEvent(new f.w.Event('extension-dialog:show'))); assert.equal(f.el('extension-dialog'), null); assert.equal(f.requests.length, 1);
+ assert.equal(f.el('extension-dialog') === null, true); assert.equal(f.el('extension-dialog-reopen') === null, true);
+ await f.act(async () => f.w.dispatchEvent(new f.w.Event('extension-dialog:show'))); assert.equal(f.el('extension-dialog') === null, true); assert.equal(f.requests.length, 1);
 });
 test('mid-form the sheet stays on the field just answered, never an earlier one, and drops when the ask ends', async t => {
  const f = await fixture(t, { id: 'f1', method: 'select', title: 'Which database?', options: ['SQLite', 'Postgres'] });
@@ -129,7 +150,7 @@ test('mid-form the sheet stays on the field just answered, never an earlier one,
  assert.match(f.el('extension-dialog').textContent, /Notes/); assert.doesNotMatch(f.el('extension-dialog').textContent, /Which database/);
  assert.match(f.el('extension-dialog').textContent, /Answer sent\./);
  await f.act(async () => f.store.setState({ messages: [askRunning[0], { ...askRunning[1], parts: [{ ...askRunning[1].parts[0], state: 'ok' }] }] }));
- assert.equal(f.el('extension-dialog'), null);
+ assert.equal(f.el('extension-dialog') === null, true);
 });
 test('a retained handoff does not block a different unsent extension dialog', async t => {
  const f = await fixture(t, { id: 'first', method: 'input', title: 'First' }); await f.type('extension-dialog-input', 'First answer'); await f.click('extension-dialog-send'); await f.act(async () => f.requests[0].resolve({ ok: true }));
@@ -170,30 +191,49 @@ test('same-socket snapshots keep exact ask drafts and handoffs until authoritati
  await f.click('extension-dialog-submit');
  await f.act(async () => f.requests[0].resolve({ ok: true }));
  await f.act(async () => f.w.fixture.snapshot([{ ...request, pulseDelivery: 'handoff' }]));
- assert.equal(f.el('extension-dialog'), null, 'a handed-off ask is answered; the sheet is gone');
+ assert.equal(f.el('extension-dialog') === null, true, 'a handed-off ask is answered; the sheet is gone');
  await f.act(async () => f.w.fixture.snapshot([]));
- assert.equal(f.el('extension-dialog'), null);
+ assert.equal(f.el('extension-dialog') === null, true);
  assert.equal(f.store.getState().extensionDialogs.closed.includes('ask'), true);
  assert.equal(f.requests.length, 1);
 });
 
-test('several questions page with Next, list every answer for review, and submit once', async t => {
+test('several questions stand on one page, and are sent together with one tap', async t => {
  const one = { id: 'db', question: 'Database?', multi: false, options: [{ label: 'SQLite' }, { label: 'Postgres' }] };
  const two = { id: 'extras', question: 'Extras?', multi: true, options: [{ label: 'Auth' }] };
  const f = await fixture(t, ask({ questions: [one, two] }));
- assert.equal(f.el('extension-dialog-submit'), null, 'submit waits for the review page');
- assert.equal(f.el('extension-dialog-next').disabled, true, 'a single-choice question must be answered before moving on');
+ assert.equal(f.w.document.querySelectorAll('[data-testid="extension-dialog-question"]').length, 2);
+ assert.match(f.el('extension-dialog-next').textContent, /To answer · Database\?/, 'the button names the one that is open');
  await f.click('extension-dialog-ask-option');
- assert.equal(f.el('extension-dialog-next').disabled, false);
- await f.click('extension-dialog-next');
- assert.equal(f.el('extension-dialog-next').textContent.trim(), 'Review');
- await f.click('extension-dialog-next');
- const rows = [...f.w.document.querySelectorAll('[data-testid="extension-dialog-review-item"]')];
- assert.equal(rows.length, 2);
- assert.equal(rows[0].textContent.includes('SQLite'), true);
- assert.equal(rows[1].textContent.includes('No selection'), true);
+ assert.equal(f.el('extension-dialog-submit').textContent.trim(), 'Send answers');
+ assert.equal(f.el('extension-dialog-facts').textContent, '1 of 2 left blank');
  await f.click('extension-dialog-submit');
  assert.equal(JSON.stringify(f.requests[0].response), JSON.stringify({ answers: [{ id: 'db', selectedOptions: ['SQLite'] }, { id: 'extras', selectedOptions: [] }] }));
+});
+test('what is still below the fold is read before anything is sent', async t => {
+ // A page of 1000px with the second question at 700, in a window of 300 that jsdom does not lay out.
+ const long = [{ id: 'one', question: 'First?', top: 20, bottom: 200 }, { id: 'two', question: 'Second?', top: 700, bottom: 900 }];
+ const f = await fixture(t, ask({ id: 'long', questions: long.map(q => ({ id: q.id, question: q.question, multi: false, options: [{ label: 'Yes' }], form: { required: false, allowCustom: false, initialOptions: [0] } })) }));
+ assert.ok(f.el('extension-dialog-submit'), 'without a layout there is nothing to scroll to');
+ const scroller = f.el('ask-form').closest('[data-slot="scroll-area-viewport"]');
+ let top = 0;
+ Object.defineProperties(scroller, { scrollTop: { get: () => top }, scrollHeight: { value: 1000 }, clientHeight: { value: 300 } });
+ const box = (from, to) => ({ top: from, bottom: to, height: to - from });
+ scroller.getBoundingClientRect = () => box(0, 300);
+ scroller.scrollTo = ({ top: to }) => { top = to; scroller.dispatchEvent(new f.w.Event('scroll')); };
+ for (const { id, top: from, bottom } of long) for (const part of f.w.document.querySelectorAll(`[data-ask-question="${id}"], [data-ask-question="${id}"] *`)) part.getBoundingClientRect = () => box(from - top, bottom - top);
+ await f.act(async () => scroller.dispatchEvent(new f.w.Event('scroll')));
+ assert.equal(f.el('extension-dialog-submit') === null, true);
+ assert.equal(f.el('extension-dialog-next').dataset.step, 'read'); assert.equal(f.el('extension-dialog-next').textContent.trim(), 'Second?');
+ await f.click('extension-dialog-next'); assert.equal(top, 240, 'never further than what was on the screen');
+ await f.click('extension-dialog-next'); await f.click('extension-dialog-next');
+ assert.equal(top, 688, 'the question stands at the top');
+ assert.equal(f.el('extension-dialog-next') === null, true); assert.equal(f.requests.length, 0);
+ await f.act(async () => scroller.scrollTo({ top: 0 }));
+ assert.ok(f.el('extension-dialog-next'), 'a glance is not having read it');
+ await f.act(async () => scroller.scrollTo({ top: 700 })); await f.act(async () => new Promise(done => setTimeout(done, 800)));
+ await f.act(async () => scroller.scrollTo({ top: 0 }));
+ assert.ok(f.el('extension-dialog-submit'), 'read once, the way back up does not undo it');
 });
 test('opening Other replaces a single-choice pick instead of hiding it', async t => {
  const f = await fixture(t, ask({ questions: [{ id: 'q', question: 'Pick?', multi: false, options: [{ label: 'A' }, { label: 'B' }] }] }));
@@ -201,7 +241,7 @@ test('opening Other replaces a single-choice pick instead of hiding it', async t
  assert.equal(f.el('extension-dialog-ask-option').getAttribute('aria-checked'), 'true');
  await f.click('extension-dialog-ask-other');
  assert.equal(f.el('extension-dialog-ask-option').getAttribute('aria-checked'), 'false');
- assert.equal(f.el('extension-dialog-submit').disabled, true, 'no hidden pick may be submitted');
+ assert.equal(f.el('extension-dialog-submit') === null, true, 'no hidden pick may be submitted');
  await f.type('extension-dialog-ask-custom', 'Mine');
  await f.click('extension-dialog-submit');
  assert.equal(JSON.stringify(f.requests[0].response), JSON.stringify({ answers: [{ id: 'q', selectedOptions: [], customInput: 'Mine' }] }));

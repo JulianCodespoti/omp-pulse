@@ -9,6 +9,7 @@ import {
   type PluginSourceReading,
 } from "../domain/plugins";
 import { ReceiptValidationError, RECEIPT_BINDING_CAPABILITY, validateBoundReceiptResponse, validateCommandReceipt, retainedReceiptBinding } from "./command-receipt";
+import { parseAskContent, type AskContent } from "./extension-dialogs";
 import { acknowledgeNativeSave, usesNativeOutbox } from "./native-outbox";
 import { newChatName, type NewChatStart } from "./new-chat-name";
 import { deliveryFailed } from "./receipt-outcome";
@@ -1946,15 +1947,34 @@ export class DaemonApi {
 
   // The position rejects a question that already moved on. A complete handoff
   // is transport evidence only, never a receipt from OMP's question callback.
-  async answerPane(sessionPath: string, text: string, position?: AskPosition | { terminalOnly: true }): Promise<{ delivery?: "handoff" | "held"; answered?: number }> {
+  async answerPane(sessionPath: string, text: string, position?: AskPosition): Promise<{ delivery?: "handoff" | "held"; answered?: number }> {
     return this.fetchJson<{ delivery?: "handoff" | "held"; answered?: number }>("/api/panes/answer", {
       method: "POST",
       body: JSON.stringify({
         sessionPath,
         text,
-        ...(position && "terminalOnly" in position ? { terminalOnly: true } : position ? { askId: position.id, questionIndex: position.index, optionIndex: position.optionIndex } : {}),
+        ...(position ? { askId: position.id, questionIndex: position.index, optionIndex: position.optionIndex } : {}),
       }),
     });
+  }
+
+  /** Everything a chat is asking, also when it is not the one on the screen (src/server/http/dialog.rs `open_asks`). */
+  async openAsks(sessionPath: string, signal?: AbortSignal): Promise<{ session: string; requests: unknown[]; asked: AskContent | null }> {
+    const data = await this.fetchJson<{ session?: unknown; requests?: unknown; asked?: unknown }>(
+      `/api/ask?${new URLSearchParams({ session: sessionPath })}`, { signal: readRequestSignal(signal) });
+    return {
+      session: typeof data.session === "string" ? data.session : sessionPath,
+      requests: Array.isArray(data.requests) ? data.requests : [],
+      asked: parseAskContent(data.asked),
+    };
+  }
+
+  /** A question of the transcript, from the arguments of its `ask` call. */
+  async readAsk(args: { html?: unknown; questions?: unknown }, signal?: AbortSignal): Promise<AskContent | null> {
+    const data = await this.fetchJson<{ ask?: unknown }>("/api/ask/read", {
+      method: "POST", body: JSON.stringify(args), signal: readRequestSignal(signal),
+    });
+    return parseAskContent(data.ask);
   }
 
   /** Answer an extension UI dialog directly by requestId + structured response (e.g. one-tap Approve/Deny). */
@@ -2281,7 +2301,7 @@ export interface AskPosition {
 export async function answerPane(
   sessionPath: string,
   text: string,
-  position?: AskPosition | { terminalOnly: true },
+  position?: AskPosition,
 ): Promise<{ delivery?: "handoff" | "held"; answered?: number }> {
   const token = readPairingToken() ?? "";
   const api = new DaemonApi(token);

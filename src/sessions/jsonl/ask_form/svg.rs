@@ -2,27 +2,27 @@
 //! to the phone.
 //!
 //! A form may draw a diagram with an inline `<svg>` or an `<img>` whose `src`
-//! is an `image/svg+xml` data URL. Both are read here and nothing else is: an
-//! `<img>` with any other `src` is never fetched or copied. The phone shows a
+//! is an `image/svg+xml` data URL. Both are read here; an `<img>` with any
+//! other `src` is passed on by that address, never fetched or copied. The phone shows a
 //! block only as an `<img>` (it runs no script and loads nothing external), so
 //! the checks here keep the work and the payload bounded and refuse markup
-//! that has no business in a picture. A picture that fails them is left out;
-//! the question still works without it.
+//! that has no business in a picture. A picture that fails them is named and
+//! said to be missing: a question may be about it.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use regex::Regex;
 use std::sync::LazyLock;
 
+use super::content::Block;
 use super::{ATTR, TOKEN, clean, decode};
 
-/// One picture's SVG text, after decoding a data URL.
-pub(crate) const MAX_SVG_BYTES: usize = 48 * 1024;
-/// Pictures one question carries.
-pub(crate) const MAX_PER_QUESTION: usize = 4;
-/// Pictures and bytes one form may capture in all.
-pub(super) const MAX_PER_FORM: usize = 8;
-pub(super) const MAX_FORM_BYTES: usize = 128 * 1024;
+/// One picture's SVG text, after decoding a data URL. An agent types these out
+/// itself, so real ones are a few kilobytes.
+pub(super) const MAX_SVG_BYTES: usize = 128 * 1024;
+/// Bytes of pictures one form may carry in all: it is sent again to every
+/// phone that connects.
+pub(super) const MAX_FORM_BYTES: usize = 384 * 1024;
 const MAX_LABEL_CHARS: usize = 200;
 
 /// A typed SVG image block: the SVG document text and a literal label for it.
@@ -143,22 +143,9 @@ fn title(svg: &str) -> String {
         .map_or_else(String::new, |text| text.as_str().to_owned())
 }
 
-/// The block an `<img>` draws, from its raw attribute text, when `src` is an
-/// `image/svg+xml` data URL. Any other `src` yields nothing.
-pub(super) fn from_img(raw_attrs: &str, alt: &str) -> Option<SvgBlock> {
-    let src = ATTR.captures_iter(raw_attrs).find_map(|attr| {
-        attr[1].eq_ignore_ascii_case("src").then(|| {
-            let value = (2..=4)
-                .find_map(|group| attr.get(group))
-                .map_or("", |value| value.as_str());
-            decode(value).into_owned()
-        })
-    })?;
-    let head = src.get(..5)?;
-    if !head.eq_ignore_ascii_case("data:") {
-        return None;
-    }
-    let (meta, data) = src[5..].split_once(',')?;
+/// The picture an `image/svg+xml` data URL holds.
+fn from_data_url(src: &str, alt: &str) -> Option<SvgBlock> {
+    let (meta, data) = src.get(5..)?.split_once(',')?;
     // A base64 payload is a third larger than its text; a percent-encoded
     // one up to three times. Refuse before decoding either.
     if data.len() > MAX_SVG_BYTES * 3 {
@@ -202,8 +189,70 @@ fn percent_decode(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Add `more` to a question's pictures, up to what one question may carry.
-pub(super) fn append_images(into: &mut Vec<SvgBlock>, more: Vec<SvgBlock>) {
-    let room = MAX_PER_QUESTION.saturating_sub(into.len());
-    into.extend(more.into_iter().take(room));
+/// What is left of the bytes one form's pictures may take.
+pub(super) struct Budget {
+    bytes: usize,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            bytes: MAX_FORM_BYTES,
+        }
+    }
+}
+
+impl Budget {
+    fn take(&mut self, bytes: usize) -> bool {
+        let fits = bytes <= self.bytes;
+        if fits {
+            self.bytes -= bytes;
+        }
+        fits
+    }
+
+    /// An inline `<svg>` as written, or the word that it is missing.
+    pub fn svg(&mut self, source: &str, label: &str) -> Block {
+        match block(source, label) {
+            Some(picture) if self.take(picture.svg.len()) => Block::Svg(picture),
+            Some(picture) => Block::Missing {
+                label: picture.label,
+            },
+            None => Block::Missing {
+                label: [label.to_owned(), root_label(source), title(source)]
+                    .iter()
+                    .map(|text| literal(text))
+                    .find(|text| !text.is_empty())
+                    .unwrap_or_default(),
+            },
+        }
+    }
+
+    /// The picture of an `<img>`; nothing when it has neither address nor words.
+    pub fn image(&mut self, src: &str, alt: String) -> Option<Block> {
+        let src = src.trim();
+        let is_data = src
+            .get(..5)
+            .is_some_and(|head| head.eq_ignore_ascii_case("data:"));
+        if src.is_empty() {
+            return (!alt.is_empty()).then_some(Block::Missing { label: alt });
+        }
+        if is_data
+            && src
+                .get(5..18)
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("image/svg+xml"))
+        {
+            return Some(match from_data_url(src, &alt) {
+                Some(picture) if self.take(picture.svg.len()) => Block::Svg(picture),
+                _ => Block::Missing { label: alt },
+            });
+        }
+        if is_data && !self.take(src.len()) {
+            return Some(Block::Missing { label: alt });
+        }
+        Some(Block::Image {
+            src: src.to_owned(),
+            alt,
+        })
+    }
 }

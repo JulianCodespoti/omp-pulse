@@ -8,10 +8,11 @@ import { Row, RowGroup } from "@/app/ui/Row";
 
 import { DiffPart, looksLikeDiff } from "../DiffPart";
 import { PROSE } from "../prose";
+import { AskTool } from "./AskTool";
 import { ArgsDetails, DetailNote, OutputBlock } from "./OutputBlock";
 import { TodoBoard } from "./TodoTool";
 import { WorkflowWatch } from "./WorkflowWatch";
-import { delegatedTasks, toolKind, type ToolUiPart } from "./describe";
+import { delegatedTasks, isAsk, toolKind, type ToolUiPart } from "./describe";
 
 /** Subagent work: who was asked to do what, then what they reported, as prose. */
 function TaskDetail({ part }: { part: ToolUiPart }) {
@@ -70,7 +71,9 @@ export function GenericTool({ part }: { part: ToolUiPart }) {
           {presentation.outcome === "submitted" ? "Answers were auto-submitted at the deadline." : "The deadline passed without submitting answers."}
         </p>
       ) : null}
-      {kind === "task" ? (
+      {isAsk(part) ? (
+        <AskTool part={part} />
+      ) : kind === "task" ? (
         <TaskDetail part={part} />
       ) : presentation?.kind === "workflow" ? (
         <>
@@ -90,7 +93,7 @@ export function GenericTool({ part }: { part: ToolUiPart }) {
         <OutputBlock text={output} failed={failed} copyLabel={failed ? "Copy error" : "Copy output"} />
       ) : null}
       {part.pruned ? <DetailNote>Output removed from the transcript to save space.</DetailNote> : null}
-      <ArgsDetails args={part.args} />
+      {isAsk(part) ? null : <ArgsDetails args={part.args} />}
     </div>
   );
 }

@@ -840,7 +840,24 @@ export interface UiToolCommand {
 export type UiToolPresentation =
   | { kind: "tool-commands"; commands: UiToolCommand[] }
   | { kind: "workflow"; watch: UiWorkflowWatch }
-  | { kind: "ask-timeout"; outcome: "submitted" | "unanswered" };
+  | { kind: "ask"; answers: UiAskAnswer[] }
+  | { kind: "ask-timeout"; outcome: "submitted" | "unanswered"; answers?: UiAskAnswer[] };
+
+/** What omp recorded for one question of an `ask`; an empty answer was left blank. */
+export interface UiAskAnswer { question: string; answer: string }
+
+/** In the order the form asks them. */
+function askAnswers(details: JsonObject): UiAskAnswer[] {
+  const records = [details.answers, details.results].find(Array.isArray) ?? [details];
+  return records.flatMap((entry) => {
+    if (!isJsonObject(entry) || typeof entry.question !== "string") return [];
+    if (typeof entry.answer === "string") return [{ question: entry.question, answer: entry.answer }];
+    // Older asks record the picks and the typed text apart.
+    const picked = Array.isArray(entry.selectedOptions) ? entry.selectedOptions.filter((label) => typeof label === "string") : [];
+    if (typeof entry.customInput === "string" && entry.customInput.trim()) picked.push(entry.customInput.trim());
+    return [{ question: entry.question, answer: picked.join(", ") }];
+  });
+}
 
 function workflowProgress(name: string, record: JsonObject): UiWorkflowProgress {
   const { status, conclusion, durationSeconds } = record;
@@ -897,7 +914,12 @@ export function parseToolPresentation(name: string, details: unknown, phase: "up
   if (tool === "ask" && phase === "result" && details.timedOut === true) {
     const answered = Array.isArray(details.answers) && details.answers.some((answer) => isJsonObject(answer)
       && (typeof answer.answer === "string" || Array.isArray(answer.selectedOptions) || typeof answer.customInput === "string"));
-    return { kind: "ask-timeout", outcome: answered ? "submitted" : "unanswered" };
+    const answers = askAnswers(details);
+    return { kind: "ask-timeout", outcome: answered ? "submitted" : "unanswered", ...(answers.length ? { answers } : {}) };
+  }
+  if (tool === "ask" && phase === "result") {
+    const answers = askAnswers(details);
+    return answers.length ? { kind: "ask", answers } : undefined;
   }
   if (tool === "github") {
     const watch = workflowWatch(details);

@@ -1,18 +1,21 @@
-import { useState, useCallback, useEffect, useRef } from "react";
-import { ArrowUpIcon, XIcon } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX } from "react";
 
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 
 import type { OmpSessionSummary } from "../../domain/protocol";
-import { answerPane } from "../../runtime/rpc-client";
 import { readPairingToken } from "../../platform/browser-storage";
+import { EMPTY_EXTENSION_DIALOGS, markExtensionDialogDelivery, reduceExtensionDialogSnapshot, type AskContent, type ExtensionDialog, type ExtensionDialogResponse } from "../../runtime/extension-dialogs";
+import { createOmpStore } from "../../runtime/omp-store";
+import { DaemonApi } from "../../runtime/rpc-client";
+import { startVisibleInterval } from "../../runtime/visible-interval";
+import { AskRecord } from "../ask/AskRecord";
+import { ExtensionDialogSheet } from "../chat/ExtensionDialogSheet";
+import { SessionResources } from "../parts/SessionResources";
 import { sessionTitle } from "../session-format";
-import { BottomSheet } from "../ui/Sheet";
-import { LinkedText } from "../ui/LinkedText";
+import { useStoreValue } from "../store-hooks";
 import { Notice } from "../ui/Notice";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
-import { answerQuestionKey } from "./answer-session";
+import { BottomSheet, SheetError, SheetLoading } from "../ui/Sheet";
 
 export interface AnswerSheetProps {
   session: OmpSessionSummary | null;
@@ -23,229 +26,118 @@ export interface AnswerSheetProps {
   onOpenSession?: () => void;
 }
 
-type Attempt = { phase: "sending" | "handoff" | "held" | "rejected" | "uncertain" | "stale"; answer: string; reason?: string };
-type RetainedQuestion = { ticket: symbol; path: string; askId: string; index: number };
-type TerminalSubmission = { ticket: symbol; epoch: number; path: string; text: string; phase: "draft" | "sending" | "handoff" | "rejected" | "uncertain"; reason?: string };
+/** The question can be answered or withdrawn on the computer while it is open here. */
+const REFRESH_MS = 2000;
+const NONE: readonly ExtensionDialog[] = [];
 
-function terminalResponseStatus(submission: TerminalSubmission): string {
-  if (submission.phase === "sending") return "Sending terminal response…";
-  if (submission.phase === "handoff") return "Sent to the terminal; the question may still be open.";
-  if (submission.phase === "uncertain") return "Delivery unconfirmed. Another response may reach the same prompt.";
-  if (submission.phase === "rejected") return submission.reason ?? "The terminal response was refused.";
-  return "Terminal responses are typed into the current blocked prompt.";
-}
-
-export function AnswerSheet({ session, open, onOpenChange, onSent, onOpenSession }: AnswerSheetProps) {
-  // Hiding is not abandoning an answer. Keep drafts and in-flight locks by the
-  // session/question, independently of sheet visibility and catalogue churn.
+/**
+ * The question of a chat that is not on the screen, in the sheet its own chat
+ * would show. WHY the same sheet: this one used to know only the listing's
+ * copy of a question, a line of text and up to six labels, and sent the reader
+ * to the computer for the rest.
+ */
+export function AnswerSheet({ session: current, open, onOpenChange, onSent, onOpenSession }: AnswerSheetProps): JSX.Element | null {
+  // The list forgets the chat as it closes the sheet; the picks are kept for when it is opened again.
+  const [session, setSession] = useState(current);
+  if (current && current !== session) setSession(current);
+  const path = session?.path ?? null;
   const credential = readPairingToken();
-  const owner = useRef(credential);
-  const ownerEpoch = useRef(0);
-  if (owner.current !== credential) { owner.current = credential; ownerEpoch.current += 1; }
-  const questionKey = JSON.stringify([ownerEpoch.current, answerQuestionKey(session)]);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [attempts, setAttempts] = useState<Record<string, Attempt>>({});
-  const inFlight = useRef(new Set<string>());
-  const retained = useRef(new Map<string, RetainedQuestion>());
-  // These keys identify user-created submissions, NOT inferred terminal
-  // questions. Only an explicit action creates another; visibility never does.
-  const terminalRetained = useRef(new Map<string, TerminalSubmission>());
-  const nextTerminalSubmission = useRef(0);
-  const [terminalSubmissions, setTerminalSubmissions] = useState<Record<string, TerminalSubmission>>({});
-  const [terminalCurrent, setTerminalCurrent] = useState<Record<string, string>>({});
-  const terminalCurrentRef = useRef(terminalCurrent);
-  terminalCurrentRef.current = terminalCurrent;
-  const currentQuestion = useRef(questionKey);
-  currentQuestion.current = questionKey;
-  const text = drafts[questionKey] ?? "";
-  const attempt = attempts[questionKey];
-  const capacityBlocked = !retained.current.has(questionKey) && retained.current.size + terminalRetained.current.size >= 64;
-  const busy = capacityBlocked || !session?.pendingAsk?.id || (attempt !== undefined && attempt.phase !== "rejected");
-  const pending = session?.pendingAsk;
-  const askId = typeof pending?.id === "string" ? pending.id : null;
-  const index = typeof pending?.index === "number" ? pending.index : 0;
-  const total = typeof pending?.total === "number" ? pending.total : 1;
-  const previousQuestion = useRef<{ path?: string; identified: boolean } | null>(null);
-  useEffect(() => {
-    setDrafts({}); setAttempts({}); inFlight.current.clear(); retained.current.clear();
-    previousQuestion.current = null;
-    terminalRetained.current.clear(); setTerminalSubmissions({}); setTerminalCurrent({});
-    terminalCurrentRef.current = {};
-  }, [credential]);
+  // One for every chat: the sheet keeps what was picked by its chat and question. A new pairing starts over.
+  const store = useMemo(() => createOmpStore(), [credential]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pending = useStoreValue(store, (state) => state.sessionPath === path ? state.extensionDialogs.pending : NONE);
+  // An answer of unknown delivery still needs the reader; one that is with the agent does not.
+  const isAsking = pending.some((dialog) => dialog.delivery !== "handoff");
+  const [read, setRead] = useState<{ path: string; asked: AskContent | null } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const latest = useRef({ onOpenChange, onSent });
+  latest.current = { onOpenChange, onSent };
+
+  useLayoutEffect(() => {
+    store.setState({ sessionPath: path, extensionDialogs: EMPTY_EXTENSION_DIALOGS });
+    setRead(null);
+    setError(null);
+  }, [store, path]);
 
   useEffect(() => {
-    if (!session) return; // Closing or navigation is not settlement.
-    const retired = new Set<string>();
-    for (const [key, entry] of retained.current) {
-      if (entry.path === session.path &&
-          (!pending || entry.askId !== askId || entry.index < index)) retired.add(key);
-    }
-    if (!retired.size) return;
-    for (const key of retired) { retained.current.delete(key); inFlight.current.delete(key); }
-    const discard = <T,>(all: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(all).filter(([key]) => !retired.has(key)));
-    setDrafts(discard); setAttempts(discard);
-  }, [session, askId, index, pending, credential]);
+    if (!open || !path) return;
+    const controller = new AbortController();
+    let isReading = false;
+    const refresh = async (): Promise<void> => {
+      if (isReading) return;
+      isReading = true;
+      const before = store.getState().extensionDialogs;
+      try {
+        const { requests, asked } = await new DaemonApi(credential).openAsks(path, controller.signal);
+        if (controller.signal.aborted) return;
+        store.getState().setExtensionDialogs((state) => reduceExtensionDialogSnapshot(state, { type: "extension_dialog_snapshot", requests }, Date.now(), before));
+        setRead({ path, asked });
+        setError(null);
+      } catch (failure: unknown) {
+        // What is on the screen stays: the next look may succeed.
+        if (!controller.signal.aborted) setError(humanizeDaemonError(failure));
+      } finally {
+        isReading = false;
+      }
+    };
+    void refresh();
+    const stop = startVisibleInterval(() => { void refresh(); }, REFRESH_MS, { tickOnShow: true });
+    return () => { controller.abort(); stop(); };
+  }, [open, path, store, credential, attempt]);
 
-  const retain = useCallback((): symbol | undefined => {
-    const existing = retained.current.get(questionKey);
-    if (existing) return existing.ticket;
-    if (!session || !askId || retained.current.size + terminalRetained.current.size >= 64) return undefined;
-    const ticket = Symbol();
-    retained.current.set(questionKey, { ticket, path: session.path, askId, index });
-    return ticket;
-  }, [questionKey, session, askId, index]);
+  const controller = useMemo(() => ({
+    getStore: () => store,
+    answerExtensionDialog: async (id: string, response: ExtensionDialogResponse, chat?: string | null): Promise<void> => {
+      if (!chat || readPairingToken() !== credential) throw new Error("That question belongs to another computer.");
+      await new DaemonApi(credential).answerDialog(chat, id, response);
+      if (store.getState().sessionPath !== chat) return;
+      store.getState().setExtensionDialogs((state) => markExtensionDialogDelivery(state, id, "handoff"));
+      latest.current.onSent?.();
+    },
+  }), [store, credential]);
+
+  const close = useCallback(() => latest.current.onOpenChange(false), []);
+  // Answered here or there, the sheet has done its work.
+  const wasAsking = useRef<string | null>(null);
   useEffect(() => {
-    const previous = previousQuestion.current;
-    previousQuestion.current = { path: session?.path, identified: Boolean(askId) };
-    if (open && previous && previous.path === session?.path && previous.identified && !pending) onOpenChange(false);
-  }, [open, session?.path, askId, pending, onOpenChange]);
-
-  const handleSend = useCallback(async (answerText: string, optionIndex?: number) => {
-    if (!open || !session || !askId || busy || inFlight.current.has(questionKey)) return;
-    const trimmed = answerText.trim();
-    if (!trimmed) return;
-    if (readPairingToken() !== credential) return;
-    const ticket = retain();
-    if (!ticket) return;
-    inFlight.current.add(questionKey);
-    // Preserve an option answer too: refusal must not strand a tap-only value.
-    setDrafts((all) => ({ ...all, [questionKey]: answerText }));
-    setAttempts((all) => ({ ...all, [questionKey]: { phase: "sending", answer: trimmed } }));
-    try {
-      const result = await answerPane(session.path, trimmed, { id: askId, index, optionIndex });
-      if (readPairingToken() !== credential || retained.current.get(questionKey)?.ticket !== ticket) return;
-      setAttempts((all) => ({ ...all, [questionKey]: { phase: result?.delivery === "held" ? "held" : "handoff", answer: trimmed } }));
-      if (currentQuestion.current === questionKey) onSent?.();
-    } catch (error: unknown) {
-      if (readPairingToken() !== credential || retained.current.get(questionKey)?.ticket !== ticket) return;
-      const status = typeof error === "object" && error !== null && "status" in error ? error.status : undefined;
-      const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
-      // A missing HTTP reply cannot prove the answer was not sent. Do not
-      // turn an uncertain handoff into a second submission on reopening.
-      const refused = typeof status === "number" && status < 500 && code !== "answer_delivery_uncertain";
-      setAttempts((all) => ({ ...all, [questionKey]: { phase: status === 409 ? "stale" : refused ? "rejected" : "uncertain", answer: trimmed, reason: humanizeDaemonError(error) } }));
-    } finally {
-      if (retained.current.get(questionKey)?.ticket === ticket) inFlight.current.delete(questionKey);
+    if (isAsking) wasAsking.current = path;
+    else if (open && wasAsking.current !== null && wasAsking.current === path) {
+      wasAsking.current = null;
+      close();
     }
-  }, [open, session, busy, questionKey, askId, index, onSent, credential, retain]);
+  }, [isAsking, open, path, close]);
 
-  const rememberTerminal = useCallback((key: string, submission: TerminalSubmission) => {
-    terminalRetained.current.set(key, submission);
-    setTerminalSubmissions(all => ({ ...all, [key]: submission }));
-  }, []);
-  const startTerminalResponse = useCallback(() => {
-    if (!session || askId || readPairingToken() !== credential) return;
-    const previous = terminalRetained.current.get(terminalCurrentRef.current[session.path] ?? "");
-    if (previous?.epoch === ownerEpoch.current && (previous.phase === "draft" || previous.phase === "rejected" || previous.phase === "sending")) return;
-    if (retained.current.size + terminalRetained.current.size >= 64) return;
-    const key = JSON.stringify([ownerEpoch.current, session.path, ++nextTerminalSubmission.current]);
-    rememberTerminal(key, { ticket: Symbol(), epoch: ownerEpoch.current, path: session.path, text: "", phase: "draft" });
-    terminalCurrentRef.current = { ...terminalCurrentRef.current, [session.path]: key };
-    setTerminalCurrent(terminalCurrentRef.current);
-  }, [session, askId, credential, rememberTerminal]);
-  const sendTerminalResponse = useCallback(async (key: string) => {
-    const entry = terminalRetained.current.get(key);
-    if (!open || !session || askId || !entry || entry.epoch !== ownerEpoch.current || entry.path !== session.path ||
-        (entry.phase !== "draft" && entry.phase !== "rejected") ||
-        !entry.text.trim() || readPairingToken() !== credential) return;
-    rememberTerminal(key, { ...entry, phase: "sending", reason: undefined });
-    try {
-      await answerPane(entry.path, entry.text.trim(), { terminalOnly: true });
-      if (readPairingToken() !== credential || terminalRetained.current.get(key)?.ticket !== entry.ticket) return;
-      rememberTerminal(key, { ...entry, phase: "handoff" });
-      if (terminalCurrentRef.current[entry.path] === key) onSent?.();
-    } catch (error: unknown) {
-      if (readPairingToken() !== credential || terminalRetained.current.get(key)?.ticket !== entry.ticket) return;
-      const status = typeof error === "object" && error !== null && "status" in error ? error.status : undefined;
-      const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
-      const refused = typeof status === "number" && status < 500 && code !== "answer_delivery_uncertain";
-      rememberTerminal(key, { ...entry, phase: refused ? "rejected" : "uncertain", reason: humanizeDaemonError(error) });
-    }
-  }, [open, session, askId, credential, rememberTerminal, onSent]);
-  const discardTerminalResponse = useCallback((key: string) => {
-    const entry = terminalRetained.current.get(key);
-    if (!entry || entry.phase === "sending") return;
-    terminalRetained.current.delete(key);
-    setTerminalSubmissions(all => Object.fromEntries(Object.entries(all).filter(([id]) => id !== key)));
-    if (terminalCurrentRef.current[entry.path] === key) {
-      terminalCurrentRef.current = Object.fromEntries(Object.entries(terminalCurrentRef.current).filter(([, id]) => id !== key));
-      setTerminalCurrent(terminalCurrentRef.current);
-    }
-  }, []);
-  const terminalKey = session ? terminalCurrent[session.path] : undefined;
-  const terminal = terminalKey && terminalSubmissions[terminalKey]?.epoch === ownerEpoch.current ? terminalSubmissions[terminalKey] : undefined;
-  const terminalBusy = terminal?.phase !== "draft" && terminal?.phase !== "rejected";
-  const terminalHistory = Object.entries(terminalSubmissions).filter(([key, entry]) => key !== terminalKey && entry.path === session?.path && entry.epoch === ownerEpoch.current);
-
-  // A form ask cannot be answered from here: the daemon refuses to type into
-  // the laptop's form dialog (it is not the Ask picker), so no option buttons,
-  // no text box and no terminal prompt are offered, only the way to the session.
-  const form = pending?.form === true;
-  const options = !form && Array.isArray(pending?.options) ? pending.options : [];
-  const recommended = typeof pending?.recommended === "number" ? pending.recommended : null;
-  const status = capacityBlocked ? "64 answers are already saved. Finish a question or remove a saved terminal response before adding another; no drafts were removed."
-    : attempt?.phase === "sending" ? "Sending answer…"
-    : attempt?.phase === "held" ? "Answer kept. Waiting for the remaining questions."
-    : attempt?.phase === "handoff" ? "Handed to the session. Waiting for the question to close."
-    : attempt?.phase === "uncertain" ? "Delivery is unknown. Your answer is kept; check the session before sending again."
-    : attempt?.reason;
-
+  if (!session) return null;
+  const title = sessionTitle(session);
+  const openChat = onOpenSession ? (
+    <Button type="button" variant="ghost" size="sm" className="min-h-11 px-2 text-ui text-primary-text" data-testid="answer-open-session" onClick={onOpenSession}>Open chat</Button>
+  ) : null;
+  const loaded = read?.path === path ? read : null;
+  const asked = loaded?.asked;
   return (
-    <BottomSheet open={open && !!session} onOpenChange={onOpenChange} title="Answer question" description={session ? sessionTitle(session) : undefined} testId="answer-sheet">
-      <div className="space-y-4 pb-2">
-        {status ? <Notice tone={attempt?.phase === "rejected" ? "danger" : "warning"} testId="answer-error"><span role="status">{status}</span>{attempt?.phase === "uncertain" && attempt.reason ? <p className="mt-1">{attempt.reason}</p> : null}</Notice> : null}
-        {!askId && !form ? <Notice tone="warning" testId="answer-unidentified">Open the session for its question, or answer a terminal prompt below.</Notice> : null}
-        {form ? <Notice tone="warning" testId="answer-form">This question is a form. Answer it on the computer, or open the session if this phone started the turn.</Notice> : null}
-        {total > 1 ? <p className="text-meta text-muted-foreground" data-testid="answer-progress">{busy && index + 1 < total ? `Waiting for question ${index + 2} of ${total}…` : `Question ${index + 1} of ${total}`}</p> : null}
-        <p className="whitespace-pre-wrap text-title font-medium text-foreground break-words [overflow-wrap:anywhere]">{pending?.question?.trim() ? <LinkedText text={pending.question.trim()} /> : "Waiting for input"}</p>
-        {askId && options.length > 0 ? (
-          <div className="flex flex-col gap-2" role="group" aria-label="Answer options" data-testid="answer-options">
-            {options.map((option, idx) => (
-              <button
-                key={idx}
-                type="button"
-                data-testid={`answer-option-${idx + 1}`}
-                disabled={busy}
-                onClick={() => void handleSend(option, idx)}
-                className={`pressable flex min-h-14 w-full items-center gap-3 rounded-xl bg-surface-2 px-4 py-3 text-left text-body text-foreground outline-none transition-colors active:bg-surface-3 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 motion-reduce:transition-none ${idx === recommended ? "ring-1 ring-primary/60" : ""}`}
-              >
-                <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-surface-3 text-meta tabular-nums text-muted-foreground">{idx + 1}</span>
-                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span data-testid="answer-option-label" className="break-words [overflow-wrap:anywhere]">{option}</span>
-                  {idx === recommended ? <span className="text-meta font-medium text-foreground">Recommended</span> : null}
-                </span>
-              </button>
-            ))}
+    <>
+      <ExtensionDialogSheet controller={controller} chat={{ title, action: openChat, isOpen: open, onClose: close }} />
+      <BottomSheet open={open && !isAsking} onOpenChange={onOpenChange} title={asked && asked.questions.length > 1 ? `${asked.questions.length} questions` : "Question"} description={title} headerActions={openChat} testId="answer-sheet">
+        <SessionResources sessionPath={path}>
+          <div className="space-y-4 pb-2">
+            {asked ? (
+              <>
+                <Notice tone="info" testId="answer-on-computer">This chat runs in a terminal that Pulse isn't linked to, so its question is answered there.</Notice>
+                <AskRecord asked={asked} />
+              </>
+            ) : loaded ? (
+              <p className="text-body text-muted-foreground" data-testid="answer-gone">{pending.length ? "Your answer is with the agent." : "Nothing is waiting for an answer here any more."}</p>
+            ) : error ? (
+              <SheetError message={error} onRetry={() => { setError(null); setAttempt((count) => count + 1); }} />
+            ) : (
+              <>
+                {session.pendingAsk?.question ? <p className="text-title font-semibold text-foreground">{session.pendingAsk.question}</p> : null}
+                <SheetLoading label="Loading the question…" />
+              </>
+            )}
           </div>
-        ) : null}
-        {askId && !form ? <form className="pt-1" onSubmit={(e) => { e.preventDefault(); void handleSend(text); }}>
-          <div className="flex items-center gap-2">
-            <Input className="h-12 flex-1 rounded-lg border border-transparent bg-surface-2 px-4 text-body focus-visible:border-control focus-visible:ring-0 md:text-body dark:bg-surface-2" data-testid="answer-text-input" aria-label="Your answer" value={text} disabled={busy} onChange={(e) => { const value = e.currentTarget.value; if (retain()) setDrafts((all) => ({ ...all, [questionKey]: value })); }} placeholder={options.length > 0 ? "Or type an answer…" : "Type your answer…"} />
-            {text && !busy ? <Button type="button" variant="ghost" size="icon" aria-label="Clear your answer" data-testid="answer-text-clear" onClick={() => { if (retain()) setDrafts((all) => ({ ...all, [questionKey]: "" })); }}><XIcon className="size-5" /></Button> : null}
-            <Button aria-label={attempt?.phase === "sending" ? "Sending answer" : attempt?.phase === "rejected" ? "Retry answer" : "Send answer"} data-testid="answer-send-button" variant="primary" size="icon" type="submit" disabled={busy || !text.trim()}><ArrowUpIcon className="size-5" /></Button>
-          </div>
-        </form> : null}
-        {!askId && !form ? <div className="space-y-3">
-          {terminal && terminalKey ? <>
-            <p role="status" className="text-meta text-muted-foreground" data-testid="terminal-response-status">{terminalResponseStatus(terminal)}</p>
-            <form onSubmit={event => { event.preventDefault(); void sendTerminalResponse(terminalKey); }} className="flex items-center gap-2">
-              <Input data-testid="terminal-response-input" aria-label="Terminal response" value={terminal.text} disabled={terminalBusy} onChange={event => {
-                const entry = terminalRetained.current.get(terminalKey);
-                if (entry && (entry.phase === "draft" || entry.phase === "rejected")) rememberTerminal(terminalKey, { ...entry, text: event.currentTarget.value });
-              }} />
-              <Button data-testid="terminal-response-send" aria-label="Send terminal response" variant="primary" size="icon" type="submit" disabled={terminalBusy || !terminal.text.trim()}><ArrowUpIcon className="size-5" /></Button>
-            </form>
-            {terminal.phase === "handoff" || terminal.phase === "uncertain" ? <Button type="button" variant="ghost" data-testid="terminal-response-new" disabled={capacityBlocked} onClick={startTerminalResponse}>Write another response</Button> : null}
-            <Button type="button" variant="ghost" data-testid="terminal-response-discard" disabled={terminal.phase === "sending"} onClick={() => discardTerminalResponse(terminalKey)}>Remove saved response</Button>
-          </> : <Button type="button" variant="ghost" data-testid="terminal-response-start" disabled={capacityBlocked} onClick={startTerminalResponse}>Answer terminal prompt</Button>}
-          {terminalHistory.map(([key, entry]) => <div key={key} data-testid="terminal-response-saved" className="space-y-1 text-meta">
-            <p className="whitespace-pre-wrap break-words">{entry.text}</p>
-            <p className="text-muted-foreground">{terminalResponseStatus(entry)}</p>
-            <Button type="button" variant="ghost" disabled={entry.phase === "sending"} onClick={() => discardTerminalResponse(key)}>Remove saved response</Button>
-          </div>)}
-        </div> : null}
-        {onOpenSession ? <Button type="button" variant="ghost" className="w-full" data-testid="answer-open-session" onClick={onOpenSession}>Open session</Button> : null}
-      </div>
-    </BottomSheet>
+        </SessionResources>
+      </BottomSheet>
+    </>
   );
 }

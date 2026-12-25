@@ -312,7 +312,10 @@ export function summarizeEdits(messages: readonly UiMessage[]): EditedFile[] {
 export type PendingAsk = OmpSessionSummary["pendingAsk"];
 export interface QuickQuestion { callId: string; question: string; options: string[]; }
 
-/** Match the authoritative pending call, not a historical ask whose UI state is still running. */
+/**
+ * Match the authoritative pending call, not a historical ask whose UI state is still running.
+ * Only a question whose words and labels are all there is to it: these rows show nothing else.
+ */
 export function pendingQuickQuestion(messages: readonly UiMessage[], pending: PendingAsk): QuickQuestion | null {
   if (!pending?.id || (pending.total ?? 1) !== 1 || (pending.index ?? 0) !== 0) return null;
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -324,6 +327,7 @@ export function pendingQuickQuestion(messages: readonly UiMessage[], pending: Pe
       if (!Array.isArray(questions) || questions.length !== 1) return null;
       const question = questions[0];
       if (!isJsonObject(question) || question.multi === true || typeof question.question !== "string" || !Array.isArray(question.options)) return null;
+      if (question.header || question.options.some((option) => isJsonObject(option) && (option.description || option.preview))) return null;
       const options: string[] = [];
       for (const option of question.options) {
         if (!isJsonObject(option) || typeof option.label !== "string" || !option.label.trim()) return null;
