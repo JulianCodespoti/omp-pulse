@@ -199,7 +199,7 @@ try {
   assert.match(toolText, /Checkout API/, 'pulse_list_chats/pulse_read_chat must include chat title');
   assert.match(toolText, /Check retry logic/, 'pulse_read_chat must include user message');
   assert.match(toolText, /Retries look clean\./, 'pulse_read_chat must include assistant reply');
-  assert.match(toolText, /Search matches for "retry"/, 'pulse_search_chats must return real hits');
+  assert.match(toolText, /they wrote: «Check retry logic»/, 'pulse_search_chats must say who wrote of it');
 
   // Director fleet endpoint must extract snippet text cleanly from { role, text } objects.
   const fleetRes = await fetch(`${base}/api/director/fleet`, { headers: { Authorization: `Bearer ${token}` } });

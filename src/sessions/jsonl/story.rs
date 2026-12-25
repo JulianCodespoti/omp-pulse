@@ -133,6 +133,8 @@ pub struct Story {
     /// The merges, releases and deploys that it ran without an error, newest last.
     pub deeds: VecDeque<Said>,
     pub standing: Standing,
+    /// When its agent was last ended as a process, by a signal or by closing it.
+    pub ended_at: Option<i64>,
     /// When anything was last written by it or for it.
     pub alive_at: Option<i64>,
     /// The model that is meant to answer and the one that does, when the first
@@ -216,6 +218,10 @@ impl Story {
                 if let Ok(entry) = serde_json::from_slice::<Value>(line) {
                     self.reply(&entry);
                 }
+            }
+            // omp writes it when it is told to go, before the turn that it leaves.
+            ("custom", _) if head.custom.as_deref() == Some("session_exit") => {
+                self.ended_at = head.timestamp.as_deref().and_then(ms);
             }
             ("message", Some("toolResult")) => {
                 let failed = message.and_then(|m| m.is_error) == Some(true);

@@ -90,12 +90,12 @@ Last verified: 2026-12-26
 | `server/assets/published.rs` | 186 | Web clients and the Android app published beside the daemon, on disk. |
 | `server/delta.rs` | 1415 | Prefix-delta encoding for the assistant message stream. |
 | `server/device_auth.rs` | 699 | Independent device credentials and one-time enrollment codes. |
-| `server/director_brief.rs` | 1116 | How the person's chats stand, in as few words as answer "check on them". |
+| `server/director_brief.rs` | 1256 | How the person's chats stand, in as few words as answer "check on them". |
 | `server/director_drafts.rs` | 444 | The messages Director drafted, and what the person did with each. |
 | `server/director_jobs.rs` | 826 | Jobs that Director does again and again: when each is due, what it is to look at, and what came of it. |
 | `server/director_jobs/look.rs` | 403 | The look before a run, which asks no model: has anything that the job watches changed since the last one, and what does a run need to know of it? Each thing gets a mark that is the same as long as the |
 | `server/director_memory.rs` | 653 | What Director knows about the person: rules it follows, and lessons it suggests, each with the person's own words, a reason and every earlier version. |
-| `server/director_talk.rs` | 468 | What was said about something, in all of the chats. |
+| `server/director_talk.rs` | 479 | What was said about something, in all of the chats. |
 | `server/git_changes.rs` | 1489 | Git working-tree changes of a session's cwd against HEAD, for the phone's Workspace → Changes panel. |
 | `server/http.rs` | 919 | Axum HTTP router: REST API (wire-identical to omp-remote/server.ts), static UI serving, and the /ws endpoint. |
 | `server/http/attachment.rs` | 210 | Documents attached to a message: saved with the conversation's own files so the agent can open them with `local://`, as omp's prompt channel carries only text and images. |
@@ -105,7 +105,7 @@ Last verified: 2026-12-26
 | `server/http/control.rs` | 1154 | Session control endpoints: shell, slash commands, compaction, deletion, abort and creation. |
 | `server/http/desktop.rs` | 126 | Desktop handoff endpoints: opening a conversation in a laptop terminal tab or closing an idle desktop owner through its link. |
 | `server/http/dialog.rs` | 357 | Pending dialogs: which sessions wait for an answer, and answering one from the phone. |
-| `server/http/director.rs` | 516 | Persistent Director conversation endpoints: session lookup/bootstrap, reset, and compact fleet overview across all coding chats. |
+| `server/http/director.rs` | 525 | Persistent Director conversation endpoints: session lookup/bootstrap, reset, and compact fleet overview across all coding chats. |
 | `server/http/director/jobs.rs` | 897 | The jobs Director repeats: their endpoint, and the task that does them. |
 | `server/http/director/knowledge.rs` | 411 | Endpoints for what Director learns: a chat told turn by turn, the rules it remembers, and the messages it drafted. |
 | `server/http/export.rs` | 292 | Session export: omp writes an HTML export into a daemon-named file that is served once and unlinked, and a sweeper removes leftovers. |
@@ -179,7 +179,7 @@ Last verified: 2026-12-26
 | `sessions/jsonl/refile.rs` | 681 | Per-project session directories and the startup refile that moves sessions stranded in the sessions root into their project's directory. |
 | `sessions/jsonl/resume.rs` | 186 | Whole-file folds that resume where they stopped. |
 | `sessions/jsonl/slim.rs` | 673 | What the phone is never sent: fields omp records or reports for itself. |
-| `sessions/jsonl/story.rs` | 901 | What a chat has been about: each thing the user asked and what the agent said at the end of that turn, without the work in between. |
+| `sessions/jsonl/story.rs` | 907 | What a chat has been about: each thing the user asked and what the agent said at the end of that turn, without the work in between. |
 | `sessions/jsonl/tail.rs` | 943 | Tail reads: the last snippet, metadata, model, turn outcome and pending `ask`, found by paging backward from the end of a session file. |
 | `sessions/jsonl/tree.rs` | 1486 | The `/api/tree` branch shape: user turns, decisions and completed-answer resume targets with turn stats, in omp `/tree` order, cached by file stamp. |
 | `sessions/jsonl/turn_work.rs` | 343 | What one turn did: its tool calls and how they ended, without what they printed, read or wrote. |
@@ -200,7 +200,7 @@ Last verified: 2026-12-26
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1491 | Shared types for the omp-pulse daemon. |
 
-Totals: 191 module files, 109090 lines (test-only files excluded).
+Totals: 191 module files, 109256 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

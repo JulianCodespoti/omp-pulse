@@ -81,6 +81,14 @@ fn project_basename(cwd: &str) -> String {
         .unwrap_or_else(|| trimmed.to_string())
 }
 
+/// Whether a chat works in a git repository. One whose folder is gone had a worktree.
+fn in_a_repository(row: &Value) -> bool {
+    let cwd = row.get("cwd").and_then(Value::as_str).unwrap_or_default();
+    let cwd = Path::new(cwd);
+    let mut folders = cwd.ancestors();
+    !cwd.is_dir() || folders.any(|folder| folder.join(".git").exists())
+}
+
 struct FleetOverview {
     total: usize,
     running: usize,
@@ -133,6 +141,7 @@ fn chats_of(state: &Arc<AppState>, listing: &Value) -> Vec<Chat> {
             path: path.to_owned(),
             title,
             project,
+            repository: in_a_repository(row),
             running,
             unseen: authority.connection != Connection::Connected
                 && row.get("ownerPid").is_some_and(Value::is_i64),

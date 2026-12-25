@@ -1501,14 +1501,19 @@ agent said last. Now one request with a note answers it.
   list is left out, except what it has just ticked off: the rest is out of date.
 - **Last words age.** An agent goes on for minutes without a word, so the note adds
   how many calls it has made since, and the newest of them (`Since` in `story.rs`).
-  Director used to tell a step as under way that was long over.
+  Director used to tell a step as under way that was long over. The newest words
+  stand first: in a list, the most striking one was told as the state of the work.
 - **A question can be settled in another chat.** One that stopped with "say merge
   it" goes on asking after the person has had another chat do it. The note adds what
   others on the project have written about it since, what was answered there, and
   what they merged or deployed (`Elsewhere` in `src/server/director_talk.rs`). It
-  matches by rare words, and weighs the name of the chat double.
-- **A question outlives small talk.** "Her name is Kim, by the way" gets a short
-  answer, and what the chat had asked before that still stands. The note tells both.
+  matches by rare words, and weighs the name of the chat double. Only chats in one
+  repository are compared: a folder that holds all sorts of things is no project.
+- **A question outlives the next message.** "Her name is Kim, by the way" gets a
+  short answer, and what the chat had asked before that still stands. The note tells
+  what the last few turns asked, each with what the person wrote then.
+- **A chat that goes on in a copy is told once.** To branch off, omp copies the file,
+  and the one left behind keeps asking what has been answered in the other.
 - **A cut leaves whole sentences**, and keeps the ones that ask something of the
   person. The note says what `[…]` means. The last words of one remark behind the
   first of another read as one thing that nobody said.

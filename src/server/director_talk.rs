@@ -8,7 +8,7 @@
 //! what the person answered to it.
 
 use super::director_brief::{Chat, Moment, clip, last_word, time};
-use crate::sessions::jsonl::Story;
+use crate::sessions::jsonl::{Standing, Story};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -43,20 +43,18 @@ pub struct Elsewhere<'a> {
     deeds: Vec<(&'a Chat, u64, String)>,
 }
 
-/// What one that has stopped asks of the person, and since when.
-fn asks<'s>(chat: &Chat, story: &'s Story) -> Option<(&'s str, u64)> {
-    let turn = story.turns.last().filter(|_| !chat.live())?;
-    let asked = last_word(turn);
+/// What a chat that has stopped leaves open, and since when: what it asks of the
+/// person, or what they asked of it if it did not get to the end of that.
+fn open_in(chat: &Chat, story: &Story) -> Option<(String, u64)> {
+    let turn = story.turns.last();
+    let turn = turn.filter(|_| chat.repository && !chat.live())?;
+    if story.standing != Standing::Ended {
+        return Some((turn.request.clone(), time(turn.at)?));
+    }
+    let asks = |line: &&str| line.contains('?') || lands(line);
+    let asked: Vec<&str> = last_word(turn).lines().filter(asks).collect();
     let at = time(turn.reply_at)?;
-    (asked.contains('?') || lands(asked)).then_some((asked, at))
-}
-
-/// The paragraphs of an answer that ask for something.
-fn requests(asked: &str) -> String {
-    let lines = asked
-        .lines()
-        .filter(|line| line.contains('?') || lands(line));
-    lines.collect::<Vec<_>>().join("\n")
+    (!asked.is_empty()).then(|| (asked.join("\n"), at))
 }
 
 /// Whether a text is about putting something out into the world.
@@ -104,7 +102,7 @@ impl<'a> Elsewhere<'a> {
         let mut asked: Vec<(&str, u64)> = Vec::new();
         for chat in chats {
             story(&chat.path, &mut |story| {
-                asked.extend(asks(chat, story).map(|(_, at)| (chat.project.as_str(), at)));
+                asked.extend(open_in(chat, story).map(|(_, at)| (chat.project.as_str(), at)));
             });
         }
         let mut found = Self::default();
@@ -141,12 +139,15 @@ impl<'a> Elsewhere<'a> {
 
     /// What the others did and said about what this chat asks for, after it asked.
     pub fn settled(&self, chat: &Chat, story: &Story, moment: &Moment) -> Option<String> {
-        let (asked, since) = asks(chat, story)?;
+        let (asked, since) = open_in(chat, story)?;
         let near = |other: &Chat, at| {
-            at > since && other.path != chat.path && same_project(&other.project, &chat.project)
+            at > since
+                && other.path != chat.path
+                && other.repository
+                && same_project(&other.project, &chat.project)
         };
         let mut told = Vec::new();
-        if let Some(remark) = self.about(&chat.title, &requests(asked), &near) {
+        if let Some(remark) = self.about(&chat.title, &asked, &near) {
             let answer = remark
                 .answer
                 .as_ref()
@@ -163,14 +164,14 @@ impl<'a> Elsewhere<'a> {
         let deeds = self
             .deeds
             .iter()
-            .filter(|(other, at, _)| lands(asked) && near(other, *at));
+            .filter(|(other, at, _)| lands(&asked) && near(other, *at));
         let deeds = deeds.map(|(other, at, what)| {
             format!("\"{}\" ran «{what}» ({})", other.title, moment.when(*at))
         });
         told.extend(deeds.take(DEEDS));
         (!told.is_empty()).then(|| {
             format!(
-                "Since it asked, on the same project, which may have settled it: {}",
+                "Since then, on the same project, which may have settled it: {}",
                 told.join("; ")
             )
         })
@@ -348,7 +349,7 @@ fn texts(story: &Story) -> Vec<Text<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sessions::jsonl::{Said, Standing, StoryTurn};
+    use crate::sessions::jsonl::{Said, StoryTurn};
 
     const NOW: u64 = 1_800_000_000_000;
 
@@ -361,6 +362,7 @@ mod tests {
             path: format!("/s/2026_{name}-0000.jsonl"),
             title: name.to_owned(),
             project: project.to_owned(),
+            repository: true,
             ..Chat::default()
         }
     }
@@ -442,6 +444,15 @@ mod tests {
         assert!(!hint.contains("\"other\""), "{hint}");
         // Nobody has written of it since the other one's question.
         assert_eq!(told(&shop, 2), None);
+        // One that somebody stopped is told with what others say of its request.
+        let mut stray = story(vec![turn(210, "Please fix the retry loop", "I'll check.")]);
+        stray.standing = Standing::Aborted;
+        shop[2] = (chat("stray", "shop"), stray);
+        shop[1].1.turns[1].reply = "My test started a chat of yours with \"please fix the retry \
+            loop\". I ended it."
+            .into();
+        let hint = told(&shop, 2).unwrap();
+        assert!(hint.contains("My test started a chat"), "{hint}");
         shop[0].0.running = true;
         assert_eq!(told(&shop, 0), None);
     }

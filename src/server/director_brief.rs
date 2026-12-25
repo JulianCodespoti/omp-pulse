@@ -15,6 +15,7 @@ use super::director_talk::Elsewhere;
 use crate::sessions::jsonl::{self, Said, Standing, Story, StoryTurn};
 use regex::Regex;
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::LazyLock;
 
@@ -38,9 +39,12 @@ const QUESTION_CHARS: usize = 4_000;
 /// What they have been told already is only said again for what it asks.
 const TOLD_CHARS: usize = 900;
 /// What an agent said between its steps, of one chat.
-const STEPS: usize = 5;
+const STEPS: usize = 4;
 const STEP_CHARS: usize = 600;
 const JOBS: usize = 3;
+/// How many turns back what a chat asked may still stand, and how much of it is told.
+const EARLIER: usize = 4;
+const ASKED_CHARS: usize = 260;
 /// The same for a reader who has asked for this chat: how the work went.
 const WAY_CHARS: usize = 8_000;
 
@@ -51,6 +55,8 @@ pub struct Chat {
     pub title: String,
     pub project: String,
     pub running: bool,
+    /// It works in a repository, and not in a folder that holds all sorts of things.
+    pub repository: bool,
     /// Its agent runs where Pulse has no link to it, such as an omp without
     /// Pulse's extension: only the file says what it does.
     pub unseen: bool,
@@ -191,8 +197,9 @@ pub fn board<'a>(
     let mut size = 0;
     let mut said = vec![head];
     let new = |chat: &Chat| moment.is_new(Some(chat.active_at));
-    let mut near: Vec<&Chat> = chats
-        .iter()
+    let chats = without_old_copies(chats, &mut story);
+    let chats = || chats.iter().copied();
+    let mut near: Vec<&Chat> = chats()
         .filter(|chat| chat.live() || now.saturating_sub(chat.active_at) < RECENT_MS)
         .collect();
     near.sort_by_key(|chat| {
@@ -200,9 +207,7 @@ pub fn board<'a>(
         std::cmp::Reverse((needs, chat.live() || new(chat), chat.active_at))
     });
     near.truncate(TOLD);
-    let rest = chats
-        .iter()
-        .filter(|chat| !near.iter().any(|told| told.path == chat.path));
+    let rest = chats().filter(|chat| !near.iter().any(|told| told.path == chat.path));
     let (named, older): (Vec<&Chat>, Vec<&Chat>) =
         rest.partition(|chat| now.saturating_sub(chat.active_at) < NAMED_MS);
     let quiet = named.len();
@@ -254,7 +259,7 @@ pub fn board<'a>(
                     Standing::Ended if last.contains('?') => ", with a question",
                     Standing::Ended => "",
                     // What they stopped themselves is not left undone.
-                    Standing::Aborted => ", when they stopped it",
+                    Standing::Aborted if !went_away(story) => ", when they stopped it",
                     _ => ", in mid-turn",
                 },
                 last
@@ -269,27 +274,89 @@ pub fn board<'a>(
     said.join("\n")
 }
 
-/// What a chat had said before a short exchange such as "her name is Kim, by the
-/// way": what it asked for then still stands, and its last words say nothing of it.
-fn before(story: &Story, moment: &Moment, max: usize) -> Option<String> {
-    let (_, earlier) = story.turns.split_last()?;
-    let mut lately = earlier
-        .iter()
-        .rev()
-        .filter(|turn| !last_word(turn).is_empty());
-    let last = lately.clone().next()?;
-    let mut lately = lately.by_ref().take(4);
-    let turn = lately.find(|turn| !small(turn)).unwrap_or(last);
-    let when = time(turn.reply_at).map(|at| format!(" ({})", moment.when(at)));
-    let stands = match story.standing == Standing::Ended && story.turns.last().is_some_and(small) {
-        true => ", which stands unless that settled it",
-        false => "",
+/// The chats, without the ones that go on in a copy. To edit an old message or branch
+/// off, omp copies the file, and the one left behind keeps asking what has been
+/// answered in the other.
+fn without_old_copies<'a>(
+    chats: &'a [Chat],
+    story: &mut impl FnMut(&'a str, &mut dyn FnMut(&Story)),
+) -> Vec<&'a Chat> {
+    let named = |chat: &Chat| (chat.title.clone(), chat.project.clone());
+    let mut twins: HashMap<_, Vec<&'a Chat>> = HashMap::new();
+    for chat in chats {
+        twins.entry(named(chat)).or_default().push(chat);
+    }
+    twins.retain(|_, twins| twins.len() > 1);
+    let mut asked = HashMap::new();
+    for chat in twins.values().flatten() {
+        story(&chat.path, &mut |story| {
+            let turns: Vec<Option<i64>> = story.turns.iter().map(|turn| turn.at).collect();
+            asked.insert(chat.path.as_str(), turns);
+        });
+    }
+    let goes_on_elsewhere = |chat: &Chat| {
+        let (Some(twins), Some(mine)) = (twins.get(&named(chat)), asked.get(chat.path.as_str()))
+        else {
+            return false;
+        };
+        let Some(last) = mine.last().filter(|_| !chat.live()) else {
+            return false;
+        };
+        twins.iter().any(|twin| {
+            let theirs = &asked[twin.path.as_str()];
+            theirs.len() > mine.len() && theirs.first() == mine.first() && theirs.contains(last)
+        })
     };
-    Some(format!(
-        "Before their last message it had said{}{stands}: «{}»",
-        when.unwrap_or_default(),
-        ending(last_word(turn), max)
-    ))
+    chats
+        .iter()
+        .filter(|chat| !goes_on_elsewhere(chat))
+        .collect()
+}
+
+/// Whether what stopped it was the end of its process: a computer that went off, or
+/// somebody who ended it, and not a press of Stop.
+fn went_away(story: &Story) -> bool {
+    let (Some(ended), Some(alive)) = (time(story.ended_at), time(story.alive_at)) else {
+        return false;
+    };
+    ended.abs_diff(alive) < MINUTE
+}
+
+/// What a chat had said before their last message, and what it had asked before that,
+/// with what they wrote then. "Her name is Kim, by the way" gets a short answer and
+/// "what can you do meanwhile?" a long one, and neither settles what was asked.
+fn before(story: &Story, moment: &Moment, max: usize) -> Vec<String> {
+    let Some((_, earlier)) = story.turns.split_last() else {
+        return Vec::new();
+    };
+    let when = |at| time(at).map_or_else(String::new, |at| format!(" ({})", moment.when(at)));
+    let mut told = Vec::new();
+    for (n, turn) in earlier.iter().enumerate().rev().take(EARLIER) {
+        let said = last_word(turn);
+        let old = time(turn.reply_at).is_none_or(|at| moment.now.saturating_sub(at) > DAY_MS);
+        if said.is_empty() || (old && !told.is_empty()) {
+            continue;
+        }
+        if told.is_empty() {
+            let said = ending(said, max);
+            told.push(format!(
+                "Before their last message it had said{}: «{said}»",
+                when(turn.reply_at)
+            ));
+            continue;
+        }
+        let asked = requests(said, "", ASKED_CHARS);
+        if !asked.is_empty() {
+            told.push(format!(
+                "Before that it had asked{}: «{}» They then wrote: «{}»",
+                when(turn.reply_at),
+                asked.join(" […] "),
+                clip(&story.turns[n + 1].request, 120)
+            ));
+        }
+    }
+    told.reverse();
+    told
 }
 
 /// A turn that was a word or two about something, and not work.
@@ -326,7 +393,9 @@ pub fn tell(chat: &Chat, story: &Story, moment: &Moment, depth: Depth) -> String
         said.push(format!("It ran, without an error: {}", done.join(", ")));
     }
     if depth == Depth::Short {
-        said.extend(before(story, moment, 300).filter(|_| small(turn)));
+        if small(turn) {
+            said.extend(before(story, moment, 300));
+        }
         said.push(format!("They wrote: «{}»", clip(&turn.request, 140)));
         said.push(format!("It ended with: «{}»", ending(last_word(turn), 360)));
         return said.join("\n");
@@ -336,6 +405,17 @@ pub fn tell(chat: &Chat, story: &Story, moment: &Moment, depth: Depth) -> String
             said.extend(on_the_way(story, moment));
         }
         return said.join("\n");
+    }
+    let ended = !chat.running && story.standing == Standing::Ended;
+    let newest = story
+        .said
+        .back()
+        .filter(|step| !ended && step.at >= turn.at);
+    if let Some(step) = newest {
+        said.push(step_line("Its newest words", step, moment));
+    }
+    if !ended {
+        said.extend(since(story));
     }
     if let [first, .., _] = story.turns.as_slice() {
         said.push(format!("Began with: «{}»", clip(&first.request, 220)));
@@ -357,7 +437,6 @@ pub fn tell(chat: &Chat, story: &Story, moment: &Moment, depth: Depth) -> String
         true => REPLY_CHARS,
         false => TOLD_CHARS,
     };
-    let ended = !chat.running && story.standing == Standing::Ended;
     let report = turn.report.as_ref();
     let report = report.filter(|report| !ended || report.text.len() > turn.reply.len());
     if let Some(report) = report {
@@ -374,7 +453,8 @@ pub fn tell(chat: &Chat, story: &Story, moment: &Moment, depth: Depth) -> String
     }
     let steps = story.said.iter().filter(|step| {
         let told = report.is_some_and(|report| report.at == step.at)
-            || (ended && step.at == turn.reply_at);
+            || (ended && step.at == turn.reply_at)
+            || newest.is_some_and(|newest| std::ptr::eq(newest, *step));
         // Of one that has ended, only what it stopped with matters.
         step.at >= turn.at && !told && (step.ended || !ended)
     });
@@ -390,19 +470,13 @@ pub fn tell(chat: &Chat, story: &Story, moment: &Moment, depth: Depth) -> String
         *oldest = first;
     }
     for step in steps {
-        let new = if moment.is_new(time(step.at)) {
-            "NEW "
+        let how = if step.ended {
+            "- it stopped with"
         } else {
-            ""
+            "- before that it said"
         };
-        let how = if step.ended { "stopped with" } else { "said" };
-        said.push(format!(
-            "- {new}it {how}{}: «{}»",
-            clock(step.at),
-            clip(&step.text, STEP_CHARS)
-        ));
+        said.push(step_line(how, step, moment));
     }
-    said.extend(since(story).filter(|_| !ended));
     if ended && !turn.reply.is_empty() {
         let max = if report.is_some() {
             600
@@ -452,6 +526,15 @@ fn on_the_way(story: &Story, moment: &Moment) -> Vec<String> {
         .collect()
 }
 
+fn step_line(how: &str, step: &Said, moment: &Moment) -> String {
+    let new = match moment.is_new(time(step.at)) {
+        true => " NEW",
+        false => "",
+    };
+    let text = clip(&step.text, STEP_CHARS);
+    format!("{how}{}{new}: «{text}»", clock(step.at))
+}
+
 /// How far an agent has got since its last words.
 fn since(story: &Story) -> Option<String> {
     let since = &story.since;
@@ -459,24 +542,25 @@ fn since(story: &Story) -> Option<String> {
     let newest: Vec<String> = newest
         .map(|call| format!("«{}»", clip(&call.text, 90)))
         .collect();
-    let mut told = match (since.calls, newest.as_slice()) {
-        (0, _) | (_, []) => String::new(),
-        (calls, newest) => format!(
-            "- since then {calls} calls without a word, the newest{}: {}",
-            clock(since.newest.back().and_then(|call| call.at)),
+    let ticked = since.ticked.as_ref();
+    let mut told = Vec::new();
+    if !newest.is_empty() {
+        let until = clock(since.newest.back().and_then(|call| call.at));
+        told.push(format!(
+            "it made {} calls, the newest{until}: {}",
+            since.calls,
             newest.join(", ")
-        ),
-    };
-    if let Some(ticked) = &since.ticked {
-        told.push_str(if told.is_empty() { "- since then" } else { ";" });
-        let _ = write!(
-            told,
-            " it ticked off{} «{}»",
-            clock(ticked.at),
-            clip(&ticked.text, 200)
-        );
+        ));
     }
-    (!told.is_empty()).then_some(told)
+    told.extend(ticked.map(|done| {
+        format!(
+            "it ticked off{} «{}»",
+            clock(done.at),
+            clip(&done.text, 200)
+        )
+    }));
+    let words = clock(story.said.back().and_then(|said| said.at));
+    (!told.is_empty()).then(|| format!("NOW it is past those words{words}: {}", told.join("; ")))
 }
 
 fn clock(at: Option<i64>) -> String {
@@ -541,9 +625,10 @@ fn stands(chat: &Chat, story: &Story, moment: &Moment) -> String {
         let at = moment.when(alive);
         match &story.standing {
             Standing::Ended => format!("{new}ENDED its turn at {at}"),
-            Standing::Aborted => {
-                format!("{new}STOPPED in mid-turn at {at}, by them or with its agent")
+            Standing::Aborted if went_away(story) => {
+                format!("{new}STOPPED in mid-turn at {at}, because its agent was ended")
             }
+            Standing::Aborted => format!("{new}STOPPED in mid-turn at {at}, by them"),
             Standing::Failed(why) => format!("{new}FAILED at {at}: «{}»", clip(why, 200)),
             Standing::Working => format!("{new}LEFT in mid-turn at {at}: nobody is running it"),
             Standing::Unanswered if turn.is_some() => format!(
@@ -667,17 +752,28 @@ fn ending(text: &str, max: usize) -> String {
 }
 
 fn keeping_requests(text: &str, max: usize, cut: fn(&str, usize) -> String) -> String {
+    let short = cut(text, max);
+    if !short.contains("[…]") {
+        return short;
+    }
+    let asked = requests(text, &short, max / 3);
+    if asked.is_empty() {
+        return short;
+    }
+    let asked = asked.join(" […] ");
+    let short = cut(text, max - asked.chars().count());
+    short.replacen("[…]", &format!("[…] {asked} […]"), 1)
+}
+
+/// The last sentences of a text that ask something of the person and are not in
+/// `told`, as many as `room` characters hold.
+fn requests(text: &str, told: &str, mut room: usize) -> Vec<String> {
     static ASKS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r#"(?i)\?\W*$|\b(need from you|for you:|tell me|let me know|say ["“]|your (yes|call|decision|choice|go-ahead)|once you|you need to)"#,
         )
         .expect("a fixed pattern")
     });
-    let short = cut(text, max);
-    if !short.contains("[…]") {
-        return short;
-    }
-    let mut room = max / 3;
     let mut asked = Vec::new();
     for line in text.lines().rev() {
         let line = on_one_line(line);
@@ -689,18 +785,14 @@ fn keeping_requests(text: &str, max: usize, cut: fn(&str, usize) -> String) -> S
             .collect();
         for sentence in sentences.into_iter().rev() {
             let long = sentence.chars().count();
-            if long <= room && ASKS.is_match(sentence) && !short.contains(sentence) {
+            if long <= room && ASKS.is_match(sentence) && !told.contains(sentence) {
                 room -= long;
                 asked.push(sentence.to_owned());
             }
         }
     }
-    if asked.is_empty() {
-        return short;
-    }
     asked.reverse();
-    let short = cut(text, max - (max / 3 - room));
-    short.replacen("[…]", &format!("[…] {} […]", asked.join(" […] ")), 1)
+    asked
 }
 
 /// Where a sentence of a one-line text is over.
@@ -840,6 +932,11 @@ mod tests {
         let said = whole(&asks, &working, &moment(20));
         assert!(said.contains("WAITS FOR THEIR ANSWER") && said.contains("It asks: «A or B?»"));
 
+        let mut stopped = story(Standing::Aborted, 30, 10, "");
+        assert!(whole(&base, &stopped, &moment(20)).contains(", by them"));
+        stopped.ended_at = at(10);
+        assert!(whole(&base, &stopped, &moment(20)).contains("its agent was ended"));
+
         let failed = story(Standing::Failed("Overloaded".into()), 30, 1, "");
         assert!(whole(&base, &failed, &moment(20)).contains("FAILED at"));
         let tries = Chat {
@@ -901,7 +998,7 @@ mod tests {
         };
         let told = whole(&at_work, &story, &moment(30));
         assert_eq!(told.matches("needs your yes").count(), 1, "{told}");
-        assert!(told.contains("NEW it stopped with at") && told.contains("«Shall I ship it?»"));
+        assert!(told.contains("- it stopped with at") && told.contains(" NEW: «Shall I ship it?»"));
         assert!(told.contains("«Checking the build.»"));
         // Once it has ended only what it stopped with counts.
         story.standing = Standing::Ended;
@@ -954,10 +1051,14 @@ mod tests {
         assert!(place("Now the small faults.") < place("Step 6"));
         assert_eq!(told.matches("it said at").count(), STEPS);
         assert!(!told.contains("Step 5"));
-        // Its last words are of a step that is over.
-        let last = told.lines().next_back().unwrap_or_default();
-        assert!(last.contains("7 calls without a word") && last.contains("«Reading the sheet»"));
-        assert!(last.contains("ticked off") && last.contains("«Fix the header»"));
+        assert!(place("Its newest words at") < place("They wrote"));
+        assert_eq!(told.matches("«Step 9»").count(), 1);
+        // They are of a step that is over.
+        let now = told.lines().find(|line| line.starts_with("NOW it is past"));
+        let now = now.unwrap_or_else(|| panic!("{told}"));
+        assert!(now.contains("7 calls") && now.contains("«Reading the sheet»"));
+        assert!(now.contains("ticked off") && now.contains("«Fix the header»"));
+        assert!(place("NOW it is") < place("Now the small faults."));
         assert!(told.contains("jobs of its own: «Running all tests»"));
         // It never said that it shipped.
         assert!(told.contains("error: «gh pr merge 7» at "), "{told}");
@@ -1033,6 +1134,45 @@ mod tests {
         story.turns.push(turn(50, 30, "Printed."));
         let told = tell(&chat("a", 49), &story, &moment(30), Depth::Short);
         assert!(!told.contains("test pieces"));
+    }
+
+    #[test]
+    fn a_chat_that_goes_on_in_a_copy_is_told_once() {
+        let copy = |name: &str, minutes| Chat {
+            title: "Fix the sync".into(),
+            ..chat(name, minutes)
+        };
+        let chats = [
+            copy("original", 300),
+            copy("goes_on", 10),
+            copy("namesake", 200),
+        ];
+        let turn = |minutes| StoryTurn {
+            at: at(minutes),
+            reply: "Tell me when it is up.".into(),
+            ..StoryTurn::default()
+        };
+        let read_from = |chats: &[Chat]| {
+            board(chats, &moment(20), |path, read| {
+                let mut told = story(Standing::Ended, 400, 300, "");
+                told.turns = match path {
+                    path if path.contains("original") => vec![turn(400), turn(310)],
+                    path if path.contains("goes_on") => vec![turn(400), turn(310), turn(20)],
+                    _ => vec![turn(390), turn(250)],
+                };
+                read(&told);
+            })
+        };
+        let text = read_from(&chats);
+        assert!(
+            text.contains("id _on-0000") && text.contains("id ake-0000"),
+            "{text}"
+        );
+        assert!(!text.contains("id nal-0000"), "{text}");
+        // Somebody goes on in the original too.
+        let mut chats = chats;
+        chats[0].running = true;
+        assert!(read_from(&chats).contains("id nal-0000"));
     }
 
     #[test]
