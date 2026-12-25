@@ -408,3 +408,18 @@ test('the steps behind a line are on the screen where the line is, and so are no
   const { first, last } = f.w.fixture.metrics().onScreen();
   assert.deepEqual([first, last], [hidden.at(-1), hidden[0]]);
 });
+
+test('steps on the screen stay there when an older page brings the words they came after', async t => {
+  const f = await mountChat(t);
+  const work = (id, text) => ({ id, role: 'assistant', text, parts: [...(text ? [{ kind: 'text', text }] : []), tool()] });
+  const shown = [work('run-a', ''), work('run-b', ''), work('said-9', 'Nine.'), work('said-10', 'Ten.'), work('said-11', 'Eleven.')];
+  await f.change(() => f.read(shown, 40));
+  const groups = () => [...f.w.document.querySelectorAll('.chat-scroll [data-testid="turn-work"]')];
+  const before = groups();
+  assert.equal(before.length, 4);
+  // `said-8` made the first call of the run on the screen: it is behind the line now, with the older steps.
+  await f.change(() => f.older([user, ...Array.from({ length: 8 }, (_, n) => work(`said-${n + 1}`, `Step ${n + 1}.`))]));
+  assert.ok(f.w.document.querySelector('[data-testid="folded-steps"]'), 'the older steps are behind a line');
+  assert.equal(f.count('Step 8.'), 0);
+  assert.equal(groups().length, before.length, 'and the ones that were on the screen are still there');
+});

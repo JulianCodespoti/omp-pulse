@@ -64,6 +64,10 @@ const REPORTED = [
     schedule: { open: { ...plain, seed: 21 }, finger: [up(100, 400), up(700, 400), { at: 1500, do: "latest", beside: -5 }], app: [{ at: 2800, do: "resize", where: "far", by: 60 }] } },
   { name: "a finger that touches the chat while a thumb lies on the composer does not stop it following the reply", happened: (frames) => frames.some((f) => f.streaming && !f.finger && f.t > 1000),
     schedule: { open: { ...plain, seed: 21, streaming: { ms: 2600, every: 30, chunk: 30 } }, finger: [{ at: 200, do: "rest", y: 400, ms: 200, thumb: true }], app: [] } },
+  // With reduced motion everything has a transition of 0.01 ms, so what is moved is where it was until the next frame. The end of
+  // the scroll area was too: a step that got 4 px shorter as it ended had the browser move the view, and the chat stopped following.
+  { name: "with reduced motion, the end of the scroll area is where a growing reply puts it", happened: (frames) => frames.filter((f) => f.notes.includes("the end is measured")).length > 8,
+    schedule: { open: { ...plain, seed: 21, calm: true, streaming: { ms: 2600, every: 30, chunk: 30 } }, finger: [], app: Array.from({ length: 24 }, (_, i) => ({ at: 400 + i * 80, do: "measureEnd", chunk: 40 })) } },
   { name: "rows that arrive over a slow link are first seen at the newest message", happened: (frames) => frames.findIndex((f) => f.shown) > 10,
     schedule: { open: { ...plain, seed: 21, arrive: 1200 }, finger: [], app: [] } },
   { name: "pictures that load, and older pages that arrive, leave the newest message in view", happened: has("older rows above"),

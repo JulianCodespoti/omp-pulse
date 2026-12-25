@@ -1422,8 +1422,14 @@ const SCROLLER_STYLE = {
   scrollBehavior: "auto",
 } as const;
 
-/** Out of the flow, so moving it lays out nothing and does not resize the content the viewport observes. */
-const FLOOR_STYLE = { position: "absolute", top: 0, left: 0, width: 1, height: 1, visibility: "hidden", pointerEvents: "none", overflowAnchor: "none" } as const;
+/**
+ * Out of the flow, so moving it lays out nothing and does not resize the content the viewport observes.
+ *
+ * No transition: the rule for reduced motion gives everything one of 0.01 ms, and with that it was where it had been until the
+ * next frame. A step of a live reply that got 4 px shorter in between had the browser clamp the position, which passed for the
+ * reader's own hand, and the view no longer followed: the answer came in below the screen.
+ */
+const FLOOR_STYLE = { position: "absolute", top: 0, left: 0, width: 1, height: 1, visibility: "hidden", pointerEvents: "none", overflowAnchor: "none", transition: "none" } as const;
 
 /** Root div, scroller div (`scrollClassName`), content div (the props): the same three elements as use-stick-to-bottom, and the floor (`reach`). */
 export function TranscriptViewportContent({ children, scrollClassName, ...props }: TranscriptViewportContentProps) {

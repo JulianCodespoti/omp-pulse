@@ -32,7 +32,7 @@ async function fixture(t,src=A,{observer=false}={}){
   // The 20 s request read deadline (request.ts) is not a retry wait.
   pending:()=>timers.filter(timer=>!timer.cleared&&timer.delay!==20_000).map(timer=>timer.delay),
   fire:()=>act(async()=>{const timer=timers.find(item=>!item.cleared&&item.delay!==20_000);timer.cleared=true;timer.fn()}),
-  resolve:(i,ok=true,status=ok?200:503)=>act(async()=>requests[i].resolve({ok,status,blob:async()=>({synthetic:true})})),
+  resolve:(i,ok=true,status=ok?200:503,size=80_000)=>act(async()=>requests[i].resolve({ok,status,blob:async()=>({size})})),
   reject:i=>act(async()=>requests[i].reject(Error('synthetic network failure'))),
   retryButton:()=>[...w.document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Retry'),
   retry:()=>act(async()=>[...w.document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Retry').click()),
@@ -56,17 +56,34 @@ test('a picture that was seen before has its own box from the start',async t=>{
  assert.ok(!box(),'nobody knows it yet');
  await f.resolve(0);await load(1080,2340);
  await f.change(B);assert.ok(!box(),'another picture');
- await f.change(A);assert.equal(box(),'1080 / 2340','while it is read');
- await f.resolve(2);assert.equal(box(),'1080 / 2340','and while it is drawn');
+ await f.change(A);assert.equal(box(),'1080 / 2340','while it is drawn');
  await load(1080,2340);assert.ok(!box(),'from then on it is as large as it is');
 });
 test('replacement after failure starts fresh rather than inheriting the old error',async t=>{
  const f=await fixture(t);await f.reject(0);await f.change(B);assert.equal(f.w.document.querySelector('[role="alert"]') === null, true);
  assert.ok(f.w.document.querySelector('[role="status"]'));await f.resolve(1);assert.ok(f.img());
 });
-test('replacement after success hides the old image and revokes its object URL',async t=>{
- const f=await fixture(t);await f.resolve(0);await f.change(B);assert.equal(f.img() === null, true);assert.deepEqual(f.revoked,['blob:synthetic-0']);
+test('replacement after success hides the old image',async t=>{
+ const f=await fixture(t);await f.resolve(0);await f.change(B);assert.equal(f.img() === null, true);
  await f.resolve(1);assert.equal(f.img().getAttribute('src'),'blob:synthetic-1');
+});
+test('a picture that was read is there at once when it is drawn again, without the tile or another read',async t=>{
+ const f=await fixture(t);await f.resolve(0);await f.change(B);await f.resolve(1);
+ await f.change(A);assert.equal(f.img().getAttribute('src'),'blob:synthetic-0');assert.doesNotMatch(f.text(),/Loading/);
+ assert.equal(f.requests.length,2);assert.deepEqual(f.revoked,[]);
+});
+test('two rows with the same picture share it, and it stays while either is there',async t=>{
+ const f=await fixture(t,[A,A]);await f.resolve(0);await f.resolve(1);
+ assert.deepEqual([...f.w.document.querySelectorAll('img')].map(img=>img.getAttribute('src')),['blob:synthetic-0','blob:synthetic-0']);
+ await f.change([A]);assert.deepEqual(f.revoked,[]);assert.equal(f.img().getAttribute('src'),'blob:synthetic-0');
+});
+test('pictures nobody sees go once there is too much of them, the oldest first, and never one on the screen',async t=>{
+ const big=8*1024*1024,C='blob:sha256:cccccccc',D='blob:sha256:dddddddd';
+ const f=await fixture(t,[A,B]);await f.resolve(0,true,200,big);await f.resolve(1,true,200,big);
+ await f.change([A,C]);await f.resolve(2,true,200,big);assert.deepEqual(f.revoked,[]);
+ await f.change([A,D]);await f.resolve(3,true,200,big);assert.deepEqual(f.revoked,['blob:synthetic-1'],'B went, A is older and on the screen');
+ await f.change([A,C]);assert.equal(f.requests.length,4,'C was still there');
+ await f.change([A,B]);assert.equal(f.requests.length,5,'B is read again');
 });
 test('late old fetch cannot replace the new image or allocate an object URL',async t=>{
  const f=await fixture(t);await f.change(B);await f.resolve(1);await f.resolve(0);
@@ -75,8 +92,9 @@ test('late old fetch cannot replace the new image or allocate an object URL',asy
 test('unmount during fetch suppresses object URL creation',async t=>{
  const f=await fixture(t);await f.unmount();await f.resolve(0);assert.equal(f.created.length,0);
 });
-test('loaded object URL is revoked on unmount',async t=>{
- const f=await fixture(t);await f.resolve(0);await f.unmount();assert.deepEqual(f.revoked,['blob:synthetic-0']);
+test('a picture larger than all that is kept goes when another is read',async t=>{
+ const f=await fixture(t);await f.resolve(0,true,200,30*1024*1024);await f.change(B);assert.deepEqual(f.revoked,[]);
+ await f.resolve(1);assert.deepEqual(f.revoked,['blob:synthetic-0']);
 });
 test('decode failure gets Retry and releases the failed blob URL',async t=>{
  const f=await fixture(t);await f.resolve(0);await f.act(async()=>f.img().dispatchEvent(new f.w.Event('error')));
@@ -109,7 +127,7 @@ for (const transition of ['unmount', 'replace']) {
    if (transition === 'unmount') await f.unmount(); else await f.change(B);
    assert.equal(request.options.signal.aborted, true);
    // Deliberately ignore abort: stale completion must remain harmless too.
-   if (finishBody) await f.act(async () => finishBody({synthetic:true}));
+   if (finishBody) await f.act(async () => finishBody({size:80_000}));
    else await f.resolve(0);
    assert.equal(f.created.length, 0);
    if (transition === 'replace') {

@@ -430,6 +430,14 @@ function AgentsPanel({
 
   const probeRoster = useCallback(async () => {
     if (currentListVisit.current !== listVisit || !listVisit.sessionPath || listVisit.roster) return;
+    const known = store.getState().sessionAuthorities?.[listVisit.sessionPath];
+    if (known?.confidence === "confirmed" && known.owner.kind === "none" && !desktopSourceRef.current) {
+      // Nothing runs this chat, so there is no list to ask for: one in nine of these reads was refused for it.
+      listVisit.source = "idle";
+      setError(null);
+      setLoading(false);
+      return;
+    }
     const request = new AbortController();
     listVisit.roster = request;
     const baseline = store.getState().liveAgents;

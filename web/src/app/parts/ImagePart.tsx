@@ -25,6 +25,7 @@ import { resolveInFolder } from "@/domain/page-link";
 import type { CommentSubject } from "@/domain/result-comment";
 import { fileKind } from "@/domain/file-kind";
 import { imageBox, noteImageSize } from "./image-sizes";
+import { forgetPicture, keepPicture, keptPicture, releasePicture, takePicture } from "./kept-pictures";
 import { DocumentFolder, useResourceSession } from "./SessionResources";
 
 type ImagePartProps = {
@@ -123,7 +124,10 @@ function ImageResource({ src, alt, mimeType, width, thumbnail = false, id, place
   onRetry: () => void;
 }) {
   const pictures = usePictureSet();
-  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const source = classifyImageSrc(src);
+  // Seen before: there from the first frame, without the tile.
+  const [seen] = useState(() => source.kind === "blob" ? keptPicture(`/api/blob/${source.hash}`) : null);
+  const [blobUrl, setBlobUrl] = useState(seen);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [settled, setSettled] = useState(false);
   const [isWide, setIsWide] = useState(false);
@@ -137,7 +141,6 @@ function ImageResource({ src, alt, mimeType, width, thumbnail = false, id, place
   const saveController = useRef<AbortController | null>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const fromHeight = useRef(0);
-  const source = classifyImageSrc(src);
   const folder = useContext(DocumentFolder);
   const widthPx = safeImageWidth(width);
   // The daemon URL to read, if any: a `blob:sha256:<hash>` from omp's blob dir,
@@ -162,8 +165,16 @@ function ImageResource({ src, alt, mimeType, width, thumbnail = false, id, place
   const showsDirect = remote !== null && (!probesSaved || unsaved);
   const name = source.kind === "blob" ? source.hash : readUrl || remote?.url || "";
   const box = settled || widthPx ? undefined : thumbnail ? THUMBNAIL_BOX : imageBox(name);
+  const isFixed = source.kind === "blob";
   useEffect(() => {
-    if (!readUrl || !near) return;
+    if (!readUrl) return;
+    const ready = isFixed ? takePicture(readUrl) : null;
+    if (ready) {
+      setBlobUrl(ready);
+      return () => releasePicture(readUrl);
+    }
+    if (isFixed) setBlobUrl(null);
+    if (!near) return;
     let cancelled = false;
     const controller = new AbortController();
     let objectUrl: string | null = null;
@@ -195,7 +206,7 @@ function ImageResource({ src, alt, mimeType, width, thumbnail = false, id, place
         }
         const blob = await res.blob();
         if (cancelled) return;
-        objectUrl = URL.createObjectURL(blob);
+        objectUrl = isFixed ? keepPicture(readUrl, blob) : URL.createObjectURL(blob);
         importing.current = false;
         setBlobUrl(objectUrl);
         setUnsaved(false);
@@ -211,9 +222,11 @@ function ImageResource({ src, alt, mimeType, width, thumbnail = false, id, place
       cancelled = true;
       // This resource owns its read, including a still-streaming response body.
       controller.abort();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      if (!objectUrl) return;
+      if (isFixed) releasePicture(readUrl);
+      else URL.revokeObjectURL(objectUrl);
     };
-  }, [readUrl, near, probesSaved, importRead]);
+  }, [readUrl, isFixed, near, probesSaved, importRead]);
   // Whether this device may save is asked only when there is something to save.
   useEffect(() => {
     if (!unsaved) return;
@@ -403,10 +416,14 @@ function ImageResource({ src, alt, mimeType, width, thumbnail = false, id, place
             setIsWide(event.currentTarget.naturalWidth > event.currentTarget.naturalHeight);
             setSettled(true);
           }}
-          onError={() => setFailure(remote && !blobUrl && typeof navigator !== "undefined" && navigator.onLine === false ? "waiting" : "decode")}
+          onError={() => {
+            // Retry reads it again.
+            if (isFixed) forgetPicture(readUrl);
+            setFailure(remote && !blobUrl && typeof navigator !== "undefined" && navigator.onLine === false ? "waiting" : "decode");
+          }}
           className={cn(
             "rounded-lg border border-hairline",
-            settled ? "max-h-[60dvh] max-w-full" : box ? "size-full opacity-0" : "aspect-[4/3] w-full object-contain opacity-0",
+            settled ? "max-h-[60dvh] max-w-full" : box ? cn("size-full", !seen && "opacity-0") : "aspect-[4/3] w-full object-contain opacity-0",
           )}
         />
       </button>
