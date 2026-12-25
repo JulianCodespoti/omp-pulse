@@ -375,27 +375,33 @@ pub fn tell(chat: &Chat, story: &Story, moment: &Moment, depth: Depth) -> String
     said.join("\n")
 }
 
-/// How the work went, in what the agent said during it: the newest of it, and of
+/// How the work went, in what the agent said during it: all of the newest, and of
 /// what came before the longest, where the results are. A turn can take hours, and
 /// all that is left of them in its story is how it ended.
 fn on_the_way(story: &Story, moment: &Moment) -> Vec<String> {
     let steps: Vec<&Said> = story.said.iter().filter(|step| !step.ended).collect();
-    let newest = steps.len().saturating_sub(STEPS);
-    let mut order: Vec<usize> = (0..steps.len()).collect();
-    order.sort_by_key(|&at| (at < newest, std::cmp::Reverse(steps[at].text.len())));
+    let size = |at: usize| steps[at].text.len().min(STEP_CHARS);
     let mut room = WAY_CHARS;
+    let mut newest = steps.len();
+    while newest > 0 && room >= WAY_CHARS / 3 + size(newest - 1) {
+        newest -= 1;
+        room -= size(newest);
+    }
+    let mut order: Vec<usize> = (0..newest).collect();
+    order.sort_by_key(|&at| std::cmp::Reverse(size(at)));
     order.retain(|&at| {
-        let fits = steps[at].text.len() <= room;
-        room = room.saturating_sub(if fits { steps[at].text.len() } else { 0 });
+        let fits = size(at) <= room;
+        room -= if fits { size(at) } else { 0 };
         fits
     });
     order.sort_unstable();
+    order.extend(newest..steps.len());
     let told = order.iter().map(|&at| {
         let when = time(steps[at].at).map_or_else(String::new, |at| moment.when(at));
         format!("- {when}: «{}»", clip(&steps[at].text, STEP_CHARS))
     });
     let head = if order.len() < steps.len() {
-        "What it said on the way, without the shorter remarks:"
+        "What it said on the way, without the shorter of the older remarks:"
     } else {
         "What it said on the way:"
     };
@@ -916,7 +922,7 @@ mod tests {
         };
         let told = tell(&at_work, &story, &moment(40), Depth::Way);
         assert!(told.contains("All 18 reviews replayed.") && told.contains("Small step 59."));
-        assert!(told.contains("without the shorter remarks"));
+        assert!(told.contains("Small step 40.") && !told.contains("Small step 2."));
         assert!(
             !told.contains("They wrote") && told.len() < 11_000,
             "{}",

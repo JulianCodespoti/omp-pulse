@@ -21,12 +21,10 @@ const REQUEST_CHARS: usize = 8_000;
 const REPLY_CHARS: usize = 14_000;
 const OLD_REQUEST_CHARS: usize = 1_200;
 const OLD_REPLY_CHARS: usize = 400;
-/// What an agent says between its steps is a sentence or two. The newest of it
-/// says where the work is, and the longest of the rest how it went.
-const SAID_KEPT: usize = 96;
+/// What an agent says between its steps is a sentence or two. The newer half of it
+/// is kept whole, and of the older one the longest.
+const SAID_KEPT: usize = 128;
 const SAID_CHARS: usize = 800;
-/// The newest are kept whatever they say.
-const SAID_LAST: usize = 12;
 const ANSWERS_KEPT: usize = 4;
 const DEEDS_KEPT: usize = 6;
 const JOBS_KEPT: usize = 16;
@@ -382,7 +380,7 @@ impl Story {
         }
         if self.said.len() == SAID_KEPT {
             // "Running the tests" goes, and what they showed stays.
-            let old = self.said.iter().take(SAID_KEPT - SAID_LAST);
+            let old = self.said.iter().take(SAID_KEPT / 2);
             let least = old.enumerate().min_by_key(|(_, said)| said.text.len());
             self.said.remove(least.map_or(0, |(at, _)| at));
         }
@@ -617,7 +615,7 @@ mod tests {
         assert_eq!(story.said.len(), SAID_KEPT);
         assert_eq!(story.said[0].text, "The first 18 reviews all replayed.");
         assert_eq!(story.said[SAID_KEPT - 1].text, "Step 199.");
-        assert_eq!(story.said[SAID_KEPT - SAID_LAST].text, "Step 188.");
+        assert_eq!(story.said[SAID_KEPT / 2].text, "Step 136.");
     }
 
     #[test]
