@@ -1092,6 +1092,8 @@ export function App() {
     </>
   ), [store, callElsewhere, handleSwitch, inDirector, hideTabs, handleSelectChatsTab, handleEnterDirector]);
 
+  const warmAgent = useCallback((path: string) => void controller.prewarm(path), [controller]);
+
   // Let the old chat come back into focus with the closing glass. Replacing
   // its DOM mid-spring stalls the animation on long chats. The drawer (not a
   // guessed timeout) owns this hand-off, even when motion is disabled.
@@ -1378,6 +1380,7 @@ export function App() {
         }}
         onOpenChat={(path) => handleOpen(path)}
         onSend={(path, text) => controller.sendPrompt(text, [], path)}
+        onWarm={warmAgent}
       >
         <Notices />
         <ScreenBoundary title="Chat" onBack={backFromChat}
@@ -1438,6 +1441,7 @@ export function App() {
       }}
       onOpenChat={(path) => handleOpen(path)}
       onSend={(path, text) => controller.sendPrompt(text, [], path)}
+      onWarm={warmAgent}
     >
       <Notices />
       <ScreenActivityContext.Provider value={!covered}>

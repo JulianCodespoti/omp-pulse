@@ -151,8 +151,9 @@ children are never evicted, a full pool holds sends) are in
 [session-state.md](session-state.md#the-child-pool).
 
 **Intent-based pre-warm.** Attaching a socket no longer spawns a child; the phone
-calls `POST /api/prewarm` on composer focus, where a 1.3-2.7 s boot hides inside
-human typing latency. Browsing a conversation costs ~14 MiB instead of 281 MiB.
+calls `POST /api/prewarm` on composer focus, and while Director's newest unsent draft
+is on screen, where a 1.3-2.7 s boot hides inside the time it takes to write or read.
+Browsing a conversation costs ~14 MiB instead of 281 MiB.
 
 **Session index with stale-while-revalidate + ETag** (`src/sessions/index.rs`). One scan
 feeds every query; payloads are cached as `Arc<str>` with a content-addressed

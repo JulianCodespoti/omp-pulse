@@ -64,6 +64,8 @@ export interface DirectorPort {
   openChat: (path: string) => void;
   /** Send a message to another chat, as its own composer would. */
   send: (path: string, text: string) => Promise<void>;
+  /** Have another chat's agent started, for a message that may be about to go there. */
+  warm: (path: string) => void;
 }
 
 const Director = createContext<DirectorPort | null>(null);
@@ -93,6 +95,8 @@ export interface DirectorScopeProps {
   onOpenChat?: (path: string) => void;
   /** Send to a chat that is not on screen. */
   onSend?: (path: string, text: string) => Promise<unknown>;
+  /** Start the agent of a chat that is not on screen. */
+  onWarm?: (path: string) => void;
 }
 
 /**
@@ -106,6 +110,7 @@ export function DirectorScope({
   onEnterDirector,
   onOpenChat,
   onSend,
+  onWarm,
 }: DirectorScopeProps) {
   const destination = useRef<Destination | null>(null);
   const [sessionPath, setSessionPath] = useState<string | null>(null);
@@ -260,6 +265,18 @@ export function DirectorScope({
     [onSend],
   );
 
+  // A draft that is scrolled out and back is drawn anew, and asks anew.
+  const warmed = useRef({ path: "", at: -Infinity });
+  const warm = useCallback(
+    (path: string) => {
+      const now = Date.now();
+      if (warmed.current.path === path && now - warmed.current.at < 60_000) return;
+      warmed.current = { path, at: now };
+      onWarm?.(path);
+    },
+    [onWarm],
+  );
+
   const port = useMemo<DirectorPort>(
     () => ({
       destination,
@@ -277,6 +294,7 @@ export function DirectorScope({
       refresh,
       openChat,
       send,
+      warm,
     }),
     [
       sessionPath,
@@ -293,6 +311,7 @@ export function DirectorScope({
       refresh,
       openChat,
       send,
+      warm,
     ],
   );
 
