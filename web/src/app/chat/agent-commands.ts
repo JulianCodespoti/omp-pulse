@@ -26,7 +26,7 @@ export function useAgentCommands(
   handleOpenPicker: (picker: NonNullable<OmpCommand["picker"]>) => void,
   openInput: (command: OmpCommand) => void,
   openCompact: (draft?: CompactDraft) => void,
-  { setCommandResult, failCommand, showUsageResult, runCommandText }: CommandResults,
+  { setCommandResult, failCommand, showUsage, runCommandText }: CommandResults,
   { canStopAndFork, requestStopAndFork, forkConversation }: StopAndFork,
   navigationRequest: RefObject<number>,
   takeStartedCommand: ((sessionPath: string) => CommandSelection | null) | undefined,
@@ -199,6 +199,17 @@ export function useAgentCommands(
             showToast(next ? "Fast mode enabled" : "Fast mode disabled");
             return;
           }
+          if (commandTitle === "/usage") {
+            const spend = selectSessionCost(store.getState());
+            showUsage(sessionUsageReport({}, spend), () => api.rpc(sessionPath, rpcName, {}).then(
+              (stats) => ({ data: sessionUsageReport(stats, spend), provenance: "live" as const }),
+              (e: unknown) => {
+                if (!isOwnershipError(e)) throw e;
+                return { data: sessionUsageReport(deriveStats(messages), spend), provenance: "derived" as const };
+              },
+            ));
+            return;
+          }
           const data = await api.rpc(sessionPath, rpcName, {});
           if (!currentVisit()) return;
           const titleMap: Record<string, string> = {
@@ -216,12 +227,11 @@ export function useAgentCommands(
               ? sessionUsageReport(data, selectSessionCost(store.getState())) : data,
             ...(isStatsOrContext ? { provenance: "live" as const } : {}),
           };
-          if (commandTitle === "/usage") void showUsageResult(result);
-          else setCommandResult(result);
+          setCommandResult(result);
           return;
         } catch (e) {
           if (changesSession && !currentNavigation()) return;
-          // /usage, /stats and /context must never surface an ownership error — fall back to local derived stats.
+          // /stats and /context must never surface an ownership error — fall back to local derived stats.
           const rpcFallsBack =
             rpcName === "get_session_stats" || rpcName === "get_state";
           if (rpcFallsBack && isOwnershipError(e)) {
@@ -237,8 +247,7 @@ export function useAgentCommands(
               data: stats,
               provenance: "derived",
             };
-            if (commandTitle === "/usage") void showUsageResult(result);
-            else setCommandResult(result);
+            setCommandResult(result);
             return;
           }
           failCommand(commandTitle, e);
@@ -250,7 +259,7 @@ export function useAgentCommands(
         await runCommandText(effective.source, `/${effective.name.replace(/^\/+/, "")}`);
       }
     },
-    [sessionPath, controller, store, captureVisit, handleOpenPicker, openInput, messages, showUsageResult,
+    [sessionPath, controller, store, captureVisit, handleOpenPicker, openInput, messages, showUsage,
       openCompact, canStopAndFork, requestStopAndFork, forkConversation, setCommandResult, failCommand, runCommandText],
   );
   useEffect(() => {

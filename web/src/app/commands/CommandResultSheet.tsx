@@ -31,6 +31,10 @@ export interface CommandResult {
   output?: string;
   /** Plan limits of the signed-in accounts, under the figures of `/usage`. */
   limits?: PlanLimitsState;
+  /** The counts of `/usage` while its agent has not said them. */
+  counts?: "loading" | { error: string };
+  /** The tap that `/usage` answers. */
+  asked?: object;
   /** Where the figures came from — shown as a quiet footer in the sheet. */
   provenance?: "live" | "derived";
 }
@@ -211,7 +215,7 @@ export function CommandResultSheet({
     const pDetail = pUsed && pTotal ? `${pUsed} / ${pTotal} · ${pRounded}%` : `${pRounded}%`;
 
     content = formatted.usage || result.limits ? (
-      <UsagePanel formatted={formatted} limits={result.limits} provenance={result.provenance} onRetryLimits={onRetryLimits} />
+      <UsagePanel formatted={formatted} limits={result.limits} counts={result.counts} provenance={result.provenance} onRetryLimits={onRetryLimits} />
     ) : (
       <div className="space-y-5">
         {p ? (
