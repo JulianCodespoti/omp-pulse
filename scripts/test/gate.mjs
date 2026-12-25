@@ -11,7 +11,6 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { digest, ROOT } from "./digest.mjs";
 import { useScratch } from "./scratch.mjs";
-import { capacity } from "./slots.mjs";
 import { Passed } from "./unchanged.mjs";
 
 process.chdir(ROOT);
@@ -153,7 +152,7 @@ const passed = new Passed("target/test/gate.json", "");
 const inputs = new Map(wanted.filter((step) => step.uses).map((step) => [step, digest(JSON.stringify(step), process.version, ...contents(step.uses))]));
 const steps = wanted.filter((step) => !changed || !inputs.has(step) || passed.results[step.name] !== inputs.get(step));
 
-if (changed && steps.length && capacity() < 4) console.log(`${capacity()} of this machine's cores for tests: once it is committed, scripts/ci.sh --hosted checks it on GitHub's\n`);
+if (changed && !quick && steps.length) console.log("scripts/ci.sh --hosted has GitHub check all of it in about five minutes, once it is committed\n");
 const began = Date.now();
 const secs = (since) => `${Math.round((Date.now() - since) / 1000)}s`;
 const running = new Set();

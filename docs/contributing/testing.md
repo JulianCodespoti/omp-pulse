@@ -60,8 +60,9 @@ which is the check on `--changed` itself: a pull request that fails there after
 
 `scripts/ci.sh --hosted` pushes the branch, opens a draft pull request if it has none,
 and waits for hosted CI: a line for each job as it ends, and the output of those that
-fail. It exits like a local run. Use it when this computer is busy: tests share its
-cores with every other run on it, and hosted CI takes as long as ever. It refuses
+fail. It exits like a local run, after four to five minutes. Use it in a new worktree,
+which has no records and so has everything to run, and when this computer is busy: tests
+share its cores with every other run on it, and those that measure time fail for that. It refuses
 uncommitted changes, which GitHub would not see, and a branch that conflicts with
 `main`, for which GitHub starts no checks. The code goes public with the push.
 
