@@ -1,11 +1,12 @@
 # Hosted validation for pushes to main and every pull request.
 #
 # gate:   scripts/ci.sh on Linux, the same default tier contributors run
-#         locally, split into its two groups as parallel jobs: web (docs, web,
-#         extensions, Android host-JVM, phone harness) and rust (fmt, clippy -D
-#         warnings, build, test, Windows cross-check, e2e daemon, fresh-machine
-#         acceptance). One gate, two places: to add a check, change its list
-#         of steps (scripts/test/gate.mjs), not this file.
+#         locally, a job for each of its groups: web-core (docs, types, tooling,
+#         Android host-JVM, phone harness), web-unit in shards, rust-lint (fmt,
+#         clippy), rust-build (release, fresh-machine acceptance), rust-test
+#         (cargo test, e2e daemon) and rust-windows. One gate, two places: to
+#         add a check, change its list of steps (scripts/test/gate.mjs), not
+#         this file.
 # browser: every screen and gesture in headless Chromium, against a real omp
 #         (the version phone mode pins) and a scripted local model, so it needs
 #         no account and no pull request can be blocked by an omp release.
@@ -15,6 +16,9 @@
 # msrv:   cargo check on exactly the rust-version Cargo.toml declares, so the
 #         documented minimum cannot drift below what the locked dependencies
 #         need.
+#
+# Only main saves Rust caches, and pull requests read them: 800 MB for each pull
+# request pushed main's own out of the 10 GB that GitHub keeps.
 name: CI
 
 on:
@@ -36,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [web, rust]
+        group: [web-core, rust-lint, rust-build, rust-test, rust-windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -47,30 +51,34 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - uses: actions/setup-java@v6
-        if: matrix.group == 'web'
+        if: matrix.group == 'web-core'
         with:
           distribution: temurin
           java-version: 17
-      # Both groups need Rust: the web client build writes the licence notices
-      # through `cargo metadata`.
+      # Every group that builds the web client needs Rust: it writes the licence
+      # notices through `cargo metadata`.
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: ${{ matrix.group == 'rust' && 'rustfmt, clippy' || '' }}
-          targets: ${{ matrix.group == 'rust' && 'x86_64-pc-windows-gnu' || '' }}
+          components: ${{ matrix.group == 'rust-lint' && 'rustfmt, clippy' || '' }}
+          targets: ${{ matrix.group == 'rust-windows' && 'x86_64-pc-windows-gnu' || '' }}
       - uses: Swatinem/rust-cache@v2
-        if: matrix.group == 'rust'
+        if: startsWith(matrix.group, 'rust-')
+        with:
+          # Each builds something else.
+          key: ${{ matrix.group }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # MinGW-w64: the C toolchain for the Windows cross-check. websockets: the
       # e2e daemon smoke suite (e2e/daemon/pulse-smoke.py).
       # A stalled mirror once held this step silently until the 60-minute job
       # timeout; it normally takes under 30 s.
       - name: System packages
-        if: matrix.group == 'rust'
+        if: matrix.group == 'rust-test' || matrix.group == 'rust-windows'
         timeout-minutes: 5
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends mingw-w64 python3-websockets
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ${{ matrix.group == 'rust-test' && 'python3-websockets' || 'gcc-mingw-w64-x86-64' }}
       - run: scripts/ci.sh --group ${{ matrix.group }}
 
-  browser:
-    name: Browser (${{ matrix.shard }})
+  web-unit:
+    name: Web unit tests (${{ matrix.shard }})
     strategy:
       fail-fast: false
       matrix:
@@ -84,11 +92,37 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - run: scripts/ci.sh --group web-unit --shard ${{ matrix.shard }}
+
+  browser:
+    name: Browser (${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/8, 2/8, 3/8, 4/8, 5/8, 6/8, 7/8, 8/8]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
+      # The daemon under test, by the identity of its sources: most pull requests
+      # do not change it, and building it was 65 s of every shard.
+      - id: daemon
+        run: echo "id=$(scripts/release/release-id.sh daemon)" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: target/parts/omp-pulse-${{ steps.daemon.outputs.id }}
+          key: daemon-${{ runner.os }}-${{ steps.daemon.outputs.id }}
       - uses: Swatinem/rust-cache@v2
         with:
-          # Four shards build the same thing; one cache entry serves them all.
+          # The shards build the same thing; one cache entry serves them all.
           shared-key: browser
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: omp
         env:
           GH_TOKEN: ${{ github.token }}
@@ -127,6 +161,8 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # build.rs embeds public/app, so the web client comes first. Its build
       # also writes the licence notices, which needs `cargo metadata`.
       - name: Web client
@@ -152,6 +188,8 @@ jobs:
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Web client
         run: |
           npm ci --prefix web --no-audit --no-fund
