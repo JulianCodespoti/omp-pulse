@@ -202,7 +202,7 @@ export const DEFAULT_APPEARANCE: Appearance = {
   streaming: "smooth",
   foldWork: true,
   thinking: "collapsed",
-  longReplies: "preview",
+  longReplies: "full",
   wrapCode: false,
   colourMarkdown: false,
   motion: "system",

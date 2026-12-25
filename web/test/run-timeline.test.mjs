@@ -32,6 +32,7 @@ const chatCode = await bundleDomFixture(`
   import {createRoot} from ${JSON.stringify(require.resolve("react-dom/client"))};
   import {ChatScreen} from ${JSON.stringify(resolve(root, "web/src/app/ChatScreen.tsx"))};
   import {resetStretchStates} from ${JSON.stringify(resolve(root, "web/src/app/parts/work-fold.ts"))};
+  import {setAppearance} from ${JSON.stringify(resolve(root, "web/src/platform/appearance.ts"))};
   import {tellChat} from ${JSON.stringify(resolve(root, 'web/test/support/transcript.mjs'))};
   import {entryToUiMessage} from ${JSON.stringify(resolve(root, "web/src/domain/messages.ts"))};
   import {createOmpStore} from ${JSON.stringify(resolve(root, "web/src/runtime/omp-store.ts"))};
@@ -43,7 +44,7 @@ const chatCode = await bundleDomFixture(`
 const emptyInbox={phase:'ready',daemonId:null,items:[],pending:new Map(),canMutate:false};
   const controller = {noteUserActivity(){},notificationInbox:{subscribe:()=>()=>{},getSnapshot:()=>emptyInbox,view:()=>({visible:[],unread:0}),start(){},stop(){},invalidate(){},noteTap(){}},getReceiptScope:()=>"", getStore:()=>store, loadCommands:async()=>[],
     setAtBottom(){},setViewportMetrics(read){window.fixture.metrics=read}, loadSessions:async()=>{}, peekSessionState:async()=>({}), prewarm(){}};
-  window.fixture = {act, store, tellChat, entryToUiMessage, resetStretchStates, mount(){const r=createRoot(document.getElementById('root'));r.render(h(ChatScreen,{controller,onBack(){}}));return r;}};
+  window.fixture = {act, setAppearance, store, tellChat, entryToUiMessage, resetStretchStates, mount(){const r=createRoot(document.getElementById('root'));r.render(h(ChatScreen,{controller,onBack(){}}));return r;}};
 `, [{name:"test-import-meta",options(options){return {...options,transform:{...options.transform,define:{...options.transform?.define,"import.meta":"{}"}}}}}]);
 
 let nextCall = 0;
@@ -426,6 +427,7 @@ test('steps on the screen stay there when an older page brings the words they ca
 
 test('an answer is on the screen and whole, whatever comes after it in its turn', async t => {
   const f = await mountChat(t);
+  await f.change(() => f.w.fixture.setAppearance({ longReplies: 'preview' }));
   const words = name => `${name} begins. ${'It is long enough to be cut off. '.repeat(60)}${name} ends.`;
   const said = (id, text, stopReason = 'toolUse') => ({ id, role: 'assistant', text, stopReason, parts: [{ kind: 'text', text }, ...(stopReason === 'toolUse' ? [tool()] : [])] });
   const steps = (name, count) => Array.from({ length: count }, (_, n) => said(`${name}${n}`, `${name} ${n}.`));
@@ -444,4 +446,28 @@ test('an answer is on the screen and whole, whatever comes after it in its turn'
   assert.ok(f.w.document.querySelector('[data-testid="folded-steps"]'), 'the steps are behind their line as before');
   await f.change(() => f.read([...turn, ...notes('note', 5), ...steps('More', 9)]));
   whole('First'); whole('Last');
+});
+
+test("notes that come in one after another share one row, and one that is being read stays open", async t => {
+  const f = await mountChat(t);
+  const q = sel => f.w.document.querySelector(`.chat-scroll ${sel}`), all = sel => [...f.w.document.querySelectorAll(`.chat-scroll ${sel}`)];
+  const tap = el => f.change(() => el.click());
+  const note = (n, customType = 'plain-english') => ({ id: `n${n}`, role: 'assistant', customType, text: `Needs you: thing ${n}\n\nAll about ${n}.`, parts: [{ kind: 'text', text: `Needs you: thing ${n}\n\nAll about ${n}.` }] });
+  const said = (id, text) => ({ id, role: 'assistant', text, stopReason: 'stop', parts: [{ kind: 'text', text }] });
+  const turn = [user, said('a1', 'The answer.')];
+  await f.change(() => f.read([...turn, note(1)]));
+  assert.equal(q('[data-testid="custom-message-group"]'), null, 'one note is as it was');
+  await tap(q('[data-testid="custom-message-toggle"]'));
+  assert.equal(f.count('All about 1.'), 1);
+  await f.change(() => f.read([...turn, note(1), note(2), note(3)]));
+  assert.equal(all('[data-testid="custom-message-group"]').length, 1);
+  assert.equal(f.count('All about 1.'), 1, 'still being read');
+  assert.equal(q('[data-testid="custom-message-group-toggle"]').textContent, '3 notes', 'what they say is under it');
+  await tap(q('[data-testid="custom-message-group-toggle"]'));
+  assert.equal(all('[data-testid="custom-message-note"]').length, 0);
+  assert.match(q('[data-testid="custom-message-group-toggle"]').textContent, /^3 notes · Needs you: thing 3$/, 'the newest says what it is about');
+  assert.equal(all('[data-testid="turn-footer"]').length, 1, 'the buttons of the answer are still under them');
+  await f.change(() => f.read([...turn, note(1), note(2), said('a2', 'Another answer.'), note(3), note(4, 'other')]));
+  assert.deepEqual(all('[data-testid="custom-message-group-toggle"]').map(el => el.textContent), ['2 notes · Needs you: thing 2']);
+  assert.equal(all('[data-testid="custom-message-note"]').length, 2, 'words between them, or another extension, keep them apart');
 });

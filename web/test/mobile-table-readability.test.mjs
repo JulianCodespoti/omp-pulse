@@ -46,7 +46,7 @@ function assertTableScroll(scroller) {
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function fixture(t, props) {
  // Asserts what a live reply shows on arrival; pacing has its own suite (stream-pacing).
- const dom = createDomFixture(`localStorage.setItem('omp-appearance', '{"streaming":"instant"}');` + code), w = dom.window, api = w.fixture, frames = new Map(); let next = 0, mounted;
+ const dom = createDomFixture(`localStorage.setItem('omp-appearance', '{"streaming":"instant","longReplies":"preview"}');` + code), w = dom.window, api = w.fixture, frames = new Map(); let next = 0, mounted;
  w.HTMLElement.prototype.scrollTo = () => {};
  w.requestAnimationFrame = cb => { const id = ++next; frames.set(id, cb); return id; };
  w.cancelAnimationFrame = id => frames.delete(id);
