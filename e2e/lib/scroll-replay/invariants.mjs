@@ -129,6 +129,7 @@ export function judge(frames) {
   let behind = -1e9; // since when a following view has not been at the end
   let rested = false; // following since the reader stopped near the end, with nothing new since
   let vacant = 0; // the blank room under the end when a reader stopped there: under the message they had sent, for its reply
+  let appeared = -1e9; // when the chat was first seen in this visit
   let arrivedOnce = false;
   let landed = null; // what the finger came down on
   let asked = null; // what the reader asked to see, until they touch the chat again
@@ -227,6 +228,7 @@ export function judge(frames) {
     }
     if (!arrivedOnce) {
       arrivedOnce = true;
+      appeared = now;
       if (left) {
         const { frame, block } = left;
         const back = block && byId(c.blocks, block[0]);
@@ -438,7 +440,7 @@ export function judge(frames) {
       // it is as good if the other one of them stays.
       const other = [blockBefore(p, reading), p.blocks.find((x) => x[1] > reading[1] && byId(c.blocks, x[0])?.[2] > 0)];
       const stays = other.some((x) => x && x[1] < p.ch && byId(c.blocks, x[0])?.[1] - x[1] <= STILL_PX);
-      if (went > (c.streaming && p.streaming && p.top >= 2 ? 0 : gone) + STILL_PX && !stays) report("end", c, went, `${reading[0]} went ${Math.round(went)} px back down`, i);
+      if (went > (c.streaming && p.streaming && p.top >= 2 && now - appeared > ARRIVE_MS ? 0 : gone) + STILL_PX && !stays) report("end", c, went, `${reading[0]} went ${Math.round(went)} px back down`, i);
     }
 
     if (lag > STILL_PX && settled > ARRIVE_MS) { report("end", c, lag, `${Math.round(settled)} ms after the last growth the end is still ${Math.round(lag)} px away`, i); grewAt = now; }
