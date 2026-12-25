@@ -8,7 +8,7 @@ export type AgentOutcome = "done" | "failed" | "stopped";
  * callers keep the roster's state then.
  */
 export function agentOutcome(messages: readonly UiMessage[]): AgentOutcome | null {
-  const last = messages.findLast((message) => message.role === "assistant");
+  const last = messages.findLast((message) => message.role === "assistant" && message.customType === undefined);
   if (!last) return null;
   if (last.stopReason === "aborted") return "stopped";
   if (last.errorMessage || last.stopReason === "error") return "failed";

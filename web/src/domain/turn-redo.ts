@@ -11,7 +11,7 @@ export interface RedoPlan {
   /** Session-file entry of the user message the turn starts at. */
   entryId: string;
   prompt: UiMessage;
-  /** The newest assistant message with text after the prompt: the reply Try again sits under. */
+  /** The newest words of the agent after the prompt: the reply Try again sits under. */
   replyId: string | null;
   /** A turn is running, the session cannot be written from here, or the daemon is unreachable. */
   disabled: boolean;
@@ -35,7 +35,9 @@ export function planRedo(
   if (!prompt.text.trim() && !hasImages) return null;
   let replyId: string | null = null;
   for (let i = messages.length - 1; i > at && !replyId; i--) {
-    if (messages[i]!.role === "assistant" && messages[i]!.text.trim()) replyId = messages[i]!.id;
+    const { id, role, text, customType } = messages[i]!;
+    // Same rule as reply-actions.ts hasReplyActions; a value import would break the plain-node tests that load this file.
+    if (role === "assistant" && customType === undefined && text.trim()) replyId = id;
   }
   return {
     kind: redoKind(ctx.canWriteInPlace),

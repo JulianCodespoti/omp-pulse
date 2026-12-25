@@ -12,6 +12,8 @@ test("targets the newest user message and the reply under it", () => {
   assert.equal(plan.entryId, "e-u2");
   assert.equal(plan.replyId, "a2a");
   assert.equal(plan.disabled, false);
+  const note = { ...reply("n1", "Needs you"), customType: "plain-english" };
+  assert.equal(planRedo([user("u1", "go"), reply("a1"), note], idle).replyId, "a1", "not a note that came in after it");
 });
 
 test("rewinds in place when the session is writable from here, branches otherwise", () => {
