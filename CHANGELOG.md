@@ -69,6 +69,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Opening a chat to look at it no longer starts an agent for it. It did, every time, only to learn which words such as "ultrathink" have a colour, and each took about 500 MB of memory and one of the six places. Now an agent starts when you tap the message box, and what a chat shows of its project's commands is there at once.
 - Text you are reading no longer jumps when older messages load above it, not even when you have flung all the way to the top. The phone now holds the text in place itself, instead of the app putting it back afterwards.
 - Steps you are looking at no longer fold away when older messages load above them.
+- While you follow a live reply, the text stays where it is when a thought folds away. It used to drop and creep back up; now the next words fill the room.
 - Pictures you have already seen are there at once when you open a chat again or come back to the app. They used to show “Loading image…” each time.
 - With reduced motion on, a chat keeps following a reply to its end. When a step finished it often stopped, and the answer came in below the screen.
 - In the browser, Pulse no longer says that your saved prompt was kept when there is none.

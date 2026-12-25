@@ -343,6 +343,7 @@ export const ChatScreen = memo(function ChatScreen({
             <Conversation
               key={revealKey}
               streaming={streamingPresent}
+              working={liveEdge}
               earlier={historyCursor !== null}
               className="relative min-h-0 flex-1"
             >

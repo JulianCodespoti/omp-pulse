@@ -10,7 +10,7 @@ export const RULES = {
   finger: "With a finger on the transcript, nothing moves it but that finger.",
   asked: "What the reader asked to see (a fold they tapped, a row they jumped to, the message they sent) comes into place in one movement and stays until they touch the chat.",
   tap: "A tap acts on what was under the finger, or right beside it.",
-  end: "While following, text is in sight within a quarter of a second of being written, the view ends at the very end, and it never goes back.",
+  end: "While following, text is in sight within a quarter of a second of being written, the view ends at the very end, and it never goes back: what gets shorter as an agent works leaves its room to what comes next.",
   on: "Only the reader reaching the end, a tap on Down or their own send turns following on.",
   off: "Only the reader leaving the end, a fold they tap, a jump or a send turns following off; and leaving always works.",
   open: "A chat appears already in its place, the end or where the reader left it, and does not move by itself after that.",
@@ -129,6 +129,7 @@ export function judge(frames) {
   let behind = -1e9; // since when a following view has not been at the end
   let rested = false; // following since the reader stopped near the end, with nothing new since
   let vacant = 0; // the blank room under the end when a reader stopped there: under the message they had sent, for its reply
+  let appeared = -1e9; // when the chat was first seen in this visit
   let arrivedOnce = false;
   let landed = null; // what the finger came down on
   let asked = null; // what the reader asked to see, until they touch the chat again
@@ -227,6 +228,7 @@ export function judge(frames) {
     }
     if (!arrivedOnce) {
       arrivedOnce = true;
+      appeared = now;
       if (left) {
         const { frame, block } = left;
         const back = block && byId(c.blocks, block[0]);
@@ -280,6 +282,8 @@ export function judge(frames) {
     if (!c.follow || height || width || Math.abs(change) > 0.5) rested = false;
     // Their own doing. It is filled and never closed, and a keyboard only covers some of it for a while.
     vacant = !c.follow ? 0 : p.follow ? Math.max(0, vacant + (vacant ? height : 0)) : rested ? Math.max(0, -lag) : 0;
+    // A thought that folds while the agent works leaves its room to the next one, until that has filled it.
+    if (c.follow && p.follow && p.streaming) vacant = Math.max(vacant, -lag);
     const recent = frames.slice(frames.findLastIndex((f) => c.t - f.t > PAUSE_MS) + 1, i + 1);
 
     // ---- Following on and off ------------------------------------------------
@@ -436,7 +440,7 @@ export function judge(frames) {
       // it is as good if the other one of them stays.
       const other = [blockBefore(p, reading), p.blocks.find((x) => x[1] > reading[1] && byId(c.blocks, x[0])?.[2] > 0)];
       const stays = other.some((x) => x && x[1] < p.ch && byId(c.blocks, x[0])?.[1] - x[1] <= STILL_PX);
-      if (went > gone + STILL_PX && !stays) report("end", c, went, `${reading[0]} went ${Math.round(went)} px back down`, i);
+      if (went > (c.streaming && p.streaming && p.top >= 2 && now - appeared > ARRIVE_MS ? 0 : gone) + STILL_PX && !stays) report("end", c, went, `${reading[0]} went ${Math.round(went)} px back down`, i);
     }
 
     if (lag > STILL_PX && settled > ARRIVE_MS) { report("end", c, lag, `${Math.round(settled)} ms after the last growth the end is still ${Math.round(lag)} px away`, i); grewAt = now; }
