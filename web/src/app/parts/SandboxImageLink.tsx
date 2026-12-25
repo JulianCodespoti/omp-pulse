@@ -53,7 +53,7 @@ export function SandboxImageLink({ path, children }: { path: string; children: R
     }
     if (loading) return;
     if (!session) {
-      showToast("This image can only be shown inside its conversation.", "warn");
+      showToast("This image can only be shown inside its chat.", "warn");
       return;
     }
     const read = new AbortController();
@@ -97,7 +97,7 @@ export function SandboxImageLink({ path, children }: { path: string; children: R
         data-link-state={loading ? "loading" : unavailable ? "unavailable" : loaded ? "ready" : "idle"}
         aria-haspopup="dialog"
         aria-busy={loading || undefined}
-        aria-label={unavailable ? `${text} (image isn't available)` : undefined}
+        aria-label={unavailable ? `${text} (not available)` : undefined}
         onClick={activate}
         className="inline break-all text-left underline decoration-primary/30 underline-offset-2"
       >

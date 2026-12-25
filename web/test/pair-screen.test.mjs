@@ -46,23 +46,21 @@ test('pairing links and bare codes both yield the code; anything else does not',
   assert.equal(d('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36'),'Browser');
 });
 
-test('first screen offers Enter code; Scan QR code only where a camera can open',async t=>{
+test('first screen offers Enter code; Scan code only where a camera can open',async t=>{
   const plain=await fixture(t);
-  assert.ok(plain.text().includes('Connect to your computer'));
-  assert.equal(plain.button('Scan QR code'),undefined);
+  assert.equal(plain.button('Scan code'),undefined);
   assert.equal(plain.w.document.querySelector('#pairing-code'),null);
   await plain.click('Enter code');
   assert.ok(plain.w.document.querySelector('#pairing-code'));
   assert.equal(plain.w.document.querySelector('#pairing-code').className.includes('font-mono'),false);
   const camera=await fixture(t,{camera:true});
-  assert.ok(camera.button('Scan QR code'));
+  assert.ok(camera.button('Scan code'));
 });
 
 test('the repair variant has no first-run hero, tip or Android back, and says Repair pairing',async t=>{
   const f=await fixture(t,{repair:true,native:{state:()=>'{}'}});
   assert.equal(f.w.document.querySelector('h1'),null);
   assert.equal(f.w.document.querySelector('[data-testid="pair-back"]'),null);
-  assert.equal(f.text().includes('Connect to your computer'),false);
   assert.equal(f.text().includes('Pair another device'),false);
   await f.click('Enter code');
   assert.ok(f.button('Repair pairing'));
@@ -103,8 +101,8 @@ test('a refused code shows a humane error tied to the code field',async t=>{
   assert.ok(error,'the pairing failure is announced');
   assert.equal(input.getAttribute('aria-describedby'),'pairing-code-error');
   assert.equal(input.getAttribute('aria-invalid'),'true');
-  assert.equal(error.textContent.startsWith('That code is wrong or expired. Get a new one on your computer.'),true);
-  assert.ok(f.button('Pairing help'));
+  assert.equal(error.textContent.startsWith('That code is wrong or expired.'),true);
+  assert.ok(f.button('Help'));
   await f.type('#pairing-code','111111');
   assert.equal(f.w.document.querySelector('#pairing-code-error'),null);
 });
@@ -129,7 +127,7 @@ test('a failed native acknowledgement keeps the fresh credential and retries onl
   assert.equal(f.connected.length,0);
   assert.equal(f.w.localStorage.getItem('omp-remote-token'),'fresh-synthetic-credential');
   assert.equal(f.w.document.querySelector('#pairing-code').disabled,true);
-  assert.equal(f.button('Scan QR code instead').disabled,true);
+  assert.equal(f.button('Scan the code').disabled,true);
   await f.submit();
   assert.equal(f.pairs.length,1,'spent pairing code is never redeemed again');
   assert.equal(handoffs.length,2);
@@ -144,7 +142,7 @@ test('preservation failure keeps the entered code and never redeems it until per
   await f.submit();
   assert.equal(f.pairs.length,0);
   assert.equal(f.w.document.querySelector('#pairing-code').value,'NOT-YET-SPENT');
-  assert.equal(f.text().includes("Pairing hasn't changed."),true);
+  assert.equal(f.w.document.querySelector('#pairing-code-error') !== null,true);
   await f.submit();
   assert.equal(attempts,2);
   assert.equal(f.pairs.length,1);

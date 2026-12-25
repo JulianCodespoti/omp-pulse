@@ -58,7 +58,7 @@ test("floating header: menu, title and folder, then workspace, new chat and acti
   // A page-colour shade masked to fade out, never a bar with blur or a border.
   assert.ok(html.includes("bg-background") && html.includes("mask-image:linear-gradient") && !html.includes("backdrop-blur") && !html.includes("border-b"), "a fading shade, not a bar");
   assert.ok(!html.includes("glass-pill"), "no permanent glass backgrounds around the controls");
-  assert.ok(html.includes('aria-label="Open sessions"'));
+  assert.ok(html.includes('aria-label="Open chats"'));
   assert.ok(html.includes('aria-label="New chat"'));
   // The title and the folder this chat runs in are on screen: two chats with
   // the same name were indistinguishable once the transcript had messages.
@@ -81,7 +81,7 @@ test("chat header keeps context and the effective reasoning level next to the li
 
 test("the actions button's aria label carries usage and spend", () => {
   const html = header({ ...props(), modelLabel: "Opus 5.5 · High", contextPercent: 83.6, cost: "$4.76" });
-  assert.match(html, /aria-label="Session actions, context 84% used, \$4.76 spent"/);
+  assert.match(html, /aria-label="Chat actions, context 84% used, \$4.76 spent"/);
 });
 
 test("the menu button shows an accent dot only while ANOTHER chat needs you", () => {
@@ -118,10 +118,10 @@ test("no session: the heading shows no placeholder word, only an accessible name
   const p = props(); p.sessionPath = null; p.project = null;
   const html = header(p);
   const heading = html.match(/data-testid="chat-heading"[^>]*>(.*?)<\/h1>/s)?.[1] ?? "";
-  assert.ok(!heading.includes(">Chat<"), "no generic word posing as a name");
-  assert.ok(heading.includes('class="sr-only">Conversation</span>'));
+  assert.ok(heading.includes('class="sr-only">Chat</span>'));
+  assert.equal(heading.replace('class="sr-only">Chat</span>', "").replace(/<[^>]*>?/g, "").trim(), "", "no generic word posing as a name");
   assert.ok(!html.includes('data-testid="chat-heading-project"'), "no folder to name");
-  assert.ok(html.includes('aria-label="Session actions"'));
+  assert.ok(html.includes('aria-label="Chat actions"'));
 });
 
 function controller(store) {

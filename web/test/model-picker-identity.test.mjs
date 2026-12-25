@@ -174,7 +174,7 @@ test('clear search restores the catalogue and focus without selecting or refetch
 
 test('empty search results stay recoverable through the same clear action', async t => {
   const f = await fixture(t); await f.type('no-such-fixture'); assert.equal(f.rows().length, 0);
-  assert.ok(f.w.document.body.textContent.includes('No matching models'));
+  assert.ok(f.w.document.body.textContent.includes('No results'));
   await f.act(async () => f.clear().click()); assert.equal(f.rows().length, 4);
 });
 
@@ -208,7 +208,7 @@ test('reopening a model picker keeps Auto selected while showing the latest conc
   const auto = f.w.document.querySelector('[data-testid="model-thinking"] [data-value="auto"]');
   assert.ok(auto);
   assert.equal(auto.getAttribute('aria-checked'), 'true');
-  assert.ok(f.w.document.querySelector('[data-testid="model-auto-effort"]')?.textContent.includes('current effort: High'));
+  assert.ok(f.w.document.querySelector('[data-testid="model-auto-effort"]')?.textContent.includes('Now high'));
   assert.equal(f.calls.levels.length, 0, 'opening never writes an effort');
   const fallback = f.w.document.querySelector('[data-testid="model-fallback"]')?.textContent;
   assert.ok(fallback.includes('provider-a/original'));
@@ -244,7 +244,7 @@ test('the live picker pins Current, keeps native Recent and sorts provider rows 
     'provider-a/newest-by-release', 'provider-a/first-by-name',
   ]);
   assert.deepEqual(f.groups(), ['Current', 'Recent', 'OpenCode Go', 'Provider A']);
-  assert.match(f.rows()[1].textContent, /Small \(auto\).*Context exceeds/);
+  assert.match(f.rows()[1].textContent, /Small \(auto\).*too long for it/);
 });
 
 for (const [name, lastAnswer] of [['the last answer', true], ['only the catalogue', false]]) {

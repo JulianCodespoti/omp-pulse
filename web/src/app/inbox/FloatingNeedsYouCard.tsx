@@ -17,6 +17,8 @@ import { sessionStatus } from "../session-status";
 import { useStoreValue } from "../store-hooks";
 import { useMeantPress } from "../ui/use-meant-press";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
+import { Chip } from "../ui/Chip";
+import { IconAction } from "../ui/IconAction";
 import { StatusDot } from "../ui/Status";
 import { questionState, useInbox } from "./use-inbox";
 
@@ -78,7 +80,7 @@ export function FloatingNeedsYouCard({
         sessionPath: item.sessionPath,
         title: row ? sessionTitle(row) : item.title || "Another chat",
         project: row?.cwd ? projectName(row.cwd) : null,
-        body: item.body || "Waiting for your input",
+        body: item.body || "Waiting for you",
         notificationId: item.notificationId,
         quickActions: item.quickActions,
         isApproval: !!row?.sessionState?.pendingApproval,
@@ -96,7 +98,7 @@ export function FloatingNeedsYouCard({
         sessionPath: row.path,
         title: sessionTitle(row),
         project: row.cwd ? projectName(row.cwd) : null,
-        body: approval ? "Needs approval to continue" : row.pendingAsk?.question ?? "Waiting for your answer",
+        body: approval ? "Needs your approval" : row.pendingAsk?.question ?? "Waiting for your answer",
         isApproval: !!approval,
       });
     }
@@ -160,9 +162,9 @@ export function FloatingNeedsYouCard({
     <div
       role="status"
       data-testid="floating-needs-you"
-      className="pointer-events-auto w-full rounded-xl border border-warning/30 bg-surface-2/95 p-3.5 shadow-[var(--shadow-float)] backdrop-blur-md motion-safe:animate-[fade-in_var(--dur-fast)_var(--ease-smooth)]"
+      className="pointer-events-auto w-full rounded-xl bg-card p-4 motion-safe:animate-[fade-in_var(--dur-fast)_var(--ease-smooth)]"
     >
-      <div className="flex items-start gap-2.5">
+      <div className="flex items-start gap-3">
         <span className="mt-1.5 shrink-0">
           <StatusDot tone="warning" size={8} />
         </span>
@@ -172,31 +174,21 @@ export function FloatingNeedsYouCard({
               {current.title}
             </span>
             {current.project ? (
-              <span className="shrink-0 text-meta text-muted-foreground">· {current.project}</span>
+              <span className="min-w-0 truncate text-meta text-tertiary">{current.project}</span>
             ) : null}
             {extraCount > 0 ? (
-              <span className="ml-auto shrink-0 rounded-full bg-warning-tint px-2 py-0.5 text-meta font-medium text-warning tabular-nums">
-                +{extraCount}
-              </span>
+              <Chip tone="warning" className="ml-auto tabular-nums">{`+${extraCount}`}</Chip>
             ) : null}
           </div>
           <p className={actions.length
-            ? "mt-0.5 max-h-40 overflow-y-auto whitespace-pre-line text-meta text-muted-foreground"
-            : "mt-0.5 line-clamp-2 text-meta text-muted-foreground"}>{current.body}</p>
+            ? "mt-0.5 max-h-40 overflow-y-auto whitespace-pre-line text-note text-muted-foreground"
+            : "mt-0.5 line-clamp-2 text-note text-muted-foreground"}>{current.body}</p>
         </div>
-        <button
-          type="button"
-          aria-label="Dismiss waiting chat alert"
-          data-testid="floating-needs-you-dismiss"
-          onClick={snoozeCurrent}
-          className="relative flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground after:absolute after:-inset-1.5 after:content-[''] active:bg-surface-3"
-        >
-          <XIcon aria-hidden className="size-4" />
-        </button>
+        <IconAction Icon={XIcon} label="Dismiss waiting chat alert" data-testid="floating-needs-you-dismiss" className="-mr-1.5 -mt-1.5" onClick={snoozeCurrent} />
       </div>
 
       {/* The next chat's request has buttons of its own, or a finger on this one's Approve would approve that. */}
-      <div key={current.key} onClickCapture={onlyIfMeant} className="mt-2.5 flex flex-wrap items-center gap-1.5">
+      <div key={current.key} onClickCapture={onlyIfMeant} className="mt-3 flex flex-wrap items-center gap-3 pl-5">
         {actions.map((act, idx) => (
           <Button
             key={act.label}
@@ -205,9 +197,8 @@ export function FloatingNeedsYouCard({
             variant={idx === 0 ? "primary" : "secondary"}
             disabled={answering !== null}
             onClick={() => void handleQuickAction(act)}
-            className="h-8 rounded-full px-3 text-meta"
           >
-            {answering === act.label ? "Sending…" : act.label}
+            {act.label}
           </Button>
         ))}
         <Button
@@ -217,10 +208,10 @@ export function FloatingNeedsYouCard({
           disabled={answering !== null}
           onClick={handleOpen}
           data-testid="floating-needs-you-open"
-          className="ml-auto h-8 gap-1 rounded-full px-3 text-meta"
+          className="ml-auto"
         >
           {onAnswer && !current.isApproval ? "Answer" : "Open"}
-          <ArrowRightIcon aria-hidden className="size-3.5" />
+          <ArrowRightIcon aria-hidden />
         </Button>
       </div>
     </div>

@@ -1,18 +1,23 @@
 "use client";
 
-import { EraserIcon, LayersIcon, RefreshCwIcon, ScissorsIcon } from "lucide-react";
+import { BotIcon, EraserIcon, FileTextIcon, ListChecksIcon, Minimize2Icon, RefreshCwIcon, ScissorsIcon, SearchIcon, TerminalIcon, WrenchIcon, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { JSX } from "react";
 
-import { Button } from "@/components/ui/button";
-import { Spinner } from "@/components/ui/spinner";
 import { readPairingToken } from "../../platform/browser-storage";
 import { haptic } from "../../platform/haptic";
 import { DaemonApi } from "../../runtime/rpc-client";
 import { showToast } from "../Notices";
+import { toolKind, type ToolKind } from "../parts/tools/describe";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
+import { IconAction } from "../ui/IconAction";
 import { Notice } from "../ui/Notice";
-import { BottomSheet } from "../ui/Sheet";
+import { Row, RowGroup } from "../ui/Row";
+import { BottomSheet, ConfirmSheet, SheetLoading } from "../ui/Sheet";
+
+const TOOL_ICON: Record<ToolKind, LucideIcon> = {
+  bash: TerminalIcon, file: FileTextIcon, search: SearchIcon, task: BotIcon, todo: ListChecksIcon, generic: WrenchIcon,
+};
 
 type Breakdown = Awaited<ReturnType<DaemonApi["contextBreakdown"]>>;
 
@@ -114,160 +119,77 @@ export function ContextBreakdownSheet({
     <BottomSheet
       open={open}
       onOpenChange={onOpenChange}
-      title="Context breakdown"
+      title="Context"
       description={
         data
-          ? contextWindow
-            ? `~${fmtTokens(totalEst)} / ${fmtTokens(contextWindow)} tokens · ${data.messageCount} messages`
-            : `~${fmtTokens(totalEst)} estimated tokens · ${data.messageCount} messages`
+          ? [
+            contextWindow ? `${fmtTokens(totalEst)} of ${fmtTokens(contextWindow)}` : fmtTokens(totalEst),
+            `${data.messageCount} ${data.messageCount === 1 ? "message" : "messages"}`,
+          ].join(" · ")
           : undefined
       }
-      headerActions={
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label="Refresh breakdown"
-          disabled={loading}
-          onClick={() => void load()}
-        >
-          <RefreshCwIcon className={`size-4 ${loading ? "animate-spin" : ""}`} aria-hidden />
-        </Button>
-      }
+      headerActions={<IconAction Icon={RefreshCwIcon} label="Refresh breakdown" disabled={loading} aria-busy={loading} onClick={() => void load()} />}
       testId="context-breakdown-sheet"
     >
-      <div className="space-y-4 px-4 pb-5">
+      <div className="space-y-6 pb-2">
         {error ? <Notice tone="danger" onDismiss={() => setError(null)}>{error}</Notice> : null}
 
-        {loading && !data ? (
-          <div className="flex items-center justify-center py-10">
-            <Spinner size={20} label="Measuring context" />
-          </div>
-        ) : data ? (
+        {loading && !data ? <SheetLoading label="Measuring context" /> : data ? (
           <>
-            <div className="space-y-3 rounded-lg border border-border-subtle bg-surface-2 p-3.5">
-              <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-surface-3">
+            <div>
+              <div aria-hidden className="mx-4 mb-4 flex h-2.5 overflow-hidden rounded-full bg-surface-3">
                 {segments.map((seg) => (
-                  <div
+                  <div key={seg.key} className={seg.color} style={{ width: `${Math.max(2, (seg.tokens / barTotal) * 100)}%` }} />
+                ))}
+              </div>
+              <RowGroup aria-label="What fills it">
+                {segments.map((seg) => (
+                  <Row
                     key={seg.key}
-                    className={seg.color}
-                    style={{ width: `${Math.max(2, (seg.tokens / barTotal) * 100)}%` }}
-                    title={`${seg.label}: ~${fmtTokens(seg.tokens)} tokens`}
+                    leading={<span className={`size-3 rounded-full ${seg.color}`} />}
+                    title={seg.label}
+                    trailing={fmtTokens(seg.tokens)}
                   />
                 ))}
-              </div>
-              <div className="grid grid-cols-2 gap-x-4 gap-y-2 pt-0.5 text-meta">
-                {segments.map((seg) => (
-                  <div key={seg.key} className="flex items-center justify-between gap-2">
-                    <span className="flex min-w-0 items-center gap-1.5 truncate text-muted-foreground">
-                      <span className={`size-2 shrink-0 rounded-full ${seg.color}`} aria-hidden />
-                      <span className="truncate">{seg.label}</span>
-                    </span>
-                    <span className="shrink-0 font-medium tabular-nums text-foreground">
-                      {fmtTokens(seg.tokens)}
-                    </span>
-                  </div>
-                ))}
-              </div>
+              </RowGroup>
             </div>
 
             {data.topTools.length > 0 ? (
-              <div className="space-y-1.5">
-                <h3 className="px-1 text-meta font-medium text-muted-foreground">Heaviest tool outputs</h3>
-                <div className="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border-subtle bg-surface-2">
-                  {data.topTools.map((tool, i) => (
-                    <button
-                      key={`${tool.entryId}-${i}`}
-                      type="button"
-                      disabled={!tool.entryId || !onJumpToEntry}
-                      onClick={() => {
-                        if (tool.entryId && onJumpToEntry) {
-                          onOpenChange(false);
-                          onJumpToEntry(tool.entryId);
-                        }
-                      }}
-                      className="pressable flex min-h-11 w-full items-center gap-2.5 px-3.5 py-2 text-left disabled:opacity-70"
-                    >
-                      <span className="shrink-0 rounded-sm bg-surface-3 px-1.5 py-0.5 text-code text-foreground">
-                        {tool.tool}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">
-                        {tool.label || "output"}
-                      </span>
-                      <span className="shrink-0 text-meta font-medium tabular-nums text-foreground">
-                        ~{fmtTokens(tool.estimatedTokens)}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
+              <RowGroup title="Largest results">
+                {data.topTools.map((tool, i) => {
+                  const entry = tool.entryId;
+                  const Icon = TOOL_ICON[toolKind(tool.tool)];
+                  return (
+                    <Row
+                      key={`${entry}-${i}`}
+                      leading={<Icon />}
+                      title={tool.label || "Output"}
+                      subtitle={tool.tool}
+                      trailing={fmtTokens(tool.estimatedTokens)}
+                      onClick={entry && onJumpToEntry ? () => { onOpenChange(false); onJumpToEntry(entry); } : undefined}
+                    />
+                  );
+                })}
+              </RowGroup>
             ) : null}
 
-            <div className="space-y-2 pt-1">
-              <div className="grid grid-cols-2 gap-2">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  disabled={busy}
-                  onClick={() => {
-                    onOpenChange(false);
-                    onCompact();
-                  }}
-                  className="h-11 gap-1.5"
-                >
-                  <LayersIcon className="size-4" aria-hidden />
-                  Compact
-                </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  disabled={busy}
-                  onClick={() => {
-                    onOpenChange(false);
-                    onShake();
-                  }}
-                  className="h-11 gap-1.5"
-                >
-                  <ScissorsIcon className="size-4" aria-hidden />
-                  Trim outputs
-                </Button>
-              </div>
-
-              {confirmClear ? (
-                <div className="flex items-center gap-2 rounded-lg border border-danger/30 bg-danger-tint p-3">
-                  <span className="min-w-0 flex-1 text-meta text-foreground">
-                    Clear all model context in this chat?
-                  </span>
-                  <Button type="button" size="sm" variant="ghost" onClick={() => setConfirmClear(false)}>
-                    Cancel
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="danger"
-                    disabled={clearing || busy}
-                    onClick={() => void handleClear()}
-                  >
-                    {clearing ? "Clearing…" : "Clear"}
-                  </Button>
-                </div>
-              ) : (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  disabled={busy || clearing}
-                  onClick={() => setConfirmClear(true)}
-                  data-testid="context-clear-button"
-                  className="h-11 w-full gap-1.5 text-danger hover:text-danger"
-                >
-                  <EraserIcon className="size-4" aria-hidden />
-                  Clear context (/clear)
-                </Button>
-              )}
-            </div>
+            <RowGroup>
+              <Row leading={<Minimize2Icon />} title="Compact" chevron disabled={busy} onClick={() => { onOpenChange(false); onCompact(); }} />
+              <Row leading={<ScissorsIcon />} title="Trim outputs" disabled={busy} onClick={() => { onOpenChange(false); onShake(); }} />
+              <Row leading={<EraserIcon />} title="Clear context" destructive disabled={busy || clearing} testId="context-clear-button" onClick={() => setConfirmClear(true)} />
+            </RowGroup>
           </>
         ) : null}
       </div>
+      <ConfirmSheet
+        open={confirmClear}
+        onOpenChange={setConfirmClear}
+        title="Clear context?"
+        description="omp forgets everything in this chat. You keep the messages."
+        confirmLabel="Clear"
+        testId="context-clear-confirm"
+        onConfirm={() => { setConfirmClear(false); void handleClear(); }}
+      />
     </BottomSheet>
   );
 }

@@ -35,7 +35,7 @@ const rows = (n, prefix = 'CODE_ROW') => Array.from({length: n}, (_, i) => `cons
 const fenced = (n = 220) => `\`\`\`ts\n${rows(n)}\n\`\`\`\nAfter the code.`;
 async function fixture(t, props) {
  // These suites assert what a live reply shows the moment it arrives; pacing has its own suite (stream-pacing).
- const dom = createDomFixture(`localStorage.setItem('omp-appearance', '{"streaming":"instant"}');` + code, { standstill: true }), w = dom.window, {act, writes} = w.fixture;
+ const dom = createDomFixture(`localStorage.setItem('omp-appearance', '{"streaming":"instant","longReplies":"preview"}');` + code, { standstill: true }), w = dom.window, {act, writes} = w.fixture;
  w.HTMLElement.prototype.scrollTo = () => {}; // jsdom has no scrolling geometry
  const frames = new Map(); let nextFrame = 0;
  w.requestAnimationFrame = callback => { const id = ++nextFrame; frames.set(id, callback); return id; };

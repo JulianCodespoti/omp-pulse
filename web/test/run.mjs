@@ -2,6 +2,7 @@
 //
 //   npm test -- --changed    only those that used a file which has changed since they passed here
 //   npm test -- --changed --within 15   as many of those as start in 15 s, the ones that say the most about the change first
+//   npm test -- --shard 2/4  the second of four equal parts
 //   npm test -- --jobs 3     how many at a time
 //
 // Each file is a process of its own that boots a jsdom and bundles the parts of
@@ -16,6 +17,7 @@ import { join } from "node:path";
 import { digest, ROOT } from "../../scripts/test/digest.mjs";
 import { capacity, takeSlots } from "../../scripts/test/slots.mjs";
 import { nextWithin, ranked } from "../../scripts/test/rank.mjs";
+import { shardOf } from "../../scripts/test/shard.mjs";
 import { useScratch } from "../../scripts/test/scratch.mjs";
 import { allSources, Passed } from "../../scripts/test/unchanged.mjs";
 
@@ -25,13 +27,18 @@ const BYTES = 1.1e9;
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(name) && args.splice(args.indexOf(name), 1).length > 0;
 const changed = flag("--changed");
-const number = (name, otherwise) => (args.includes(name) ? Number(args.splice(args.indexOf(name), 2)[1]) : otherwise);
-const jobs = number("--jobs", capacity()), within = number("--within", Infinity);
+const value = (name, otherwise) => (args.includes(name) ? args.splice(args.indexOf(name), 2)[1] : otherwise);
+const jobs = Number(value("--jobs", capacity())), within = Number(value("--within", Infinity));
+const shard = shardOf(value("--shard", "1/1"));
+if (!shard) {
+  console.error("--shard needs i/n with 1 <= i <= n");
+  process.exit(2);
+}
 
 process.chdir(join(ROOT, "web"));
 useScratch();
 const all = readdirSync("test", { recursive: true }).map((file) => join("test", file)).filter((file) => file.endsWith(".test.mjs")).sort();
-const named = all.filter((file) => !args.length || args.some((part) => file.includes(part.replace(/^(web\/)?test\//, ""))));
+const named = all.filter((file) => !args.length || args.some((part) => file.includes(part.replace(/^(web\/)?test\//, "")))).filter(shard);
 if (!named.length) {
   console.error(`no test file is called like ${args.join(" ")}`);
   process.exit(2);

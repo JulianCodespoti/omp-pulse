@@ -397,11 +397,11 @@ export class OmpSessionController {
   }
 
   /**
-   * Boot the daemon child while the user is still typing (src/server/http.rs
+   * Boot the daemon child of the open chat, or of the one at `sessionPath`, while
+   * the message for it is still being written or read (src/server/http.rs
    * /api/prewarm). Fire-and-forget: a failure here only costs latency.
    */
-  async prewarm(): Promise<void> {
-    const sessionPath = this.chat.path;
+  async prewarm(sessionPath = this.chat.path): Promise<void> {
     if (!sessionPath) return;
     try {
       await this.http.request<JsonObject>("/api/prewarm", {
@@ -525,7 +525,7 @@ export class OmpSessionController {
    */
   async promoteQueuedMessage(_message: string, itemId: string): Promise<boolean> {
     if (!this.chat.path || !selectCanPromoteQueuedMessage(this.store.getState(), this.chat.path))
-      throw new Error("This session owner cannot send queued messages now.");
+      throw new Error("Queued messages can’t be sent right now.");
     const result = (await this.execRpc("promote_queued_message", { itemId })) as JsonObject;
     return (result.data as JsonObject | undefined)?.promoted === true;
   }
@@ -568,7 +568,7 @@ export class OmpSessionController {
     if (!sessionPath) return true;
     try {
       if (selectSessionCapability(this.store.getState(), sessionPath, "stop") === false)
-        throw new Error("This session owner does not allow stopping the agent.");
+        throw new Error("This agent can only be stopped on your computer.");
       const result = await this.http.request<JsonObject>("/api/abort", {
         method: "POST",
         body: JSON.stringify({ sessionPath, restoreQueue: true }),

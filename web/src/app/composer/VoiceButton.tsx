@@ -1,6 +1,6 @@
 "use client";
 
-import { MicIcon, MicOffIcon } from "lucide-react";
+import { ExternalLinkIcon, MicIcon, MicOffIcon } from "lucide-react";
 import { useState } from "react";
 import { BottomSheet } from "../ui/Sheet";
 
@@ -18,11 +18,13 @@ export function VoiceButton({ dictation, disabled = false }: { dictation: UseDic
         <Button variant="ghost" size="icon" onClick={() => setHelpOpen(true)} aria-label="Voice input help" title={label} data-testid="voice-button" className="size-[40px] text-muted-foreground after:-inset-[2px]">
           <MicOffIcon aria-hidden />
         </Button>
-        <BottomSheet open={helpOpen} onOpenChange={setHelpOpen} title="Voice input unavailable">
-          <div className="space-y-3 pb-2 text-meta">
+        <BottomSheet open={helpOpen} onOpenChange={setHelpOpen} title="No voice input">
+          <div className="space-y-4 pb-2 text-ui">
             <p>{label}</p>
-            <p>Microphone recording needs a supported browser and a secure HTTPS or local connection. The connection guide explains how to reach your computer securely.</p>
-            <Button type="button" variant="secondary" className="min-h-12 w-full" onClick={() => window.open("https://github.com/JulianCodespoti/omp-pulse#on-your-computer", "_blank", "noopener,noreferrer")}>Connection guide</Button>
+            <Button type="button" variant="primary" size="lg" className="w-full" onClick={() => window.open("https://github.com/JulianCodespoti/omp-pulse#on-your-computer", "_blank", "noopener,noreferrer")}>
+              <ExternalLinkIcon aria-hidden strokeWidth={1.75} />
+              How to connect
+            </Button>
           </div>
         </BottomSheet>
       </>

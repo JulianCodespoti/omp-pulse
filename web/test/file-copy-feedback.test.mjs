@@ -61,11 +61,11 @@ test('binary files have no misleading text copy action',async t=>{
 });
 test('a truncated file ends with a note and its own Download',async t=>{
  const f=await fixture(t,{data:{content:'partial',binary:false,truncated:true,size:2000000}});const text=f.w.document.body.textContent;
- assert.ok(text.includes('Showing the first 1 MB'));assert.equal([...f.w.document.querySelectorAll('button')].some(b=>b.textContent==='Download'),true);
+ assert.ok(text.includes('The first 1 MB'));assert.equal([...f.w.document.querySelectorAll('button')].some(b=>b.textContent==='Download'),true);
 });
 test('a binary file offers Download in place of its body',async t=>{
  const f=await fixture(t,{data:{content:'',binary:true,truncated:false,size:10}});
- assert.ok(f.w.document.body.textContent.includes('Binary file, not shown.'));assert.equal([...f.w.document.querySelectorAll('button')].some(b=>b.textContent==='Download'),true);
+ assert.ok(f.w.document.body.textContent.includes('Binary file'));assert.equal([...f.w.document.querySelectorAll('button')].some(b=>b.textContent==='Download'),true);
 });
 test('editing replaces saved-preview copying with draft copying',async t=>{
  const f=await fixture(t);await f.act(async()=>f.w.document.querySelector('[data-testid="file-edit"]').click());assert.equal(f.copy() === null, true);assert.ok(f.w.document.querySelector('button[aria-label="Copy draft"]'));assert.ok(f.w.document.querySelector('[data-testid="file-editor"]'));

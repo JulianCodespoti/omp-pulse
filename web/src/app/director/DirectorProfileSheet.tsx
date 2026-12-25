@@ -1,7 +1,6 @@
 import { BookmarkIcon, CheckIcon, RepeatIcon, RotateCcwIcon, SparklesIcon } from "lucide-react";
 import { useState, type JSX } from "react";
 
-import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { haptic } from "@/platform/haptic";
 import { showErrorToast, showToast } from "../Notices";
@@ -96,7 +95,7 @@ export function DirectorProfileSheet({
                       director?.setAccent(preset.id);
                     }}
                     className={cn(
-                      "pressable relative flex size-8 items-center justify-center rounded-full outline-none transition-transform duration-[var(--dur-fast)] active:scale-90 focus-visible:ring-2 focus-visible:ring-ring",
+                      "pressable relative flex size-8 items-center justify-center rounded-full outline-none after:absolute after:-inset-1.5 after:content-[''] transition-transform duration-[var(--dur-fast)] active:scale-90 focus-visible:ring-2 focus-visible:ring-ring",
                       selected && "ring-2 ring-foreground ring-offset-2 ring-offset-surface-1",
                     )}
                     style={{
@@ -112,9 +111,10 @@ export function DirectorProfileSheet({
 
           <RowGroup>
             <Row
-              leading={<RepeatIcon className="size-5 text-muted-foreground" />}
+              leading={<RepeatIcon />}
               title="Jobs"
-              trailing={<span className="text-ui tabular-nums text-tertiary">{jobs}</span>}
+              trailing={jobs}
+              chevron
               data-testid="director-jobs-row"
               onClick={() => {
                 onOpenChange(false);
@@ -122,14 +122,15 @@ export function DirectorProfileSheet({
               }}
             />
             <Row
-              leading={<BookmarkIcon className="size-5 text-muted-foreground" />}
+              leading={<BookmarkIcon />}
               title="Rules"
               trailing={
-                <span className="flex items-center gap-2 text-ui tabular-nums text-tertiary">
+                <span className="flex items-center gap-2 tabular-nums">
                   {suggested > 0 ? <span role="img" aria-label={`${suggested} suggested`} className="size-2 rounded-full bg-warning" /> : null}
                   {inForce}
                 </span>
               }
+              chevron
               data-testid="director-rules-row"
               onClick={() => {
                 onOpenChange(false);
@@ -137,9 +138,10 @@ export function DirectorProfileSheet({
               }}
             />
             <Row
-              leading={<SparklesIcon className="size-5 text-muted-foreground" />}
+              leading={<SparklesIcon />}
               title="Model"
-              trailing={modelLabel ? <span className="min-w-0 truncate text-ui text-tertiary">{modelLabel}</span> : undefined}
+              trailing={modelLabel || undefined}
+              chevron
               data-testid="director-model-row"
               onClick={() => {
                 onOpenChange(false);
@@ -147,7 +149,7 @@ export function DirectorProfileSheet({
               }}
             />
             <Row
-              leading={<RotateCcwIcon className="size-5 text-muted-foreground" />}
+              leading={<RotateCcwIcon />}
               title="Start fresh"
               data-testid="director-reset-row"
               onClick={() => setConfirmReset(true)}
@@ -161,7 +163,7 @@ export function DirectorProfileSheet({
         open={confirmReset}
         onOpenChange={setConfirmReset}
         title="Start fresh?"
-        description="Director keeps its rules. This conversation stays in your files."
+        description="Director keeps its rules. This chat stays in your files."
         confirmLabel={resetting ? "Starting…" : "Start fresh"}
         tone="primary"
         confirmTestId="director-reset-confirm"

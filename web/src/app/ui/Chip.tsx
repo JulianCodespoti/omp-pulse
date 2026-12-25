@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 export type ChipTone = "neutral" | "success" | "warning" | "danger" | "running" | "accent";
 
 const TONE: Record<ChipTone, string> = {
-  neutral: "bg-surface-2 text-foreground",
+  neutral: "bg-foreground/10 text-foreground",
   success: "bg-success-tint text-success",
   warning: "bg-warning-tint text-warning",
   danger: "bg-danger-tint text-danger",
@@ -16,8 +16,8 @@ const TONE: Record<ChipTone, string> = {
 // Visual height is 24/32; a pressable chip extends its hit area to 44 with
 // an invisible inset so a dense chip row stays tappable.
 const SIZE = {
-  sm: "h-6 gap-1 px-2.5 [&_svg:not([class*='size-'])]:size-3.5 after:-inset-y-2.5",
-  md: "h-8 gap-1.5 px-3 [&_svg:not([class*='size-'])]:size-4 after:-inset-y-1.5",
+  sm: "h-6 gap-1 px-2.5 [&_svg:not([class*='size-'])]:size-3.5",
+  md: "h-8 gap-1.5 px-3 [&_svg:not([class*='size-'])]:size-4",
 } as const;
 
 export type ChipProps = {
@@ -76,7 +76,7 @@ export function Chip({
         onClick={onClick}
         className={cn(
           cls,
-          "outline-none [-webkit-tap-highlight-color:transparent] after:absolute after:inset-x-0 after:content-[''] press-bounce focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
+          "outline-none [-webkit-tap-highlight-color:transparent] after:absolute after:inset-x-0 after:inset-y-[calc((100%-44px)/2)] after:content-[''] press-bounce focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
         )}
       >
         {body}

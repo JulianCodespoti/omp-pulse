@@ -11,7 +11,7 @@ import { pluginHost } from "../../runtime/plugin-host";
 import { PluginNodeView } from "./NodeView";
 
 const QUIET_BUTTON =
-  "relative inline-flex min-h-11 shrink-0 items-center rounded-lg px-2 text-meta font-medium text-muted-foreground outline-none hover:bg-surface-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring";
+  "relative inline-flex min-h-11 shrink-0 items-center rounded-lg px-2 text-meta font-medium text-primary-text outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 /**
  * True inside a work group (the rail or rows a "Worked for" chip folds). The group's calls are
@@ -72,26 +72,22 @@ export function PluginCard({
     <div
       data-testid={testId}
       {...dataAttrs}
-      className="not-prose my-1 flex min-w-0 flex-col rounded-xl border border-hairline bg-surface-1 px-3 pt-2"
+      className="not-prose my-1 flex min-w-0 flex-col rounded-xl bg-card px-4 pb-4"
     >
-      <div className="flex min-w-0 items-center gap-1.5 text-meta text-tertiary">
-        <PuzzleIcon aria-hidden className="size-3.5 shrink-0" />
-        <span className="min-w-0 truncate">{pluginName}</span>
-      </div>
-      <div className="min-w-0 py-2">
-        <PluginNodeView node={view} onAction={onAction} />
-      </div>
-      <div className="-mx-2 flex justify-end">
+      <div className="flex min-w-0 items-center gap-2 text-note text-tertiary">
+        <PuzzleIcon aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />
+        <span className="min-w-0 flex-1 truncate">{pluginName}</span>
         <button
           type="button"
           data-testid="plugin-show-original"
           aria-pressed={false}
           onClick={onShowOriginal}
-          className={QUIET_BUTTON}
+          className={cn(QUIET_BUTTON, "pr-0")}
         >
-          Show original
+          Original
         </button>
       </div>
+      <PluginNodeView node={view} onAction={onAction} inCard />
     </div>
   );
 }
@@ -106,7 +102,7 @@ export function PluginBackButton({ pluginName, onClick, className }: { pluginNam
       onClick={onClick}
       className={cn(QUIET_BUTTON, "px-0", className)}
     >
-      Show {pluginName} card
+      Show {pluginName}
     </button>
   );
 }

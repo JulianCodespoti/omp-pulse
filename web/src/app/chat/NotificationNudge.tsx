@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { JSX } from "react";
-import { BellIcon } from "lucide-react";
+import { BellIcon, XIcon } from "lucide-react";
 
+import { Button } from "@/components/ui/button";
 import { selectActivity, selectSessionTurn } from "@/runtime/omp-store";
 import type { OmpStoreApi } from "@/runtime/omp-store";
 import { startVisibleInterval } from "@/runtime/visible-interval";
@@ -17,6 +18,7 @@ import { readNotificationAccess, turnOnNotifications, UNAVAILABLE } from "../set
 import type { NotificationAccess } from "../settings/notification-access";
 import { pushMutationInFlight } from "../settings/use-push-notifications";
 import { showToast } from "../Notices";
+import { IconAction } from "../ui/IconAction";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
 
 // The Android 13+ prompt and the browser's never appear unless someone finds
@@ -84,19 +86,13 @@ export function NotificationNudge({ store }: { store: OmpStoreApi }): JSX.Elemen
       setBusy(false);
     }
   };
-  const action = "relative flex h-8 shrink-0 items-center rounded-full px-3 after:absolute after:-inset-y-1.5 after:inset-x-0 after:content-[''] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-surface-3";
-
   return (
-    <div role="status" data-testid="notification-nudge" className="mx-3 mb-1 flex shrink-0 items-center gap-2 rounded-xl bg-surface-1 py-1 pl-4 pr-1 text-meta text-muted-foreground">
-      <BellIcon aria-hidden className="size-4 shrink-0" />
-      <span className="min-w-0 flex-1">Get notified when this finishes?</span>
-      <button type="button" disabled={busy} onClick={() => void accept()} className={`${action} text-primary-text`}>
-        Turn on
-      </button>
+    <div role="status" data-testid="notification-nudge" className="flex min-h-[52px] shrink-0 items-center gap-3 rounded-xl bg-card py-2 pl-4 pr-2.5 text-ui">
+      <BellIcon aria-hidden className="size-[22px] shrink-0" strokeWidth={1.75} />
+      <span className="min-w-0 flex-1">Notify you when this is done?</span>
+      <Button type="button" size="sm" disabled={busy} onClick={() => void accept()}>Turn on</Button>
       {/* Never disabled: where the service worker does not start, "Turn on" waits for good. */}
-      <button type="button" onClick={decline} className={action}>
-        Not now
-      </button>
+      <IconAction Icon={XIcon} label="Not now" onClick={decline} />
     </div>
   );
 }

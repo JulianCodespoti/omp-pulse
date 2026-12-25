@@ -82,7 +82,7 @@ test('a refused answer stays to be corrected, and an unknown one is never sent t
   assert.match(f.el('extension-dialog-error').textContent, /at most 5/);
   await f.click('extension-dialog-submit');
   await f.act(() => f.answers[1].reject(new Error('Network lost')));
-  assert.match(f.el('extension-dialog-error').textContent, /Delivery is unknown/);
+  assert.match(f.el('extension-dialog-error').textContent, /may not have arrived/);
   assert.equal(f.el('extension-dialog-submit').disabled, true);
   assert.equal(f.answers.length, 2);
   assert.deepEqual([...f.log], []);

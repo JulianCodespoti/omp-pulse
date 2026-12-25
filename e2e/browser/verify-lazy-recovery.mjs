@@ -70,8 +70,8 @@ try {
     await page.waitForFunction(() => !document.documentElement.dataset.nav);
   };
   const clickReload = () => page.evaluate(() => {
-    const button = [...document.querySelectorAll('[data-screen="home"] button')].find(node => node.textContent === "Reload app");
-    if (!button) throw Error("Reload app action is missing");
+    const button = [...document.querySelectorAll('[data-screen="home"] button')].find(node => node.textContent === "Reload");
+    if (!button) throw Error("Reload action is missing");
     button.click();
   });
   // New chat is the home base screen: opening it leaves the chat, and the failed
@@ -94,7 +94,7 @@ try {
   }, newDraft);
   const before = await page.evaluate(() => performance.timeOrigin);
   await clickReload();
-  await page.waitForFunction(() => document.querySelector('[data-screen="home"]')?.textContent.includes("The app was not reloaded."));
+  await page.waitForFunction(() => document.querySelector('[data-screen="home"]')?.textContent.includes("Couldn’t save your drafts."));
   assert.equal(await page.evaluate(() => performance.timeOrigin), before, "failed persistence refuses document reload");
   assert.equal(await page.$('[data-screen="home"] [role="alert"]') !== null, true, "failed recovery keeps the recovery alert visible");
   await page.evaluate(() => { Storage.prototype.setItem = window.originalSetItem; });

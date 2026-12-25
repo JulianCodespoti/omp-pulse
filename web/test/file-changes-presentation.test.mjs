@@ -124,8 +124,8 @@ test('missing and truncated diffs retain their explanations while counts stay ex
   const f = await fixture(t,[edit('a','src/same.ts',2,1,{diff:''}),edit('b','src/same.ts',40,9,{truncated:true})]);
   await f.open();
   const diff = f.el('edited-file-diff');
-  assert.match(diff.textContent,/No diff was recorded for this change\./);
-  assert.match(diff.textContent,/Diff shortened; the counts cover the whole change\./);
+  assert.match(diff.textContent,/No diff was saved/);
+  assert.match(diff.textContent,/Cut short/);
   // The shortened diff shows one added line, but the header and total keep the recorded counts.
   assert.match(visible(f.el('edited-file')), /^src\/same\.ts\+42 −10/);
   assert.equal(visible(f.el('edit-summary-total')), '1 file · +42 −10');

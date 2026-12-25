@@ -1,6 +1,7 @@
 import { useEffect, useState, type JSX } from "react";
 
 import { SvgPreview } from "../parts/SvgPreview";
+import { NoticeDetails } from "../ui/Notice";
 import { AskCode } from "./AskCode";
 
 /** The page's own font: a picture loads nothing, so the web font it asks for never comes. */
@@ -27,12 +28,9 @@ export function AskDiagram({ source }: { source: string }): JSX.Element {
   return (
     <figure className="space-y-1" data-testid="ask-diagram">
       {svg === undefined
-        ? <div aria-busy="true" aria-label="Drawing the diagram" className="min-h-32 rounded-lg bg-surface-2" />
+        ? <div aria-busy="true" aria-label="Drawing the diagram" className="min-h-32 rounded-xl bg-card" />
         : <SvgPreview source={svg} alt="Diagram" testId="ask-svg" fallback={() => <AskCode text={source} />} />}
-      <details className="text-meta text-muted-foreground">
-        <summary className="cursor-pointer py-2">Diagram as text</summary>
-        <AskCode text={source} />
-      </details>
+      <NoticeDetails summary="Diagram as text"><AskCode text={source} /></NoticeDetails>
     </figure>
   );
 }

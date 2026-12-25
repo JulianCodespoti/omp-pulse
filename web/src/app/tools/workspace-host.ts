@@ -56,7 +56,7 @@ export function useProvideWorkspaceHost(host: WorkspaceHost): void {
       // A newer chat may already have replaced this one.
       if (current === host) {
         publish(null);
-        rejectTerminalRequest("The conversation changed before the command started.");
+        rejectTerminalRequest("The chat changed before the command started.");
       }
     };
   }, [host]);

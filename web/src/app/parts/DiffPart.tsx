@@ -1,13 +1,13 @@
 "use client";
 
-import { Maximize2Icon, WrapTextIcon } from "lucide-react";
-import { Fragment, useMemo, useState } from "react";
+import { Maximize2Icon, NotebookPenIcon, WrapTextIcon } from "lucide-react";
+import { useMemo, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { IconAction } from "@/app/ui/IconAction";
 import { ChoiceChip } from "@/app/ui/SelectRow";
 import { cn } from "@/lib/utils";
 import type { ReviewLineAnchor } from "@/domain/review-notes";
-import type { WorkspaceChangedFile } from "@/runtime/api-types";
 import { getAppearance } from "@/platform/appearance";
 
 import { CodeReaderPage } from "./CodeReaderPage";
@@ -215,7 +215,7 @@ function DiffLines({ lines, wrap, path }: { lines: readonly DiffLine[]; wrap: bo
                   data-old={line.anchor?.oldLine}
                   data-new={line.anchor?.newLine}
                   style={{ gridTemplateColumns: `repeat(2, ${digits}ch)` }}
-                  className="sticky left-0 z-[1] grid shrink-0 select-none gap-1.5 bg-surface-1 px-1.5 text-right text-[0.75rem] text-muted-foreground before:content-[attr(data-old)] after:content-[attr(data-new)]"
+                  className="sticky left-0 z-[1] grid shrink-0 select-none gap-1.5 bg-card px-1.5 text-right text-[0.75rem] text-muted-foreground before:content-[attr(data-old)] after:content-[attr(data-new)]"
                 />
               ) : null}
               <span aria-hidden className={cn("w-5 shrink-0 select-none text-center", line.kind === "add" ? "text-success" : line.kind === "del" ? "text-danger" : "text-tertiary")}>
@@ -262,23 +262,24 @@ export function DiffView({ patch, wrap = false, onAnnotate, path }: {
   return (
     <>
       {onAnnotate ? (
-        <div className="flex min-w-0 items-center gap-2 px-4 py-2">
+        <div className="flex min-w-0 items-center gap-3 px-4 pb-2">
           <ChoiceChip
             ariaLabel="Line to annotate"
             testId="diff-annotate-line"
             optionTestIdPrefix="diff-annotate-line"
-            placeholder="Choose a line…"
+            placeholder="Pick a line"
             value={selection}
             options={lineOptions}
-            className="min-h-10 flex-1 justify-between"
+            className="flex-1 justify-between"
             onChange={(value) => setChoice({ patch, index: value })}
           />
-          <Button type="button" variant="secondary" className="min-h-10 shrink-0" disabled={selection === "" || !selected} onClick={() => { if (selected) onAnnotate(selected); }}>
-            Add line note
+          <Button type="button" size="sm" aria-label="Add note to the line" disabled={selection === "" || !selected} onClick={() => { if (selected) onAnnotate(selected); }}>
+            <NotebookPenIcon aria-hidden />
+            Add note
           </Button>
         </div>
       ) : null}
-      <div role="region" aria-label="Code diff" tabIndex={0} className={cn("min-w-0 max-w-full outline-none focus-visible:ring-2 focus-visible:ring-ring", !wrap && "edge-fade-x overflow-x-auto [overscroll-behavior-x:contain]")}>
+      <div role="region" aria-label="Code diff" tabIndex={0} className={cn("min-w-0 max-w-full outline-none focus-visible:ring-2 focus-visible:ring-ring", !wrap && "overflow-x-auto [overscroll-behavior-x:contain]")}>
         <DiffLines lines={lines} wrap={wrap} path={path} />
       </div>
     </>
@@ -320,43 +321,23 @@ export function DiffPart({ text, path, added, removed, note }: {
   const totalRemoved = removed ?? counts.removed;
   return (
     <>
-      <div className="min-w-0 max-w-full overflow-hidden rounded-lg bg-surface-1" data-testid="diff-part">
-        <div className="flex min-h-8 min-w-0 items-center gap-2 pl-3 pr-1 text-meta">
+      <div className="min-w-0 max-w-full overflow-hidden rounded-lg bg-card" data-testid="diff-part">
+        <div className="flex min-h-9 min-w-0 items-center gap-3 pl-3 pr-1.5 text-meta">
           <span className="min-w-0 flex-1 truncate text-foreground" title={path}>{path ?? "Changes"}</span>
           <ChangeCounts added={totalAdded} removed={totalRemoved} />
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Open full screen"
-            data-testid="open-reader"
-            onClick={() => setReaderOpen(true)}
-            className="text-muted-foreground"
-          >
-            <Maximize2Icon aria-hidden className="size-3.5" />
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Wrap lines"
-            aria-pressed={wrap}
-            onClick={() => setWrap((value) => !value)}
-            className={cn("text-muted-foreground", wrap && "bg-surface-3 text-foreground")}
-          >
-            <WrapTextIcon aria-hidden className="size-4" />
-          </Button>
-          <CopyButton text={text} label="Copy diff" size="icon-sm" className="text-muted-foreground" />
+          <IconAction Icon={Maximize2Icon} label="Open full screen" data-testid="open-reader" onClick={() => setReaderOpen(true)} />
+          <IconAction Icon={WrapTextIcon} label="Wrap lines" tone={wrap ? "accent" : "quiet"} aria-pressed={wrap} onClick={() => setWrap((value) => !value)} />
+          <CopyButton text={text} label="Copy diff" size="icon-sm" className="text-tertiary" />
         </div>
-        <div role="region" aria-label="Code diff" tabIndex={0} className={cn("min-w-0 max-w-full outline-none focus-visible:ring-2 focus-visible:ring-ring", !wrap && "edge-fade-x overflow-x-auto [overscroll-behavior-x:contain]")}>
+        <div role="region" aria-label="Code diff" tabIndex={0} className={cn("min-w-0 max-w-full outline-none focus-visible:ring-2 focus-visible:ring-ring", !wrap && "overflow-x-auto [overscroll-behavior-x:contain]")}>
           <DiffLines lines={visible} wrap={wrap} />
         </div>
         {hidden > 0 || note ? (
-          <div className="flex min-h-9 items-center gap-2 border-t border-hairline px-3 py-1 text-meta text-muted-foreground">
+          <div className="flex min-h-9 items-center gap-2 px-3 py-1 text-meta text-tertiary">
             {note ? <span className="min-w-0 flex-1">{note}</span> : null}
             {hidden > 0 ? (
               <button type="button" className="relative ml-auto shrink-0 tabular-nums text-primary-text outline-none after:absolute after:-inset-y-2.5 after:inset-x-0 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setShowAll(true)} data-testid="show-all">
-                Show all ({hidden.toLocaleString()} more {hidden === 1 ? "line" : "lines"})
+                {hidden.toLocaleString()} more {hidden === 1 ? "line" : "lines"}
               </button>
             ) : null}
           </div>
@@ -377,43 +358,5 @@ export function DiffPart({ text, path, added, removed, note }: {
         />
       ) : null}
     </>
-  );
-}
-
-const STATUS_NOTE: Record<WorkspaceChangedFile["status"], string | null> = {
-  modified: null,
-  added: "New file",
-  deleted: "Deleted",
-  renamed: null,
-  untracked: "Not tracked yet",
-  conflicted: "Unresolved conflict",
-};
-
-/** One changed file from `/api/changes`: header `path +a −r`, then its diff or why there is none. */
-export function FileDiff({ file }: { file: WorkspaceChangedFile }) {
-  const note = file.status === "renamed" && file.oldPath ? `Renamed from ${file.oldPath}` : STATUS_NOTE[file.status];
-  const body = file.binary
-    ? "Binary file, no text diff."
-    : !file.patch.trim()
-      ? file.patchTruncated ? "Diff too large to show." : "No text changes."
-      : null;
-  return (
-    <section className="min-w-0" data-testid="file-diff" aria-label={file.path}>
-      <div className="flex min-h-8 min-w-0 items-center gap-2 text-meta">
-        <span className="min-w-0 flex-1 truncate text-foreground" title={file.path}>{file.path}</span>
-        {file.binary ? null : <ChangeCounts added={file.additions} removed={file.deletions} />}
-      </div>
-      {note ? <p className="pb-1 text-meta text-muted-foreground">{note}</p> : null}
-      {body ? (
-        <p className="py-2 text-meta text-muted-foreground">{body}</p>
-      ) : (
-        <Fragment>
-          <div className="overflow-hidden rounded-lg bg-surface-1">
-            <DiffView patch={file.patch} />
-          </div>
-          {file.patchTruncated ? <p className="pt-1 text-meta text-muted-foreground">Diff too large to show in full.</p> : null}
-        </Fragment>
-      )}
-    </section>
   );
 }

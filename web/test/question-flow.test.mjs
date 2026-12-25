@@ -58,7 +58,7 @@ test('tapping the picked answer keeps it: the recommended one comes picked', asy
  assert.equal(JSON.stringify(f.requests[0].response), JSON.stringify({ answers: [{ id: 'q', selectedOptions: ['Yes'] }] }));
 });
 test('opening supplied preview neither selects nor submits and works while sending', async t => {
- const f = await fixture(t); const details = f.el('extension-option-preview');
+ const f = await fixture(t); const details = f.el('extension-option-preview').querySelector('details');
  await f.act(async () => details.querySelector('summary').click()); assert.equal(details.open, true); assert.ok(details.textContent.includes('signIn(user)'));
  assert.equal(f.el('extension-dialog-ask-option').getAttribute('aria-checked'), 'false'); assert.equal(f.requests.length, 0);
  await f.click('extension-dialog-submit'); await f.act(async () => details.querySelector('summary').click()); assert.equal(details.open, false); assert.equal(f.requests.length, 1);
@@ -67,12 +67,12 @@ test('ask cancellation is a quiet, confirmed Stop turn; declining an unrelated i
  const f = await fixture(t); assert.equal(f.el('extension-dialog-stop').textContent.trim(), 'Stop turn'); assert.equal(f.el('extension-dialog-skip') === null, true);
  await f.click('extension-dialog-stop'); assert.equal(f.requests.length, 0, 'the first tap only asks');
  await f.click('extension-dialog-stop-confirm'); assert.equal(f.requests[0].response.cancelled, true);
- await f.show('/a', { id: 'input', method: 'input', title: 'Extension prompt' }); assert.equal(f.el('extension-dialog-skip').textContent.trim(), 'Skip question'); assert.equal(f.el('extension-dialog-stop') === null, true);
+ await f.show('/a', { id: 'input', method: 'input', title: 'Extension prompt' }); assert.equal(f.el('extension-dialog-skip').textContent.trim(), 'Skip'); assert.equal(f.el('extension-dialog-stop') === null, true);
 });
 const askRunning = [{ id: 'u', role: 'user', text: 'go', parts: [] }, { id: 'a', role: 'assistant', text: '', parts: [{ kind: 'tool', callId: 'c', name: 'ask', args: {}, state: 'running' }] }];
-test('a select raised by a running ask form needs a confirmed Stop turn; without one it says Skip question', async t => {
+test('a select raised by a running ask form needs a confirmed Stop turn; without one it says Skip', async t => {
  const select = { id: 's', method: 'select', title: 'Pick one', options: ['A', 'B'] };
- const f = await fixture(t, select); assert.equal(f.el('extension-dialog-skip').textContent.trim(), 'Skip question'); assert.equal(f.el('extension-dialog-stop') === null, true);
+ const f = await fixture(t, select); assert.equal(f.el('extension-dialog-skip').textContent.trim(), 'Skip'); assert.equal(f.el('extension-dialog-stop') === null, true);
  // omp ends the message carrying the call only later: the running ask is still in streamingMessage.
  await f.act(async () => f.store.setState({ messages: askRunning.slice(0, 1), streamingMessage: askRunning[1] }));
  assert.equal(f.el('extension-dialog-stop').textContent.trim(), 'Stop turn');
@@ -148,7 +148,7 @@ test('mid-form the sheet stays on the field just answered, never an earlier one,
  await f.click('extension-dialog-send'); await f.act(async () => f.requests[1].resolve({ ok: true }));
  // Both fields are handed off; omp is still finishing the ask.
  assert.match(f.el('extension-dialog').textContent, /Notes/); assert.doesNotMatch(f.el('extension-dialog').textContent, /Which database/);
- assert.match(f.el('extension-dialog').textContent, /Answer sent\./);
+ assert.match(f.el('extension-dialog').textContent, /Sent/);
  await f.act(async () => f.store.setState({ messages: [askRunning[0], { ...askRunning[1], parts: [{ ...askRunning[1].parts[0], state: 'ok' }] }] }));
  assert.equal(f.el('extension-dialog') === null, true);
 });

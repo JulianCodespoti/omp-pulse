@@ -8,9 +8,7 @@ export const SCREEN_HEADER_HEIGHT = "max(3rem, calc(env(safe-area-inset-top) + 2
 
 /**
  * The one header for a pushed full screen (Settings and its pages, New
- * session): a 44px back button whose 20px arrow sits on the 16px gutter, then
- * the title. 56px tall below the status bar. One icon, one padding, so every
- * pushed screen's title starts at the same x.
+ * session), after ChatGPT's: a round back button, and the title in the middle.
  */
 export function ScreenHeader({
   title,
@@ -19,17 +17,19 @@ export function ScreenHeader({
   trailing,
 }: {
   title: ReactNode;
-  onBack: () => void;
+  onBack?: () => void;
   backLabel?: string;
   trailing?: ReactNode;
 }): JSX.Element {
   return (
-    <header className="flex min-h-12 shrink-0 items-center gap-1 px-1.5 pt-[env(safe-area-inset-top)]">
-      <Button variant="ghost" size="icon" aria-label={backLabel} onClick={onBack}>
-        <ArrowLeftIcon className="size-[18px]" />
-      </Button>
-      <h1 className="min-w-0 flex-1 truncate text-title font-semibold">{title}</h1>
-      {trailing}
+    <header className="grid min-h-12 shrink-0 grid-cols-[minmax(40px,1fr)_minmax(0,auto)_minmax(40px,1fr)] items-center gap-2 px-4 pt-[env(safe-area-inset-top)]">
+      {onBack ? (
+        <Button variant="ghost" size="icon" className="bg-card" aria-label={backLabel} onClick={onBack}>
+          <ArrowLeftIcon className="size-5" strokeWidth={1.75} />
+        </Button>
+      ) : <span aria-hidden />}
+      <h1 className="min-w-0 truncate text-center text-title font-semibold">{title}</h1>
+      <div className="flex min-w-0 items-center justify-end gap-2">{trailing}</div>
     </header>
   );
 }

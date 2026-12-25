@@ -47,7 +47,7 @@ export function SessionResources({ sessionPath, children }: { sessionPath?: stri
   const folder = useContext(DocumentFolder);
   const activate = useCallback((uri: string) => {
     if (!sessionPath) {
-      showToast("This conversation’s saved files are unavailable.", "warn");
+      showToast("This chat’s saved files are unavailable.", "warn");
       return;
     }
     setSelection({ sessionPath, uri: folder === null || isSessionResource(uri) ? uri : resolveInFolder(folder, uri) });
@@ -101,7 +101,7 @@ export function SessionResourceLink({ uri, children }: { uri: string; children: 
   const activate = useContext(ResourceContext);
   const onClick = useMemo(() => () => {
     if (activate) activate(uri);
-    else showToast("This conversation’s saved files are unavailable.", "warn");
+    else showToast("This chat’s saved files are unavailable.", "warn");
   }, [activate, uri]);
   // No custom-scheme href can reach browser/system URL dispatch, including
   // modifier clicks, context menus, and a missing originating conversation.

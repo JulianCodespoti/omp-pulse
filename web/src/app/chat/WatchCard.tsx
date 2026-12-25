@@ -153,8 +153,7 @@ function Card({ watched, controller, onOpen, aboveTabs }: { watched: WatchedChat
         event.stopPropagation();
       }}
       className={cn(
-        "fixed z-sticky w-[min(15rem,64vw)] touch-none select-none rounded-xl border bg-surface-2/95 shadow-[var(--shadow-float)] backdrop-blur-md motion-safe:animate-[fade-in_var(--dur-fast)_var(--ease-smooth)]",
-        tone === "warning" ? "border-warning/50" : tone === "success" ? "border-success/40" : tone === "danger" ? "border-danger/40" : "border-hairline",
+        "fixed z-sticky w-[min(15rem,64vw)] touch-none select-none rounded-xl glass-toast motion-safe:animate-[fade-in_var(--dur-fast)_var(--ease-smooth)]",
         PLACE[watched.corner],
       )}
       style={{ "--watch-floor": aboveTabs ? MAIN_TAB_BAR_HEIGHT : "0px" } as CSSProperties}
@@ -170,8 +169,8 @@ function Card({ watched, controller, onOpen, aboveTabs }: { watched: WatchedChat
           <span className="flex size-3 shrink-0 items-center justify-center">{tone === "running" ? <StatusRing /> : <StatusDot tone={tone} size={8} />}</span>
           <span className="min-w-0 truncate text-meta font-medium text-foreground">{title}</span>
         </span>
-        <span className={cn("mt-1 line-clamp-2 text-meta tabular-nums", tone === "warning" ? "text-warning" : "text-muted-foreground")} data-testid="watch-status">{text}</span>
-        {words && tone !== "warning" ? <span className="mt-1 line-clamp-3 text-meta text-foreground/85 [overflow-wrap:anywhere]" data-testid="watch-words">{words}</span> : null}
+        <span className={cn("mt-1 line-clamp-2 text-meta tabular-nums", tone === "warning" ? "text-foreground" : "text-tertiary")} data-testid="watch-status">{text}</span>
+        {words && tone !== "warning" ? <span className="mt-1 line-clamp-3 text-meta text-muted-foreground [overflow-wrap:anywhere]" data-testid="watch-words">{words}</span> : null}
       </button>
       <button
         type="button"

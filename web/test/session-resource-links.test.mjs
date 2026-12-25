@@ -52,7 +52,7 @@ test('a reply link opens originating-session bytes in the actual read-only FileV
   // A plan is Markdown, so it opens formatted.
   assert.equal(f.w.document.querySelector('[data-testid="file-markdown"]').textContent.trim(), 'A’s private plan');
   assert.equal(f.w.document.querySelector('[data-testid="file-edit"]'), null);
-  assert.match(f.w.document.body.textContent, /Read-only session file/);
+  assert.match(f.w.document.body.textContent, /Read-only/);
   assert.equal(f.w.document.querySelector('a[href^="local:"],a[href^="artifact:"]'), null);
 });
 
@@ -101,7 +101,7 @@ test('unavailable outputs show an error without external navigation or parent-se
   await f.render(null);
   await f.click('Plan');
   assert.equal(f.requests.length, 1);
-  assert.match(f.w.document.body.textContent, /conversation’s saved files are unavailable/);
+  assert.match(f.w.document.body.textContent, /chat’s saved files are unavailable/);
 });
 
 test('ordinary links and code literals do not become session resource actions', async t => {

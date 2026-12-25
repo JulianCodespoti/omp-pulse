@@ -56,11 +56,11 @@ test('git preamble is hidden, hunk headers stay, and sign prefixes become gutter
  assert.equal(lines[3].querySelector('.sr-only'),null);
 });
 test('header shows one path with counts, preferring exact caller counts over a capped diff',async t=>{
- const f=await fixture(t,[raw,{text:raw,path:'src/x.ts',added:40,removed:7,note:'Diff shortened; the counts cover the whole change.'}]);
+ const f=await fixture(t,[raw,{text:raw,path:'src/x.ts',added:40,removed:7,note:'Cut short'}]);
  const parts=f.all('[data-testid="diff-part"]');assert.equal(parts.length,2);
  assert.match(visible(parts[0]),/^Changes\+1 −1/);
  assert.match(visible(parts[1]),/^src\/x\.ts\+40 −7/);assert.match(parts[1].textContent,/40 added, 7 removed/);
- assert.match(parts[1].textContent,/Diff shortened; the counts cover the whole change\./);assert.doesNotMatch(parts[0].textContent,/Diff shortened/);
+ assert.match(parts[1].textContent,/Cut short/);assert.doesNotMatch(parts[0].textContent,/Cut short/);
 });
 test('copy receives exact original bytes including prefixes and final newline in both modes',async t=>{
  const f=await fixture(t,[raw]);const copy=f.w.document.querySelector('button[aria-label="Copy diff"]');await f.act(async()=>copy.click());
@@ -70,9 +70,9 @@ test('200-line collapse expands independently from wrapping',async t=>{
  const text=Array.from({length:230},(_,i)=>`+line ${i}`).join('\n')+'\n';const f=await fixture(t,[text]);assert.equal(f.contents().length,200);
  // The header counts cover every line, not only the mounted ones.
  assert.match(visible(f.w.document.querySelector('[data-testid="diff-part"]')),/\+230 −0/);
- await f.act(async()=>f.wraps()[0].click());await f.act(async()=>f.button('Show all (30 more lines)').click());assert.equal(f.contents().length,230);
+ await f.act(async()=>f.wraps()[0].click());await f.act(async()=>f.button('30 more lines').click());assert.equal(f.contents().length,230);
  assert.equal(f.contents()[229],'line 229');assert.equal(f.wraps()[0].getAttribute('aria-pressed'),'true');
- assert.equal(f.button('Show all (30 more lines)'),undefined);
+ assert.equal(f.button('30 more lines'),undefined);
 });
 test('separate diffs keep independent wrap settings',async t=>{
  const f=await fixture(t,[raw,raw]);await f.act(async()=>f.wraps()[0].click());assert.equal(f.wraps()[0].getAttribute('aria-pressed'),'true');assert.equal(f.wraps()[1].getAttribute('aria-pressed'),'false');
@@ -80,7 +80,7 @@ test('separate diffs keep independent wrap settings',async t=>{
 test('long unbroken lines stay complete and wrap is a real icon button with a touch target',async t=>{
  const long='x'.repeat(4000);const f=await fixture(t,['+'+long]);await f.act(async()=>f.wraps()[0].click());assert.equal(f.contents()[0],long);
  // Both icon tiers keep a 44px hit area (icon-sm extends it with an ::after inset).
- assert.ok(['icon-sm','icon'].includes(f.wraps()[0].getAttribute('data-size')),'icon size tier');assert.equal(f.wraps()[0].type,'button');
+ assert.ok(f.wraps()[0].classList.contains('size-8'),'icon size tier');assert.equal(f.wraps()[0].type,'button');
  assert.equal(visible(f.wraps()[0]),'');
 });
 
@@ -123,13 +123,13 @@ test('Changes distinguishes every Git unmerged index state from normal edits',as
  for(const [code,label] of Object.entries(labels)){
   const row=rows.find(row=>row.querySelector(`[title="${code}.txt"]`));
   assert.equal(row.dataset.status,'conflicted');
-  assert.ok(row.textContent.includes(`Unresolved conflict · ${label}`));
+  assert.ok(row.textContent.includes(`Conflict · ${label}`));
   const button=row.querySelector('button');
-  assert.ok(button.getAttribute('aria-label').includes(`Unresolved conflict · ${label}`));
+  assert.ok(button.getAttribute('aria-label').includes(`Conflict · ${label}`));
   await f.act(async()=>button.click());
   assert.equal(button.getAttribute('aria-expanded'),'true');
   assert.equal(row.querySelectorAll('[data-testid="diff-line"]').length,0);
  }
  const ordinary=rows.find(row=>row.dataset.status==='modified');
- assert.equal(ordinary.textContent.includes('Unresolved conflict'),false);
+ assert.equal(ordinary.textContent.includes('Conflict'),false);
 });

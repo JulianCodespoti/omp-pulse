@@ -12,7 +12,7 @@ import { AskText } from "./AskText";
 
 /** Literal text under a picture: what it is, also when it cannot be drawn. */
 function Caption({ children }: { children: string }): JSX.Element | null {
-  return children ? <figcaption className="text-meta text-muted-foreground [overflow-wrap:anywhere]" data-testid="ask-caption">{children}</figcaption> : null;
+  return children ? <figcaption className="text-note text-tertiary [overflow-wrap:anywhere]" data-testid="ask-caption">{children}</figcaption> : null;
 }
 
 function Table({ rows }: { rows: readonly (readonly AskCell[])[] }): JSX.Element {
@@ -77,7 +77,7 @@ function Block({ block }: { block: AskBlock }): JSX.Element | null {
             source={block.svg}
             alt={block.label || "Picture for this question"}
             testId="ask-svg"
-            fallback={(message) => <p className="rounded-lg bg-surface-2 p-3 text-meta text-muted-foreground" data-testid="ask-svg-unavailable">{message}</p>}
+            fallback={(message) => <p className="rounded-xl bg-card px-4 py-3 text-note text-muted-foreground" data-testid="ask-svg-unavailable">{message}</p>}
           />
           <Caption>{block.label}</Caption>
         </figure>

@@ -11,12 +11,12 @@ export const ROLE_LABEL: Record<DeviceRole, string> = {
   control: "Control",
   read: "Read only",
 };
-// Model providers are named because they are what people miss: the old wording
-// ("can't manage other devices") never said a control phone could not add one.
+// Model providers are named because they are what people miss: a phone with
+// control could not add one, and nothing said so.
 export const ROLE_DETAIL: Record<DeviceRole, string> = {
-  admin: "Can do everything: send messages, run commands, add model providers, pair more devices and remove access.",
-  control: "Can send messages and run commands on the computer, but can\u2019t add model providers or manage devices.",
-  read: "Can read conversations and follow live updates, but can\u2019t send, stop or change anything.",
+  admin: "Can do everything",
+  control: "Can\u2019t add model providers or devices",
+  read: "Can only read chats",
 };
 
 /**
@@ -28,8 +28,7 @@ export const ROLE_DETAIL: Record<DeviceRole, string> = {
 export function BecomeAdmin(): JSX.Element {
   return (
     <>
-      To make this phone an admin, run <code className="font-mono text-code text-foreground">omp-pulse pair</code> on the
-      computer and pair this phone again with the new code.
+      Run <code className="font-mono text-code text-foreground">omp-pulse pair</code> on the computer, then pair this phone again.
     </>
   );
 }

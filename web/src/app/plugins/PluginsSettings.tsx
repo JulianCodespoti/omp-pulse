@@ -1,30 +1,30 @@
-import { ChevronDownIcon, PuzzleIcon } from "lucide-react";
+import { ArrowUpRightIcon, ListFilterIcon, PowerIcon, PowerOffIcon, PuzzleIcon, TextCursorInputIcon, ToggleRightIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { JSX } from "react";
+import type { JSX, ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { cn } from "@/lib/utils";
 
 import { argvLine, type PluginInfo, type PluginOptionInfo } from "../../domain/plugins";
 import { pluginHost } from "../../runtime/plugin-host";
 import { showErrorToast } from "../Notices";
 import { openPluginPage } from "../nav/panels";
+import { Chip, type ChipTone } from "../ui/Chip";
 import { EmptyState } from "../ui/EmptyState";
 import { ErrorNotice } from "../ui/ErrorNotice";
 import { Notice } from "../ui/Notice";
-import { Row, RowGroup, RowSkeleton, RowTile, SwitchRow } from "../ui/Row";
+import { Row, RowGroup, RowSkeleton, SwitchRow } from "../ui/Row";
 import { ChoiceRow } from "../ui/SelectRow";
 import { usePluginHost } from "./use-plugin-host";
 
 const SLOT_LABEL: Record<string, string> = {
   "composer.status": "Extensions in the plus menu",
-  "composer.actions": "Message box plus menu",
+  "composer.actions": "The plus menu",
   drawer: "Side drawer",
   page: "Its own page",
   workspace: "A tab in the chat's workspace",
   "session.row": "Chat list rows",
-  "session.menu": "Conversation menus",
+  "session.menu": "Chat menus",
   "transcript.tool": "Tool call cards",
   "transcript.message": "Extension message cards",
 };
@@ -33,30 +33,44 @@ const SLOT_LABEL: Record<string, string> = {
 // The CLI prints the same words (src/bin/omp-pulse/plugin.rs `permission_text`).
 const PERMISSION_LABEL: Record<string, string> = {
   "session.compose": "Put text in the message box",
-  "session.prompt": "Send messages to the conversation (skills and prompt templates too)",
-  "session.bash": "Run any shell command it chooses on this computer, in the conversation's folder",
-  "session.rpc": "Read the whole conversation and change it (settings, rewind, fork, compact)",
+  "session.prompt": "Send messages, skills and prompt templates to the chat",
+  "session.bash": "Run any shell command on this computer, in the chat’s folder",
+  "session.rpc": "Read the whole chat and change it (settings, rewind, fork, compact)",
 };
 
-function statusBadge(plugin: PluginInfo, stopped: boolean): { label: string; tone: string; dot: string } {
-  if (stopped) return { label: "Stopped", tone: "text-warning", dot: "bg-warning" };
+/** The plugin's state as the chip beside its name says it; amber waits for the reader. */
+function stateChip(plugin: PluginInfo, stopped: boolean): { label: string; tone: ChipTone } {
+  if (stopped) return { label: "Stopped", tone: "warning" };
   switch (plugin.status) {
     case "enabled":
-      return { label: "On", tone: "text-muted-foreground", dot: "bg-success" };
+      return { label: "On", tone: "success" };
     case "disabled":
-      return { label: "Off", tone: "text-muted-foreground", dot: "bg-muted-foreground" };
+      return { label: "Off", tone: "neutral" };
     case "needs_review":
-      return { label: plugin.changed ? "Updated" : "Review", tone: "text-warning", dot: "bg-warning" };
+      return { label: plugin.changed ? "Changed" : "Review", tone: "warning" };
     case "invalid":
-      return { label: "Invalid", tone: "text-danger", dot: "bg-danger" };
+      return { label: "Can\u2019t load", tone: "danger" };
   }
 }
+
+function Fact({ label, children, testId }: { label: string; children: ReactNode; testId?: string }): JSX.Element {
+  return (
+    <div data-testid={testId} className="flex min-w-0 flex-col gap-1">
+      <h3 className="text-note font-medium text-muted-foreground">{label}</h3>
+      <div className="flex min-w-0 flex-col gap-1 text-ui text-foreground">{children}</div>
+    </div>
+  );
+}
+
+const Command = ({ argv }: { argv: string[] }): JSX.Element => (
+  <code className="break-words font-mono text-code [overflow-wrap:anywhere]">{argvLine(argv)}</code>
+);
 
 /** Shown wherever plugins are held back by the crash guard; one tap starts them again. */
 export function PluginsHaltedNotice(): JSX.Element {
   return (
     <Notice tone="warning" action={{ label: "Start plugins", onClick: () => pluginHost.resume() }}>
-      Plugins were stopped because the app did not finish starting last time.
+      Plugins are stopped: the app didn’t finish starting last time.
     </Notice>
   );
 }
@@ -103,10 +117,10 @@ export function PluginsSettings(): JSX.Element {
     body = catalogError ? (
       <ErrorNotice message={catalogError} onRetry={() => void pluginHost.refresh()} />
     ) : (
-      <RowGroup inset>
-        <RowSkeleton leading />
-        <RowSkeleton leading />
-      </RowGroup>
+      <>
+        <RowGroup><RowSkeleton leading /></RowGroup>
+        <RowGroup><RowSkeleton leading /></RowGroup>
+      </>
     );
   } else if (catalogError) {
     body = <ErrorNotice message={catalogError} onRetry={() => void pluginHost.refresh()} />;
@@ -115,8 +129,8 @@ export function PluginsSettings(): JSX.Element {
       <EmptyState
         testId="plugins-empty"
         icon={<PuzzleIcon />}
-        title="No plugins yet"
-        description="Plugins are folders on the computer running omp-pulse. Add one there with omp-pulse plugin link <folder>."
+        title="No plugins"
+        description="On the computer: omp-pulse plugin link <folder>"
       />
     );
   } else {
@@ -127,169 +141,94 @@ export function PluginsSettings(): JSX.Element {
           const busy = pending.has(plugin.id);
           const failure = runtimes[plugin.id]?.state === "failed" ? runtimes[plugin.id]?.error : undefined;
           const valid = plugin.status !== "invalid";
-          const canEnable = plugin.status === "needs_review" || plugin.status === "disabled";
           const stopped = failure !== undefined && plugin.status === "enabled";
-          const badge = statusBadge(plugin, stopped);
-          // A plugin awaiting review always shows its permissions and commands in full;
-          // already-reviewed plugins collapse technical details behind one tap so the list stays calm.
+          const state = stateChip(plugin, stopped);
+          // One that waits for a decision always shows what it may do and what it runs,
+          // so nobody turns on a command they were not shown.
           const needsReview = plugin.status === "needs_review";
-          const showDetails = valid && (needsReview || expanded.has(plugin.id));
-          const subtitle = stopped
-            ? "Stopped on this phone"
-            : plugin.status === "needs_review"
-              ? plugin.changed
-                ? "Changed since you turned it on. Review it again"
-                : "New. Review it before turning it on"
-              : plugin.status === "invalid"
-                ? `Cannot load: ${plugin.error ?? "unknown error"}`
-                : plugin.description || undefined;
-          const hasActions = canEnable || plugin.status === "enabled";
+          const open = valid && (needsReview || expanded.has(plugin.id));
+          const readsRows = plugin.slots.some((slot) => slot === "session.row" || slot === "session.menu");
+          const can = plugin.permissions.filter((permission) => permission !== "session.read");
           return (
-            <div key={plugin.id} data-testid="plugin-row" data-plugin={plugin.id} data-status={plugin.status} data-changed={plugin.status === "needs_review" && plugin.changed ? "true" : undefined} className="flex min-w-0 flex-col gap-2.5">
-              <RowGroup inset>
+            <div key={plugin.id} data-testid="plugin-row" data-plugin={plugin.id} data-status={plugin.status} data-changed={needsReview && plugin.changed ? "true" : undefined} className="flex min-w-0 flex-col gap-3">
+              <RowGroup>
                 <Row
-                  leadingSize="tile"
-                  leading={
-                    <RowTile size="md" tone="page">
-                      <PuzzleIcon
-                        aria-hidden
-                        className={cn(
-                          "size-4.5",
-                          plugin.status === "enabled" && !stopped
-                            ? "text-primary-text"
-                            : plugin.status === "invalid"
-                              ? "text-danger"
-                              : plugin.status === "needs_review" || stopped
-                                ? "text-warning"
-                                : "text-muted-foreground",
-                        )}
-                      />
-                    </RowTile>
-                  }
+                  leading={<PuzzleIcon className={plugin.status === "disabled" ? "text-tertiary" : undefined} />}
                   title={
-                    <span className="inline-flex max-w-full items-baseline gap-1.5">
-                      <span className="truncate font-medium">{plugin.name}</span>
-                      {plugin.version ? <span className="shrink-0 font-mono text-code text-muted-foreground">{plugin.version}</span> : null}
+                    <span className="inline-flex max-w-full items-center gap-2">
+                      <span className="truncate">{plugin.name}</span>
+                      <Chip tone={state.tone}>{state.label}</Chip>
                     </span>
                   }
-                  subtitle={subtitle}
-                  trailing={
-                    <span className={cn("inline-flex shrink-0 items-center gap-1.5 text-meta", badge.tone)}>
-                      <span aria-hidden className={cn("size-1.5 rounded-full", badge.dot)} />
-                      {badge.label}
-                    </span>
-                  }
+                  subtitle={valid ? undefined : (plugin.error ?? "Unknown error")}
+                  {...(valid && !needsReview ? { expanded: open, onClick: () => toggleExpanded(plugin.id), testId: "plugin-details-toggle" } : {})}
                 />
-                {showDetails ? (
-                  <div className="flex min-w-0 flex-col gap-3 px-4 py-3.5 text-meta text-muted-foreground">
-                    {needsReview && plugin.description ? <p className="break-words text-ui text-foreground/90">{plugin.description}</p> : null}
-                    <p>
-                      <span className="font-medium text-foreground">Shows: </span>
-                      {plugin.slots.map((slot) => SLOT_LABEL[slot] ?? slot).join(", ")}
-                    </p>
-                    <div>
-                      <span className="font-medium text-foreground">Runs on the computer: </span>
-                      {plugin.sources.length === 0 ? (
-                        "Runs no commands on the computer"
-                      ) : (
-                        <ul className="mt-1.5 flex flex-col gap-1.5">
-                          {plugin.sources.map((source) => (
-                            <li key={source.id} className="min-w-0 rounded-md border border-hairline bg-surface-2 px-2.5 py-1.5">
-                              <code className="break-words font-mono text-code text-foreground [overflow-wrap:anywhere]">{argvLine(source.command)}</code>{" "}
-                              <span className="whitespace-nowrap text-code text-muted-foreground">· every {source.intervalS} s</span>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
+                {open ? (
+                  <div className="flex min-w-0 flex-col gap-4 px-4 pb-4 pt-3">
+                    {plugin.description ? <p className="break-words text-ui text-muted-foreground">{plugin.description}</p> : null}
+                    <Fact label="Shows">
+                      <span>{plugin.slots.map((slot) => SLOT_LABEL[slot] ?? slot).join(", ")}</span>
+                    </Fact>
+                    {plugin.sources.length > 0 ? (
+                      <Fact label="Runs on the computer">
+                        {plugin.sources.map((source) => (
+                          <span key={source.id} className="min-w-0">
+                            <Command argv={source.command} /> <span className="whitespace-nowrap text-meta text-tertiary">every {source.intervalS} s</span>
+                          </span>
+                        ))}
+                      </Fact>
+                    ) : null}
+                    {readsRows || plugin.permissions.includes("session.read") || plugin.tools.length > 0 || plugin.messages.length > 0 ? (
+                      <Fact label="Sees" testId="plugin-review-sees">
+                        {readsRows ? <span>Every chat’s title, folder and model</span> : null}
+                        {plugin.permissions.includes("session.read") ? <span>The open chat’s title, folder and model</span> : null}
+                        {plugin.tools.length > 0 ? <span>What {plugin.tools.join(", ")} is asked and answers</span> : null}
+                        {plugin.messages.length > 0 ? <span>Messages of type {plugin.messages.join(", ")}</span> : null}
+                      </Fact>
+                    ) : null}
+                    {can.length > 0 ? (
+                      <Fact label="Can, when you tap" testId="plugin-review-can">
+                        {can.map((permission) => <span key={permission}>{PERMISSION_LABEL[permission] ?? permission}</span>)}
+                      </Fact>
+                    ) : null}
+                    {plugin.actions.length > 0 ? (
+                      <Fact label="Can run, when you tap" testId="plugin-review-actions">
+                        {plugin.actions.map((action) => (
+                          <span key={action.id} className="min-w-0">
+                            {action.label}: <Command argv={action.command} />
+                            {action.argPattern ? <span className="text-meta text-tertiary"> {"{arg}"} matches <code className="break-words font-mono [overflow-wrap:anywhere]">{action.argPattern}</code></span> : null}
+                          </span>
+                        ))}
+                      </Fact>
+                    ) : null}
                     {plugin.warnings.length > 0 ? (
-                      <ul data-testid="plugin-review-warnings" className="flex flex-col gap-1 border-l-2 border-warning pl-3 text-warning">
+                      <ul data-testid="plugin-review-warnings" className="flex flex-col gap-1 text-note text-warning">
                         {plugin.warnings.map((warning) => (
                           <li key={warning} className="break-words">{warning}</li>
                         ))}
                       </ul>
                     ) : null}
-                    {plugin.slots.some((slot) => slot === "session.row" || slot === "session.menu") || plugin.permissions.includes("session.read") || plugin.tools.length > 0 || plugin.messages.length > 0 ? (
-                      <div data-testid="plugin-review-sees">
-                        <span className="font-medium text-foreground">Sees: </span>
-                        <ul className="mt-1 flex flex-col gap-1">
-                          {plugin.slots.some((slot) => slot === "session.row" || slot === "session.menu") ? <li>Conversation titles, folders and models</li> : null}
-                          {plugin.permissions.includes("session.read") ? <li>The open conversation&apos;s title, folder and model</li> : null}
-                          {plugin.tools.length > 0 ? <li>Calls to tools matching {plugin.tools.join(", ")}: arguments and output</li> : null}
-                          {plugin.messages.length > 0 ? <li>Extension messages of type {plugin.messages.join(", ")}</li> : null}
-                        </ul>
-                      </div>
-                    ) : null}
-                    {plugin.permissions.some((permission) => permission !== "session.read") ? (
-                      <div data-testid="plugin-review-can">
-                        <span className="font-medium text-foreground">Can, when you tap: </span>
-                        <ul className="mt-1 flex flex-col gap-1">
-                          {plugin.permissions.filter((permission) => permission !== "session.read").map((permission) => (
-                            <li key={permission}>{PERMISSION_LABEL[permission] ?? permission}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    ) : null}
-                    {plugin.actions.length > 0 ? (
-                      <div data-testid="plugin-review-actions">
-                        <span className="font-medium text-foreground">On a tap, may run on the computer: </span>
-                        <ul className="mt-1.5 flex flex-col gap-1.5">
-                          {plugin.actions.map((action) => (
-                            <li key={action.id} className="min-w-0 rounded-md border border-hairline bg-surface-2 px-2.5 py-1.5">
-                              <span className="text-foreground">{action.label}: </span>
-                              <code className="break-words font-mono text-code text-foreground [overflow-wrap:anywhere]">{argvLine(action.command)}</code>
-                              {action.argPattern ? <span className="text-code text-muted-foreground"> ({"{arg}"} must match <code className="break-words font-mono text-foreground [overflow-wrap:anywhere]">{action.argPattern}</code>)</span> : null}
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-                {showDetails && plugin.options.length > 0 ? (
-                  <div className="flex min-w-0 flex-col divide-y divide-hairline">
-                    <h3 className="bg-surface-2/50 px-4 py-2 text-meta font-medium text-muted-foreground">Options</h3>
-                    {plugin.options.map((option) => (
-                      <OptionControl
-                        key={option.id}
-                        option={option}
-                        value={plugin.optionValues[option.id] ?? option.default}
-                        disabled={busy}
-                        onSave={(value) => track(plugin.id, pluginHost.setOptions(plugin.id, { [option.id]: value }))}
-                      />
-                    ))}
-                  </div>
-                ) : null}
-                {hasActions ? (
-                  <div className="flex flex-wrap items-center gap-x-3 border-t border-hairline px-2 py-1">
-                    {canEnable ? (
-                      <Button size="sm" variant="ghost" className="min-h-11 rounded-lg px-2 text-primary-text after:inset-0" data-testid="plugin-enable" disabled={busy} onClick={() => decide(plugin.id, true, plugin.hash)}>
-                        Turn on
-                      </Button>
-                    ) : null}
-                    {plugin.status === "enabled" && plugin.slots.includes("page") ? (
-                      <Button size="sm" variant="ghost" className="min-h-11 rounded-lg px-2 text-primary-text after:inset-0" data-testid="plugin-open" disabled={busy} onClick={() => openPluginPage(plugin.id)}>
-                        Open
-                      </Button>
-                    ) : null}
-                    {plugin.status === "enabled" ? (
-                      <Button size="sm" variant="ghost" className="min-h-11 rounded-lg px-2 text-muted-foreground after:inset-0" data-testid="plugin-disable" disabled={busy} onClick={() => decide(plugin.id, false)}>
-                        Turn off
-                      </Button>
-                    ) : null}
-                    {valid && !needsReview ? (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        aria-expanded={showDetails}
-                        data-testid="plugin-details-toggle"
-                        className="ml-auto min-h-11 rounded-lg px-2 text-muted-foreground after:inset-0"
-                        onClick={() => toggleExpanded(plugin.id)}
-                      >
-                        {showDetails ? "Hide details" : "Details"}
-                        <ChevronDownIcon aria-hidden className={cn("size-4 transition-transform duration-150", showDetails && "rotate-180")} />
-                      </Button>
-                    ) : null}
+                    <div className="flex flex-wrap items-center gap-3">
+                      {plugin.status === "enabled" ? (
+                        <>
+                          {plugin.slots.includes("page") ? (
+                            <Button size="sm" variant="primary" data-testid="plugin-open" disabled={busy} onClick={() => openPluginPage(plugin.id)}>
+                              <ArrowUpRightIcon data-icon="inline-start" />
+                              Open
+                            </Button>
+                          ) : null}
+                          <Button size="sm" variant="secondary" data-testid="plugin-disable" disabled={busy} onClick={() => decide(plugin.id, false)}>
+                            <PowerOffIcon data-icon="inline-start" />
+                            Turn off
+                          </Button>
+                        </>
+                      ) : (
+                        <Button size="sm" variant="primary" data-testid="plugin-enable" disabled={busy} onClick={() => decide(plugin.id, true, plugin.hash)}>
+                          <PowerIcon data-icon="inline-start" />
+                          Turn on
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 ) : null}
               </RowGroup>
@@ -300,6 +239,19 @@ export function PluginsSettings(): JSX.Element {
                 >
                   {failure}
                 </Notice>
+              ) : null}
+              {open && plugin.options.length > 0 ? (
+                <RowGroup aria-label={`${plugin.name} options`}>
+                  {plugin.options.map((option) => (
+                    <OptionControl
+                      key={option.id}
+                      option={option}
+                      value={plugin.optionValues[option.id] ?? option.default}
+                      disabled={busy}
+                      onSave={(value) => track(plugin.id, pluginHost.setOptions(plugin.id, { [option.id]: value }))}
+                    />
+                  ))}
+                </RowGroup>
               ) : null}
             </div>
           );
@@ -327,6 +279,7 @@ function OptionControl({ option, value, disabled, onSave }: {
       <SwitchRow
         testId="plugin-option"
         data-option={option.id}
+        leading={<ToggleRightIcon />}
         title={option.label}
         checked={value === true}
         disabled={disabled}
@@ -339,6 +292,7 @@ function OptionControl({ option, value, disabled, onSave }: {
       <ChoiceRow
         testId="plugin-option"
         data-option={option.id}
+        leading={<ListFilterIcon />}
         title={option.label}
         value={String(value)}
         options={option.choices.map((choice) => ({ value: choice, label: choice }))}
@@ -371,19 +325,26 @@ function TextOption({ option, value, disabled, onSave }: {
     });
   };
   return (
-    <div data-testid="plugin-option" data-option={option.id} className="flex min-w-0 flex-col gap-2 px-4 py-3">
-      <span className="text-ui text-foreground">{option.label}</span>
-      <Input
-        aria-label={option.label}
-        value={draft}
-        maxLength={200}
-        disabled={disabled}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") commit();
-        }}
-      />
-    </div>
+    <Row
+      testId="plugin-option"
+      data-option={option.id}
+      leading={<TextCursorInputIcon />}
+      title={option.label}
+      trailing={
+        // As tall as the row, so a tap anywhere at its end lands in the field.
+        <Input
+          aria-label={option.label}
+          className="-my-2.5 h-[52px] bg-transparent px-0 text-right text-tertiary focus-visible:border-transparent focus-visible:text-foreground"
+          value={draft}
+          maxLength={200}
+          disabled={disabled}
+          onChange={(event) => setDraft(event.target.value)}
+          onBlur={commit}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") commit();
+          }}
+        />
+      }
+    />
   );
 }

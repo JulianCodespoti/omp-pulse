@@ -8,7 +8,7 @@ export type SegmentedOption<T extends string> = { value: T; label: ReactNode; di
 /**
  * A segmented choice between a few peers (2–5; five only with short labels).
  * A radio group: arrow keys move and select, one tab stop for the whole
- * control. 36px visual track; each 32px segment's hit area extends to 44px.
+ * control. 40px visual track; each segment's hit area extends to 44px.
  * The selected segment is a raised surface-3 on a surface-1 track, so it
  * reads at a glance rather than as a faint tint. That surface is one
  * indicator sliding between equal-width segments, on ChatGPT's selection
@@ -28,7 +28,7 @@ export function Segmented<T extends string>({
   options: readonly SegmentedOption<T>[];
   value: T;
   onChange: (value: T) => void;
-  /** md: 36px track. compact: 32px track for toolbars (Steer | Queue). Both keep 44px hits. */
+  /** md: 40px track. compact: 32px track for toolbars (Steer | Queue). Both keep 44px hits. */
   size?: "md" | "compact";
   /** pill: capsule track. card: rounded-md track nested cleanly inside elevated cards. */
   variant?: "pill" | "card";
@@ -67,10 +67,9 @@ export function Segmented<T extends string>({
       onKeyDown={onKeyDown}
       data-size={size}
       className={cn(
-        "relative flex min-w-0 items-stretch gap-0.5 p-0.5 ring-1 ring-inset",
-        variant === "card" ? "bg-surface-2/85 ring-border-subtle" : "bg-surface-1 ring-border-subtle",
+        "relative flex min-w-0 items-stretch gap-0.5 bg-card p-0.5",
         trackRadius,
-        size === "compact" ? "h-7" : "h-8",
+        size === "compact" ? "h-8" : "h-10",
         className,
       )}
     >
@@ -79,7 +78,7 @@ export function Segmented<T extends string>({
           aria-hidden
           data-testid="segmented-indicator"
           className={cn(
-            "pointer-events-none absolute inset-y-0.5 left-0.5 shadow-[0_1px_2px_oklch(0_0_0/0.35)] transition-transform duration-[200ms] ease-[var(--ease-position)]",
+            "pointer-events-none absolute inset-y-0.5 left-0.5 transition-transform duration-[200ms] ease-[var(--ease-position)]",
             itemRadius,
             accent ? "bg-primary" : "bg-surface-3",
           )}
@@ -112,11 +111,11 @@ export function Segmented<T extends string>({
             // hidden) on the button clipped the after: hit extension, and an
             // ellipsis cannot apply to a flex container anyway.
             className={cn(
-              "relative flex min-w-0 flex-1 items-center justify-center px-2 text-meta outline-none [-webkit-tap-highlight-color:transparent]",
+              "relative flex min-w-0 flex-1 items-center justify-center px-2 text-ui outline-none [-webkit-tap-highlight-color:transparent]",
               itemRadius,
               "after:absolute after:inset-x-0 after:content-[''] transition-colors duration-[var(--dur-control)] ease-[var(--ease-control)] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
-              // Track padding takes 4px: 28px + 2 × 8px, or 24px + 2 × 10px.
-              size === "compact" ? "after:-inset-y-2.5" : "after:-inset-y-2",
+              // Track padding takes 4px: 36px + 2 × 4px, or 28px + 2 × 8px.
+              size === "compact" ? "after:-inset-y-2" : "after:-inset-y-1",
               checked
                 ? accent
                   ? "font-semibold text-primary-foreground"

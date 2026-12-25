@@ -279,7 +279,6 @@ test("skills uses SearchField, toggles globally, reads SKILL.md and deletes remo
   assert.ok(x.query('[data-slot="search-field"] [data-testid="omp-skills-search"]'));
   await x.change('[data-testid="omp-skills-search"]', "PROSE");
   assert.equal(x.query(lint), null);
-  assert.match(x.text(format), /Rewrites prose/);
   await x.click(`${format} [role="switch"]`);
   assert.equal(x.get(`${format} [role="switch"]`).getAttribute("aria-checked"), "true");
   assert.deepEqual(x.writes(), [{ resource: "skills", name: "format", scope: "global", cwd: project, enabled: true }]);
@@ -287,7 +286,7 @@ test("skills uses SearchField, toggles globally, reads SKILL.md and deletes remo
   // Tap a skill row to open and read its SKILL.md instructions, and delete removable user skills
   await x.change('[data-testid="omp-skills-search"]', "lint");
   assert.equal(x.query(format), null);
-  await x.click(`${lint} [data-slot="row"]`);
+  await x.click(`${lint} [data-slot="row-button"], ${lint} button[data-slot="row"]`);
   assert.match(x.text('[data-testid="omp-skill-markdown"]'), /Always lint first/);
   await x.click('[data-testid="omp-skill-delete"]');
   await x.click('[data-testid="confirm-sheet-confirm"]');
@@ -314,10 +313,11 @@ test("full omp catalog groups into searchable categories, surfaces modified over
   assert.ok(x.query(row("defaultThinkingLevel")));
   assert.equal(x.query(row("task.isolation.mode")), null);
 
-  // Switch to TUI tab via top tab bar and reset a modified boolean inline
+  // Switch to the Terminal tab and reset a modified switch in its sheet
   await x.click('[data-testid="omp-settings-tab-appearance"]');
   assert.ok(x.query(row("composer.tokenRate")));
-  await x.click('[data-testid="omp-setting-reset-composer.tokenRate"]');
+  await x.click(`${row("composer.tokenRate")} [data-slot="row-button"]`);
+  await x.click('[data-testid="omp-setting-reset"]');
   assert.deepEqual(x.writes(), [{ resource: "config", key: "composer.tokenRate", scope: "global", reset: true }]);
 
   // Search finds settings across any category immediately without leaving the screen

@@ -242,7 +242,7 @@ try {
   check("omp wrote the run into the session", await recorded('"role":"bashExecution","command":"echo parity-hi"'));
   await typeAndEnter("!!echo parity-quiet");
   const quiet = await waitFor(() => document.querySelector("[data-testid='terminal-tab'] [data-testid='bash-excluded']")?.textContent ?? null);
-  check("!!echo says it is not added to the conversation", !!quiet && /Not added/.test(quiet));
+  check("!!echo says it is not added to the conversation", !!quiet && /Not in the chat/.test(quiet));
   check("!!echo asks the daemon to keep it out of context", sent.some((s) => s.startsWith("/api/bash") && s.includes("parity-quiet") && s.includes('"excludeFromContext":true')));
   await backToChat();
   await page.reload({ waitUntil: "domcontentloaded" });

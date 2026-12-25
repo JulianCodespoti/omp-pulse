@@ -43,12 +43,11 @@ const NOOP = (): void => undefined;
  * INVARIANT: a refused or unconfirmed delivery throws out of `onSend`, so the
  * composer keeps the draft. Returning normally is what clears it.
  */
-export function DesktopAgentReply({ sessionPath, target, name, isCurrent, onBackToAgents, readout, above }: {
+export function DesktopAgentReply({ sessionPath, target, name, isCurrent, readout, above }: {
   sessionPath: string;
   target: DesktopAgentFollowUpTarget;
   name: string;
   isCurrent: () => boolean;
-  onBackToAgents?: () => void;
   readout: AgentRunReadout | null;
   /** Content the caller puts over the field (the composer's `above` slot), or over the reason when no field shows. */
   above?: ReactNode;
@@ -123,19 +122,18 @@ export function DesktopAgentReply({ sessionPath, target, name, isCurrent, onBack
 
   // Never answerable and nothing written: no composer, just the reason (or nothing for a plain stop).
   if (phase === "unavailable" && !attempted && !delivery) {
+    const recovery = errorRecoveryAction(reason);
     return (
       <div data-testid="desktop-agent-reply" className="flex flex-col gap-2">
         {above}
-        <ErrorNotice
-          message={reason ?? "Direct reply is unavailable for this connection."}
-          action={errorRecoveryAction(reason) ?? (onBackToAgents ? { label: "Back to agents", onClick: onBackToAgents } : undefined)}
-        />
+        {reason && recovery ? <ErrorNotice message={reason} action={recovery} />
+          : <p role="status" className="px-4 py-2 text-center text-note text-tertiary">{reason ?? "You can’t reply to this agent from here"}</p>}
       </div>
     );
   }
 
-  const blocked = phase === "unavailable" ? reason ?? "Direct reply is unavailable for this connection."
-    : phase === "checking" ? "Checking direct reply availability…"
+  const blocked = phase === "unavailable" ? reason ?? "You can’t reply to this agent from here"
+    : phase === "checking" ? "Checking…"
       : null;
 
   return (
@@ -143,15 +141,15 @@ export function DesktopAgentReply({ sessionPath, target, name, isCurrent, onBack
       {delivery?.state === "uncertain" ? (
         <Notice tone="warning" className="mx-3 mb-2" testId="agent-reply-uncertain"
           action={{
-            label: "I've checked the desktop", onClick: () => {
+            label: "I’ve checked", onClick: () => {
               if (deliveries.get(key) === delivery) updateDelivery(key);
             }
           }}>
-          Delivery is unconfirmed. Check the desktop before sending this reply again.
+          This may not have arrived. Check your computer before you send it again.
         </Notice>
       ) : null}
       {!delivery && phase === "handoff" ? (
-        <p role="status" className="px-4 pb-1 text-meta text-muted-foreground">Handed to the desktop connection.</p>
+        <p role="status" className="px-4 pb-1 text-note text-tertiary">Sent</p>
       ) : null}
       <Composer
         agent={agent}

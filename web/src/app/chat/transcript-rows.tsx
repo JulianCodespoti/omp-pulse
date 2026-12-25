@@ -33,6 +33,7 @@ import { PartialLine } from "./PartialLine";
 import type { PendingSends } from "./pending-sends";
 import type { Questions } from "./questions";
 import type { TimelineItem } from "../../domain/timeline";
+import { groupNotes } from "./note-groups";
 import { foldedUntil, type useStepFolds } from "./step-folds";
 import { FoldedSteps, foldTurnWork, SenderLine, summarizeTurns, turnHeads, useLiveWhileSheetOpen, type TurnSummary, type WorkItem } from "./TranscriptRows";
 import type { TurnRedo } from "./turn-redo";
@@ -227,6 +228,7 @@ export function useTranscriptRows(
     };
 
     const rows: ReactNode[] = [];
+    const { notes, joined } = groupNotes(timeline, stepFolds);
     timeline.forEach((item, index) => {
       const gap = { marginTop: scaledGap(transcriptGap(index > 0 ? timeline[index - 1]! : null, item)) };
       // A turn with many narrated steps keeps its newest and folds the rest behind one line.
@@ -278,7 +280,7 @@ export function useTranscriptRows(
           />
         </div>
       ) : null;
-      const row = item.kind === "message" ? (
+      const row = joined.has(index) ? null : item.kind === "message" ? (
         // A flex column: the user bubble aligns itself to the end.
         <div key={slotOf(item.message)} className="flex flex-col" style={gap} data-user-turn={item.message.role === "user" ? "" : undefined}>
           {head}
@@ -297,6 +299,7 @@ export function useTranscriptRows(
             finalReply={toRead.has(item.message.id)}
             latestThought={item.message.id === latestThoughtId}
             hideWork={workHidden.has(index)}
+            notes={notes.get(index)}
             onRetry={item.message.id === failedTurn?.failedId ? handleRetry : undefined}
             retryDisabled={item.message.id === failedTurn?.failedId && (liveEdge || !sendAllowed)}
           />
@@ -428,7 +431,7 @@ export function useTranscriptRows(
 
       {isOpening && !agentWorking ? (
         <div className="mt-4">
-          <ThinkingLine label="Opening session…" />
+          <ThinkingLine label="Opening chat…" />
         </div>
       ) : null}
 

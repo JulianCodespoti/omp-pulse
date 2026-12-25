@@ -59,12 +59,12 @@ const code = await bundleDomFixture(`
       render();
       return { render, unmount: () => view.unmount() };
     },
-    renderActionCard(part, { live = false, onOpenChat, onSend } = {}) {
+    renderActionCard(part, { live = false, onOpenChat, onSend, onWarm } = {}) {
       const view = createRoot(document.getElementById('root'));
       view.render(
         h(
           DirectorScope,
-          { onOpenChat, onSend },
+          { onOpenChat, onSend, onWarm },
           h(DotActionCard, { part, live }),
         ),
       );
@@ -124,8 +124,8 @@ function mockFetch(w, handler) {
   return calls;
 }
 
-async function createEnv(t) {
-  const dom = createDomFixture(code);
+async function createEnv(t, options) {
+  const dom = createDomFixture(code, options);
   const w = dom.window;
   const f = w.fixture;
   w.Element.prototype.getAnimations = () => [];
@@ -416,6 +416,64 @@ test('a draft is sent whole to the chat the daemon named, once, and a replaced o
   await act(async () => { view = f.renderActionCard(part('d1'), { onSend: async () => {} }); });
   assert.equal(seen(w, 'director-draft').dataset.fate, 'redrafted');
   assert.equal(seen(w, 'director-draft-send'), null);
+  await act(async () => view.unmount());
+});
+
+test('the agent of the newest unsent draft starts while the draft is on screen, and is asked for once a minute at most', async (t) => {
+  const { dom, w, f, act } = await createEnv(t, { standstill: true });
+  const at = (name) => `/sessions/--repo--/${name}.jsonl`;
+  const state = structuredClone(daemon);
+  const draft = (id, name, fate) => ({ id, at: 1, session: at(name), title: name, text: 'Ship it', rules: [], outcome: { fate } });
+  state.drafts.drafts = [draft('d3', 'billing', 'sent'), draft('d2', 'payments', 'waiting'), draft('d1', 'search', 'waiting')];
+  mockFetch(w, answer(state));
+  const part = (id, name) => ({
+    kind: 'tool', callId: id, name: 'pulse_draft_message', state: 'ok', args: { message: 'Ship it' },
+    output: `Shown to the user as draft ${id} for "${name}". Not sent.\npath: ${at(name)}`
+  });
+  let look = () => { };
+  w.IntersectionObserver = class {
+    constructor(tell) { this.tell = tell; }
+    observe() { look = (isIntersecting) => this.tell([{ isIntersecting }]); }
+    disconnect() { look = () => { }; }
+  };
+  let page = 'visible';
+  Object.defineProperty(w.document, 'visibilityState', { configurable: true, get: () => page });
+  const turn = async (to) => { page = to; await act(async () => w.document.dispatchEvent(new w.Event('visibilitychange'))); };
+  const pass = (ms) => act(() => dom.clock.pass(ms));
+  const warmed = [];
+  const show = async (id, name) => {
+    let view;
+    await act(async () => { view = f.renderActionCard(part(id, name), { onWarm: (path) => warmed.push(path), onSend: async () => { } }); });
+    return view;
+  };
+
+  for (const [id, name] of [['d3', 'billing'], ['d1', 'search']]) {
+    const other = await show(id, name);
+    await act(async () => look(true));
+    await act(async () => other.unmount());
+  }
+  assert.deepEqual(warmed, [], 'neither one that has gone nor an older one');
+
+  const view = await show('d2', 'payments');
+  await act(async () => look(false));
+  assert.deepEqual(warmed, [], 'not while it is out of sight');
+  await turn('hidden');
+  await act(async () => look(true));
+  assert.deepEqual(warmed, [], 'nor behind a locked screen');
+  await turn('visible');
+  assert.deepEqual(warmed, [at('payments')]);
+  await act(async () => { look(false); look(true); });
+  await pass(59_000);
+  await turn('visible');
+  assert.equal(warmed.length, 1, 'not again within a minute');
+  await pass(2_000);
+  await turn('visible');
+  assert.equal(warmed.length, 2, 'its agent may have stopped since');
+
+  await act(async () => seen(w, 'director-draft-send').click());
+  await pass(120_000);
+  await turn('visible');
+  assert.equal(warmed.length, 2, 'nothing is left to send');
   await act(async () => view.unmount());
 });
 

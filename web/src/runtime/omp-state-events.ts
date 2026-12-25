@@ -47,8 +47,8 @@ export function isInternalNotice(event: Record<string, unknown>, message: string
 export function compactionEndNotice(event: Record<string, unknown>): StateNotice | null {
   if (event.skipped === true || event.aborted === true || event.willRetry === true) return null;
   const error = typeof event.errorMessage === "string" ? event.errorMessage.trim() : "";
-  if (error) return { tone: "error", message: `Couldn't compact the conversation: ${error}` };
-  return event.result ? { tone: "info", message: "Conversation compacted" } : null;
+  if (error) return { tone: "error", message: `Couldn't compact the chat: ${error}` };
+  return event.result ? { tone: "info", message: "Chat compacted" } : null;
 }
 
 /**

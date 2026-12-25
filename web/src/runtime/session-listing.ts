@@ -591,7 +591,7 @@ export class SessionListing {
         || this.sessionsListingGeneration !== listingGeneration) return;
       this.store
         .getState()
-        .setError(errorMessage(error, "Could not load sessions"));
+        .setError(errorMessage(error, "Couldn’t load chats"));
     }
   }
 }

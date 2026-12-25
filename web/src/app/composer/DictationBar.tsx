@@ -138,7 +138,8 @@ export function DictationBar({ dictation }: { dictation: UseDictationReturn }) {
             dictation.stop();
           }}
         >
-          <CheckIcon aria-hidden />Done
+          <CheckIcon aria-hidden />
+          Done
         </Button>
       ) : null}
     </div>

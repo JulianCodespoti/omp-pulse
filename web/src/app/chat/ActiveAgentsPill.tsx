@@ -1,6 +1,7 @@
-import { ChevronDownIcon, ChevronRightIcon, CircleAlertIcon, XIcon } from "lucide-react";
+import { BotIcon, ChevronDownIcon, ChevronRightIcon, XIcon } from "lucide-react";
 import { memo, useMemo, useState, type JSX } from "react";
 
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { desktopAgentsFromSnapshot } from "../../domain/desktop-agents";
 import { haptic } from "../../platform/haptic";
@@ -8,8 +9,10 @@ import type { OmpStoreApi } from "../../runtime/omp-store";
 import { runningAgentsText } from "../session-format";
 import { useStoreValue } from "../store-hooks";
 import { useRunningAgents } from "./session-tracking";
+import { EmptyState } from "../ui/EmptyState";
+import { Row, RowGroup } from "../ui/Row";
 import { BottomSheet } from "../ui/Sheet";
-import { StatusRing } from "../ui/Status";
+import { StatusDot, StatusRing } from "../ui/Status";
 
 export interface ComposerSubagentTarget {
   id: string;
@@ -53,7 +56,6 @@ export const ActiveAgentsPill = memo(function ActiveAgentsPill({
   const runningLabel = runningAgentsText(running);
   const label = needsYou ? `${needsYou} ${needsYou === 1 ? "agent needs" : "agents need"} you` : runningLabel;
   const single = steerable.length === 1 ? steerable[0] : null;
-  const action = "flex min-h-11 min-w-0 items-center gap-1.5 rounded-lg text-meta outline-none active:bg-surface-1 focus-visible:ring-2 focus-visible:ring-ring";
   const choose = (agent: ComposerSubagentTarget | null) => {
     haptic("selection");
     setChoosing(false);
@@ -61,7 +63,7 @@ export const ActiveAgentsPill = memo(function ActiveAgentsPill({
   };
 
   return (
-    <div className="mx-4 flex shrink-0 items-center justify-between gap-2">
+    <div className="mx-4 flex min-h-11 shrink-0 items-center justify-between gap-2">
       {label ? (
         <button
           type="button"
@@ -69,16 +71,17 @@ export const ActiveAgentsPill = memo(function ActiveAgentsPill({
           data-state={needsYou ? "needs-you" : "running"}
           aria-label={`${needsYou && runningLabel ? `${runningLabel}, ` : ""}${label}. Open agents`}
           onClick={onOpenAgents}
-          className={cn(action, needsYou ? "text-warning" : "text-muted-foreground")}
+          className={cn("flex min-h-11 min-w-0 items-center gap-1.5 rounded-lg text-meta outline-none active:bg-surface-1 focus-visible:ring-2 focus-visible:ring-ring", needsYou ? "text-foreground" : "text-muted-foreground")}
         >
-          {needsYou ? <CircleAlertIcon aria-hidden className="size-4 shrink-0" /> : <StatusRing />}
+          {needsYou ? <StatusDot tone="warning" size={8} /> : <StatusRing />}
           <span className="truncate tabular-nums">{label}</span>
-          <ChevronRightIcon aria-hidden className="size-3.5 shrink-0" />
+          <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-tertiary" />
         </button>
       ) : null}
       {targetAgent || steerable.length ? (
-        <button
+        <Button
           type="button"
+          size="sm"
           data-testid="composer-agent-target"
           aria-haspopup={targetAgent || single ? undefined : "dialog"}
           aria-label={targetAgent ? `Close reply to ${targetAgent.name}` : single ? `Message ${single.name} from composer` : "Message an agent"}
@@ -87,26 +90,28 @@ export const ActiveAgentsPill = memo(function ActiveAgentsPill({
             else if (single) choose(single);
             else setChoosing(true);
           }}
-          className={cn(action, "ml-auto min-w-11 font-medium text-primary-text", label && "max-w-[46%]")}
+          className={cn("ml-auto min-w-11 shrink", label && "max-w-[50%]")}
         >
-          <span className="truncate">{targetAgent ? `To @${targetAgent.name}` : single ? `@${single.name}` : "Message"}</span>
-          {targetAgent ? <XIcon aria-hidden className="size-4 shrink-0" /> : !single ? <ChevronDownIcon aria-hidden className="size-3.5 shrink-0" /> : null}
-        </button>
+          <span className="min-w-0 truncate">{targetAgent ? `To @${targetAgent.name}` : single ? `@${single.name}` : "Message"}</span>
+          {targetAgent ? <XIcon aria-hidden strokeWidth={1.75} /> : !single ? <ChevronDownIcon aria-hidden className="size-3.5 text-tertiary" /> : null}
+        </Button>
       ) : null}
       {choosing || steerable.length > 1 ? (
         <BottomSheet open={choosing} onOpenChange={setChoosing} title="Message an agent" testId="agent-recipient-sheet">
-          {steerable.length ? steerable.map(agent => (
-            <button
-              key={`${agent.id}:${agent.createdAt}`}
-              type="button"
-              data-testid="agent-recipient"
-              onClick={() => choose(agent)}
-              className="flex min-h-12 w-full flex-col justify-center gap-0.5 rounded-lg py-2.5 text-left text-ui [overflow-wrap:anywhere] active:bg-surface-3 focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <span>{agent.name}</span>
-              {agent.name !== agent.id ? <span className="text-meta text-muted-foreground">{agent.id}</span> : null}
-            </button>
-          )) : <p className="py-3 text-ui text-muted-foreground">No running agents to message.</p>}
+          {steerable.length ? (
+            <RowGroup className="pb-2">
+              {steerable.map(agent => (
+                <Row
+                  key={`${agent.id}:${agent.createdAt}`}
+                  leading={<BotIcon aria-hidden />}
+                  title={agent.name}
+                  subtitle={agent.name !== agent.id ? agent.id : undefined}
+                  onClick={() => choose(agent)}
+                  testId="agent-recipient"
+                />
+              ))}
+            </RowGroup>
+          ) : <EmptyState icon={<BotIcon />} title="No agents running" />}
         </BottomSheet>
       ) : null}
     </div>

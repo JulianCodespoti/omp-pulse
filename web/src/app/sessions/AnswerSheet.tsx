@@ -110,7 +110,7 @@ export function AnswerSheet({ session: current, open, onOpenChange, onSent, onOp
   if (!session) return null;
   const title = sessionTitle(session);
   const openChat = onOpenSession ? (
-    <Button type="button" variant="ghost" size="sm" className="min-h-11 px-2 text-ui text-primary-text" data-testid="answer-open-session" onClick={onOpenSession}>Open chat</Button>
+    <Button type="button" size="sm" data-testid="answer-open-session" onClick={onOpenSession}>Open chat</Button>
   ) : null;
   const loaded = read?.path === path ? read : null;
   const asked = loaded?.asked;

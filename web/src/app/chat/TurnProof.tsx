@@ -55,7 +55,7 @@ export function TurnProof({ session, checks, waiting, place, cutShort }: TurnPro
         <ChevronRightIcon aria-hidden className={cn("size-4 shrink-0 transition-transform motion-reduce:transition-none", open && "rotate-90")} />
       </button>
       {open ? (
-        <ul className="disclosure mb-2 min-w-0 overflow-hidden rounded-[var(--radius-lg)] border border-hairline bg-surface-1">
+        <ul className="disclosure mb-2 min-w-0 divide-y divide-hairline overflow-hidden rounded-xl bg-card">
           {shown.checks.map((check) => <CheckRow key={check.key} session={session} check={check} />)}
         </ul>
       ) : null}
@@ -68,22 +68,22 @@ function CheckRow({ session, check }: { session: string; check: Check }) {
   const [Icon, colour] = TONES[check.stale && check.result === "passed" ? "unsure" : RESULTS[check.result]];
   const { result, stale } = checkWords(check);
   return (
-    <li className="border-b border-hairline last:border-b-0" data-testid="turn-check">
+    <li data-testid="turn-check">
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
-        className="flex min-h-14 w-full min-w-0 items-start gap-3 px-3 py-2.5 text-left outline-none transition-colors duration-[var(--dur-fast)] active:bg-surface-2 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className="flex min-h-14 w-full min-w-0 items-start gap-3.5 px-4 py-2.5 text-left outline-none transition-colors duration-[var(--dur-fast)] active:bg-surface-2 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
-        <Icon aria-hidden className={cn("mt-0.5 size-4 shrink-0", colour)} />
+        <Icon aria-hidden className={cn("size-[22px] shrink-0", colour)} strokeWidth={1.75} />
         <span className="min-w-0 flex-1">
           <span className={cn("block font-mono text-code text-foreground", open ? "break-words" : "truncate")}>{check.command}</span>
-          <span className="block text-meta text-muted-foreground">{check.folder ? `${result} · in ${check.folder}` : result}</span>
+          <span className="block text-meta text-tertiary">{check.folder ? `${result} · in ${check.folder}` : result}</span>
           {stale ? <span className="block text-meta text-warning">{stale}</span> : null}
         </span>
         <ChevronRightIcon aria-hidden className={cn("mt-0.5 size-4 shrink-0 text-tertiary transition-transform motion-reduce:transition-none", open && "rotate-90")} />
       </button>
-      {open ? <div className="disclosure min-w-0 px-3 pb-3"><ToolDetail part={check.part} sessionPath={session} live={check.result === "running"} /></div> : null}
+      {open ? <div className="disclosure min-w-0 px-4 pb-3"><ToolDetail part={check.part} sessionPath={session} live={check.result === "running"} /></div> : null}
     </li>
   );
 }

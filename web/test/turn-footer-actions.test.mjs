@@ -91,7 +91,7 @@ test('Try again opens a menu instead of redoing; its first item redoes, its seco
   assert.deepEqual(calls, [], 'the tap alone redoes nothing');
   assert.ok(byId('turn-try-again-menu'), 'the tap opens the menu');
   assert.equal(byId('turn-try-again-same').textContent, 'Try again');
-  assert.equal(byId('turn-try-again-model').textContent, 'Try with another model…');
+  assert.equal(byId('turn-try-again-model').textContent, 'Another model');
   await f.act(async () => byId('turn-try-again-same').click());
   assert.deepEqual(calls, ['same']);
   await open(w, f, byId('turn-try-again'));

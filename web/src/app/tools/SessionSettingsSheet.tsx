@@ -1,5 +1,8 @@
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowLeftIcon, BotIcon, FlameIcon, FootprintsIcon, ListChecksIcon, MessagesSquareIcon, Minimize2Icon, PlugIcon, SettingsIcon, SparklesIcon, WalletIcon } from "lucide-react";
+import {
+  ActivityIcon, BellIcon, FlameIcon, FootprintsIcon, HandIcon, HourglassIcon, ListChecksIcon, ListEndIcon,
+  MessagesSquareIcon, Minimize2Icon, PlugIcon, RotateCwIcon, SendIcon, SettingsIcon, UsersRoundIcon, WalletIcon, ZapIcon,
+} from "lucide-react";
 
 import { CompactPanel } from "@/app/chat/CompactSheet";
 import {
@@ -10,7 +13,6 @@ import { Notice } from "@/app/ui/Notice";
 import { EmptyState } from "@/app/ui/EmptyState";
 import { Row, RowGroup } from "@/app/ui/Row";
 import { ChoiceRow } from "@/app/ui/SelectRow";
-import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { readPairingToken } from "@/platform/browser-storage";
 import { isPhoneMode } from "@/platform/local-mode";
@@ -19,12 +21,14 @@ import type { SessionState } from "@/runtime/api-types";
 import type { CompactionChoice } from "@/domain/composer-route";
 import { parsePassiveSessionModel, parseSessionModel, type SessionModel, type SessionModelSource } from "@/runtime/omp-store";
 import { compactionPending, getCompactionOperation, useFreshCompactionState } from "@/runtime/compaction";
-import { BottomSheet, SheetLoading } from "@/app/ui/Sheet";
+import { BottomSheet, SheetBack, SheetLoading } from "@/app/ui/Sheet";
 import { humanizeDaemonError } from "@/app/ui/OwnedBySession";
 import { errorRecoveryAction, type RecoveryAction } from "@/app/ui/error-recovery";
-import { ContextRing } from "@/app/ui/ContextRing";
 import { formatTokens } from "@/app/ui/ContextMeter";
+import { ContextRow } from "@/app/ui/ContextRing";
+import { ProviderLogo } from "@/app/ui/ProviderLogo";
 import { shortModel } from "@/app/session-format";
+import { thinkingButtonLabel } from "@/app/sessions/thinking-levels";
 import { openSwitcher } from "@/app/nav/panels";
 import { showToast } from "@/app/Notices";
 import { hasNativeNotificationControls, readNativeChatNotifications, writeNativeChatNotifications } from "@/platform/native-notifications";
@@ -36,7 +40,7 @@ const McpPanel = lazy(async () => ({ default: (await import("./McpPanel")).McpPa
 const AgentsPage = lazy(async () => ({ default: (await import("../settings/AgentsPage")).AgentsPage }));
 type SettingsPage = "settings" | "compact" | "messages" | "spending" | "prewalk" | "cache" | "jobs" | "mcp" | "agents";
 const PAGE_TITLES: Record<SettingsPage, string> = {
-  settings: "Session settings", compact: "Compact context", messages: "Messages", spending: "Spending caps",
+  settings: "Chat settings", compact: "Compact", messages: "Messages", spending: "Spending caps",
   prewalk: "Prewalk", cache: "Cache warming", jobs: "Jobs and services", mcp: "MCP servers", agents: "Agents and roles",
 };
 
@@ -55,6 +59,7 @@ const SETTINGS_WAIT_MS = 12_000;
 
 type ChoiceFieldProps = {
   testId: string;
+  icon: React.ReactNode;
   label: string;
   help?: string;
   options: readonly Option[];
@@ -67,15 +72,16 @@ type ChoiceFieldProps = {
 };
 
 /** A setting with a few named values: shared ChoiceRow dropdown for a uniform 44px rhythm. */
-function ChoiceField({ testId, label, help, options, value, onChange, disabled, readOnly }: ChoiceFieldProps) {
+function ChoiceField({ testId, icon, label, help, options, value, onChange, disabled, readOnly }: ChoiceFieldProps) {
   const known = options.some((option) => option.value === value);
   const locked = disabled || readOnly || !known;
   return (
     <ChoiceRow
       testId={testId}
       optionTestIdPrefix={testId}
+      leading={icon}
       title={label}
-      subtitle={known ? help : "Not reported for this session."}
+      subtitle={known ? help : "Unknown"}
       value={known ? (value ?? "") : ""}
       placeholder="Unavailable"
       options={options}
@@ -100,7 +106,7 @@ function ChatNotificationsRow({ sessionPath }: { sessionPath: string }) {
   }, [sessionPath]);
   if (enabled === null) return null;
   return (
-    <SwitchRow id="chat-notifications" label="Notifications">
+    <SwitchRow id="chat-notifications" icon={<BellIcon />} label="Notifications">
       <Switch
         id="chat-notifications"
         data-testid="chat-notifications-switch"
@@ -109,7 +115,7 @@ function ChatNotificationsRow({ sessionPath }: { sessionPath: string }) {
           setEnabled(checked);
           writeNativeChatNotifications(sessionPath, { enabled: checked }).then(
             (prefs) => setEnabled(prefs.enabled),
-            () => { setEnabled(!checked); showToast("Couldn’t change this chat’s notifications.", "error"); },
+            () => { setEnabled(!checked); showToast("Couldn’t change notifications", "error"); },
           );
         }}
       />
@@ -117,9 +123,10 @@ function ChatNotificationsRow({ sessionPath }: { sessionPath: string }) {
   );
 }
 
-function SwitchRow({ id, label, help, children }: { id: string; label: string; help?: string; children: React.ReactNode }) {
+function SwitchRow({ id, icon, label, help, children }: { id: string; icon: React.ReactNode; label: string; help?: string; children: React.ReactNode }) {
   return (
     <Row
+      leading={icon}
       title={<label htmlFor={id}>{label}</label>}
       subtitle={help}
       trailing={children}
@@ -247,8 +254,8 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
       generation.current++;
       setLoading(false);
       setError(isPhoneMode()
-        ? "The local agent didn’t answer. The session may still be starting."
-        : "Your computer didn’t answer. The session may still be starting.");
+        ? "The local agent didn’t answer. The chat may still be starting."
+        : "Your computer didn’t answer. The chat may still be starting.");
     }, SETTINGS_WAIT_MS);
     try {
       const state = await new DaemonApi(readPairingToken() ?? "").getState(sessionPath);
@@ -353,16 +360,16 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
     else if (isOwned && !data)
       body = (
         <EmptyState
-          title="Settings are on your computer"
-          description="This session is open on your computer without a Pulse link. Restart omp in that terminal to change its settings from here."
+          title="Open on your computer"
+          description="Restart omp there to change its settings from here."
           icon={<SettingsIcon />}
           action={leaving(errorRecoveryAction("session_owned_by_terminal"))}
         />
       );
     else if (!data)
       body = (
-        <Notice tone="danger" title="Couldn’t load settings." action={sessionPath ? leaving(errorRecoveryAction(error)) ?? { label: "Retry", onClick: () => void load() } : { label: "Choose session", onClick: openSwitcher }}>
-          {error ?? "Open a session first."}
+        <Notice tone="danger" title="Couldn’t load settings" action={sessionPath ? leaving(errorRecoveryAction(error)) ?? { label: "Retry", onClick: () => void load() } : { label: "Choose chat", onClick: openSwitcher }}>
+          {error ?? "Open a chat first."}
         </Notice>
       );
     else {
@@ -381,23 +388,24 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
       const messageChoices: readonly Omit<ChoiceFieldProps, "disabled" | "readOnly">[] = [
         {
           testId: "setting-steering",
-          label: "Messages sent while it works",
-          help: "When you send several before it picks them up.",
+          icon: <SendIcon />,
+          label: "Sent while it works",
           options: DELIVERY_OPTIONS,
           value: data.steeringMode,
           onChange: (v) => void mutate("steering", () => api().setSteeringMode(sessionPath!, v as "all" | "one-at-a-time")),
         },
         {
           testId: "setting-follow-up",
-          label: "Messages queued for after it finishes",
+          icon: <ListEndIcon />,
+          label: "Queued for after",
           options: DELIVERY_OPTIONS,
           value: data.followUpMode,
           onChange: (v) => void mutate("followUp", () => api().setFollowUpMode(sessionPath!, v as "all" | "one-at-a-time")),
         },
         {
           testId: "setting-interrupt",
-          label: "When you send a message mid-task",
-          help: "Interrupt asks running tools to step aside. Wait lets the current step finish.",
+          icon: <HandIcon />,
+          label: "Sending mid-task",
           options: INTERRUPT_OPTIONS,
           value: data.interruptMode,
           onChange: (v) => void mutate("interrupt", () => api().setInterruptMode(sessionPath!, v as "immediate" | "wait")),
@@ -409,7 +417,7 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
       ].filter(Boolean).join(" · ");
       const { cost, prewalk, cacheWarming } = conversation.controls ?? {};
       body = (
-        <div className="space-y-4">
+        <div className="space-y-6">
           {ownershipInfo ? (
             <Notice tone="warning" action={leaving(errorRecoveryAction(ownershipInfo))}>{ownershipInfo}</Notice>
           ) : null}
@@ -418,11 +426,11 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
             <Notice tone={compactSnapshot.phase.kind === "done" ? "success" : compactSnapshot.phase.kind === "failed" ? "danger" : "info"} testId="settings-compact-outcome">
               {compactSnapshot.phase.kind === "done" ? (
                 compactSnapshot.phase.reply !== null && typeof compactSnapshot.phase.reply === "object" && "tokensBefore" in compactSnapshot.phase.reply
-                  ? `Compacted. ${String(compactSnapshot.phase.reply.tokensBefore)} tokens before.`
-                  : compactSnapshot.phase.shake ? "Context trimmed." : "Compacted."
+                  ? `Compacted from ${formatTokens(Number(compactSnapshot.phase.reply.tokensBefore))}`
+                  : compactSnapshot.phase.shake ? "Trimmed" : "Compacted"
               ) : compactSnapshot.phase.kind === "refused" ? compactSnapshot.phase.text
-                : compactSnapshot.phase.kind === "uncertain" ? "Checking whether compaction finished…"
-                  : compactSnapshot.phase.kind === "running" ? "Compacting context…" : humanizeDaemonError(compactSnapshot.phase.error)}
+                : compactSnapshot.phase.kind === "uncertain" ? "Checking…"
+                  : compactSnapshot.phase.kind === "running" ? "Compacting…" : humanizeDaemonError(compactSnapshot.phase.error)}
             </Notice>
           ) : null}
 
@@ -432,48 +440,34 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
                 onSetAuto={(checked) => void mutate("autoCompact", () => api().setAutoCompaction(sessionPath, checked))} />
             </div>
           ) : page === "messages" ? (
-            <RowGroup inset="sheet" footer={readOnly ? "These are set on your computer." : undefined}>
+            <RowGroup footer={readOnly ? "Set on your computer." : undefined}>
               {messageChoices.map((choice) => (
                 <ChoiceField key={choice.testId} {...choice} disabled={busy} readOnly={readOnly} />
               ))}
             </RowGroup>
           ) : <>
 
-            <RowGroup inset="sheet" title="Model & thinking">
+            <RowGroup aria-label="Model">
               <Row
                 testId="settings-model"
-                leading={<SparklesIcon />}
-                title={shortModel(sessionModelHint?.model || model.model) || "Model not reported"}
-                subtitle={[sessionModelHint?.provider || model.provider, thinking ? `Thinking ${thinking}` : ""].filter(Boolean).join(" · ") || undefined}
+                leading={<ProviderLogo model={sessionModelHint?.model || model.model} provider={sessionModelHint?.provider || model.provider} className="size-[22px]" />}
+                title="Model"
+                trailing={<span className="truncate">{[shortModel(sessionModelHint?.model || model.model) || "Unknown", thinking ? thinkingButtonLabel(thinking) : ""].filter(Boolean).join(" · ")}</span>}
                 chevron={Boolean(onOpenModelPicker)}
                 onClick={onOpenModelPicker ? () => { onOpenChange(false); onOpenModelPicker(); } : undefined}
               />
             </RowGroup>
 
-            <RowGroup inset="sheet" title="Context">
+            <RowGroup aria-label="Context">
               {contextPercent !== null ? (
-                <div className="flex items-center gap-4 px-4 py-3" data-testid="settings-context">
-                  <ContextRing percent={contextPercent} />
-                  <span className="flex min-w-0 flex-col">
-                    <span className="text-ui font-medium text-foreground">
-                      {contextPercent >= 90 ? "Nearly full" : contextPercent >= 70 ? "Filling up" : "Plenty of room"}
-                    </span>
-                    <span className="text-meta tabular-nums text-muted-foreground">
-                      {context?.tokens !== undefined && context.contextWindow
-                        ? `${formatTokens(context.tokens)} of ${formatTokens(context.contextWindow)} tokens`
-                        : "Of the model’s context window"}
-                    </span>
-                  </span>
-                </div>
-              ) : (
-                <p className="px-4 py-3 text-meta text-muted-foreground" data-testid="settings-context">Context use isn’t reported yet.</p>
-              )}
-              <Row leading={<Minimize2Icon />} title="Compact now" onClick={() => setPage("compact")} disabled={busy} chevron />
+                <ContextRow percent={contextPercent} used={context?.tokens} total={context?.contextWindow} testId="settings-context" />
+              ) : null}
+              <Row leading={<Minimize2Icon />} title="Compact" chevron onClick={() => setPage("compact")} disabled={busy} />
             </RowGroup>
 
-            <RowGroup inset="sheet" title="This conversation">
+            <RowGroup title="This chat">
               {onSetPlanMode ? (
-                <SwitchRow id="plan-mode" label="Plan mode">
+                <SwitchRow id="plan-mode" icon={<ListChecksIcon />} label="Plan mode">
                   <Switch
                     id="plan-mode"
                     data-testid="plan-mode-switch"
@@ -483,7 +477,7 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
                   />
                 </SwitchRow>
               ) : null}
-              <SwitchRow id="fast-mode" label="Fast mode">
+              <SwitchRow id="fast-mode" icon={<ZapIcon />} label="Fast mode">
                 <Switch
                   id="fast-mode"
                   checked={Boolean(data.fastModeEnabled)}
@@ -493,7 +487,7 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
               </SwitchRow>
               {/* Only models with a flex or low-priority tier have `/slow`. */}
               {data.slowModeSupported === true ? (
-                <SwitchRow id="slow-mode" label="Slow mode" help={data.slowModeScope === "global" ? "Applies to all chats" : undefined}>
+                <SwitchRow id="slow-mode" icon={<HourglassIcon />} label="Slow mode" help={data.slowModeScope === "global" ? "Every chat" : undefined}>
                   <Switch
                     id="slow-mode"
                     checked={data.slowModeEnabled === true}
@@ -505,7 +499,7 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
               {/* A session that does not report auto-retry cannot show its state
               truthfully, so the switch is left out rather than shown greyed. */}
               {typeof data.autoRetryEnabled === "boolean" ? (
-                <SwitchRow id="auto-retry" label="Auto-retry">
+                <SwitchRow id="auto-retry" icon={<RotateCwIcon />} label="Auto-retry">
                   <Switch
                     id="auto-retry"
                     checked={data.autoRetryEnabled}
@@ -518,19 +512,20 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
               {sessionPath ? <ChatNotificationsRow sessionPath={sessionPath} /> : null}
             </RowGroup>
 
-            <RowGroup inset="sheet" title="More">
-              <Row testId="settings-messages" leading={<MessagesSquareIcon />} title="Messages" subtitle={messagesSummary || undefined} onClick={() => setPage("messages")} chevron />
-              {cost ? <Row testId="settings-spending" leading={<WalletIcon />} title="Spending caps" subtitle={spendingSummary(cost)} onClick={() => setPage("spending")} chevron /> : null}
-              {prewalk !== undefined ? <Row testId="settings-prewalk" leading={<FootprintsIcon />} title="Prewalk" subtitle={prewalkSummary(prewalk)} onClick={() => setPage("prewalk")} chevron /> : null}
-              {cacheWarming ? <Row testId="settings-cache" leading={<FlameIcon />} title="Cache warming" subtitle={cacheWarmingSummary(cacheWarming)} onClick={() => setPage("cache")} chevron /> : null}
+            <RowGroup title="More">
+              <Row testId="settings-messages" leading={<MessagesSquareIcon />} title="Messages" trailing={messagesSummary || undefined} chevron onClick={() => setPage("messages")} />
+              {cost ? <Row testId="settings-spending" leading={<WalletIcon />} title="Spending caps" trailing={spendingSummary(cost)} chevron onClick={() => setPage("spending")} /> : null}
+              {prewalk !== undefined ? <Row testId="settings-prewalk" leading={<FootprintsIcon />} title="Prewalk" trailing={prewalkSummary(prewalk)} chevron onClick={() => setPage("prewalk")} /> : null}
+              {cacheWarming ? <Row testId="settings-cache" leading={<FlameIcon />} title="Cache warming" trailing={cacheWarmingSummary(cacheWarming)} chevron onClick={() => setPage("cache")} /> : null}
             </RowGroup>
           </>}
         </div>
       );
     }
 
-  const back = page === "settings" ? undefined :
-    <Button type="button" variant="ghost" size="icon" aria-label="Back to session settings" onClick={() => setPage("settings")}><ArrowLeftIcon /></Button>;
+  const back = page === "settings" ? undefined : (
+    <SheetBack label="Back to chat settings" onClick={() => setPage("settings")} />
+  );
 
   return (
     <BottomSheet open={open} onOpenChange={(next) => {
@@ -539,12 +534,12 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
     }} title={PAGE_TITLES[page]} description={project ?? undefined} leading={back} testId="session-settings-sheet">
       {body}
       {page === "settings" && sessionPath ? <>
-        <RowGroup inset="sheet" title="Tools" className="mt-4">
-          <Row leading={<ListChecksIcon />} title="Jobs and services" onClick={cwd ? () => setPage("jobs") : undefined} disabled={!cwd} chevron={Boolean(cwd)} />
-          <Row leading={<PlugIcon />} title="MCP servers" onClick={() => setPage("mcp")} chevron />
-          <Row leading={<BotIcon />} title="Agents and roles" subtitle={cwd ? undefined : "Project folder not reported"} onClick={cwd ? () => setPage("agents") : undefined} disabled={!cwd} chevron={Boolean(cwd)} />
+        <RowGroup title="Tools" className="mt-6">
+          <Row leading={<ActivityIcon />} title="Jobs and services" chevron={Boolean(cwd)} onClick={cwd ? () => setPage("jobs") : undefined} disabled={!cwd} />
+          <Row leading={<PlugIcon />} title="MCP servers" chevron onClick={() => setPage("mcp")} />
+          <Row leading={<UsersRoundIcon />} title="Agents and roles" chevron={Boolean(cwd)} onClick={cwd ? () => setPage("agents") : undefined} disabled={!cwd} />
         </RowGroup>
-        {data ? <div className="mt-4"><ControlsUnavailable state={conversation} /></div> : null}
+        {data ? <div className="mt-6"><ControlsUnavailable state={conversation} /></div> : null}
       </> : null}
     </BottomSheet>
   );

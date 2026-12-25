@@ -65,15 +65,13 @@ test("Switch stays sleek and compact (<= 38×21px) while expanding its touch tar
   assert.match(src, /after:-inset-y-/, "Switch preserves expanded vertical touch target");
 });
 
-test("RowGroup inset cards use unified 18px rounded cards and ChatGPT 1.2026.328 type scale", () => {
+test("row groups stand on a rounded card, and the type scale holds", () => {
   const rowSrc = readFileSync(join(root, "src/app/ui/Row.tsx"), "utf8");
   const cssSrc = readFileSync(join(root, "src/styles.css"), "utf8");
   assert.match(rowSrc, /data-slot="row-group-list"/);
-  assert.match(rowSrc, /overflow-hidden rounded-lg border border-border-subtle/);
-  assert.doesNotMatch(rowSrc, /gap-\[2px\]/);
+  assert.match(rowSrc, /rounded-xl bg-card/, "one card, whose colour follows what it lies on (docs/contributing/design.md)");
   assert.match(cssSrc, /--text-ui:\s*0\.875rem;/);
   assert.match(cssSrc, /--text-meta:\s*0\.75rem;/);
-  assert.doesNotMatch(cssSrc, /data-slot="row-group-list"\]\[data-inset\] > \*/);
 });
 
 test("Settings and session control cards use ChoiceRow dropdowns instead of inline Segmented bars", () => {

@@ -30,6 +30,7 @@ import { fileURLToPath } from "node:url";
 import { Affected } from "./affected.mjs";
 import { nextWithin, ranked } from "../../scripts/test/rank.mjs";
 import { useScratch } from "../../scripts/test/scratch.mjs";
+import { shardOf } from "../../scripts/test/shard.mjs";
 import { capacity, takeSlots } from "../../scripts/test/slots.mjs";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -48,14 +49,12 @@ const usage = (message) => {
   process.exit(2);
 };
 
-let shard = [1, 1], jobs = 0, within = Infinity, verbose = false, changed = false;
+let shard = shardOf("1/1"), jobs = 0, within = Infinity, verbose = false, changed = false;
 const targets = [];
 for (const args = process.argv.slice(2); args.length;) {
   const arg = args.shift();
   if (arg === "--shard") {
-    const [, i, n] = /^([1-9]\d*)\/([1-9]\d*)$/.exec(args.shift() ?? "") ?? [];
-    if (!i || Number(i) > Number(n)) usage("--shard needs i/n with 1 <= i <= n");
-    shard = [Number(i), Number(n)];
+    shard = shardOf(args.shift()) ?? usage("--shard needs i/n with 1 <= i <= n");
   } else if (arg === "--jobs") {
     jobs = Number(args.shift());
     if (!Number.isInteger(jobs) || jobs < 1) usage("--jobs needs a number");
@@ -76,7 +75,7 @@ const named = targets.flatMap((target) => {
   }
   if (existsSync(target) && statSync(target).isFile()) return [target];
   return usage(`no tier or suite named '${target}' (tiers: daemon omp browser android)`);
-}).filter((_, index) => index % shard[1] === shard[0] - 1);
+}).filter(shard);
 
 let herdr;
 /** What a suite runs in: its command, and `alone` when it has something of the machine to itself. */
@@ -122,11 +121,14 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
   });
 }
 
-/** Run `suite` once, when there is room for it. Its files go to a directory of its own that goes with it. */
-async function attempt(suite, count = 1) {
+/**
+ * Run `suite` once, when there is room for it. Its files go to a directory of its own that goes with it. Null when `--within` is
+ * over by then, unless it runs `anyhow`.
+ */
+async function attempt(suite, { count = 1, anyhow = false } = {}) {
   const room = await takeSlots({ bytes: note(suite).bytes, count });
   // The time for it may have gone by in the queue.
-  if (late()) {
+  if (!anyhow && late()) {
     room.leave();
     return null;
   }
@@ -216,7 +218,12 @@ await Promise.all(Array.from({ length: width }, async () => {
   }
 }));
 for (const { suite, first } of [...again, ...alone.map((suite) => ({ suite }))]) {
-  const result = await attempt(suite, capacity());
+  // One that has failed is settled, however late: `--quick` ended in a TypeError here, not with what was wrong.
+  const result = await attempt(suite, { count: capacity(), anyhow: Boolean(first) });
+  if (!result) {
+    queue.push(suite);
+    continue;
+  }
   say(suite, result.ok ? "ok " : "FAIL ", secs(result.seconds) + (first && result.ok ? ", after failing beside others:" : ""));
   if (first && result.ok) { nervous.push(suite); console.log(report(first.output).split("\n").filter((line) => /FAIL|Error/.test(line)).slice(0, 3).join("\n")); }
   if (!result.ok) console.log(report(result.output));

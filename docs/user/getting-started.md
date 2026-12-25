@@ -112,7 +112,7 @@ ended and what it printed. A check from before the last change to a file is show
 ### Files it makes
 
 When a reply is finished, the files it made are listed under it, also the ones a script made without the
-reply naming them ("Changed while a command ran"). Tap one to read it: pictures, PDFs,
+reply naming them ("Changed by a command"). Tap one to read it: pictures, PDFs,
 Word and Excel files, CSV tables, STL models, videos and Markdown open in Pulse, and anything else can be
 shared to another app. A file outside the chat's folder opens when the chat names it, but only to read.
 

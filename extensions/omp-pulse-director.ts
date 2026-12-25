@@ -926,10 +926,6 @@ export default function ompPulseDirector(pi: ExtensionAPI): void {
       const running = Boolean(histRes.running || sessionState?.turn === "running" || summaryRow?.running);
       const ownerKind = sessionState?.owner?.kind || "none";
       const sessionModel = (histRes.sessionModel as SessionSummary["sessionModel"] | undefined) ?? summaryRow?.sessionModel;
-      // Whole, with its reasons and choices: a question is not to be answered, or passed on, from its title.
-      const waiting = dialogs.length
-        ? await pulseFetch(`/api/ask?${new URLSearchParams({ session: targetPath }).toString()}`, { signal }).catch(() => null)
-        : null;
       const modelStr = sessionModel?.model
         ? `${sessionModel.model}${sessionModel.effectiveThinkingLevel ? ` (${sessionModel.effectiveThinkingLevel})` : ""}`
         : summaryRow
@@ -937,6 +933,10 @@ export default function ompPulseDirector(pi: ExtensionAPI): void {
           : "";
       const title = summaryRow ? chatTitle(summaryRow) : targetPath.split(/[\\/]/).pop() || "Chat";
       const dialogs = ((histRes.extensionDialogs as { requests?: unknown[] } | undefined)?.requests ?? []);
+      // Whole, with its reasons and choices: a question is not to be answered, or passed on, from its title.
+      const waiting = dialogs.length
+        ? await pulseFetch(`/api/ask?${new URLSearchParams({ session: targetPath }).toString()}`, { signal }).catch(() => null)
+        : null;
       const approval = sessionState?.pendingApproval;
       const costStr = summaryRow ? formatCost(summaryRow.costTotal) : "";
       const ctxPct = typeof summaryRow?.ctxPercent === "number" ? `${Math.round(summaryRow.ctxPercent)}%` : "";
@@ -1002,9 +1002,6 @@ export default function ompPulseDirector(pi: ExtensionAPI): void {
       const agents = Array.isArray(agentsRes.agents) ? (agentsRes.agents as Record<string, unknown>[]) : [];
       if (agents.length > 0) {
         const recentAgents = agents
-      if (typeof waiting?.text === "string" && waiting.text) {
-        sections.push(`Waiting for an answer to:\n${truncate(waiting.text, MAX_QUESTION_CHARS)}`);
-      }
           .slice(-6)
           .map((a) => `${String(a.agent || a.name || "agent")}${a.intent ? `: ${truncate(a.intent, 80)}` : ""}`)
           .join("; ");
@@ -1012,6 +1009,9 @@ export default function ompPulseDirector(pi: ExtensionAPI): void {
       }
 
       const sections: string[] = [header.join("\n")];
+      if (typeof waiting?.text === "string" && waiting.text) {
+        sections.push(`Waiting for an answer to:\n${truncate(waiting.text, MAX_QUESTION_CHARS)}`);
+      }
 
       if (Array.isArray(storyRes?.turns)) {
         sections.push(renderStory(storyRes as unknown as Parameters<typeof renderStory>[0]));

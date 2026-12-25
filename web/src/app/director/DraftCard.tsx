@@ -1,5 +1,5 @@
 import { ArrowUpIcon, BookmarkIcon, CheckIcon, MinusIcon, PencilLineIcon, XIcon, type LucideIcon } from "lucide-react";
-import { useRef, useState, type JSX } from "react";
+import { useEffect, useRef, useState, type JSX, type RefObject } from "react";
 
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
@@ -31,6 +31,33 @@ export function FateMark({ fate }: { fate: Exclude<DraftFate, "waiting"> }): JSX
       <Icon aria-hidden className="size-4" strokeWidth={accent ? 2.25 : 1.75} />
     </span>
   );
+}
+
+/**
+ * Have the agent of the chat at `path` started while the message for it is on screen, as that chat's own message box does
+ * when it is tapped. A message sent from here waited for all of it: 3.6 seconds, for a chat with a file of 94 MB.
+ */
+function useAgentReady(place: RefObject<Element | null>, path: string | undefined): void {
+  const warm = useDirector()?.warm;
+  useEffect(() => {
+    const element = place.current;
+    if (!path || !warm || !element || typeof IntersectionObserver === "undefined") return;
+    let shown = false;
+    const ask = () => {
+      if (shown && document.visibilityState === "visible") warm(path);
+    };
+    const observer = new IntersectionObserver((entries) => {
+      shown = entries.at(-1)!.isIntersecting;
+      ask();
+    });
+    observer.observe(element);
+    // The agent is stopped again when nobody has looked for a while.
+    document.addEventListener("visibilitychange", ask);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", ask);
+    };
+  }, [place, path, warm]);
 }
 
 /**
@@ -82,6 +109,10 @@ export function Draft({ id, path, text: written, title: called, rules, failed = 
   const followed = rules
     .map((rule) => memory.data?.rules.find((known) => known.id === rule && known.state === "active"))
     .filter((rule) => rule !== undefined);
+  // Only for the newest that can still go: an agent takes about 300 MB, and a job's report can hold a draft for every chat.
+  const next = drafts.data?.drafts.find((draft) => (draft.outcome?.fate ?? "waiting") === "waiting");
+  const place = useRef<HTMLElement | null>(null);
+  useAgentReady(place, ready && known && known === next ? path : undefined);
 
   const send = async () => {
     if (!director || !path || sending.current) return;
@@ -119,7 +150,7 @@ export function Draft({ id, path, text: written, title: called, rules, failed = 
           type="button"
           aria-expanded={whole}
           onClick={() => setWhole((is) => !is)}
-          className="min-h-8 min-w-0 max-w-[85%] rounded-sm text-left text-[13px] leading-5 text-tertiary outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="-my-1.5 min-h-11 min-w-0 max-w-[85%] rounded-sm text-left text-[13px] leading-5 text-tertiary outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <span data-testid="director-draft-text" className={cn("block", whole ? "whitespace-pre-wrap break-words [overflow-wrap:anywhere]" : "truncate line-through")}>{text}</span>
         </button>
@@ -128,6 +159,7 @@ export function Draft({ id, path, text: written, title: called, rules, failed = 
   }
   return (
     <section
+      ref={place}
       data-testid="director-draft"
       data-fate={state === "sent" ? "sent" : fate}
       aria-label={`Draft for ${title}`}
@@ -154,7 +186,7 @@ export function Draft({ id, path, text: written, title: called, rules, failed = 
             aria-label={`Open ${title}`}
             disabled={!path || !director}
             onClick={() => { haptic("light"); if (path) director?.openChat(path); }}
-            className="relative min-h-8 min-w-0 truncate rounded-sm outline-none after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-[''] active:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            className="-my-1.5 min-h-11 min-w-0 truncate rounded-sm outline-none active:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           >
             {title}
           </button>
@@ -165,7 +197,7 @@ export function Draft({ id, path, text: written, title: called, rules, failed = 
             data-testid="director-draft-rules"
             aria-label={`Follows ${followed.length} ${followed.length === 1 ? "rule" : "rules"}`}
             onClick={() => openWorkspace("rules")}
-            className="relative flex min-h-8 shrink-0 items-center gap-1 rounded-sm tabular-nums outline-none after:absolute after:-inset-1.5 after:content-[''] active:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            className="relative flex min-h-8 min-w-8 shrink-0 items-center justify-center gap-1 rounded-sm tabular-nums outline-none after:absolute after:-inset-1.5 after:content-[''] active:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           >
             <BookmarkIcon aria-hidden className="size-3.5" strokeWidth={1.75} />
             {followed.length}

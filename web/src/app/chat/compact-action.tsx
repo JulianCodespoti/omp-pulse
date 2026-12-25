@@ -42,7 +42,7 @@ export function useCompactAction(
   const activeCompactPicker = compactPicker?.current() ? compactPicker : null;
   const optionalStyles = useMemo(() => optionalCompactStyles(commands), [commands]);
   const openCompact = useCallback((draft: CompactDraft = { style: "auto" }) => {
-    if (!sessionPath) { showToast("No session open", "error"); return; }
+    if (!sessionPath) { showToast("No chat open", "error"); return; }
     setCompactPicker({ draft, current: captureVisit() });
   }, [sessionPath, captureVisit]);
   const runCompaction = useCallback((choice: CompactionChoice, onAdmit: () => void): boolean => {

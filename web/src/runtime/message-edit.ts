@@ -22,7 +22,7 @@ export class MessageEdit {
     const { message, sessionPath, token } = this;
     const entryId = message.sourceEntryId;
     if (!sessionPath || message.role !== "user" || !entryId?.trim()) {
-      throw new Error("Couldn’t identify this message. Reopen the conversation and try again.");
+      throw new Error("Couldn’t find this message. Reopen the chat and try again.");
     }
     await prepareForReload();
     if (!current()) return;

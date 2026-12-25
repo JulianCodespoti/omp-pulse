@@ -92,7 +92,7 @@ export function DirectorHeader({
         className="relative flex h-16 items-center justify-between gap-2 pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))]"
       >
         <Button
-          aria-label="Open sessions"
+          aria-label="Open chats"
           aria-describedby={needsYouHint}
           data-testid="session-back"
           className={headerButton}

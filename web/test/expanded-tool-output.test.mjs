@@ -55,7 +55,7 @@ async function fixture(t, kind, part, options = {}) {
     region: () => panel().querySelector('[role="region"][aria-label="Output"]'),
     pres: () => [...panel().querySelectorAll('[data-bash-output]')],
     toolbar: () => panel().querySelector('[data-testid="tool-output"]')?.firstElementChild ?? null,
-    showAll: () => [...panel().querySelectorAll('button')].find(b => b.textContent.startsWith('Show all')),
+    showAll: () => [...panel().querySelectorAll('button')].find(b => b.dataset.testid === 'show-all' && b.textContent !== 'Show less'),
     button: label => [...panel().querySelectorAll('button')].find(b => b.getAttribute('aria-label') === label || b.textContent === label),
   };
 }
@@ -71,8 +71,7 @@ const lineCount = f => projected(f).split('\n').length;
 function assertSingleSurface(f) {
   const blocks = f.panel().querySelectorAll('[data-testid="tool-output"]');
   assert.equal(blocks.length, 1, 'one output block');
-  const region = f.region();
-  for (const cls of ['rounded-lg', 'bg-surface-1']) assert.ok(region.classList.contains(cls), `the one surface: ${cls}`);
+  for (const cls of ['rounded-lg', 'bg-card']) assert.ok(blocks[0].classList.contains(cls), `the one surface: ${cls}`);
   assert.equal(blocks[0].querySelectorAll('.border:not(button)').length, 0, 'no nested bordered surface');
   for (const pre of f.pres()) assert.equal([...pre.classList].some(c => c.startsWith('rounded') || c.startsWith('bg-')), false, 'no inner well');
   assert.equal(f.panel().querySelectorAll('h1,h2,h3,h4,h5,h6').length, 0, 'no section headings');
@@ -99,7 +98,7 @@ for (const [kind, makePart] of [['bash', bash], ['file', file]]) {
     const output = Array.from({ length: 550 }, (_, i) => `row ${i}`).join('\n') + '\n';
     const f = await fixture(t, kind, makePart({ output }));
     assert.equal(lineCount(f), 500);
-    assert.equal(f.showAll().textContent, 'Show all (51 more lines)');
+    assert.equal(f.showAll().textContent, '51 more lines');
     await f.act(async () => f.button('Copy output').click());
     assert.deepEqual(f.writes, [output]);
     await f.act(async () => f.showAll().click());
@@ -147,7 +146,7 @@ for (const [kind, makePart] of [['bash', bash], ['file', file]]) {
     const output = 'x'.repeat(65001);
     const f = await fixture(t, kind, makePart({ output }));
     assert.equal(f.panel().querySelector('[data-bash-output] code').textContent.length, 60000);
-    assert.equal(f.showAll().textContent, 'Show all (5,001 more characters)');
+    assert.equal(f.showAll().textContent, 'Show all');
     assert.ok(f.region().classList.contains('overflow-x-auto'));
     await f.act(async () => f.showAll().click());
     assert.equal(projected(f) === output, true, 'the whole token after Show all');
@@ -179,8 +178,8 @@ for (const [kind, makePart] of [['bash', bash], ['file', file]]) {
     assert.match(f.row().textContent, /Interrupted$/);
     await f.open();
     const notes = () => f.panel().textContent;
-    assert.match(notes(), /Stopped before it finished\./);
-    assert.match(notes(), /Output removed from the transcript to save space\./);
+    assert.match(notes(), /Stopped before it finished/);
+    assert.match(notes(), /Output removed to save space/);
     none(f.button('Copy output'));
     none(f.panel().querySelector('[data-testid="stop-command"]'), 'an interrupted command cannot be stopped');
   });

@@ -358,7 +358,7 @@ the screen, so opening and closing the drawer does not restart it. A `workspace`
 view runs only while the workspace drawer is open and the Plugins tab is shown
 or next to the page shown.
 
-A plugin that fails is stopped and shown in Settings as "Stopped on this phone"
+A plugin that fails is stopped and shown in Settings as "Stopped"
 with the reason and a **Restart** button: a script error at load, a render
 taking longer than 2000 ms, an invalid view three times running, or a message
 that is not what `pulse` itself sends. The 2000 ms limit does not count time the

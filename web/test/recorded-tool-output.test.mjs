@@ -70,7 +70,7 @@ test('multi-file edit details render every exact per-file recorded patch and mis
   assert.deepEqual(cards.map(card=>card.firstElementChild.firstElementChild.textContent),multi.perFileResults.slice(0,3).map(file=>file.path));
   for (const file of multi.perFileResults) assert.ok(f.w.document.querySelector(`section[aria-label="${file.path}"]`));
   assert.match(f.w.document.body.textContent,/Moved from src\/original\.ts/);
-  assert.match(f.w.document.body.textContent,/No diff was recorded/);
+  assert.match(f.w.document.body.textContent,/No diff was saved/);
   assert.doesNotMatch(f.w.document.body.textContent,/AGGREGATE|SNAPSHOT|CURRENT CONTENT/);
   const expected=[['Removed: export const one = 1;','Added: export const one = 2;'],["Added: export const two = 2;","Added: export const label = 'two';"],['Removed: export const obsolete = true;']];
   for (let i=0;i<cards.length;i++) {

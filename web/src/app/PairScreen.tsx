@@ -13,7 +13,7 @@ import { AuthError, DaemonApi, ForbiddenError } from "@/runtime/rpc-client";
 import { connectLaptop, getOmpLocal, leaveComputer } from "@/platform/local-mode";
 
 import { useBackLayer } from "./back-layer";
-import { ConnectComputer } from "./ConnectComputer";
+import { ConnectComputer, PairCommand } from "./ConnectComputer";
 import { RunOnSwitcher } from "./RunOnSwitcher";
 import { PairColumn, PairHeader } from "./PairSplash";
 import { defaultDeviceName, isPairingLink, pairingCodeFrom } from "./pairing-link";
@@ -21,17 +21,14 @@ import { canScanQr, QrScanner } from "./QrScanner";
 import { humanizeDaemonError } from "./ui/OwnedBySession";
 import { ErrorNotice } from "./ui/ErrorNotice";
 import { BottomSheet } from "./ui/Sheet";
-import { CopyButton } from "./parts/CopyButton";
-
-const FIELD = "h-12 rounded-md border border-control bg-surface-1 px-4 text-body md:text-body";
 
 // The code behind this credential is already spent, so the only way forward is
 // another hand-off. Saying so keeps the retry from looking like a second
 // pairing attempt the computer would refuse.
 const NATIVE_SYNC_ERROR =
-  "Couldn\u2019t finish pairing. This code is already used; try again without a new code.";
+  "Couldn\u2019t finish pairing. Try again; you don\u2019t need a new code.";
 
-const WRONG_CODE = "That code is wrong or expired. Get a new one on your computer.";
+const WRONG_CODE = "That code is wrong or expired.";
 
 /** The repair variant sits in a Settings page, which already supplies the frame and the title. */
 function RepairColumn({ children, testId }: { children: ReactNode; testId?: string }): JSX.Element {
@@ -153,7 +150,7 @@ export function PairScreen({
       }
       if (preserving) {
         setPreservationFailed(true);
-        setError("Couldn't preserve your saved work. Pairing hasn't changed. Retry when device storage is available.");
+        setError("Couldn\u2019t keep a copy of your saved work, so nothing has changed.");
         return;
       }
       // A refused code is almost always a typo or an expired one: say so and
@@ -181,7 +178,7 @@ export function PairScreen({
   if (mode === "scan") {
     return (
       <QrScanner
-        hint="Point the camera at the QR code from omp-pulse pair."
+        hint="The code from omp-pulse pair"
         onCancel={() => setMode("enter")}
         onScan={(text) => {
           const scanned = pairingCodeFrom(text);
@@ -206,8 +203,8 @@ export function PairScreen({
       <PairColumn testId="pair-screen">
         <header className="flex flex-col gap-6 motion-safe:animate-fade-up">
           <div className="flex items-center justify-between gap-2 -mb-4">
-            <Button variant="ghost" size="icon" aria-label="Back" data-testid="pair-back" className="-ml-3" onClick={() => leaveComputer(native)}>
-              <ArrowLeftIcon className="size-5" />
+            <Button variant="ghost" size="icon" aria-label="Back" data-testid="pair-back" className="bg-card" onClick={() => leaveComputer(native)}>
+              <ArrowLeftIcon className="size-5" strokeWidth={1.75} />
             </Button>
             <RunOnSwitcher />
           </div>
@@ -228,66 +225,56 @@ export function PairScreen({
           // The way back out (and direct switch to other paired machines):
           // an unpaired or failed computer must never be a dead end.
           <div className="flex items-center justify-between gap-2 -mb-4">
-            <Button variant="ghost" size="icon" aria-label="Back" data-testid="pair-back" className="-ml-3" onClick={() => leaveComputer(native)}>
-              <ArrowLeftIcon className="size-5" />
+            <Button variant="ghost" size="icon" aria-label="Back" data-testid="pair-back" className="bg-card" onClick={() => leaveComputer(native)}>
+              <ArrowLeftIcon className="size-5" strokeWidth={1.75} />
             </Button>
             <RunOnSwitcher />
           </div>
         ) : null}
         {repair ? null : <PairHeader />}
-        <div className="flex flex-col gap-2">
-          {repair ? null : <h1 className="text-large-title font-semibold text-balance">Connect to your computer</h1>}
-          <p className="text-body text-muted-foreground">
-            {homeScreenFirst ? (
-              "On an iPhone or iPad, Pulse belongs on your Home Screen."
-            ) : confirmLink && !repair ? (
-              "Check that the code matches the one on your computer before you connect."
-            ) : (
-              <>Run <code className="font-mono text-code text-foreground">omp-pulse pair</code> on your computer, then {mode === "enter" || !scannable ? "enter" : "scan"} the code it shows.{repair ? " Your saved work is kept." : ""}</>
-            )}
-          </p>
-        </div>
+        {repair ? null : (
+          <h1 className="text-large-title font-semibold text-balance">{homeScreenFirst ? "Add Pulse to your Home Screen" : "Connect your computer"}</h1>
+        )}
         {homeScreenFirst ? (
-          <section data-testid="pair-home-screen" className="flex flex-col gap-2 rounded-xl bg-surface-1 p-4">
-            <h2 className="text-body font-medium">Before you connect</h2>
-            <ol className="flex list-decimal flex-col gap-1 pl-5 text-body">
-              <li>Tap Share, then Add to Home Screen.</li>
-              <li>Open Pulse from your Home Screen.</li>
-              <li>Scan the code there.</li>
+          <section data-testid="pair-home-screen" className="flex flex-col gap-2">
+            <ol className="flex list-decimal flex-col gap-2 rounded-xl bg-card py-4 pl-9 pr-4 text-row">
+              <li>Tap Share, then Add to Home Screen</li>
+              <li>Open Pulse there</li>
+              <li>Scan the code</li>
             </ol>
-            <p className="text-meta text-muted-foreground">Notifications only work from the Home Screen, and each code works once.</p>
+            {/* A code works once: spent in this tab, it is gone and alerts still cannot arrive. */}
+            <p className="px-4 text-note text-tertiary">Notifications only work from the Home Screen.</p>
           </section>
-        ) : null}
+        ) : confirmLink && !repair ? (
+          <p className="text-body text-muted-foreground">Does this match the code on your computer?</p>
+        ) : (
+          <PairCommand />
+        )}
       </header>
       {mode === "start" ? (
         <div className={cn("flex flex-col gap-3", !repair && "mt-auto")}>
           {scannable ? (
-            <Button variant="primary" className="w-full" onClick={() => setMode("scan")}>
+            <Button variant="primary" size="lg" className="w-full" onClick={() => setMode("scan")}>
               <QrCodeIcon data-icon="inline-start" />
-              Scan QR code
+              Scan code
             </Button>
           ) : null}
-          <Button variant={scannable ? "secondary" : "primary"} className="w-full" onClick={() => setMode("enter")}>
+          <Button variant={scannable ? "secondary" : "primary"} size="lg" className="w-full" onClick={() => setMode("enter")}>
             <KeyboardIcon data-icon="inline-start" />
             Enter code
           </Button>
-          {repair ? null : (
-            <p className="pt-2 text-center text-meta text-muted-foreground">
-              Have a phone that’s already connected? Use Settings › Computer › Pair another device.
-            </p>
-          )}
         </div>
       ) : (
         <form
-          className="flex flex-col gap-5 motion-safe:animate-fade-in"
+          className="flex flex-col gap-6 motion-safe:animate-fade-in"
           onSubmit={(event) => {
             event.preventDefault();
             void connect(code);
           }}
         >
           <div className="flex flex-col gap-2">
-            <Label htmlFor="pairing-code" className="text-meta font-medium">
-              Pairing code
+            <Label htmlFor="pairing-code" className="px-4 text-ui font-medium text-muted-foreground">
+              Code
             </Label>
             <Input
               id="pairing-code"
@@ -295,7 +282,6 @@ export function PairScreen({
               autoComplete="one-time-code"
               autoCorrect="off"
               spellCheck={false}
-              className={FIELD}
               value={code}
               maxLength={2048}
               disabled={busy || Boolean(unacknowledged)}
@@ -305,24 +291,23 @@ export function PairScreen({
                 setCode(event.target.value);
                 setError(null);
               }}
-              placeholder="Paste the code or link"
+              placeholder="Code or link"
               required
             />
             {error ? (
               <div id="pairing-code-error">
                 <ErrorNotice message={error}
                   onRetry={preservationFailed ? () => void connect(code) : undefined}
-                  action={!unacknowledged && !preservationFailed ? { label: "Pairing help", icon: CircleHelpIcon, onClick: () => setPairingHelp(true) } : undefined} />
+                  action={!unacknowledged && !preservationFailed ? { label: "Help", icon: CircleHelpIcon, onClick: () => setPairingHelp(true) } : undefined} />
               </div>
             ) : null}
           </div>
           <div className="flex flex-col gap-2">
-            <Label htmlFor="device-name" className="text-meta font-medium">
-              Device name
+            <Label htmlFor="device-name" className="px-4 text-ui font-medium text-muted-foreground">
+              This device
             </Label>
             <Input
               id="device-name"
-              className={FIELD}
               value={name}
               maxLength={80}
               disabled={busy || Boolean(unacknowledged)}
@@ -335,6 +320,7 @@ export function PairScreen({
             <Button
               // Connecting this tab spends the code where alerts cannot work.
               variant={homeScreenFirst ? "secondary" : "primary"}
+              size="lg"
               className="w-full"
               type="submit"
               disabled={busy || (!unacknowledged && (!code.trim() || !name.trim()))}
@@ -344,30 +330,23 @@ export function PairScreen({
               ) : unacknowledged ? (
                 <RotateCwIcon data-icon="inline-start" />
               ) : null}
-              {busy ? (unacknowledged ? "Finishing\u2026" : repair ? "Repairing\u2026" : "Connecting\u2026") : unacknowledged ? "Try again" : repair ? "Repair pairing" : homeScreenFirst ? "Connect this tab, without notifications" : "Connect"}
+              {busy ? (unacknowledged ? "Finishing\u2026" : repair ? "Repairing\u2026" : "Connecting\u2026") : unacknowledged ? "Try again" : repair ? "Repair pairing" : homeScreenFirst ? "Connect without notifications" : "Connect"}
             </Button>
             {scannable ? (
-              <Button variant="ghost" className="w-full" disabled={busy || Boolean(unacknowledged)} onClick={() => setMode("scan")}>
+              <Button variant="ghost" size="lg" className="w-full" disabled={busy || Boolean(unacknowledged)} onClick={() => setMode("scan")}>
                 <QrCodeIcon data-icon="inline-start" />
-                Scan QR code instead
+                Scan the code
               </Button>
             ) : null}
           </div>
         </form>
       )}
-      <BottomSheet open={pairingHelp} onOpenChange={setPairingHelp} title="Get a new pairing code">
-        <div className="space-y-3 pb-2 text-meta">
-          <p>Run this on the computer hosting omp-pulse. Codes expire in five minutes and work once.</p>
-          <div className="flex min-w-0 items-center gap-3">
-            <code className="min-w-0 flex-1 select-text break-words font-mono [overflow-wrap:anywhere]">omp-pulse pair</code>
-            <CopyButton text="omp-pulse pair" label="Copy pairing command" className="size-[48px]" />
-          </div>
-          {repair ? null : (
-            <details className="text-muted-foreground">
-              <summary className="min-h-12 cursor-pointer py-3 focus-visible:outline-2 focus-visible:outline-ring">Another way</summary>
-              <p>On a connected device, use Settings → Computer → Pair another device. Copying the command alone does not create a code.</p>
-            </details>
-          )}
+      <BottomSheet open={pairingHelp} onOpenChange={setPairingHelp} title="New code">
+        <div className="space-y-4 pb-2">
+          <PairCommand />
+          <p className="text-note text-tertiary">
+            A code works once, for five minutes.{repair ? "" : " A connected device can make one too: Settings › Computer › Pair another device."}
+          </p>
         </div>
       </BottomSheet>
     </Column>

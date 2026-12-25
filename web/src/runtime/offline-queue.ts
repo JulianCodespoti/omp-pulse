@@ -1448,7 +1448,7 @@ async function dispatchWithinDeadline(
     // Reject before aborting so the deadline, not the abort, is the outcome.
     expire(
       new UncertainDeliveryError(
-        "The daemon did not answer; delivery could not be confirmed.",
+        "Your computer didn’t answer. It may have the message.",
       ),
     );
     controller.abort();

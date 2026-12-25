@@ -61,11 +61,11 @@ const MODELS = [
   { provider: "google", id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", contextWindow: 1_000_000, maxTokens: 65_536, cost: { input: 1.25, output: 10 }, tps: 162, int: 60, input: ["text", "image"], reasoning: false },
 ];
 const COMMANDS = [
-  { name: "compact", description: "Summarise the conversation to free context" },
+  { name: "compact", description: "Summarise the chat to free context" },
   { name: "model", description: "Switch the model" },
-  { name: "usage", description: "Show token usage for this session" },
+  { name: "usage", description: "Show token usage for this chat" },
   { name: "context", description: "Show context window usage" },
-  { name: "rename", description: "Rename this session" },
+  { name: "rename", description: "Rename this chat" },
   { name: "fork", description: "Branch from a previous message" },
   { name: "plan", description: "Enter plan mode" },
   { name: "review", description: "Review the working tree" },
@@ -75,6 +75,8 @@ const DEFAULT_STUBS = [
   { method: "POST", path: "/api/changed-files", body: { ok: true, files: [] } },
   // The real one signs in as whoever runs this, and put their account in the picture.
   { method: "GET", path: "/api/omp/usage", body: { ok: true, plans: [] } },
+  // Read by the new-chat screen, which most recipes pass on their way; the daemon starts an omp child to answer it.
+  { method: "GET", path: "/api/omp/models", body: { ok: true, models: MODELS } },
   { method: "GET", path: "/api/model-usage", body: { ok: true, models: ["anthropic/claude-opus-4-1", "openai/gpt-5"] } },
   { method: "GET", path: "/api/commands", body: { ok: true, commands: COMMANDS } },
   { method: "POST", path: "/api/rpc", rpc: "get_model_picker", status: 400, body: { ok: false, code: "unsupported_rpc", error: "Model picker RPC not stubbed" } },

@@ -45,8 +45,8 @@ export function pickCost(spend: number | undefined, context: number | undefined)
   if (spend === undefined && context === undefined) return { value: NO_COST, scope: "" };
   if (spend === undefined) return { value: fmtCurrency(context!), scope: "Current context only" };
   const total = Math.max(spend, context ?? 0);
-  const since = context !== undefined && context < total - 0.005 ? ` ${fmtCurrency(context)} of it is in the current context.` : "";
-  return { value: fmtCurrency(total), scope: `Whole conversation.${since}` };
+  const since = context !== undefined && context < total - 0.005 ? `${fmtCurrency(context)} in the current context` : "";
+  return { value: fmtCurrency(total), scope: since };
 }
 
 // Reuse formatters without doing Intl setup until a result actually needs it.
@@ -317,7 +317,7 @@ function formatGetState(data: unknown): FormatResult {
     rows.push({ label: "Queued", value: fmtNum(rec.queuedMessageCount) });
   }
   if (typeof rec.sessionId === "string" && rec.sessionId) {
-    rows.push({ label: "Session", value: String(rec.sessionId).slice(0, 12) });
+    rows.push({ label: "Chat", value: String(rec.sessionId).slice(0, 12) });
   }
   if (rows.length) return { rows };
   return genericFallback(data);

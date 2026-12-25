@@ -36,7 +36,7 @@ import {
 } from "../session-format";
 import { BottomSheet, SheetFooter } from "../ui/Sheet";
 import { Notice } from "../ui/Notice";
-import { Row, RowGroup, RowTile } from "../ui/Row";
+import { Row, RowGroup } from "../ui/Row";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
 import { errorRecoveryAction } from "../ui/error-recovery";
 import { CloseOnLaptopDialog } from "../CloseOnLaptopDialog";
@@ -47,7 +47,7 @@ import { deleteSessionWithUndo } from "./delete-session";
 import { ModelPicker } from "./ModelPicker";
 import { SessionStopRequest } from "./stop-request";
 
-const OWNED_RENAME = "Close this session on your computer to rename it.";
+const OWNED_RENAME = "Close this chat on your computer to rename it.";
 
 /** Stop for a working session. `capability` is the session authority's verdict (null = unknown, try). */
 export interface SessionStopAction {
@@ -233,7 +233,7 @@ export function SessionActionsSheet({
     await runMutation("duplicate", async (api, current) => {
       const result = await api.fork(session.path);
       if (result.cancelled) {
-        if (current()) showToast("omp kept this conversation as it was.");
+        if (current()) showToast("omp kept this chat as it was.");
         return null;
       }
       if (current()) onOpenSession(result.sessionPath);
@@ -275,7 +275,7 @@ export function SessionActionsSheet({
       showToast("Stop requested");
       closeSheet();
     } else {
-      setError(outcome === "unavailable" ? "This session can’t be stopped from here." : "Couldn’t stop this session. Try again.");
+      setError(outcome === "unavailable" ? "This chat can’t be stopped from here." : "Couldn’t stop this chat. Try again.");
     }
   }, [session, stop, stopRequest, closeSheet]);
 
@@ -304,7 +304,7 @@ export function SessionActionsSheet({
           }
           onOpenChange(v);
         }}
-        title={renaming ? "Rename session" : title || "Session"}
+        title={renaming ? "Rename chat" : title || "Chat"}
         description={renaming ? undefined : project}
         testId="action-sheet"
         footer={renaming ? (
@@ -316,10 +316,7 @@ export function SessionActionsSheet({
               onClick={() => void handleRenameSave()}
               type="button"
             >
-              {renameSaving ? "Saving…" : "Save"}
-            </Button>
-            <Button variant="ghost" data-testid="rename-back" onClick={cancelRename} type="button">
-              Cancel
+              {renameSaving ? "Saving" : "Save"}
             </Button>
           </SheetFooter>
         ) : undefined}
@@ -338,19 +335,17 @@ export function SessionActionsSheet({
 
         {copyRecovery !== null ? (
           <div className="mb-4 space-y-3" data-testid="copy-recovery">
-            <Notice tone="danger">Couldn’t copy. Select the path below and copy it yourself.</Notice>
-            <label className="block text-meta text-muted-foreground" htmlFor="copy-recovery-value">
-              Session path
-            </label>
+            <Notice tone="danger">Couldn’t copy. Select it and copy it yourself.</Notice>
             <Textarea
               id="copy-recovery-value"
+              aria-label="Path"
               ref={recoveryInput}
               readOnly
               rows={3}
               value={copyRecovery}
-              className="w-full resize-none rounded-lg bg-surface-2 font-mono text-code [overflow-wrap:anywhere]"
+              className="w-full resize-none font-mono text-code [overflow-wrap:anywhere]"
             />
-            <Button type="button" variant="outline" className="w-full"
+            <Button type="button" className="w-full"
               onClick={() => { recoveryInput.current?.focus(); recoveryInput.current?.select(); }}>
               Select text
             </Button>
@@ -359,13 +354,10 @@ export function SessionActionsSheet({
 
         {renaming ? (
           <div className="space-y-2 pb-2">
-            <label htmlFor="rename-session-name" className="block text-meta text-muted-foreground">
-              Name
-            </label>
             <Input
               id="rename-session-name"
+              aria-label="Name"
               autoFocus
-              className="h-11 rounded-lg border border-transparent bg-surface-2 px-4 text-body focus-visible:border-control focus-visible:ring-0 md:text-body dark:bg-surface-2"
               data-testid="rename-input"
               value={renameValue}
               onChange={(e) => setRenameValue(e.target.value)}
@@ -389,15 +381,14 @@ export function SessionActionsSheet({
             ) : null}
           </div>
         ) : (
-          <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-6">
             {/* Same words and relative order as the chat's ⋯ menu and the drawer's row menu; Pin, Duplicate and Stop exist only where a list row is. */}
-            <RowGroup inset="sheet">
+            <RowGroup>
               <Row
                 testId="action-change-model"
                 onClick={() => { clearCopy(); setModelPickerOpen(true); }}
                 disabled={busy}
-                leadingSize="sm-tile"
-                leading={<RowTile><SparklesIcon aria-hidden /></RowTile>}
+                leading={<SparklesIcon aria-hidden />}
                 title="Model & thinking"
                 chevron
               />
@@ -410,43 +401,37 @@ export function SessionActionsSheet({
                   setRenaming(true);
                 }}
                 disabled={busy}
-                leadingSize="sm-tile"
-                leading={<RowTile><PencilIcon aria-hidden /></RowTile>}
+                leading={<PencilIcon aria-hidden />}
                 title="Rename"
               />
               <Row
                 testId="action-pin"
                 onClick={handlePinToggle}
                 disabled={busy}
-                leadingSize="sm-tile"
-                leading={<RowTile>{session && isPinned(session.path) ? <PinOffIcon aria-hidden /> : <PinIcon aria-hidden />}</RowTile>}
+                leading={session && isPinned(session.path) ? <PinOffIcon aria-hidden /> : <PinIcon aria-hidden />}
                 title={session && isPinned(session.path) ? "Unpin" : "Pin"}
               />
               <Row
                 testId="action-watch"
                 onClick={handleWatch}
                 disabled={busy}
-                leadingSize="sm-tile"
-                leading={<RowTile><PictureInPicture2Icon aria-hidden /></RowTile>}
+                leading={<PictureInPicture2Icon aria-hidden />}
                 title={session && watchedChat()?.path === session.path ? "Stop watching" : "Watch"}
-                subtitle="Live in the corner of your other chats"
               />
               <Row
                 testId="action-duplicate"
                 onClick={() => void handleDuplicate()}
                 disabled={busy}
-                leadingSize="sm-tile"
-                leading={<RowTile><CopyPlusIcon aria-hidden /></RowTile>}
-                title={duplicating ? "Duplicating…" : "Duplicate"}
+                leading={<CopyPlusIcon aria-hidden />}
+                title={duplicating ? "Duplicating" : "Duplicate"}
               />
               {session && !isPhoneMode() ? (
                 <Row
                   testId="action-open-on-computer"
                   onClick={() => void handleOpenOnComputer()}
                   disabled={busy}
-                  leadingSize="sm-tile"
-                  leading={<RowTile><MonitorIcon aria-hidden /></RowTile>}
-                  title={openingOnComputer ? "Opening on computer…" : onLaptop ? "Show on computer" : "Open on computer"}
+                  leading={<MonitorIcon aria-hidden />}
+                  title={openingOnComputer ? "Opening" : onLaptop ? "Show on computer" : "Open on computer"}
                 />
               ) : null}
               {onLaptop ? (
@@ -454,18 +439,15 @@ export function SessionActionsSheet({
                   testId="action-close-on-computer"
                   onClick={() => { clearCopy(); setCloseOnComputerOpen(true); }}
                   disabled={busy}
-                  leadingSize="sm-tile"
-                  leading={<RowTile><MonitorOffIcon aria-hidden /></RowTile>}
+                  leading={<MonitorOffIcon aria-hidden />}
                   title="Close on computer"
-                  subtitle="Only when idle. History is kept."
                 />
               ) : null}
               <Row
                 testId="action-copy-path"
                 disabled={busy}
                 onClick={() => void handleCopyPath()}
-                leadingSize="sm-tile"
-                leading={<RowTile><CopyIcon aria-hidden /></RowTile>}
+                leading={<CopyIcon aria-hidden />}
                 title="Copy path"
               />
               {working && stop ? (
@@ -473,26 +455,24 @@ export function SessionActionsSheet({
                   testId="action-stop"
                   onClick={() => void handleStop()}
                   disabled={busy || stop.capability === false}
-                  leadingSize="sm-tile"
-                  leading={<RowTile><SquareIcon aria-hidden /></RowTile>}
-                  title={stopping ? "Stopping…" : "Stop"}
-                  subtitle={stop.capability === false ? "Can’t be stopped from here" : undefined}
+                  leading={<SquareIcon aria-hidden />}
+                  title={stopping ? "Stopping" : "Stop"}
+                  subtitle={stop.capability === false ? "Only on your computer" : undefined}
                 />
               ) : null}
             </RowGroup>
             <PluginMenuItems variant="sheet" views={pluginMenu.views} onAction={pluginMenu.onAction} onClose={closeSheet} />
             {/* Destructive last; the computer may still refuse, and the row then returns. */}
             {session && !onLaptop ? (
-              <RowGroup inset="sheet">
+              <RowGroup>
                 <Row
                   testId="action-delete"
                   onClick={() => { deleteSessionWithUndo({ path: session.path, title: sessionTitle(session) }, onChanged); closeSheet(); }}
                   disabled={busy || working}
                   destructive
-                  leadingSize="sm-tile"
-                  leading={<RowTile className="border-danger/25 bg-danger-tint text-danger"><Trash2Icon aria-hidden /></RowTile>}
+                  leading={<Trash2Icon aria-hidden />}
                   title="Delete"
-                  subtitle={working ? "Available when the reply finishes" : undefined}
+                  subtitle={working ? "After this reply" : undefined}
                 />
               </RowGroup>
             ) : null}

@@ -80,7 +80,7 @@ export class ServerVersion {
     const computerTooOld = protocolVersion === undefined || minClientProtocolVersion === undefined || protocolVersion < CLIENT_PROTOCOL_VERSION;
     if (appTooOld && !isPhoneMode()) {
       this.updateBannerShown = true;
-      showBanner("This app needs an update to keep sending safely.", "warn", {
+      showBanner("This app needs an update", "warn", {
         label: "Update",
         onClick: () => { window.dispatchEvent(new Event("app:update-now")); },
       });
@@ -89,9 +89,9 @@ export class ServerVersion {
     if (appTooOld || computerTooOld) {
       this.updateBannerShown = true;
       showBanner(appTooOld
-        ? "Update the Android app to keep sending safely."
-        : "Update omp-pulse on your computer to keep sending safely.", "warn", {
-        label: "Update guide",
+        ? "Update the Android app"
+        : "Update omp-pulse on your computer", "warn", {
+        label: "How",
         onClick: () => {
           window.open(appTooOld
             ? "https://github.com/JulianCodespoti/omp-pulse/blob/main/docs/user/phone-mode.md#getting-the-app-and-updates"
@@ -102,7 +102,7 @@ export class ServerVersion {
     }
     if (trimmed && trimmed !== LOADED_RELEASE_ID && !this.updateBannerShown) {
       this.updateBannerShown = true;
-      showBanner("A new version is ready.", "info", {
+      showBanner("A new version is ready", "info", {
         // Applies the new build here and now; Settings › About calls the same function.
         label: "Update",
         onClick: () => { window.dispatchEvent(new Event("app:update-now")); },

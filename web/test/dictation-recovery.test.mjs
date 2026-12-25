@@ -47,9 +47,9 @@ test('blocked native microphone opens app settings only after an explicit tap', 
 test('browser microphone denial offers help without pretending permission was granted', async t=>{
   const f=await fixture(t,{status:'denied',message:'Microphone access is blocked.'});
   await f.tap(f.button('Microphone help'));
-  assert.equal(Boolean(f.w.document.querySelector('[data-testid="recovery-help"]')),true);
+  assert.match(f.w.document.body.textContent,/Microphone access/);
   assert.equal(f.calls.record,0);
-  await f.tap(f.button('Try microphone'));
+  await f.tap(f.button('Try again'));
   assert.equal(f.calls.record,1);
   assert.equal(f.calls.retry,0);
 });
@@ -62,10 +62,8 @@ test('missing speech model offers setup and retains transcription until delibera
   assert.equal(f.calls.record,0);
   assert.equal(f.w.document.body.textContent.includes('omp-pulse asr install'),true);
   assert.equal(Boolean(f.w.document.querySelector('button[aria-label="Copy setup command"]')),true);
-  const help=f.w.document.querySelector('[data-testid="recovery-help"]');
-  assert.equal(help.querySelector('details').open,false);
-  assert.equal(help.querySelector('p').textContent.includes('650 MB'),true);
-  await f.tap(f.button('Retry transcription'));
+  assert.equal(f.w.document.body.textContent.includes('650 MB'),true);
+  await f.tap(f.button('Retry with my recording'));
   assert.equal(f.calls.retry,1);
   assert.equal(f.calls.record,0);
 });

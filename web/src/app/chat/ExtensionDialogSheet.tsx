@@ -1,13 +1,12 @@
 "use client";
 
-import { ArrowDownIcon } from "lucide-react";
+import { ArrowDownIcon, FileTextIcon } from "lucide-react";
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { JSX, ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { haptic } from "@/platform/haptic";
 
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
 import { startVisibleInterval } from "../../runtime/visible-interval";
@@ -27,12 +26,12 @@ import { askKeyText } from "../../runtime/ask-content";
 import { AskForm } from "../ask/AskForm";
 import { useAskWalk } from "../ask/use-ask-walk";
 import { SessionResources } from "../parts/SessionResources";
-import { ChoiceMark, OptionPreview, fieldClass, rowClass } from "./choice-parts";
+import { ChoiceMark, OptionPreview, choiceList, rowClass } from "./choice-parts";
 import { useStoreValue } from "../store-hooks";
 import { approvalSource, planPath } from "../../domain/approval-context";
 import { askToolRunning } from "../../domain/ask-running";
 import { displayOptionLabel } from "../../runtime/extension-dialogs";
-import { BottomSheet, ConfirmSheet } from "../ui/Sheet";
+import { BottomSheet, ConfirmSheet, SheetFooter } from "../ui/Sheet";
 import { ErrorNotice } from "../ui/ErrorNotice";
 import { LinkedText } from "../ui/LinkedText";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
@@ -254,7 +253,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath, 
       const failure = code === "answer_retryable" ? null : status === 409 ? "stale"
         : typeof status !== "number" || status >= 500 ? "uncertain" : null;
       if (failure) setHandoffs((all) => ({ ...all, [id]: failure }));
-      setErrors((all) => ({ ...all, [id]: `${failure === "uncertain" ? "Delivery is unknown. Your answer is kept. " : ""}${humanizeDaemonError(e)}` }));
+      setErrors((all) => ({ ...all, [id]: `${failure === "uncertain" ? "It may not have arrived. Your answer is kept. " : ""}${humanizeDaemonError(e)}` }));
     } finally {
       if (owner.current === controller && retained.current.get(id) === ticket) {
         inFlight.current.delete(id);
@@ -263,42 +262,40 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath, 
     }
   };
 
-  // Footers: tonal secondary sized to its label + one filled CTA taking the
-  // rest, so the pair never overflows the edge at 150% text.
+  // Footers: a quiet way out sized to its label, and one filled button taking
+  // the rest, so the pair never overflows the edge at 150% text.
   const footer = (() => {
     const skip = stopsTurn ? (
       // Quiet on purpose: it ends the agent's turn, so it must never sit beside
       // Submit at the same weight. A second, confirming tap follows.
-      <button
-        type="button"
+      <Button
+        variant="ghost"
+        className="text-muted-foreground"
         disabled={busy}
         data-testid="extension-dialog-stop"
         onClick={() => setConfirmStopId(id)}
-        className="pressable h-11 shrink-0 rounded-lg px-3 text-ui font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50"
       >
         Stop turn
-      </button>
+      </Button>
     ) : (
-      <button
-        type="button"
+      <Button
+        variant="secondary"
         disabled={busy}
         data-testid="extension-dialog-skip"
         onClick={() => void send({ cancelled: true })}
-        className="pressable h-11 shrink-0 rounded-lg bg-surface-3 px-5 text-ui font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50"
       >
-        Skip question
-      </button>
+        Skip
+      </Button>
     );
     // `shrink` undoes Button's base shrink-0 so the CTA yields width (and
     // wraps) instead of pushing past the edge.
-    const cta = "pressable h-auto min-h-11 min-w-0 flex-1 shrink whitespace-normal rounded-lg px-4 py-2 text-ui font-semibold leading-tight";
+    const cta = "min-w-0 flex-1 shrink whitespace-normal leading-tight";
     switch (dialog.method) {
       case "confirm":
         return (
           <div className="flex gap-2">
             <Button
               variant="secondary"
-              className="pressable h-11 shrink-0 rounded-lg bg-surface-3 px-5 text-ui font-medium"
               disabled={busy}
               data-testid="extension-dialog-no"
               onClick={() => void send({ confirmed: false })}
@@ -306,6 +303,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath, 
               No
             </Button>
             <Button
+              variant="primary"
               className={cta}
               disabled={busy}
               data-testid="extension-dialog-yes"
@@ -316,13 +314,14 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath, 
           </div>
         );
       case "select":
-        return <div className="flex justify-end">{skip}</div>;
+        return <SheetFooter>{skip}</SheetFooter>;
       case "input":
       case "editor":
         return (
           <div className="flex gap-2">
             {skip}
             <Button
+              variant="primary"
               className={cta}
               disabled={busy}
               data-testid="extension-dialog-send"
@@ -356,7 +355,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath, 
               <Button
                 key={`${step.kind}:${step.question?.id ?? ""}`}
                 variant="secondary"
-                className="pressable h-11 min-w-0 flex-1 shrink justify-between gap-2 rounded-lg bg-surface-3 px-4 text-ui font-semibold"
+                className="min-w-0 flex-1 shrink justify-between"
                 disabled={busy}
                 aria-label={step.kind === "answer" && !isSingle ? `Not answered yet: ${label}` : step.kind === "read" && step.question ? `Go to the question: ${label}` : label}
                 data-testid="extension-dialog-next"
@@ -364,7 +363,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath, 
                 onClick={walk.go}
               >
                 <span className="min-w-0 truncate">{step.kind === "answer" && !isSingle ? <><span className="text-warning">To answer</span> · {label}</> : label}</span>
-                <ArrowDownIcon aria-hidden className={step.kind === "answer" ? "size-4 shrink-0 rotate-180" : "size-4 shrink-0"} />
+                <ArrowDownIcon aria-hidden className={step.kind === "answer" ? "rotate-180" : undefined} />
               </Button>
             )}
           </div>
@@ -375,7 +374,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath, 
 
   // omp then submits the form as the agent sent it, not what was picked here since.
   const timeLeft = secondsLeft === null ? null
-    : `${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, "0")} left to answer${dialog.method === "ask" && questions.some((question) => question.form?.initialSelection?.length) ? ", then the agent goes on with its recommendation" : ""}`;
+    : `${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, "0")} left${dialog.method === "ask" && questions.some((question) => question.form?.initialSelection?.length) ? ", then the agent goes on with its recommendation" : ""}`;
   // Beside the button, where it is read last: what is still open, how long there is, and what comes after this.
   const facts = [
     dialog.method === "ask" && step.kind === "send" && step.blank > 0 && step.blank < questions.length ? `${step.blank} of ${questions.length} left blank` : null,
@@ -399,40 +398,44 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath, 
           <Fragment key={id}>
             {/* Beside the button that failed: the top of a long question is off the screen. */}
             {errors[id] ? <div className="pb-3"><ErrorNotice message={errors[id]} testId="extension-dialog-error" /></div> : null}
-            {facts ? <p className="pb-2 text-meta tabular-nums text-muted-foreground" data-testid="extension-dialog-facts">{facts}</p> : null}
+            {facts ? <p className="pb-2 text-note tabular-nums text-tertiary" data-testid="extension-dialog-facts">{facts}</p> : null}
             {footer}
           </Fragment>
         }
       >
         <SessionResources sessionPath={sessionPath}>
         <div key={id} className="space-y-4 pb-2" data-method={dialog.method}>
-          {capacityBlocked ? <ErrorNotice message="64 questions already have retained answers. Finish one before answering another; none of your drafts were removed." testId="extension-dialog-capacity" /> : null}
-          {!errors[id] && (sendingId === id || handoffs[id] || dialog.delivery) ? <p role="status" className="text-meta text-muted-foreground">{handoffs[id] === "uncertain" || dialog.delivery === "uncertain" ? "Delivery is unknown. Your answer is kept." : sendingId === id || dialog.delivery === "sending" ? "Sending answer…" : "Answer sent."}</p> : null}
+          {capacityBlocked ? <ErrorNotice message="64 answers are already waiting. Finish one first." testId="extension-dialog-capacity" /> : null}
+          {!errors[id] && (sendingId === id || handoffs[id] || dialog.delivery) ? <p role="status" className="text-note text-tertiary">{handoffs[id] === "uncertain" || dialog.delivery === "uncertain" ? "It may not have arrived. Your answer is kept." : sendingId === id || dialog.delivery === "sending" ? "Sending…" : "Sent"}</p> : null}
 
           {dialog.method !== "ask" && lead ? (
             <p className="select-text whitespace-pre-wrap text-body text-foreground break-words [overflow-wrap:anywhere]" data-testid="extension-dialog-lead"><LinkedText text={lead} /></p>
           ) : null}
+          {/* Alone it is text: text-title shouted a sentence that is often two
+              lines. After what leads up to it, it has to stand out. */}
           {dialog.method !== "ask" && dialog.title ? (
-            <p className={`whitespace-pre-wrap text-foreground break-words [overflow-wrap:anywhere] ${lead && title.length <= 110 ? "text-title font-semibold" : "text-body font-medium"}`}>
+            <p className={`whitespace-pre-wrap text-foreground break-words [overflow-wrap:anywhere] ${lead && title.length <= 110 ? "text-title font-semibold" : "text-body"}`}>
               <LinkedText text={title} />
             </p>
           ) : null}
           {sourceId === dialog.id && sourceText ? (
-            <p className="text-meta text-muted-foreground [overflow-wrap:anywhere]" data-testid="extension-dialog-source">{sourceText}</p>
+            <p className="text-note text-tertiary [overflow-wrap:anywhere]" data-testid="extension-dialog-source">{sourceText}</p>
           ) : null}
           {plan ? (
             <Button
               variant="secondary"
-              className="pressable min-h-11 w-full rounded-lg bg-surface-3 text-ui font-medium"
+              size="lg"
+              className="w-full"
               data-testid="extension-dialog-open-plan"
               // The viewer sits beneath this sheet; the question bar brings it back.
               onClick={() => { setHiddenId(id); onOpenPath?.(plan); }}
             >
-              Read the full plan
+              <FileTextIcon aria-hidden />
+              Read the plan
             </Button>
           ) : null}
           {dialog.method === "confirm" && dialog.message ? (
-            <p className="whitespace-pre-wrap text-meta text-muted-foreground break-words [overflow-wrap:anywhere]">
+            <p className="whitespace-pre-wrap text-note text-tertiary break-words [overflow-wrap:anywhere]">
               <LinkedText text={dialog.message} />
             </p>
           ) : null}
@@ -444,8 +447,8 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath, 
             const actions = options.slice(markable);
             return (
               <>
-                {multi ? <p className="text-meta text-muted-foreground" data-testid="extension-dialog-selection-help">Tick each choice that applies, then tap Done selecting.</p> : null}
-                <div className="flex flex-col gap-2" role="group" aria-label={dialog.title || SHEET_TITLE.select}>
+                {multi ? <p className="text-note text-tertiary" data-testid="extension-dialog-selection-help">Any that apply</p> : null}
+                <div className={choiceList} role="group" aria-label={dialog.title || SHEET_TITLE.select}>
                   {options.slice(0, markable).map((option, index) => {
                     const checked = multi ? dialog.checkedIndices?.includes(index) ?? false : chosen?.id === id && chosen.index === index;
                     return (
@@ -468,7 +471,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath, 
                           <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
                             <span className="break-words [overflow-wrap:anywhere]">{displayOptionLabel(option.label)}</span>
                             {option.description ? (
-                              <span className="text-meta text-muted-foreground break-words [overflow-wrap:anywhere]">{option.description}</span>
+                              <span className="text-note text-tertiary break-words [overflow-wrap:anywhere]">{option.description}</span>
                             ) : null}
                           </span>
                         </button>
@@ -484,7 +487,8 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath, 
                         ref={markable + offset === initialIndex ? initialOption : undefined}
                         key={`${id}-action-${offset}`}
                         variant={offset === actions.length - 1 ? "primary" : "secondary"}
-                        className="pressable h-auto min-h-12 w-full whitespace-normal rounded-lg px-4 py-2 text-ui font-semibold leading-tight"
+                        size="lg"
+                        className="h-auto min-h-12 w-full whitespace-normal py-2 leading-tight"
                         disabled={busy}
                         data-testid="extension-dialog-action"
                         onClick={() => void send({ value: option.label })}
@@ -508,13 +512,12 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath, 
                 e.preventDefault();
                 void send({ value: text });
               }}
-              placeholder={dialog.placeholder ?? "Type your answer"}
+              placeholder={dialog.placeholder ?? "Your answer"}
               aria-label={dialog.title || "Your answer"}
               // An extension asking for a credential marks it secret; the
               // phone showed it in plain text while it was typed.
               type={dialog.secret ? "password" : "text"}
               autoComplete={dialog.secret ? "off" : undefined}
-              className={`h-12 ${fieldClass}`}
               enterKeyHint="send"
               data-testid="extension-dialog-input"
             />
@@ -527,7 +530,6 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath, 
               onChange={(e) => { const value = e.currentTarget.value; if (retain()) setTexts((all) => ({ ...all, [id]: value })); }}
               aria-label={dialog.title || "Text"}
               rows={6}
-              className={`min-h-40 resize-none py-3 ${fieldClass}`}
               data-testid="extension-dialog-editor"
             />
           ) : null}
@@ -564,10 +566,10 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath, 
         key={`stop:${id}`}
         open={confirmStopId === id}
         onOpenChange={(next) => { if (!next) setConfirmStopId(null); }}
-        title="Stop the agent's turn?"
-        description="Declining this question ends the turn the agent is working on. To answer later, close this sheet instead."
-        confirmLabel="Stop turn"
-        cancelLabel="Keep question"
+        title="Stop this turn?"
+        description="To answer later, close the question instead."
+        confirmLabel="Stop"
+        cancelLabel="Keep"
         confirmTestId="extension-dialog-stop-confirm"
         busy={busy}
         onConfirm={() => {
@@ -580,9 +582,9 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath, 
           type="button"
           data-testid="extension-dialog-reopen"
           onClick={() => setHiddenId(null)}
-          className="fixed bottom-[calc(var(--composer-height,7rem)+0.75rem)] left-1/2 z-overlay min-h-12 -translate-x-1/2 rounded-full bg-surface-3 px-5 text-ui font-medium tabular-nums text-foreground shadow-[var(--shadow-float)] press-bounce"
+          className="glass-pill fixed bottom-[calc(var(--composer-height,7rem)+0.75rem)] left-1/2 z-overlay min-h-12 -translate-x-1/2 rounded-full px-5 text-ui font-medium text-foreground outline-none press-bounce focus-visible:ring-2 focus-visible:ring-ring"
         >
-          Question waiting, tap to answer
+          Question waiting
         </button>
       ) : null}
     </div>

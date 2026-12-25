@@ -384,7 +384,7 @@ const Workspace = memo(function Workspace({ sessionPath, isDirector, screenRef, 
       push={screenRef}
     >
       <div className="ws-scope group/ws flex min-h-0 flex-1 flex-col">
-      <div className="flex h-14 shrink-0 items-center gap-2 border-b border-hairline pl-4 pr-2">
+      <div className="flex h-14 shrink-0 items-center gap-2 pl-4 pr-2">
         <h2 data-testid="workspace-title" className="min-w-0 flex-1 truncate text-title font-semibold">
           {title}
         </h2>
@@ -398,7 +398,7 @@ const Workspace = memo(function Workspace({ sessionPath, isDirector, screenRef, 
           type="button"
           variant="ghost"
         >
-          <XIcon className="size-5" strokeWidth={1.9} aria-hidden />
+          <XIcon className="size-[22px]" strokeWidth={1.9} aria-hidden />
         </Button>
       </div>
       <NoticeRoom below="calc(env(safe-area-inset-top) + 3.5rem)" />
@@ -519,7 +519,7 @@ function WorkspaceTabs({
       onKeyDown={onKeyDown}
       style={{ "--ws-count": pages.length, "--ws-inset": crowded ? "0.25rem" : "0.5rem" } as CSSProperties}
       // Hidden while a field in the drawer has focus: the keyboard is up.
-      className="relative grid shrink-0 grid-cols-[repeat(var(--ws-count),minmax(0,1fr))] border-t border-border-subtle bg-background/85 px-[var(--ws-inset)] pb-1.5 pt-1.5 backdrop-blur-md group-has-[:is(input,textarea):focus]/ws:hidden"
+      className="relative grid shrink-0 grid-cols-[repeat(var(--ws-count),minmax(0,1fr))] border-t border-hairline bg-background/85 px-[var(--ws-inset)] pb-1.5 pt-1.5 backdrop-blur-md group-has-[:is(input,textarea):focus]/ws:hidden"
     >
       <span
         aria-hidden
@@ -556,7 +556,7 @@ function WorkspaceTabs({
             )}
           >
             <span className="relative grid h-8 w-14 max-w-full place-items-center">
-              <t.Icon aria-hidden className="size-5" strokeWidth={1.9} />
+              <t.Icon aria-hidden className="size-[21px]" strokeWidth={1.9} />
               {badge ? (
                 <span
                   aria-hidden

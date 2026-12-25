@@ -1,10 +1,10 @@
 "use client";
 
-import { ChevronDownIcon, Maximize2Icon, WrapTextIcon } from "lucide-react";
+import { BracesIcon, Maximize2Icon, WrapTextIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 
-import { Button } from "@/components/ui/button";
 import { getAppearance } from "@/platform/appearance";
+import { IconAction } from "@/app/ui/IconAction";
 import { Row, RowGroup } from "@/app/ui/Row";
 import { cn } from "@/lib/utils";
 
@@ -107,35 +107,15 @@ export function DetailToolbar({ children, onExpand, wrap, onWrap, copyText, copy
   className?: string;
 }) {
   return (
-    <div className={cn("flex min-h-9 min-w-0 items-center gap-1.5 text-meta text-muted-foreground", className)}>
+    <div className={cn("flex min-h-9 min-w-0 items-center gap-3 text-meta text-tertiary", className)}>
       <div className="flex min-w-0 flex-1 items-center gap-2">{children}</div>
       {onExpand ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Open full screen"
-          data-testid="open-reader"
-          onClick={onExpand}
-          className="text-muted-foreground"
-        >
-          <Maximize2Icon aria-hidden className="size-3.5" />
-        </Button>
+        <IconAction Icon={Maximize2Icon} label="Open full screen" data-testid="open-reader" onClick={onExpand} />
       ) : null}
       {onWrap ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Wrap lines"
-          aria-pressed={wrap}
-          onClick={onWrap}
-          className={cn("text-muted-foreground", wrap && "bg-surface-3 text-foreground")}
-        >
-          <WrapTextIcon aria-hidden className="size-4" />
-        </Button>
+        <IconAction Icon={WrapTextIcon} label="Wrap lines" tone={wrap ? "accent" : "quiet"} aria-pressed={wrap} onClick={onWrap} />
       ) : null}
-      {copyText ? <CopyButton text={copyText} label={copyLabel} size="icon-sm" className="-mr-1.5 text-muted-foreground" /> : null}
+      {copyText ? <CopyButton text={copyText} label={copyLabel} size="icon-sm" className="-mr-1.5 text-tertiary" /> : null}
     </div>
   );
 }
@@ -187,10 +167,7 @@ export function OutputBlock({
   return (
     <>
       <div
-        className={cn(
-          "flex min-w-0 flex-col overflow-hidden rounded-lg border bg-surface-1",
-          failed ? "border-danger/35" : "border-border-subtle",
-        )}
+        className="flex min-w-0 flex-col overflow-hidden rounded-lg bg-card"
         data-testid="tool-output"
       >
         <DetailToolbar
@@ -199,10 +176,7 @@ export function OutputBlock({
           onWrap={hasContent ? () => setWrap((value) => !value) : undefined}
           copyText={text || command}
           copyLabel={text ? copyLabel : "Copy command"}
-          className={cn(
-            "bg-surface-2/60 px-3 py-1",
-            hasContent && "border-b border-border-subtle",
-          )}
+          className="px-3 pt-1"
         >
           {status}
           {actions ? <span className="ml-auto flex items-center gap-1">{actions}</span> : null}
@@ -216,7 +190,7 @@ export function OutputBlock({
               aria-label="Output"
               tabIndex={0}
               className={cn(
-                "min-w-0 max-w-full rounded-lg bg-surface-1 p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "min-w-0 max-w-full px-3 pb-3 pt-1 outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 !showAll && "max-h-[26rem] overflow-y-auto overscroll-contain",
                 !wrap && "overflow-x-auto [overscroll-behavior-x:contain]",
                 // A line running past the right edge fades out there, so the clip reads as "scroll for more".
@@ -224,7 +198,7 @@ export function OutputBlock({
               )}
             >
               {command ? (
-                <pre className={cn("m-0 font-mono text-code text-foreground", wrap ? "whitespace-pre-wrap break-all" : "min-w-max whitespace-pre", text && "mb-2.5 border-b border-border-subtle pb-2.5")} data-testid="tool-command">
+                <pre className={cn("m-0 font-mono text-code text-foreground", wrap ? "whitespace-pre-wrap break-all" : "min-w-max whitespace-pre", text && "mb-2.5")} data-testid="tool-command">
                   <span aria-hidden className="select-none text-tertiary">$ </span>
                   {command}
                 </pre>
@@ -243,19 +217,20 @@ export function OutputBlock({
             {bottomClipped ? (
               <div
                 aria-hidden
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-surface-1 to-transparent"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-card to-transparent"
               />
             ) : null}
           </div>
         )}
         {needsClamp ? (
-          <div className="border-t border-hairline bg-surface-1 px-2 py-1">
+          <div className="px-2 py-1">
             <button
               type="button"
+              data-testid="show-all"
               className={cn(SHOW_ALL, "mt-0")}
               onClick={() => setShowAll((value) => !value)}
             >
-              {showAll ? "Show less" : `Show all (${hiddenLines > 0 ? `${hiddenLines.toLocaleString()} more ${hiddenLines === 1 ? "line" : "lines"}` : `${(output.text.length - clamped.length).toLocaleString()} more characters`})`}
+              {showAll ? "Show less" : hiddenLines > 0 ? `${hiddenLines.toLocaleString()} more ${hiddenLines === 1 ? "line" : "lines"}` : "Show all"}
             </button>
           </div>
         ) : null}
@@ -278,7 +253,7 @@ export function OutputBlock({
 
 /** A quiet sentence in a detail view: why something is missing or how it ended. */
 export function DetailNote({ children }: { children: ReactNode }) {
-  return <p className="py-1 text-meta text-muted-foreground">{children}</p>;
+  return <p className="py-1 text-meta text-tertiary">{children}</p>;
 }
 
 function argValue(value: unknown): string {
@@ -299,18 +274,18 @@ export function ArgsDetails({ args, omit = [] }: { args: unknown; omit?: readonl
   if (entries.length === 0) return null;
   return (
     <div className="min-w-0" data-testid="tool-args">
-      <RowGroup inset="sheet">
+      <RowGroup>
         <Row
+          leading={<BracesIcon aria-hidden />}
           title="Details"
-          aria-expanded={open}
+          expanded={open}
           onClick={() => setOpen((value) => !value)}
-          trailing={<ChevronDownIcon aria-hidden className={cn("size-4 transition-transform duration-[var(--dur-base)] motion-reduce:transition-none", open && "rotate-180")} />}
         />
         {open ? (
-          <dl className="disclosure flex min-w-0 flex-col gap-3 border-t border-hairline px-4 py-3">
+          <dl className="disclosure flex min-w-0 flex-col gap-3 px-4 pb-3">
             {entries.map(([key, value]) => (
               <div key={key} className="min-w-0">
-                <dt className="text-meta text-muted-foreground">{key}</dt>
+                <dt className="text-meta text-tertiary">{key}</dt>
                 <dd className="m-0 whitespace-pre-wrap break-words font-mono text-code text-foreground [overflow-wrap:anywhere]">{argValue(value)}</dd>
               </div>
             ))}

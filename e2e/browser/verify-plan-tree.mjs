@@ -312,7 +312,7 @@ try {
   const ran = await until(() => journal().some((e) => e.type === "message" && e.message?.role === "toolResult" && e.message?.toolName === "bash"), 120000);
   check("after approval the agent runs the plan with full tools", Boolean(ran));
 
-  // 7. The chip opens Session settings, whose switch turns plan mode off.
+  // 7. The chip opens Chat settings, whose switch turns plan mode off.
   await until(() => rpc(file, "get_state").then((s) => s.data?.isStreaming === false), 120000);
   await typeInComposer("/plan");
   await pickPaletteRow("/plan");
@@ -320,11 +320,11 @@ try {
   const switchState = chipAgain && (await clickTestId("plan-chip"))
     ? await until(() => page.evaluate(() => document.querySelector("[data-testid='plan-mode-switch']")?.getAttribute("aria-checked") ?? null), 10000)
     : null;
-  check("the plan chip opens Session settings with the switch on", switchState === "true", String(switchState));
+  check("the plan chip opens Chat settings with the switch on", switchState === "true", String(switchState));
   await clickTestId("plan-mode-switch");
   const offEntry = await until(() => journal().filter((e) => e.type === "mode_change").at(-1)?.mode === "none", 15000);
   const switchOff = await until(() => page.evaluate(() => document.querySelector("[data-testid='plan-mode-switch']")?.getAttribute("aria-checked") === "false"), 10000);
-  check("the Session settings switch turns plan mode off", Boolean(offEntry) && Boolean(switchOff));
+  check("the Chat settings switch turns plan mode off", Boolean(offEntry) && Boolean(switchOff));
   check("no page errors", pageErrors.length === 0, pageErrors.join(" | "));
 } finally {
   await browser.close();

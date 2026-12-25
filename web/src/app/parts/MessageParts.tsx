@@ -1,11 +1,12 @@
 "use client";
 
 import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ChevronDownIcon, InfoIcon } from "lucide-react";
+import { ChevronDownIcon, InfoIcon, RotateCwIcon } from "lucide-react";
 
 import { prefersReducedMotion, useAppearance } from "@/platform/appearance";
 
 import { MessageResponse, simpleParagraph } from "@/components/ai-elements/message";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { showErrorToast, showToast } from "@/app/Notices";
 import { SEND_KEPT_NOTICE, UNCERTAIN_SEND_TOAST } from "@/app/send-copy";
@@ -98,7 +99,8 @@ function ClampedTextPart({
   const preview = appearance.longReplies === "preview" && collapseReply;
   // A user text over the markdown budget is certainly over eight lines, so it
   // folds (and truncates) on first paint instead of parsing 15k+ unclipped.
-  const needsClamp = userClamp ? overflows || text.length > CLAMP : text.length > (preview ? REPLY_COLLAPSE : CLAMP);
+  // A reply is whole, however long it is, unless previews of older ones are asked for.
+  const needsClamp = userClamp ? overflows || text.length > CLAMP : preview && text.length > REPLY_COLLAPSE;
   // A live reply must never disappear behind a preview, including the newest
   // settled text while tools continue working in its turn. The answers of the
   // newest turn are what is being read, so they are never previewed; only
@@ -172,7 +174,7 @@ function ClampedTextPart({
             isAnimating={!!isStreaming || paced.active}
             readableTables={collapseReply}
             onOpenPath={onOpenPath}
-            progressive={(expanded || finalReply) && text.length > 16000}
+            progressive={!collapsed && text.length > 16000}
             eager={eagerMarkdown}
           >
             {drawn}
@@ -207,6 +209,9 @@ function ClampedTextPart({
   );
 }
 
+/** The first line of a note says what it is about. */
+const noteSummary = (text: string): string => text.trim().split("\n", 1)[0]!.trim();
+
 /**
  * Persisted hook and extension `custom_message` entries (`customType !== undefined`,
  * e.g. `rsm.concurrent-session`) are advisory notes, not assistant prose.
@@ -215,18 +220,19 @@ function ClampedTextPart({
  */
 function CustomMessageNote({
   text,
+  expanded,
+  onToggle,
   onOpenPath,
   keywords,
 }: {
   text: string;
+  expanded: boolean;
+  onToggle: () => void;
   onOpenPath?: (path: string) => void;
   keywords?: readonly MagicKeyword[] | null;
 }) {
-  const [expanded, setExpanded] = useState(false);
-  const trimmed = text.trim();
-  const nl = trimmed.indexOf("\n");
-  const multiline = nl >= 0 || trimmed.length > 160;
-  const summary = nl >= 0 ? trimmed.slice(0, nl).trim() : trimmed;
+  const summary = noteSummary(text);
+  const multiline = summary !== text.trim() || summary.length > 160;
   return (
     <div
       data-testid="custom-message-note"
@@ -238,15 +244,15 @@ function CustomMessageNote({
             type="button"
             aria-expanded={expanded}
             data-testid="custom-message-toggle"
-            onClick={() => setExpanded((open) => !open)}
+            onClick={onToggle}
             className="flex min-h-11 min-w-0 items-center gap-2 rounded-lg text-left outline-none active:bg-surface-1 focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <InfoIcon aria-hidden className="size-4 shrink-0 text-tertiary" />
-            <span className="min-w-0 flex-1 truncate">{summary}</span>
+            <InfoIcon aria-hidden className="size-4 shrink-0 text-tertiary" strokeWidth={1.75} />
+            <span className="min-w-0 truncate">{summary}</span>
             <ChevronDownIcon aria-hidden className={cn("size-3.5 shrink-0 transition-transform duration-[var(--dur-fast)] motion-reduce:transition-none", expanded && "rotate-180")} />
           </button>
           {expanded ? (
-            <div className="mt-2 min-w-0 border-t border-hairline pt-2 text-meta text-muted-foreground">
+            <div className="mt-1 min-w-0 text-meta text-muted-foreground">
               <MagicKeywordProvider text={text} keywords={keywords ?? null}>
                 <MessageResponse onOpenPath={onOpenPath}>{text}</MessageResponse>
               </MagicKeywordProvider>
@@ -255,7 +261,7 @@ function CustomMessageNote({
         </>
       ) : (
         <div className="flex min-w-0 items-start gap-2">
-          <InfoIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-tertiary" />
+          <InfoIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-tertiary" strokeWidth={1.75} />
           <div className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
             <MagicKeywordProvider text={text} keywords={keywords ?? null}>
               <MessageResponse onOpenPath={onOpenPath}>{text}</MessageResponse>
@@ -263,6 +269,49 @@ function CustomMessageNote({
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * The notes of one row: a note by itself, or several that came in one after another behind one line, which says how many
+ * there are and what the newest one says. Which of them are open belongs here, so a note that is being read stays open
+ * when the next one arrives and the row becomes a group.
+ */
+function CustomMessageNotes({ notes, onOpenPath, keywords }: {
+  notes: readonly UiMessage[];
+  onOpenPath?: (path: string) => void;
+  keywords?: readonly MagicKeyword[] | null;
+}) {
+  const [read, setRead] = useState<ReadonlySet<string>>(() => new Set());
+  const [tapped, setTapped] = useState<boolean | null>(null);
+  const open = tapped ?? read.size > 0;
+  const rows = notes.map((note) => {
+    const key = slotOf(note);
+    return (
+      <CustomMessageNote key={key} text={note.text} expanded={read.has(key)} onOpenPath={onOpenPath} keywords={keywords}
+        onToggle={() => setRead((was) => {
+          const now = new Set(was);
+          if (!now.delete(key)) now.add(key);
+          return now;
+        })} />
+    );
+  });
+  if (notes.length === 1) return <>{rows}</>;
+  return (
+    <div data-testid="custom-message-group" className="not-prose my-1 flex min-w-0 max-w-full flex-col text-meta text-muted-foreground">
+      <button
+        type="button"
+        aria-expanded={open}
+        data-testid="custom-message-group-toggle"
+        onClick={() => setTapped(!open)}
+        className="flex min-h-11 min-w-0 items-center gap-2 rounded-lg text-left outline-none active:bg-surface-1 focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <InfoIcon aria-hidden className="size-4 shrink-0 text-tertiary" strokeWidth={1.75} />
+        <span className="min-w-0 truncate">{notes.length} notes{open ? null : ` · ${noteSummary(notes.at(-1)!.text)}`}</span>
+        <ChevronDownIcon aria-hidden className={cn("size-3.5 shrink-0 transition-transform duration-[var(--dur-fast)] motion-reduce:transition-none", open && "rotate-180")} />
+      </button>
+      {open ? <div className="flex min-w-0 flex-col pl-6">{rows}</div> : null}
     </div>
   );
 }
@@ -328,6 +377,7 @@ function MessagePartsContent({
   onRetry,
   retryDisabled,
   hideWork,
+  notes,
 }: {
   message: UiMessage;
   isStreaming?: boolean;
@@ -356,6 +406,8 @@ function MessagePartsContent({
   retryDisabled?: boolean;
   /** Summary mode: thoughts and tool calls are shown by the turn's "Worked for" chip instead. */
   hideWork?: boolean;
+  /** A note's row: this message and those that share the row with it (chat/note-groups.ts). */
+  notes?: readonly UiMessage[];
 }) {
   const transcriptActions = useContext(TranscriptActionsContext);
   const { thinking, messageStyle } = useAppearance();
@@ -549,7 +601,7 @@ function MessagePartsContent({
       <div className={textClass}>
         {message.text ? (
           message.customType !== undefined ? (
-            <CustomMessageNote text={message.text} onOpenPath={onOpenPath} keywords={keywords} />
+            <CustomMessageNotes notes={notes ?? [message]} onOpenPath={onOpenPath} keywords={keywords} />
           ) : (
             <BubbleWrap bubbles={bubbles} message={message}>
               <ClampedTextPart
@@ -610,8 +662,10 @@ function MessagePartsContent({
           // only while this text is the streaming tail. Once a tool or other
           // part follows, the text is finished and must show in full.
           const animating = !!isStreaming && idx === message.parts.length - 1;
+          // A note is one line however many pieces of text it was sent in.
+          if (message.customType !== undefined && message.parts.findIndex(({ kind }) => kind === "text") !== idx) return null;
           return message.customType !== undefined ? (
-            <CustomMessageNote key={"text-" + idx} text={part.text} onOpenPath={onOpenPath} keywords={keywords} />
+            <CustomMessageNotes key="notes" notes={notes ?? [message]} onOpenPath={onOpenPath} keywords={keywords} />
           ) : (
             <BubbleWrap key={"text-" + idx} bubbles={bubbles} message={message}>
               <ClampedTextPart
@@ -694,13 +748,13 @@ function BubbleWrap({ bubbles, message, children }: { bubbles: boolean; message:
 
 /** Redesign copy for the two labels people hit most; the rest read as classified. */
 function turnErrorTitle(view: TurnErrorView): string {
-  if (view.label === "Provider error") return "Couldn't get a reply";
-  if (view.label === "Context limit") return "Context window full";
+  if (view.label === "Provider error") return "Couldn’t get a reply";
+  if (view.label === "Context limit") return "Out of context";
   return view.label;
 }
 
-const NOTICE_BUTTON =
-  "min-h-11 min-w-11 rounded-sm font-medium outline-none active:opacity-85 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
+const DETAILS_BUTTON =
+  "inline-flex min-h-11 min-w-11 items-center gap-1 rounded-sm text-left text-meta font-medium text-muted-foreground outline-none active:opacity-85 focus-visible:ring-2 focus-visible:ring-ring";
 
 /**
  * A failed turn: the provider's own sentence as the summary, its raw text one
@@ -720,26 +774,29 @@ export function TurnError({ view, raw, onRetry, retryDisabled }: { view: TurnErr
   const expandable = raw.length > 0 && raw !== summary && (view.tone === "danger" || view.summary !== undefined || view.hint !== undefined);
   const danger = view.tone === "danger";
   return (
-    <Notice tone={danger ? "danger" : "info"} title={cause === "model" ? "Model needed" : cause === "provider-auth" ? "Provider sign-in required" : turnErrorTitle(view)} className="not-prose mt-3" testId="turn-error">
+    <Notice tone={danger ? "danger" : "info"} title={cause === "model" ? "Model needed" : cause === "provider-auth" ? "Sign in to the provider" : turnErrorTitle(view)} className="not-prose mt-3" testId="turn-error">
       {summary ? <span className="block text-meta">{summary}</span> : null}
       {view.hint ? <span className="block text-meta text-muted-foreground">{view.hint}</span> : null}
       {open ? (
         <span className="disclosure mt-2 block whitespace-pre-wrap break-words font-mono text-code text-muted-foreground [overflow-wrap:anywhere]" data-testid="turn-error-raw">{raw}</span>
       ) : null}
       {recovery || onRetry || expandable || view.switchModel ? (
-        <span className="flex flex-wrap items-center gap-x-4">
+        <span className="flex flex-wrap items-center gap-x-3">
           {recovery ? (
-            <button type="button" onClick={recovery.onClick} className={cn(NOTICE_BUTTON, "text-primary-text")}>
+            <Button type="button" size="sm" className="my-1.5" onClick={recovery.onClick}>
+              {recovery.icon ? <recovery.icon aria-hidden strokeWidth={1.75} /> : null}
               {recovery.label}
-            </button>
+            </Button>
           ) : onRetry ? (
-            <button type="button" data-testid="retry-turn" disabled={retryDisabled} onClick={onRetry} className={cn(NOTICE_BUTTON, danger ? "text-danger" : "text-primary-text")}>
+            <Button type="button" size="sm" className="my-1.5" data-testid="retry-turn" disabled={retryDisabled} onClick={onRetry}>
+              <RotateCwIcon aria-hidden strokeWidth={1.75} />
               Retry
-            </button>
+            </Button>
           ) : null}
           {expandable ? (
-            <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)} className={cn(NOTICE_BUTTON, "text-muted-foreground")}>
+            <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)} className={DETAILS_BUTTON}>
               {open ? "Hide details" : "Details"}
+              <ChevronDownIcon aria-hidden className={cn("size-3.5 shrink-0 transition-transform duration-[var(--dur-fast)] motion-reduce:transition-none", open && "rotate-180")} />
             </button>
           ) : null}
           {view.switchModel ? <SwitchModelButton /> : null}

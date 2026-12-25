@@ -27,6 +27,7 @@ const server = { name: 'calendar', enabled: true, status: 'Connected', transport
 const otherServer = { name: 'files', enabled: false, status: 'Disconnected', transport: 'stdio', toolCount: 0, error: 'Connection closed' };
 const json = (body, status = 200) => Response.json(body, { status });
 const jobs = (list) => json({ ok: true, jobs: list });
+const noLogs = () => json({ ok: true, lines: [] });
 const servers = (...list) => json({ ok: true, servers: list });
 const output = (text) => json({ ok: true, output: text });
 const refusal = () => json({ ok: false, code: 'session_owned_by_terminal', error: 'Opaque desktop lock details' });
@@ -62,6 +63,8 @@ async function fixture(t, panel, reply) {
   return {
     w, calls, copies, intervals, mount, run, button,
     text: () => w.document.getElementById('root').textContent,
+    /** Opens the first job's row, where its actions and its log are. */
+    open: () => run(() => w.document.querySelector('[aria-label="Jobs and services"] [data-slot="row"]').click()),
     click: (name) => run(() => { const control = button(name); assert.ok(control, `button ${name} exists`); control.click(); }),
     show: (visible) => run(() => { visibilityState = visible ? 'visible' : 'hidden'; w.document.dispatchEvent(new w.Event('visibilitychange')); }),
     tick: () => run(() => { for (const { fn } of intervals.values()) fn(); }),
@@ -110,7 +113,7 @@ test('job polling is bounded, skips overlapping reads, and stops when hidden or 
 test('jobs distinguish empty and unavailable lists', async (t) => {
   let read = 0;
   const f = await fixture(t, 'jobs', () => ++read === 1 ? jobs([]) : json({ ok: false, error: 'omp ps is not available on this host' }, 503));
-  assert.match(f.text(), /No background jobs or services/);
+  assert.match(f.text(), /Nothing running/);
   await f.tick();
   assert.match(f.text(), /Jobs and services unavailable/);
   assert.match(f.text(), /omp ps is not available on this host/);
@@ -120,7 +123,7 @@ test('job logs request a bounded tail and refresh and copy exactly what is shown
   let logsRead = 0;
   const f = await fixture(t, 'jobs', (call) => call.path === '/api/omp/jobs/logs'
     ? json({ ok: true, lines: [` tail ${++logsRead}`, '', 'done'] }) : jobs([unit]));
-  await f.click('Logs');
+  await f.open();
   assert.deepEqual(f.calls.at(-1).query, { id: unit.id, cwd, lines: '200' });
   assert.equal(f.w.document.querySelector('pre').textContent, ' tail 1\n\ndone');
   assert.doesNotMatch(f.text(), /tail 2/);
@@ -141,15 +144,16 @@ test('job logs request a bounded tail and refresh and copy exactly what is shown
 test('Kill needs confirmation; actions show progress, then retain omp errors or refresh the list', async (t) => {
   let complete;
   const pending = new Promise((done) => { complete = done; });
-  const f = await fixture(t, 'jobs', (call) => call.method !== 'POST' ? jobs([unit]) : call.body.action === 'kill' ? pending : json({ ok: true }));
+  const f = await fixture(t, 'jobs', (call) => call.path.endsWith('/logs') ? noLogs() : call.method !== 'POST' ? jobs([unit]) : call.body.action === 'kill' ? pending : json({ ok: true }));
   const posts = () => f.calls.filter((call) => call.method === 'POST');
+  await f.open();
   await f.click('Kill');
   assert.match(f.text(), /Kill App preview\?/);
   assert.equal(posts().length, 0);
   await f.click('Cancel');
   assert.equal(posts().length, 0);
   await f.click('Kill');
-  await f.click('Kill job');
+  await f.click('Kill App preview');
   assert.deepEqual(posts()[0].body, { id: unit.id, action: 'kill', cwd });
   assert.match(f.text(), /Killing App preview/);
   assert.equal(f.button('Stop').disabled, true);
@@ -167,12 +171,13 @@ test('Kill needs confirmation; actions show progress, then retain omp errors or 
 
 test('a newly started instance needs its own kill confirmation', async (t) => {
   let startedAt = unit.startedAt;
-  const f = await fixture(t, 'jobs', () => jobs([{ ...unit, startedAt }]));
+  const f = await fixture(t, 'jobs', (call) => call.path.endsWith('/logs') ? noLogs() : jobs([{ ...unit, startedAt }]));
+  await f.open();
   await f.click('Kill');
-  assert.ok(f.button('Kill job'));
+  assert.ok(f.button('Kill App preview'));
   startedAt += 200_000;
   await f.tick();
-  assert.equal(f.button('Kill job'), undefined);
+  assert.equal(f.button('Kill App preview'), undefined);
   assert.equal(f.calls.some((call) => call.method === 'POST'), false);
 });
 
@@ -186,15 +191,15 @@ test('MCP rows show status, transport, counts and errors; actions display the co
   });
   assert.equal(f.calls[0].path, '/api/omp/mcp');
   assert.equal(f.calls[0].query.sessionPath, sessionPath);
-  assert.match(f.text(), /calendar.*Enabled.*Connected.*http.*1 tool/is);
-  assert.match(f.text(), /files.*Disabled.*Disconnected.*stdio.*0 tools.*Connection closed/is);
+  assert.match(f.text(), /calendar.*Connected.*http.*1 tool/is);
+  assert.match(f.text(), /files.*Disconnected.*stdio.*0 tools.*Connection closed/is);
   const calendar = () => f.w.document.querySelector('[aria-label="calendar actions"]');
   const action = (name) => f.run(() => {
-    const button = [...calendar().querySelectorAll('button')].find((b) => b.textContent.trim() === name);
+    const button = [...calendar().querySelectorAll('button, [role="switch"]')].find((b) => b.getAttribute('aria-label') === name);
     assert.ok(button, `calendar action ${name} exists`);
     button.click();
   });
-  for (const [label, wire] of [['Test', 'test'], ['Reconnect', 'reauth'], ['Disable', 'disable'], ['Enable', 'enable'], ['Reload', 'reload']]) {
+  for (const [label, wire] of [['Test calendar', 'test'], ['Reconnect calendar', 'reauth'], ['calendar', 'disable'], ['calendar', 'enable'], ['Reload', 'reload']]) {
     if (wire === 'reload') await f.click(label);
     else await action(label);
     const post = f.calls.filter((call) => call.method === 'POST').at(-1);
@@ -205,16 +210,15 @@ test('MCP rows show status, transport, counts and errors; actions display the co
 
 test('a typed MCP desktop refusal explains where to act instead of showing a misleading empty list', async (t) => {
   const f = await fixture(t, 'mcp', refusal);
-  assert.match(f.text(), /chat is open in a terminal on your computer/i);
-  assert.match(f.text(), /manage MCP servers there/i);
+  assert.match(f.text(), /Change these on your computer/);
   assert.doesNotMatch(f.text(), /Opaque desktop lock details|No MCP servers/);
   assert.equal(f.button('Reload'), undefined);
 });
 
 test('MCP stops offering changes after the terminal takes over', async (t) => {
   const f = await fixture(t, 'mcp', (call) => call.method === 'POST' ? refusal() : servers(server));
-  await f.click('Test');
-  assert.match(f.text(), /chat is open in a terminal on your computer/i);
-  assert.equal(f.button('Test'), undefined);
+  await f.click('Test calendar');
+  assert.match(f.text(), /Change these on your computer/);
+  assert.equal(f.button('Test calendar'), undefined);
   assert.equal(f.button('Reload'), undefined);
 });

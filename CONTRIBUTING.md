@@ -66,6 +66,7 @@ a round trip.
 ```sh
 scripts/ci.sh --quick      # while you work, about 25 s: the tests that say the most about your edit
 scripts/ci.sh --changed    # before a commit: every check that it can reach, browser suites included
+scripts/ci.sh --hosted     # push the branch as a draft pull request and wait for its checks on GitHub
 scripts/ci.sh              # default tier
 scripts/ci.sh --group web  # only the non-cargo steps (or --group rust: only the cargo ones)
 scripts/ci.sh --group browser   # every browser suite; needs omp and Chromium, no model account

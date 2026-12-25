@@ -72,7 +72,7 @@ export function useLaptopHandoff({ controller, store, sessionPath, summary, owne
     open={closeOnLaptopOpen}
     onOpenChange={setCloseOnLaptopOpen}
     sessionPath={sessionPath}
-    title={summary ? sessionTitle(summary) : "Conversation"}
+    title={summary ? sessionTitle(summary) : "Chat"}
     project={summary ? projectLabel(summary) : null}
     onClosed={() => {
       setClosedOnLaptop(sessionPath);

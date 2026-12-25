@@ -5,6 +5,7 @@ import { cn } from "@/lib/utils";
 import { askChoiceLead } from "../../runtime/ask-content";
 import type { ExtensionAskQuestion, ExtensionDialogOption } from "../../runtime/extension-dialogs";
 import { ChoiceMark, OptionPreview } from "../chat/choice-parts";
+import { Chip } from "../ui/Chip";
 import { SearchField } from "../ui/SearchField";
 import { AskContent } from "./AskContent";
 import { AskText } from "./AskText";
@@ -33,7 +34,7 @@ function Choice({ question, option, index, isPicked, isBusy, onPick }: {
   const links = linksOf(option);
   const more = !!option.description || !!option.blocks?.length || links.length > 0;
   return (
-    <div className={cn("rounded-xl bg-surface-2 transition-colors motion-reduce:transition-none", isPicked && "bg-surface-3 ring-1 ring-primary/60", option.disabled && "opacity-60")}>
+    <div className={cn("rounded-xl bg-card transition-colors motion-reduce:transition-none", isPicked && "bg-foreground/20", option.disabled && "opacity-60")}>
       <button
         type="button"
         role={question.multi ? "checkbox" : "radio"}
@@ -42,21 +43,21 @@ function Choice({ question, option, index, isPicked, isBusy, onPick }: {
         data-testid="extension-dialog-ask-option"
         onClick={() => onPick(option.label)}
         className={cn(
-          "pressable flex w-full items-center gap-3 rounded-xl px-4 text-left text-body leading-snug text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring",
-          more ? "min-h-11 pb-1 pt-3" : "min-h-14 py-3",
+          "pressable flex w-full items-center gap-3.5 rounded-xl px-4 text-left text-row text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          more ? "min-h-11 pb-1 pt-3" : "min-h-[52px] py-3",
         )}
       >
         <ChoiceMark multi={question.multi} checked={isPicked} />
         <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
           <span className="break-words [overflow-wrap:anywhere]"><ChoiceLabel option={option} /></span>
-          {index === question.recommended ? <span className="text-meta font-medium text-foreground">Recommended</span> : null}
-          {option.disabled ? <span className="text-meta text-muted-foreground">Not available</span> : null}
+          {index === question.recommended ? <Chip>Recommended</Chip> : null}
+          {option.disabled ? <span className="text-note text-tertiary">Not available</span> : null}
         </span>
       </button>
       {more ? (
         // The rest of a choice belongs to it: a tap on it picks it, unless it is on a link or a picture.
         <div
-          className="space-y-2 pb-3 pl-13 pr-4 text-ui text-muted-foreground"
+          className="space-y-2 pb-3 pl-[50px] pr-4 text-ui text-muted-foreground"
           onClick={(event) => {
             if (!isBusy && !option.disabled && !(event.target as Element).closest("a,button,summary,details,pre")) onPick(option.label);
           }}
@@ -87,7 +88,7 @@ function Verdict({ question, picked, isBusy, onPick }: { question: ExtensionAskQ
             disabled={isBusy}
             data-testid="extension-dialog-ask-option"
             onClick={() => onPick(option.label)}
-            className="pressable min-h-12 rounded-xl bg-surface-2 px-3 py-2 text-body font-medium text-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring aria-checked:bg-primary aria-checked:text-primary-foreground motion-reduce:transition-none"
+            className="pressable min-h-12 rounded-full bg-card px-4 py-2 text-row text-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring aria-checked:bg-primary aria-checked:text-primary-foreground motion-reduce:transition-none"
           >
             {option.label}
           </button>
@@ -107,7 +108,7 @@ function Rows({ question, picked, isBusy, onPick, wanted = "" }: ChoicesProps & 
     <>
       {shown.map(({ option, index }, at) => (
         <div key={index} className="contents">
-          {option.group && option.group !== shown[at - 1]?.option.group ? <p className="pt-1 text-meta font-medium text-muted-foreground">{option.group}</p> : null}
+          {option.group && option.group !== shown[at - 1]?.option.group ? <p className="pt-1 text-ui font-medium text-muted-foreground">{option.group}</p> : null}
           <AskContent blocks={option.before} className={index ? "pt-1" : undefined} />
           <Choice question={question} option={option} index={index} isPicked={picked.includes(option.label)} isBusy={isBusy} onPick={onPick} />
         </div>
@@ -125,8 +126,8 @@ function LongList(props: ChoicesProps): JSX.Element {
   const [wanted, setWanted] = useState("");
   return (
     <>
-      <p className="text-ui text-muted-foreground" data-testid="ask-list-picked">
-        {props.picked.length ? <>Picked: <span className="font-medium text-foreground">{props.picked.join(", ")}</span> · </> : null}
+      <p className="text-note text-tertiary" data-testid="ask-list-picked">
+        {props.picked.length ? <>Picked: <span className="text-foreground">{props.picked.join(", ")}</span> · </> : null}
         {props.question.options.length} to choose from
       </p>
       <SearchField value={wanted} onChange={setWanted} placeholder="Search the list" testId="ask-list-search" />

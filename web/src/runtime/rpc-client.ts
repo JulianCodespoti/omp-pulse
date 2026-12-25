@@ -152,7 +152,7 @@ function costThreshold(value: unknown): value is number | null {
 }
 
 function parseConversationControls(value: unknown): ConversationControls {
-  if (!isJsonObject(value)) throw new Error("The agent did not report conversation controls.");
+  if (!isJsonObject(value)) throw new Error("The agent did not report its chat settings.");
   const { cost, advisor, prewalk, cacheWarming } = value;
   const controls: ConversationControls = {};
   if (cost !== undefined) {
@@ -194,7 +194,7 @@ function parseCompactionCompletion(value: unknown): CompactionCompletion | undef
 }
 
 export function parseCompactionControls(state: unknown): CompactionControls {
-  if (!isJsonObject(state) || state.source === "file") throw new Error("Compaction isn’t available for this conversation.");
+  if (!isJsonObject(state) || state.source === "file") throw new Error("Compaction isn’t available for this chat.");
   const desktop = state.isDesktop === true || state.settingsReadOnly === true;
   const model = state.model;
   const input = isJsonObject(model) ? model.input : undefined;

@@ -167,8 +167,8 @@ export function ModelView({ mesh, name }: { mesh: Mesh; name: string }) {
   return (
     <figure className="space-y-2" data-testid="file-model">
       <canvas ref={canvasRef} role="img" aria-label={`3D model ${name}`} data-swipe-ignore
-        className="block h-[min(58dvh,28rem)] w-full touch-none rounded-lg border border-hairline bg-surface-2" />
-      <figcaption className="text-meta text-muted-foreground tabular-nums">
+        className="block h-[min(58dvh,28rem)] w-full touch-none rounded-xl bg-card" />
+      <figcaption className="px-4 text-note text-tertiary tabular-nums">
         {/* STL stores bare numbers; every slicer reads them as millimetres. */}
         {size.join(" × ")} mm · {mesh.triangles.toLocaleString("en-GB")} triangles. Drag to turn, pinch to zoom.
       </figcaption>

@@ -122,7 +122,7 @@ function goalRoute(args: string, commands: readonly CatalogueCommand[] | undefin
     // The `goal` RPC has no budget op; only omp's own text command changes one.
     return findCatalogueCommand(commands, "goal")?.subcommands?.some((entry) => entry.name === "budget")
       ? { kind: "command", name: "goal" }
-      : { kind: "invalid-goal", message: "This omp version can’t change a goal’s limit. Drop the goal and set a new one." };
+      : { kind: "invalid-goal", message: "This omp can’t change a goal’s limit. Drop the goal and set a new one." };
   }
   return { kind: "goal", objective: args };
 }
@@ -172,8 +172,8 @@ export function leadsWithCommand(text: string): boolean {
 
 /** Flag a risky draft before the separate Send or Run action. */
 export function voiceReviewReason(text: string, quality: TranscriptQuality): string | null {
-  if (quality !== "final") return "The transcript may be incomplete. Check it before sending.";
-  if (leadsWithCommand(text)) return "This looks like a command. Check it before continuing.";
+  if (quality !== "final") return "Some words may be missing. Check before you send.";
+  if (leadsWithCommand(text)) return "This looks like a command. Check before you send.";
   return null;
 }
 
@@ -192,10 +192,10 @@ export function routeComposerText(
 ): ComposerRoute {
   // Never turn a request for private advice into a message with attachments.
   if (hasImages && slashCommandName(text) === "next") {
-    return { kind: "invalid-side-question", message: "Remove photos before asking /next. Nothing was sent." };
+    return { kind: "invalid-side-question", message: "Remove the photos to ask /next" };
   }
   if (hasImages && slashCommandName(text) === "live") {
-    return { kind: "invalid-call", message: "Remove photos before starting a call. Nothing was sent." };
+    return { kind: "invalid-call", message: "Remove the photos to start a call" };
   }
   if (hasImages || hasAgentReference) return { kind: "prompt" };
   const trimmed = text.trim();
@@ -212,7 +212,7 @@ export function routeComposerText(
   if (name === "btw") return { kind: "side-question", question: args };
   if (name === "next") return { kind: "side-question", question: args ? `/next ${args}` : "/next" };
   if (name === "live") {
-    return args ? { kind: "invalid-call", message: "/live starts a call and takes no message. Send /live by itself." } : { kind: "call" };
+    return args ? { kind: "invalid-call", message: "Send /live by itself to start a call" } : { kind: "call" };
   }
   if (name === "goal") return goalRoute(args, commands);
   // The standalone handoff command prints asynchronously, rather than using
@@ -229,7 +229,7 @@ export function routeComposerText(
   if (command?.source === "builtin") return { kind: "command", name: bare(command.name) };
   // A skill, template or extension may use the same name; the catalogue knows.
   if (!command && TERMINAL_ONLY.test(name)) {
-    return { kind: "terminal-only", message: `/${name} only works in omp’s terminal. To send this as a message, start it with another word.` };
+    return { kind: "terminal-only", message: `/${name} only works in omp’s terminal` };
   }
   return { kind: "prompt" };
 }
@@ -244,22 +244,22 @@ export function composerAction(
   if (route.kind === "shell") {
     return {
       label: "Run",
-      description: `${route.excludeFromContext ? "Output stays out of model context." : "Output enters model context."} OMP configured user shell · piped output (no terminal PTY).`,
+      description: route.excludeFromContext ? "omp won’t see the output" : "omp sees the output",
     };
   }
   if (route.kind === "invalid-side-question") return { label: "Ask", description: route.message };
   if (route.kind === "side-question") {
-    return { label: "Ask", description: "The answer stays out of this conversation." };
+    return { label: "Ask", description: "Stays out of the chat" };
   }
-  if (route.kind === "compact-picker") return { label: "Run", description: "Choose how to compact this conversation." };
+  if (route.kind === "compact-picker") return { label: "Run", description: null };
   if (route.kind === "compact") return { label: "Run", description: null };
   if (route.kind === "invalid-compaction" || route.kind === "invalid-goal" || route.kind === "invalid-call" || route.kind === "terminal-only") return { label: "Run", description: route.message };
-  if (route.kind === "call") return { label: "Run", description: "Start a voice call with omp." };
+  if (route.kind === "call") return { label: "Run", description: null };
   const shellText = routeComposerText(text, commands).kind === "shell";
   return {
     label: "Send",
     description: shellText
-      ? `Send as a prompt with ${hasImages && hasAgentReference ? "photos and agent references" : hasImages ? "photos" : "agent references"}. Nothing runs directly.`
+      ? `With ${hasImages ? "a photo" : "a reference"} this is sent as a message, not run`
       : null,
   };
 }

@@ -26,7 +26,7 @@ const code = await bundleDomFixture(`
  // What the app shows above the chat to someone who has left its end.
  function Hint(){return h('div',{'data-h':useTranscriptViewport().following?0:230})}
  function Chat({first}){const [state,set]=useState(first);change=set;
-  return h(TranscriptViewportRoot,{streaming:state.streaming},h(TranscriptViewportContent,{scrollClassName:state.curtain?'chat-scroll curtain':'chat-scroll'},
+  return h(TranscriptViewportRoot,{streaming:state.streaming,working:!!state.working},h(TranscriptViewportContent,{scrollClassName:state.curtain?'chat-scroll curtain':'chat-scroll'},
    state.hint?h(Hint,{key:'hint'}):null,
    state.rows.map(row=>[state.date===row.id?h('div',{key:'date','data-h':40}):null,h('div',{key:row.key??row.id},h(Row,{row}))]),
    state.working?h('div',{key:'working','data-h':30}):null,h(Probe)))}
@@ -128,6 +128,16 @@ test('what was at the end going away brings the end to the view at once', async 
   await f.layout.frame();
   assert.equal(f.layout.top, 1000);
   assert.equal(f.viewport().isFollowing(), true, 'a shorter chat is not the reader leaving');
+});
+
+test('a thought that folds while the agent works leaves the text where it is, also as the app comes back', async t => {
+  const f = await open(t, { working: true, streaming: true });
+  const folds = async () => { const before = f.at('e9.0'); f.grow('e9.1', -40); await f.layout.frame(); assert.equal(f.at('e9.0'), before); };
+  await folds();
+  f.grow('e9.1', 40);
+  for (let i = 0; i < 40; i++) await f.layout.frame();
+  await f.act(async () => f.w.document.dispatchEvent(new f.w.Event('visibilitychange')));
+  await folds();
 });
 
 test('scrolling up frees the view; the reader coming back within 24 px follows again, and is not moved for it', async t => {

@@ -1,5 +1,7 @@
-import { useMemo, useState, type JSX } from "react";
+import { ListTreeIcon, SquareIcon } from "lucide-react";
+import { Fragment, useMemo, useState, type JSX } from "react";
 import { Button } from "@/components/ui/button";
+import { Chip } from "@/app/ui/Chip";
 import { SearchField } from "@/app/ui/SearchField";
 
 import { Row, RowGroup } from "@/app/ui/Row";
@@ -7,13 +9,13 @@ import { humanizeAgentName } from "@/domain/agents-from-transcript";
 import type { DesktopAgent } from "@/domain/desktop-agents";
 
 import {
+  AGENT_ROW,
   AGENT_STATE_LABEL,
   AgentTile,
   AgentTitle,
   AgentTrailing,
   agentDisplayName,
   agentRing,
-  agentRowClass,
   desktopAgentState,
   runningAgentsFirst,
 } from "./agent-status";
@@ -117,9 +119,8 @@ function rosterRows(agents: readonly DesktopAgent[], grouped: boolean) {
 
 /**
  * The computer's roster; each row opens that agent's conversation. Running
- * agents lead in framed, live-timed cards inside one stable RowGroup so a
- * running->idle transition updates the row in place without remounting DOM or
- * dropping focus.
+ * agents lead, in the one RowGroup, so an agent that goes idle updates its row
+ * in place without remounting DOM or dropping focus.
  */
 export function DesktopAgentList({
   agents,
@@ -142,12 +143,12 @@ export function DesktopAgentList({
   }) : rows;
   return (
     <>
-      {(agents.length > 1 || search) && <div className="mb-2 flex min-w-0 items-center gap-2">
-        <SearchField value={search} onChange={setSearch} placeholder="Find an agent" testId="agent-search" className="min-w-0 flex-1" />
-        {hasChildren && <Button variant="secondary" aria-pressed={grouped} onClick={() => setGrouped(!grouped)}>By parent</Button>}
+      {(agents.length > 1 || search) && <div className="mb-2 flex min-w-0 items-center gap-3">
+        <SearchField value={search} onChange={setSearch} placeholder="Search" testId="agent-search" className="min-w-0 flex-1" />
+        {hasChildren && <Chip size="md" selected={grouped} leading={<ListTreeIcon aria-hidden />} aria-label="Group by parent" onClick={() => setGrouped(!grouped)}>By parent</Chip>}
       </div>}
-      {!visible.length && <p role="status" className="py-4 text-center text-meta text-muted-foreground">No matching agents</p>}
-      <RowGroup aria-label="Agents on your computer">
+      {!visible.length && <p role="status" className="py-4 text-center text-note text-tertiary">No results</p>}
+      <RowGroup plain aria-label="Agents on your computer">
         {visible.map(({ row: { agent, state }, depth, parent }) => {
           const name = agent.displayName ?? agent.id;
           const label = AGENT_STATE_LABEL[state];
@@ -159,41 +160,42 @@ export function DesktopAgentList({
             hint?.intent ||
             (agent.hasSessionFile === false
               ? "No transcript"
-              : running
-                ? "Working on your computer"
-                : undefined);
+              : undefined);
+          const indent = needle ? 0 : Math.min(depth, 3);
           return (
-            <div key={JSON.stringify([agent.id, agent.createdAt])} data-ring={ring} className={agentRowClass(state)}>
+            // The row stays one element from running to idle, and so keeps focus.
+            <Fragment key={JSON.stringify([agent.id, agent.createdAt])}>
               <Row
-                style={depth && !needle ? { paddingInlineStart: (1 + Math.min(depth, 3)) + "rem" } : undefined}
-                data-desktop-agent={agent.id}
+                className={AGENT_ROW}
                 data-ring={ring}
-                aria-label={`Open ${name} conversation, ${label}${parent ? ", under " + parent : ""}`}
+                style={indent ? { paddingInlineStart: `${1 + indent}rem` } : undefined}
+                data-desktop-agent={agent.id}
+                aria-label={`Open ${name} chat, ${label}${parent ? ", under " + parent : ""}`}
                 selected={selectedId === agent.id}
                 onClick={(event) => onOpen(agent, event.currentTarget)}
                 leading={<AgentTile kind={hint?.agentType ?? name} state={state} />}
-                leadingSize="tile"
                 title={<AgentTitle name={name} role={hint?.agentType} />}
                 subtitle={parent ? [parent, subtitle].filter(Boolean).join(" · ") : subtitle}
                 trailing={<AgentTrailing state={state} time={time} detail={detail} />}
                 chevron
               />
               {running && onStop ? (
-                <div className="flex gap-1.5 border-t border-hairline/70 pb-2.5 pl-4 pr-4 pt-2">
+                // Under the name: past the tile and the gap beside it.
+                <div className="pb-3 pr-4" style={{ paddingInlineStart: `${4.125 + indent}rem` }}>
                   <Button
                     type="button"
                     size="sm"
-                    variant="ghost"
+                    aria-label="Stop agent"
                     disabled={stopPending}
                     data-testid={`desktop-agent-stop-${agent.id}`}
-                    className="min-h-11 text-danger hover:text-danger"
                     onClick={() => onStop(agent)}
                   >
+                    <SquareIcon aria-hidden />
                     Stop
                   </Button>
                 </div>
               ) : null}
-            </div>
+            </Fragment>
           );
         })}
       </RowGroup>

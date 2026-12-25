@@ -9,7 +9,7 @@
  * sent", "Delivery could not be confirmed"), so one state read as three.
  */
 export const UNCERTAIN_LABEL = "Not confirmed";
-export const UNCERTAIN_HINT = "We couldn’t confirm this message arrived. Check the conversation before sending again.";
+export const UNCERTAIN_HINT = "This may not have arrived. Check the chat before you send it again.";
 export const UNCERTAIN_SEND_TOAST = UNCERTAIN_HINT;
 
 /**
@@ -18,4 +18,4 @@ export const UNCERTAIN_SEND_TOAST = UNCERTAIN_HINT;
  * row simply reappeared, which read as a broken button.
  */
 export const SEND_KEPT_NOTICE = "This message changed, so it was kept.";
-export const EDIT_KEPT_NOTICE = "Your message is back in the composer, but the original changed, so it was kept in the queue.";
+export const EDIT_KEPT_NOTICE = "Your message is ready to edit. The original changed, so it’s still queued.";

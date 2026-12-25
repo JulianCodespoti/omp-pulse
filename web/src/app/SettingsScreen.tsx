@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, JSX, ReactNode } from "react";
 import {
   PaletteIcon,
@@ -14,9 +14,11 @@ import {
   GaugeIcon,
   FileTextIcon,
   ImageIcon,
+  HammerIcon,
   InfoIcon,
   KeyRoundIcon,
   LibraryIcon,
+  LinkIcon,
   LogOutIcon,
   MessageSquareIcon,
   MonitorIcon,
@@ -26,12 +28,14 @@ import {
   StethoscopeIcon,
   SquarePenIcon,
   SmartphoneIcon,
+  RefreshCwIcon,
   PuzzleIcon,
   Trash2Icon,
   UsersRoundIcon,
 } from "lucide-react";
 
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 import { bindPairingRecovery, readPairingRecovery, readPairingRecoveryEntries, readPairingRecoveryEntry, readPairingRecoveryText, readPairingRecoveryImage, savePairingRecoveryAttachment, type PairingRecoveryArchive, type PairingRecoveryEntry } from "../runtime/offline-queue";
 import { CopyButton } from "./parts/CopyButton";
@@ -75,6 +79,7 @@ import { useStoreValue } from "./store-hooks";
 import { Notice } from "./ui/Notice";
 import { daemonErrorCause, humanizeDaemonError } from "./ui/OwnedBySession";
 import { ErrorNotice } from "./ui/ErrorNotice";
+import { IconAction } from "./ui/IconAction";
 import { retryableLazy as lazy } from "./ui/retryable-lazy";
 import { Row, RowGroup, RowSkeleton } from "./ui/Row";
 import { NoticeRoom } from "./ui/NoticeRoom";
@@ -502,7 +507,7 @@ export function SettingsScreen({
       controller.getStore().getState().setAuthRejected(true);
     })();
     await trackPushMutation(job);
-    if (!revoked) showToast("This phone is unpaired, but your computer couldn\u2019t be reached. Remove it there in Settings \u203a Devices.", "warn");
+    if (!revoked) showToast("This phone is unpaired, but your computer couldn\u2019t be reached. Remove it there in Settings \u203a Computer.", "warn");
     // In the Android app, also drop the computer itself: nothing keeps
     // connecting to it or runs its notification service in the background.
     const bridge = local?.bridge;
@@ -630,7 +635,7 @@ export function SettingsScreen({
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[max(2rem,env(safe-area-inset-bottom))] pt-2">
               <NoticeRoom below={SCREEN_HEADER_HEIGHT} />
               <ScreenActivityContext.Provider value={active && top}>
-                <Suspense fallback={<RowGroup inset><RowSkeleton /><RowSkeleton /><RowSkeleton /></RowGroup>}>
+                <Suspense fallback={<RowGroup><RowSkeleton leading /><RowSkeleton leading /><RowSkeleton leading /></RowGroup>}>
                   {renderPage(entry.page)}
                 </Suspense>
               </ScreenActivityContext.Provider>
@@ -671,7 +676,7 @@ function RepairPairing({ controller, onConnected, onRepairStart, onOpenSession }
       setArchive(retained);
       setReady(true);
     })().catch(() => {
-      if (current) setError("Couldn't read saved work from pairing repair. Pairing hasn't changed. Retry when device storage is available.");
+      if (current) setError("This device’s storage isn’t available. Pairing hasn’t changed.");
     });
     return () => {
       current = false;
@@ -680,8 +685,8 @@ function RepairPairing({ controller, onConnected, onRepairStart, onOpenSession }
       if (typeof cancelOrigin === "function") cancelOrigin();
     };
   }, [controller, attempt, onRepairStart]);
-  if (error) return <ErrorNotice message="Couldn't read saved work. Pairing hasn't changed." details={error} onRetry={() => setAttempt(value => value + 1)} />;
-  if (!ready) return <RowGroup inset><RowSkeleton leading subtitle /></RowGroup>;
+  if (error) return <ErrorNotice message="Couldn’t read saved work" details={error} onRetry={() => setAttempt(value => value + 1)} />;
+  if (!ready) return <RowGroup><RowSkeleton leading subtitle /></RowGroup>;
   return <div className="flex flex-col gap-6">
     {hasSavedWork(archive)
       ? <SavedPairingWork controller={controller} credential={readPairingToken()} onOpenSession={onOpenSession} /> : null}
@@ -718,11 +723,11 @@ function SavedWorkPage({ controller, onOpenSession }: { controller: OmpSessionCo
     );
     return () => { current = false; };
   }, [attempt]);
-  if (error) return <ErrorNotice message="Couldn't read saved work." onRetry={() => setAttempt(value => value + 1)} />;
-  if (archive === undefined) return <RowGroup inset><RowSkeleton leading subtitle /></RowGroup>;
+  if (error) return <ErrorNotice message="Couldn’t read saved work" onRetry={() => setAttempt(value => value + 1)} />;
+  if (archive === undefined) return <RowGroup><RowSkeleton leading subtitle /></RowGroup>;
   return hasSavedWork(archive)
     ? <SavedPairingWork controller={controller} credential={readPairingToken()} onOpenSession={onOpenSession} />
-    : <EmptyState icon={<ArchiveIcon />} title="No saved work" description="Work kept by a pairing repair appears here." />;
+    : <EmptyState icon={<ArchiveIcon />} title="No saved work" />;
 }
 
 function SavedPairingWork({ controller, credential, onOpenSession }: { controller: OmpSessionController; credential: string; onOpenSession: (path: string) => void }): JSX.Element {
@@ -733,11 +738,11 @@ function SavedPairingWork({ controller, credential, onOpenSession }: { controlle
   const [selected, setSelected] = useState<PairingRecoveryEntry | null>(null);
   const [error, setError] = useState(false);
   const sourceTitle = (path: string): string => {
-    if (path === "new-session") return "New session";
+    if (path === "new-session") return "New chat";
     const session = sessions.find(candidate => candidate.path === path);
     if (session) return sessionTitle(session);
     const filename = path.split(/[\\/]/).pop()?.replace(/\.jsonl$/, "") ?? path;
-    return `Conversation · ${filename.slice(-8)}`;
+    return `Chat · ${filename.slice(-8)}`;
   };
   useEffect(() => {
     let current = true;
@@ -750,31 +755,29 @@ function SavedPairingWork({ controller, credential, onOpenSession }: { controlle
     return () => { current = false; };
   }, [credential, offset, attempt]);
   return <section aria-label="Saved work from pairing repair" className="flex min-w-0 flex-col gap-4">
-    <h2 className="text-title font-semibold">Saved work</h2>
-    <p className="text-meta text-muted-foreground">Read-only copies. Nothing is sent automatically, and messages may already have been sent, so check before reusing them. Later draft changes are included; earlier copies are listed separately.</p>
-    {error ? <ErrorNotice message="Couldn't read saved work." details="Retry when device storage is available." onRetry={() => setAttempt(value => value + 1)} /> : null}
+    <p className="px-4 text-note text-tertiary">Copies from before the repair. A message here may already have been sent.</p>
+    {error ? <ErrorNotice message="Couldn’t read saved work" onRetry={() => setAttempt(value => value + 1)} /> : null}
     {!page && !error ? <RowGroup><RowSkeleton leading subtitle /><RowSkeleton leading subtitle /></RowGroup> : null}
-    {page?.items.map(item => <article key={item.key} className="flex min-w-0 flex-col gap-2 border-b border-hairline pb-2">
+    {page?.items.map(item => <article key={item.key} className="flex min-w-0 flex-col gap-3">
       <RowGroup>
         <Row
           leading={item.kind === "draft" ? <FileTextIcon /> : <MessageSquareIcon />}
           title={sourceTitle(item.sessionPath)}
           subtitle={item.kind === "draft" ? item.browser ? "Latest draft" : "Saved draft" : "Saved message"}
-          chevron
-          aria-expanded={selected?.key === item.key}
+          expanded={selected?.key === item.key}
           onClick={() => setSelected(selected?.key === item.key ? null : item)}
         />
       </RowGroup>
       {selected?.key === item.key ? <>
         <SavedPairingEntry key={item.key} credential={credential} item={item} />
-        <p className="select-text break-words text-meta text-muted-foreground [overflow-wrap:anywhere]">
-          {item.sessionPath === "new-session" ? "New session" : item.sessionPath}
+        <p className="select-text break-words px-4 text-note text-tertiary [overflow-wrap:anywhere]">
+          {item.sessionPath === "new-session" ? "New chat" : item.sessionPath}
           {item.kind !== "draft" && item.state ? ` · Saved status: ${item.state}` : null}
         </p>
         <RowGroup>
           <Row
             leading={item.sessionPath === "new-session" ? <SquarePenIcon /> : <MessageSquareIcon />}
-            title={item.sessionPath === "new-session" ? "Open new draft" : "Open conversation"}
+            title={item.sessionPath === "new-session" ? "Open new draft" : "Open chat"}
             chevron
             onClick={() => item.sessionPath === "new-session" ? openNewSession() : onOpenSession(item.sessionPath)}
           />
@@ -803,8 +806,8 @@ function SavedPairingEntry({ credential, item }: { credential: string; item: Pai
     );
     return () => { current = false; };
   }, [credential, item.browser, item.key, attempt]);
-  if (failed) return <ErrorNotice message="Couldn't read this saved draft or send." details="Retry when device storage is available. Earlier copies, if any, are listed separately." onRetry={() => setAttempt(value => value + 1)} />;
-  if (!details) return <Notice tone="info">Reading selected saved work…</Notice>;
+  if (failed) return <ErrorNotice message="Couldn’t read this one" onRetry={() => setAttempt(value => value + 1)} />;
+  if (!details) return <RowGroup><RowSkeleton /></RowGroup>;
   return <SavedPairingEntryContent credential={credential} item={details} />;
 }
 
@@ -843,27 +846,27 @@ function SavedPairingEntryContent({ credential, item }: { credential: string; it
     return () => { current = false; };
   }, [credential, item.key, imageIndex, attempt]);
   return <div className="flex min-w-0 flex-col gap-3">
-    {item.kind === "send" ? <p className="text-meta">Retained send · {item.state}</p> : null}
-    {item.missingImages ? <Notice tone="info">Some photos were unavailable before repair. Only the remaining text and photos can be recovered.</Notice> : null}
-    {!item.textParts && !item.images.length ? <p className="text-meta text-muted-foreground">This saved draft has no text or photos.</p> : null}
+    {item.kind === "send" ? <p className="px-4 text-note text-tertiary">Retained send · {item.state}</p> : null}
+    {item.missingImages ? <Notice tone="info">Some photos were already gone before the repair.</Notice> : null}
+    {!item.textParts && !item.images.length ? <p className="px-4 text-note text-tertiary">Empty draft</p> : null}
     {saveError ? <ErrorNotice message={saveError.message} action={{ label: "Save attachment again", icon: DownloadIcon, onClick: () => saveAttachment(saveError.index) }} /> : null}
     {error ? <ErrorNotice message={error} onRetry={() => setAttempt(value => value + 1)} /> : null}
     {text !== null && item.textParts ? <>
-      {item.textParts > 1 ? <p className="text-meta">Text part {part + 1} of {item.textParts} · copy each part in order.</p> : null}
-      <pre className="min-w-0 whitespace-pre-wrap text-body select-text [overflow-wrap:anywhere]">{text}</pre>
-      <CopyButton text={text} label={item.textParts > 1 ? "Copy this text part" : "Copy text"} showLabel className="h-auto min-h-12 max-w-full self-start whitespace-normal text-left after:hidden" />
+      {item.textParts > 1 ? <p className="px-4 text-note text-tertiary">Text part {part + 1} of {item.textParts} · copy each part in order.</p> : null}
+      <pre className="min-w-0 whitespace-pre-wrap rounded-xl bg-card px-4 py-3.5 text-body select-text [overflow-wrap:anywhere]">{text}</pre>
+      <CopyButton text={text} label={item.textParts > 1 ? "Copy this text part" : "Copy text"} showLabel className="mx-2 h-auto min-h-12 max-w-full self-start whitespace-normal text-left after:hidden" />
       {part > 0 || part + 1 < item.textParts ? <RowGroup>
         {part > 0 ? <Row leading={<ArrowLeftIcon />} title="Previous text part" onClick={() => setPart(value => value - 1)} /> : null}
         {part + 1 < item.textParts ? <Row leading={<ArrowRightIcon />} title="Next text part" onClick={() => setPart(value => value + 1)} /> : null}
       </RowGroup> : null}
     </> : null}
     {item.images.length ? <RowGroup>
-      {item.images.map((_, index) => <div key={index}>
-        <Row leading={<ImageIcon />} title={`View attachment ${index + 1}`} chevron onClick={() => setImageIndex(index)} />
+      {item.images.map((_, index) => <Fragment key={index}>
+        <Row leading={<ImageIcon />} title={`View attachment ${index + 1}`} onClick={() => setImageIndex(index)} />
         <Row leading={<DownloadIcon />} title={`Save attachment ${index + 1}`} onClick={() => saveAttachment(index)} />
-      </div>)}
+      </Fragment>)}
     </RowGroup> : null}
-    {photo ? <img className="max-h-72 max-w-full rounded-md object-contain" src={photo} alt={`Saved attachment ${(imageIndex ?? 0) + 1}`} /> : null}
+    {photo ? <img className="max-h-72 max-w-full self-center rounded-xl object-contain" src={photo} alt={`Saved attachment ${(imageIndex ?? 0) + 1}`} /> : null}
   </div>;
 }
 
@@ -921,7 +924,7 @@ function RootPage({
         local?.bridge.setMode("unset");
       } else {
         await controller.clearCachedHistory();
-        showToast("Cleared cached conversations", "success");
+        showToast("Cleared saved copies", "success");
       }
       setConfirm(null);
     } catch (cause) {
@@ -934,89 +937,38 @@ function RootPage({
   const confirmCopy = {
     pairing: {
       title: "Unpair this phone?",
-      description: "Your computer stops accepting this phone, notifications stop, and this phone clears its saved conversations, drafts and unsent messages. Your computer keeps every conversation. Pair again any time with a new code.",
+      description: "Drafts and unsent messages on this phone are deleted. Your chats stay on the computer.",
       label: "Unpair",
       busyLabel: "Unpairing\u2026",
     },
     "stop-phone": {
       title: "Stop phone mode?",
-      description: "Anything running on this phone ends now. Your files, conversations and sign-ins stay. Choose Run on this phone whenever you want to start again.",
+      description: "Anything running on this phone ends now. Your files, chats and sign-ins stay.",
       label: "Stop",
       busyLabel: "Stopping\u2026",
     },
     history: {
-      title: "Clear cached conversations?",
-      description: onPhone
-        ? "Offline copies leave this app; unsent messages, drafts and the conversations kept on this phone stay."
-        : "Offline copies leave this phone; unsent messages, drafts and your computer\u2019s conversations stay.",
+      title: "Clear saved copies?",
+      description: "Chats load again when you open them. Drafts and unsent messages stay.",
       label: "Clear",
       busyLabel: "Clearing\u2026",
     },
   }[confirm ?? "history"];
 
-  const providersRow = (
-    <Row
-      leading={<KeyRoundIcon />}
-      title="Model providers"
-      chevron
-      onPointerDown={() => warmPage("providers")}
-      onClick={() => push("providers")}
-      testId="settings-providers"
-    />
-  );
-  const runOnRow = local ? (
-    <Row
-      leading={<CpuIcon />}
-      title="Run on"
-      trailing={local.summary}
-      chevron
-      onClick={() => push("run-on")}
-      testId="settings-run-on"
-    />
-  ) : null;
+  const ask = (what: "history" | "pairing" | "stop-phone") => {
+    setError(null);
+    setConfirm(what);
+  };
 
   return (
     <div className="flex flex-col gap-6">
-      {onPhone && local ? (
-        <RowGroup title="Run on this phone" inset testId="settings-phone-group">
-          <Row
-            leading={<SmartphoneIcon />}
-            title="Device access"
-            subtitle="Devices that can use this phone"
-            chevron
-            onClick={() => push("computer")}
-            testId="settings-device-access"
-          />
-          {runOnRow}
-          <Row
-            leading={<ShieldCheckIcon />}
-            title="Phone access"
-            chevron
-            onClick={() => push("phone-access")}
-            testId="settings-phone-access"
-          />
-          {providersRow}
-          {local.switching ? null : (
-            <Row
-              leading={<PowerIcon />}
-              title="Stop phone mode"
-              subtitle="Ends running work and frees this phone"
-              destructive
-              testId="settings-stop-phone"
-              onClick={() => {
-                setError(null);
-                setConfirm("stop-phone");
-              }}
-            />
-          )}
-        </RowGroup>
-      ) : (
-        <RowGroup title="Run on PC" inset testId="settings-pc-group">
+      <RowGroup aria-label="Where omp runs" testId={onPhone ? "settings-phone-group" : "settings-pc-group"}>
+        {onPhone ? null : (
           <Row
             leading={<MonitorIcon />}
             title={computerName}
-            subtitle={
-              <span className="flex items-center gap-1.5">
+            trailing={
+              <span className="flex items-center gap-2">
                 {connection === "checking" ? null : (
                   <StatusDot tone={connection === "connected" ? "success" : "danger"} />
                 )}
@@ -1027,52 +979,42 @@ function RootPage({
             onClick={() => push("computer")}
             testId="settings-computer"
           />
-          {/* Only a refused credential needs repair; while pairing works the row
-              would offer a fix for nothing. */}
-          {unpaired ? (
-            <Row
-              leading={<KeyRoundIcon />}
-              title="Repair pairing"
-              subtitle="Your computer no longer accepts this phone"
-              chevron
-              onClick={() => push("repair-pairing")}
-              testId="settings-repair-pairing"
-            />
-          ) : null}
-          {savedWorkKept && !unpaired ? (
-            <Row
-              leading={<ArchiveIcon />}
-              title="Saved work"
-              subtitle="Kept from before pairing was repaired"
-              chevron
-              onClick={() => push("saved-work")}
-              testId="settings-saved-work"
-            />
-          ) : null}
-          {runOnRow}
-          {providersRow}
+        )}
+        {/* Only a refused credential needs repair; while pairing works the row
+            would offer a fix for nothing. */}
+        {unpaired && !onPhone ? (
           <Row
-            leading={<LogOutIcon />}
-            title="Unpair this phone"
-            destructive
-            testId="settings-unpair"
-            onClick={() => {
-              setError(null);
-              setConfirm("pairing");
-            }}
+            leading={<LinkIcon />}
+            title="Repair pairing"
+            chevron
+            onClick={() => push("repair-pairing")}
+            testId="settings-repair-pairing"
           />
-        </RowGroup>
-      )}
-
-      <RowGroup title="Preferences" inset>
+        ) : null}
+        {savedWorkKept && !unpaired && !onPhone ? (
+          <Row leading={<ArchiveIcon />} title="Saved work" chevron onClick={() => push("saved-work")} testId="settings-saved-work" />
+        ) : null}
+        {local ? (
+          <Row leading={<CpuIcon />} title="Run on" trailing={local.summary} chevron onClick={() => push("run-on")} testId="settings-run-on" />
+        ) : null}
+        {onPhone ? (
+          <>
+            <Row leading={<SmartphoneIcon />} title="Device access" chevron onClick={() => push("computer")} testId="settings-device-access" />
+            <Row leading={<ShieldCheckIcon />} title="Phone access" chevron onClick={() => push("phone-access")} testId="settings-phone-access" />
+          </>
+        ) : null}
         <Row
-          leading={<BellIcon />}
-          title="Notifications"
-          trailing={notifications}
+          leading={<KeyRoundIcon />}
+          title="Model providers"
           chevron
-          onClick={() => push("notifications")}
-          testId="settings-notifications"
+          onPointerDown={() => warmPage("providers")}
+          onClick={() => push("providers")}
+          testId="settings-providers"
         />
+      </RowGroup>
+
+      <RowGroup title="Preferences" aria-label="Preferences">
+        <Row leading={<BellIcon />} title="Notifications" trailing={notifications} chevron onClick={() => push("notifications")} testId="settings-notifications" />
         <Row
           leading={<PaletteIcon />}
           title="Appearance"
@@ -1092,7 +1034,6 @@ function RootPage({
         <Row
           leading={<BlocksIcon />}
           title="Pulse plugins"
-          subtitle="Custom chips, cards and actions"
           chevron
           onPointerDown={() => warmPage("plugins")}
           onClick={() => push("plugins")}
@@ -1101,13 +1042,13 @@ function RootPage({
       </RowGroup>
 
       {ompSettings}
-      <RowGroup title="About" inset>
+      <RowGroup title="About" aria-label="About">
         <Row
           leading={<InfoIcon />}
           title="Version"
           trailing={
             isStale || apkUpdateAvailable ? (
-              <span className="text-primary-text">{apkUpdateAvailable && !isStale ? "APK update" : "Update available"}</span>
+              <span className="text-primary-text">{apkUpdateAvailable && !isStale ? "App update" : "Update available"}</span>
             ) : versionKnown ? (
               "Up to date"
             ) : connection === "unreachable" ? (
@@ -1130,17 +1071,13 @@ function RootPage({
         />
       </RowGroup>
 
-      <RowGroup inset>
-        <Row
-          leading={<Trash2Icon />}
-          title="Clear cached conversations"
-          destructive
-          testId="settings-clear-cache"
-          onClick={() => {
-            setError(null);
-            setConfirm("history");
-          }}
-        />
+      <RowGroup aria-label="Leave">
+        <Row leading={<Trash2Icon />} title="Clear saved copies" destructive testId="settings-clear-cache" onClick={() => ask("history")} />
+        {!onPhone ? (
+          <Row leading={<LogOutIcon />} title="Unpair this phone" destructive testId="settings-unpair" onClick={() => ask("pairing")} />
+        ) : local?.switching ? null : (
+          <Row leading={<PowerIcon />} title="Stop phone mode" destructive testId="settings-stop-phone" onClick={() => ask("stop-phone")} />
+        )}
       </RowGroup>
 
       <ConfirmSheet
@@ -1163,11 +1100,11 @@ function RootPage({
 
 function OmpSettingsRows({ push, warmPage }: { push: (page: Page) => void; warmPage: (page: Page) => void }): JSX.Element {
   return (
-    <RowGroup title="omp" inset>
+    <RowGroup title="omp" aria-label="omp">
       <Row leading={<SlidersHorizontalIcon />} title={TITLE["omp-settings"]} chevron onPointerDown={() => warmPage("omp-settings")} onClick={() => push("omp-settings")} testId="settings-omp" />
       <Row leading={<UsersRoundIcon />} title={TITLE["agents-and-roles"]} chevron onPointerDown={() => warmPage("agents-and-roles")} onClick={() => push("agents-and-roles")} testId="settings-agents-and-roles" />
-      <Row leading={<PuzzleIcon />} title={TITLE["omp-plugins"]} subtitle="Extensions and marketplaces" chevron onPointerDown={() => warmPage("omp-plugins")} onClick={() => push("omp-plugins")} testId="settings-omp-plugins" />
       <Row leading={<LibraryIcon />} title={TITLE.skills} chevron onPointerDown={() => warmPage("skills")} onClick={() => push("skills")} testId="settings-skills" />
+      <Row leading={<PuzzleIcon />} title={TITLE["omp-plugins"]} chevron onPointerDown={() => warmPage("omp-plugins")} onClick={() => push("omp-plugins")} testId="settings-omp-plugins" />
     </RowGroup>
   );
 }
@@ -1214,15 +1151,12 @@ function VersionValue({ value }: { value: string }): JSX.Element {
   useEffect(() => () => attempt.cancel(), [attempt]);
   const short = value.length > 18 ? `${value.slice(0, 8)}\u2026${value.slice(-6)}` : value;
   return (
-    <span className="flex min-w-0 items-center justify-end gap-1">
-      <span className="truncate tabular-nums" title={value}>
-        {short}
-      </span>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        className="-mr-2 size-12 text-muted-foreground after:hidden"
-        aria-label="Copy version"
+    <span className="flex min-w-0 items-center justify-end gap-2">
+      <span className="truncate" title={value}>{short}</span>
+      <IconAction
+        Icon={CopyIcon}
+        label="Copy version"
+        className="-my-1.5 -mr-1.5"
         onClick={() => {
           void attempt.run(value).then((ok) => {
             if (ok === null) return;
@@ -1230,9 +1164,7 @@ function VersionValue({ value }: { value: string }): JSX.Element {
             else showToast("Couldn\u2019t copy the version.", "error");
           });
         }}
-      >
-        <CopyIcon />
-      </Button>
+      />
     </span>
   );
 }
@@ -1263,11 +1195,13 @@ function AboutPage({
   }
 
   const apkSize = apkUpdate ? formatApkSize(apkUpdate.sizeBytes) : "";
+  const same = daemonVersion === buildId;
 
   return (
     <div className="flex flex-col gap-6">
-      <RowGroup inset>
+      <RowGroup>
         <Row
+          leading={<RefreshCwIcon />}
           title="Status"
           trailing={
             isStale || apkUpdate?.hasUpdate ? (
@@ -1281,57 +1215,46 @@ function AboutPage({
             )
           }
         />
-        <Row title="App build" trailing={<VersionValue value={buildId} />} />
-        <Row
-          title="Computer build"
-          trailing={
-            daemonVersion !== null ? (
-              <VersionValue value={daemonVersion} />
-            ) : connection === "unreachable" ? (
-              "Unavailable"
-            ) : (
-              "Checking\u2026"
-            )
-          }
-        />
+        <Row leading={<HammerIcon />} title={same ? "Build" : "App build"} trailing={<VersionValue value={buildId} />} />
+        {same ? null : (
+          <Row
+            leading={<MonitorIcon />}
+            title="Computer build"
+            trailing={
+              daemonVersion !== null ? (
+                <VersionValue value={daemonVersion} />
+              ) : connection === "unreachable" ? (
+                "Unavailable"
+              ) : (
+                "Checking\u2026"
+              )
+            }
+          />
+        )}
         {apkUpdate ? (
           <Row
+            leading={<SmartphoneIcon />}
             title="Android app"
-            trailing={
-              <span className="tabular-nums text-muted-foreground">
-                #{apkUpdate.installedCode}
-                {apkUpdate.hasUpdate ? ` → #${apkUpdate.availableCode}` : ""}
-              </span>
-            }
+            trailing={`#${apkUpdate.installedCode}${apkUpdate.hasUpdate ? ` \u2192 #${apkUpdate.availableCode}` : ""}`}
           />
         ) : null}
       </RowGroup>
       {apkUpdate?.hasUpdate ? (
-        <div className="flex flex-col gap-2">
-          <a
-            href={apkUpdate.href}
-            download
-            data-testid="install-apk-update"
-            className="pressable press-bounce inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-primary px-5 py-2.5 text-ui font-medium text-primary-foreground"
-          >
-            <DownloadIcon aria-hidden className="size-4" />
-            Install app update{apkSize ? ` (${apkSize})` : ""}
-          </a>
-          <p className="text-meta text-muted-foreground">
-            Downloads the signed Android app straight from your computer and opens the installer.
-          </p>
-        </div>
+        <a
+          href={apkUpdate.href}
+          download
+          data-testid="install-apk-update"
+          className={cn(buttonVariants({ variant: "primary", size: "lg" }), "h-auto min-h-12 w-full whitespace-normal py-2.5")}
+        >
+          <DownloadIcon aria-hidden />
+          Install app update{apkSize ? ` (${apkSize})` : ""}
+        </a>
       ) : null}
       {isStale ? (
-        <div className="flex flex-col gap-2">
-          <Button variant="primary" className="h-auto min-h-12 w-full whitespace-normal" disabled={updating} onClick={() => void update()}>
-            <ArrowDownIcon aria-hidden />
-            {updating ? "Updating\u2026" : "Update"}
-          </Button>
-          <p className="text-meta text-muted-foreground">
-            Reloads the app with the version your computer is running.
-          </p>
-        </div>
+        <Button variant="primary" size="lg" className="h-auto min-h-12 w-full whitespace-normal" disabled={updating} onClick={() => void update()}>
+          <ArrowDownIcon aria-hidden />
+          {updating ? "Updating\u2026" : "Update"}
+        </Button>
       ) : null}
     </div>
   );

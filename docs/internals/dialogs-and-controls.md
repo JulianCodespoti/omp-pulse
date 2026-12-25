@@ -76,7 +76,7 @@ buttons are different elements, so a second quick tap cannot land on Send.
   comes picked. Tapping it again keeps it; only a deck card goes back to undecided.
 - A single choice left open is asked for once and can then be sent open. A required
   one cannot. The rule is `askQuestionNeedsAnswer`, the same that `askResponse` sends.
-- "Something else…" reveals the text field. On a single choice it drops the pick it
+- "Other…" reveals the text field. On a single choice it drops the pick it
   replaces (`askUseOther`), so no hidden pick is ever submitted.
 - In a long question the words that ask are set as its title (`askKeyWords`), and the
   first words of a long choice stand out from the rest (`askChoiceLead`). Both only

@@ -68,8 +68,7 @@ test('successful scan reaches its consumer and releases the active camera',async
 
 for(const native of [false,true])test(`camera denial keeps manual fallback and honest permission help (${native})`,async t=>{
   const f=await fixture(t,{native});await f.deny();
-  const details=f.w.document.querySelector('[data-testid=qr-scanner] details');
-  assert.equal(Boolean(details),native!==true);if(details)assert.equal(details.open,false);
+  assert.equal(f.w.document.body.textContent.includes('Allow the camera for this site'),native!==true);
   const button=label=>[...f.w.document.querySelectorAll('button')].find(b=>b.textContent.trim()===label);
   assert.equal(Boolean(button('Camera settings')),native===true);
   assert.equal(f.settings(),0);assert.equal(f.plays(),0);

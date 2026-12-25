@@ -44,7 +44,7 @@ export function PictureView({ blob, name, width, part }: {
           aria-label={`Open ${name} full screen`}
           data-testid="file-image"
           onClick={() => setOpen("look")}
-          className="block max-w-full overflow-hidden rounded-lg border border-hairline bg-surface-2 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="block max-w-full overflow-hidden rounded-lg bg-card outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <img src={url} alt={name} decoding="async" draggable={false} onError={() => setBroken(true)}
             style={width ? { width } : undefined} className="block h-auto max-w-full" />

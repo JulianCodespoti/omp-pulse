@@ -46,7 +46,7 @@ test('reads every preference through the bridge and shows them',async t=>{
  assert.deepEqual(f.calls.map(c=>c[0]).sort(),['getPrefs','getStatus']);
  assert.equal(f.on('Notifications'),true);assert.equal(f.on('An agent finishes'),false);assert.equal(f.on('An agent needs you'),true);
  assert.equal(f.on('Quiet hours'),true);assert.equal(f.byLabel('Quiet hours start').value,'23:30');assert.equal(f.byLabel('Quiet hours end').value,'07:00');
- assert.equal(f.text().includes('Reaching this phone'),false);assert.equal(f.w.document.querySelector('details'),null);
+ assert.equal(f.text().includes('Not allowed yet'),false);
 });
 test('switches write only the changed preference',async t=>{
  const f=await fixture(t);
@@ -75,21 +75,21 @@ test('a refused write toasts and puts the switch back',async t=>{
 });
 test('a missing permission offers the system prompt, then re-reads',async t=>{
  const f=await fixture(t,{status:{permission:'ask'}});
- assert.ok(f.text().includes('hasn’t been allowed'));
- await f.click(f.button('Allow notifications'));
+ assert.ok(f.text().includes('Not allowed yet'));
+ await f.click(f.button('Allow'));
  assert.ok(f.calls.some(c=>c[0]==='requestPermission'));
  assert.equal(f.calls.filter(c=>c[0]==='getStatus').length,2);
 });
 test('a permanently blocked permission opens Android settings',async t=>{
  const f=await fixture(t,{status:{permission:'blocked'}});
- await f.click(f.button('Open Android settings'));
+ await f.click(f.button('Android settings'));
  assert.ok(f.calls.some(c=>c[0]==='openNotificationSettings'));assert.equal(f.calls.some(c=>c[0]==='requestPermission'),false);
 });
 test('background delivery off is fixable from the status group',async t=>{
  const f=await fixture(t,{prefs:{background:false},status:{listener:'off'}});
- await f.click(f.button('Turn on background delivery'));
+ await f.click(f.button('Deliver in the background'));
  assert.equal(f.stored.background,true);
- assert.equal(f.button('Turn on background delivery'),undefined);
+ assert.equal(f.button('Deliver in the background'),undefined);
 });
 test('delivery rows open the matching Android screens',async t=>{
  const f=await fixture(t,{status:{batteryUnrestricted:false}});

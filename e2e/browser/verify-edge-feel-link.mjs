@@ -42,9 +42,9 @@ try {
     const sent = Date.now(); let status = '';
     while (Date.now() - sent < 15000) {
       status = await page.evaluate(() => [...document.querySelectorAll('[data-user-turn]')].at(-1)?.querySelector('[data-testid="send-status"]')?.textContent?.trim() || '');
-      if (status === 'Waiting for connection') break; await wait(100);
+      if (status === 'Waiting') break; await wait(100);
     }
-    check('4 dead-link send explains its wait', status === 'Waiting for connection', `status=${JSON.stringify(status)} elapsed=${Date.now() - sent}ms`);
+    check('4 dead-link send explains its wait', status === 'Waiting', `status=${JSON.stringify(status)} elapsed=${Date.now() - sent}ms`);
     dials = [];
     process.kill(PID, 'SIGKILL'); stopped = false;
     await page.evaluate(() => { const pill = document.querySelector('[data-testid="chat-offline-hint"]'); if (pill) pill.__edgeIdentity = true; });

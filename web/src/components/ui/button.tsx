@@ -21,9 +21,12 @@ const buttonVariants = cva(
       },
       size: {
         // Rect sizes are pills; icon sizes are circles. Compact visual sizes keep
-        // a 44px hit area through an invisible inset.
-        sm: "h-7.5 gap-1.5 rounded-full px-3 text-meta after:absolute after:-inset-1.5 after:content-['']",
+        // a 44px hit area through an invisible inset. `sm` measures it from its
+        // own height: with small text it is under 32px, and a fixed inset under 44.
+        sm: "h-8 gap-1.5 rounded-full px-3.5 text-ui after:absolute after:inset-x-0 after:inset-y-[calc((100%-44px)/2)] after:content-['']",
         md: "h-10 gap-2 rounded-full px-4.5 after:absolute after:-inset-y-0.5 after:inset-x-0 after:content-['']",
+        // The one thing a screen asks for: full width at its foot. A sheet's footer draws its buttons this big by itself.
+        lg: "h-12 gap-2 rounded-full px-6 text-row [&_svg:not([class*='size-'])]:size-5",
         "icon-sm": "size-8 rounded-full after:absolute after:-inset-1.5 after:content-['']",
         icon: "size-10 rounded-full [&_svg:not([class*='size-'])]:size-[18px] after:absolute after:-inset-0.5 after:content-['']",
       },

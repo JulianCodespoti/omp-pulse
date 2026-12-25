@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 
 import { askKeyWords, askSpansText, sliceAskSpans, type AskBlock } from "../../runtime/ask-content";
 import { askCustomText, askPickedOptions, type AskDraft, type ExtensionAskQuestion } from "../../runtime/extension-dialogs";
-import { ChoiceMark, fieldClass } from "../chat/choice-parts";
+import { ChoiceMark, choiceList, rowClass } from "../chat/choice-parts";
 import { Chip } from "../ui/Chip";
 import { AskChoices } from "./AskChoices";
 import { AskContent } from "./AskContent";
@@ -75,7 +75,7 @@ export interface AskFormProps {
   root: (element: HTMLElement | null) => void;
   onToggle: (question: ExtensionAskQuestion, label: string) => void;
   onCustom: (question: ExtensionAskQuestion, value: string) => void;
-  /** "Something else" was opened on a question. */
+  /** "Other" was opened on a question. */
   onOther: (question: ExtensionAskQuestion) => void;
   /** Enter was pressed in a typed answer. */
   onEnter: (question: ExtensionAskQuestion) => void;
@@ -149,15 +149,15 @@ export function AskForm({ questions, after, draft, busy, root, onToggle, onCusto
             className={cn("space-y-3", index > 0 && !isBox && "border-t border-hairline pt-5")}
           >
             <AskContent blocks={question.before} className={isBox ? undefined : "pb-1"} />
-            {question.header ? <Chip tone="accent">{question.header}</Chip> : null}
+            {question.header ? <Chip>{question.header}</Chip> : null}
             <div className={cn("space-y-1", isBox && "sr-only")}>
               <AskTitle question={question} id={titleId} />
               {question.multi && !isBox ? (
-                <p className="text-meta text-muted-foreground">{question.form?.required ? "Pick at least one" : "Pick any that apply"}</p>
+                <p className="text-note text-tertiary">{question.form?.required ? "One or more" : "Any, or none"}</p>
               ) : null}
             </div>
             <AskContent blocks={question.blocks} />
-            <div data-ask-answers className="flex flex-col gap-2" role={question.multi ? "group" : question.options.length ? "radiogroup" : undefined} aria-labelledby={titleId}>
+            <div data-ask-answers className={choiceList} role={question.multi ? "group" : question.options.length ? "radiogroup" : undefined} aria-labelledby={titleId}>
               <AskChoices question={question} picked={typing && !question.multi ? [] : picked} isBusy={busy} onPick={(label) => toggle(question, label)} />
               {question.options.length > 0 && question.form?.allowCustom !== false ? (
                 <button
@@ -165,19 +165,16 @@ export function AskForm({ questions, after, draft, busy, root, onToggle, onCusto
                   role={question.multi ? "checkbox" : "radio"}
                   aria-checked={typing}
                   disabled={busy}
-                  className={cn(
-                    "pressable flex min-h-12 w-full items-center gap-3 rounded-xl px-4 py-2 text-left text-body text-muted-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 motion-reduce:transition-none",
-                    typing && "text-foreground",
-                  )}
+                  className={rowClass}
                   data-testid="extension-dialog-ask-other"
                   onClick={() => toggleOther(question)}
                 >
                   <ChoiceMark multi={question.multi} checked={typing} />
-                  Something else…
+                  Other…
                 </button>
               ) : null}
               {custom && (question.form?.multiline ? (
-                <Textarea {...custom} rows={3} className={cn("min-h-24 resize-none py-3", fieldClass)} />
+                <Textarea {...custom} rows={3} />
               ) : (
                 <Input
                   {...custom}
@@ -192,10 +189,9 @@ export function AskForm({ questions, after, draft, busy, root, onToggle, onCusto
                     onEnter(question);
                   }}
                   enterKeyHint={questions.length > 1 ? "next" : "done"}
-                  className={cn("h-12", fieldClass)}
                 />
               ))}
-              {hint ? <p className="px-1 text-meta text-muted-foreground" data-testid="ask-hint">{hint}</p> : null}
+              {hint ? <p className="px-4 text-note text-tertiary" data-testid="ask-hint">{hint}</p> : null}
             </div>
             <AskContent blocks={question.after} />
           </section>

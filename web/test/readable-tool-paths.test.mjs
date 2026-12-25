@@ -192,7 +192,7 @@ for (const [name, overrides] of [
       assert.equal(description.getAttribute('title'), path);
       const detail = f.sheet().querySelector('[data-testid="tool-detail"]');
       assert.ok(detail);
-      if (part.pruned) assert.match(detail.textContent, /Output removed from the transcript to save space\./);
+      if (part.pruned) assert.match(detail.textContent, /Output removed to save space/);
       assert.equal(detail.querySelectorAll('[data-testid="path-chip"]').length, 0, 'no path control was added');
       await f.close();
     }

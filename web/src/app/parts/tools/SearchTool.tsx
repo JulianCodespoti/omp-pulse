@@ -69,7 +69,7 @@ export function SearchTool({ part }: { part: ToolUiPart }) {
           {coverage.outputTruncated ? " Returned output was truncated." : ""}
         </DetailNote>
       ) : null}
-      {part.pruned ? <DetailNote>Output removed from the transcript to save space.</DetailNote> : null}
+      {part.pruned ? <DetailNote>Output removed to save space</DetailNote> : null}
       <ArgsDetails args={part.args} />
     </div>
   );

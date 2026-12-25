@@ -1,3 +1,4 @@
+import { PuzzleIcon } from "lucide-react";
 import type { JSX } from "react";
 
 import {
@@ -83,6 +84,7 @@ export function PluginMenuItems({
                 testId="plugin-menu-item"
                 data-plugin={list.pluginId}
                 data-item={item.id}
+                leading={<PuzzleIcon />}
                 destructive={item.danger}
                 title={item.label}
                 subtitle={item.detail}
@@ -110,9 +112,10 @@ export function PluginMenuItems({
                 variant={item.danger ? "danger" : "default"}
                 onClick={() => choose(list, item)}
               >
+                <PuzzleIcon aria-hidden />
                 <span className="flex min-w-0 flex-1 flex-col py-1.5">
                   <span className="truncate">{item.label}</span>
-                  {item.detail ? <span className="truncate text-meta text-muted-foreground">{item.detail}</span> : null}
+                  {item.detail ? <span className="truncate text-note text-muted-foreground">{item.detail}</span> : null}
                 </span>
               </DropdownMenuItem>
             ))}

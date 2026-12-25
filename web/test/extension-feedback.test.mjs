@@ -137,16 +137,15 @@ test('existing typed text is protected; review can keep both, replace explicitly
   const event = editorFrame('source-1:2', 'Prepared words');
   await f.receive(event);
   assert.equal(f.input().value, 'My unsent words');
-  assert.match(f.w.document.body.textContent, /Your draft is kept/);
-  await f.click('Add to draft');
+  await f.click('Add');
   assert.equal(f.input().value, 'My unsent words\n\nPrepared words');
   await f.receive(editorFrame('source-1:3', 'Replacement'));
   assert.equal(f.input().value, 'My unsent words\n\nPrepared words');
-  await f.click('Replace my text');
+  await f.click('Replace');
   assert.equal(f.input().value, 'Replacement');
   const dismissed = editorFrame('source-1:4', 'Discard me');
   await f.receive(dismissed);
-  await f.click('Dismiss prepared text');
+  await f.click('Dismiss');
   await f.remount();
   await f.receive(snapshot([dismissed]));
   assert.equal(f.input().value, 'Replacement');
@@ -166,7 +165,7 @@ test('prepared drafts follow their original conversation across switching and re
   assert.equal(f.input().value, 'Draft A');
   await f.remount();
   assert.match(f.w.document.body.textContent, /For A/);
-  await f.click('Add to draft');
+  await f.click('Add');
   assert.equal(f.input().value, 'Draft A\n\nFor A');
   await f.act(() => f.f.switch('/b'));
   assert.equal(f.input().value, 'Draft B');
@@ -179,10 +178,10 @@ test('photo-only input is not truly empty, and an empty editor update requires e
   await f.receive(editorFrame('source-1:6', 'With photo'));
   assert.equal(f.input().value, '');
   assert.ok(f.w.document.querySelector('[data-testid="composer-attachments"]'));
-  await f.click('Add to draft');
+  await f.click('Add');
   await f.receive(editorFrame('source-1:7', ''));
   assert.equal(f.input().value, 'With photo');
-  await f.click('Clear my text');
+  await f.click('Clear');
   assert.equal(f.input().value, '');
   assert.ok(f.w.document.querySelector('[data-testid="composer-attachments"]'));
   assert.equal(f.f.sends.length, 0);
@@ -228,7 +227,7 @@ test('notices retain severity, statuses update and clear, the reader preserves w
   assert.doesNotMatch(f.w.document.body.textContent, /hidden bookkeeping/);
   await f.receive(snapshot([]));
   assert.equal(f.w.document.querySelector('[data-testid="extension-notice"]'), null);
-  assert.match(f.w.document.querySelector('[data-testid="extension-sheet"]').textContent, /No extension updates/);
+  assert.match(f.w.document.querySelector('[data-testid="extension-sheet"]').textContent, /Nothing yet/);
   assert.equal(f.f.sends.length, 0);
 });
 test('extension text does not replace a compact agent reference and adding retains its context', async t => {
@@ -238,7 +237,7 @@ test('extension text does not replace a compact agent reference and adding retai
   await f.receive(editorFrame('source-1:reference', 'Extra instructions'));
   assert.equal(f.input().value, 'Discuss this');
   assert.ok(f.w.document.querySelector('[data-testid="compact-reference-details"]'));
-  await f.click('Add to draft');
+  await f.click('Add');
   assert.equal(f.input().value, 'Discuss this\n\nExtra instructions');
   assert.ok(f.w.document.querySelector('[data-testid="compact-reference-details"]'));
   assert.equal(f.f.sends.length, 0);
@@ -251,7 +250,7 @@ test('committed tree editor text uses the native prepared draft review without r
   assert.equal(f.input().value, 'Draft kept');
   assert.equal(f.f.readDraft('/a'), 'Draft kept');
   assert.match(f.w.document.querySelector('[data-testid="extension-editor-draft"]').textContent, /Earlier prompt/);
-  await f.click('Add to draft');
+  await f.click('Add');
   assert.equal(f.input().value, 'Draft kept\n\n' + prepared);
   assert.equal(f.f.sends.length, 0);
 });
@@ -300,7 +299,7 @@ for (const typed of [false, true]) test(`resync restores extension feedback and 
   assert.equal(f.input().value, typed ? 'My newer unsent words' : prepared);
   if (typed) {
     assert.equal(f.w.document.querySelector('[data-testid="extension-editor-draft"] pre').textContent, prepared);
-    await f.click('Add to draft');
+    await f.click('Add');
     assert.equal(f.input().value, 'My newer unsent words\n\n' + prepared);
   } else {
     assert.equal(f.w.document.querySelector('[data-testid="extension-editor-draft"]'), null);

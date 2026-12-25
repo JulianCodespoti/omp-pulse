@@ -79,7 +79,7 @@ function DropdownMenuLabel({
       data-slot="dropdown-menu-label"
       data-inset={inset}
       className={cn(
-        "px-3 pb-1 pt-2 text-meta font-medium text-muted-foreground data-inset:pl-7",
+        "px-3 pb-1 pt-2 text-note font-medium text-tertiary data-inset:pl-7",
         className
       )}
       {...props}
@@ -107,7 +107,7 @@ function DropdownMenuItem({
         onClick?.(event)
       }}
       className={cn(
-        "group/dropdown-menu-item relative flex min-h-12 cursor-default items-center gap-3 rounded-xl px-3 py-0 text-body outline-hidden select-none transition-[background-color,transform] duration-[var(--dur-fast)] active:scale-[0.98] focus:bg-surface-2 focus:text-foreground not-data-[variant=danger]:focus:**:text-foreground data-inset:pl-7 data-[variant=danger]:text-danger data-[variant=danger]:focus:bg-danger-tint data-[variant=danger]:focus:text-danger dark:data-[variant=danger]:focus:bg-danger/20 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-5 data-[variant=danger]:*:[svg]:text-danger",
+        "group/dropdown-menu-item relative flex min-h-12 cursor-default items-center gap-3 rounded-lg px-3 py-0 text-row outline-hidden select-none transition-[background-color,transform] duration-[var(--dur-fast)] active:scale-[0.98] focus:bg-surface-2 focus:text-foreground not-data-[variant=danger]:focus:**:text-foreground data-inset:pl-7 data-[variant=danger]:text-danger data-[variant=danger]:focus:bg-danger-tint data-[variant=danger]:focus:text-danger dark:data-[variant=danger]:focus:bg-danger/20 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-5 data-[variant=danger]:*:[svg]:text-danger",
         className
       )}
       {...props}
@@ -116,28 +116,32 @@ function DropdownMenuItem({
 }
 
 /**
- * A menu row: icon, label, an optional detail line, and a check on the one
- * in use when the menu picks one of several.
+ * A menu row: icon, label, the value it stands at, an optional detail line, and
+ * a check on the one in use when the menu picks one of several.
  */
 function DropdownMenuChoice({
   icon,
   title,
   subtitle,
+  value,
   selected = false,
   ...props
 }: Omit<MenuPrimitive.Item.Props, "title"> & {
   icon?: React.ReactNode
   title: React.ReactNode
   subtitle?: React.ReactNode
+  /** What the row stands at now, on the right as in a list row. */
+  value?: React.ReactNode
   selected?: boolean
 }) {
   return (
     <DropdownMenuItem {...props}>
-      {icon ? <span aria-hidden className="shrink-0 text-muted-foreground">{icon}</span> : null}
+      {icon ? <span aria-hidden className="shrink-0 text-foreground [&_svg]:stroke-[1.75]">{icon}</span> : null}
       <span className="flex min-w-0 flex-1 flex-col py-1.5">
         <span className="truncate">{title}</span>
-        {subtitle ? <span className="truncate text-meta text-muted-foreground">{subtitle}</span> : null}
+        {subtitle ? <span className="truncate text-note text-tertiary">{subtitle}</span> : null}
       </span>
+      {value ? <span className="min-w-0 max-w-[55%] shrink truncate text-tertiary tabular-nums">{value}</span> : null}
       {selected ? <CheckIcon aria-label="Selected" className="shrink-0" /> : null}
     </DropdownMenuItem>
   )
@@ -206,14 +210,14 @@ function DropdownMenuCheckboxItem({
       data-slot="dropdown-menu-checkbox-item"
       data-inset={inset}
       className={cn(
-        "relative flex cursor-default items-center gap-1.5 rounded-sm py-1 pr-8 pl-1.5 text-ui outline-hidden select-none focus:bg-surface-2 focus:text-foreground focus:**:text-foreground data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "relative flex min-h-12 cursor-default items-center gap-3 rounded-lg py-1 pr-10 pl-3 text-row outline-hidden select-none focus:bg-surface-2 focus:text-foreground focus:**:text-foreground data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-5",
         className
       )}
       checked={checked}
       {...props}
     >
       <span
-        className="pointer-events-none absolute right-2 flex items-center justify-center"
+        className="pointer-events-none absolute right-3 flex items-center justify-center"
         data-slot="dropdown-menu-checkbox-item-indicator"
       >
         <MenuPrimitive.CheckboxItemIndicator>
@@ -248,13 +252,13 @@ function DropdownMenuRadioItem({
       data-slot="dropdown-menu-radio-item"
       data-inset={inset}
       className={cn(
-        "relative flex cursor-default items-center gap-1.5 rounded-sm py-1 pr-8 pl-1.5 text-ui outline-hidden select-none focus:bg-surface-2 focus:text-foreground focus:**:text-foreground data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "relative flex min-h-12 cursor-default items-center gap-3 rounded-lg py-1 pr-10 pl-3 text-row outline-hidden select-none focus:bg-surface-2 focus:text-foreground focus:**:text-foreground data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         className
       )}
       {...props}
     >
       <span
-        className="pointer-events-none absolute right-2 flex items-center justify-center"
+        className="pointer-events-none absolute right-3 flex items-center justify-center"
         data-slot="dropdown-menu-radio-item-indicator"
       >
         <MenuPrimitive.RadioItemIndicator>

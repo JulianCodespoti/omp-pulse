@@ -71,8 +71,13 @@ export function ChatActivity({ chat: { controller, store, sessionPath, summary, 
         {summary?.linkOutdated ? <OutdatedExtension /> : null}
         <ChatInboxStrip controller={controller} sessionPath={sessionPath} atLatest={false} />
         <FloatingNeedsYouCard controller={controller} sessionPath={sessionPath} onAnswer={(path) => { reader.current?.close(); answerChat(path); }} />
-        {compactOffer || compaction.phase ? <CompactPill phase={compaction.phase} offer={compactOffer}
-          onCompact={() => { reader.current?.close(); openCompact(); }} onDismissOutcome={compaction.dismissOutcome} /> : null}
+        {compactOffer || compaction.phase ? (
+          // A bare row above the composer; in here a card like the others.
+          <div className="rounded-xl bg-card px-3 py-1">
+            <CompactPill phase={compaction.phase} offer={compactOffer}
+              onCompact={() => { reader.current?.close(); openCompact(); }} onDismissOutcome={compaction.dismissOutcome} />
+          </div>
+        ) : null}
         <NotificationNudge store={store} />
       </>}
     />

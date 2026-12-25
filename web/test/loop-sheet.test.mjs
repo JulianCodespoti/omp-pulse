@@ -37,7 +37,7 @@ test('a loop shows in the header, pauses and ends; a failure stays on screen', a
     state: 'running', limit: { kind: 'iterations', initial: 5, remaining: 3 }, condition: { command: 'npm test', until: true },
   } }));
   assert.match(el('loop-chip').textContent, /Loop.*Repeating · 3 of 5 left/);
-  assert.match(el('loop-sheet').textContent, /Repeats until npm test succeeds/);
+  assert.match(el('loop-sheet').textContent, /Until npm test succeeds/);
   await click('loop-chip');
   await click('loop-pause');
   await click('loop-end');
@@ -45,5 +45,5 @@ test('a loop shows in the header, pauses and ends; a failure stays on screen', a
   assert.match(el('loop-sheet').textContent, /not running/i);
   await api.act(async () => f.store.setState({ loop: { state: 'paused' } }));
   assert.equal(el('loop-pause'), null);
-  assert.match(el('loop-sheet').textContent, /next message becomes the one that repeats/);
+  assert.match(el('loop-sheet').textContent, /next message is the one that repeats/);
 });

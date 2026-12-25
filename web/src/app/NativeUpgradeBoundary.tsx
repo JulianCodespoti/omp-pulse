@@ -98,16 +98,16 @@ export function NativeUpgradeBoundary({ token, sessionPath, children, onBack }: 
   if (!ready) {
     return (
       <main className="flex min-h-dvh flex-col gap-6 bg-background px-4 pb-[max(2rem,env(safe-area-inset-bottom))] pt-[max(1rem,env(safe-area-inset-top))]">
-        <Button variant="ghost" size="icon" aria-label="Back to sessions" className="-ml-2" onClick={onBack}>
+        <Button variant="ghost" size="icon" aria-label="Back to chats" className="-ml-2" onClick={onBack}>
           <ArrowLeftIcon />
         </Button>
         {error ? (
           <Notice
             tone="danger"
-            title="Couldn’t bring over your saved work."
-            action={{ label: "Try again", onClick: () => setAttempt((n) => n + 1) }}
+            title="Couldn’t bring over your saved work"
+            action={{ label: "Retry", onClick: () => setAttempt((n) => n + 1) }}
           >
-            {error} Nothing from the previous app was deleted.
+            {error} Nothing was deleted.
           </Notice>
         ) : (
           <p className="flex items-center gap-2 text-ui text-muted-foreground" role="status">
@@ -122,10 +122,10 @@ export function NativeUpgradeBoundary({ token, sessionPath, children, onBack }: 
     {children}
     {recording ? (
       <aside
-        className="fixed inset-x-4 top-[max(4rem,calc(env(safe-area-inset-top)+3.5rem))] z-sheet flex items-center gap-2 rounded-lg bg-surface-1 py-1 pl-4 pr-1 shadow-[var(--shadow-card)]"
+        className="fixed inset-x-4 top-[max(4rem,calc(env(safe-area-inset-top)+3.5rem))] z-sheet flex items-center gap-2 rounded-xl glass-toast py-1 pl-4 pr-1"
         aria-label="Recovered voice recording"
       >
-        <span className="min-w-0 flex-1 text-ui">A voice recording from the previous app was recovered.</span>
+        <span className="min-w-0 flex-1 text-ui">We kept a voice recording</span>
         <Button
           variant="ghost"
           size="icon"

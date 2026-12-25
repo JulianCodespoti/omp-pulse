@@ -477,6 +477,7 @@ export const ChatMessageRow = memo(
     retryDisabled,
     toolResultUnknown,
     hideWork,
+    notes,
   }: {
     message: UiMessage;
     isStreaming?: boolean;
@@ -506,6 +507,8 @@ export const ChatMessageRow = memo(
     toolResultUnknown?: boolean;
     /** Summary mode: this settled turn's thoughts and tool calls live in its "Worked for" chip, so only the prose shows here. */
     hideWork?: boolean;
+    /** The notes that share this note's row (note-groups.ts). */
+    notes?: readonly UiMessage[];
   }) {
     const isUser = message.role === "user";
     const appearance = useAppearance();
@@ -581,6 +584,7 @@ export const ChatMessageRow = memo(
             retryDisabled={retryDisabled}
             toolResultUnknown={toolResultUnknown}
             hideWork={hideWork}
+            notes={notes}
           />
         </MessageContent>
         {message.spoken ? (
@@ -612,7 +616,9 @@ export const ChatMessageRow = memo(
     previous.onRetry === next.onRetry &&
     previous.retryDisabled === next.retryDisabled &&
     previous.toolResultUnknown === next.toolResultUnknown &&
-    previous.hideWork === next.hideWork,
+    previous.hideWork === next.hideWork &&
+    // The first of them is `message`. Another is only ever added.
+    previous.notes?.length === next.notes?.length && previous.notes?.at(-1) === next.notes?.at(-1),
 );
 
 /**

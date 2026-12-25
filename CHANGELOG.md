@@ -33,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A permission request says which call it is for, and a plan review opens the full plan.
 - Compaction offers Smolscan and Spotlight where omp does.
 - 34 more omp settings, and newer choices for existing ones.
-- **Settings → Diagnostics → Record how Pulse behaves** (off by default) saves timings, errors, taps and screen movement on your computer, so an agent there can find what went wrong instead of asking you to remember it. It never holds your messages or replies, nothing is sent anywhere else, it stops at 200 MB, and you can delete it there. It replaces the 30-second recording in Performance.
+- **Settings → Diagnostics → Record problems** (off by default) saves timings, errors, taps and screen movement on your computer, so an agent there can find what went wrong instead of asking you to remember it. It never holds your messages or replies, nothing is sent anywhere else, it stops at 200 MB, and you can delete it there. It replaces the 30-second recording in Performance.
 - The chat list says what each chat has to tell, in one line under its title: the question it waits with, what its agent is doing (with "4 of 7" when it works through a list of tasks), or the first sentence of a reply you have not opened. Chats with nothing new stay one line high. Turn it off under **Settings → Appearance → Status line**, and nothing that was said shows in the list.
 - Another screen of yours, such as a dashboard on a tablet, can open a chat on your Android phone: `POST /api/phone/show`. It comes to the front by itself once you allow Pulse to **appear on top** in Android's settings, and is one tap away until then.
 - A chat open on your computer says so when its omp still runs an older Pulse extension: **Activity** in the chat menu asks you to restart it. Fixes in the extension did not reach that chat until then, and nothing told you.
@@ -44,11 +44,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tap a chat that waits for you, in the list or on the card over another chat, and its whole question opens there. It used to show a line and send you to the computer for the rest.
 - Notifications say why an agent asks. They offer the answers themselves only when they hold the whole question.
 - An answered question in a chat shows as it was asked, with your answer marked, instead of its HTML.
+- Every answer in a chat is shown in full, older and very long ones too. Settings → Appearance → Long replies → Preview brings back the short ones with “Read more”.
+- Notes that an extension leaves one after another share one line, which says how many there are and what the newest one is about. A tap shows them all.
+- Every screen now follows one design, after the ChatGPT app. Settings, sheets and menus are rounded groups with an icon on every row, usage shows each provider with its logo, buttons and answers are pills, and the **+** menu starts with Camera, Photos and Files. Labels replaced most explanations; a sentence stays only where something cannot be undone, failed, or is shared.
 - Director's screens are quieter: icons instead of worded buttons, one line per step, and plain lists instead of boxes. Its replies are shorter too, and no longer explain what you can see.
 - Swipe sideways in an open picture for the next one of that reply, also those behind "+3". The viewer says where you are ("2 of 8"). The pictures an agent looked at are nearly twice as high in the chat, and a wide one shows whole.
 - The button beside the microphone is **Send** or **Stop**. While a reply runs and the message box is empty, it stops the reply. Once you type, it sends, and **Stop** moves above the box. After a message goes out it rests for a moment, so tapping twice does not stop the reply.
 - Director reads everything you asked in a chat and how each turn ended. It used to see the last few steps and shortened requests, and wrote long briefs where a sentence would do.
 - For contributors: `scripts/ci.sh --quick` runs the tests that say the most about an edit, browser suites included, in about 25 seconds, and `scripts/ci.sh --changed` every check that it can reach. Browser suites and unit tests run as many at a time as the machine has room for, and build what they need themselves.
+- For contributors: `scripts/ci.sh --hosted` has GitHub check the committed branch and waits for the result, for when your own computer is busy.
 - If you run Pulse from its source, `scripts/deploy/pulse-deploy.sh` builds only what changed: a new web page is live in a few seconds and a new daemon in about ten, while your chats go on working. `--rollback` undoes the last deploy.
 - If you show times in the chat list, a working chat says how long its agent has been at it. It used to say "now".
 - A new chat opens the moment you tap Send, with your message in it. It used to wait for an agent to start on your computer, which took one to ten seconds. An agent now starts while you write, and if none is free the message waits for one instead of being refused. It works without a connection too: the message goes out when you are back.
@@ -74,6 +78,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Opening a chat to look at it no longer starts an agent for it. It did, every time, only to learn which words such as "ultrathink" have a colour, and each took about 500 MB of memory and one of the six places. Now an agent starts when you tap the message box, and what a chat shows of its project's commands is there at once.
 - Text you are reading no longer jumps when older messages load above it, not even when you have flung all the way to the top. The phone now holds the text in place itself, instead of the app putting it back afterwards.
 - Steps you are looking at no longer fold away when older messages load above them.
+- While an agent works, the steps you are reading no longer vanish and grow back each time the next one starts, and coming back to the app in the middle of a reply no longer makes the text jump or shows the buttons of a finished reply for a moment.
+- Sending Director's draft no longer waits for the chat's agent to start, if you read the draft first. A stopped agent used to start only when you tapped Send, which took 3 to 4 seconds in a long chat; now it starts while the draft is on your screen.
 - An agent's answer is always on the screen and always whole. When an extension added notes after it, or the agent went back to work, the answer could end up behind “12 earlier steps” or be cut off with “Read more”. The buttons under it copy, read out and retry the answer again, not the note.
 - While you follow a live reply, the text stays where it is when a thought folds away. It used to drop and creep back up; now the next words fill the room.
 - Pictures you have already seen are there at once when you open a chat again or come back to the app. They used to show “Loading image…” each time.
@@ -152,7 +158,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A chat stays usable after `/move`, `/cd` or `/wt`. The phone goes with it to its new folder, and so does a message sent before that. It used to start an empty chat in the old place.
 - Leaving the app while a chat is being forked no longer sends your next messages into the fork.
 - **Open on computer**, Stop, settings and answers find the agent of a chat that went on in a copy, also when that copy is open in a terminal. A message sent from the original goes there instead of failing.
-- A message that was delivered no longer stays on **Check status** because omp put it in a copy or because it waited long for a free agent.
+- A message that was delivered no longer stays on **Check** because omp put it in a copy or because it waited long for a free agent.
 - A chat whose file is gone says so when you send to it.
 - Opening the settings of a chat that is open in another omp no longer leaves an empty copy behind.
 - Opening a chat on the computer while the phone starts an agent for it no longer leaves two agents on one chat. The phone's agent steps back before it opens the file, and before every message.

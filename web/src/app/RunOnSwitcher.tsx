@@ -152,7 +152,7 @@ export function RunOnSwitcher({ trigger, footer, to, beforeLeaving, onLeft }: {
       type="button"
       data-testid="run-on-switcher"
       aria-label={`Running on ${current.name}. Switch`}
-      className="press-bounce flex h-9 min-w-0 max-w-[45%] items-center gap-1.5 rounded-full bg-surface-1 pl-3 pr-2 text-meta font-medium text-foreground"
+      className="press-bounce flex h-9 min-w-0 max-w-[45%] items-center gap-1.5 rounded-full bg-surface-1 pl-3 pr-2 text-meta text-foreground"
     >
       {current.phone ? <SmartphoneIcon aria-hidden className="size-4 shrink-0" /> : <MonitorIcon aria-hidden className="size-4 shrink-0" />}
       <span className="truncate">{current.name}</span>
@@ -175,7 +175,6 @@ export function RunOnSwitcher({ trigger, footer, to, beforeLeaving, onLeft }: {
             data-testid="run-on-switcher-all"
             icon={<MonitorSmartphoneIcon />}
             title="All computers"
-            subtitle="Every chat in one list"
             selected={!alone}
             disabled={switching !== null}
             onClick={() => listOnly(null)}

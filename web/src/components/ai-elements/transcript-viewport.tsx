@@ -353,6 +353,8 @@ class ViewportEngine {
   private relook = false;
   private populated = false;
   private openUntil = 0;
+  /** The same, only as the chat opens and not as the app comes back to it. */
+  private openingUntil = 0;
   /** How far the reader has moved in one direction. Rounding goes both ways, so it never adds up to a pixel. */
   private drift = 0;
 
@@ -785,7 +787,7 @@ class ViewportEngine {
     if (!this.populated && content.querySelector(ROW)) {
       // Not before there are rows: an empty chat waiting on a slow link would use the time up.
       this.populated = true;
-      this.openUntil = now + OPEN_SETTLE_MS;
+      this.openUntil = this.openingUntil = now + OPEN_SETTLE_MS;
     }
 
     // What the reader did. A view growing taller at the very end of the scroll area is the one clamp `reach` cannot prevent.
@@ -1048,8 +1050,9 @@ class ViewportEngine {
       // A pixel down is the top too (`highest`).
       // Nor is it opened to be closed again: the thought before folds as the agent begins the next, the end was up to 480 px
       // higher, and what they were reading went down by that and back up with each line of the new one. It grows into the room.
-      // Not as the chat opens: a page that is shorter than the saved copy was is no thought that folded.
-      const makesRoom = this.working && still > bottom && !this.unseen && now >= this.openUntil;
+      // Not as the chat opens: a page that is shorter than the saved copy was is no thought that folded. As the app comes back
+      // it is one: the thought that was on the screen as it was left.
+      const makesRoom = this.working && still > bottom && !this.unseen && now >= this.openingUntil;
       return (this.left < -1 || makesRoom) && this.top >= 2 ? Math.max(bottom, still) : bottom;
     }
     // With nothing left of what was on the screen, not even a finger holds the view past the end.

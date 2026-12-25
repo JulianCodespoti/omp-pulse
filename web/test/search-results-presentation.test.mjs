@@ -37,7 +37,7 @@ test('long matches keep literal text and wrap on request rather than truncating'
 test('results are one keyboard-focusable mono region',async t=>{
  const f=await fixture(t,'src/a.ts:1 match'),region=f.region();
  assert.equal(f.w.document.querySelectorAll('[data-testid="tool-output"]').length,1);
- assert.equal(region.tabIndex,0);for(const cls of ['rounded-lg','bg-surface-1'])assert.ok(region.classList.contains(cls),cls);
+ assert.equal(region.tabIndex,0);for(const cls of ['rounded-lg','bg-card'])assert.ok(f.w.document.querySelector('[data-testid="tool-output"]').classList.contains(cls),cls);
  region.focus();assert.equal(f.w.document.activeElement === region, true);
 });
 test('summary counts matches in the toolbar',async t=>{
@@ -69,7 +69,7 @@ test('large results retain Show all and Show less with exact Copy',async t=>{
  const output=Array.from({length:501},(_,i)=>`src/${i}.ts:1 match`).join('\n');const f=await fixture(t,output);
  const lines=()=>f.text().split('\n').length;
  assert.equal(lines(),500);assert.equal(f.el('search-result-summary').textContent,'501 matches','the count covers hidden rows');
- await f.click('Show all');assert.equal(lines(),501);
+ await f.click('1 more line');assert.equal(lines(),501);
  await f.click('Copy results');assert.deepEqual(f.copies,[output]);await f.click('Show less');assert.equal(lines(),500);
 });
 test('empty and no-match searches explain themselves',async t=>{
@@ -83,7 +83,7 @@ test('error output and pruned notice remain readable without a match count',asyn
  const [first]=f.w.document.querySelectorAll('[data-bash-output]');
  assert.equal(first.textContent,'Permission denied\n');assert.ok(first.classList.contains('text-danger'));
  assert.equal(f.text(),'Permission denied\nTry another path');
- assert.match(f.w.document.body.textContent,/Output removed from the transcript to save space\./);
+ assert.match(f.w.document.body.textContent,/Output removed to save space/);
  await f.click('Copy error');assert.deepEqual(f.copies,['Permission denied\nTry another path']);
 });
 for(const output of [
@@ -103,7 +103,7 @@ test('web source links survive bounded Show all chunks without rewriting text or
  const output=rows.join('\n');
  const f=await fixture(t,output,{name:'web_search',search:{kind:'web',sourceCount:3,truncated:false}});
  assert.equal(f.w.document.querySelectorAll('[data-bash-output] a').length,2);
- await f.click('Show all');
+ await f.click('50 more lines');
  assert.ok(f.w.document.querySelectorAll('[data-bash-output]').length>1,'the actual progressive chunk renderer is used');
  assert.equal([...f.w.document.querySelectorAll('[data-bash-output]')].map(pre=>pre.textContent).join('\n'),output,'all chunks preserve the output lines');
  assert.deepEqual([...f.w.document.querySelectorAll('[data-bash-output] a')].map(a=>a.getAttribute('href')),urls);

@@ -11,10 +11,10 @@ const TONE = {
 
 /**
  * One figure: a 14px icon and a tabular number, the way assistant apps show
- * duration, speed, cost or counts. `label` names it for assistive tech and
- * hover ("Duration", "Cost"). The icon vocabulary is fixed across the app:
- * Timer duration, Gauge speed, CircleDollarSign cost, Hash token counts,
- * FileDiff changed files. Context is never a Metric; it is a ContextMeter.
+ * duration, speed or cost. `label` names it for assistive tech and hover
+ * ("Duration", "Speed"). The icons are fixed across the app: Timer duration,
+ * Gauge speed, CircleDollarSign cost. Context is never a Metric; it is a
+ * ContextMeter.
  *
  * `live` marks a figure that ticks. Tabular digits plus a min-width sized to
  * the current digit count keep the row from shifting on every tick.

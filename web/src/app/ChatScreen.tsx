@@ -180,7 +180,7 @@ export const ChatScreen = memo(function ChatScreen({
     editPrompt: (text) => {
       const problem = sessionPath
         ? editPlacementProblem(composerDraftActions.current, sessionPath, text)
-        : "Open the conversation to edit this message.";
+        : "Open the chat to edit this message.";
       if (problem) showToast(problem, "error");
     },
     stopTurn,
@@ -324,8 +324,6 @@ export const ChatScreen = memo(function ChatScreen({
               onOpenPreview={() => headerSheets.setPreviewOpen(true)}
               modelLabel={figures.modelLabel}
               contextPercent={figures.percent}
-              contextTokens={figures.tokens}
-              contextWindow={figures.window}
               cost={figures.cost}
               onOpenUsage={openUsage}
               tracking={tracking}
@@ -353,9 +351,7 @@ export const ChatScreen = memo(function ChatScreen({
                   <div className="pointer-events-none flex w-full flex-col items-center gap-2 empty:hidden">
                     {slashOpen ? null : notices}
                     {exporting ? (
-                      <div className="pointer-events-auto w-full rounded-xl shadow-[var(--shadow-float)]">
-                        <Notice tone="info" testId="chat-exporting">Preparing export…</Notice>
-                      </div>
+                      <Notice floating tone="info" testId="chat-exporting">Preparing export…</Notice>
                     ) : null}
                     {isDirector ? <ConnectionPill indicator={link} staleHistory={staleHistory !== null} onRetry={() => void controller.reloadHistory()} /> : null}
                   </div>
@@ -404,7 +400,7 @@ export const ChatScreen = memo(function ChatScreen({
                       <EmptyChatHero
                         project={summary?.cwd ? projectLabel(summary) : null}
                         onPick={(text) => {
-                          const problem = sessionPath ? editPlacementProblem(composerDraftActions.current, sessionPath, text) : "Open the conversation first.";
+                          const problem = sessionPath ? editPlacementProblem(composerDraftActions.current, sessionPath, text) : "Open the chat first.";
                           if (problem) showToast(problem, "error");
                         }}
                       />

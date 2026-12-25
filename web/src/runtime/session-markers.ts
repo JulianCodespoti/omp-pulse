@@ -44,7 +44,7 @@ function markerFromEntry(entry: OmpEntry, thinking: string): SessionMarker | nul
       return withDetail(marker("compaction", "Context compacted", "compaction"), entry.summary);
     case "reset_boundary":
       return withDetail(marker("context-clear", "Context cleared", "compaction"),
-        "Earlier messages remain in saved history but are no longer included in the model’s context. No session history or files were deleted.");
+        "Earlier messages stay in the chat, but the model no longer sees them.");
     case "branch_summary":
       return withDetail(marker("branch", "Branch summary added", "branch"), entry.summary);
     // model_change has model/optional role, not thinkingLevel; thinking changes

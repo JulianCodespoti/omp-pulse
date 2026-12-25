@@ -235,6 +235,8 @@ try {
     await page.locator('[data-testid="composer-input"]').fill(words);
     await page.locator('[data-testid="composer-send-btn"]').click();
   };
+  // The agent of the chat the draft is for starts while the draft is read, not when it is sent.
+  const started = page.waitForRequest((request) => request.url().endsWith('/api/prewarm') && request.postData()?.includes(id));
   await say(`${REMEMBER} What should I say next in Checkout API?`);
   await page.waitForSelector('[data-testid="director-memory-card"][data-state="active"]');
   await page.waitForSelector('[data-testid="director-draft"][data-fate="waiting"]');
@@ -242,6 +244,7 @@ try {
   assert.equal((await page.$$('[data-testid="director-draft-send"]')).length, 1, 'only the newest draft can be sent');
   assert.equal(await page.$eval('[data-testid="director-draft"][data-fate="waiting"] [data-testid="director-draft-text"]', (el) => el.textContent), DRAFT);
   assert.ok(!calls.some((c) => c.messages.some((m) => m.role === 'user' && text(m).includes(DRAFT))), 'a draft is not sent');
+  await started;
 
   await page.locator('[data-testid="director-draft-send"]').click();
   await page.waitForSelector('[data-testid="director-draft"][data-fate="sent"]');

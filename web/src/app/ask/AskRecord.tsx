@@ -66,8 +66,8 @@ export function AskRecord({ asked, answers }: { asked: Asked; answers?: readonly
                 })}
               </ul>
             ) : null}
-            {said ? <p data-testid="ask-said" className="whitespace-pre-wrap break-words rounded-xl bg-surface-2 px-4 py-3 [overflow-wrap:anywhere]"><span className="text-meta text-muted-foreground">Your answer</span><br />{said}</p> : null}
-            {answers && !answer ? <p className="text-meta text-muted-foreground">Left blank</p> : null}
+            {said ? <p data-testid="ask-said" className="whitespace-pre-wrap break-words rounded-xl bg-card px-4 py-3 [overflow-wrap:anywhere]"><span className="text-note text-tertiary">Your answer</span><br />{said}</p> : null}
+            {answers && !answer ? <p className="text-note text-tertiary">Left blank</p> : null}
             <AskContent blocks={question.after} />
           </section>
         );

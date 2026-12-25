@@ -2,6 +2,7 @@ import {
   ActivityIcon,
   CopyIcon,
   EllipsisVerticalIcon,
+  ChartPieIcon,
   GaugeIcon,
   GlobeIcon,
   LayoutGridIcon,
@@ -50,7 +51,6 @@ import { toPluginSession } from "../plugins/session-info";
 import { usePluginKey } from "../plugins/use-plugin-host";
 import type { SessionTracking } from "./session-tracking";
 import { stopWatching, useWatchedChat, watchChat, WATCH_TOAST } from "./watched-chat";
-import { ContextMeter, formatTokens } from "../ui/ContextMeter";
 
 /** Models whose window was already requested this run: one catalogue call each. */
 const askedWindows = new Set<string>();
@@ -101,8 +101,6 @@ export interface SessionHeaderProps {
   modelLabel?: string;
   /** Context window fill, 0-100; null while unknown. */
   contextPercent?: number | null;
-  contextTokens?: number;
-  contextWindow?: number;
   /** Whole-session spend, formatted ("$4.76"); null while unknown. */
   cost?: string | null;
   onOpenUsage?: () => void;
@@ -138,8 +136,6 @@ export function SessionHeader({
   onOpenPreview,
   modelLabel = "",
   contextPercent = null,
-  contextTokens,
-  contextWindow,
   cost = null,
   onOpenUsage,
   tracking,
@@ -256,7 +252,7 @@ export function SessionHeader({
       />
       <header className="relative flex h-14 items-center justify-between gap-1 pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))]">
         <Button
-          aria-label="Open sessions"
+          aria-label="Open chats"
           aria-describedby={needsYouHint}
           data-testid="session-back"
           className={headerButton}
@@ -265,7 +261,7 @@ export function SessionHeader({
           type="button"
           variant="ghost"
         >
-          <MenuIcon className="size-[22px]" strokeWidth={1.9} aria-hidden />
+          <MenuIcon className="size-[22px]" strokeWidth={1.75} aria-hidden />
           {controller ? <NeedsYouDot controller={controller} currentPath={sessionPath} hintId={needsYouHint} /> : null}
         </Button>
         {/* Keep the document heading stable when the model arrives. The menu
@@ -277,7 +273,7 @@ export function SessionHeader({
               <>
                 {/* A blank line keeps the title's height; "Chat" read as the conversation's name. */}
                 <span aria-hidden>&nbsp;</span>
-                <span className="sr-only">Conversation</span>
+                <span className="sr-only">Chat</span>
               </>
             )}
           </span>
@@ -300,7 +296,7 @@ export function SessionHeader({
               type="button"
               variant="ghost"
             >
-              <LayoutGridIcon className="size-5" strokeWidth={1.9} aria-hidden />
+              <LayoutGridIcon className="size-5" strokeWidth={1.75} aria-hidden />
               {badge ? (
                 <span
                   aria-hidden
@@ -317,7 +313,7 @@ export function SessionHeader({
             </Button>
           ) : null}
           <Button aria-label="New chat" data-testid="session-new-chat" className={cn(headerButton, "max-[380px]:hidden")} onClick={onNewChat} size="icon" type="button" variant="ghost">
-            <SquarePenIcon className="size-5" strokeWidth={1.9} aria-hidden />
+            <SquarePenIcon className="size-5" strokeWidth={1.75} aria-hidden />
           </Button>
           <DropdownMenu open={actionsOpen} onOpenChange={setActionsOpen}>
             <DropdownMenuTrigger
@@ -325,13 +321,13 @@ export function SessionHeader({
                 <Button
                   data-testid="session-actions"
                   title={title || undefined}
-                  aria-label={`Session actions${usageWords ? `, ${usageWords}` : ""}`}
+                  aria-label={`Chat actions${usageWords ? `, ${usageWords}` : ""}`}
                   className={headerButton}
                   size="icon"
                   type="button"
                   variant="ghost"
                 >
-                  <EllipsisVerticalIcon className="size-5" strokeWidth={1.9} aria-hidden />
+                  <EllipsisVerticalIcon className="size-5" strokeWidth={1.75} aria-hidden />
                   {controller && onOpenActivity ? <ActivityDot controller={controller} path={sessionPath} /> : null}
                 </Button>
               }
@@ -343,16 +339,16 @@ export function SessionHeader({
               data-testid="session-actions-sheet"
             >
               {title || project ? (
-                <div className="max-w-64 px-3 py-2 text-ui font-medium">
+                <div className="max-w-64 px-3 py-2 text-ui">
                   <div className="line-clamp-2 break-words">{title}</div>
-                  {project ? <div className="truncate text-meta font-normal text-muted-foreground">{project}</div> : null}
+                  {project ? <div className="truncate text-meta text-tertiary">{project}</div> : null}
                 </div>
               ) : null}
               <div className="min-[380px]:hidden">
                 <DropdownMenuChoice data-testid="session-menu-new-chat" onClick={onNewChat} icon={<SquarePenIcon />} title="New chat" />
               </div>
               {/* One vocabulary with the session list's action sheet and the drawer's row menu: same words, same relative order. */}
-              <DropdownMenuChoice data-testid="session-model" disabled={!sessionPath} onClick={onOpenModelPicker} icon={<SparklesIcon />} title="Model & thinking" subtitle={modelLabel || "Choose a model"} />
+              <DropdownMenuChoice data-testid="session-model" disabled={!sessionPath} onClick={onOpenModelPicker} icon={<SparklesIcon />} title="Model & thinking" value={modelLabel} />
               {/* Usage shows the numbers (context, spend, limits); Session settings holds the controls. */}
               {onOpenUsage ? (
                 <DropdownMenuChoice
@@ -360,37 +356,23 @@ export function SessionHeader({
                   onClick={onOpenUsage}
                   icon={<GaugeIcon />}
                   title="Usage"
-                  subtitle={percent !== null || cost ? (
-                    <span className="flex min-w-0 items-center gap-2">
-                      {percent !== null ? <ContextMeter percent={percent} size="row" showLabel={false} /> : null}
-                      <span className="truncate tabular-nums">
-                        {[
-                          percent !== null
-                            ? contextTokens !== undefined && contextWindow !== undefined
-                              ? `${formatTokens(contextTokens)} of ${formatTokens(contextWindow)} context`
-                              : `${percent}% context`
-                            : null,
-                          cost,
-                        ].filter(Boolean).join(" · ")}
-                      </span>
-                    </span>
-                  ) : undefined}
+                  value={[percent !== null ? `${percent}%` : null, cost].filter(Boolean).join(" · ") || undefined}
                 />
               ) : null}
-              {onOpenActivity ? <DropdownMenuChoice data-testid="session-activity" onClick={onOpenActivity} icon={<ActivityIcon />} title="Activity" subtitle={summary?.linkOutdated ? "Restart omp to finish a Pulse update" : "Notifications and extension updates"} /> : null}
-              <DropdownMenuChoice data-testid="session-settings" disabled={!sessionPath} onClick={onOpenSessionSettings} icon={<SlidersHorizontalIcon />} title="Session settings" />
+              {onOpenActivity ? <DropdownMenuChoice data-testid="session-activity" onClick={onOpenActivity} icon={<ActivityIcon />} title="Activity" subtitle={summary?.linkOutdated ? "Restart omp to finish updating" : undefined} /> : null}
+              <DropdownMenuChoice data-testid="session-settings" disabled={!sessionPath} onClick={onOpenSessionSettings} icon={<SlidersHorizontalIcon />} title="Chat settings" />
               <DropdownMenuSeparator className="my-1.5" />
               <DropdownMenuChoice data-testid="session-rename" disabled={!sessionPath} onClick={onRename} icon={<PencilIcon />} title="Rename" />
               {sessionPath ? <WatchMenuItem path={sessionPath} /> : null}
               {onOpenOnComputer ? <DropdownMenuChoice data-testid="session-open-on-computer" disabled={openOnComputerDisabled} onClick={onOpenOnComputer} icon={<MonitorIcon />} title={onCloseOnComputer ? "Show on computer" : "Open on computer"} /> : null}
               {onCloseOnComputer ? <DropdownMenuChoice data-testid="session-close-on-computer" disabled={closeOnComputerDisabled} onClick={onCloseOnComputer} icon={<MonitorOffIcon />} title="Close on computer" /> : null}
               <DropdownMenuChoice data-testid="session-copy-path" disabled={!sessionPath} onClick={copyPath} icon={<CopyIcon />} title="Copy path" />
-              <DropdownMenuChoice data-testid="session-share" disabled={!sessionPath} onClick={() => void shareConversation(store.getState().messages, title || "Conversation")} icon={<Share2Icon />} title="Share conversation" />
+              <DropdownMenuChoice data-testid="session-share" disabled={!sessionPath} onClick={() => void shareConversation(store.getState().messages, title || "Chat")} icon={<Share2Icon />} title="Share" />
               {onOpenContext ? (
-                <DropdownMenuChoice data-testid="session-context" onClick={onOpenContext} icon={<GaugeIcon />} title="Context breakdown…" />
+                <DropdownMenuChoice data-testid="session-context" onClick={onOpenContext} icon={<ChartPieIcon />} title="Context" />
               ) : null}
               {onOpenPreview ? (
-                <DropdownMenuChoice data-testid="session-preview" onClick={onOpenPreview} icon={<GlobeIcon />} title="Preview localhost…" />
+                <DropdownMenuChoice data-testid="session-preview" onClick={onOpenPreview} icon={<GlobeIcon />} title="Preview localhost" />
               ) : null}
               <DropdownMenuChoice data-testid="session-reload" onClick={onReload} icon={<RefreshCwIcon />} title="Reload" />
               <PluginMenuItems variant="dropdown" views={pluginMenu.views} onAction={pluginMenu.onAction} onClose={() => setActionsOpen(false)} />
@@ -411,7 +393,6 @@ function WatchMenuItem({ path }: { path: string }) {
       data-testid="session-watch"
       icon={<PictureInPicture2Icon />}
       title={watching ? "Stop watching" : "Watch"}
-      subtitle={watching ? undefined : "Stays live in the corner of your other chats"}
       onClick={() => {
         if (watching) { stopWatching(); return; }
         watchChat(path);

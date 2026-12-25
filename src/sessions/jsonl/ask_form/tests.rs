@@ -577,7 +577,7 @@ fn what_an_agent_writes_around_its_questions_stays_with_them() {
 #[test]
 fn a_question_without_a_legend_is_titled_by_the_words_that_ask() {
     let radios = "<label><input type=radio name=a value=y> Yes</label><label><input type=radio name=a value=n> No</label>";
-    let long = "Sunshine will not pair until it has an administrator, and nobody else can choose the password for you or see it.";
+    let long = "The server will not start until it has an administrator, and nobody else can choose the pass phrase for you or see it.";
     for (lead, expected) in [
         (
             format!("<p><b>1. Create the login.</b> {long}</p>"),

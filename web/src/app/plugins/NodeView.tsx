@@ -62,10 +62,13 @@ function gap(props: Props): string {
   return props.gap === "md" ? "gap-3" : "gap-1.5";
 }
 
-/** Renders one validated plugin node tree with the app's own components. Text is always text. */
-export function PluginNodeView({ node, onAction }: { node: PluginNode; onAction: OnAction }): JSX.Element | null {
+/**
+ * Renders one validated plugin node tree with the app's own components. Text is always text.
+ * `inCard`: what holds it is a card already, so a `card` node inside draws none of its own.
+ */
+export function PluginNodeView({ node, onAction, inCard = false }: { node: PluginNode; onAction: OnAction; inCard?: boolean }): JSX.Element | null {
   const p: Props = node.p ?? {};
-  const children = (node.c ?? []).map((child, index) => <PluginNodeView key={index} node={child} onAction={onAction} />);
+  const children = (node.c ?? []).map((child, index) => <PluginNodeView key={index} node={child} onAction={onAction} inCard={inCard || node.k === "card"} />);
   switch (node.k) {
     case "text":
       return (
@@ -73,8 +76,8 @@ export function PluginNodeView({ node, onAction }: { node: PluginNode; onAction:
           className={cn(
             "min-w-0 whitespace-pre-wrap break-words text-ui",
             TEXT_TONE[tone(p.tone) ?? "neutral"],
-            p.strong === true && "font-semibold",
-            p.mono === true && "font-mono",
+            p.strong === true && "font-medium",
+            p.mono === true && "font-mono text-code",
           )}
         >
           {str(p.text) ?? ""}
@@ -99,19 +102,19 @@ export function PluginNodeView({ node, onAction }: { node: PluginNode; onAction:
     case "card": {
       const title = str(p.title);
       return (
-        <section className="flex min-w-0 flex-col gap-2 rounded-lg bg-surface-1 p-3">
-          {title ? <h4 className={cn("m-0 break-words text-ui font-semibold", TEXT_TONE[tone(p.tone) ?? "neutral"])}>{title}</h4> : null}
+        <section className={cn("flex min-w-0 flex-col gap-2.5", !inCard && "rounded-xl bg-card p-4")}>
+          {title ? <h4 className={cn("m-0 break-words text-ui font-medium", TEXT_TONE[tone(p.tone) ?? "neutral"])}>{title}</h4> : null}
           {children}
         </section>
       );
     }
     case "kv":
       return (
-        <dl className="m-0 grid min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-3 gap-y-1.5 text-meta">
+        <dl className="m-0 grid min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-3 gap-y-1.5 text-note">
           {records(p.items).map((item, index) => (
             <div key={index} className="contents">
-              <dt className="min-w-0 break-words text-muted-foreground">{str(item.key) ?? ""}</dt>
-              <dd className={cn("m-0 min-w-0 break-words [overflow-wrap:anywhere]", TEXT_TONE[tone(item.tone) ?? "neutral"])}>{str(item.value) ?? ""}</dd>
+              <dt className="min-w-0 break-words text-tertiary">{str(item.key) ?? ""}</dt>
+              <dd className={cn("m-0 min-w-0 break-words text-right tabular-nums [overflow-wrap:anywhere]", TEXT_TONE[tone(item.tone) ?? "neutral"])}>{str(item.value) ?? ""}</dd>
             </div>
           ))}
         </dl>
@@ -119,7 +122,8 @@ export function PluginNodeView({ node, onAction }: { node: PluginNode; onAction:
     case "list": {
       const action = click(p);
       return (
-        <ul className="m-0 flex min-w-0 list-none flex-col p-0">
+        // Rows reach 8px past the text on both sides, so the fill on press has room around it.
+        <ul className="-mx-2 my-0 flex min-w-0 list-none flex-col p-0">
           {records(p.items).map((item, index) => {
             const id = str(item.id);
             const detail = str(item.detail);
@@ -127,11 +131,11 @@ export function PluginNodeView({ node, onAction }: { node: PluginNode; onAction:
             const body = (
               <>
                 <span className="flex min-w-0 flex-1 flex-col text-left">
-                  <span className="break-words text-ui text-foreground">{str(item.label) ?? ""}</span>
-                  {detail ? <span className="break-words text-meta text-muted-foreground">{detail}</span> : null}
+                  <span className="break-words text-row text-foreground">{str(item.label) ?? ""}</span>
+                  {detail ? <span className="break-words text-note text-tertiary">{detail}</span> : null}
                 </span>
                 {value ? (
-                  <span className={cn("max-w-[50%] shrink-0 break-words text-right text-meta [overflow-wrap:anywhere]", TEXT_TONE[tone(item.tone) ?? "muted"])}>{value}</span>
+                  <span className={cn("max-w-[50%] shrink-0 break-words text-right text-row tabular-nums [overflow-wrap:anywhere]", TEXT_TONE[tone(item.tone) ?? "muted"])}>{value}</span>
                 ) : null}
               </>
             );
@@ -140,13 +144,13 @@ export function PluginNodeView({ node, onAction }: { node: PluginNode; onAction:
                 {action ? (
                   <button
                     type="button"
-                    className="press-bounce flex min-h-11 w-full min-w-0 items-center gap-3 rounded-lg px-2 py-1.5 outline-none focus-visible:ring-2 focus-visible:ring-ring hover:bg-surface-2"
+                    className="pressable flex min-h-[52px] w-full min-w-0 items-center gap-3 rounded-xl px-2 py-2 outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     onClick={() => onAction(action, id)}
                   >
                     {body}
                   </button>
                 ) : (
-                  <div className="flex min-h-11 w-full min-w-0 items-center gap-3 px-2 py-1.5">{body}</div>
+                  <div className="flex min-h-11 w-full min-w-0 items-center gap-3 px-2 py-2">{body}</div>
                 )}
               </li>
             );
@@ -160,8 +164,8 @@ export function PluginNodeView({ node, onAction }: { node: PluginNode; onAction:
       const percent = Math.round(value * 100);
       const label = str(p.label);
       return (
-        <div className="flex min-w-0 flex-col gap-1">
-          {label ? <span className="break-words text-meta text-muted-foreground">{label}</span> : null}
+        <div className="flex min-w-0 flex-col gap-1.5">
+          {label ? <span className="break-words text-note text-tertiary">{label}</span> : null}
           <div
             role="progressbar"
             aria-label={label}
@@ -183,7 +187,7 @@ export function PluginNodeView({ node, onAction }: { node: PluginNode; onAction:
           type="button"
           data-testid="plugin-button"
           variant={variant}
-          className="min-h-11 max-w-full"
+          className="max-w-full"
           disabled={!action}
           onClick={action ? () => onAction(action) : undefined}
         >

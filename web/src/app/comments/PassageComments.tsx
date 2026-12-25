@@ -58,7 +58,7 @@ export function PassageComments({ children }: { children: ReactNode }) {
         {children}
       </div>
       {active ? (
-        <div data-testid="comment-panel" className="sticky bottom-0 z-raised -mx-4 mt-3 border-t border-hairline bg-surface-1 px-4 py-3">
+        <div data-testid="comment-panel" className="sticky bottom-2 z-raised mt-3 rounded-xl bg-surface-1 p-3 shadow-[var(--shadow-float)]">
           {passage ? (
             <CommentEditor
               // Another paragraph takes the words along, unless it has some of its own.
@@ -73,7 +73,7 @@ export function PassageComments({ children }: { children: ReactNode }) {
               }}
             />
           ) : (
-            <div className="flex min-h-11 items-center gap-3">
+            <div className="flex min-h-11 items-center gap-3 pl-1">
               <p className="min-w-0 flex-1 text-ui text-muted-foreground" aria-live="polite">
                 {comments.length ? `${comments.length} ${comments.length === 1 ? "comment" : "comments"} here. Tap another paragraph.` : "Tap the paragraph you mean."}
               </p>

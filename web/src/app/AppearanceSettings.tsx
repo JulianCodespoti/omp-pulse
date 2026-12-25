@@ -1,5 +1,35 @@
 import { useState, type JSX, type ReactNode } from "react";
-import { ArrowUpIcon, CheckIcon, ChevronRightIcon, RotateCcwIcon } from "lucide-react";
+import {
+  ActivityIcon,
+  ALargeSmallIcon,
+  ArrowDownToLineIcon,
+  ArrowUpIcon,
+  BrainIcon,
+  ChevronRightIcon,
+  ClockIcon,
+  CodeXmlIcon,
+  ContrastIcon,
+  CornerDownLeftIcon,
+  FoldVerticalIcon,
+  HighlighterIcon,
+  MessageCircleIcon,
+  MessagesSquareIcon,
+  PaletteIcon,
+  PanelBottomIcon,
+  PipetteIcon,
+  RotateCcwIcon,
+  Rows3Icon,
+  ScrollTextIcon,
+  SquareRoundCornerIcon,
+  SunMoonIcon,
+  SwatchBookIcon,
+  TextCursorIcon,
+  TypeIcon,
+  UnfoldVerticalIcon,
+  VibrateIcon,
+  WindIcon,
+  WrapTextIcon,
+} from "lucide-react";
 
 import { cn } from "@/lib/utils";
 
@@ -36,6 +66,7 @@ import {
 } from "../platform/appearance";
 import { AgentAvatar } from "./parts/Bubble";
 import { AGENT_BUBBLE, AGENT_THREAD } from "./parts/prose";
+import { RowLabel } from "./settings/RowLabel";
 import { DetentSlider } from "./ui/DetentSlider";
 import { FieldRow, Row, RowGroup, SwitchRow } from "./ui/Row";
 import { Segmented } from "./ui/Segmented";
@@ -69,12 +100,12 @@ export function AppearanceSettings(): JSX.Element {
     (key) => appearance[key] === DEFAULT_APPEARANCE[key],
   );
   // One ChoiceRow dropdown per enum choice, keeping every setting row uniform.
-  const choose = <K extends keyof Appearance>(key: K, label: string, options: readonly Choice<Appearance[K] & string>[], help?: string) => {
+  const choose = <K extends keyof Appearance>(key: K, label: string, icon: ReactNode, options: readonly Choice<Appearance[K] & string>[]) => {
     const id = `appearance-${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`;
     return (
       <ChoiceRow
+        leading={icon}
         title={label}
-        subtitle={help}
         testId={id}
         optionTestIdPrefix={id}
         options={options}
@@ -83,10 +114,10 @@ export function AppearanceSettings(): JSX.Element {
       />
     );
   };
-  const slide = <K extends keyof Appearance>(key: K, label: string, options: readonly Choice<Appearance[K] & string>[]) => (
-    <div className="px-4 py-3.5">
+  const slide = <K extends keyof Appearance>(key: K, label: string, icon: ReactNode, options: readonly Choice<Appearance[K] & string>[]) => (
+    <div className="px-4 py-3">
       <DetentSlider
-        label={label}
+        label={<RowLabel icon={icon}>{label}</RowLabel>}
         ariaLabel={label}
         testId={`appearance-${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`}
         options={options}
@@ -95,10 +126,10 @@ export function AppearanceSettings(): JSX.Element {
       />
     </div>
   );
-  const toggle = (key: keyof typeof TOGGLE_ID, title: string, subtitle?: string) => (
+  const toggle = (key: keyof typeof TOGGLE_ID, title: string, icon: ReactNode) => (
     <SwitchRow
+      leading={icon}
       title={title}
-      subtitle={subtitle}
       testId={`appearance-${TOGGLE_ID[key]}`}
       checked={appearance[key]}
       onCheckedChange={(checked) => setAppearance({ [key]: checked })}
@@ -113,70 +144,80 @@ export function AppearanceSettings(): JSX.Element {
 
       {tab === "look" ? (
         <>
-          <PresetPicker appearance={appearance} />
-          <RowGroup title="Colour" inset>
-            <FieldRow label="Accent">
+          <RowGroup title="Colour">
+            {/* Named for the one that is exactly current; any other mix is the reader's own. */}
+            <ChoiceRow
+              leading={<SwatchBookIcon />}
+              title="Preset"
+              testId="appearance-presets"
+              optionTestIdPrefix="appearance-presets"
+              options={PRESETS}
+              value={matchingPreset(appearance)}
+              placeholder="Custom"
+              onChange={(value) => { const preset = PRESETS.find((entry) => entry.value === value); if (preset) setAppearance(preset.patch); }}
+            />
+            <FieldRow label={<RowLabel icon={<PaletteIcon />}>Accent</RowLabel>}>
               <AccentPicker value={appearance.accent} hue={appearance.accentHue} onChange={(accent) => setAppearance({ accent })} />
             </FieldRow>
             {appearance.accent === "custom" ? (
-              <FieldRow label="Hue">
+              <FieldRow label={<RowLabel icon={<PipetteIcon />}>Hue</RowLabel>}>
                 <HueSlider value={appearance.accentHue} onChange={(accentHue) => setAppearance({ accentHue })} />
               </FieldRow>
             ) : null}
-            {choose("background", "Background", BACKGROUNDS)}
-            {choose("contrast", "Contrast", CONTRASTS)}
-            {toggle("colourMarkdown", "Coloured markdown")}
+            {choose("background", "Background", <SunMoonIcon />, BACKGROUNDS)}
+            {choose("contrast", "Contrast", <ContrastIcon />, CONTRASTS)}
+            {toggle("colourMarkdown", "Coloured markdown", <HighlighterIcon />)}
           </RowGroup>
-          <RowGroup title="Shape" inset>
-            {slide("corners", "Corners", CORNERS)}
-            {choose("messageStyle", "Message style", MESSAGE_STYLES)}
-            {choose("userBubble", "Your messages", USER_BUBBLES)}
+          <RowGroup title="Shape">
+            {slide("corners", "Corners", <SquareRoundCornerIcon />, CORNERS)}
+            {choose("messageStyle", "Message style", <MessagesSquareIcon />, MESSAGE_STYLES)}
+            {choose("userBubble", "Your messages", <MessageCircleIcon />, USER_BUBBLES)}
           </RowGroup>
         </>
       ) : null}
 
       {tab === "text" ? (
-        <RowGroup title="Text" inset>
-          {slide("textSize", "Text size", TEXT_SIZES)}
-          {choose("font", "Font", FONTS)}
-          {slide("lineSpacing", "Line spacing", LINE_SPACING)}
-          {choose("density", "Density", DENSITIES)}
-          {slide("codeSize", "Code size", CODE_SIZES)}
-          {toggle("wrapCode", "Wrap code and diffs")}
+        <RowGroup>
+          {slide("textSize", "Text size", <ALargeSmallIcon />, TEXT_SIZES)}
+          {choose("font", "Font", <TypeIcon />, FONTS)}
+          {slide("lineSpacing", "Line spacing", <UnfoldVerticalIcon />, LINE_SPACING)}
+          {choose("density", "Density", <Rows3Icon />, DENSITIES)}
+          {slide("codeSize", "Code size", <CodeXmlIcon />, CODE_SIZES)}
+          {toggle("wrapCode", "Wrap code and diffs", <WrapTextIcon />)}
         </RowGroup>
       ) : null}
 
       {tab === "chat" ? (
-        <RowGroup title="Conversation" inset>
-          {choose("streaming", "Streaming", STREAMING)}
-          {choose("autoScroll", "Auto-scroll", AUTO_SCROLL)}
-          {toggle("foldWork", "Fold work")}
-          {choose("thinking", "Thinking", THINKING)}
-          {choose("longReplies", "Long replies", LONG_REPLIES)}
-          {choose("turnFooter", "Turn footer", TURN_FOOTER)}
+        <RowGroup>
+          {choose("streaming", "Streaming", <TextCursorIcon />, STREAMING)}
+          {choose("autoScroll", "Auto-scroll", <ArrowDownToLineIcon />, AUTO_SCROLL)}
+          {toggle("foldWork", "Fold work", <FoldVerticalIcon />)}
+          {choose("thinking", "Thinking", <BrainIcon />, THINKING)}
+          {choose("longReplies", "Long replies", <ScrollTextIcon />, LONG_REPLIES)}
+          {choose("turnFooter", "Turn footer", <PanelBottomIcon />, TURN_FOOTER)}
         </RowGroup>
       ) : null}
 
       {tab === "controls" ? (
         <>
-          <RowGroup title="Composer" inset>
-            {choose("enterKey", "Enter key", ENTER_KEY)}
+          <RowGroup title="Composer">
+            {choose("enterKey", "Enter key", <CornerDownLeftIcon />, ENTER_KEY)}
           </RowGroup>
-          <RowGroup title="Sessions" inset>
-            {choose("sessionTime", "Last active", SESSION_TIME)}
-            {toggle("sessionLine", "Status line", "What a chat asks, does or found, under its title")}
+          <RowGroup title="Chats">
+            {choose("sessionTime", "Last active", <ClockIcon />, SESSION_TIME)}
+            {toggle("sessionLine", "Status line", <ActivityIcon />)}
           </RowGroup>
-          <RowGroup title="Motion & feel" inset>
-            {choose("motion", "Reduce motion", MOTION)}
-            {toggle("haptics", "Haptics")}
+          <RowGroup title="Motion">
+            {choose("motion", "Reduce motion", <WindIcon />, MOTION)}
+            {toggle("haptics", "Haptics", <VibrateIcon />)}
           </RowGroup>
         </>
       ) : null}
 
-      <RowGroup inset>
+      <RowGroup>
         <Row
           leading={<RotateCcwIcon />}
-          title="Reset everything to defaults"
+          title="Reset appearance"
           disabled={isDefault}
           onClick={() => setConfirmReset(true)}
           testId="appearance-reset"
@@ -186,7 +227,7 @@ export function AppearanceSettings(): JSX.Element {
         open={confirmReset}
         onOpenChange={setConfirmReset}
         title="Reset appearance?"
-        description="Every choice on this page goes back to its default. Your conversations are untouched."
+        description="Every choice on this page goes back to its default."
         confirmLabel="Reset"
         onConfirm={() => {
           resetAppearance();
@@ -195,38 +236,6 @@ export function AppearanceSettings(): JSX.Element {
         testId="appearance-reset-confirm"
       />
     </div>
-  );
-}
-
-/** Presets set the look in one tap; the tick follows whichever one is exactly current. */
-function PresetPicker({ appearance }: { appearance: Appearance }): JSX.Element {
-  const current = matchingPreset(appearance);
-  return (
-    <RowGroup title="Presets" inset>
-      <div role="radiogroup" aria-label="Preset" data-testid="appearance-presets" className="grid grid-cols-2 gap-2 p-3">
-        {PRESETS.map((preset) => {
-          const checked = preset.value === current;
-          return (
-            <button
-              key={preset.value}
-              type="button"
-              role="radio"
-              aria-checked={checked}
-              data-value={preset.value}
-              onClick={() => setAppearance(preset.patch)}
-              className={cn(
-                "pressable flex min-h-12 items-center justify-between gap-2 rounded-lg bg-surface-2/65 px-3.5 py-2 text-left text-ui outline-none transition-[background-color,box-shadow] duration-[var(--dur-fast)] [-webkit-tap-highlight-color:transparent]",
-                "focus-visible:ring-2 focus-visible:ring-ring",
-                checked ? "bg-surface-2 font-medium ring-1.5 ring-foreground/85" : "ring-1 ring-border-subtle",
-              )}
-            >
-              <span className="min-w-0 truncate">{preset.label}</span>
-              {checked ? <CheckIcon aria-hidden className="size-4 shrink-0 text-primary-text" /> : null}
-            </button>
-          );
-        })}
-      </div>
-    </RowGroup>
   );
 }
 
@@ -281,7 +290,7 @@ function AccentPicker({ value, hue, onChange }: { value: Accent; hue: number; on
             className={cn(
               "flex size-11 items-center justify-center rounded-full outline-none [-webkit-tap-highlight-color:transparent]",
               "focus-visible:ring-2 focus-visible:ring-ring",
-              checked ? "ring-2 ring-foreground" : "ring-1 ring-hairline",
+              checked && "ring-2 ring-foreground",
             )}
           >
             <span aria-hidden className="size-8 rounded-full" style={{ background: accent.value === "custom" && value === "custom" ? customAccentTokens(hue).primary : SWATCH[accent.value] }} />
@@ -303,54 +312,54 @@ function AppearancePreview({ appearance }: { appearance: Appearance }): JSX.Elem
     // Pinned (by its parent) so each change shows while its control is on
     // screen; capped so Larger text cannot crowd out the controls it previews.
     <div aria-hidden data-testid="appearance-preview">
-      <div className="flex max-h-[40vh] flex-col overflow-hidden rounded-lg bg-background p-4 ring-1 ring-hairline" style={gap}>
+      <div className="flex max-h-[40vh] flex-col overflow-hidden bg-background pb-2" style={gap}>
         <p className={cn("ml-auto max-w-[85%] px-4 py-2.5 text-body", bubbles ? "rounded-[calc(1.125rem*var(--radius-scale,1))] rounded-br-md bg-user-bubble" : "rounded-xl bg-user-bubble")}>Can you check the failing test?</p>
         {bubbles ? (
-          <span className="-mb-2 pl-8 text-meta text-muted-foreground">omp · Opus 4.5</span>
+          <span className="-mb-2 pl-8 text-meta text-tertiary">omp · Opus 4.5</span>
         ) : null}
         <div className={cn("flex flex-col", bubbles && AGENT_THREAD)} style={gap}>
-        {appearance.thinking === "hidden" ? null : (
-          <div className="flex flex-col gap-1 text-meta text-muted-foreground">
-            <span className="flex items-center gap-1">
-              Thought for 12s
-              <ChevronRightIcon className={cn("size-3.5", appearance.thinking === "latest" && "rotate-90")} />
+          {appearance.thinking === "hidden" ? null : (
+            <div className="flex flex-col gap-1 text-meta text-tertiary">
+              <span className="flex items-center gap-1">
+                Thought for 12s
+                <ChevronRightIcon className={cn("size-3.5", appearance.thinking === "latest" && "rotate-90")} />
+              </span>
+              {appearance.thinking === "latest" ? (
+                <span className="border-l-2 border-hairline pl-2">The timer is never advanced, so the retry never fires.</span>
+              ) : null}
+            </div>
+          )}
+          {appearance.foldWork ? (
+            <span className="flex items-center gap-1 text-meta text-tertiary">
+              Worked for 12s · Read 1 file, ran 1 command
+              <ChevronRightIcon className="size-3.5" />
             </span>
-            {appearance.thinking === "latest" ? (
-              <span className="border-l-2 border-hairline pl-2">The timer is never advanced, so the retry never fires.</span>
-            ) : null}
-          </div>
-        )}
-        {appearance.foldWork ? (
-          <span className="flex items-center gap-1 text-meta text-muted-foreground">
-            Worked for 12s · Read 1 file, ran 1 command
-            <ChevronRightIcon className="size-3.5" />
-          </span>
-        ) : (
-          <ul className="flex flex-col gap-1 font-mono text-code text-muted-foreground">
-            <li>read retry.test.ts</li>
-            <li>bash npm test -- retry</li>
-          </ul>
-        )}
+          ) : (
+            <ul className="flex flex-col gap-1 font-mono text-code text-muted-foreground">
+              <li>read retry.test.ts</li>
+              <li>bash npm test -- retry</li>
+            </ul>
+          )}
         </div>
         {bubbles ? (
           <div className="flex items-end gap-2">
             <AgentAvatar />
             <p className={cn("text-body", AGENT_BUBBLE)}>
-          The timer in <code className="rounded-sm bg-surface-2 px-1 font-mono text-code">retry.ts</code> <strong data-streamdown="strong" className="font-medium">never fires</strong>. I’ll fake the clock and{" "}
-          <StreamingTail streaming={appearance.streaming}>run it again.</StreamingTail>
-        </p>
+              The timer in <code className="rounded-sm bg-surface-2 px-1 font-mono text-code">retry.ts</code> <strong data-streamdown="strong" className="font-medium">never fires</strong>. I’ll fake the clock and{" "}
+              <StreamingTail streaming={appearance.streaming}>run it again.</StreamingTail>
+            </p>
           </div>
         ) : (
           <p className="text-body">
-          The timer in <code className="rounded-sm bg-surface-2 px-1 font-mono text-code">retry.ts</code> <strong data-streamdown="strong" className="font-medium">never fires</strong>. I’ll fake the clock and{" "}
-          <StreamingTail streaming={appearance.streaming}>run it again.</StreamingTail>
-        </p>
+            The timer in <code className="rounded-sm bg-surface-2 px-1 font-mono text-code">retry.ts</code> <strong data-streamdown="strong" className="font-medium">never fires</strong>. I’ll fake the clock and{" "}
+            <StreamingTail streaming={appearance.streaming}>run it again.</StreamingTail>
+          </p>
         )}
         {appearance.turnFooter === "full" ? (
-          <span className="-mt-1 text-meta text-muted-foreground">Worked for 12s · 48 tok/s</span>
+          <span className="-mt-1 text-meta text-tertiary">Worked for 12s · 48 tok/s</span>
         ) : null}
         <div className="flex items-center gap-2 rounded-full bg-surface-2 py-1 pl-4 pr-1">
-          <span className="min-w-0 flex-1 text-meta text-muted-foreground">Message</span>
+          <span className="min-w-0 flex-1 text-meta text-tertiary">Message</span>
           <span className="flex size-7 items-center justify-center rounded-full bg-primary text-primary-foreground">
             <ArrowUpIcon className="size-4" />
           </span>

@@ -18,6 +18,7 @@ export type PushNotifications = {
   error: string | null;
   /** Short value for a row: "On", "Off", "Blocked", "Not available" or "Checking…". */
   label: string;
+  /** Why there is no switch; empty while there is one. */
   subtitle: string;
   toggle: (checked: boolean) => Promise<void>;
   refresh: () => Promise<void>;
@@ -144,12 +145,6 @@ export function usePushNotifications(active = true): PushNotifications {
       await refresh();
     },
     label: !supported ? "Not available" : denied ? "Blocked" : subscribed === null ? "Checking\u2026" : on ? "On" : "Off",
-    subtitle: !supported
-      ? "Needs a secure connection and a browser that supports notifications."
-      : denied
-        ? "Blocked for this site."
-        : on
-          ? "When an agent finishes or needs you."
-          : "Get told when an agent finishes or needs you.",
+    subtitle: supported ? "" : "Needs https and a browser with notifications",
   };
 }

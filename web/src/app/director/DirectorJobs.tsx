@@ -26,7 +26,9 @@ import { haptic } from "@/platform/haptic";
 import { showToast } from "../Notices";
 import { useNow } from "../parts/duration";
 import { relativeTime } from "../session-format";
+import { Chip } from "../ui/Chip";
 import { EmptyState } from "../ui/EmptyState";
+import { Row, RowGroup } from "../ui/Row";
 import { BottomSheet, SectionLabel } from "../ui/Sheet";
 import { Page } from "./DirectorPage";
 import { useDirector } from "./DirectorScope";
@@ -56,6 +58,7 @@ function PauseAction({ job, className }: { job: DirectorJob; className?: string 
 }
 
 export function JobsPage({ active }: { active: boolean }): JSX.Element {
+  const director = useDirector();
   const read = useDirectorJobs(active);
   const now = useNow(active, CLOCK_MS);
   const [open, setOpen] = useState<string | null>(null);
@@ -65,18 +68,20 @@ export function JobsPage({ active }: { active: boolean }): JSX.Element {
     <>
       <Page testId="director-jobs" read={read}>
         {jobs.length === 0 ? <EmptyState testId="director-jobs-empty" icon={<RepeatIcon />} title="No jobs yet" /> : (
-          <div className="-mt-3 divide-y divide-hairline">
+          <RowGroup aria-label="Jobs">
             {jobs.map((job) => (
-              <div key={job.id} data-testid="job-row" data-state={job.running ? "running" : job.state} className="-mr-1.5 flex items-center gap-3">
-                <button type="button" onClick={() => setOpen(job.id)} className="flex min-w-0 flex-1 flex-col gap-0.5 rounded-sm py-3.5 text-left outline-none active:opacity-70 focus-visible:ring-2 focus-visible:ring-ring">
-                  <span className={cn("w-full truncate text-ui", job.state === "paused" ? "text-tertiary" : "text-foreground")}>{job.title}</span>
-                  <span className="w-full truncate text-meta tabular-nums text-tertiary">{jobStanding(job, now)}</span>
-                </button>
-                {job.running ? <Spinner size={14} label={null} /> : null}
-                <PauseAction job={job} />
-              </div>
+              <Row
+                key={job.id}
+                testId="job-row"
+                data-state={job.running ? "running" : job.state}
+                leading={job.running ? <Spinner size={20} label={null} /> : <RepeatIcon className={job.state === "paused" ? "text-tertiary" : undefined} style={job.state === "active" ? dotInkStyle(director?.accent) : undefined} />}
+                title={<span className={job.state === "paused" ? "text-tertiary" : undefined}>{job.title}</span>}
+                subtitle={<span className="tabular-nums">{jobStanding(job, now)}</span>}
+                onClick={() => setOpen(job.id)}
+                actions={<PauseAction job={job} />}
+              />
             ))}
-          </div>
+          </RowGroup>
         )}
       </Page>
       {shown ? <JobSheet job={shown} onClose={() => setOpen(null)} /> : null}
@@ -122,14 +127,14 @@ function JobSheet({ job, onClose }: { job: DirectorJob; onClose: () => void }): 
     >
       <div className="flex flex-col gap-5 pb-6">
         <div>
-          <h3 className="break-words text-title text-foreground">{job.title}</h3>
+          <h3 className="break-words text-title font-semibold text-foreground">{job.title}</h3>
           <p data-testid="job-standing" className="mt-0.5 flex items-center gap-2 break-words text-ui tabular-nums text-tertiary">
             {jobStanding(job, now)}
             {job.running ? <Spinner size={14} label={null} /> : null}
           </p>
         </div>
         {job.looks > 0 ? (
-          <p data-testid="job-looks" className="flex items-baseline gap-2 tabular-nums text-tertiary">
+          <p data-testid="job-looks" className="flex items-baseline gap-2 rounded-xl bg-card px-4 py-3.5 tabular-nums text-tertiary">
             <span className="text-[2.75rem] font-medium leading-none tracking-tight">
               <span style={dotInkStyle(director?.accent)}>{job.runs}</span>/{job.looks}
             </span>
@@ -137,18 +142,18 @@ function JobSheet({ job, onClose }: { job: DirectorJob; onClose: () => void }): 
             {cost ? <span className="text-ui text-muted-foreground">{cost}</span> : null}
           </p>
         ) : null}
-        <div className="flex flex-col gap-1.5">
+        <div className="flex flex-col gap-1.5 rounded-xl bg-card px-4 py-3">
           <button type="button" aria-expanded={whole} data-testid="job-task" onClick={() => setWhole((is) => !is)} className="rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
             <span className={cn("block whitespace-pre-wrap break-words text-ui text-muted-foreground", !whole && "line-clamp-3")}>{job.task}</span>
           </button>
           {job.acts ? (
-            <p className="flex items-center gap-1.5 text-meta text-warning"><ZapIcon aria-hidden className="size-3.5" />Acts in chats by itself</p>
+            <Chip tone="warning" leading={<ZapIcon aria-hidden />} className="self-start">Acts in chats by itself</Chip>
           ) : null}
         </div>
         {job.log.length > 0 ? (
           <section>
-            <SectionLabel className="pb-0">History</SectionLabel>
-            <ol className="divide-y divide-hairline">
+            <SectionLabel>History</SectionLabel>
+            <ol className="divide-y divide-hairline rounded-xl bg-card px-4">
               {job.log.map((run) => <RunRow key={run.at} run={run} now={now} />)}
             </ol>
           </section>
@@ -168,7 +173,7 @@ function RunRow({ run, now }: { run: DirectorJob["log"][number]; now: number }):
       <span role="img" aria-label={label} title={label} className={cn("mt-0.5 shrink-0", run.outcome === "failed" ? "text-danger" : "text-tertiary")} style={run.outcome === "told" ? dotInkStyle(director?.accent) : undefined}>
         <Icon aria-hidden className="size-4" strokeWidth={1.75} />
       </span>
-      <button type="button" aria-expanded={whole} onClick={() => setWhole((is) => !is)} className="min-w-0 flex-1 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      <button type="button" aria-expanded={whole} onClick={() => setWhole((is) => !is)} className="-my-3 min-h-11 min-w-0 flex-1 rounded-sm py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <span className={cn("block whitespace-pre-line break-words text-ui", run.outcome === "told" ? "text-foreground" : "text-tertiary", !whole && "line-clamp-2")}>{run.text || label}</span>
       </button>
       <span className="pt-0.5 text-meta tabular-nums text-tertiary">{relativeTime(run.at, now)}</span>
@@ -182,7 +187,7 @@ function JobName({ id, className, children }: { id: string | undefined; classNam
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button type="button" data-testid="job-open" disabled={!job} onClick={() => { haptic("light"); setOpen(true); }} className={cn("min-w-0 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring", className)}>
+      <button type="button" data-testid="job-open" disabled={!job} onClick={() => { haptic("light"); setOpen(true); }} className={cn("relative min-w-0 rounded-sm text-left outline-none after:absolute after:inset-x-0 after:inset-y-[calc((100%-44px)/2)] after:content-[''] focus-visible:ring-2 focus-visible:ring-ring", className)}>
         {children}
       </button>
       {open && job ? <JobSheet job={job} onClose={() => setOpen(false)} /> : null}
@@ -237,7 +242,7 @@ export function JobReportCard({ report, children }: { report: JobReport; childre
             aria-label={`Open ${chat.title}`}
             disabled={!director}
             onClick={() => { haptic("light"); director?.openChat(chat.path); }}
-            className="relative flex min-w-0 max-w-full items-center gap-1 self-start rounded-sm text-left text-body font-medium text-foreground outline-none after:absolute after:-inset-y-2 after:inset-x-0 after:content-[''] active:opacity-70 focus-visible:ring-2 focus-visible:ring-ring"
+            className="relative flex min-w-0 max-w-full items-center gap-1 self-start rounded-sm text-left text-body font-medium text-foreground outline-none after:absolute after:inset-x-0 after:inset-y-[calc((100%-44px)/2)] after:content-[''] active:opacity-70 focus-visible:ring-2 focus-visible:ring-ring"
           >
             <span className="min-w-0 truncate">{chat.title}</span>
             <ArrowUpRightIcon aria-hidden className="size-3.5 shrink-0 text-tertiary" />

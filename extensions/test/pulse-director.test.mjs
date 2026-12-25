@@ -163,6 +163,17 @@ test('a chat is read as its requests and how each ended, the newest whole', asyn
   assert.doesNotMatch(await read({ view: 'steps' }), /THEY WROTE/);
 });
 
+test('a waiting question is read whole, not by its title', async t => {
+  const { state, calls, tools } = fixture(t);
+  const read = async () => (await tools.get('pulse_read_chat')
+    .execute('id', { sessionPath: '/tmp/test.jsonl' }, new AbortController().signal)).content[0].text;
+  assert.doesNotMatch(await read(), /Waiting for an answer/);
+  assert.ok(!calls.some(c => c.path.startsWith('/api/ask')), 'nothing waits, nothing is asked for');
+  state.answers['/api/history'] = { ok: true, entries: [], extensionDialogs: { requests: [{ id: 'd1' }] } };
+  state.answers['/api/ask'] = { ok: true, text: 'Wireless debugging is off.\nIs it on?\n- It is on now' };
+  assert.match(await read(), /Waiting for an answer to:\nWireless debugging is off\.\nIs it on\?\n- It is on now/);
+});
+
 test('Director drafts without sending, and reports what the daemon made of a rule', async t => {
   const { state, calls, tools } = fixture(t);
   const run = (name, params) => tools.get(name).execute('id', params, new AbortController().signal);
@@ -176,17 +187,6 @@ test('Director drafts without sending, and reports what the daemon made of a rul
   state.answers['/api/director/memory'] = { ok: true, note: 'It waits.', rule: { id: 'r7', seq: 12, state: 'suggested', text: 'Keep it short' } };
   const saved = await run('pulse_remember', { action: 'save', text: 'Keep it short', quote: 'too long' });
   assert.match(saved.content[0].text, /^r7 suggested \(version 12\)\n.*Not a rule yet.*It waits\.$/);
-test('a waiting question is read whole, not by its title', async t => {
-  const { state, calls, tools } = fixture(t);
-  const read = async () => (await tools.get('pulse_read_chat')
-    .execute('id', { sessionPath: '/tmp/test.jsonl' }, new AbortController().signal)).content[0].text;
-  assert.doesNotMatch(await read(), /Waiting for an answer/);
-  assert.ok(!calls.some(c => c.path.startsWith('/api/ask')), 'nothing waits, nothing is asked for');
-  state.answers['/api/history'] = { ok: true, entries: [], extensionDialogs: { requests: [{ id: 'd1' }] } };
-  state.answers['/api/ask'] = { ok: true, text: 'Wireless debugging is off.\nIs it on?\n- It is on now' };
-  assert.match(await read(), /Waiting for an answer to:\nWireless debugging is off\.\nIs it on\?\n- It is on now/);
-});
-
 
   state.answers['/api/director/memory'] = { ok: false, error: 'Those words are not in anything they wrote.' };
   await assert.rejects(run('pulse_forget', { id: 'r7', quote: 'drop it' }), /not in anything they wrote/);

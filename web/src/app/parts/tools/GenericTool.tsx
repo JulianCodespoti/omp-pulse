@@ -4,6 +4,8 @@ import { BotIcon } from "lucide-react";
 import { Fragment, useMemo } from "react";
 
 import { Markdown } from "@/components/markdown";
+import { Chip } from "@/app/ui/Chip";
+import { NoticeDetails } from "@/app/ui/Notice";
 import { Row, RowGroup } from "@/app/ui/Row";
 
 import { DiffPart, looksLikeDiff } from "../DiffPart";
@@ -21,17 +23,18 @@ function TaskDetail({ part }: { part: ToolUiPart }) {
   return (
     <>
       {tasks.length ? (
-        <RowGroup inset="sheet">
+        <RowGroup>
           {tasks.map((task, index) => (
             <Fragment key={index}>
               <Row leading={<BotIcon aria-hidden />} title={task.name || task.description || "Task"}
-                subtitle={[task.agent, task.name && !task.stages.length ? task.description : ""].filter(Boolean).join(" · ") || undefined}
+                subtitle={(task.name && !task.stages.length && task.description) || undefined}
+                trailing={task.agent ? <Chip>{task.agent}</Chip> : undefined}
                 testId="delegated-task" />
               {task.stages.length ? (
-                <ol className="m-0 list-none space-y-2 pb-3 pl-12 pr-4">
+                <ol className="m-0 list-none space-y-2 pb-3 pl-[52px] pr-4">
                   {task.stages.map((stage) => (
                     <li key={stage.number} data-testid="delegated-stage">
-                      <p className="m-0 text-meta font-medium text-muted-foreground">Step {stage.number}</p>
+                      <p className="m-0 text-meta text-tertiary">Step {stage.number}</p>
                       <p className="m-0 whitespace-pre-wrap break-words text-ui">{stage.text}</p>
                     </li>
                   ))}
@@ -79,10 +82,7 @@ export function GenericTool({ part }: { part: ToolUiPart }) {
         <>
           <WorkflowWatch watch={presentation.watch} />
           {output ? (
-            <details className="min-w-0">
-              <summary className="cursor-pointer py-2 text-meta text-muted-foreground">Recorded output</summary>
-              <OutputBlock text={output} failed={failed} copyLabel={failed ? "Copy error" : "Copy output"} />
-            </details>
+            <NoticeDetails summary="Output"><OutputBlock text={output} failed={failed} copyLabel={failed ? "Copy error" : "Copy output"} /></NoticeDetails>
           ) : null}
         </>
       ) : kind === "todo" && part.todo?.length ? (
@@ -92,7 +92,7 @@ export function GenericTool({ part }: { part: ToolUiPart }) {
       ) : output ? (
         <OutputBlock text={output} failed={failed} copyLabel={failed ? "Copy error" : "Copy output"} />
       ) : null}
-      {part.pruned ? <DetailNote>Output removed from the transcript to save space.</DetailNote> : null}
+      {part.pruned ? <DetailNote>Output removed to save space</DetailNote> : null}
       {isAsk(part) ? null : <ArgsDetails args={part.args} />}
     </div>
   );

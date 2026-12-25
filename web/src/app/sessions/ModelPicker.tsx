@@ -1,11 +1,13 @@
-import { ArrowUpDownIcon, BoxIcon, CheckIcon, ChevronDownIcon, EyeIcon, PlusIcon, RotateCwIcon, SearchIcon, InfoIcon, ZapIcon } from "lucide-react";
+import { ArrowUpDownIcon, BoxIcon, BrainIcon, CheckIcon, ChevronDownIcon, CircleDollarSignIcon, ClockIcon, EyeIcon, LayersIcon, PlusIcon, RotateCwIcon, SearchIcon, InfoIcon, ZapIcon, type LucideIcon } from "lucide-react";
 import { Fragment, use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { contextFill, formatTokens } from "../ui/ContextMeter";
 import { ContextRing } from "../ui/ContextRing";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { BottomSheet, SheetSearch } from "../ui/Sheet";
+import { EmptyState } from "../ui/EmptyState";
+import { IconAction } from "../ui/IconAction";
 import { Notice } from "../ui/Notice";
-import { Row, RowGroup, RowSkeleton, RowTile } from "../ui/Row";
+import { Row, RowGroup, RowSkeleton } from "../ui/Row";
 import { daemonErrorCause, humanizeDaemonError } from "../ui/OwnedBySession";
 import { errorRecoveryAction } from "../ui/error-recovery";
 import { openSettingsPage } from "../nav/panels";
@@ -283,7 +285,11 @@ function groupModels(
 // Group titles stay pinned while their rows scroll under them.
 const STICKY_TITLE = "[&>h2]:sticky [&>h2]:top-0 [&>h2]:z-raised [&>h2]:bg-surface-1 [&>h2]:pt-2";
 
-const FILTER_CHIP = "press-bounce relative inline-flex h-8 shrink-0 after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-[''] items-center gap-1.5 rounded-full px-3 text-meta font-medium outline-none transition-[background-color,color,transform] duration-[var(--dur-fast)] active:scale-[0.95] focus-visible:ring-2 focus-visible:ring-ring";
+const FILTER_CHIP = "press-bounce relative inline-flex h-8 shrink-0 after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-[''] items-center gap-1.5 rounded-full px-3.5 text-ui outline-none transition-[background-color,color,transform] duration-[var(--dur-fast)] active:scale-[0.95] focus-visible:ring-2 focus-visible:ring-ring";
+
+const SORT_ICON: Record<ModelSort, LucideIcon> = {
+  default: ClockIcon, smartest: BrainIcon, fastest: ZapIcon, cheapest: CircleDollarSignIcon, context: LayersIcon,
+};
 
 const SPEED_LABEL: Record<ModelSpeed, string> = {
   std: "Standard", fast: "Fast", slow: "Slow", ultrafast: "Ultrafast", default: "Default tier", scale: "Scale",
@@ -309,18 +315,18 @@ function ModelSpeedMenu({ state, disabled, pending = false, unsetLabel = "Unavai
           aria-label={label === "Speed" ? label : `Speed: ${label}`}
           aria-busy={pending || undefined}
           disabled={disabled}
-          className={`${FILTER_CHIP} bg-surface-2/80 px-2.5 text-muted-foreground ring-1 ring-inset ring-border-subtle disabled:opacity-50`}
+          className={`${FILTER_CHIP} bg-card text-foreground disabled:opacity-50`}
         />}
       >
-        <ZapIcon aria-hidden className="size-3 shrink-0" />
+        <ZapIcon aria-hidden className="size-3.5 shrink-0" />
         {label}
-        <ChevronDownIcon aria-hidden className="size-3 shrink-0 opacity-70" />
+        <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 text-tertiary" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" side="top" className="w-44">
         {hasTiers ? (
           <DropdownMenuRadioGroup aria-label="Model speed" value={state.active ?? ""}>
             {choices.map((speed) => (
-              <DropdownMenuRadioItem key={speed} value={speed} closeOnClick className="min-h-11" disabled={pending} data-testid={`model-speed-${speed}`} onClick={() => {
+              <DropdownMenuRadioItem key={speed} value={speed} closeOnClick disabled={pending} data-testid={`model-speed-${speed}`} onClick={() => {
                 if (speed !== state.active) onSelect({ speed });
               }}>
                 {SPEED_LABEL[speed]}
@@ -332,7 +338,7 @@ function ModelSpeedMenu({ state, disabled, pending = false, unsetLabel = "Unavai
           <>
             {hasTiers ? <DropdownMenuSeparator /> : null}
             <DropdownMenuCheckboxItem checked={state.globalSlow} disabled={pending} onCheckedChange={(globalSlow) => onSelect({ globalSlow })} closeOnClick>
-              <span>Claude slow mode <span className="block text-meta text-muted-foreground">Applies to all chats</span></span>
+              <span>Claude slow mode <span className="block text-note text-tertiary">Applies to all chats</span></span>
             </DropdownMenuCheckboxItem>
           </>
         ) : null}
@@ -495,10 +501,10 @@ function ModelSheet({
     const expanded = details === detailKey;
     const subtitleItems = [
       byProvider ? null : <span key="provider" data-testid="model-provider"><HighlightedText text={providerLabel(model.provider)} query={query} /></span>,
-      ambiguous.has(modelLabelKey(model)) ? <span key="id" data-testid="model-exact-id" className="font-mono text-[11px]">{model.id}</span> : null,
+      ambiguous.has(modelLabelKey(model)) ? <span key="id" data-testid="model-exact-id" className="[overflow-wrap:anywhere]">{model.id}</span> : null,
       row?.roles?.length ? <span key="roles">{row.roles.map((role) => `${role.label}${role.auto ? " (auto)" : ""}`).join(", ")}</span> : null,
-      row?.thinkingLevel ? <span key="level">{`Thinking ${thinkingButtonLabel(row.thinkingLevel)}`}</span> : null,
-      row?.overContext ? <span key="over" className="text-warning">Context exceeds window</span> : null,
+      row?.thinkingLevel ? <span key="level">{thinkingButtonLabel(row.thinkingLevel)}</span> : null,
+      row?.overContext ? <span key="over" className="text-warning">This chat is too long for it</span> : null,
     ].filter((item) => item !== null);
     const subtitle = subtitleItems.length ? (
       <span className="inline-flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
@@ -508,7 +514,7 @@ function ModelSheet({
     // Separate buttons: inspecting a price must never switch the session model.
     return (
       <div key={detailKey} className="[content-visibility:auto] [contain-intrinsic-block-size:auto_56px]">
-        <div className="flex items-center pr-2">
+        <div className="flex items-center pr-2.5">
           <Row
             testId="model-item"
             data-model={key}
@@ -524,15 +530,12 @@ function ModelSheet({
               onSelectModel(model, row);
             }}
             // Show the maker rather than the host (one provider can mix makers).
-            leadingSize="sm-tile"
             leading={
-              <RowTile className={checked ? "border-primary-text/25 bg-primary-tint" : "border-border-subtle bg-surface-2/80"}>
-                <ProviderLogo model={model.id} provider={model.provider} className="size-4.5" />
-              </RowTile>
+              <ProviderLogo model={model.id} provider={model.provider} className="size-[22px]" />
             }
             title={
               <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
-                <span data-testid="model-name" className={checked ? "min-w-0 truncate font-medium" : "min-w-0 truncate"}>
+                <span data-testid="model-name" className="min-w-0 truncate">
                   {row?.role ? `@${row.role} · ` : null}
                   <HighlightedText text={name} query={query} />
                 </span>
@@ -542,25 +545,23 @@ function ModelSheet({
             subtitle={subtitle}
             trailing={checked ? <CheckIcon data-testid="model-current-check" aria-hidden className="size-5 shrink-0 text-primary-text" /> : null}
           />
-          <button
-            type="button"
+          <IconAction
+            Icon={InfoIcon}
+            label={`Details for ${name}, ${providerLabel(model.provider)}`}
             data-testid="model-info"
             aria-expanded={expanded}
-            aria-label={`Details for ${name}, ${providerLabel(model.provider)}`}
-            className="flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground aria-expanded:text-primary-text active:bg-surface-2"
+            className="aria-expanded:text-primary-text"
             onClick={() => setDetails(expanded ? null : detailKey)}
-          >
-            <InfoIcon aria-hidden className="size-[18px]" />
-          </button>
+          />
         </div>
         {expanded ? (
-          <div data-testid="model-metrics" className="mx-4 mb-2 space-y-1 rounded-xl bg-surface-2 p-3 text-meta tabular-nums">
-            <div className="break-all font-mono text-muted-foreground">{key}</div>
-            {context ? <div>Context window: {context}</div> : null}
-            {price ? <div>{price.includes("/") ? "Input / output per million tokens" : "Price"}: {price}</div> : null}
-            {hasTps ? <div>Speed: {Math.round(model.tps!)} tokens per second</div> : null}
-            {hasIntel ? <div>Intelligence: {Math.round(model.int!)}</div> : null}
-            {vision ? <div>Accepts images</div> : null}
+          <div data-testid="model-metrics" className="mx-4 mb-2 space-y-1 rounded-xl bg-card px-4 py-3 text-note tabular-nums text-muted-foreground">
+            <div className="break-all">{key}</div>
+            {context ? <div>Context {context}</div> : null}
+            {price ? <div>{price}{price.includes("/") ? " per million tokens, in / out" : ""}</div> : null}
+            {hasTps ? <div>{Math.round(model.tps!)} tokens a second</div> : null}
+            {hasIntel ? <div>Intelligence {Math.round(model.int!)}</div> : null}
+            {vision ? <div>Reads images</div> : null}
           </div>
         ) : null}
       </div>
@@ -572,43 +573,37 @@ function ModelSheet({
     // A stuck catalogue gets words and a way out.
     body = (
       <Notice tone="info" action={{ label: "Retry", icon: RotateCwIcon, onClick: onRetry }} testId="model-load-failed">
-        Models are taking longer than usual.
+        Taking longer than usual
       </Notice>
     );
   } else if (loading) {
-    body = <RowGroup>{[0, 1, 2, 3].map((index) => <RowSkeleton key={index} leading="tile" subtitle />)}</RowGroup>;
+    body = <RowGroup plain>{[0, 1, 2, 3].map((index) => <RowSkeleton key={index} leading />)}</RowGroup>;
   } else if (models.length === 0 && (!native || !searching)) {
     body = empty;
   } else if ((quickRoles ? native.rows.length : groups.length) === 0) {
     body = (
-      <Notice
-        tone="info"
-        icon={SearchIcon}
-        action={{
-          label: activeProviderFilter ? "Show all providers" : "Clear search",
-          onClick: () => {
-            if (activeProviderFilter) setProviderFilter(null);
-            else setQuery("");
-          },
-        }}
-      >
-        {quickRoles ? "No matching roles." : "No matching models."}
-      </Notice>
+      <EmptyState
+        icon={<SearchIcon />}
+        title="No results"
+        action={activeProviderFilter ? { label: "All providers", onClick: () => setProviderFilter(null) } : undefined}
+      />
     );
   } else {
     body = <>
       {quickRoles ? (
-        <RowGroup title="Roles" className={STICKY_TITLE}>
+        <RowGroup plain title="Roles" className={STICKY_TITLE}>
           {native.rows.map((row) => renderModel(row.model, false, row))}
         </RowGroup>
       ) : groups.map((group) => (
         <RowGroup
+          plain
           key={group.key}
           title={
+            // The count is drawn, not text: the heading stays the group's name.
             group.key !== "current" && group.models.length > 1 ? (
               <span
                 data-count={String(group.models.length)}
-                className="flex items-center justify-between gap-2 after:font-mono after:text-[11px] after:font-normal after:tabular-nums after:text-tertiary after:content-[attr(data-count)]"
+                className="flex items-center justify-between gap-2 after:text-meta after:font-normal after:tabular-nums after:text-tertiary after:content-[attr(data-count)]"
               >
                 {group.title}
               </span>
@@ -621,7 +616,7 @@ function ModelSheet({
         </RowGroup>
       ))}
       {native && native.total > native.rows.length ? (
-        <p className="text-meta text-muted-foreground">Showing {native.rows.length} of {native.total}. Refine your search to see more.</p>
+        <p className="px-4 text-note text-tertiary">{native.rows.length} of {native.total}</p>
       ) : null}
     </>;
   }
@@ -644,19 +639,19 @@ function ModelSheet({
       aria-valuemax={100}
       aria-label={`Context ${usageRounded}% used`}
       data-testid="model-context"
-      className="inline-flex h-8 items-center gap-1.5 rounded-full bg-surface-2/80 pl-1.5 pr-2.5 font-mono text-[11.5px] tabular-nums ring-1 ring-inset ring-border-subtle"
+      className="inline-flex h-8 items-center gap-1.5 rounded-full bg-card pl-1.5 pr-3 text-meta tabular-nums"
     >
       <ContextRing percent={usageRounded} compact className="size-5" />
-      <span className={contextTone.tier ? `font-medium ${contextTone.tone}` : "text-foreground/85"}>
+      <span className={contextTone.tier ? `font-medium ${contextTone.tone}` : "text-foreground"}>
         {usageUsedLabel && usageTotalLabel ? `${usageUsedLabel}/${usageTotalLabel}` : `${usageRounded}%`}
       </span>
     </span>
   ) : selectedContext ? (
     <span
       data-testid="model-facts"
-      className="inline-flex h-7 items-center rounded-full bg-surface-2/70 px-2.5 font-mono text-[11.5px] tabular-nums text-muted-foreground ring-1 ring-inset ring-border-subtle"
+      className="inline-flex h-8 items-center rounded-full bg-card px-3 text-meta tabular-nums text-muted-foreground"
     >
-      {`${selectedContext} ctx`}
+      {selectedContext}
     </span>
   ) : undefined;
 
@@ -675,19 +670,17 @@ function ModelSheet({
             onSelect={onSelectLevel}
           />
           {thinkingLevel === "auto" ? (
-            <p data-testid="model-auto-effort" className="text-meta text-muted-foreground">
-              Auto chooses effort each turn{effectiveThinkingLevel ? ` · current effort: ${thinkingButtonLabel(effectiveThinkingLevel)}` : ""}.
-            </p>
+            effectiveThinkingLevel ? <p data-testid="model-auto-effort" className="text-note text-tertiary">Now {thinkingButtonLabel(effectiveThinkingLevel).toLowerCase()}</p> : null
           ) : null}
           {selected?.thinking?.requiresEffort ? (
-            <p className="text-meta text-muted-foreground">This model always thinks. Off uses its lowest effort.</p>
+            <p className="text-note text-tertiary">This model always thinks. Off is its least.</p>
           ) : null}
         </>
       ) : (
         <div className="flex min-h-8 items-center justify-between gap-3">
           {selected ? (
-            <p data-testid="model-no-thinking" className="min-w-0 truncate text-meta text-muted-foreground">
-              No thinking levels for {shortModel(selected.name || selected.id)}.
+            <p data-testid="model-no-thinking" className="min-w-0 truncate text-note text-tertiary">
+              This model has no thinking levels
             </p>
           ) : <span />}
           {trailingFooter}
@@ -711,12 +704,12 @@ function ModelSheet({
           <SheetSearch
             value={query}
             onChange={setQuery}
-            placeholder={quickRoles ? "Search roles" : "Search models"}
+            placeholder="Search"
             testId="model-search"
             className="min-h-10 [&_input]:min-h-10 [&_label]:min-h-10"
           />
           {showControlsRow ? (
-            <div className="flex min-h-11 items-center justify-between gap-2">
+            <div className="flex min-h-11 flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-1.5">
                 {providers.length > 1 ? (
                   <DropdownMenu>
@@ -729,15 +722,15 @@ function ModelSheet({
                           className={
                             activeProvider
                               ? `${FILTER_CHIP} max-w-[11rem] bg-foreground text-background`
-                              : `${FILTER_CHIP} max-w-[11rem] bg-surface-2/75 text-muted-foreground ring-1 ring-inset ring-border-subtle`
+                              : `${FILTER_CHIP} max-w-[11rem] bg-card text-foreground`
                           }
                         />
                       }
                     >
                       {activeProvider ? (
-                        <ProviderLogo model="" provider={activeProvider.id} className="size-3.5 shrink-0" />
+                        <ProviderLogo model="" provider={activeProvider.id} className="size-4 shrink-0" />
                       ) : null}
-                      <span className="truncate">{activeProvider ? activeProvider.label : "All providers"}</span>
+                      <span className="truncate">{activeProvider ? activeProvider.label : "All"}</span>
                       <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 opacity-70" />
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="start" side="bottom" sideOffset={6} className="w-60">
@@ -748,9 +741,10 @@ function ModelSheet({
                           setProviderFilter(null);
                         }}
                       >
+                        <BoxIcon aria-hidden strokeWidth={1.75} />
                         <span className="flex-1">All providers</span>
-                        <span className="font-mono text-meta tabular-nums text-tertiary">{models.length}</span>
-                        {!quickRoles && activeProviderFilter === null ? <CheckIcon aria-hidden className="size-4 text-primary-text" /> : null}
+                        <span className="text-meta tabular-nums text-tertiary">{models.length}</span>
+                        {!quickRoles && activeProviderFilter === null ? <CheckIcon aria-hidden className="text-primary-text" /> : null}
                       </DropdownMenuItem>
                       <DropdownMenuSeparator className="my-1" />
                       {providers.map((provider) => {
@@ -764,10 +758,10 @@ function ModelSheet({
                               setProviderFilter(selectedProvider ? null : provider.id);
                             }}
                           >
-                            <ProviderLogo model="" provider={provider.id} className="size-4 shrink-0" />
+                            <ProviderLogo model="" provider={provider.id} className="size-5" />
                             <span className="min-w-0 flex-1 truncate">{provider.label}</span>
-                            <span className="font-mono text-meta tabular-nums text-tertiary">{provider.count}</span>
-                            {selectedProvider ? <CheckIcon aria-hidden className="size-4 text-primary-text" /> : null}
+                            <span className="text-meta tabular-nums text-tertiary">{provider.count}</span>
+                            {selectedProvider ? <CheckIcon aria-hidden className="text-primary-text" /> : null}
                           </DropdownMenuItem>
                         );
                       })}
@@ -787,7 +781,7 @@ function ModelSheet({
                     className={
                       quickRoles
                         ? `${FILTER_CHIP} bg-foreground text-background`
-                        : `${FILTER_CHIP} bg-surface-2/75 text-primary-text ring-1 ring-inset ring-border-subtle`
+                        : `${FILTER_CHIP} bg-card text-foreground`
                     }
                   >
                     Roles
@@ -805,8 +799,8 @@ function ModelSheet({
                         aria-label={`Sort models: ${MODEL_SORT_LABELS[activeSort]}`}
                         className={
                           activeSort !== "default"
-                            ? `${FILTER_CHIP} bg-primary-tint text-primary-text ring-1 ring-inset ring-primary-text/25`
-                            : `${FILTER_CHIP} bg-surface-2/75 text-muted-foreground ring-1 ring-inset ring-border-subtle`
+                            ? `${FILTER_CHIP} bg-primary-tint text-primary-text`
+                            : `${FILTER_CHIP} bg-card text-foreground`
                         }
                       />
                     }
@@ -816,16 +810,20 @@ function ModelSheet({
                     <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 opacity-70" />
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" side="bottom" sideOffset={6} className="w-44">
-                    {sorts.map((option) => (
-                      <DropdownMenuItem
-                        key={option}
-                        data-testid={`model-sort-${option}`}
-                        onClick={() => setSort(option)}
-                      >
-                        <span className="flex-1">{MODEL_SORT_LABELS[option]}</span>
-                        {activeSort === option ? <CheckIcon aria-hidden className="size-4 text-primary-text" /> : null}
-                      </DropdownMenuItem>
-                    ))}
+                    {sorts.map((option) => {
+                      const Icon = SORT_ICON[option];
+                      return (
+                        <DropdownMenuItem
+                          key={option}
+                          data-testid={`model-sort-${option}`}
+                          onClick={() => setSort(option)}
+                        >
+                          <Icon aria-hidden strokeWidth={1.75} />
+                          <span className="flex-1">{MODEL_SORT_LABELS[option]}</span>
+                          {activeSort === option ? <CheckIcon aria-hidden className="text-primary-text" /> : null}
+                        </DropdownMenuItem>
+                      );
+                    })}
                   </DropdownMenuContent>
                 </DropdownMenu>
               ) : null}
@@ -835,14 +833,13 @@ function ModelSheet({
       ) : undefined}
       footer={footer}
     >
-      <div ref={listRef} className="space-y-3" aria-label="Available models" style={heldHeight !== null ? { minHeight: heldHeight } : undefined}>
+      <div ref={listRef} className="space-y-6" aria-label="Available models" style={heldHeight !== null ? { minHeight: heldHeight } : undefined}>
         {notice}
         {body}
         {!loading && models.length > 0 ? (
-          <RowGroup>
+          <RowGroup plain>
             <Row
-              leadingSize="sm-tile"
-              leading={<RowTile className="border-border-subtle bg-surface-2/80"><PlusIcon aria-hidden /></RowTile>}
+              leading={<PlusIcon aria-hidden />}
               title="Add a provider"
               chevron
               onClick={() => openProviders(onOpenChange)}
@@ -885,7 +882,7 @@ export function ModelPicker(props: Props) {
 
 export function ModelLoadFailure({ error, onRetry }: { error: unknown; onRetry: () => void }) {
   const message = daemonErrorCause(error) === "provider-auth"
-    ? "Provider sign-in needed."
+    ? "Sign in to a provider first"
     : humanizeDaemonError(error);
   return (
     <Notice tone="danger" action={errorRecoveryAction(error) ?? { label: "Retry", icon: RotateCwIcon, onClick: onRetry }} testId="model-load-failed">
@@ -903,7 +900,7 @@ function openProviders(onOpenChange: (open: boolean) => void): void {
 function NoModels({ onOpenChange }: { onOpenChange: (open: boolean) => void }) {
   return (
     <Notice tone="info" icon={BoxIcon} action={{ label: "Add a provider", icon: PlusIcon, onClick: () => openProviders(onOpenChange) }}>
-      No models available.
+      No models
     </Notice>
   );
 }
@@ -1294,12 +1291,12 @@ function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint,
   const notice = (
     <>
       {owned ? (
-        <Notice tone="info" action={errorRecoveryAction("session_owned_by_terminal")}>Controlled on your computer.</Notice>
+        <Notice tone="info" action={errorRecoveryAction("session_owned_by_terminal")}>Open on your computer</Notice>
       ) : error || catalogueError && models.length > 0 ? (
-        <Notice tone="danger" title={catalogueError && !error ? "Couldn’t load models." : `Couldn’t change the ${errorWhat}.`} action={errorRecoveryAction(error ?? load.error) ?? (catalogueError ? { label: "Retry", icon: RotateCwIcon, onClick: load.retry } : undefined)}>{error ? humanizeDaemonError(error) : catalogueError}</Notice>
+        <Notice tone="danger" title={catalogueError && !error ? "Couldn’t load models" : `Couldn’t change the ${errorWhat}`} action={errorRecoveryAction(error ?? load.error) ?? (catalogueError ? { label: "Retry", icon: RotateCwIcon, onClick: load.retry } : undefined)}>{error ? humanizeDaemonError(error) : catalogueError}</Notice>
       ) : null}
       {fallback ? (
-        <Notice tone="info" title="Automatic model fallback" testId="model-fallback">
+        <Notice tone="info" title="Using another model" testId="model-fallback">
           <span className="break-words">{fallback.from} → {fallback.to}{fallback.reason ? ` — ${fallback.reason}` : ""}</span>
         </Notice>
       ) : null}

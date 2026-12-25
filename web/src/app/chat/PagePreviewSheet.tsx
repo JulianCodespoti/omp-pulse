@@ -5,12 +5,15 @@ import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { JSX } from "react";
 
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { previewAddress, type PageLink } from "../../domain/page-link";
 import { readPairingToken } from "../../platform/browser-storage";
 import { isPhoneMode } from "../../platform/local-mode";
 import { DaemonApi } from "../../runtime/rpc-client";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
+import { EmptyState } from "../ui/EmptyState";
+import { IconAction } from "../ui/IconAction";
 import { Notice } from "../ui/Notice";
 import { BottomSheet } from "../ui/Sheet";
 
@@ -82,7 +85,7 @@ export function PagePreviewSheet({
       return;
     }
     if (page.kind === "file" && !sessionPath) {
-      setError("This conversation’s files are unavailable.");
+      setError("This chat’s files are unavailable.");
       return;
     }
     const current = ++generation.current;
@@ -132,27 +135,10 @@ export function PagePreviewSheet({
   const title = active?.title ?? target?.label ?? "Preview localhost";
 
   const pageActions = active ? (
-    <>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        aria-label="Reload preview"
-        disabled={opening}
-        onClick={() => void openPage(active.page)}
-      >
-        <RefreshCwIcon className="size-4" aria-hidden />
-      </Button>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        aria-label="Open preview in new tab"
-        onClick={() => window.open(active.url, "_blank", "noopener,noreferrer")}
-      >
-        <ExternalLinkIcon className="size-4" aria-hidden />
-      </Button>
-    </>
+    <span className="flex items-center gap-3">
+      <IconAction Icon={RefreshCwIcon} label="Reload preview" disabled={opening} onClick={() => void openPage(active.page)} />
+      <IconAction Icon={ExternalLinkIcon} label="Open preview in new tab" onClick={() => window.open(active.url, "_blank", "noopener,noreferrer")} />
+    </span>
   ) : null;
 
   return (
@@ -160,6 +146,8 @@ export function PagePreviewSheet({
       open={open}
       onOpenChange={onOpenChange}
       title={title}
+      description={target?.path}
+      headerActions={pageActions}
       testId="page-preview-sheet"
     >
       <div className="flex h-[72dvh] min-h-0 flex-col gap-3 pb-2">
@@ -170,59 +158,44 @@ export function PagePreviewSheet({
               e.preventDefault();
               const page = previewAddress(portInput);
               if (page) void openPage(page);
-              else setError("Enter a local address or a port from 1024 to 65535.");
+              else setError("Enter a port or a local address");
             }}
           >
-            <div className="relative flex min-w-0 flex-1 items-center rounded-xl bg-surface-2 px-3">
-              <input
-                type="text"
-                inputMode="url"
-                autoCapitalize="none"
-                autoComplete="off"
-                spellCheck={false}
-                maxLength={2048}
-                disabled={opening}
-                value={portInput}
-                onChange={(e) => { edited.current = true; setPortInput(e.target.value); setError(null); }}
-                placeholder="5173 or localhost URL"
-                aria-label="Localhost port or address"
-                data-testid="preview-port-input"
-                className="h-11 min-w-0 flex-1 bg-transparent pl-1 text-ui text-foreground outline-none"
-              />
-            </div>
+            <Input
+              type="text"
+              inputMode="url"
+              autoCapitalize="none"
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={2048}
+              disabled={opening}
+              value={portInput}
+              onChange={(e) => { edited.current = true; setPortInput(e.target.value); setError(null); }}
+              placeholder="Port or address"
+              aria-label="Localhost port or address"
+              data-testid="preview-port-input"
+              className="min-w-0 flex-1"
+            />
             <Button
               type="submit"
               variant="primary"
+              size="lg"
               disabled={opening}
               data-testid="preview-open-button"
             >
               {opening ? <Spinner size={16} label="Opening" /> : "Open"}
             </Button>
-            {pageActions}
           </form>
-        ) : (
-          <div className="flex shrink-0 items-center gap-2">
-            <p className="min-w-0 flex-1 truncate text-meta text-muted-foreground" title={target?.path}>
-              {target?.path}
-            </p>
-            {pageActions}
-          </div>
-        )}
+        ) : null}
 
         {!target ? (
-          <div className="no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto">
-            <span className="shrink-0 text-meta text-muted-foreground">
-              {detectedPorts.length > 0 ? "Listening:" : loadingPorts ? "Scanning…" : "Common:"}
-            </span>
+          // The padding holds the pills' 44px hit area, which this scroller would clip.
+          <div className="no-scrollbar flex shrink-0 items-center gap-3 overflow-x-auto py-1.5">
+            {loadingPorts ? <Spinner size={16} label="Looking for open ports" /> : null}
             {quickPorts.map((port) => (
-              <button
-                key={port}
-                type="button"
-                onClick={() => openPort(port)}
-                className="pressable min-h-11 shrink-0 rounded-full bg-surface-2 px-3 py-1.5 text-meta font-medium text-foreground active:bg-surface-3"
-              >
-                :{port}
-              </button>
+              <Button key={port} type="button" size="sm" className="tabular-nums" onClick={() => openPort(port)}>
+                {port}
+              </Button>
             ))}
           </div>
         ) : null}
@@ -234,7 +207,7 @@ export function PagePreviewSheet({
         ) : null}
 
         {active ? (
-          <div className="min-h-0 flex-1 overflow-hidden rounded-xl border border-border bg-white">
+          <div className="min-h-0 flex-1 overflow-hidden rounded-xl bg-white">
             <iframe
               key={`${active.url}:${active.nonce}`}
               src={active.url}
@@ -246,17 +219,11 @@ export function PagePreviewSheet({
             />
           </div>
         ) : target && opening ? (
-          <div className="flex min-h-0 flex-1 items-center justify-center rounded-xl bg-surface-1">
+          <div className="flex min-h-0 flex-1 items-center justify-center">
             <Spinner size={20} label="Opening page" />
           </div>
         ) : target ? null : (
-          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 rounded-xl bg-surface-1 px-6 text-center text-muted-foreground">
-            <GlobeIcon className="size-8 opacity-60" aria-hidden />
-            <p className="text-ui font-medium text-foreground">Inspect a local dev server</p>
-            <p className="max-w-xs text-meta">
-              Pick a port listening on your computer to view it live over your existing connection.
-            </p>
-          </div>
+          <EmptyState icon={<GlobeIcon />} title="Pick a port" />
         )}
       </div>
     </BottomSheet>

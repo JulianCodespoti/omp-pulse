@@ -38,7 +38,7 @@ test('an address without a code is refused: there is no address-only route',asyn
   const b=bridge(),f=await fixture(t,b);
   await f.enter('https://box.example-tailnet.ts.net/app/');
   assert.deepEqual(b.calls,[]);
-  assert.ok(f.text().includes('isn\u2019t a pairing link'));
+  assert.ok(f.text().includes('That isn’t the link'));
 });
 
 test('adding a computer cannot replace the page with an unsaved attachment', async t => {
