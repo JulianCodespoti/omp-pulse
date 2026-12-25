@@ -272,7 +272,7 @@ for (const failure of ['network', 'invalid', 'server']) test(`${failure} failure
  await f.act(async () => f.byId('switcher-error').querySelector('button').click());
  // Retry asks the link too, and the first answer after an outage makes the
  // controller re-read the main list; only the drawer's own read (limit 12) is its answer.
- assert.ok(f.requests.length >= 2); assert.ok(f.w.document.querySelector('[aria-label="Loading sessions"]'));
+ assert.ok(f.requests.length >= 2); assert.ok(f.w.document.querySelector('[aria-label="Loading chats"]'));
  const own = f.requests.findLastIndex(request => request.params.get('limit') === '12' && !request.init.signal.aborted);
  await f.reply(own, { sessions: [session(2)] });
  // The recovery re-read legitimately refreshes the main list too, so only the drawer's rows are asserted.

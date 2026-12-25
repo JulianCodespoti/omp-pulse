@@ -2,7 +2,7 @@
 
 import { useLayoutEffect, useRef, useState } from "react";
 import type { JSX } from "react";
-import { PauseIcon, PlayIcon, RefreshCwIcon, XIcon } from "lucide-react";
+import { CoinsIcon, PauseIcon, PlayIcon, XIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,9 +15,6 @@ import { Row, RowGroup } from "../ui/Row";
 import { BottomSheet } from "../ui/Sheet";
 import { ErrorNotice } from "../ui/ErrorNotice";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
-
-const FIELD_CLASS =
-  "rounded-lg border-0 bg-surface-2 px-4 text-body shadow-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40";
 
 type GoalOp = "get" | "create" | "resume" | "pause" | "drop";
 
@@ -94,8 +91,8 @@ export function GoalSheet({
       footer={
         active ? null : (
           // One full-width CTA; the header × already closes the sheet.
-          <Button className="pressable h-auto min-h-12 w-full whitespace-normal rounded-lg px-4 py-2 text-ui font-semibold leading-tight" disabled={!canStart} onClick={() => void start()} type="button">
-            {busy === "create" ? "Starting…" : "Start goal"}
+          <Button variant="primary" className="w-full" disabled={!canStart} onClick={() => void start()} type="button">
+            {busy === "create" ? "Starting…" : "Start"}
           </Button>
         )
       }
@@ -103,58 +100,54 @@ export function GoalSheet({
       <div className="flex flex-col gap-4">
         {active ? (
           <>
-            <div className="flex flex-col gap-1">
-              <p className="text-body font-medium text-foreground [overflow-wrap:anywhere]">{active.objective}</p>
-              <p className="text-meta text-muted-foreground tabular-nums">
+            <div className="flex flex-col gap-1 px-4">
+              <p className="text-body text-foreground [overflow-wrap:anywhere]">{active.objective}</p>
+              <p className="text-note tabular-nums text-tertiary">
                 {GOAL_STATUS_LABEL[active.status]} · {goalTokensLabel(active)}
               </p>
             </div>
             <RowGroup
-              inset="sheet"
-              footer={active.status === "budget-limited" ? "The spending limit is used up. Drop this goal to set a new one." : undefined}
+              footer={active.status === "budget-limited" ? "The token limit is used up. Drop this goal to set a new one." : undefined}
             >
               {active.status === "active" ? (
-                <Row leading={<PauseIcon aria-hidden />} title="Pause" subtitle="The agent stops after this step" disabled={busy !== null} onClick={() => void run("pause")} />
+                <Row leading={<PauseIcon aria-hidden />} title="Pause" disabled={busy !== null} onClick={() => void run("pause")} />
               ) : null}
               {active.status === "paused" ? (
-                <Row leading={<PlayIcon aria-hidden />} title="Resume" subtitle="The agent picks the goal back up" disabled={busy !== null} onClick={() => void run("resume")} />
+                <Row leading={<PlayIcon aria-hidden />} title="Resume" disabled={busy !== null} onClick={() => void run("resume")} />
               ) : null}
-              <Row leading={<XIcon aria-hidden />} title="Drop goal" subtitle="Stop working toward it" disabled={busy !== null} onClick={() => void run("drop")} />
-              <Row leading={<RefreshCwIcon aria-hidden />} title="Check status" disabled={busy !== null} onClick={() => void run("get")} />
+              <Row leading={<XIcon aria-hidden />} title="Drop" disabled={busy !== null} onClick={() => void run("drop")} />
             </RowGroup>
           </>
         ) : (
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-3">
             <Textarea
               value={objective}
               onChange={(e) => setObjective(e.currentTarget.value)}
-              placeholder="What should the agent achieve?"
+              placeholder="Keep going until…"
               aria-label="Goal"
               rows={3}
-              className={`min-h-24 resize-none py-3 ${FIELD_CLASS}`}
               autoFocus
             />
-            {/* Label and value share a line; when large text leaves no room
-                the field drops under its label at full width. */}
-            <label className="flex flex-wrap items-center gap-x-4 gap-y-2 py-1">
-              <span className="flex min-w-0 flex-1 basis-40 flex-col">
-                <span className="text-body text-foreground">Spending limit</span>
-                <span className="text-meta text-muted-foreground">In tokens, optional</span>
-              </span>
-              <Input
-                value={budget}
-                onChange={(e) => setBudget(e.currentTarget.value.replace(/[^\d]/g, ""))}
-                placeholder="No limit"
-                aria-label="Spending limit in tokens"
-                inputMode="numeric"
-                enterKeyHint="done"
-                className={`h-12 min-w-0 flex-1 basis-32 tabular-nums ${FIELD_CLASS}`}
+            <RowGroup>
+              <Row
+                leading={<CoinsIcon aria-hidden />}
+                title={<label htmlFor="goal-token-limit">Token limit</label>}
+                trailing={
+                  <Input
+                    id="goal-token-limit"
+                    value={budget}
+                    onChange={(e) => setBudget(e.currentTarget.value.replace(/[^\d]/g, ""))}
+                    placeholder="None"
+                    aria-label="Token limit"
+                    inputMode="numeric"
+                    enterKeyHint="done"
+                    className="-my-2.5 h-11 w-28 rounded-none border-0 bg-transparent p-0 text-right tabular-nums"
+                  />
+                }
               />
-            </label>
-            <p className="text-meta text-muted-foreground">The agent keeps going until it’s done, hits the limit, or is paused.</p>
+            </RowGroup>
           </div>
         )}
-        {busy === "get" && !active ? <p className="text-meta text-muted-foreground">Checking for a goal…</p> : null}
         {error ? <ErrorNotice message={error} /> : null}
       </div>
     </BottomSheet>

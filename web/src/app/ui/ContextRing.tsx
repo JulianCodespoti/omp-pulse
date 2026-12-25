@@ -1,8 +1,9 @@
-import type { JSX } from "react";
+import type { JSX, ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 
 import { contextTier } from "../session-format";
+import { formatTokens } from "./ContextMeter";
 
 const STROKE = { red: "stroke-danger", amber: "stroke-warning" } as const;
 
@@ -36,5 +37,29 @@ export function ContextRing({ percent, className, compact = false }: { percent: 
       </svg>
       {compact ? null : <span className="text-ui font-medium tabular-nums text-foreground">{Math.round(clamped)}%</span>}
     </span>
+  );
+}
+
+/** The ring as the first line of a card of rows: how full the context is, and of how much. */
+export function ContextRow({ percent, used, total, note, testId }: { percent: number; used?: number; total?: number; note?: ReactNode; testId?: string }): JSX.Element {
+  const rounded = Math.round(Math.max(0, Math.min(100, percent)));
+  return (
+    <div
+      role="meter"
+      aria-valuenow={rounded}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-label={`Context ${rounded}% used`}
+      data-testid={testId}
+      data-tone={contextTier(percent) ?? "muted"}
+      className="flex min-w-0 items-center gap-4 px-4 py-4"
+    >
+      <ContextRing percent={percent} />
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <span className="text-row font-medium text-foreground">Context</span>
+        {used !== undefined && total ? <span className="text-ui tabular-nums text-tertiary">{formatTokens(used)} of {formatTokens(total)}</span> : null}
+        {note}
+      </div>
+    </div>
   );
 }

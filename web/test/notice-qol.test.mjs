@@ -152,7 +152,7 @@ test('swiping a persistent app banner sideways or up dismisses it without openin
   f.drawerChanges.length = 0;
 
   await act(() => {
-    f.showBanner('A new version is ready.', 'info', { label: 'Update', onClick: () => {} });
+    f.showBanner('A new version is ready', 'info', { label: 'Update', onClick: () => {} });
   });
 
   const banner = w.document.querySelector('[data-testid="app-banner"]');
@@ -214,7 +214,7 @@ test('extension/hook notices, statuses, and widgets can be dismissed and stay di
   await act(() => {
     f.receiveFeedback({ type: 'extension_ui_snapshot', requests: [infoNotice, warnNotice, statusFrame, widgetFrame] }, 11_000);
   });
-  assert.match(w.document.querySelector('[data-testid="extension-sheet"]').textContent, /No extension updates/);
+  assert.match(w.document.querySelector('[data-testid="extension-sheet"]').textContent, /Nothing yet/);
   assert.equal(w.document.querySelector('[data-testid="extension-notice"]'), null);
 
   // A genuinely changed status text or widget body with the same key DOES appear again.

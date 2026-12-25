@@ -58,7 +58,7 @@ import { fileURLToPath } from "node:url";
 
 import { UI_PROBE } from "../../../e2e/lib/ui-probe.mjs";
 import { launchBrowser, startWebApp } from "../../../e2e/lib/env.mjs";
-import { recipeApi } from "./api.mjs";
+import { PATIENCE, recipeApi } from "./api.mjs";
 import { Baseline, findingKeys, processShot } from "./compare.mjs";
 import { makeEnv } from "./env.mjs";
 import { CLOCK, seedFixtures } from "./fixtures.mjs";
@@ -71,7 +71,7 @@ import { stabilize } from "./stabilize.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "../../..");
 
-const RECIPE_TIMEOUT_MS = 25_000;
+const RECIPE_TIMEOUT_MS = 25_000 * PATIENCE;
 const WEBP_QUALITY = 0.82;
 
 /**
@@ -129,12 +129,13 @@ async function runRecipe(context, recipe, env, opts, baseline, marks = null) {
     await cdp.send("Page.enable");
     await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
     await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${pageShim})(${JSON.stringify(cfg)});` });
-    if (setup.hold?.length) {
-      // Only for states that exist while a lazy chunk is in flight: request
+    if (setup.hold?.length || setup.refuse?.length) {
+      // Only for states that exist while a lazy chunk is in flight or lost: request
       // interception turns off the HTTP cache, so it is opt-in per recipe.
       await page.setRequestInterception(true);
       page.on("request", (req) => {
-        if (setup.hold.some((re) => re.test(req.url()))) return; // never answered
+        if (setup.hold?.some((re) => re.test(req.url()))) return; // never answered
+        if (setup.refuse?.some((re) => re.test(req.url()))) { void req.abort(); return; }
         void req.continue();
       });
     }
@@ -225,7 +226,8 @@ export async function openCaptureSession(options) {
   const vite = options.vite ? await startWebApp({ base, vite: true }) : null;
   const env = makeEnv({ base, token, appUrl: vite ? vite.url : `${base}/app/`, listing });
     const profile = mkdtempSync(`${tmpdir()}/omp-ui-states-`);
-  const browser = await launchBrowser({ args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"] });
+  const launch = () => launchBrowser({ args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"] });
+  let browser = await launch();
 
   return {
     /**
@@ -239,6 +241,8 @@ export async function openCaptureSession(options) {
      */
     async run(runOptions = {}) {
       const t0 = performance.now();
+      // A browser that died in one --serve run must not end the ones after it.
+      if (!browser.connected) browser = await launch();
       // Re-read per run, so in --serve an edited review file re-renders in seconds.
       const review = runOptions.review ? loadReview(resolve(runOptions.review)) : null;
       if (review) {
@@ -258,6 +262,11 @@ export async function openCaptureSession(options) {
       if (recipes.length === 0) throw new Error(`no runnable recipe id contains any of: ${only.join(", ")}`);
       // Re-read per run: in --serve, a --save-baseline must be visible to the next run.
       const baseline = new Baseline(baselineDir);
+      // What this run was compared WITH, read before a --save-baseline replaces it.
+      const comparedWith = baseline.exists ? baseline.meta : null;
+      // A review run captures a subset for annotation; it never becomes the reference.
+      const saves = runOptions.saveBaseline && !review;
+      let saved = 0;
       const results = new Array(recipes.length);
       let next = 0;
       const worker = async () => {
@@ -266,6 +275,8 @@ export async function openCaptureSession(options) {
           while (next < recipes.length) {
             const i = next++;
             results[i] = await runRecipe(context, recipes[i], env, view, baseline, review?.marks[recipes[i].id]);
+            // One at a time: a browser that died after an hour used to take every shot with it.
+            if (saves) saved += baseline.save([results[i]], { app, viewport });
             runOptions.onResult?.(results[i]);
           }
         } finally {
@@ -274,10 +285,6 @@ export async function openCaptureSession(options) {
       };
       await Promise.all(Array.from({ length: Math.min(concurrency, recipes.length) }, worker));
 
-      // What this run was compared WITH, read before a --save-baseline replaces it.
-      const comparedWith = baseline.exists ? baseline.meta : null;
-      // A review run captures a subset for annotation; it never becomes the reference.
-      const saved = runOptions.saveBaseline && !review ? baseline.save(results, { app, viewport }) : 0;
       const summary = {
         states: results.length,
         skipped: skipped.length,

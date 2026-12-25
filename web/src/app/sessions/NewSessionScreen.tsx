@@ -1,5 +1,4 @@
 import {
-  ArrowLeftIcon,
   ArrowUpIcon,
   CheckIcon,
   ChevronRightIcon,
@@ -8,6 +7,7 @@ import {
   FolderIcon,
   FolderOpenIcon,
   MenuIcon,
+  MessageSquareTextIcon,
   MonitorIcon,
   SearchIcon,
   XIcon,
@@ -64,13 +64,13 @@ import { Notice } from "../ui/Notice";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
 import { errorRecoveryAction } from "../ui/error-recovery";
 import { DictationNotice } from "../composer/DictationNotice";
-import { Row, RowGroup, RowSkeleton, RowTile } from "../ui/Row";
+import { Row, RowGroup, RowSkeleton } from "../ui/Row";
 import { StatusDot, StatusRing } from "../ui/Status";
-import { SUGGESTION_CHIP, SUGGESTIONS } from "../chat/EmptyChatHero";
+import { SUGGESTIONS, SuggestionPill } from "../chat/EmptyChatHero";
 import { openSwitcher } from "../nav/panels";
 import { ScreenActivityContext } from "../nav/screen-activity";
 import { NeedsYouDot } from "./NeedsYouDot";
-import { BottomSheet, SheetSearch } from "../ui/Sheet";
+import { BottomSheet, SheetBack, SheetSearch } from "../ui/Sheet";
 import { ModelPicker, modelKey, rememberRecentModel, useModelCatalogue } from "./ModelPicker";
 import { HeaderModelButton } from "../composer/ComposerChips";
 import { levelAfterModelSwitch } from "./thinking-levels";
@@ -124,10 +124,6 @@ function folderError(e: unknown): string {
   // The breadcrumbs already say which folder; drop a trailing path from the
   // daemon wording instead of repeating it.
   return humanizeDaemonError(e).replace(/\s+(?:reading\s+)?[\\/]\S*$/, "").replace(/([^.])$/, "$1.");
-}
-
-function sessionCountLabel(count: number): string {
-  return count === 1 ? "1 session" : `${count} sessions`;
 }
 
 /**
@@ -231,14 +227,14 @@ function useFolderBrowser({ active, onUse, onBack }: { active: boolean; onUse: (
             <Fragment key={crumb.path}>
               {index > 0 ? <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-tertiary" /> : null}
               {last ? (
-                <span data-testid="folder-crumb-current" aria-current="location" className="flex min-h-11 shrink-0 items-center px-2 text-meta font-medium text-foreground">{crumb.label}</span>
+                <span data-testid="folder-crumb-current" aria-current="location" className="flex min-h-11 shrink-0 items-center px-2 text-ui font-medium text-foreground">{crumb.label}</span>
               ) : (
                 <button
                   type="button"
                   data-testid="folder-crumb"
                   aria-label={`Open ${crumb.path}`}
                   onClick={() => void load(crumb.path, false)}
-                  className="flex min-h-11 shrink-0 items-center rounded-md px-2 text-meta text-muted-foreground outline-none pressable focus-visible:ring-2 focus-visible:ring-ring"
+                  className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md px-2 text-ui text-muted-foreground outline-none pressable focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {crumb.label}
                 </button>
@@ -249,7 +245,7 @@ function useFolderBrowser({ active, onUse, onBack }: { active: boolean; onUse: (
       </div>
       {failedPath === null ? (
         <fieldset disabled={!data || loading || (data.dirs.length === 0 && !filter)} className="min-w-0 disabled:opacity-50">
-          <SheetSearch value={filter} onChange={setFilter} placeholder="Filter folders" testId="folder-filter" />
+          <SheetSearch value={filter} onChange={setFilter} placeholder="Search" testId="folder-filter" />
         </fieldset>
       ) : null}
     </div>
@@ -258,22 +254,21 @@ function useFolderBrowser({ active, onUse, onBack }: { active: boolean; onUse: (
   let body: ReactNode;
   if (error && (failedPath !== null || !data)) {
     body = (
-      <Notice tone="danger" title="Couldn’t open this folder." action={errorRecoveryAction(error) ?? { label: "Try again", onClick: () => void load(failedPath, false) }}>
+      <Notice tone="danger" title="Couldn’t open this folder" action={errorRecoveryAction(error) ?? { label: "Retry", onClick: () => void load(failedPath, false) }}>
         {folderError(error)}
       </Notice>
     );
   } else if (!data) {
-    body = <RowGroup inset="sheet">{[0, 1, 2, 3].map((index) => <RowSkeleton key={index} leading="tile" />)}</RowGroup>;
+    body = <RowGroup plain>{[0, 1, 2, 3].map((index) => <RowSkeleton key={index} leading />)}</RowGroup>;
   } else if (dirs.length > 0) {
     body = (
-      <RowGroup inset="sheet">
+      <RowGroup plain>
         {dirs.map((dir) => (
           <Row
             key={dir.path}
             testId="dir-row"
             onClick={() => void load(dir.path, false)}
-            leadingSize="sm-tile"
-            leading={<RowTile><FolderIcon aria-hidden /></RowTile>}
+            leading={<FolderIcon />}
             title={dir.name}
             aria-label={`Open ${dir.path}`}
             chevron
@@ -285,20 +280,17 @@ function useFolderBrowser({ active, onUse, onBack }: { active: boolean; onUse: (
     body = (
       <EmptyState
         icon={<SearchIcon />}
-        title={`No folders match “${filter.trim()}”`}
-        action={{ label: "Clear filter", onClick: () => setFilter("") }}
+        title="No results"
       />
     );
   } else {
-    body = <EmptyState icon={<FolderIcon />} title="No folders here" description="You can still start the session in this one." />;
+    body = <EmptyState icon={<FolderIcon />} title="No folders here" />;
   }
 
   return {
-    title: "Choose folder",
+    title: "Folder",
     leading: onBack ? (
-      <Button variant="ghost" size="icon" aria-label="Back to projects" onClick={onBack} className="-ml-3 text-muted-foreground">
-        <ArrowLeftIcon aria-hidden className="size-5" />
-      </Button>
+      <SheetBack label="Back to projects" onClick={onBack} />
     ) : undefined,
     subHeader,
     body,
@@ -367,8 +359,8 @@ export function ProjectSheet({
       testId="project-sheet"
     >
       {browsing ? browser.body : (
-        <div className="space-y-4">
-          <RowGroup inset="sheet" title="Recent" testId="project-recent">
+        <div className="space-y-6">
+          <RowGroup plain aria-label="Recent" testId="project-recent">
             {rows.map((project) => {
               const isSelected = project.cwd === selected;
               const time = project.lastActiveAt ? relativeTime(project.lastActiveAt, now) : "";
@@ -378,33 +370,26 @@ export function ProjectSheet({
                   testId="project-row"
                   data-cwd={project.cwd}
                   aria-pressed={isSelected}
-                  className={isSelected ? "bg-primary-tint/50" : undefined}
                   onClick={() => choose(project.cwd)}
-                  leadingSize="sm-tile"
-                  leading={
-                    <RowTile className={isSelected ? "border-primary-text/25 bg-primary-tint text-primary-text" : undefined}>
-                      <FolderGit2Icon aria-hidden />
-                    </RowTile>
-                  }
-                  title={<span className={isSelected ? "font-medium" : undefined}>{project.label}</span>}
-                  subtitle={project.sessionCount ? `${pathTail(project.cwd)} · ${sessionCountLabel(project.sessionCount)}` : pathTail(project.cwd)}
+                  leading={<FolderIcon />}
+                  title={project.label}
+                  subtitle={pathTail(project.cwd)}
                   trailing={
                     isSelected ? (
                       <CheckIcon aria-label="Selected" className="size-5 text-primary-text" />
                     ) : time ? (
-                      <span className="font-mono text-code tabular-nums text-muted-foreground">{time}</span>
+                      <span className="text-ui">{time}</span>
                     ) : null
                   }
                 />
               );
             })}
           </RowGroup>
-          <RowGroup inset="sheet">
+          <RowGroup>
             <Row
               testId="project-other-folder"
               onClick={() => setBrowsing(true)}
-              leadingSize="sm-tile"
-              leading={<RowTile><FolderOpenIcon aria-hidden /></RowTile>}
+              leading={<FolderOpenIcon />}
               title="Other folder…"
               chevron
             />
@@ -783,14 +768,14 @@ export function NewSessionScreen({
       Choose a project to see its commands.
     </Notice>
   ) : commandFailure !== null ? (
-    <Notice testId="draft-command-error" tone="danger" title="Couldn’t load commands." action={{ label: "Try again", onClick: () => setCommandAttempt(attempt => attempt + 1) }}>
+    <Notice testId="draft-command-error" tone="danger" title="Couldn’t load commands." action={{ label: "Retry", onClick: () => setCommandAttempt(attempt => attempt + 1) }}>
       {humanizeDaemonError(commandFailure)}
     </Notice>
   ) : picker === "commands" && (!attachmentState.restored || intakePending) ? (
-    <Notice tone="warning">{attachError ?? "Wait for your draft and photos to finish loading."}</Notice>
+    <Notice tone="warning">{attachError ?? "Your draft is still loading."}</Notice>
   ) : commandList?.cwd !== project ? (
-    <div role="status" className="flex items-center gap-2 px-4 py-3 text-meta text-muted-foreground">
-      <Spinner size={16} label={null} />Loading project commands…
+    <div role="status" className="flex justify-center py-6">
+      <Spinner size={16} label="Loading commands" />
     </div>
   ) : undefined;
 
@@ -842,7 +827,7 @@ export function NewSessionScreen({
     <div data-testid="new-session-screen" className="flex h-full min-h-0 flex-col bg-background">
       <header className="box-content flex h-14 shrink-0 items-center gap-2 px-3 pt-[env(safe-area-inset-top)]">
         <Button
-          aria-label="Open sessions"
+          aria-label="Open chats"
           aria-describedby={needsYouHint}
           data-testid="new-session-menu"
           className="relative size-11 shrink-0 rounded-full text-foreground transition-transform duration-[var(--dur-fast)] active:scale-[0.94] motion-reduce:transition-none"
@@ -851,7 +836,7 @@ export function NewSessionScreen({
           type="button"
           variant="ghost"
         >
-          <MenuIcon className="size-[22px]" strokeWidth={1.9} aria-hidden />
+          <MenuIcon className="size-[22px]" strokeWidth={1.75} aria-hidden />
           <NeedsYouDot controller={controller} currentPath={null} hintId={needsYouHint} />
         </Button>
         <div className="flex min-w-0 flex-1 justify-center">
@@ -868,7 +853,7 @@ export function NewSessionScreen({
           size="sm"
           data-testid="new-session-start-empty"
           aria-label="Start without a message"
-          className="h-11 shrink-0 rounded-lg px-2 text-meta font-medium text-primary-text transition-transform duration-[var(--dur-fast)] active:scale-[0.96] motion-reduce:transition-none"
+          className="text-primary-text"
           disabled={project === null || !attachmentState.restored || sending || transferredSessionPath !== null || dictating || intakePending}
           onClick={() => void begin(true)}
         >
@@ -883,7 +868,7 @@ export function NewSessionScreen({
         <LinkBanner className="w-full shrink-0 text-left" onRetry={() => void controller.loadSessions().catch(() => undefined)} />
         <h1 className="max-w-[16ch] text-balance text-large-title font-semibold text-foreground">What should we work on?</h1>
         {prompt === "" && images.length === 0 && documents.length === 0 && liveFleet.length > 0 ? (
-          <RowGroup inset testId="home-live-fleet" className="w-full max-w-sm text-left">
+          <RowGroup testId="home-live-fleet" className="w-full max-w-sm text-left">
             {liveFleet.map((session) => {
               const needs = sessionStatus(session) === "needs-you";
               const proj = session.cwd ? projectName(session.cwd) : null;
@@ -892,13 +877,12 @@ export function NewSessionScreen({
                   key={session.path}
                   onClick={() => onOpenSession(session.path)}
                   leading={needs ? <StatusDot tone="warning" size={8} /> : <StatusRing />}
-                  title={<span className="font-medium">{sessionTitle(session)}</span>}
+                  title={sessionTitle(session)}
                   subtitle={
                     <span className={needs ? "text-warning" : undefined}>
                       {[proj, needs ? (session.sessionState?.pendingApproval ? "Needs approval" : "Waiting for answer") : "Working"].filter(Boolean).join(" · ")}
                     </span>
                   }
-                  chevron
                 />
               );
             })}
@@ -907,32 +891,26 @@ export function NewSessionScreen({
         {/* Typing replaces the starting points, as in ChatGPT; a chip never
             has to merge with a draft. When live agents are running, keep focus on them. */}
         {!dictating && prompt === "" && images.length === 0 && documents.length === 0 && (liveFleet.length === 0 || continueChat) ? (
-          <div className="flex flex-wrap justify-center gap-2" role="group" aria-label="Suggestions">
+          <div className="flex w-full flex-wrap justify-center gap-2" role="group" aria-label="Suggestions">
             {continueChat ? (
-              <button
-                type="button"
-                data-testid="new-session-continue"
-                onClick={() => onOpenSession(continueChat.path)}
-                className={cn(SUGGESTION_CHIP, "max-w-full truncate")}
-              >
-                Continue: {sessionTitle(continueChat)}
-              </button>
+              <SuggestionPill Icon={MessageSquareTextIcon} testId="new-session-continue" onClick={() => onOpenSession(continueChat.path)}>
+                Continue {sessionTitle(continueChat)}
+              </SuggestionPill>
             ) : null}
-            {liveFleet.length === 0 ? SUGGESTIONS.slice(0, continueChat ? 3 : 4).map((suggestion) => (
-              <button
+            {liveFleet.length === 0 ? SUGGESTIONS.slice(0, continueChat ? 3 : 4).map(({ text: suggestion, Icon }) => (
+              <SuggestionPill
                 key={suggestion}
-                type="button"
-                data-testid="new-session-suggestion"
+                Icon={Icon}
+                testId="new-session-suggestion"
                 onClick={() => {
                   haptic("light");
                   textRef.current = suggestion;
                   setText(suggestion);
                   inputRef.current?.focus();
                 }}
-                className={SUGGESTION_CHIP}
               >
                 {suggestion}
-              </button>
+              </SuggestionPill>
             )) : null}
           </div>
         ) : null}
@@ -948,27 +926,27 @@ export function NewSessionScreen({
         {needsConversation || refusal || error || attachError || draftState.error || transferredSessionPath || dictationNotice ? (
           // Opaque page fill behind the tinted notices: the hint may sit under them.
           <div className="absolute inset-x-3 bottom-full z-raised space-y-2 bg-background pb-2">
-            {needsConversation ? <Notice tone="warning">Open a conversation to ask /next.</Notice> : null}
+            {needsConversation ? <Notice tone="warning">Open a chat to ask /next.</Notice> : null}
             {refusal ? <Notice tone="warning" testId="new-session-command-refused">{refusal}</Notice> : null}
             {error ? (
               <Notice
                 tone="danger"
-                title={createdSessionPath ? "Couldn’t finish starting the session." : "Couldn’t start the session."}
+                title={createdSessionPath ? "Couldn’t finish starting the chat" : "Couldn’t start the chat"}
                 testId="new-session-error"
-                action={errorRecoveryAction(error, () => setModelOpen(true)) ?? { label: "Try again", onClick: () => void begin(lastStart.current.empty, lastStart.current.selection) }}
+                action={errorRecoveryAction(error, () => setModelOpen(true)) ?? { label: "Retry", onClick: () => void begin(lastStart.current.empty, lastStart.current.selection) }}
                 onDismiss={() => setError(null)}
               >
                 {humanizeDaemonError(error)}
               </Notice>
             ) : null}
             {draftState.error ? (
-              <Notice tone="danger" testId="new-session-storage-error" action={{ label: "Try again", onClick: () => { draft.retry(); } }}>
+              <Notice tone="danger" testId="new-session-storage-error" action={{ label: "Retry", onClick: () => { draft.retry(); } }}>
                 {draftState.error}
               </Notice>
             ) : null}
             {transferredSessionPath ? (
-              <Notice tone="warning" testId="new-session-cleanup-error" action={{ label: "Try again", onClick: () => void begin(false) }}>
-                Message saved. Retry to finish updating its draft without sending it again.
+              <Notice tone="warning" testId="new-session-cleanup-error" action={{ label: "Retry", onClick: () => void begin(false) }}>
+                Your message is saved. This won’t send it twice.
               </Notice>
             ) : null}
             {attachError ? (
@@ -977,7 +955,7 @@ export function NewSessionScreen({
                 : /fewer photos|remove one to add another/i.test(attachError) && images.length
                   ? { label: "Review images", onClick: () => inputRef.current?.closest("fieldset")?.querySelector<HTMLButtonElement>('[data-testid="attachment-remove"]')?.focus() }
                   : errorRecoveryAction(attachError) ?? {
-                    label: "Try again", onClick: () => {
+                    label: "Retry", onClick: () => {
                       if (transferredSessionPath) { void begin(false); return; }
                       void (attachmentState.restored ? attachments.flush() : attachments.sync()).then(
                         () => { if (attachments.getSnapshot().restored) attachments.setError(null); },
@@ -1014,7 +992,7 @@ export function NewSessionScreen({
                   aria-label={`On ${name}. Change computer`}
                   disabled={sending || createdSessionPath !== null || transferredSessionPath !== null}
                   onClick={noop}
-                  className="min-w-0 max-w-[40%] shrink bg-surface-3/60 px-2 font-medium text-foreground"
+                  className="max-w-[40%] shrink bg-surface-3 px-2.5 text-foreground"
                 >
                   {name}
                 </Chip>
@@ -1026,7 +1004,7 @@ export function NewSessionScreen({
               aria-label={project !== null ? `Project ${projectLabel}. Change project` : "Choose project"}
               disabled={sending || createdSessionPath !== null || transferredSessionPath !== null}
               onClick={() => setProjectOpen(true)}
-              className="min-w-0 max-w-[70%] shrink bg-surface-3/60 px-2 font-medium text-foreground"
+              className="max-w-[70%] shrink bg-surface-3 px-2.5 text-foreground"
             >
               {projectLabel}
             </Chip>
@@ -1042,8 +1020,8 @@ export function NewSessionScreen({
                   setWorktree((prev) => !prev);
                 }}
                 className={cn(
-                  "press-bounce relative inline-flex h-9 shrink-0 items-center gap-1 rounded-full px-2 text-meta font-medium outline-none after:absolute after:-inset-y-1 after:inset-x-0 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
-                  worktree ? "bg-primary/15 text-primary-text" : "text-muted-foreground",
+                  "press-bounce relative inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-meta outline-none after:absolute after:-inset-y-1 after:inset-x-0 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
+                  worktree ? "bg-primary/15 text-primary-text" : "bg-surface-3 text-foreground",
                 )}
               >
                 <FolderGit2Icon aria-hidden className="size-3.5 shrink-0" />
@@ -1125,7 +1103,7 @@ export function NewSessionScreen({
                 <Button
                   variant={canSend ? "primary" : "secondary"}
                   size="icon"
-                  aria-label={intakePending ? "Preparing images" : "Start session"}
+                  aria-label={intakePending ? "Preparing images" : "Start chat"}
                   aria-busy={sending || intakePending}
                   data-testid="new-session-send"
                   disabled={!canSend}

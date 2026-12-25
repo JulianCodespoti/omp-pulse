@@ -116,9 +116,8 @@ test('phone mode offers stop and phone controls but never PC pairing, even when 
   for (const id of ['settings-unpair', 'settings-repair-pairing', 'settings-computer', 'settings-saved-work'])
     assert.equal(control(f, id) === null, true, `${id} is not offered`);
   assert.equal(f.rootPage().textContent.includes('Pairing needed'), false);
-  // Stop sits with the phone controls, not among general preferences.
+  // Stop stands apart, at the end, not among general preferences.
   const group = control(f, 'settings-stop-phone').closest('[data-slot="row-group"]');
-  assert.equal(group.contains(control(f, 'settings-phone-access')), true);
   assert.equal(group.contains(control(f, 'settings-notifications')), false);
 });
 
@@ -153,7 +152,7 @@ test('a refused stop is reported in the confirmation and can be retried', async 
 test('omp Settings opens for a Control device with the active project context', async t => {
   const f = await fixture(t);
   const row = f.rootPage().querySelector('[data-testid="settings-omp"]');
-  assert.equal(row.closest('[data-slot="row-group"]').querySelector('h2').textContent, 'omp');
+  assert.equal(row.closest('[data-slot="row-group"]').getAttribute('aria-label'), 'omp');
   await f.act(async () => row.click());
   const page = f.w.document.querySelector('[data-settings-page="omp-settings"]:not([aria-hidden])');
   assert.match(page.textContent, /Retry failed requests/);

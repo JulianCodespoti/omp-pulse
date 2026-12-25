@@ -51,9 +51,9 @@ test('one cost figure: the whole conversation, with the current context only as 
   t.after(() => dom.close());
   const { formatCommandResult: format, sessionUsageReport: report } = dom.window.fixture;
   const cost = (spend, context) => JSON.parse(JSON.stringify(format('/usage', report({ ...STATS, cost: context }, spend)).usage.cost));
-  assert.deepEqual(cost(12, 3), { value: '$12.00', scope: 'Whole conversation. $3.00 of it is in the current context.' });
+  assert.deepEqual(cost(12, 3), { value: '$12.00', scope: '$3.00 in the current context' });
   // The file tally lags a live turn: a smaller tally than the active context is stale, never the headline.
-  assert.deepEqual(cost(0, 4.82), { value: '$4.82', scope: 'Whole conversation.' });
+  assert.deepEqual(cost(0, 4.82), { value: '$4.82', scope: '' });
   assert.deepEqual(cost(undefined, 1.5), { value: '$1.50', scope: 'Current context only' });
   assert.equal(cost(undefined, undefined).value, 'Not available');
   assert.equal(cost(0, undefined).value, '$0.00', 'a known zero is not unknown');
@@ -96,7 +96,7 @@ test('each limit is a meter under its provider and account, with its amount and 
   assert.ok(order.every(Boolean));
   assert.ok(order[0].compareDocumentPosition(order[1]) & 4, 'limits follow the summary');
   assert.ok(order[1].compareDocumentPosition(order[2]) & 4, 'details follow the limits');
-  assert.equal(f.q('usage-details').querySelectorAll('dt').length > 4, true, 'counts are a dense grid, not full rows');
+  assert.equal(f.q('usage-details').querySelectorAll('[data-slot="row"]').length > 4, true, 'every count has its row');
 });
 
 test('two accounts of one provider share its heading, and a limit that has passed names no time', async (t) => {

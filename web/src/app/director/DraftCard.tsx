@@ -119,7 +119,7 @@ export function Draft({ id, path, text: written, title: called, rules, failed = 
           type="button"
           aria-expanded={whole}
           onClick={() => setWhole((is) => !is)}
-          className="min-h-8 min-w-0 max-w-[85%] rounded-sm text-left text-[13px] leading-5 text-tertiary outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="-my-1.5 min-h-11 min-w-0 max-w-[85%] rounded-sm text-left text-[13px] leading-5 text-tertiary outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <span data-testid="director-draft-text" className={cn("block", whole ? "whitespace-pre-wrap break-words [overflow-wrap:anywhere]" : "truncate line-through")}>{text}</span>
         </button>
@@ -154,7 +154,7 @@ export function Draft({ id, path, text: written, title: called, rules, failed = 
             aria-label={`Open ${title}`}
             disabled={!path || !director}
             onClick={() => { haptic("light"); if (path) director?.openChat(path); }}
-            className="relative min-h-8 min-w-0 truncate rounded-sm outline-none after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-[''] active:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            className="-my-1.5 min-h-11 min-w-0 truncate rounded-sm outline-none active:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           >
             {title}
           </button>
@@ -165,7 +165,7 @@ export function Draft({ id, path, text: written, title: called, rules, failed = 
             data-testid="director-draft-rules"
             aria-label={`Follows ${followed.length} ${followed.length === 1 ? "rule" : "rules"}`}
             onClick={() => openWorkspace("rules")}
-            className="relative flex min-h-8 shrink-0 items-center gap-1 rounded-sm tabular-nums outline-none after:absolute after:-inset-1.5 after:content-[''] active:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            className="relative flex min-h-8 min-w-8 shrink-0 items-center justify-center gap-1 rounded-sm tabular-nums outline-none after:absolute after:-inset-1.5 after:content-[''] active:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           >
             <BookmarkIcon aria-hidden className="size-3.5" strokeWidth={1.75} />
             {followed.length}

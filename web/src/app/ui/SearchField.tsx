@@ -12,8 +12,7 @@ import { haptic } from "@/platform/haptic";
  * Height is rem (3rem = 48dp at 100%) so it grows with the text inside it.
  * The clear button only takes room while there is something to clear: a
  * permanently reserved slot cut the placeholder to "Search moc" at 150%.
- * The fill is `surface-2`, one step above both the page and the sheet canvas,
- * so the field reads as a control on either.
+ * The fill is `card`, one step above the page or the sheet it lies on.
  */
 export function SearchField({
   value,
@@ -64,13 +63,13 @@ export function SearchField({
     <div
       data-slot="search-field"
       className={cn(
-        "flex min-h-10 min-w-0 items-center gap-2.5 rounded-full bg-surface-2 pl-3.5 ring-1 ring-inset ring-border-subtle transition-[background-color,box-shadow] duration-[var(--dur-fast)] focus-within:bg-surface-3 focus-within:ring-ring/50",
-        value ? "pr-1" : "pr-3.5",
+        "flex min-h-11 min-w-0 items-center gap-2.5 rounded-full bg-card pl-4",
+        value ? "pr-1" : "pr-4",
         className,
       )}
     >
-      <label className="flex min-h-10 min-w-0 flex-1 items-center gap-2.5">
-        <SearchIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+      <label className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5">
+        <SearchIcon aria-hidden className="size-[18px] shrink-0 text-muted-foreground" strokeWidth={1.75} />
         <input
           ref={setRefs}
           type="search"
@@ -85,7 +84,7 @@ export function SearchField({
           spellCheck={spellCheck}
           data-testid={testId}
           className={cn(
-            "min-h-10 min-w-0 flex-1 bg-transparent text-body text-ellipsis text-foreground outline-hidden placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden",
+            "min-h-11 min-w-0 flex-1 bg-transparent text-row text-ellipsis text-foreground outline-hidden placeholder:text-tertiary [&::-webkit-search-cancel-button]:hidden",
             inputClassName,
           )}
         />
@@ -95,7 +94,7 @@ export function SearchField({
           type="button"
           aria-label={clearLabel}
           data-testid={clearTestId}
-          className="pressable -my-1 flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-[color,transform] duration-[var(--dur-fast)] hover:text-foreground active:scale-[0.92] focus-visible:outline-2 focus-visible:outline-ring"
+          className="pressable -my-1 flex size-11 shrink-0 items-center justify-center rounded-full text-tertiary transition-[color,transform] duration-[var(--dur-fast)] hover:text-foreground active:scale-[0.92] focus-visible:outline-2 focus-visible:outline-ring"
           onClick={() => {
             haptic("selection");
             onChange("");

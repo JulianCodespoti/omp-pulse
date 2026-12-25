@@ -62,7 +62,7 @@ async function fixture(t) {
   const button = label => [...w.document.querySelectorAll('button')].find(b => b.textContent === label);
   return {
     w, act, sends, button,
-    editor: () => w.document.querySelector('textarea[placeholder="Edit your message…"]'),
+    editor: () => w.document.querySelector('[data-testid="edit-message-input"]'),
     open: () => act(async () => w.actions.open(message)),
     click: label => act(async () => { assert.ok(button(label), label); button(label).click(); }),
     tick: () => act(async () => {
@@ -83,7 +83,7 @@ test('Edit requires review and preserves photos with the edited text', async t =
   assert.equal(f.editor() === null, true);
   await f.tick();
   assert.equal(f.editor()?.value, 'Original request');
-  assert.ok(f.w.document.body.textContent.includes('Later messages stay in the original chat.'));
+  assert.ok(f.w.document.body.textContent.includes('This one keeps its later messages.'));
   assert.equal(f.sends.length, 0);
   await f.type(' Reviewed request ');
   assert.equal(f.sends.length, 0);
@@ -103,7 +103,7 @@ test('cancelling existing Edit never submits the failed message', async t => {
   await f.click('Edit');
   await f.tick();
   await f.type('Unsent revision');
-  await f.click('Cancel');
+  await f.act(async () => f.w.document.querySelector('[data-testid="sheet-close"]').click());
   await f.tick();
   assert.equal(f.editor() === null, true);
   assert.equal(f.sends.length, 0);

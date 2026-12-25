@@ -319,7 +319,7 @@ try {
     const send = document.querySelector('[data-testid="desktop-agent-reply"] [data-testid="composer-send-btn"]');
     send.click(); send.click();
   });
-  await page.waitForFunction(() => document.querySelector('[data-testid="desktop-agent-reply"]')?.textContent?.includes("Handed to the desktop connection"));
+  await page.waitForFunction(() => document.querySelector('[data-testid="desktop-agent-reply"]')?.querySelector('[role="status"]')?.textContent === "Sent");
   check("direct follow-up is distinct from Discuss and same-turn duplicate taps dispatch once",
     directReplies.length === 1 && directReplies[0].text === "Please double-check the second patch."
     && await page.$('[data-testid="agent-prepare-response"]') !== null);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { RotateCcwIcon } from "lucide-react";
+import { BellIcon, CircleDollarSignIcon, FlameIcon, FootprintsIcon, GlassesIcon, OctagonXIcon, RotateCcwIcon, SparklesIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -8,6 +8,7 @@ import { DaemonApi, type CacheWarmingMode, type ConversationControls, type CostC
 import { startVisibleInterval } from "@/runtime/visible-interval";
 import { shortModel } from "../session-format";
 import { ModelPicker, modelKey, useModelCatalogue } from "../sessions/ModelPicker";
+import { IconAction } from "../ui/IconAction";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
 import { ProviderLogo } from "../ui/ProviderLogo";
 import { Row, RowGroup, SwitchRow } from "../ui/Row";
@@ -28,8 +29,8 @@ export function parseSpendingCaps(warn: string, stop: string): ParsedCaps {
   };
   const warnCost = amount(warn);
   const maxCost = amount(stop);
-  if (warnCost === undefined || maxCost === undefined) return { ok: false, error: "Enter positive amounts in USD, or leave a field blank to inherit its default." };
-  if (warnCost !== null && maxCost !== null && warnCost > maxCost) return { ok: false, error: "Warn at must be no higher than Stop at." };
+  if (warnCost === undefined || maxCost === undefined) return { ok: false, error: "Enter an amount in dollars, or leave it empty for the default." };
+  if (warnCost !== null && maxCost !== null && warnCost > maxCost) return { ok: false, error: "Warn at can’t be higher than Stop at." };
   return { ok: true, caps: { warnCost, maxCost } };
 }
 
@@ -127,10 +128,10 @@ export function useConversationControls(sessionPath: string | null, disabled: bo
 /** One-line state for the settings index rows. */
 export function spendingSummary(cost: NonNullable<ConversationControls["cost"]>): string {
   const spent = usd.format(cost.spent);
-  return cost.maxCost === null ? `${spent} spent · no cap` : `${spent} of ${usd.format(cost.maxCost)}`;
+  return cost.maxCost === null ? spent : `${spent} of ${usd.format(cost.maxCost)}`;
 }
 export function prewalkSummary(prewalk: ConversationControls["prewalk"]): string {
-  return prewalk ? `Armed → ${prewalk.target}` : "Off";
+  return prewalk ? `To ${prewalk.target}` : "Off";
 }
 export function cacheWarmingSummary(mode: CacheWarmingMode): string {
   return CACHE_CHOICES.find((choice) => choice.value === mode)?.label ?? mode;
@@ -140,8 +141,8 @@ export function cacheWarmingSummary(mode: CacheWarmingMode): string {
 export function ControlsUnavailable({ state }: { state: ConversationControlsState }) {
   if (state.outdated) {
     return (
-      <p className="text-meta text-muted-foreground" data-testid="controls-outdated">
-        Advisor, prewalk, spending caps and cache warming need the newer Pulse extension. Restart omp on your computer to load it.
+      <p className="px-4 text-note text-tertiary" data-testid="controls-outdated">
+        Restart omp on your computer for spending caps, the advisor, prewalk and cache warming.
       </p>
     );
   }
@@ -156,6 +157,7 @@ export function AdvisorRow({ state, sessionPath }: { state: ConversationControls
   return (
     <SwitchRow
       id="session-advisor"
+      leading={<GlassesIcon />}
       title="Advisor"
       subtitle={advisor.enabled ? advisor.status.split("\n", 1)[0] : undefined}
       checked={advisor.enabled}
@@ -169,14 +171,14 @@ export function AdvisorRow({ state, sessionPath }: { state: ConversationControls
 function ControlsPage({ state, children }: { state: ConversationControlsState; children: (controls: ConversationControls) => React.ReactNode }) {
   if (state.controls) {
     return (
-      <div className="space-y-4">
+      <div className="space-y-6">
         {state.warning ? <SheetError message={state.warning} onRetry={state.refresh} /> : null}
         {children(state.controls)}
       </div>
     );
   }
   if (state.outdated || state.warning) return <ControlsUnavailable state={state} />;
-  return <SheetLoading label="Loading conversation controls…" />;
+  return <SheetLoading label="Loading chat controls…" />;
 }
 
 function SpendingCaps({ value, busy, onSave }: {
@@ -211,14 +213,15 @@ function SpendingCaps({ value, busy, onSave }: {
 
   const activeCurrent = editing === "warn" ? startWarn : editing === "stop" ? startStop : "";
   const dirty = draft !== activeCurrent;
-  const activeLabel = editing === "warn" ? "Warn at (USD)" : "Stop at (USD)";
+  const activeLabel = editing === "warn" ? "Warn at" : "Stop at";
   const hasOverride = editing === "warn" ? value.warnCost !== null : editing === "stop" ? value.maxCost !== null : false;
 
   return (
     <>
       <Row
+        leading={<CircleDollarSignIcon />}
         title="Spent"
-        subtitle={over ? "Next model request blocked" : undefined}
+        subtitle={over ? "The next request is blocked" : undefined}
         trailing={
           <span className={over ? "text-danger" : undefined}>
             {spendingSummary(value)}
@@ -227,17 +230,19 @@ function SpendingCaps({ value, busy, onSave }: {
       />
       <Row
         testId="session-warn-cost"
-        title="Warn at (USD)"
-        disabled={busy}
+        leading={<BellIcon />}
+        title="Warn at"
         chevron
+        disabled={busy}
         onClick={() => openEditor("warn")}
         trailing={value.warnCost !== null ? usd.format(value.warnCost) : "Default"}
       />
       <Row
         testId="session-max-cost"
-        title="Stop at (USD)"
-        disabled={busy}
+        leading={<OctagonXIcon />}
+        title="Stop at"
         chevron
+        disabled={busy}
         onClick={() => openEditor("stop")}
         trailing={value.maxCost !== null ? usd.format(value.maxCost) : "Default"}
       />
@@ -246,24 +251,13 @@ function SpendingCaps({ value, busy, onSave }: {
         onOpenChange={(open) => { if (!open) setEditing(null); }}
         title={activeLabel}
         headerActions={hasOverride ? (
-          <Button
-            type="button"
-            size="icon"
-            variant="ghost"
-            disabled={busy}
-            aria-label={`Reset ${activeLabel}`}
-            className="text-muted-foreground hover:text-foreground"
-            onClick={() => commit("")}
-          >
-            <RotateCcwIcon aria-hidden className="size-[18px]" />
-          </Button>
+          <IconAction Icon={RotateCcwIcon} label={`Reset ${activeLabel}`} className="mr-1.5" disabled={busy} onClick={() => commit("")} />
         ) : undefined}
         footer={(
           <SheetFooter>
             <Button
               type="button"
               variant="primary"
-              className="w-full rounded-full"
               disabled={busy || !dirty}
               onClick={() => commit(draft)}
             >
@@ -282,10 +276,10 @@ function SpendingCaps({ value, busy, onSave }: {
             placeholder="Default"
             disabled={busy}
             aria-invalid={Boolean(error)}
-            className="h-10 w-full rounded-full border-border-subtle bg-surface-2 px-4 text-ui"
+            aria-label={activeLabel}
             onChange={(event) => { setDraft(event.currentTarget.value); setError(null); }}
           />
-          {error ? <p role="alert" className="px-1 text-meta text-danger">{error}</p> : null}
+          {error ? <p role="alert" className="px-4 text-note text-danger">{error}</p> : null}
         </form>
       </BottomSheet>
     </>
@@ -298,7 +292,7 @@ export function SpendingPage({ state, sessionPath }: { state: ConversationContro
       {({ cost }) => (
         <>
           {cost ? (
-            <RowGroup inset="sheet" title="This conversation">
+            <RowGroup title="This chat">
               <SpendingCaps
                 key={`${cost.warnCost}:${cost.maxCost}`}
                 value={cost}
@@ -307,7 +301,7 @@ export function SpendingPage({ state, sessionPath }: { state: ConversationContro
               />
             </RowGroup>
           ) : (
-            <p className="text-meta text-muted-foreground">This agent doesn’t report spending.</p>
+            <p className="px-4 text-note text-tertiary">This agent doesn’t report spending.</p>
           )}
           <SpendingDefaults />
         </>
@@ -334,9 +328,10 @@ export function PrewalkPage({ state, sessionPath }: { state: ConversationControl
       {({ prewalk }) => (
         <>
           {prewalk !== undefined ? (
-            <RowGroup inset="sheet" title="This conversation">
+            <RowGroup title="This chat">
               <SwitchRow
                 id="session-prewalk"
+                leading={<FootprintsIcon />}
                 title="Prewalk"
                 subtitle={prewalk ? prewalkSummary(prewalk) : undefined}
                 checked={prewalk !== null}
@@ -346,15 +341,11 @@ export function PrewalkPage({ state, sessionPath }: { state: ConversationControl
               {!prewalk ? (
                 <Row
                   testId="prewalk-target"
-                  title="Target model"
-                  trailing={
-                    <span className="inline-flex min-w-0 items-center gap-1.5">
-                      {targetParts ? (
-                        <ProviderLogo model={targetParts.modelId} provider={targetParts.provider} className="size-4 shrink-0" />
-                      ) : null}
-                      <span className="truncate">{targetParts ? shortModel(targetParts.modelId) : "Default"}</span>
-                    </span>
-                  }
+                  leading={targetParts
+                    ? <ProviderLogo model={targetParts.modelId} provider={targetParts.provider} className="size-[22px]" />
+                    : <SparklesIcon />}
+                  title="Hand over to"
+                  trailing={<span className="truncate">{targetParts ? shortModel(targetParts.modelId) : "Default"}</span>}
                   chevron
                   disabled={state.busy}
                   onClick={() => { setRequested(true); setPicking(true); }}
@@ -362,7 +353,7 @@ export function PrewalkPage({ state, sessionPath }: { state: ConversationControl
               ) : null}
             </RowGroup>
           ) : (
-            <p className="text-meta text-muted-foreground">This agent doesn’t report prewalk.</p>
+            <p className="px-4 text-note text-tertiary">This agent doesn’t report prewalk.</p>
           )}
           <AdvisorPrewalkDefaults />
           {requested ? (
@@ -386,10 +377,11 @@ export function CacheWarmingPage({ state, sessionPath }: { state: ConversationCo
   return (
     <ControlsPage state={state}>
       {({ cacheWarming }) => (cacheWarming ? (
-        <RowGroup inset="sheet" title="This conversation" footer="Keeps the model’s prompt cache warm, which can add spend.">
+        <RowGroup title="This chat" footer="Spends a little to keep the next turn fast.">
           <ChoiceRow
             testId="session-cache-warming"
             optionTestIdPrefix="session-cache-warming"
+            leading={<FlameIcon />}
             title="Cache warming"
             value={cacheWarming}
             options={CACHE_CHOICES}
@@ -400,7 +392,7 @@ export function CacheWarmingPage({ state, sessionPath }: { state: ConversationCo
           />
         </RowGroup>
       ) : (
-        <p className="text-meta text-muted-foreground">This agent doesn’t report cache warming.</p>
+        <p className="px-4 text-note text-tertiary">This agent doesn’t report cache warming.</p>
       ))}
     </ControlsPage>
   );

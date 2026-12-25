@@ -31,8 +31,8 @@ async function fixture(t,strict=false){
  closePanel:()=>act(async()=>w.agentsTab.close()),
  text:()=>w.document.body.textContent,
  button:label=>[...w.document.querySelectorAll('button')].find(b=>b.textContent===label||b.getAttribute('aria-label')===label),
- input:()=>w.document.querySelector('input[placeholder="Redirect the agent…"]'),
- type:text=>act(async()=>{const input=w.document.querySelector('input[placeholder="Redirect the agent…"]');assert.ok(input);Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype,'value').set.call(input,text);input.dispatchEvent(new w.Event('input',{bubbles:true}));}),
+ input:()=>w.document.querySelector('input[placeholder="Tell it what to do"]'),
+ type:text=>act(async()=>{const input=w.document.querySelector('input[placeholder="Tell it what to do"]');assert.ok(input);Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype,'value').set.call(input,text);input.dispatchEvent(new w.Event('input',{bubbles:true}));}),
  failAction:(i,message='Synthetic action failure')=>act(async()=>actions[i].reject(new Error(message))),
  click:label=>act(async()=>{const b=[...w.document.querySelectorAll('button')].find(b=>b.textContent===label||b.getAttribute('aria-label')===label);assert.ok(b,label);b.click()}),
  tick:()=>act(async()=>{for(const {fn,ms} of [...intervals.values()])if(ms===3000)fn()}),
@@ -117,5 +117,5 @@ test('same-turn steer and stop share one synchronous guard',async t=>{
 });
 for(const method of ['steerSubagent','cancelSubagent'])test(`${method}: current ownership failure still disables control`,async t=>{
  const f=await fixture(t);await start(f,method);await f.failAction(0,'session_owned_by_terminal');
- assert.ok(f.text().includes('This session is open on your computer'));assert.equal(f.button('Redirect'),undefined);assert.equal(f.button('Stop agent'),undefined);
+ assert.ok(f.text().includes('This chat is open on your computer'));assert.equal(f.button('Redirect'),undefined);assert.equal(f.button('Stop agent'),undefined);
 });

@@ -34,32 +34,24 @@ export function DictationNotice({ dictation, message, onDismiss, onRetry, classN
         ? { label: "Retry", icon: RotateCwIcon, onClick: retry }
         : { label: "Record again", icon: MicIcon, onClick: () => void dictation.start() });
   return <>
-    <ErrorNotice message={dictation.status === "denied" ? "Microphone access is blocked." : message} action={action} onDismiss={onDismiss} className={className} testId="dictation-error" />
+    <ErrorNotice message={dictation.status === "denied" ? "The microphone is blocked" : message} action={action} onDismiss={onDismiss} className={className} testId="dictation-error" />
     <BottomSheet open={help !== null} onOpenChange={(open) => { if (!open) setHelp(null); }} title={help === "microphone" ? "Microphone access" : "Set up dictation"}>
-      <div className="space-y-3 pb-2 text-meta">
+      <div className="space-y-4 pb-2 text-ui">
         {help === "microphone" ? <>
-          <p>{isNativeShell() ? "Allow Microphone in Android app permissions." : "Allow this site to use your microphone in browser permissions."}</p>
-          <details className="text-muted-foreground">
-            <summary className="min-h-12 cursor-pointer py-3 focus-visible:outline-2 focus-visible:outline-ring">Permission help</summary>
-            <p>{isNativeShell() ? "Open Android Settings → Apps → omp-pulse → Permissions. This version of the app cannot open that control directly." : "If device settings also block access, allow the microphone for this browser in system settings."}</p>
-          </details>
-          <Button type="button" className="min-h-12 w-full" onClick={() => { setHelp(null); void dictation.start(); }}>
-            <MicIcon data-icon="inline-start" />
-            Try microphone
+          <p>{isNativeShell() ? "Android Settings → Apps → omp-pulse → Permissions → Microphone." : "Allow the microphone for this site in your browser."}</p>
+          <Button type="button" variant="primary" size="lg" className="w-full" onClick={() => { setHelp(null); void dictation.start(); }}>
+            <MicIcon aria-hidden strokeWidth={1.75} />
+            Try again
           </Button>
         </> : <>
-          <p>Install speech recognition on the device hosting omp-pulse—not necessarily this phone. Download: about 650 MB.</p>
-          <div className="flex min-w-0 items-center gap-3">
-            <code className="min-w-0 flex-1 select-text break-words font-mono [overflow-wrap:anywhere]">omp-pulse asr install</code>
-            <CopyButton text="omp-pulse asr install" label="Copy setup command" className="size-[48px]" />
+          <p>Run this in a terminal on your computer. It downloads about 650 MB.</p>
+          <div className="flex min-h-[52px] min-w-0 items-center gap-3 rounded-xl bg-card py-1.5 pl-4 pr-1.5">
+            <code className="min-w-0 flex-1 select-text break-words font-mono text-code [overflow-wrap:anywhere]">omp-pulse asr install</code>
+            <CopyButton text="omp-pulse asr install" label="Copy setup command" />
           </div>
-          <details className="text-muted-foreground">
-            <summary className="min-h-12 cursor-pointer py-3 focus-visible:outline-2 focus-visible:outline-ring">Setup details</summary>
-            <p>Run the command in a terminal on that host, then return here.{dictation.canRetry ? " Retry uses your kept recording." : ""} Copying alone does not install anything.</p>
-          </details>
-          {dictation.canRetry ? <Button type="button" className="min-h-12 w-full" onClick={() => { setHelp(null); retry(); }}>
-            <RotateCwIcon data-icon="inline-start" />
-            Retry transcription
+          {dictation.canRetry ? <Button type="button" variant="primary" size="lg" className="w-full" onClick={() => { setHelp(null); retry(); }}>
+            <RotateCwIcon aria-hidden strokeWidth={1.75} />
+            Retry with my recording
           </Button> : null}
         </>}
       </div>

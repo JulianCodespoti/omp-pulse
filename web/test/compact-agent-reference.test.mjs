@@ -571,7 +571,7 @@ test('a declined prompt goes back to the composer ahead of the draft and is neve
 test('a missing template catalogue never disables a draft with arguments or blocks an explicit Send tap', async t => {
   const f = await fixture(t, { prefix: '/uncatalogued-template "one two" three' });
   assert.equal(f.get('[data-testid="composer-send-btn"]').disabled, false);
-  assert.equal(f.get('[data-testid="uncatalogued-command"]')?.textContent.includes('OMP will resolve it'), true);
+  assert.equal(f.get('[data-testid="uncatalogued-command"]')?.textContent.includes('isn’t in the list'), true);
   await f.click('[data-testid="composer-send-btn"]');
   assert.equal(f.f.sends[0].text, '/uncatalogued-template "one two" three');
   assert.equal(f.f.commands.length, 0);
@@ -594,12 +594,12 @@ test('shell-looking drafts name Run/context policy and change visibly to Send pr
   const f = await fixture(t, { prefix: '!echo hi' });
   assert.equal(f.get('[data-testid="composer-send-btn"]').getAttribute('aria-label'), 'Run');
   assert.equal(f.get('[data-testid="composer-send-btn"]').textContent.includes('Run'), true);
-  assert.match(f.get('[data-testid="composer-action"]').textContent, /Output enters model context.*no terminal PTY/);
+  assert.match(f.get('[data-testid="composer-action"]').textContent, /^omp sees the output$/);
   await f.type('!!echo hi');
-  assert.match(f.get('[data-testid="composer-action"]').textContent, /Output stays out of model context/);
+  assert.match(f.get('[data-testid="composer-action"]').textContent, /^omp won’t see the output$/);
   await f.paste('', 'keep.png');
   assert.equal(f.get('[data-testid="composer-send-btn"]').getAttribute('aria-label'), 'Send');
-  assert.match(f.get('[data-testid="composer-action"]').textContent, /Send as a prompt with photos.*Nothing runs directly/);
+  assert.match(f.get('[data-testid="composer-action"]').textContent, /sent as a message, not run/);
   await f.click('[data-testid="composer-send-btn"]');
   assert.equal(f.f.sends[0].text, '!!echo hi');
   assert.equal(f.f.sends[0].images.length, 1);
@@ -645,7 +645,7 @@ test('History restores full original whitespace, preserves photos and never inse
   assert.deepEqual(Array.from(request.args), ['/synthetic/original', 42, 'original-entry']);
   await f.act(() => request.resolve(null));
   assert.equal(f.input().value, 'Existing draft');
-  assert.match(f.get('[data-testid="history-error"]').textContent, /full original prompt is unavailable.*preview was not inserted/);
+  assert.match(f.get('[data-testid="history-error"]').textContent, /Couldn’t load that message/);
   await f.click('[data-testid="history-row"]');
   await f.act(() => f.w.historyReads[1].resolve(full));
   assert.equal(f.input().value, full + '\n\nExisting draft');
@@ -713,7 +713,7 @@ test('a live agent reference never advertises a shell Run action', async t => {
   const reference = await f.prepare();
   await f.type('!!echo hi');
   assert.equal(f.get('[data-testid="composer-send-btn"]').getAttribute('aria-label'), 'Send');
-  assert.match(f.get('[data-testid="composer-action"]').textContent, /Send as a prompt with agent references.*Nothing runs directly/);
+  assert.match(f.get('[data-testid="composer-action"]').textContent, /sent as a message, not run/);
   assert.equal(await f.canonical(), compose('!!echo hi', [reference]));
   // Preserve the existing compact-reference boundary: reveal/remove it before
   // a leading command can be submitted, never execute hidden reference text.
@@ -774,7 +774,7 @@ test('quotes never modify a command, another session, or a draft after a tap on 
   assert.match(quote(), /command/);
   assert.equal(await f.canonical(), '  !pwd');
   await f.type('Now');
-  assert.match(quote('/synthetic/b'), /conversation changed/);
+  assert.match(quote('/synthetic/b'), /chat changed/);
   assert.match(quote(path, 'x'.repeat(8001)), /8,000/);
   assert.equal(await f.canonical(), 'Now');
   f.w.sendMode = 'hold';
@@ -945,7 +945,7 @@ for (const failure of ['timeout', 'empty', 'unconfirmed', 'no match']) {
     await f.act(() => speak('speechFinal', 'too late'));
     assertNoDispatch(f);
     assert.equal(f.input().value, 'Change the');
-    assert.match(f.get('[data-testid="voice-review"]').textContent, /incomplete/i);
+    assert.match(f.get('[data-testid="voice-review"]').textContent, /words may be missing/);
   });
 }
 

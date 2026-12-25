@@ -8,7 +8,7 @@
 //     Scrollers at their end are snapped to it; others to a whole pixel.
 //   * Elapsed seconds. The page clock is pinned to a fixed date but has to
 //     run at real speed (page-shim.mjs), so a turn timer read "4m 58s" or
-//     "4m 59s" and "Session list refreshed 0s ago" or "1s ago" depending on
+//     "4m 59s" and "Chat list refreshed 0s ago" or "1s ago" depending on
 //     how long the recipe took. Seconds-level durations and the seconds of
 //     clock times are rewritten to a fixed value. Minute-level relative text
 //     ("20m") is untouched: fixture ages are whole minutes, so it is stable.

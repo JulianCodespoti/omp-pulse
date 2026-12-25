@@ -63,7 +63,6 @@ test('the computer in use is ticked without the pressed fill, and the page has n
   const f=await fixture(t);
   assert.equal(f.rows()[0].className.includes('bg-surface-3'),false);
   assert.equal(f.w.document.querySelector('details'),null);
-  assert.ok(f.w.document.body.textContent.includes('omp runs on the computer ticked above.'));
 });
 
 test('adding a computer opens the connect page instead of a sheet',async t=>{

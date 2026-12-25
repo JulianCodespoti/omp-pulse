@@ -98,7 +98,7 @@ try {
   // cutLink() takes the browser's network away, so the one indicator reads "offline" (unreachable plus no network).
   check("the computer row says the link is down, as the one indicator reads it", state === "unreachable" || state === "offline", state);
   check("the chats it already had stay on screen", (await rows()) === before && before >= 2, `rows=${await rows()}/${before}`);
-  check("no skeleton replaces them", (await page.$("[aria-label='Loading sessions']")) === null);
+  check("no skeleton replaces them", (await page.$("[aria-label='Loading chats']")) === null);
 
   await page.setOfflineMode(false);
   check("the banner clears by itself when the link returns", await until(() => !document.querySelector("[data-testid='link-banner']"), 45000));

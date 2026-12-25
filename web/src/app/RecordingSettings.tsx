@@ -1,3 +1,4 @@
+import { CircleDotIcon, HardDriveIcon, Trash2Icon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type JSX } from "react";
 
 import { readPairingToken } from "@/platform/browser-storage";
@@ -47,13 +48,12 @@ export function RecordingSettings(): JSX.Element | null {
   if (!recording) return null;
   return (
     <RowGroup
-      inset
-      title="Help fix Pulse"
       testId="recording"
-      footer="Saves timings, errors, taps, model searches and screen movement on your computer, so an agent there can find what went wrong. Never your messages or replies. Nothing is sent anywhere else. Covers every device connected to this computer."
+      footer="Timings, errors, taps and model searches from every connected device, kept on your computer so an agent there can find what went wrong. Never your messages or replies."
     >
       <SwitchRow
-        title="Record how Pulse behaves"
+        leading={<CircleDotIcon />}
+        title="Record problems"
         checked={recording.enabled}
         disabled={busy}
         switchTestId="recording-switch"
@@ -61,13 +61,15 @@ export function RecordingSettings(): JSX.Element | null {
       />
       {recording.bytes > 0 ? (
         <Row
-          title="Recorded so far"
-          subtitle={recording.since === null ? undefined : `Since ${new Date(recording.since).toLocaleDateString([], { day: "numeric", month: "long" })}`}
-          trailing={`${formatBytes(recording.bytes)} of ${formatBytes(recording.limitBytes)}`}
+          leading={<HardDriveIcon />}
+          title="Recorded"
+          subtitle={recording.since === null ? undefined : `Since ${new Date(recording.since).toLocaleDateString([], { day: "numeric", month: "short" })}`}
+          trailing={<span className="whitespace-nowrap">{formatBytes(recording.bytes)}</span>}
         />
       ) : null}
       {recording.bytes > 0 ? (
         <Row
+          leading={<Trash2Icon />}
           title="Delete recording"
           destructive
           disabled={busy}

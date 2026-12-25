@@ -42,12 +42,12 @@ export function canRecord(): boolean {
 
 export function unsupportedReason(): string {
   if (typeof window !== "undefined" && (window as unknown as { isSecureContext?: boolean }).isSecureContext === false) {
-    return "Voice input needs an HTTPS address; this page is not a secure context.";
+    return "The microphone only works on an https address.";
   }
   if (typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-    return "Voice input not supported in this browser.";
+    return "This browser can’t record.";
   }
-  return "Voice input unavailable.";
+  return "Voice input isn’t available here.";
 }
 
 function releaseTracks(stream: MediaStream | null): void {
@@ -303,7 +303,7 @@ export class DictationCapture {
 
   private finishAudio() {
     if (this.measured && this.peak < SILENT_THRESHOLD) {
-      this.fail("No sound detected. Check that your microphone is not muted and no other app is using it, then try again.", "silent");
+      this.fail("No sound. Is the microphone muted, or in use by another app?", "silent");
       return;
     }
     const clips = this.clips;

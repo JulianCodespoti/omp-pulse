@@ -75,10 +75,6 @@ test('summarize choice keeps the selected off-branch target and prevents duplica
   assert.equal(f.calls.length,1);assert.deepEqual(JSON.parse(JSON.stringify(f.calls[0].args)),['/synthetic/a','u9',{summarize:true}]);
   assert.equal(f.button('u2').disabled,true);
 });
-test('cancelling summary selection leaves path, draft and branches untouched',async t=>{
-  const f=await fixture(t);await f.choose('u2','timeline-go-here');await f.act(async()=>f.item('timeline-move-cancel').click());
-  assert.equal(f.calls.length,0);assert.equal(f.moved.length,0);assert.equal(f.branched.length,0);assert.equal(f.readDraft('/synthetic/a'),'Unsent original');assert.equal(f.panelOpen(),true);assert.deepEqual(f.rowIds(),['u1','u2','u9']);
-});
 for(const method of ['Escape','back'])test(method+' cancels summary selection without navigating',async t=>{
   const f=await fixture(t);await f.choose('u2','timeline-go-here');
   await f.act(async()=>method==='back'?f.w.fixture.back():f.w.document.activeElement.dispatchEvent(new f.w.KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true})));

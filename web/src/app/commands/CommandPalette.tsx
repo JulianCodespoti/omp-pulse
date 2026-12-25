@@ -3,19 +3,18 @@
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import type { JSX, ReactNode } from "react";
 import {
-  ArrowLeftIcon,
   BotIcon,
   FileDiffIcon,
   FolderIcon,
   InboxIcon,
   ListTodoIcon,
+  MessageSquareIcon,
   PlusIcon,
   SearchIcon,
   SettingsIcon,
   SquareTerminalIcon,
 } from "lucide-react";
 
-import { Button } from "@/components/ui/button";
 
 import type { OmpSessionSummary } from "../../domain/protocol";
 import { useBackLayer } from "../back-layer";
@@ -23,12 +22,12 @@ import { openNewSession, openSettings, openWorkspace, type WorkspaceTab } from "
 import { activeTime, projectLabel, relativeTime, sessionTitle } from "../session-format";
 import { sessionStatus } from "../session-status";
 import { EmptyState } from "../ui/EmptyState";
-import { Row, RowGroup, RowSkeleton, RowTile } from "../ui/Row";
-import { BottomSheet, SheetSearch } from "../ui/Sheet";
+import { Row, RowGroup, RowSkeleton } from "../ui/Row";
+import { BottomSheet, SheetBack, SheetSearch } from "../ui/Sheet";
 import { SessionStatusGlyph } from "../ui/Status";
 import { liveStateFor, type OmpCommand } from "./command-registry";
 import { groupCommands, sourceLabel } from "./command-order";
-import { CommandRow, displayDescription } from "./CommandRow";
+import { CommandRow, commandIcon, displayDescription } from "./CommandRow";
 
 export interface CommandPaletteProps {
   open: boolean;
@@ -69,7 +68,7 @@ const PANELS: readonly { tab: WorkspaceTab; label: string; keywords: string; ico
 ];
 
 const ACTIONS: readonly { id: string; label: string; keywords: string; icon: ReactNode; run: () => void }[] = [
-  { id: "new-session", label: "New session", keywords: "start create chat", icon: <PlusIcon />, run: openNewSession },
+  { id: "new-session", label: "New chat", keywords: "start create session", icon: <PlusIcon />, run: openNewSession },
   { id: "settings", label: "Settings", keywords: "preferences notifications pairing devices", icon: <SettingsIcon />, run: openSettings },
 ];
 
@@ -84,8 +83,8 @@ function commandGroupTitle(source: string): string {
 }
 
 /**
- * The global palette: jump to a session, open a workspace panel, start a
- * session or open Settings, and run the open chat's slash commands, all from
+ * The global palette: jump to a chat, open a workspace panel, start a
+ * chat or open Settings, and run the open chat's slash commands, all from
  * one search field. Row-based, like every list.
  */
 export function CommandPalette({
@@ -240,36 +239,34 @@ export function CommandPalette({
         onOpenChange(v);
       }}
       title={drill ? `/${drill.name}` : commandsOnly ? "Commands" : "Search"}
-      // Subtitle only when it adds something: the drilled command's purpose.
-      description={drill ? displayDescription(drill.description) : commandsOnly ? "Some commands open a chat. Your draft stays here." : undefined}
+      // What the drilled command is for.
+      description={drill ? displayDescription(drill.description) : undefined}
       testId="command-palette"
       leading={
         drill ? (
-          <Button aria-label="Back" size="icon" variant="ghost" onClick={() => setDrill(null)}>
-            <ArrowLeftIcon className="size-5" />
-          </Button>
+          <SheetBack label="Back" onClick={() => setDrill(null)} />
         ) : undefined
       }
       subHeader={
         drill ? undefined : (
           <div className="px-4 pb-1">
-            <SheetSearch value={query} onChange={setQuery} placeholder={commandsOnly ? "Search commands" : inChat ? "Search sessions, panels and commands" : "Search sessions and actions"} />
+            <SheetSearch value={query} onChange={setQuery} placeholder="Search" />
           </div>
         )
       }
     >
-      <div onKeyDown={handleKeyDown} className="flex flex-col gap-5">
+      <div onKeyDown={handleKeyDown} className="flex flex-col gap-6">
         {catalogueNotice ?? (drill ? (
           drill.subcommands && drill.subcommands.length > 0 ? (
-            <RowGroup inset="sheet">
+            <RowGroup>
               {drill.subcommands.map((sub) => (
                 <CommandRow
                   key={sub.name}
                   framed
+                  Icon={commandIcon(drill.name, drill.source, sub.name)}
                   onClick={() => handleSelectSub(sub)}
                   title={`/${drill.name} ${sub.name}`}
                   description={displayDescription(sub.description) ?? sub.usage}
-                  source={drill.source}
                 />
               ))}
             </RowGroup>
@@ -277,24 +274,24 @@ export function CommandPalette({
             <EmptyState icon={<InboxIcon />} title="No subcommands" />
           )
         ) : empty ? (
-          <EmptyState icon={<SearchIcon />} title="No results" description={q ? `Nothing matches “${deferredQuery.trim()}”.` : undefined} />
+          <EmptyState icon={<SearchIcon />} title="No results" />
         ) : (
           <>
             {sessionsPending ? (
-              <RowGroup inset="sheet" title="Sessions" aria-busy="true" aria-label="Loading sessions">
+              <RowGroup title="Chats" aria-busy="true" aria-label="Loading chats">
                 <RowSkeleton leading subtitle />
                 <RowSkeleton leading subtitle />
               </RowGroup>
             ) : null}
             {sessionRows.length > 0 ? (
-              <RowGroup inset="sheet" title="Sessions" testId="palette-sessions">
+              <RowGroup title="Chats" testId="palette-sessions">
                 {sessionRows.map((session) => {
                   const state = sessionStatus(session);
                   return (
                     <Row
                       key={session.path}
                       testId="palette-session"
-                      leading={state === "idle" ? undefined : <SessionStatusGlyph state={state} />}
+                      leading={state === "idle" ? <MessageSquareIcon aria-hidden /> : <SessionStatusGlyph state={state} />}
                       title={sessionTitle(session)}
                       subtitle={[projectLabel(session), relativeTime(activeTime(session))].filter(Boolean).join(" · ")}
                       selected={session.path === currentPath}
@@ -305,13 +302,12 @@ export function CommandPalette({
               </RowGroup>
             ) : null}
             {panelRows.length > 0 ? (
-              <RowGroup inset="sheet" title="Panels" testId="palette-panels">
+              <RowGroup title="Panels" testId="palette-panels">
                 {panelRows.map((panel) => (
                   <Row
                     key={panel.tab}
                     testId="palette-panel"
-                    leadingSize="sm-tile"
-                    leading={<RowTile>{panel.icon}</RowTile>}
+                    leading={panel.icon}
                     title={panel.label}
                     chevron
                     onClick={() => go(() => openWorkspace(panel.tab))}
@@ -320,13 +316,12 @@ export function CommandPalette({
               </RowGroup>
             ) : null}
             {actionRows.length > 0 ? (
-              <RowGroup inset="sheet" title="Actions" testId="palette-actions">
+              <RowGroup title="Actions" testId="palette-actions">
                 {actionRows.map((action) => (
                   <Row
                     key={action.id}
                     testId="palette-action"
-                    leadingSize="sm-tile"
-                    leading={<RowTile>{action.icon}</RowTile>}
+                    leading={action.icon}
                     title={action.label}
                     chevron
                     onClick={() => go(action.run)}
@@ -335,18 +330,18 @@ export function CommandPalette({
               </RowGroup>
             ) : null}
             {commandGroups.map(([source, cmds]) => (
-              <RowGroup key={source} inset="sheet" title={commandGroupTitle(source)}>
+              <RowGroup key={source} title={commandGroupTitle(source)}>
                 {cmds.map((cmd) => (
                   <CommandRow
                     key={cmd.name}
                     framed
+                    Icon={commandIcon(cmd.name, cmd.source)}
+                    drill={cmd.shape === "drill"}
                     onClick={() => handleSelectCommand(cmd)}
                     title={`/${cmd.name}`}
                     aliases={cmd.aliases && cmd.aliases.length > 0 ? cmd.aliases.map((a) => `/${a.replace(/^\/+/, "")}`).join(" ") : undefined}
                     description={displayDescription(cmd.description)}
                     detail={liveStateFor(cmd.name, live)}
-                    drill={cmd.shape === "drill"}
-                    source={source}
                   />
                 ))}
               </RowGroup>

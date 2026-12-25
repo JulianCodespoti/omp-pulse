@@ -231,6 +231,8 @@ try {
     // Going back ends in a popstate of its own. A tap that comes before it is undone by it: no thumb is that fast.
     await atRest(page);
   };
+  // Once a plugin is on, what it can do and its buttons are behind its row.
+  const unfold = (id) => tap(`${ROW(id, "enabled")} [data-testid='plugin-details-toggle'][aria-expanded='false']`);
   const enableInUi = async (id) => {
     await page.waitForSelector(ROW(id, "needs_review"), { timeout: WAIT });
     await tap(`${ROW(id)} [data-testid='plugin-enable']`);
@@ -294,7 +296,7 @@ try {
   // 5. Isolation, read from the plugin's own page.
   try {
     await openPluginSettings();
-    await page.waitForSelector(ROW("host-usage", "enabled"), { timeout: WAIT });
+    await unfold("host-usage");
     await tap(`${ROW("host-usage")} [data-testid='plugin-open']`);
     await page.waitForSelector("[data-testid='plugin-page']", { timeout: WAIT });
     const readChecks = () =>
@@ -400,6 +402,7 @@ try {
     await waitForHostUsageChip();
     check("re-enabling brings the chip back", (await drawerChips("host-usage")).some(hostUsageChipText));
     await openPluginSettings();
+    await unfold("host-usage");
     await tap(`${ROW("host-usage", "enabled")} [data-testid='plugin-disable']`);
     await page.waitForSelector(ROW("host-usage", "disabled"), { timeout: WAIT });
     const status = await pollUntil(async () => (await catalogEntry("host-usage"))?.status === "disabled");

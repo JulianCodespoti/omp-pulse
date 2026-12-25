@@ -92,8 +92,7 @@ test('session switch resets the conversation and rejects previous same-ID read',
 test('ordinary tails and empty cursor progress remain ordered and capped',async t=>{
   const f=await fixture(t);await f.click();await f.respond(0,Array.from({length:205},(_,i)=>'line '+i));
   assert.equal(f.lines().length,200);assert.equal(f.lines()[0],'line 5');
-  assert.match(f.w.document.querySelector('[data-testid="agent-history-limit"]').textContent,/Earlier history isn’t shown/);
-  assert.match(f.w.document.querySelector('[data-testid="agent-history-limit"]').title,/200/);
+  assert.match(f.w.document.querySelector('[data-testid="agent-history-limit"]').textContent,/^The last 200 messages$/);
   await f.tick();assert.equal(f.requests[1].fromByte,f.requests[0].next);await f.respond(1,[],line({type:'custom',id:'nothing-to-show'}));
   assert.ok(f.requests[1].next>f.requests[1].fromByte);
   await f.tick();assert.equal(f.requests[2].fromByte,f.requests[1].next);await f.respond(2,['tail']);
@@ -153,12 +152,12 @@ test('RPC row is the conversation affordance and Back restores its focus and ros
   const row=f.w.document.querySelector('button[data-rpc-agent="same"]');
   const roster=f.w.document.querySelector('[data-testid="agent-roster"]');
   const viewport=roster.closest('[data-slot="scroll-area-viewport"]');
-  assert.equal(row.type,'button');assert.equal(row.getAttribute('aria-label'),'Open Synthetic agent conversation');
+  assert.equal(row.type,'button');assert.equal(row.getAttribute('aria-label'),'Open Synthetic agent chat');
   assert.doesNotMatch(roster.textContent,/Transcript|Hide transcript/);
   viewport.scrollTop=281;await f.act(async()=>row.focus());await f.click();
   assert.equal(roster.hidden,true);assert.equal(viewport.scrollTop,0);
   const back=f.w.document.querySelector('button[aria-label="Back to agents"]');
-  assert.match(back.parentElement.textContent,/^Synthetic agent.*Done · Read only$/);
+  assert.match(back.parentElement.textContent,/^Synthetic agent.*Done$/);
   assert.equal(f.w.document.activeElement === back, true);
   assert.equal(f.requests[0].session,'/synthetic/a');
   assert.equal(f.requests[0].id,'same');assert.equal(f.requests[0].fromByte,0);

@@ -15,7 +15,6 @@ import {
   XIcon,
 } from "lucide-react";
 
-import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { startVisibleInterval } from "@/runtime/visible-interval";
 
@@ -40,6 +39,7 @@ import { Segmented } from "./ui/Segmented";
 import { ConfirmSheet } from "./ui/Sheet";
 import { StatusDot, StatusRing } from "./ui/Status";
 import { ErrorNotice } from "./ui/ErrorNotice";
+import { IconAction } from "./ui/IconAction";
 import { computerName } from "./session-format";
 
 type Tone = "ok" | "busy" | "error" | "idle";
@@ -130,9 +130,9 @@ export function useLocalMode(onConnect: () => void): LocalRuntime | null {
       ? ["error", state.error]
       : preparing
         ? [
-            "busy",
-            `${state.message || "Preparing"}${state.progress >= 0 ? ` · ${state.progress}%` : "\u2026"}`,
-          ]
+          "busy",
+          `${state.message || "Preparing"}${state.progress >= 0 ? ` · ${state.progress}%` : "\u2026"}`,
+        ]
         : onPhone
           ? ["ok", "Running on this phone"]
           : ["idle", "Running on your computer"];
@@ -189,9 +189,9 @@ export function RunOnSettings({ local }: { local: LocalRuntime }): JSX.Element {
           <ErrorNotice
             message="Phone setup couldn't finish."
             details={local.state.error}
-            action={local.state.supported ? { label: "Retry setup", icon: RotateCwIcon, onClick: () => local.select("phone") } : undefined}
+            action={local.state.supported ? { label: "Retry", icon: RotateCwIcon, onClick: () => local.select("phone") } : undefined}
           />
-        ) : <StatusLine tone={local.tone}>{local.status}</StatusLine>}
+        ) : local.tone === "busy" ? <StatusLine tone={local.tone}>{local.status}</StatusLine> : null}
         {local.preparing && local.state.progress >= 0 ? (
           <div className="h-0.5 overflow-hidden rounded-full bg-surface-3">
             <div
@@ -225,49 +225,35 @@ function Computers({ local }: { local: LocalRuntime }): JSX.Element {
   };
   // The saved values are normalized https://host[:port]/app/ URLs.
   const forgetName = forgetting ? computerName(new URL(forgetting).hostname) : "";
-  const fact = local.onPhone
-    ? "Your computer can stay off."
-    : state.supported && state.downloadBytes > 0
-      ? `Switching to this phone downloads ${formatDownloadSize(state.downloadBytes)} once.`
-      : "omp runs on the computer ticked above.";
+  // What a tap on "This phone" costs. Everything else the page says by itself.
+  const cost = !local.onPhone && state.supported && state.downloadBytes > 0
+    ? `This phone needs a ${formatDownloadSize(state.downloadBytes)} download, once.`
+    : undefined;
   return (
     <div className="flex flex-col gap-2">
-      <RowGroup inset title="Computers" testId="computers" footer={fact}>
+      <RowGroup title="Computers" testId="computers" footer={cost}>
         {list.map((url) => {
           const { host, hostname } = new URL(url);
           const name = computerName(hostname);
           return (
-            // The row switches; the button beside it forgets. Two controls, so
-            // neither is nested in the other.
-            <div key={url} className="flex items-stretch">
-              <Row
-                className="min-w-0 flex-1"
-                leading={<MonitorIcon />}
-                title={name}
-                subtitle={host}
-                trailing={inUse(url) ? <CheckIcon aria-label="In use" className="size-5 text-foreground" /> : undefined}
-                // aria-current without Row's `selected`, whose fill reads as a press.
-                aria-current={inUse(url) ? "true" : undefined}
-                onClick={() => use(url)}
-                testId="computer-row"
-              />
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-12 shrink-0 self-center text-muted-foreground"
-                aria-label={`Forget ${name}`}
-                onClick={() => setForgetting(url)}
-                data-testid="forget-computer-button"
-              >
-                <XIcon aria-hidden />
-              </Button>
-            </div>
+            // The row switches; the button at its end forgets.
+            <Row
+              key={url}
+              data-testid="computer-row"
+              leading={<MonitorIcon />}
+              title={name}
+              subtitle={host}
+              trailing={inUse(url) ? <CheckIcon aria-label="In use" className="size-5 text-foreground" /> : undefined}
+              // aria-current without Row's `selected`, whose fill reads as a press.
+              aria-current={inUse(url) ? "true" : undefined}
+              onClick={() => use(url)}
+              actions={<IconAction Icon={XIcon} label={`Forget ${name}`} className="-mr-1.5" onClick={() => setForgetting(url)} data-testid="forget-computer-button" />}
+            />
           );
         })}
         <Row
           leading={<PlusIcon />}
           title={list.length ? "Add a computer" : "Connect your computer"}
-          subtitle={list.length ? undefined : "Scan a code, nothing to type"}
           chevron
           onClick={local.connect}
           testId="add-computer"
@@ -278,7 +264,7 @@ function Computers({ local }: { local: LocalRuntime }): JSX.Element {
         open={forgetting !== null}
         onOpenChange={(open) => { if (!open) setForgetting(null); }}
         title={`Forget ${forgetName}?`}
-        description="This phone stops connecting to it. Scan its code again to add it back."
+        description="Scan its code again to add it back."
         confirmLabel="Forget"
         tone="danger"
         onConfirm={() => {
@@ -293,30 +279,23 @@ function Computers({ local }: { local: LocalRuntime }): JSX.Element {
 }
 
 // Notifications are not here: Settings already has its own Notifications row.
-const ACCESS_ROWS: readonly { kind: LocalAccessKind; label: string; hint: string; icon: ReactNode }[] = [
-  { kind: "storage", label: "Files and photos", hint: "Read and write shared storage", icon: <FolderIcon /> },
-  { kind: "install", label: "Install apps", hint: "Open the installer for APKs", icon: <PackageIcon /> },
-  { kind: "accessibility", label: "Control the screen", hint: "Tap, type and read other apps", icon: <PointerIcon /> },
-  { kind: "battery", label: "Run in the background", hint: "Android won\u2019t pause omp", icon: <BatteryIcon /> },
+const ACCESS_ROWS: readonly { kind: LocalAccessKind; label: string; icon: ReactNode }[] = [
+  { kind: "storage", label: "Files and photos", icon: <FolderIcon /> },
+  { kind: "install", label: "Install apps", icon: <PackageIcon /> },
+  { kind: "accessibility", label: "Control the screen", icon: <PointerIcon /> },
+  { kind: "battery", label: "Run in the background", icon: <BatteryIcon /> },
 ];
 
 /** Settings › Phone access: what the on-phone agent may touch. */
 export function PhoneAccessSettings({ local }: { local: LocalRuntime }): JSX.Element {
   const { bridge, state } = local;
   const phoneTools = state.phoneTools !== false;
-  const reach = phoneTools
-    ? "The agent can read your files, install apps (you confirm each one) and use other apps for you."
-    : "With phone tools off, the agent can only use your files.";
   return (
     <div className="flex flex-col gap-6">
-      <RowGroup
-        inset
-        title="Agent"
-        footer={`${reach} Phone tools use your phone\u2019s apps, screen and files through the android command, and apply to new chats.`}
-      >
+      <RowGroup footer={phoneTools ? "In new chats the agent can use your apps, your screen and your files." : "In new chats the agent can only use your files."}>
         <SwitchRow
           leading={<SmartphoneIcon />}
-          title="Phone tools for the agent"
+          title="Phone tools"
           testId="phone-tools"
           checked={phoneTools}
           onCheckedChange={(checked) => {
@@ -326,12 +305,11 @@ export function PhoneAccessSettings({ local }: { local: LocalRuntime }): JSX.Ele
         />
       </RowGroup>
       <RowGroup
-        inset
         title="Android permissions"
         footer={
           local.access?.accessibility
             ? undefined
-            : "Android requires your approval in App info before this app can control the screen."
+            : "Controlling the screen is allowed in the app settings."
         }
       >
         {ACCESS_ROWS.map((row) => (
@@ -339,19 +317,15 @@ export function PhoneAccessSettings({ local }: { local: LocalRuntime }): JSX.Ele
             key={row.kind}
             leading={row.icon}
             title={row.label}
-            subtitle={row.hint}
             testId={`access-${row.kind}`}
             trailing={local.access?.[row.kind] ? (
-              <span className="flex flex-wrap items-center justify-end gap-1.5">
-                <CheckIcon className="size-4 text-success" aria-hidden />
-                Allowed
-              </span>
-            ) : "Allow"}
+              <CheckIcon className="size-5 text-foreground" aria-label="Allowed" />
+            ) : <span className="flex h-8 items-center rounded-full bg-foreground/10 px-3.5 text-ui font-medium text-foreground">Allow</span>}
             onClick={!local.access?.[row.kind] ? () => bridge.grant(row.kind) : undefined}
           />
         ))}
         {!local.access?.accessibility ? (
-          <Row leading={<SettingsIcon />} title="Open app settings" chevron onClick={() => bridge.openAppSettings()} />
+          <Row leading={<SettingsIcon />} title="App settings" chevron onClick={() => bridge.openAppSettings()} />
         ) : null}
       </RowGroup>
     </div>
@@ -362,7 +336,7 @@ function StatusLine({ tone, children }: { tone: Tone; children: ReactNode }): JS
   return (
     <p
       className={cn(
-        "flex items-start gap-2 text-meta",
+        "flex items-start gap-2 px-4 text-note",
         tone === "error" ? "text-danger" : "text-muted-foreground",
       )}
       aria-live="polite"

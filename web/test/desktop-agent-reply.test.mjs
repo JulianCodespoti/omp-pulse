@@ -106,7 +106,7 @@ test('the caller’s content sits over the field, and over the reason when no fi
   await f.unavailable(1, 'This agent is parked; continue it on the computer');
   const reply = f.query('[data-testid="desktop-agent-reply"]');
   const probe = reply.querySelector('[data-testid="above-probe"]');
-  const notice = reply.querySelector('[role="alert"]');
+  const notice = reply.querySelector('[role="status"]');
   assert.equal(Boolean(probe && notice), true, 'both the content and the reason render');
   assert.equal(Boolean(probe.compareDocumentPosition(notice) & f.w.Node.DOCUMENT_POSITION_FOLLOWING), true, 'the content is above the reason');
   assert.equal(reply.querySelector('textarea'), null, 'a reply that cannot be taken offers no field');
@@ -135,9 +135,9 @@ for (const settleBeforeClose of [true, false]) test(`unconfirmed reply still blo
     await timeout();
   }
   assert.equal(f.field().value, 'review this');
-  assert.match(f.w.document.body.textContent, /Delivery is unconfirmed/);
+  assert.match(f.w.document.body.textContent, /may not have arrived/);
   assert.ok(button().disabled);
-  const acknowledge = [...f.w.document.querySelectorAll('button')].find(b => b.textContent.includes('checked the desktop'));
+  const acknowledge = [...f.w.document.querySelectorAll('button')].find(b => b.textContent.includes('I’ve checked'));
   await act(async () => acknowledge.click());
   assert.equal(sends.length, 1, 'checking never resends');
   assert.equal(button().disabled, false);

@@ -44,8 +44,8 @@ async function fixture(t, draft = '  New direction 日本語  ') {
   });
   await act(async () => { mounted = w.fixture.mount(); });
   assert.deepEqual(Array.from(reads), ['/synthetic/steer']);
-  const button = label => [...w.document.querySelectorAll('button')].find(b => b.textContent === label);
-  const input = () => w.document.querySelector('input[placeholder="Redirect the agent…"]');
+  const button = label => [...w.document.querySelectorAll('button')].find(b => b.textContent === label || b.getAttribute('aria-label') === label);
+  const input = () => w.document.querySelector('input[placeholder="Tell it what to do"]');
   const type = value => act(async () => {
     assert.ok(input());
     Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype, 'value').set.call(input(), value);

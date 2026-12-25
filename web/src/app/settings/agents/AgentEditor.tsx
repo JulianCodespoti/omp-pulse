@@ -1,4 +1,4 @@
-import { RotateCcwIcon } from "lucide-react";
+import { PowerIcon, RotateCcwIcon, SparklesIcon } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -10,6 +10,7 @@ import { EffortGaugeSlider } from "../../composer/EffortGaugeSlider";
 import { shortModel } from "../../session-format";
 import { ModelPicker, modelKey, useModelCatalogue } from "../../sessions/ModelPicker";
 import { thinkingChoices } from "../../sessions/thinking-levels";
+import { IconAction } from "../../ui/IconAction";
 import { Notice } from "../../ui/Notice";
 import { humanizeDaemonError } from "../../ui/OwnedBySession";
 import { ProviderLogo } from "../../ui/ProviderLogo";
@@ -43,7 +44,7 @@ function ThinkingSliderField({ model, value, disabled, onChange }: {
   const choices = thinkingChoices(model);
   if (!choices.length) return null;
   return (
-    <div className="px-4 py-3.5">
+    <div className="px-4 py-3">
       <EffortGaugeSlider
         testId="agent-thinking"
         optionTestId="agent-thinking-option"
@@ -53,17 +54,7 @@ function ThinkingSliderField({ model, value, disabled, onChange }: {
         onSelect={(level) => onChange(level)}
         headerTrailing={
           value ? (
-            <button
-              type="button"
-              disabled={disabled}
-              data-testid="agent-thinking-inherit"
-              aria-label="Reset thinking level"
-              title="Reset thinking level"
-              onClick={() => onChange(null)}
-              className="flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-surface-3 hover:text-foreground disabled:opacity-45"
-            >
-              <RotateCcwIcon aria-hidden className="size-3.5" strokeWidth={1.7} />
-            </button>
+            <IconAction Icon={RotateCcwIcon} label="Reset thinking level" disabled={disabled} data-testid="agent-thinking-inherit" onClick={() => onChange(null)} />
           ) : null
         }
       />
@@ -149,19 +140,14 @@ export function AgentEditor({ api, target, editing, onBusyChange, onClose, onSav
         description={role ? `@${role.role}` : undefined}
         headerActions={
           allowClear ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
+            <IconAction
+              Icon={RotateCcwIcon}
+              label="Reset to default"
               data-testid={agent ? "agent-clear-override" : "role-clear-model"}
-              aria-label="Reset to default"
-              title="Reset to default"
+              className="mr-1.5"
               disabled={busy || (model === null && thinking === null)}
               onClick={() => { setModel(null); setThinking(null); }}
-              className="size-[44px] text-muted-foreground hover:text-foreground"
-            >
-              <RotateCcwIcon aria-hidden className="size-4.5" strokeWidth={1.6} />
-            </Button>
+            />
           ) : undefined
         }
         footer={(
@@ -172,51 +158,44 @@ export function AgentEditor({ api, target, editing, onBusyChange, onClose, onSav
           </SheetFooter>
         )}
       >
-        <div className="flex flex-col gap-3.5" aria-busy={busy}>
+        <div className="flex flex-col gap-6" aria-busy={busy}>
           {error ? <Notice tone="danger" testId="agent-settings-error">{error}</Notice> : null}
 
-          <RowGroup inset="sheet">
-            {hasPicker ? (
+          {hasPicker ? (
+            <RowGroup>
               <Row
                 testId={agent ? "agent-choose-model" : "role-choose-model"}
+                leading={logoParts ? <ProviderLogo model={logoParts.modelId} provider={logoParts.provider} className="size-[22px]" /> : <SparklesIcon />}
                 title="Model"
-                trailing={
-                  <span className="inline-flex min-w-0 items-center gap-1.5">
-                    {logoParts ? (
-                      <ProviderLogo model={logoParts.modelId} provider={logoParts.provider} className="size-4 shrink-0" />
-                    ) : null}
-                    <span className="truncate">{displayedModel}</span>
-                  </span>
-                }
+                trailing={<span className="truncate">{displayedModel}</span>}
                 chevron
                 disabled={busy}
                 onClick={() => { requestCatalogue(true); setChoosing(true); }}
               />
-            ) : null}
-            {roleEditor ? (
-              <label className="flex flex-col gap-1.5 px-4 py-3 text-ui">
-                Model
-                <Input
-                  value={model ?? ""}
-                  placeholder={originalModel ?? "provider/model"}
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  disabled={busy}
-                  aria-invalid={!validModel}
-                  data-testid="role-model-selector"
-                  className="h-10 rounded-full border-border-subtle bg-surface-3/60 px-3.5 font-mono text-code"
-                  onChange={(event) => setModel(event.target.value.trim() || null)}
-                />
-              </label>
-            ) : null}
-            {agent && selected ? <ThinkingSliderField model={selected} value={thinking} disabled={busy} onChange={setThinking} /> : null}
-          </RowGroup>
+              {agent && selected ? <ThinkingSliderField model={selected} value={thinking} disabled={busy} onChange={setThinking} /> : null}
+            </RowGroup>
+          ) : null}
+          {roleEditor ? (
+            <Input
+              aria-label="Model"
+              value={model ?? ""}
+              placeholder={originalModel ?? "provider/model"}
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              disabled={busy}
+              aria-invalid={!validModel}
+              data-testid="role-model-selector"
+              className="font-mono text-code"
+              onChange={(event) => setModel(event.target.value.trim() || null)}
+            />
+          ) : null}
 
           {agent ? (
-            <RowGroup inset="sheet">
+            <RowGroup>
               <SwitchRow
-                title="Enabled"
+                leading={<PowerIcon />}
+                title="On"
                 checked={!disabled}
                 disabled={busy}
                 ariaLabel={`Enable ${agent.name}`}

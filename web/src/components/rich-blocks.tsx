@@ -152,7 +152,7 @@ function Tabs({ members, render, live }: { members: readonly RichSegment[]; rend
             tabIndex={at === selected ? 0 : -1}
             onClick={() => setChosen(at)}
             className={cn(
-              "min-h-11 shrink-0 border-b-2 px-2.5 text-ui font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              "min-h-11 min-w-11 shrink-0 border-b-2 px-2.5 text-ui font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
               at === selected ? "border-primary-text text-foreground" : "border-transparent text-muted-foreground",
             )}
           >

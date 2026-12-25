@@ -89,10 +89,10 @@ test('recovering from a Projects page suspends its portal and restores its edite
 test('runtime setup retry works when the failed runtime already owns phone mode', async t => {
   const x = await fixture(t); x.f.runtime.phase = 'error'; x.f.runtime.error = 'fixture start failure';
   await x.open('run-on');
-  const retry = Array.from(x.w.document.querySelectorAll('button')).find(node => node.textContent === 'Retry setup'); assert.ok(retry);
+  const retry = Array.from(x.w.document.querySelectorAll('button')).find(node => node.textContent === 'Retry'); assert.ok(retry);
   await x.f.act(async () => retry.click());
   assert.equal(x.f.calls.prepare, 1); assert.equal(x.f.runtime.phase, 'starting');
-  assert.equal(x.w.document.body.textContent.includes('Retry setup'), false);
+  assert.equal(x.w.document.body.textContent.includes('Retry'), false);
 });
 
 test('recovery Settings returns to the originating workspace instead of selecting Chat', async t => {

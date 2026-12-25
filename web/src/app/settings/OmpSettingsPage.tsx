@@ -1,8 +1,8 @@
 import { useCallback, useId, useMemo, useRef, useState } from "react";
-import { ChevronRightIcon, ChevronsUpDownIcon, PlusIcon, RotateCcwIcon, SlidersHorizontalIcon, XIcon } from "lucide-react";
+import { ChevronsUpDownIcon, Minimize2Icon, PlusIcon, RotateCcwIcon, SlidersHorizontalIcon, UsersRoundIcon, XIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuChoice, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuChoice, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
@@ -13,12 +13,15 @@ import { fetchOmpConfigConditional, writeOmpConfig, type OmpJson, type OmpSettin
 import { mutateResourceOptimistic, resourceKeys } from "../../runtime/resource-cache";
 import { thinkingButtonLabel } from "../sessions/thinking-levels";
 import { EmptyState } from "../ui/EmptyState";
+import { IconAction } from "../ui/IconAction";
 import { Notice } from "../ui/Notice";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
+import { ProviderLogo } from "../ui/ProviderLogo";
 import { Row, RowGroup } from "../ui/Row";
 import { SearchField } from "../ui/SearchField";
 import { BottomSheet, SheetFooter } from "../ui/Sheet";
 import { OmpReadOnly, OmpSettingsState, useCachedOmpSettingsData, type OmpSettingsPageProps } from "./omp-settings-data";
+import { settingIcon } from "./setting-icons";
 
 /** Settings owned by dedicated Pulse screens (Compaction sheet, Agents & roles). */
 const DEDICATED_SURFACE_KEYS = new Set(["compaction.enabled", "modelRoles"]);
@@ -40,7 +43,6 @@ type ActiveTab = "modified" | TabId;
 interface TabMeta {
   id: TabId;
   label: string;
-  desktopNote?: string;
 }
 
 const TABS: readonly TabMeta[] = [
@@ -53,11 +55,7 @@ const TABS: readonly TabMeta[] = [
   { id: "tools", label: "Tools" },
   { id: "tasks", label: "Tasks" },
   { id: "providers", label: "Providers" },
-  {
-    id: "appearance",
-    label: "TUI",
-    desktopNote: "Terminal theme, composer and status line for desktop omp / Tern.",
-  },
+  { id: "appearance", label: "Terminal" },
 ];
 
 const TAB_BY_ID = new Map<string, TabMeta>(TABS.map((tab) => [tab.id, tab]));
@@ -289,7 +287,7 @@ export function OmpSettingsPage({ api, cwd, canManage, onCompaction, onAgents }:
   }, [applySetting]);
 
   return (
-    <div ref={topRef} className="flex min-w-0 flex-col gap-5" data-testid="omp-settings-page">
+    <div ref={topRef} className="flex min-w-0 flex-col gap-6" data-testid="omp-settings-page">
       {!canManage ? <OmpReadOnly subject="omp settings" /> : null}
       {inlineError ? <Notice tone="danger" onDismiss={() => setInlineError(null)}>{inlineError}</Notice> : null}
       <OmpSettingsState load={load} reload={reload} loadingLabel="Loading omp settings">
@@ -393,13 +391,13 @@ function OmpSettingsContent({
           <SearchField
             value={query}
             onChange={onQueryChange}
-            placeholder="Search settings"
+            placeholder="Search"
             ariaLabel="Search omp settings"
             testId="omp-settings-search"
           />
         ) : null}
         {compactRows.map(({ title, rows, includesCompaction }) => (
-          <RowGroup inset key={title} title={title}>
+          <RowGroup key={title} title={title}>
             {rows.map((setting) => (
               <SettingRow
                 key={setting.key}
@@ -412,6 +410,7 @@ function OmpSettingsContent({
             ))}
             {includesCompaction ? (
               <Row
+                leading={<Minimize2Icon />}
                 title="Compaction"
                 chevron
                 onClick={onCompaction}
@@ -421,7 +420,7 @@ function OmpSettingsContent({
           </RowGroup>
         ))}
         {otherRows.length > 0 ? (
-          <RowGroup inset title="More">
+          <RowGroup title="More">
             {otherRows.map((setting) => (
               <SettingRow
                 key={setting.key}
@@ -457,25 +456,24 @@ function OmpSettingsContent({
 
   return (
     <>
-      {/* Sticky header: quiet search field + clean underline tab bar */}
       <div className="sticky top-0 z-10 -mx-4 -mt-2 flex flex-col gap-1.5 bg-background/95 pt-2 backdrop-blur-md">
         <div className="px-4">
           <SearchField
             value={query}
             onChange={onQueryChange}
-            placeholder="Search settings"
+            placeholder="Search"
             ariaLabel="Search omp settings"
             testId="omp-settings-search"
           />
         </div>
 
         {!searching ? (
-          <div className="relative border-b border-border-subtle">
+          <div className="relative">
             <div
               role="tablist"
               aria-label="omp setting sections"
               data-testid="omp-settings-tabs"
-              className="no-scrollbar flex items-center gap-1 overflow-x-auto pl-3 pr-8"
+              className="no-scrollbar flex items-center gap-1 overflow-x-auto py-1 pl-4 pr-8"
             >
               {modifiedSettings.length > 0 ? (
                 <TabButton
@@ -512,21 +510,18 @@ function OmpSettingsContent({
         searchMatches.length === 0 ? (
           <EmptyState
             icon={<SlidersHorizontalIcon aria-hidden />}
-            title="No matching settings"
-            description={`Nothing matched “${query.trim()}”.`}
+            title="No results"
           />
         ) : (
-          <div className="flex min-w-0 flex-col gap-5" data-testid="omp-settings-search-results">
-            <p className="px-1 text-meta text-muted-foreground tabular-nums">
-              {searchMatches.length > MAX_SEARCH_RESULTS
-                ? `Showing ${MAX_SEARCH_RESULTS} of ${searchMatches.length} matches`
-                : `${searchMatches.length} ${searchMatches.length === 1 ? "match" : "matches"}`}
-            </p>
+          <div className="flex min-w-0 flex-col gap-6" data-testid="omp-settings-search-results">
+            {searchMatches.length > MAX_SEARCH_RESULTS ? (
+              <p className="px-4 text-note text-tertiary tabular-nums">First {MAX_SEARCH_RESULTS} of {searchMatches.length}</p>
+            ) : null}
             {TABS.map((tab) => {
               const items = searchMatches.slice(0, MAX_SEARCH_RESULTS).filter((item) => inferTab(item) === tab.id);
               if (items.length === 0) return null;
               return (
-                <RowGroup inset key={tab.id} title={tab.label}>
+                <RowGroup key={tab.id} title={tab.label}>
                   {items.map((setting) => (
                     <SettingRow
                       key={setting.key}
@@ -543,12 +538,12 @@ function OmpSettingsContent({
           </div>
         )
       ) : resolvedTab === "modified" ? (
-        <div className="flex min-w-0 flex-col gap-5" data-testid="omp-settings-section-modified">
+        <div className="flex min-w-0 flex-col gap-6" data-testid="omp-settings-section-modified">
           {TABS.map((tab) => {
             const items = modifiedSettings.filter((item) => inferTab(item) === tab.id);
             if (items.length === 0) return null;
             return (
-              <RowGroup inset key={tab.id} title={tab.label}>
+              <RowGroup key={tab.id} title={tab.label}>
                 {items.map((setting) => (
                   <SettingRow
                     key={setting.key}
@@ -564,14 +559,11 @@ function OmpSettingsContent({
           })}
         </div>
       ) : currentTabMeta ? (
-        <div className="flex min-w-0 flex-col gap-5" data-testid={`omp-settings-section-${currentTabMeta.id}`}>
-          {currentTabMeta.desktopNote ? (
-            <p className="px-1 text-meta text-muted-foreground">{currentTabMeta.desktopNote}</p>
-          ) : null}
-
+        <div className="flex min-w-0 flex-col gap-6" data-testid={`omp-settings-section-${currentTabMeta.id}`}>
           {currentTabMeta.id === "context" ? (
-            <RowGroup inset title="Presets">
+            <RowGroup>
               <Row
+                leading={<Minimize2Icon />}
                 title="Compaction"
                 chevron
                 onClick={onCompaction}
@@ -581,8 +573,9 @@ function OmpSettingsContent({
           ) : null}
 
           {currentTabMeta.id === "model" && onAgents ? (
-            <RowGroup inset title="Roles">
+            <RowGroup>
               <Row
+                leading={<UsersRoundIcon />}
                 title="Agents & model roles"
                 chevron
                 onClick={onAgents}
@@ -592,7 +585,7 @@ function OmpSettingsContent({
           ) : null}
 
           {groupBySection(byTab.get(currentTabMeta.id) ?? []).map(({ title, items }) => (
-            <RowGroup inset key={title} title={title}>
+            <RowGroup key={title} title={title}>
               {items.map((setting) => (
                 <SettingRow
                   key={setting.key}
@@ -642,67 +635,26 @@ function TabButton({
       data-testid={testId}
       onClick={onClick}
       className={cn(
-        "relative inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap px-2.5 text-ui outline-none transition-colors [-webkit-tap-highlight-color:transparent] focus-visible:text-foreground",
-        selected ? "font-medium text-foreground" : "text-muted-foreground active:text-foreground",
+        "relative inline-flex h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3.5 text-ui outline-none transition-colors after:absolute after:inset-x-0 after:-inset-y-1 after:content-[''] [-webkit-tap-highlight-color:transparent] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        selected ? "bg-card font-medium text-foreground" : "text-muted-foreground active:text-foreground",
       )}
     >
       <span>{label}</span>
       {count !== undefined ? (
         <span
-          className={cn(
-            "text-meta tabular-nums",
-            selected ? "text-foreground/75" : "text-tertiary",
-          )}
+          className="text-meta tabular-nums text-tertiary"
         >
           {count}
         </span>
-      ) : null}
-      {selected ? (
-        <span
-          aria-hidden
-          className="absolute inset-x-2 bottom-0 h-[2px] rounded-full bg-foreground"
-        />
       ) : null}
     </button>
   );
 }
 
-function InlineResetButton({
-  label,
-  settingKey,
-  disabled,
-  onReset,
-}: {
-  label: string;
-  settingKey: string;
-  disabled: boolean;
-  onReset: () => void;
-}) {
-  return (
-    <span className="flex shrink-0 items-center pr-2">
-      <span aria-hidden className="mr-1 h-4 w-px bg-border-subtle" />
-      <button
-        type="button"
-        data-testid={`omp-setting-reset-${settingKey}`}
-        aria-label={`Reset ${label} to default`}
-        title="Reset to default"
-        disabled={disabled}
-        onClick={onReset}
-        className="relative flex size-8 items-center justify-center rounded-full text-muted-foreground transition-colors after:absolute after:-inset-1.5 after:content-[''] active:bg-surface-2 active:text-foreground disabled:opacity-45"
-      >
-        <RotateCcwIcon aria-hidden className="size-3.5" />
-      </button>
-    </span>
-  );
-}
-
 /**
- * Uniform single-line setting row.
- *
- * - Default values whisper in muted-foreground; customised values sit in crisp
- *   foreground with a quiet inline revert icon (`↺`) on the far right.
- * - No inline paragraphs: tap any setting label to inspect its description,
- *   exact `omp` key, and editor in a focused sheet.
+ * One setting on one line. The label and value open what changes it, where its
+ * undo is too; a value that is not the default stands in the foreground. What a
+ * setting does is in its sheet, not on the page.
  */
 function SettingRow({
   setting,
@@ -718,184 +670,87 @@ function SettingRow({
   onEdit: () => void;
 }) {
   const { key, value, source, schema } = setting;
-  const editable = canManage && source !== "project";
   const modified = source === "global";
+  const testId = `omp-setting-${key}`;
+  const leading = settingIcon(key, inferTab(setting));
+  const shown = (text: string) => <span className={cn("truncate", source !== "default" && "text-foreground")}>{text}</span>;
 
-  // Read-only or project-overridden row: single static Row.
-  if (!editable) {
+  if (!canManage || source === "project") {
     return (
       <Row
-        testId={`omp-setting-${key}`}
+        testId={testId}
+        leading={leading}
         title={schema.label}
         subtitle={source === "project" ? "Set by this project" : undefined}
-        trailing={
-          <span className={cn("tabular-nums", source !== "default" && "font-medium text-foreground")}>
-            {formatSettingSummary(setting)}
-          </span>
-        }
+        trailing={shown(formatSettingSummary(setting))}
       />
     );
   }
 
-  // Boolean switch: left label opens description sheet; right switch toggles inline.
   if (schema.type === "boolean") {
     return (
-      <div
-        data-slot="row"
-        data-testid={`omp-setting-${key}`}
-        aria-disabled={busy || undefined}
-        className={cn("flex min-h-[48px] w-full min-w-0 items-center pl-4", busy && "opacity-50")}
-      >
-        <div
-          data-slot="row-body"
-          className="flex min-h-[48px] min-w-0 flex-1 items-center border-border-subtle"
-        >
-          <button
-            type="button"
-            onClick={onEdit}
-            className="pressable flex min-h-[48px] min-w-0 flex-1 items-center py-2.5 pr-3 text-left outline-none [-webkit-tap-highlight-color:transparent] focus-visible:text-foreground"
-          >
-            <span className="truncate text-ui text-foreground">{schema.label}</span>
-          </button>
-          <span className={cn("flex shrink-0 items-center", modified ? "pr-1.5" : "pr-3.5")}>
-            <Switch
-              checked={value === true}
-              disabled={busy}
-              aria-label={schema.label}
-              onCheckedChange={(checked) => onInlineChange({ value: checked })}
-            />
-          </span>
-          {modified ? (
-            <InlineResetButton
-              label={schema.label}
-              settingKey={key}
-              disabled={busy}
-              onReset={() => onInlineChange({ reset: true })}
-            />
-          ) : null}
-        </div>
-      </div>
+      <Row
+        testId={testId}
+        leading={leading}
+        title={schema.label}
+        onClick={onEdit}
+        disabled={busy}
+        actions={<Switch checked={value === true} disabled={busy} aria-label={schema.label} onCheckedChange={(checked) => onInlineChange({ value: checked })} />}
+      />
     );
   }
 
-  // Enum selector: floating DropdownMenu + quiet inline revert when customised.
   if (schema.type === "enum" && schema.enum?.length) {
     const current = typeof value === "string" ? value : "";
-    const display = current ? formatEnumLabel(key, current) : "Choose";
     return (
-      <div
-        data-slot="row"
-        aria-disabled={busy || undefined}
-        className={cn("flex min-h-[48px] w-full min-w-0 items-center pl-4", busy && "opacity-50")}
-      >
-        <div
-          data-slot="row-body"
-          className="flex min-h-[48px] min-w-0 flex-1 items-center border-border-subtle"
-        >
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              disabled={busy}
-              render={
-                <button
-                  type="button"
-                  data-testid={`omp-setting-${key}`}
-                  disabled={busy}
-                  className={cn(
-                    "pressable flex min-h-[48px] min-w-0 flex-1 items-center justify-between gap-3 py-2.5 text-left outline-none [-webkit-tap-highlight-color:transparent] focus-visible:bg-surface-2",
-                    modified ? "pr-2" : "pr-3.5",
-                  )}
-                >
-                  <span className="min-w-0 truncate text-ui text-foreground">{schema.label}</span>
-                  <span className="inline-flex max-w-[48%] shrink-0 items-center gap-1 text-ui">
-                    <span
-                      className={cn(
-                        "truncate",
-                        modified ? "font-medium text-foreground" : "text-muted-foreground",
-                      )}
-                      data-slot="choice-value"
-                      data-choice={current}
-                    >
-                      {display}
-                    </span>
-                    <ChevronsUpDownIcon aria-hidden className="size-3.5 shrink-0 text-tertiary" />
-                  </span>
-                </button>
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          disabled={busy}
+          render={
+            <Row
+              testId={testId}
+              leading={leading}
+              title={schema.label}
+              trailing={
+                <>
+                  <span data-slot="choice-value" data-choice={current} className="min-w-0 truncate">{shown(current ? formatEnumLabel(key, current) : "Choose")}</span>
+                  <ChevronsUpDownIcon aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />
+                </>
               }
+              // The trigger opens the menu; this makes the row a button.
+              onClick={() => { }}
             />
-            <DropdownMenuContent align="end" sideOffset={6} className="min-w-52">
-              {schema.enum.map((opt) => (
-                <DropdownMenuChoice
-                  key={opt}
-                  data-testid={`omp-option-${key}-${opt}`}
-                  data-value={opt}
-                  title={formatEnumLabel(key, opt)}
-                  selected={opt === current}
-                  disabled={busy}
-                  onClick={() => {
-                    if (opt !== current) onInlineChange({ value: opt });
-                  }}
-                />
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-          {modified ? (
-            <InlineResetButton
-              label={schema.label}
-              settingKey={key}
+          }
+        />
+        <DropdownMenuContent align="end" sideOffset={6} className="min-w-52">
+          {schema.enum.map((opt) => (
+            <DropdownMenuChoice
+              key={opt}
+              data-testid={`omp-option-${key}-${opt}`}
+              data-value={opt}
+              title={formatEnumLabel(key, opt)}
+              selected={opt === current}
               disabled={busy}
-              onReset={() => onInlineChange({ reset: true })}
+              onClick={() => {
+                if (opt !== current) onInlineChange({ value: opt });
+              }}
             />
+          ))}
+          {modified ? (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem data-testid={`omp-setting-reset-${key}`} disabled={busy} onClick={() => onInlineChange({ reset: true })}>
+                <RotateCcwIcon aria-hidden />
+                Reset to default
+              </DropdownMenuItem>
+            </>
           ) : null}
-        </div>
-      </div>
+        </DropdownMenuContent>
+      </DropdownMenu>
     );
   }
 
-  // Number / string / string[] / record: opens focused edit sheet + quiet inline revert.
-  return (
-    <div
-      data-slot="row"
-      aria-disabled={busy || undefined}
-      className={cn("flex min-h-[48px] w-full min-w-0 items-center pl-4", busy && "opacity-50")}
-    >
-      <div
-        data-slot="row-body"
-        className="flex min-h-[48px] min-w-0 flex-1 items-center border-border-subtle"
-      >
-        <button
-          type="button"
-          data-testid={`omp-setting-${key}`}
-          disabled={busy}
-          onClick={onEdit}
-          className={cn(
-            "pressable flex min-h-[48px] min-w-0 flex-1 items-center justify-between gap-3 py-2.5 text-left outline-none [-webkit-tap-highlight-color:transparent] focus-visible:bg-surface-2",
-            modified ? "pr-2" : "pr-3.5",
-          )}
-        >
-          <span className="min-w-0 truncate text-ui text-foreground">{schema.label}</span>
-          <span className="inline-flex max-w-[48%] shrink-0 items-center gap-1 text-ui tabular-nums">
-            <span
-              className={cn(
-                "truncate",
-                modified ? "font-medium text-foreground" : "text-muted-foreground",
-              )}
-            >
-              {formatSettingSummary(setting)}
-            </span>
-            <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-tertiary" />
-          </span>
-        </button>
-        {modified ? (
-          <InlineResetButton
-            label={schema.label}
-            settingKey={key}
-            disabled={busy}
-            onReset={() => onInlineChange({ reset: true })}
-          />
-        ) : null}
-      </div>
-    </div>
-  );
+  return <Row testId={testId} leading={leading} title={schema.label} chevron disabled={busy} onClick={onEdit} trailing={shown(formatSettingSummary(setting))} />;
 }
 
 function SettingEditSheet({
@@ -926,7 +781,7 @@ function SettingEditSheet({
   const rangeHint = useMemo(() => {
     if (!numeric) return null;
     const parts: string[] = [];
-    if (schema.min !== undefined) parts.push(`Min ${schema.min}`);
+    if (schema.min) parts.push(`Min ${schema.min}`);
     if (schema.max !== undefined) parts.push(`Max ${schema.max}`);
     if (parts.length === 0) return null;
     return schema.unit ? `${parts.join(" · ")} ${schema.unit}` : parts.join(" · ");
@@ -975,19 +830,7 @@ function SettingEditSheet({
       testId="omp-setting-sheet"
       headerActions={
         canManage && source === "global" ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            data-testid="omp-setting-reset"
-            aria-label="Reset to default"
-            title="Reset to default"
-            disabled={pending !== null}
-            onClick={() => void submit({ reset: true })}
-            className="size-[44px] text-muted-foreground hover:text-foreground"
-          >
-            <RotateCcwIcon aria-hidden className="size-4.5" strokeWidth={1.6} />
-          </Button>
+          <IconAction Icon={RotateCcwIcon} label="Reset to default" data-testid="omp-setting-reset" disabled={pending !== null} onClick={() => void submit({ reset: true })} />
         ) : undefined
       }
       footer={
@@ -1000,21 +843,22 @@ function SettingEditSheet({
               disabled={pending !== null || (!dirty && !(isList && newPattern.trim()))}
               onClick={handleSave}
             >
-              {pending === "save" ? "Saving…" : "Save"}
+              {pending === "save" ? "Saving" : "Save"}
             </Button>
           </SheetFooter>
         )
       }
     >
-      <div className="flex flex-col gap-3.5" aria-busy={pending !== null}>
+      <div className="flex flex-col gap-4" aria-busy={pending !== null}>
         {schema.description ? (
           <p className="text-ui text-muted-foreground">{schema.description}</p>
         ) : null}
         {error ? <Notice tone="danger" testId="omp-setting-error">{error}</Notice> : null}
 
         {isBoolean ? (
-          <RowGroup inset="sheet">
+          <RowGroup>
             <Row
+              leading={settingIcon(key, inferTab(setting))}
               title="Enabled"
               trailing={
                 <Switch
@@ -1028,77 +872,58 @@ function SettingEditSheet({
           </RowGroup>
         ) : isList ? (
           <>
-            <RowGroup inset="sheet" testId="omp-pattern-chips">
+            <RowGroup testId="omp-pattern-chips">
               {patterns.length > 0 ? (
                 patterns.map((item) => (
                   <Row
                     key={item}
-                    title={<span className="font-mono text-ui">{item}</span>}
+                    leading={key === "enabledModels" ? <ProviderLogo model={item} className="size-[22px]" /> : settingIcon(key, inferTab(setting))}
+                    title={item}
                     trailing={
-                      <button
-                        type="button"
-                        aria-label={`Remove ${item}`}
-                        disabled={pending !== null}
-                        onClick={() => setPatterns((prev) => prev.filter((p) => p !== item))}
-                        className="relative flex size-7 items-center justify-center rounded-full bg-surface-3/80 text-muted-foreground transition-colors after:absolute after:-inset-2 after:content-[''] hover:bg-surface-3 hover:text-foreground active:scale-[0.92] disabled:opacity-45"
-                      >
-                        <XIcon className="size-3.5" aria-hidden />
-                      </button>
+                      <IconAction Icon={XIcon} label={`Remove ${item}`} disabled={pending !== null} onClick={() => setPatterns((prev) => prev.filter((p) => p !== item))} />
                     }
                   />
                 ))
               ) : (
-                <Row title={<span className="text-muted-foreground">{key === "enabledModels" ? "All models" : "None"}</span>} />
+                <Row leading={settingIcon(key, inferTab(setting))} title={<span className="text-tertiary">{key === "enabledModels" ? "All models" : "None"}</span>} />
               )}
             </RowGroup>
             <form
-              className="flex items-center gap-2 rounded-full border border-border-subtle bg-surface-2 py-1.5 pl-4 pr-1.5 transition-colors focus-within:border-control"
+              className="flex items-center rounded-full border border-transparent bg-card pr-2 transition-colors focus-within:border-foreground/25"
               onSubmit={(event) => {
                 event.preventDefault();
                 addPattern();
               }}
             >
-              <input
+              <Input
                 id={id}
-                type="text"
                 aria-label={`Add ${schema.label.toLowerCase()}`}
-                placeholder={key === "enabledModels" ? "anthropic/*" : "Add…"}
+                placeholder={key === "enabledModels" ? "anthropic/*" : "Add"}
                 value={newPattern}
                 spellCheck={false}
                 autoCapitalize="none"
                 disabled={pending !== null}
                 onChange={(event) => setNewPattern(event.currentTarget.value)}
-                className="min-h-8 min-w-0 flex-1 bg-transparent font-mono text-body text-foreground placeholder:font-sans placeholder:text-tertiary outline-none"
+                className="flex-1 bg-transparent focus-visible:border-transparent"
               />
-              <button
-                type="submit"
-                aria-label="Add"
-                disabled={!newPattern.trim() || pending !== null}
-                className="flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground text-background transition-[transform,opacity,background-color] active:scale-[0.92] disabled:bg-surface-3 disabled:text-tertiary"
-              >
-                <PlusIcon className="size-4" strokeWidth={2.2} aria-hidden />
-              </button>
+              <IconAction type="submit" Icon={PlusIcon} label="Add" tone="accent" disabled={!newPattern.trim() || pending !== null} />
             </form>
           </>
         ) : schema.type === "record" ? (
-          <RowGroup inset="sheet">
-            <div className="p-3">
-              <Textarea
-                id={id}
-                aria-label={schema.label}
-                rows={4}
-                spellCheck={false}
-                value={draft}
-                disabled={pending !== null}
-                onChange={(event) => { setDraft(event.currentTarget.value); setError(null); }}
-                className="resize-none rounded-lg border-transparent bg-transparent font-mono text-code"
-              />
-            </div>
-          </RowGroup>
+          <Textarea
+            id={id}
+            aria-label={schema.label}
+            rows={4}
+            spellCheck={false}
+            value={draft}
+            disabled={pending !== null}
+            onChange={(event) => { setDraft(event.currentTarget.value); setError(null); }}
+            className="resize-none font-mono text-code"
+          />
         ) : (
-          <div className="flex flex-col gap-1.5">
+          <div className="flex flex-col gap-2">
             <form
-              className="flex items-center gap-2 rounded-full border border-border-subtle bg-surface-2 px-4 py-1.5 transition-colors focus-within:border-control"
+              className="flex items-center rounded-full border border-transparent bg-card transition-colors focus-within:border-foreground/25"
               onSubmit={(event) => {
                 event.preventDefault();
                 handleSave();
@@ -1117,14 +942,14 @@ function SettingEditSheet({
                 disabled={pending !== null}
                 autoFocus
                 onChange={(event) => { setDraft(event.currentTarget.value); setError(null); }}
-                className="h-9 min-w-0 flex-1 border-0 bg-transparent px-0 shadow-none focus-visible:ring-0"
+                className="min-w-0 flex-1 bg-transparent focus-visible:border-transparent"
               />
               {schema.unit ? (
-                <span className="shrink-0 text-meta text-muted-foreground">{schema.unit}</span>
+                <span className="shrink-0 pr-4 text-row text-tertiary">{schema.unit}</span>
               ) : null}
             </form>
             {rangeHint ? (
-              <p className="px-2 text-meta text-tertiary tabular-nums">{rangeHint}</p>
+              <p className="px-4 text-note text-tertiary tabular-nums">{rangeHint}</p>
             ) : null}
           </div>
         )}

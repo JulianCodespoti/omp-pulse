@@ -274,7 +274,7 @@ function ActivityCard({ part, live }: { part: UiToolPart; live: boolean }): JSX.
           disabled={!hasDetails}
           aria-expanded={hasDetails ? expanded : undefined}
           onClick={() => setExpanded((is) => !is)}
-          className="relative flex min-w-0 items-center gap-2 rounded-sm text-left text-[13.5px] leading-5 text-muted-foreground outline-none after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring"
+          className="relative flex min-w-0 items-center gap-2 rounded-sm text-left text-[13.5px] leading-5 text-muted-foreground outline-none after:absolute after:inset-x-0 after:-inset-y-3 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring"
         >
           <span aria-hidden className={cn("grid size-3.5 shrink-0 place-items-center", failed ? "text-danger" : "text-tertiary")}>
             {running ? <Spinner size={14} label={null} /> : <Icon className="size-3.5" />}

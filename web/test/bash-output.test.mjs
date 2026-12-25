@@ -157,7 +157,7 @@ async function fixture(t,part,props={}){
     stop:()=>panel().querySelector('[data-testid="stop-command"]'),
     tail:()=>w.document.querySelector('[data-testid="live-tool-output"]'),
     button:label=>[...panel().querySelectorAll('button')].find(b=>b.getAttribute('aria-label')===label||b.textContent===label),
-    all:()=>[...panel().querySelectorAll('button')].find(b=>b.textContent.startsWith('Show all')),
+    all:()=>[...panel().querySelectorAll('button')].find(b=>/^(Show all|[\d,]+ more lines?)$/.test(b.textContent)),
   };
 }
 // Progressive chunks each omit their joining newline; unchunked ranges (a failed
@@ -192,8 +192,8 @@ for(const state of ['running','ok','error'])test(`Bash wrap toggle (${state}) pr
   const f=await fixture(t,bash({state,output:raw})),plain=parseBashOutput(raw).text;
   const toggle=f.button('Wrap lines'),copy=f.button('Copy output');
   assert.equal(toggle.getAttribute('aria-pressed'),'false');assertBlock(f,false);
-  for(const control of [toggle,copy])assert.equal(control.getAttribute('data-size'),'icon-sm','32px toolbar icon (44px hit area)');
-  assert.ok(toggle.classList.contains('text-muted-foreground'));
+  for(const control of [toggle,copy])assert.ok(control.classList.contains('size-8')||control.getAttribute('data-size')==='icon-sm','32px toolbar icon (44px hit area)');
+  assert.ok(toggle.classList.contains('text-tertiary'));
   assert.equal(toggle.nextElementSibling===copy,true,'Wrap sits directly before Copy output');
   assert.equal(copy.parentElement.lastElementChild===copy,true,'Copy stays at the right edge of the toolbar');
   if(state==='error'){
@@ -358,7 +358,7 @@ test('500-line clamp and progressive chunks retain colour across boundaries and 
   const raw=`${esc}[32m\n\n${Array.from({length:600},(_,i)=>`row ${i} ${'x'.repeat(80)}`).join('\n')}\n\n`;
   const output=parseBashOutput(raw).text,f=await fixture(t,bash({output:raw})),total=output.split('\n').length;
   assert.equal(projected(f),output.split('\n').slice(0,500).join('\n'));
-  assert.equal(f.all().textContent,`Show all (${total-500} more lines)`);
+  assert.equal(f.all().textContent,`${total-500} more lines`);
   const frames=new Map();let id=0;f.w.requestAnimationFrame=cb=>(frames.set(++id,cb),id);f.w.cancelAnimationFrame=id=>frames.delete(id);
   await f.act(async()=>f.all().click());assert.equal(f.pres().length,1);
   while(frames.size){const callbacks=[...frames.values()];frames.clear();await f.act(async()=>callbacks.forEach(cb=>cb(16)));}
@@ -458,14 +458,15 @@ test('Stop asks first, then stops the turn; failure allows retry; final output r
   const f=await fixture(t,bash({state:'running',output:`${esc}[32mworking`}));
   assert.equal(f.stop().textContent,'Stop');assert.equal(f.stop().getAttribute('data-size'),'sm','32px button (44px hit area)');
   // omp cannot cancel one agent command, so Stop confirms that it stops the turn.
+  const confirm=()=>f.act(async()=>f.w.document.querySelector('[data-testid="confirm-sheet-confirm"]').click());
   const choose=label=>f.act(async()=>[...f.w.document.querySelectorAll('button')].find(b=>b.textContent===label).click());
   await f.act(async()=>f.stop().click());assert.equal(f.w.fixture.calls.length,0);
   await choose('Keep running');assert.equal(f.w.fixture.calls.length,0);assert.equal(f.stop().disabled,false);
-  await f.act(async()=>f.stop().click());await choose('Stop agent');
-  assert.equal(f.w.fixture.calls.length,1);assert.ok(f.stop().disabled);assert.equal(f.stop().textContent,'Stopping…');
+  await f.act(async()=>f.stop().click());await confirm();
+  assert.equal(f.w.fixture.calls.length,1);assert.ok(f.stop().disabled);assert.equal(f.stop().textContent,'Stopping');
   await f.act(async()=>f.w.fixture.calls[0].reject(new Error('Synthetic stop failure')));
   assert.equal(f.stop().disabled,false);assert.equal(f.stop().textContent,'Stop');
-  await f.act(async()=>f.stop().click());await choose('Stop agent');
+  await f.act(async()=>f.stop().click());await confirm();
   await f.act(async()=>f.w.fixture.calls[1].resolve());
   assert.equal(f.w.fixture.calls.length,2);assert.ok(f.stop().disabled,'success waits for the final result');
   await f.render(bash({state:'error',output:`${esc}[31mstopped`}));none(f.stop());

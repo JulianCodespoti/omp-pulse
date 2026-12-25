@@ -33,9 +33,9 @@ export function LinkBanner({
   const name = computerName(host, onPhone, "start");
   // The phone's own omp cannot be "asleep"; the shell can only restart it.
   const ago = link.lastLiveAt ? relativeTime(link.lastLiveAt) : "";
-  const lastSeen = ago ? ` Last heard ${ago === "now" ? "just now" : `${ago} ago`}.` : "";
+  const lastSeen = ago && ago !== "now" ? ` · ${ago} ago` : "";
   const [title, body] = link.kind === "daemon-down"
-    ? [onPhone ? "omp on this phone isn’t running" : `${name} is on, but omp-pulse isn’t running`, onPhone ? linkAdvice(host, true) : "Start it on the computer, then retry."]
+    ? [onPhone ? "omp on this phone isn’t running" : `${name} is on, but Pulse isn’t running`, linkAdvice(host, onPhone)]
     : onPhone
       ? ["Can’t reach omp on this phone", linkAdvice(host, true)]
       : [`Can’t reach ${computerName(host, false, "inline")}`, linkAdvice(host)];

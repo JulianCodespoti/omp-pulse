@@ -1,4 +1,4 @@
-import { FolderGit2Icon } from "lucide-react";
+import { FolderIcon } from "lucide-react";
 import { useEffect, useMemo } from "react";
 import type { JSX } from "react";
 
@@ -42,7 +42,7 @@ export function ProjectsScreen({
 
   return (
     <main className="flex h-full min-h-0 flex-col overflow-y-auto overscroll-contain bg-background">
-      <header className="sticky top-0 z-sticky border-b border-hairline bg-background">
+      <header className="sticky top-0 z-sticky bg-background">
         <ScreenHeader title="Projects" onBack={onClose} />
       </header>
       <NoticeRoom below={SCREEN_HEADER_HEIGHT} />
@@ -51,23 +51,20 @@ export function ProjectsScreen({
           <EmptyState
             className="pt-16"
             testId="projects-empty"
-            icon={<FolderGit2Icon />}
+            icon={<FolderIcon />}
             title="No projects yet"
-            description={error ?? "A project is the folder a chat runs in. Start a chat and it appears here."}
+            description={error}
           />
         ) : (
-          <RowGroup testId="projects-list">
+          <RowGroup plain testId="projects-list">
             {projects.map((project) => (
               <Row
                 key={project.cwd}
                 testId="project-row"
                 data-cwd={project.cwd}
-                leading={<FolderGit2Icon />}
+                leading={<FolderIcon />}
                 title={project.label}
-                subtitle={[
-                  `${project.sessionCount} ${project.sessionCount === 1 ? "chat" : "chats"}`,
-                  project.lastActiveAt ? relativeTime(project.lastActiveAt) : null,
-                ].filter(Boolean).join(" · ")}
+                trailing={project.lastActiveAt ? <span className="text-ui">{relativeTime(project.lastActiveAt)}</span> : undefined}
                 chevron
                 onClick={() => onOpen(project.cwd)}
               />

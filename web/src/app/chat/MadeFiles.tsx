@@ -1,14 +1,14 @@
-import { BoxIcon, ChevronRightIcon, FileIcon, FileTextIcon, FilmIcon, GlobeIcon, ImageIcon, SheetIcon, type LucideIcon } from "lucide-react";
+import { ChevronRightIcon } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { usePageOpener } from "@/app/parts/SessionResources";
+import { fileIcon } from "@/app/tools/file-icon";
 import { formatBytes } from "@/app/tools/format";
 import { mayMakeFiles } from "@/domain/checks";
-import { fileExtension, type FileKind } from "@/domain/file-kind";
+import { fileExtension } from "@/domain/file-kind";
 import { madeFileCandidates, madeFiles, type MadeFile } from "@/domain/made-files";
 import { slotOf, type UiMessage } from "@/domain/messages";
 import { pageLinkFromHref } from "@/domain/page-link";
-import { cn } from "@/lib/utils";
 import { readPairingToken } from "@/platform/browser-storage";
 import { readFileInfo } from "@/runtime/file-info";
 import { fetchRawFile } from "@/runtime/raw-file";
@@ -26,11 +26,6 @@ const MAX_CALLS = 200;
 /** The calls of `turn` that could have made a file no one names. */
 const makingCalls = (turn: readonly UiMessage[]): string[] =>
   turn.flatMap(({ parts }) => parts.flatMap((part) => part.kind === "tool" && mayMakeFiles(part) ? part.callId : [])).slice(-MAX_CALLS);
-
-const ICONS: Partial<Record<FileKind, LucideIcon>> = {
-  image: ImageIcon, svg: ImageIcon, pdf: FileTextIcon, markdown: FileTextIcon, word: FileTextIcon,
-  sheet: SheetIcon, table: SheetIcon, model: BoxIcon, video: FilmIcon, page: GlobeIcon,
-};
 
 interface MadeFilesProps {
   session: string;
@@ -91,7 +86,7 @@ export const MadeFiles = memo(function MadeFiles({ session, reply, turn, waiting
   return (
     <>
       {files.length ? (
-        <div className="overflow-hidden rounded-[var(--radius-lg)] border border-hairline bg-surface-1" data-testid="made-files" aria-label="Files from this reply" role="group">
+        <div className="overflow-hidden rounded-xl bg-card" data-testid="made-files" aria-label="Files from this reply" role="group">
           {shown.map((file) => {
             const page = file.kind === "page" && openPage ? pageLinkFromHref(file.path) : null;
             return (
@@ -101,22 +96,23 @@ export const MadeFiles = memo(function MadeFiles({ session, reply, turn, waiting
                 data-testid="made-file"
                 aria-label={`Open ${file.name}`}
                 onClick={() => (page && openPage ? openPage(page) : onOpen(file.path))}
-                className="flex min-h-14 w-full min-w-0 items-center gap-3 border-b border-hairline px-3 py-2 text-left outline-none transition-colors duration-[var(--dur-fast)] last:border-b-0 active:bg-surface-2 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                // The line is drawn over the row and adds nothing to it: the place kept for the rows must be as high as they are.
+                className="relative flex min-h-14 w-full min-w-0 items-center gap-3 px-4 py-2 text-left outline-none transition-colors duration-[var(--dur-fast)] after:pointer-events-none after:absolute after:bottom-0 after:left-17 after:right-4 after:border-b after:border-hairline after:content-[''] last:after:hidden active:bg-surface-2 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
               >
                 <FileTile session={session} file={file} />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-ui text-foreground">{file.name}</span>
-                  <span className="block truncate text-meta text-muted-foreground tabular-nums">
-                    {[...(file.guess ? ["Changed while a command ran"] : [fileExtension(file.name).toUpperCase(), formatBytes(file.size)]), file.folder].filter(Boolean).join(" · ")}
+                  <span className="block truncate text-row text-foreground">{file.name}</span>
+                  <span className="block truncate text-note text-tertiary tabular-nums">
+                    {[...(file.guess ? ["Changed by a command"] : [fileExtension(file.name).toUpperCase(), formatBytes(file.size)]), file.folder].filter(Boolean).join(" · ")}
                   </span>
                 </span>
-                <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-tertiary" />
+                <ChevronRightIcon aria-hidden className="size-[18px] shrink-0 text-tertiary" strokeWidth={1.75} />
               </button>
             );
           })}
           {more ? (
             <button type="button" onClick={() => setAll(true)} data-testid="made-files-all"
-              className="min-h-14 w-full px-3 text-left text-meta font-medium text-primary-text outline-none active:bg-surface-2 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+              className="min-h-14 w-full px-4 text-left text-ui font-medium text-primary-text outline-none active:bg-surface-2 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
               Show {shown.length ? "all " : ""}{files.length} files
             </button>
           ) : null}
@@ -124,11 +120,11 @@ export const MadeFiles = memo(function MadeFiles({ session, reply, turn, waiting
       ) : null}
       {spare > 0 ? (
         // Rows like the ones above, so that they are as high at every text size.
-        <div aria-hidden data-testid="made-files-place" className={cn("invisible", !files.length && "border")}>
+        <div aria-hidden data-testid="made-files-place" className="invisible">
           {Array.from({ length: spare }, (_, row) => (
-            <div key={row} className="flex min-h-14 flex-col justify-center border-b px-3 py-2 last:border-b-0">
-              <span className="text-ui">&nbsp;</span>
-              <span className="text-meta">&nbsp;</span>
+            <div key={row} className="flex min-h-14 flex-col justify-center py-2">
+              <span className="text-row">&nbsp;</span>
+              <span className="text-note">&nbsp;</span>
             </div>
           ))}
         </div>
@@ -164,10 +160,10 @@ function FileTile({ session, file }: { session: string; file: MadeFile }) {
       setUrl(null);
     };
   }, [pictured, session, file.path]);
-  const Icon = ICONS[file.kind] ?? FileIcon;
+  const Icon = fileIcon(file.path);
   return (
-    <span ref={tile} className={cn("flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-md bg-surface-3/70 text-muted-foreground", url && "bg-surface-2")}>
-      {url ? <img src={url} alt="" decoding="async" onError={() => setUrl(null)} className="size-full object-cover" /> : <Icon aria-hidden className="size-5" strokeWidth={1.5} />}
+    <span ref={tile} className="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-md bg-surface-3 text-foreground">
+      {url ? <img src={url} alt="" decoding="async" onError={() => setUrl(null)} className="size-full object-cover" /> : <Icon aria-hidden className="size-5" strokeWidth={1.75} />}
     </span>
   );
 }

@@ -131,7 +131,7 @@ export function LoadLater({
   }, [cursor, failed, hasLater, heading, loading, navigating, onHeading, paused, request, scrollRef]);
 
   if (!hasLater) return null;
-  const pill = "absolute bottom-2 left-1/2 z-raised -translate-x-1/2 whitespace-nowrap rounded-full border border-hairline bg-surface-1 px-3 py-1.5 text-meta text-muted-foreground shadow-[var(--shadow-float)]";
+  const pill = "absolute bottom-2 left-1/2 z-raised -translate-x-1/2 whitespace-nowrap rounded-full glass-toast px-3 py-1.5 text-meta text-muted-foreground shadow-[var(--shadow-float)]";
   return (
     <div className="relative h-0 w-full">
       <div ref={sentinel} aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-px" />

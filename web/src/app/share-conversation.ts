@@ -48,6 +48,6 @@ export async function shareConversation(messages: readonly UiMessage[], title: s
     if (error instanceof Error && error.name === "AbortError") return;
     // Any other share failure falls through to the clipboard.
   }
-  if (await copyText(markdown)) showToast("Conversation copied as Markdown");
-  else showToast("Couldn't copy the conversation", "error");
+  if (await copyText(markdown)) showToast("Chat copied as Markdown");
+  else showToast("Couldn't copy the chat", "error");
 }

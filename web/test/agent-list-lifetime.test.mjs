@@ -68,7 +68,7 @@ test('older action followup cannot launch reads into a reactivated visit',async 
  assert.equal(f.requests.length,2);assert.ok(f.text().includes('Current agent'));
 });
 test('current failure stays retryable; ownership and successful retry still render',async t=>{
- const f=await fixture(t);await f.reject(0);assert.ok(f.text().includes('Couldn’t load agents.'));assert.ok(f.text().includes('Synthetic list failure'));await f.click('Retry');await f.respond(1);assert.ok(f.text().includes('Current agent'));
+ const f=await fixture(t);await f.reject(0);assert.ok(f.text().includes('Couldn’t load agents'));assert.ok(f.text().includes('Synthetic list failure'));await f.click('Retry');await f.respond(1);assert.ok(f.text().includes('Current agent'));
 });
 test('closing the workspace stops list polling',async t=>{
  const f=await fixture(t);await f.respond(0,'Running agent','running');await f.tick();await f.closePanel();await f.respond(1,'Old poll','running');await f.tick();assert.equal(f.requests.length,2);
@@ -99,12 +99,12 @@ for (const [status, label] of [['running', 'Running'], ['completed', 'Done'], ['
  const name = 'Agent: investigate the exceptionally long nested-component-name-' + 'x'.repeat(180);
  await f.act(async () => f.requests[0].resolve({agents:[{id:'long-layout',name,status,task:'Long progress '.repeat(30)}]}));
  const row = f.w.document.querySelector('[data-rpc-agent="long-layout"]');
- assert.equal(row.getAttribute('aria-label'), `Open ${name} conversation`);
+ assert.equal(row.getAttribute('aria-label'), `Open ${name} chat`);
  const text = [...row.querySelectorAll('[title]')].find(el => el.title === name);
  assert.equal(text?.textContent, name);
  assert.ok(text.className.includes('truncate'));
  assert.ok(row.querySelector('[data-slot="row-body"]').textContent.includes(label));
- const actions = [...row.parentElement.querySelectorAll('button')].map(b => b.textContent);
+ const actions = [...row.parentElement.querySelectorAll('button')].map(b => b.getAttribute('aria-label'));
  // Steering and stopping exist only for a controllable, working agent.
  for (const action of ['Redirect', 'Stop agent']) assert.equal(actions.includes(action), status === 'running', action);
 });
@@ -115,7 +115,7 @@ test('a phone agent finishing stays open, read-only, and reopenable from the com
  assert.equal(f.text().includes('Retained agent conversation'),true);
  await f.tick();await f.respond(1,'Finishing agent','completed');
  assert.equal(!!f.w.document.querySelector('[data-testid="agent-transcript"]'),true);
- assert.equal(f.text().includes('Done · Read only'),true);
+ assert.equal(f.text().includes('Done'),true);
  assert.equal(f.w.fixture.transcriptReads.length,2,'one initial read and bounded visible tail');
  await f.click('Back to agents');
  const row=f.w.document.querySelector('[data-rpc-agent="same"]');
@@ -130,7 +130,7 @@ test('an ownership transition closes the old phone reader with an explicit reope
  await f.act(async()=>f.w.document.querySelector('[data-rpc-agent="same"]').click());
  await f.act(async()=>f.w.fixture.store.setState({sessionAuthorities:{'/synthetic/a':{owner:{kind:'bridge'},confidence:'confirmed',connection:'connected'}}}));
  assert.equal(!!f.w.document.querySelector('[data-testid="agent-transcript"]'),false);
- assert.equal(f.text().includes('ownership changed'),true);
+ assert.equal(f.text().includes('This agent moved'),true);
 });
 
 test('hidden roster polling stops, show catches up once and unmount retires the visibility listener', async t => {

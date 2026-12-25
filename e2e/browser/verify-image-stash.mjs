@@ -89,7 +89,7 @@ try {
   await page.waitForSelector("[data-testid='chat-message']", { timeout: 20000 });
   await atRest(page);
 
-  // Attach a photo in Alpha via the + sheet's "Add image" row.
+  // Attach a photo in Alpha via the + menu's "Photos" tile.
   await page.evaluate(() => {
     const btn = document.querySelector("[data-testid='composer-plus-btn']");
     if (btn instanceof HTMLElement) btn.click();

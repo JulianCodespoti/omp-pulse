@@ -118,10 +118,10 @@ try {
   });
   check("the chat keeps its title as the page heading", header.h1 === "Accessibility audit fixture", JSON.stringify(header));
   check("the heading identifies the project", header.project === "-tmp-verify-a11y", JSON.stringify(header));
-  check("the menu button is named Open sessions and new chat is named", header.menu === "Open sessions" && header.newChat === "New chat", JSON.stringify(header));
+  check("the menu button is named Open chats and new chat is named", header.menu === "Open chats" && header.newChat === "New chat", JSON.stringify(header));
   check(
-    "the more button is named Session actions",
-    !!header.title && header.title.startsWith("Session actions"),
+    "the more button is named Chat actions",
+    !!header.title && header.title.startsWith("Chat actions"),
     JSON.stringify(header),
   );
   // The workspace drawer's sections: one named tablist whose tabs each

@@ -66,7 +66,7 @@ export function PdfView({ bytes }: { bytes: Uint8Array }) {
   if (!document) return <SheetLoading label="Opening PDF…" />;
   return (
     <div className="space-y-3" data-testid="file-pdf">
-      {document.numPages > 1 ? <p className="text-meta text-muted-foreground tabular-nums">{document.numPages} pages</p> : null}
+      {document.numPages > 1 ? <p className="text-note text-tertiary tabular-nums">{document.numPages} pages</p> : null}
       {Array.from({ length: document.numPages }, (_, index) => (
         <PdfPage key={index} document={document} number={index + 1} shape={shape} />
       ))}

@@ -98,7 +98,7 @@ try {
   await page.waitForSelector(unsentPhoto);
   await edit(1);
   await page.locator(field).fill('Cancelled edit');
-  await page.click('[data-testid=edit-message-cancel]');
+  await page.click('[role=dialog]:has([data-testid=edit-message-input]) [data-testid=sheet-close]');
   await page.waitForSelector(field, { hidden: true });
   assert.equal(prompts.length, 0);
   assert.equal(branches.length, 0);

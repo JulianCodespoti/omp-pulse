@@ -89,10 +89,10 @@ export function useComposerSend(
       }
       // `/plan <task>`, as in omp: plan mode first, then the task as a message.
       // A refusal keeps the draft; never let the task run with write access.
-      if (target && target !== sessionPath) throw new Error("The conversation changed. Send the plan again.");
+      if (target && target !== sessionPath) throw new Error("The chat changed. Send the plan again.");
       const visit = captureVisit();
       if (!(await setPlanMode(true)).enabled) throw new Error("Plan mode didn’t turn on, so the task wasn’t sent.");
-      if (!visit()) throw new Error("The conversation changed before the plan was sent.");
+      if (!visit()) throw new Error("The chat changed before the plan was sent.");
       await controller.sendPrompt(task, [], sessionPath, onSaved, delivery);
       return;
     }
@@ -112,7 +112,7 @@ export function useComposerSend(
       if (!shellPath) return;
       const current = captureVisit();
       await import("../tools");
-      if (!current()) throw new Error("The conversation changed before the command started.");
+      if (!current()) throw new Error("The chat changed before the command started.");
       const accepted = requestTerminalRun({
         id: Date.now(), sessionPath: shellPath, command: route.command,
         excludeFromContext: route.excludeFromContext, isCurrent: current,

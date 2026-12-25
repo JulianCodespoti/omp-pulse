@@ -102,7 +102,7 @@ test('signing in shows the link as a button and the device code with Copy, all i
   assert.equal(x.q('[data-testid="provider-device-code"]').textContent.includes('ABCD-1234'), true);
   assert.equal(Boolean(x.button('Copy code')), true);
   assert.equal(Boolean(x.q('input[aria-label="Code, redirect link or API key"]')), true);
-  assert.equal(x.doc.querySelector('details'), null, 'nothing is hidden behind an expander');
+  assert.equal(x.doc.querySelectorAll('details :is(a, input, button, [data-testid="provider-device-code"])').length, 0, 'nothing the sign-in needs is behind an expander');
   assert.equal(x.text().includes('ChatGPT Plus/Pro'), true);
 });
 
@@ -137,7 +137,7 @@ test('Cancel stops the sign-in and returns to the list', async (t) => {
   assert.equal(JSON.stringify(x.f.calls.signedIn), '[]');
 });
 
-test('a failed sign-in says so inline with Try again and its output', async (t) => {
+test('a failed sign-in says so inline with Retry and its output', async (t) => {
   const x = await fixture(t);
   await x.until(() => x.q('[data-testid="provider-add"]'));
   await x.startChatGpt();
@@ -146,7 +146,7 @@ test('a failed sign-in says so inline with Try again and its output', async (t) 
   await x.until(() => x.q('[data-testid="provider-failed"]'));
   assert.equal(x.text().includes('Couldn’t sign in to ChatGPT Plus/Pro.'), true);
   assert.equal(x.text().includes('access_denied'), true);
-  await x.click(x.button('Try again'));
+  await x.click(x.button('Retry'));
   assert.equal(JSON.stringify(x.f.net.log), '["start:openai-codex","start:openai-codex"]');
 });
 
@@ -175,7 +175,7 @@ test('paused sign-in is not offered despite stored credentials or a stale model 
   await x.until(() => x.q('[data-testid="provider-paused-row"]'));
   const paused = x.q('[data-testid="provider-paused-row"]');
   assert.match(paused.textContent, /Google Antigravity/);
-  assert.match(paused.textContent, /Paused/);
+  assert.match(x.text(), /Paused/);
   assert.match(paused.textContent, /auth\.unpausedProviders/);
   assert.equal(paused.querySelector('button, [aria-label="Signed in"]'), null);
   assert.equal(x.q('[data-testid="provider-signed-in-row"]'), null, 'neither stale catalogue entry is usable');

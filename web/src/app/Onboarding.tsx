@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { JSX, ReactNode } from "react";
-import { ArrowLeftIcon, BatteryIcon, BellIcon, MonitorIcon, SmartphoneIcon } from "lucide-react";
+import { ArrowLeftIcon, BatteryIcon, BellIcon, MonitorIcon, RotateCwIcon, SmartphoneIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -14,6 +14,7 @@ import { bridgeSignInTransport, ProviderSignIn } from "./ProviderSignIn";
 import { computerName } from "./session-format";
 import { ErrorNotice } from "./ui/ErrorNotice";
 import { Row, RowGroup } from "./ui/Row";
+import { StatusDot } from "./ui/Status";
 
 type Step = "welcome" | "laptop" | "preparing" | "model" | "extras";
 
@@ -23,10 +24,6 @@ const PREVIOUS: Record<Exclude<Step, "welcome">, Step> = {
   model: "welcome",
   extras: "model",
 };
-
-const PRIMARY = "pressable h-12 w-full rounded-lg text-ui font-medium";
-// Secondary actions are tonal (surface-3), not muted ghost text.
-const SECONDARY = "pressable h-12 w-full rounded-lg bg-surface-3 text-ui font-medium text-foreground hover:bg-surface-3";
 
 /**
  * Bundled run-location chooser, on first run or after stopping phone mode.
@@ -113,41 +110,34 @@ function Welcome({
           src="./icon.svg"
           alt=""
           aria-hidden
-          className="size-12 rounded-xl shadow-[var(--shadow-card)]"
+          className="size-12 rounded-xl"
         />
         <Header
           title={resuming ? "Phone mode is off" : "Your coding agent, on your phone"}
           lead={
             resuming
-              ? saved.length > 0
-                ? "omp isn't running on this phone. Your conversations, files and sign-ins are still here. Run on this phone to pick up where you left off, or continue on a computer you've connected."
-                : "omp isn't running on this phone. Your conversations, files and sign-ins are still here. Run on this phone to pick up where you left off, or connect to a computer."
+              ? "Your chats, files and sign-ins are still here."
               : supported
-                ? "Run omp right here, or connect to a computer you already use."
-                : "This phone can't run omp itself, but it can connect to your computer."
+                ? undefined
+                : "This phone can\u2019t run omp itself."
           }
         />
       </div>
       {saved.length > 0 ? <SavedComputers bridge={bridge} urls={saved} /> : null}
-      <div className="mt-auto flex flex-col gap-2.5">
+      <div className="mt-auto flex flex-col gap-3">
         {supported ? (
           <>
-            <Button variant="primary" className={PRIMARY} onClick={onPhone} data-testid="onboarding-phone">
+            <Button variant="primary" size="lg" className="w-full" onClick={onPhone} data-testid="onboarding-phone">
               <SmartphoneIcon data-icon="inline-start" />
-              Run on this phone
+              Run on this phone{download ? ` (${download})` : ""}
             </Button>
-            {download ? (
-              <p className="pb-1 text-center text-meta text-muted-foreground">
-                One-time {download} download
-              </p>
-            ) : null}
-            <Button variant="ghost" className={SECONDARY} onClick={onLaptop} data-testid="onboarding-laptop">
+            <Button variant="secondary" size="lg" className="w-full" onClick={onLaptop} data-testid="onboarding-laptop">
               <MonitorIcon data-icon="inline-start" />
               {saved.length > 0 ? "Connect another computer" : "Connect a computer"}
             </Button>
           </>
         ) : (
-          <Button variant="primary" className={PRIMARY} onClick={onLaptop} data-testid="onboarding-laptop">
+          <Button variant="primary" size="lg" className="w-full" onClick={onLaptop} data-testid="onboarding-laptop">
             <MonitorIcon data-icon="inline-start" />
             Connect a computer
           </Button>
@@ -200,7 +190,7 @@ function SavedComputers({ bridge, urls }: { bridge: OmpLocalBridge; urls: string
 
   return (
     <div className="flex flex-col gap-2">
-      <RowGroup inset title="Your computers" testId="onboarding-computer-list">
+      <RowGroup title="Your computers" testId="onboarding-computer-list">
         {urls.map((url, index) => {
           const { host, hostname } = new URL(url);
           const name = computerName(hostname);
@@ -210,13 +200,14 @@ function SavedComputers({ bridge, urls }: { bridge: OmpLocalBridge; urls: string
               key={url}
               leading={<MonitorIcon />}
               title={name}
-              subtitle={host}
+              subtitle={host === name ? undefined : host}
               trailing={
                 <span
-                  className={status === "online" ? "text-success" : undefined}
+                  className="flex items-center gap-2"
                   data-testid={`onboarding-computer-status-${index}`}
                   data-status={status}
                 >
+                  {status === "online" ? <StatusDot tone="success" /> : null}
                   {STATUS_LABEL[status]}
                 </span>
               }
@@ -241,7 +232,7 @@ function SavedComputers({ bridge, urls }: { bridge: OmpLocalBridge; urls: string
 function ConnectLaptop({ bridge, onBack }: { bridge: OmpLocalBridge; onBack: () => void }): JSX.Element {
   return (
     <div className="flex flex-1 flex-col gap-7">
-      <Header onBack={onBack} title="Connect your computer" lead="One scan connects and pairs this phone." />
+      <Header onBack={onBack} title="Connect your computer" />
       <ConnectComputer bridge={bridge} />
     </div>
   );
@@ -266,28 +257,29 @@ function Preparing({
       <Header
         onBack={onBack}
         title={resuming ? "Starting omp" : "Setting up omp"}
-        lead={resuming ? "Starting omp on this phone." : "The first time takes a few minutes."}
+        lead={resuming ? undefined : "This takes a few minutes, once."}
         compact
       />
       {failed ? (
-        <ErrorNotice message={state?.error || "omp could not start on this phone."} />
+        <ErrorNotice message={state?.error || "omp couldn\u2019t start on this phone."} />
       ) : (
         <div className="flex flex-col gap-3" aria-live="polite">
           {/* The one number this screen is about. */}
-          <span className="text-large-title font-semibold tabular-nums tracking-tight">
+          <span className="text-large-title font-semibold tabular-nums">
             {progress !== null ? `${progress}%` : <Spinner className="size-8 text-muted-foreground" />}
           </span>
-          <div className="h-1 overflow-hidden rounded-full bg-surface-3">
+          <div className="h-1 overflow-hidden rounded-full bg-foreground/12">
             <div
               className="h-full bg-primary transition-[width] duration-300"
               style={{ width: `${progress ?? 0}%` }}
             />
           </div>
-          <p className="text-meta text-muted-foreground">{state?.message || "Preparing…"}</p>
+          <p className="text-note text-tertiary">{state?.message || "Preparing…"}</p>
         </div>
       )}
       {failed ? (
-        <Button className={`${PRIMARY} mt-auto`} onClick={onRetry} data-testid="onboarding-retry">
+        <Button variant="primary" size="lg" className="mt-auto w-full" onClick={onRetry} data-testid="onboarding-retry">
+          <RotateCwIcon data-icon="inline-start" />
           Try again
         </Button>
       ) : null}
@@ -308,16 +300,16 @@ function ConnectModel({
   const transport = useMemo(() => bridgeSignInTransport(bridge), [bridge]);
   return (
     <>
-      <Header onBack={onBack} title="Connect a model" lead="Sign in with an account you already have." />
+      <Header onBack={onBack} title="Connect a model" />
       <ProviderSignIn transport={transport} active onStatus={setSignedIn} />
       <div className="mt-auto">
         {signedIn ? (
-          <Button variant="primary" className={PRIMARY} onClick={onDone} data-testid="onboarding-continue">
+          <Button variant="primary" size="lg" className="w-full" onClick={onDone} data-testid="onboarding-continue">
             Continue
           </Button>
         ) : (
-          <Button variant="ghost" className={SECONDARY} onClick={onDone} data-testid="onboarding-skip">
-            Skip for now
+          <Button variant="secondary" size="lg" className="w-full" onClick={onDone} data-testid="onboarding-skip">
+            Skip
           </Button>
         )}
       </div>
@@ -325,9 +317,9 @@ function ConnectModel({
   );
 }
 
-const EXTRAS: readonly { kind: LocalAccessKind; icon: ReactNode; label: string; detail: string }[] = [
-  { kind: "notifications", icon: <BellIcon />, label: "Notifications", detail: "Know when a reply is ready" },
-  { kind: "battery", icon: <BatteryIcon />, label: "Run in the background", detail: "Android won't pause omp" },
+const EXTRAS: readonly { kind: LocalAccessKind; icon: ReactNode; label: string }[] = [
+  { kind: "notifications", icon: <BellIcon />, label: "Notifications" },
+  { kind: "battery", icon: <BatteryIcon />, label: "Run in the background" },
 ];
 
 function Extras({ bridge, onBack }: { bridge: OmpLocalBridge; onBack: () => void }): JSX.Element {
@@ -342,17 +334,15 @@ function Extras({ bridge, onBack }: { bridge: OmpLocalBridge; onBack: () => void
 
   return (
     <>
-      <Header onBack={onBack} title="Ready to start" lead="Two optional extras. You can change them later in Settings." />
+      <Header onBack={onBack} title="Ready to start" />
       {access ? (
-        <RowGroup inset>
+        <RowGroup>
           {EXTRAS.map((row) => (
             <Row
               key={row.kind}
               leading={row.icon}
               title={row.label}
-              subtitle={row.detail}
-              trailing={access[row.kind] ? "On" : undefined}
-              chevron={!access[row.kind]}
+              trailing={access[row.kind] ? "On" : <span className="flex h-8 items-center rounded-full bg-foreground/10 px-3.5 text-ui font-medium text-foreground">Allow</span>}
               onClick={access[row.kind] ? undefined : () => bridge.grant(row.kind)}
               testId={`onboarding-access-${row.kind}`}
             />
@@ -360,7 +350,9 @@ function Extras({ bridge, onBack }: { bridge: OmpLocalBridge; onBack: () => void
         </RowGroup>
       ) : null}
       <Button
-        className={`${PRIMARY} mt-auto`}
+        variant="primary"
+        size="lg"
+        className="mt-auto w-full"
         disabled={starting}
         onClick={() => {
           setStarting(true);
@@ -383,7 +375,8 @@ function Header({
   compact = false,
 }: {
   title: string;
-  lead: string;
+  /** What the title and the buttons leave open. Most steps have nothing to add. */
+  lead?: string;
   onBack?: () => void;
   /** A step whose hero is something else (a progress number) uses the screen-title size. */
   compact?: boolean;
@@ -391,20 +384,15 @@ function Header({
   return (
     <header className="flex flex-col gap-4 motion-safe:animate-fade-up">
       {onBack ? (
-        <button
-          type="button"
-          aria-label="Back"
-          onClick={onBack}
-          className="pressable -ml-3 flex size-12 items-center justify-center rounded-full text-muted-foreground active:bg-surface-3"
-        >
-          <ArrowLeftIcon aria-hidden className="size-5" />
-        </button>
+        <Button variant="ghost" size="icon" aria-label="Back" onClick={onBack} className="bg-card">
+          <ArrowLeftIcon className="size-5" strokeWidth={1.75} />
+        </Button>
       ) : (
-        <div className="h-12" aria-hidden />
+        <div className="h-10" aria-hidden />
       )}
       <div className="flex flex-col gap-2">
-        <h1 className={`${compact ? "text-title" : "text-large-title"} font-semibold tracking-tight text-balance`}>{title}</h1>
-        <p className="text-body text-muted-foreground">{lead}</p>
+        <h1 className={`${compact ? "text-title" : "text-large-title"} font-semibold text-balance`}>{title}</h1>
+        {lead ? <p className="text-body text-muted-foreground">{lead}</p> : null}
       </div>
     </header>
   );

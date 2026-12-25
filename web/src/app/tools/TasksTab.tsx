@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type JSX } from "react";
 import {
   ArrowDownToLineIcon,
+  CheckIcon,
   ChevronDownIcon,
   CircleCheckIcon,
+  CircleDashedIcon,
   CircleDotIcon,
   CircleIcon,
   CircleSlashIcon,
@@ -12,21 +14,27 @@ import {
   GitForkIcon,
   ListChecksIcon,
   LocateFixedIcon,
+  MessageCircleQuestionMarkIcon,
+  NotebookTextIcon,
   PencilIcon,
+  PlayIcon,
   PlusIcon,
   TagIcon,
+  Trash2Icon,
   XIcon,
+  type LucideIcon,
 } from "lucide-react";
 import { fetchWithDeadline } from "@/runtime/request";
 
 import { showToast } from "@/app/Notices";
 import { closePanels, openSettingsPage } from "@/app/nav/panels";
-import { Chip } from "@/app/ui/Chip";
+import { Chip, type ChipTone } from "@/app/ui/Chip";
 import { EmptyState } from "@/app/ui/EmptyState";
+import { IconAction } from "@/app/ui/IconAction";
 import { Notice } from "@/app/ui/Notice";
 import { humanizeDaemonError } from "@/app/ui/OwnedBySession";
 import { errorRecoveryAction } from "@/app/ui/error-recovery";
-import { Row, RowGroup, RowSkeleton, RowTile } from "@/app/ui/Row";
+import { Row, RowGroup, RowSkeleton } from "@/app/ui/Row";
 import { BottomSheet, ConfirmSheet } from "@/app/ui/Sheet";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -44,7 +52,7 @@ import { seedDraft } from "../composer/use-draft";
 import { CARD_FORM, CARD_INPUT } from "./card-field";
 import { shortModel } from "../session-format";
 import { formatDuration } from "./format";
-import { applyTodoEdit, TODO_ACTION_LABEL, todoActionLabel, todoActions, type TodoBatchAction, type TodoEdit, type TodoSelection } from "./todo-edit";
+import { applyTodoEdit, TODO_ACTION_LABEL, todoActionLabel, todoActions, type TodoAction, type TodoBatchAction, type TodoEdit, type TodoSelection } from "./todo-edit";
 import { latestTodos, todoProgress } from "./todo-state";
 import { useWorkspaceHost } from "./workspace-host";
 import { prefersReducedMotion } from "../../platform/appearance";
@@ -163,6 +171,13 @@ const TODO_ICON: Record<UiTodoStatus, { Icon: typeof CircleIcon; tone: string; l
   pending: { Icon: CircleIcon, tone: "text-tertiary", label: "To do" },
 };
 
+const TODO_ACTION_ICON: Record<TodoAction, LucideIcon> = {
+  start: PlayIcon,
+  done: CheckIcon,
+  drop: CircleSlashIcon,
+  rm: Trash2Icon,
+};
+
 const isClosed = (status: string) => status === "completed" || status === "abandoned";
 
 /** Edits use the writer's durable `set_todos` and its returned board. */
@@ -171,18 +186,22 @@ type TodoEditor = {
   onEdit: (edit: TodoEdit) => Promise<boolean>;
 };
 
-/** "Add a task" writes to the last phase, or creates one on an empty board. */
-function TodoAddRow({ busy, onAdd }: { busy: boolean; onAdd: (text: string) => Promise<boolean> }): JSX.Element {
+/**
+ * "Add a task" writes to the last phase, or creates one on an empty board: a
+ * pill of its own there, and the last row of the plan's card once there is one.
+ */
+function TodoAddRow({ busy, inCard = false, onAdd }: { busy: boolean; inCard?: boolean; onAdd: (text: string) => Promise<boolean> }): JSX.Element {
   const [draft, setDraft] = useState("");
   return (
     <form
-      className={CARD_FORM}
+      className={inCard ? "flex min-w-0 items-center gap-3.5 pb-1 pl-4 pr-2" : CARD_FORM}
       onSubmit={(event) => {
         event.preventDefault();
         const text = draft.trim();
         if (text) void onAdd(text).then((added) => { if (added) setDraft(""); });
       }}
     >
+      {inCard ? <CircleDashedIcon aria-hidden className="size-[22px] shrink-0 text-tertiary" strokeWidth={1.75} /> : null}
       <Input
         aria-label="New task"
         className={CARD_INPUT}
@@ -221,24 +240,25 @@ function PlanCard({ phases, editor, children }: { phases: readonly UiTodoPhase[]
   const now = phases.flatMap((phase) => phase.tasks).find((task) => task.status === "in_progress");
   const percent = progress.total > 0 ? Math.round((progress.done / progress.total) * 100) : 0;
   return (
-    <section className="overflow-hidden rounded-lg border border-hairline bg-surface-1" data-testid="todo-list">
+    <section className="overflow-hidden rounded-xl bg-card" data-testid="todo-list">
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full flex-col gap-2 px-4 py-3 text-left outline-none focus-visible:bg-surface-2"
+        className="flex w-full flex-col gap-3 px-4 py-3.5 text-left text-row outline-none focus-visible:bg-surface-2"
       >
-        <span className="flex items-baseline gap-2 text-meta">
-          <span className="text-ui font-medium text-foreground">Plan</span>
-          <span className="flex-1 tabular-nums text-muted-foreground">{progress.done} of {progress.total} done{percent < 100 ? ` · ${percent}%` : ""}</span>
-          <ChevronDownIcon aria-hidden className={cn("size-4 self-center text-muted-foreground transition-transform duration-[var(--dur-fast)]", open && "rotate-180")} />
+        <span className="flex items-center gap-3.5">
+          <ListChecksIcon aria-hidden className="size-[22px] shrink-0" strokeWidth={1.75} />
+          <span className="flex-1 text-foreground">Plan</span>
+          <span className="tabular-nums text-tertiary">{progress.done} of {progress.total}</span>
+          <ChevronDownIcon aria-hidden className={cn("size-[18px] shrink-0 text-tertiary transition-transform duration-[var(--dur-fast)] motion-reduce:transition-none", open && "rotate-180")} />
         </span>
-        <span aria-hidden className="h-1 overflow-hidden rounded-full bg-surface-3">
+        <span aria-hidden className="h-1 overflow-hidden rounded-full bg-foreground/12">
           <span className={cn("block h-full rounded-full transition-[width] duration-500", finished ? "bg-success" : "bg-running")} style={{ width: `${percent}%` }} />
         </span>
         {now ? (
-          <span className="flex min-w-0 items-center gap-2 text-ui">
-            <CircleDotIcon aria-hidden className="size-4 shrink-0 text-running" />
+          <span className="flex min-w-0 items-center gap-3.5">
+            <CircleDotIcon aria-hidden className="size-[22px] shrink-0 text-running" strokeWidth={1.75} />
             <span className="min-w-0 truncate text-foreground">{now.content}</span>
           </span>
         ) : null}
@@ -246,37 +266,42 @@ function PlanCard({ phases, editor, children }: { phases: readonly UiTodoPhase[]
       {open ? (
         <div className="flex flex-col pb-1">
           {editor ? (
-            <div className="flex flex-wrap items-center gap-2 px-4 pt-3">
+            <div className="flex flex-wrap items-center gap-2 px-4 pb-2">
               <Chip
                 size="md"
                 tone="neutral"
                 testId="todo-select"
+                leading={selecting ? <XIcon aria-hidden /> : <CircleCheckIcon aria-hidden />}
                 disabled={editor.busy}
                 onClick={() => {
                   setExpandedTask(null);
                   setSelection(selecting ? null : new Map());
                 }}
               >
-                {selecting ? "Cancel selection" : "Select tasks"}
+                {selecting ? "Cancel" : "Select"}
               </Chip>
-              {selecting ? <span className="text-meta text-muted-foreground">{selected.length} selected</span> : null}
-              {selecting ? BATCH_TODO_ACTIONS.map((action) => (
-                <Chip
-                  key={action}
-                  size="md"
-                  tone={action === "rm" ? "danger" : "neutral"}
-                  testId={`todo-batch-${action}`}
-                  disabled={editor.busy || selected.length === 0 || selected.some(({ phase, task }) =>
-                    !todoActions(phases[phase]?.tasks[task]?.status ?? "pending").includes(action))}
-                  onClick={() => {
-                    void editor.onEdit({ action, selection: selected }).then((changed) => {
-                      if (changed) setSelection(null);
-                    });
-                  }}
-                >
-                  {TODO_ACTION_LABEL[action]}
-                </Chip>
-              )) : null}
+              {selecting ? <span className="text-meta tabular-nums text-tertiary">{selected.length}</span> : null}
+              {selecting ? BATCH_TODO_ACTIONS.map((action) => {
+                const ActionIcon = TODO_ACTION_ICON[action];
+                return (
+                  <Chip
+                    key={action}
+                    size="md"
+                    tone={action === "rm" ? "danger" : "neutral"}
+                    testId={`todo-batch-${action}`}
+                    leading={<ActionIcon aria-hidden />}
+                    disabled={editor.busy || selected.length === 0 || selected.some(({ phase, task }) =>
+                      !todoActions(phases[phase]?.tasks[task]?.status ?? "pending").includes(action))}
+                    onClick={() => {
+                      void editor.onEdit({ action, selection: selected }).then((changed) => {
+                        if (changed) setSelection(null);
+                      });
+                    }}
+                  >
+                    {TODO_ACTION_LABEL[action]}
+                  </Chip>
+                );
+              }) : null}
             </div>
           ) : null}
           {phases.map((phase, index) => {
@@ -299,11 +324,12 @@ function PlanCard({ phases, editor, children }: { phases: readonly UiTodoPhase[]
                     onClick={complete ? toggle : undefined}
                     aria-expanded={complete ? expanded : undefined}
                     disabled={!complete}
-                    className="flex min-h-10 w-full items-center gap-2 px-4 pt-2 text-left text-meta text-muted-foreground outline-none disabled:cursor-default focus-visible:bg-surface-2"
+                    className="flex min-h-11 w-full items-center gap-2 px-4 pt-1 text-left text-ui text-muted-foreground outline-none disabled:cursor-default focus-visible:bg-surface-2"
                   >
-                    {complete ? <CircleCheckIcon aria-hidden className="size-4 text-success" /> : null}
+                    {complete ? <CircleCheckIcon aria-hidden className="size-[18px] shrink-0 text-success" strokeWidth={1.75} /> : null}
                     <span className="min-w-0 flex-1 truncate font-medium">{phase.name || "Done"}</span>
-                    <span className="tabular-nums">{done}/{phase.tasks.length}</span>
+                    <span className="text-meta tabular-nums text-tertiary">{done}/{phase.tasks.length}</span>
+                    {complete ? <ChevronDownIcon aria-hidden className={cn("size-[18px] shrink-0 text-tertiary transition-transform duration-[var(--dur-fast)] motion-reduce:transition-none", expanded && "rotate-180")} /> : null}
                   </button>
                 ) : null}
                 {expanded
@@ -315,22 +341,22 @@ function PlanCard({ phases, editor, children }: { phases: readonly UiTodoPhase[]
                     const actionsOpen = editor !== null && !selecting && expandedTask === key;
                     const body = (
                       <>
-                        <icon.Icon role="img" aria-label={icon.label} className={cn("mt-0.5 size-4 shrink-0", icon.tone)} />
+                        <icon.Icon role="img" aria-label={icon.label} className={cn("size-[22px] shrink-0", icon.tone)} strokeWidth={1.75} />
                         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                          <span className={cn("break-words text-ui", isClosed(status) ? "text-muted-foreground" : "text-foreground", status === "abandoned" && "line-through")}>
+                          <span className={cn("break-words text-row", isClosed(status) ? "text-tertiary" : "text-foreground", status === "abandoned" && "line-through")}>
                             {task.content}
                           </span>
-                          {notes ? <span className="whitespace-pre-wrap break-words text-meta text-muted-foreground">{notes}</span> : null}
+                          {notes ? <span className="whitespace-pre-wrap break-words text-note text-tertiary">{notes}</span> : null}
                         </span>
                       </>
                     );
                     return (
                       <div key={taskIndex} data-testid="todo-task" data-status={status}>
                         {selecting ? (
-                          <label className="mx-1 flex min-w-0 items-start gap-3 px-3 py-2">
+                          <label className="mx-1 flex min-h-11 min-w-0 items-start gap-3.5 px-3 py-2.5">
                             <input
                               type="checkbox"
-                              className="mt-0.5 size-4 shrink-0"
+                              className="mt-[3px] size-4 shrink-0 accent-primary"
                               aria-label={`Select ${task.content}`}
                               data-testid="todo-select-task"
                               checked={selection.get(key)?.content === task.content}
@@ -353,30 +379,34 @@ function PlanCard({ phases, editor, children }: { phases: readonly UiTodoPhase[]
                             aria-expanded={actionsOpen}
                             disabled={editor.busy}
                             onClick={() => setExpandedTask(actionsOpen ? null : key)}
-                            className="pressable mx-1 flex w-[calc(100%-0.5rem)] min-w-0 items-start gap-3 rounded-xl px-3 py-2 text-left outline-none focus-visible:bg-surface-2 disabled:opacity-60"
+                            className="pressable mx-1 flex min-h-11 w-[calc(100%-0.5rem)] min-w-0 items-start gap-3.5 rounded-xl px-3 py-2.5 text-left outline-none focus-visible:bg-surface-2 disabled:opacity-60"
                           >
                             {body}
                           </button>
                         ) : (
-                          <div className="mx-1 flex min-w-0 items-start gap-3 px-3 py-2">{body}</div>
+                          <div className="mx-1 flex min-h-11 min-w-0 items-start gap-3.5 px-3 py-2.5">{body}</div>
                         )}
                         {actionsOpen ? (
-                          <div className="flex flex-wrap gap-2 pb-2 pl-11 pr-4" data-testid="todo-actions">
-                            {todoActions(status).map((action) => (
-                              <Chip
-                                key={action}
-                                size="md"
-                                tone={action === "rm" ? "danger" : "neutral"}
-                                disabled={editor.busy}
-                                testId={`todo-action-${action}`}
-                                onClick={() => {
-                                  setExpandedTask(null);
-                                  void editor.onEdit({ action, selection: [{ phase: index, task: taskIndex, content: task.content }] });
-                                }}
-                              >
-                                {todoActionLabel(action, status)}
-                              </Chip>
-                            ))}
+                          <div className="flex flex-wrap gap-2 pb-2 pl-[3.25rem] pr-4" data-testid="todo-actions">
+                            {todoActions(status).map((action) => {
+                              const ActionIcon = TODO_ACTION_ICON[action];
+                              return (
+                                <Chip
+                                  key={action}
+                                  size="md"
+                                  tone={action === "rm" ? "danger" : "neutral"}
+                                  leading={<ActionIcon aria-hidden />}
+                                  disabled={editor.busy}
+                                  testId={`todo-action-${action}`}
+                                  onClick={() => {
+                                    setExpandedTask(null);
+                                    void editor.onEdit({ action, selection: [{ phase: index, task: taskIndex, content: task.content }] });
+                                  }}
+                                >
+                                  {todoActionLabel(action, status)}
+                                </Chip>
+                              );
+                            })}
                           </div>
                         ) : null}
                       </div>
@@ -386,7 +416,7 @@ function PlanCard({ phases, editor, children }: { phases: readonly UiTodoPhase[]
               </div>
             );
           })}
-          {children ? <div className="px-4 pb-2 pt-2">{children}</div> : null}
+          {children}
         </div>
       ) : null}
     </section>
@@ -431,6 +461,9 @@ const DOT: Record<RowMark, string> = {
   branch: "size-2.5 border-2 border-tertiary bg-background",
   plain: "size-2 bg-muted-foreground/60",
 };
+
+/** The colour of a row's one label; the others are neutral. */
+const LABEL_TONE: Partial<Record<RowMark, ChipTone>> = { current: "accent", failed: "danger" };
 
 /**
  * One turn on the timeline rail: a dot on a continuous line (accent for the
@@ -477,46 +510,42 @@ function TimelineRow({
       data-slot="row"
       data-timeline-row-id={id}
       data-timeline-viewed={viewed ? "true" : undefined}
-      className={cn("relative flex min-w-0 flex-col rounded-lg transition-colors duration-[var(--dur-fast)]", viewed && "bg-surface-2")}
+      className={cn("relative flex min-w-0 flex-col rounded-xl transition-colors duration-[var(--dur-fast)]", viewed && "bg-surface-2")}
     >
       {/* The rail: one line through every row, the dot on the first text line. */}
       <span aria-hidden className="pointer-events-none absolute inset-y-0 left-[15px] w-px bg-hairline" />
-      <span aria-hidden className={cn("pointer-events-none absolute left-4 top-[19px] -translate-x-1/2 rounded-full", DOT[mark])} />
+      <span aria-hidden className={cn("pointer-events-none absolute left-4 top-[1.3125rem] -translate-x-1/2 -translate-y-1/2 rounded-full", DOT[mark])} />
       <div className="flex min-w-0 items-start gap-1 pr-1">
         <button
           type="button"
           onClick={onJump}
-          className="flex min-h-14 min-w-0 flex-1 flex-col justify-center gap-1 py-2.5 pl-9 pr-1 text-left outline-none pressable focus-visible:bg-surface-2"
+          className="flex min-h-[52px] min-w-0 flex-1 flex-col gap-1 py-2.5 pl-9 pr-1 text-left outline-none pressable focus-visible:bg-surface-2"
           aria-label={viewed ? `Viewing: ${text.slice(0, 60)}` : text.slice(0, 60)}
           aria-current={viewed ? "location" : undefined}
         >
           {/* `line-clamp-2` needs `display:-webkit-box`; `block` would override it. */}
-          <span className={cn("line-clamp-2 break-words text-ui", dim ? "text-muted-foreground" : "text-foreground", viewed && "font-medium")}>{text}</span>
+          <span className={cn("line-clamp-2 break-words text-row", dim ? "text-tertiary" : "text-foreground")}>{text}</span>
           {answer !== undefined ? (
-            <span className="line-clamp-2 whitespace-pre-wrap break-words text-meta text-muted-foreground" data-testid="timeline-decision-answer">Answered: {answer}</span>
+            <span className="line-clamp-2 whitespace-pre-wrap break-words text-note text-tertiary" data-testid="timeline-decision-answer">{answer}</span>
           ) : null}
-          {label || tag || facts.length > 0 || model ? (
+          {label || tag || answer !== undefined || facts.length > 0 || model ? (
             // One line, most telling first: the label never truncates, the
             // facts fade off the end before they wrap into a second line.
-            <span className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-meta tabular-nums text-muted-foreground" data-testid="turn-facts">
+            <span className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-meta tabular-nums text-tertiary" data-testid="turn-facts">
               {label ? (
-                <span className={cn("inline-flex shrink-0 items-center gap-1 font-medium", mark === "failed" ? "text-danger" : mark === "current" ? "text-primary-text" : "text-foreground")}>
-                  {mark === "branch" ? <GitBranchIcon aria-hidden className="size-3.5" /> : null}
+                <Chip
+                  tone={LABEL_TONE[mark]}
+                  // The row being read is the grey of a chip itself.
+                  className={viewed ? "bg-surface-3" : undefined}
+                  leading={mark === "branch" ? <GitBranchIcon aria-hidden /> : undefined}
+                >
                   {label}
-                </span>
+                </Chip>
               ) : null}
-              {tag ? (
-                <span data-testid="timeline-row-label" className="inline-flex min-w-0 max-w-[50%] shrink-0 items-center gap-1 text-primary-text">
-                  {label ? <span className="text-muted-foreground">·</span> : null}
-                  <TagIcon aria-hidden className="size-3.5 shrink-0" />
-                  <span className="truncate">{tag}</span>
-                </span>
-              ) : null}
+              {tag ? <Chip tone="accent" leading={<TagIcon aria-hidden />} testId="timeline-row-label" className="max-w-[50%]">{tag}</Chip> : null}
+              {answer !== undefined ? <Chip className={viewed ? "bg-surface-3" : undefined} leading={<MessageCircleQuestionMarkIcon aria-hidden />}>Decision</Chip> : null}
               {facts.length > 0 || model ? (
-                <span className="min-w-0 truncate">
-                  {label || tag ? "· " : ""}
-                  {[...facts, ...(model ? [shortModel(model)] : [])].join(" · ")}
-                </span>
+                <span className="min-w-0 truncate">{[...facts, ...(model ? [shortModel(model)] : [])].join(" · ")}</span>
               ) : null}
             </span>
           ) : null}
@@ -539,7 +568,7 @@ function TimelineRow({
         ) : null}
       </div>
       {note ? (
-        <p role="status" className={cn("pb-2.5 pl-9 pr-4 text-meta", note.tone === "danger" ? "text-danger" : "text-muted-foreground")}>
+        <p role="status" className={cn("pb-2.5 pl-9 pr-4 text-note", note.tone === "danger" ? "text-danger" : "text-muted-foreground")}>
           {note.text}
         </p>
       ) : null}
@@ -581,7 +610,7 @@ export function TasksTab({ sessionPath, active, focused }: { sessionPath: string
     () => {
       if (!store) return null;
       const state = store.getState();
-      if (selectSessionCapability(state, sessionPath, "settings") === false) return "This session cannot be changed from this device.";
+      if (selectSessionCapability(state, sessionPath, "settings") === false) return "This chat cannot be changed from this device.";
       if (selectSessionTurn(state, sessionPath) === "running") return "Stop the agent before moving to another point.";
       return null;
     },
@@ -833,14 +862,14 @@ export function TasksTab({ sessionPath, active, focused }: { sessionPath: string
       if (binding && binding.owner.kind !== "none" && !sameSessionBinding(binding, writer)) throw new Error(TODO_CHANGED);
       if (!isJsonObject(snapshot) || snapshot.todoEditingSupported === false || snapshot.source === "file"
         || (writer?.owner.kind === "bridge" && snapshot.todoEditingSupported !== true)) {
-        throw new Error("The session owner cannot edit this task list.");
+        throw new Error("The chat owner cannot edit this task list.");
       }
       if (snapshot.isStreaming === true || snapshot.isCompacting === true || selectSessionTurn(current, sessionPath) === "running") {
         throw new Error("Wait for the agent to stop before editing tasks.");
       }
       const expectedPhases = snapshot.todoPhases;
       const latest = parseTodoBoard(expectedPhases);
-      if (latest === undefined) throw new Error("The session owner did not return the task list.");
+      if (latest === undefined) throw new Error("The chat owner did not return the task list.");
       if (before.ownerTodos !== current.ownerTodos && JSON.stringify(latest) !== JSON.stringify(current.ownerTodos)) {
         throw new Error(TODO_CHANGED);
       }
@@ -851,7 +880,7 @@ export function TasksTab({ sessionPath, active, focused }: { sessionPath: string
       const result = await controller.execRpc("set_todos", { phases: next.phases, expectedPhases });
       if (!currentVisit()) return false;
       const returned = isJsonObject(result) && isJsonObject(result.data) ? parseTodoBoard(result.data.todoPhases) : undefined;
-      if (returned === undefined) throw new Error("The session owner did not confirm the updated task list.");
+      if (returned === undefined) throw new Error("The chat owner did not confirm the updated task list.");
       const after = store.getState();
       if (sameSessionBinding(writer, selectSessionAuthority(after, sessionPath)) && after.ownerTodos === current.ownerTodos) {
         store.setState({ ownerTodos: returned });
@@ -1186,34 +1215,28 @@ export function TasksTab({ sessionPath, active, focused }: { sessionPath: string
     );
   } else if (error) {
     timeline = (
-      <Notice tone="danger" title="Couldn’t load the timeline." action={errorRecoveryAction(error) ?? { label: "Retry", onClick: () => void load() }}>
+      <Notice tone="danger" title="Couldn’t load the timeline" action={errorRecoveryAction(error) ?? { label: "Retry", onClick: () => void load() }}>
         {error}
       </Notice>
     );
   } else if (isEmpty) {
-    timeline = hasTodo ? <p className="text-meta text-muted-foreground">No turns yet.</p> : null;
+    timeline = hasTodo ? <p className="text-note text-tertiary">No turns yet</p> : null;
   } else if (treeRows) {
     let lastDay = "";
     timeline = (
       <section aria-label="Timeline" className="flex flex-col">
         {/* One quiet bar that stays put while the list scrolls: how much
             happened, and the two places worth jumping back to. */}
-        <div className="sticky top-0 z-raised -mx-4 flex min-h-12 items-center bg-background/95 pl-4 pr-1 backdrop-blur" data-testid="timeline-summary">
-          <span className="min-w-0 flex-1 truncate text-meta tabular-nums text-muted-foreground">
-            <span className="font-medium text-foreground">Timeline</span>
-            {` · ${entryCount === 1 ? "1 entry" : `${entryCount} entries`}`}
-            {workedMs > 0 ? ` · ${formatDuration(workedMs)} worked` : ""}
-            {spent ? ` · ${spent}` : ""}
+        <div className="sticky top-0 z-raised -mx-4 flex min-h-12 items-center gap-3 bg-background/95 pl-4 pr-2.5 backdrop-blur" data-testid="timeline-summary">
+          <span className="min-w-0 flex-1 truncate text-meta tabular-nums text-tertiary">
+            <span className="text-ui font-medium text-muted-foreground">Timeline</span>
+            {[String(entryCount), workedMs > 0 ? formatDuration(workedMs) : "", spent ?? ""].filter(Boolean).map((fact, at) => (at ? ` · ${fact}` : `  ${fact}`)).join("")}
           </span>
           {viewedId && viewedId !== latestId ? (
-            <Button variant="ghost" size="icon" className="text-muted-foreground" onClick={() => scrollToRow(viewedId)} aria-label="Show the turn you’re reading" title="Viewing" data-testid="timeline-to-viewing">
-              <LocateFixedIcon aria-hidden className="size-5" />
-            </Button>
+            <IconAction Icon={LocateFixedIcon} label="Show the turn you’re reading" onClick={() => scrollToRow(viewedId)} data-testid="timeline-to-viewing" />
           ) : null}
           {latestId ? (
-            <Button variant="ghost" size="icon" className="text-muted-foreground" onClick={() => scrollToRow(latestId)} aria-label="Show the newest turn" title="Latest" data-testid="timeline-to-latest">
-              <ArrowDownToLineIcon aria-hidden className="size-5" />
-            </Button>
+            <IconAction Icon={ArrowDownToLineIcon} label="Show the newest turn" onClick={() => scrollToRow(latestId)} data-testid="timeline-to-latest" />
           ) : null}
           {hasLabels ? (
             <Chip
@@ -1223,9 +1246,8 @@ export function TasksTab({ sessionPath, active, focused }: { sessionPath: string
               onClick={() => setLabeledOnly(!filterOn)}
               testId="timeline-labeled-filter"
               aria-label={filterOn ? "Show every turn" : "Show labelled turns only"}
-              className="mr-1"
             >
-              Labeled
+              Labelled
             </Chip>
           ) : null}
         </div>
@@ -1233,11 +1255,10 @@ export function TasksTab({ sessionPath, active, focused }: { sessionPath: string
           <div className="flex justify-center">
             {loadingEarlier ? (
               <span className="flex min-h-11 items-center gap-2 text-meta text-muted-foreground" aria-live="polite">
-                <Spinner size={16} label={null} />
-                Loading…
+                <Spinner size={16} label="Loading" />
               </span>
             ) : (
-              <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => void loadEarlier()} aria-label="Load earlier turns" data-testid="timeline-load-earlier">
+              <Button size="sm" onClick={() => void loadEarlier()} aria-label="Load earlier turns" data-testid="timeline-load-earlier">
                 Load earlier
               </Button>
             )}
@@ -1268,7 +1289,7 @@ export function TasksTab({ sessionPath, active, focused }: { sessionPath: string
                 answer={row.kind === "ask" ? row.answer : undefined}
                 label={label}
                 tag={row.label}
-                facts={row.kind === "ask" ? ["Decision"] : turnFacts(row.stats)}
+                facts={row.kind === "ask" ? [] : turnFacts(row.stats)}
                 mark={mark}
                 model={model}
                 pending={branchingId === row.id}
@@ -1279,7 +1300,7 @@ export function TasksTab({ sessionPath, active, focused }: { sessionPath: string
                   // so jumping to an off-branch turn found nothing and the
                   // tap did nothing. Point at the explicit continuation choices.
                   if (!row.active) {
-                    showToast(row.kind === "ask" ? "That decision is on another branch. Use ⋯ → Re-answer to continue from it." : "That turn is on another branch. Use ⋯ to continue after an answer or edit the prompt.");
+                    showToast(row.kind === "ask" ? "That decision is on another branch. Use ⋯ to go back to it." : "That turn is on another branch. Use ⋯ to go back to it.");
                     return;
                   }
                   jump(row.id);
@@ -1293,7 +1314,7 @@ export function TasksTab({ sessionPath, active, focused }: { sessionPath: string
     );
   } else {
     timeline = (
-      <RowGroup title="Timeline">
+      <RowGroup plain title="Timeline">
         {turns.map((t, idx) => {
           const rowId = t.entryId ?? `flat-${idx}`;
           const viewed = viewedId === rowId;
@@ -1326,7 +1347,7 @@ export function TasksTab({ sessionPath, active, focused }: { sessionPath: string
           {todoError ? <Notice tone="danger" action={/reopen tasks/i.test(todoError) ? { label: "Refresh tasks", onClick: () => setTodoRefresh((value) => value + 1) } : /distinct name/i.test(todoError) ? { label: "Open chat", onClick: closePanels } : errorRecoveryAction(todoError)} onDismiss={() => setTodoError(null)}>{todoError}</Notice> : null}
           {phases && hasTodo ? (
             <PlanCard key={`${sessionPath}:${openGeneration ?? ""}`} phases={phases} editor={todoEditor}>
-              {todoEditor ? <TodoAddRow busy={todoBusy} onAdd={addTodo} /> : null}
+              {todoEditor ? <TodoAddRow inCard busy={todoBusy} onAdd={addTodo} /> : null}
             </PlanCard>
           ) : (
             todoEditor ? <TodoAddRow busy={todoBusy} onAdd={addTodo} /> : null
@@ -1336,7 +1357,6 @@ export function TasksTab({ sessionPath, active, focused }: { sessionPath: string
             <EmptyState
               icon={<ListChecksIcon />}
               title="No tasks yet"
-              description="The agent’s todo list and every message you send show up here."
             />
           ) : (
             // Keyed on loading so the timeline that replaces the skeleton fades in.
@@ -1362,16 +1382,15 @@ export function TasksTab({ sessionPath, active, focused }: { sessionPath: string
       >
         {actionNote?.tone === "danger" ? <Notice tone="danger" className="mb-3" action={/stop the agent/i.test(actionNote.text) ? { label: "Open chat", onClick: closePanels } : errorRecoveryAction(actionNote.text)}>{actionNote.text}</Notice> : null}
         {actionRow?.kind === "ask" && labelDraft === null ? (
-          <div className="mb-3 space-y-2 text-ui">
-            <p className="whitespace-pre-wrap break-words">{actionRow.text}</p>
-            <p className="whitespace-pre-wrap break-words text-muted-foreground">Answered: {actionRow.answer}</p>
-            <p className="text-meta text-muted-foreground">Re-answer to continue from this decision. The original answer stays on its own branch.</p>
+          <div className="mb-6 space-y-1 rounded-xl bg-card px-4 py-3">
+            <p className="whitespace-pre-wrap break-words text-row">{actionRow.text}</p>
+            <p className="whitespace-pre-wrap break-words text-note text-tertiary">{actionRow.answer}</p>
           </div>
         ) : null}
         {moveRestriction && labelDraft === null ? <Notice tone="warning" className="mb-3" action={/stop the agent/i.test(moveRestriction) ? { label: "Open chat", onClick: closePanels } : { label: "Device access", onClick: () => openSettingsPage("computer") }}>{moveRestriction}</Notice> : null}
         {actionsId && labelDraft !== null ? (
           <form
-            className="flex min-w-0 items-center gap-2 pb-2"
+            className="flex min-w-0 items-center gap-3 pb-2"
             onSubmit={(event) => {
               event.preventDefault();
               void saveLabel(actionsId, labelDraft);
@@ -1386,53 +1405,48 @@ export function TasksTab({ sessionPath, active, focused }: { sessionPath: string
               value={labelDraft}
               disabled={branchingId !== null}
               onChange={(event) => setLabelDraft(event.target.value)}
-              className="h-11 min-w-0 flex-1 rounded-md border-0 bg-surface-2 px-3 text-ui shadow-none placeholder:text-muted-foreground"
+              className="flex-1"
             />
-            <Button type="submit" variant="primary" className="shrink-0" disabled={branchingId !== null}>
+            <Button type="submit" variant="primary" size="lg" disabled={branchingId !== null}>
               {branchingId === actionsId ? <Spinner size={16} label={null} /> : null}
               Save
             </Button>
           </form>
         ) : actionsId ? (
-          <RowGroup inset="sheet">
+          <RowGroup>
             {actionRow?.kind !== "ask" ? (
               <Row
-                leadingSize="sm-tile"
-                leading={<RowTile><PencilIcon aria-hidden /></RowTile>}
-                title={branchingId === actionsId ? "Loading message…" : "Edit message"}
-                subtitle="Send a revision from this point in a new branch"
+                leading={<PencilIcon aria-hidden />}
+                title={branchingId === actionsId ? "Loading…" : "Edit message"}
                 disabled={!host || branchingId !== null}
                 onClick={() => void openPromptEditor(actionsId, actionRow?.endOffset ?? null)}
                 testId="timeline-edit-message"
               />
             ) : null}
             <Row
-              leadingSize="sm-tile"
-              leading={<RowTile><CornerUpLeftIcon aria-hidden /></RowTile>}
+              leading={<CornerUpLeftIcon aria-hidden />}
               title={actionRow?.kind === "ask" ? "Re-answer" : "Move back here"}
-              subtitle={actionRow?.kind === "ask" ? "Answer differently and continue from this decision" : "Move this chat to just before this message"}
               disabled={branchingId !== null || moveRestriction !== null}
               onClick={() => { setMovingId(actionsId); setActionsId(null); }}
               testId={actionRow?.kind === "ask" ? "timeline-reanswer" : "timeline-go-here"}
+              chevron
             />
             {actionRow?.resumeTargets.map((target, index, targets) => (
               <Row
                 key={target.id}
-                leadingSize="sm-tile"
-                leading={<RowTile><GitBranchIcon aria-hidden /></RowTile>}
+                leading={<GitBranchIcon aria-hidden />}
                 title={targets.length > 1 ? `Continue after answer ${index + 1}` : "Continue after answer"}
                 subtitle={target.text}
                 disabled={branchingId !== null || moveRestriction !== null}
                 onClick={() => { setMovingId(target.id); setActionsId(null); }}
                 testId="timeline-resume-answer"
+                chevron
               />
             ))}
             {actionRow?.kind !== "ask" ? (
               <Row
-                leadingSize="sm-tile"
-                leading={<RowTile><GitForkIcon aria-hidden /></RowTile>}
+                leading={<GitForkIcon aria-hidden />}
                 title="Rewind into a new chat"
-                subtitle="Open a copy with this prompt as a draft"
                 disabled={branchingId !== null}
                 onClick={() => askRewind(actionsId)}
                 testId="timeline-rewind-new"
@@ -1440,8 +1454,7 @@ export function TasksTab({ sessionPath, active, focused }: { sessionPath: string
             ) : null}
             {actionRow ? (
               <Row
-                leadingSize="sm-tile"
-                leading={<RowTile><TagIcon aria-hidden /></RowTile>}
+                leading={<TagIcon aria-hidden />}
                 title={actionRow.label ? "Edit label" : "Add label"}
                 disabled={branchingId !== null}
                 onClick={() => setLabelDraft(actionRow.label ?? "")}
@@ -1450,8 +1463,7 @@ export function TasksTab({ sessionPath, active, focused }: { sessionPath: string
             ) : null}
             {actionRow?.label ? (
               <Row
-                leadingSize="sm-tile"
-                leading={<RowTile className="border-danger/25 bg-danger-tint text-danger"><XIcon aria-hidden /></RowTile>}
+                leading={<XIcon aria-hidden />}
                 title="Remove label"
                 destructive
                 disabled={branchingId !== null}
@@ -1465,34 +1477,32 @@ export function TasksTab({ sessionPath, active, focused }: { sessionPath: string
       <BottomSheet
         open={focused && movingId !== null}
         onOpenChange={(next) => { if (!next) setMovingId(null); }}
-        title={moveRow && moveRow.id !== movingId ? "Continue after this answer?" : moveRow?.kind === "ask" ? "Re-answer this decision?" : "Move back here?"}
-        description="Keep useful findings from the branch you’re leaving?"
+        title={moveRow && moveRow.id !== movingId ? "Continue from here?" : moveRow?.kind === "ask" ? "Answer again?" : "Move back here?"}
         testId="timeline-move-options"
       >
-        {moveRestriction ? <p className="mb-3 text-meta text-muted-foreground">{moveRestriction}</p> : null}
-        <RowGroup inset="sheet">
+        {moveRestriction ? <p className="mb-3 px-4 text-note text-tertiary">{moveRestriction}</p> : null}
+        <RowGroup>
           <Row
-            title="Summarize branch"
-            subtitle="OMP carries a summary into the next turn"
+            leading={<NotebookTextIcon aria-hidden />}
+            title="With a summary of what you leave"
             disabled={branchingId !== null || moveRestriction !== null}
             onClick={() => { if (movingId) void handleGoHere(movingId, true); }}
             testId="timeline-move-summarize"
           />
           <Row
-            title="Without summary"
-            subtitle="Continue using only the history at this point"
+            leading={<CornerUpLeftIcon aria-hidden />}
+            title="Without one"
             disabled={branchingId !== null || moveRestriction !== null}
             onClick={() => { if (movingId) void handleGoHere(movingId, false); }}
             testId="timeline-move-no-summary"
           />
-          <Row title="Cancel" onClick={() => setMovingId(null)} testId="timeline-move-cancel" />
         </RowGroup>
       </BottomSheet>
       <ConfirmSheet
         open={focused && confirmingId !== null}
         onOpenChange={(next) => { if (!next) setConfirmingId(null); }}
         title="Rewind to this turn?"
-        description="A new branch starts from here, with this message back in the composer to edit."
+        description="A new branch starts here, with this message ready to edit."
         confirmLabel="Rewind"
         tone="danger"
         onConfirm={() => { if (confirmingId) void handleBranch(confirmingId); }}

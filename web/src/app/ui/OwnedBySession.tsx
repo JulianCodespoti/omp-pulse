@@ -70,8 +70,8 @@ const TOO_SLOW = "Your computer took too long to answer.";
 const AGENT_STOPPED = "The agent stopped unexpectedly.";
 const NO_MODEL = "No model is selected.";
 const GENERIC = "Something went wrong. Try again.";
-const GONE_SESSION = "That conversation no longer exists.";
-const SPENDING_CAP = "This conversation reached its spending cap, so the next model request was not sent. Raise the cap in Session settings to continue.";
+const GONE_SESSION = "That chat no longer exists.";
+const SPENDING_CAP = "This chat reached its spending cap. Raise it in Chat settings to continue.";
 
 // Terse daemon codes that deserve a real sentence. Keys are lowercase, with
 // trailing punctuation removed. The git and session rows are the
@@ -87,15 +87,15 @@ const KNOWN_ERRORS: Record<string, string> = {
   "session not found": GONE_SESSION,
   "session file not found": GONE_SESSION,
   "invalid session path": GONE_SESSION,
-  "session has not started yet": "This conversation hasn\u2019t started yet.",
-  "session has no working directory": "This conversation has no project folder.",
-  "working directory no longer exists": "This conversation\u2019s folder no longer exists.",
+  "session has not started yet": "This chat hasn\u2019t started yet.",
+  "session has no working directory": "This chat has no project folder.",
+  "working directory no longer exists": "This chat\u2019s folder no longer exists.",
   "git is not installed on this computer": "Git isn\u2019t installed on your computer.",
   "git timed out": "Git took too long to read the changes.",
   timeout: TOO_SLOW,
   // `/api/new` and `/api/browse` refusals (new-session screen).
   "invalid cwd": "That folder isn\u2019t on your computer anymore.",
-  "child pool saturated: every child is busy": "Your computer is busy with other sessions. Try again in a moment.",
+  "child pool saturated: every child is busy": "Your computer is busy with other chats. Try again in a moment.",
   "path outside home": "Only folders in your home folder can be opened.",
   "not a directory": "That isn\u2019t a folder.",
 };
@@ -224,7 +224,7 @@ export function daemonErrorCause(error: unknown): DaemonErrorCause | undefined {
  * command) must not drift into hand-written variants of the same sentence.
  */
 export const NO_REASON_OWNED =
-  "This session is open on your computer without a Pulse link. Restart omp in that terminal to control it from here.";
+  "This chat is open on your computer without a Pulse link. Restart omp in that terminal to control it from here.";
 
 /** The pre-hold pool refusal (and a bare busy code), however worded. */
 const AGENTS_BUSY = /child pool saturated|every child is busy|^agents_busy$/i;
@@ -247,7 +247,7 @@ export function humanizeDaemonError(e: unknown): string {
   if (name === "AbortError") return "The request was cancelled.";
 
   const original = extractRaw(e).trim();
-  if (AGENTS_BUSY.test(original)) return "Your computer is busy with other sessions. Try again in a moment.";
+  if (AGENTS_BUSY.test(original)) return "Your computer is busy with other chats. Try again in a moment.";
   const raw = original.startsWith(AGENT_STARTUP_DIAGNOSTIC) ? original : unwrapJsonBody(original).trim();
   if (!raw) return byStatus(statusOf(e)) ?? GENERIC;
   // This prefix is reserved for the daemon's bounded, escape-stripped boot

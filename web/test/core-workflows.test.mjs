@@ -184,7 +184,7 @@ test('the chat and Agents list use the live count instead of four pending transc
  assert.equal(c.q('tab-badge-agents')?.textContent, '2');
  await c.click(c.q('active-agents'));
  assert.match(c.q('agents-summary')?.textContent ?? '', /^2 running/);
- assert.equal(c.w.document.querySelectorAll('[data-ring="live"] [data-rpc-agent]').length, 2);
+ assert.equal(c.w.document.querySelectorAll('[data-ring="live"][data-rpc-agent]').length, 2);
  c.w.agentRoster = [];
  await update(2);
  assert.equal(c.q('active-agents') === null, true, 'a child omits activeAgents for zero, not for unknown');
@@ -433,7 +433,7 @@ test('a burst of hook messages shows one error first and clears notices without 
  assert.equal(c.w.document.querySelectorAll('[data-testid="extension-notice"]').length, 1);
  await c.click(c.q('extension-notice-toggle'));
  assert.deepEqual(Array.from(c.q('extension-sheet').querySelectorAll('[data-testid="extension-notice-detail"]'), el => el.textContent), notices.map(n => n.message));
- await c.click(Array.from(c.q('extension-sheet').querySelectorAll('button')).find(el => el.textContent === 'Clear notices'));
+ await c.click(Array.from(c.q('extension-sheet').querySelectorAll('button')).find(el => el.textContent === 'Clear'));
  assert.equal(c.q('extension-notice') === null, true);
  assert.match(c.q('extension-statuses').textContent, /main/);
 });

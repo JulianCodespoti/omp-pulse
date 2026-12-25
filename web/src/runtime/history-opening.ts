@@ -341,7 +341,7 @@ export class HistoryOpening {
           );
         this.store
           .getState()
-          .setError(errorMessage(error, "Could not open session"));
+          .setError(errorMessage(error, "Couldn’t open this chat"));
         this.finishOpeningHistoryPage(opening);
         return;
       }
@@ -369,7 +369,7 @@ export class HistoryOpening {
         );
       this.store
         .getState()
-        .setError(errorMessage(error, "Could not open session"));
+        .setError(errorMessage(error, "Couldn’t open this chat"));
       this.finishOpeningHistoryPage(opening);
     })();
   }

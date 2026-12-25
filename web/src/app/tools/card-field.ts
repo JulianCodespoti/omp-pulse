@@ -1,13 +1,7 @@
-// The composer's pill idiom for the workspace pages' one-line command fields
-// (Tasks "Add a task", Terminal command): borderless surface-2 pill with the
-// input flush inside and its circle action button at the end.
+// The one-line command fields of the workspace pages (Terminal, "Add a task"
+// on an empty board): the shared `Input`'s filled pill, drawn around the input
+// and its circle action button together.
 export const CARD_FORM =
-  "flex min-w-0 items-center gap-1 rounded-full bg-surface-2 py-1 pl-4 pr-1 shadow-[var(--shadow-composer)] transition-colors duration-[var(--dur-fast)] focus-within:bg-surface-3 motion-reduce:transition-none";
+  "flex min-w-0 items-center gap-1 rounded-full border border-transparent bg-card py-1 pl-4 pr-1 transition-colors duration-[var(--dur-fast)] focus-within:border-foreground/25 motion-reduce:transition-none";
 
-export const CARD_INPUT =
-  "h-11 min-w-0 flex-1 rounded-none border-0 bg-transparent px-0 text-ui shadow-none placeholder:text-muted-foreground focus-visible:border-0 dark:bg-transparent";
-
-// A workspace-page list row: the session row's airy, divider-free rounded press
-// fill. The group's hairlines sit on the row body, so they go transparent (`!`).
-export const LIST_ROW =
-  "pressable mx-1 w-[calc(100%-0.5rem)] rounded-xl pl-3 transition-colors duration-[var(--dur-fast)] [&>[data-slot=row-body]]:border-transparent! [&>[data-slot=row-body]]:pr-3";
+export const CARD_INPUT = "h-11 min-w-0 flex-1 rounded-none border-0 bg-transparent px-0";

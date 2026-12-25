@@ -43,8 +43,8 @@ To use a laptop instead, choose **Connect a laptop** and enter your daemon's
 
 ## Settings and stopping phone mode
 
-Settings groups the active runtime's controls under **Run on this phone** or
-**Run on PC**. Model providers apply to that runtime. Phone access and stopping
+The first group in Settings is for where omp runs, which **Run on** changes:
+**This phone** or **Computer**. Model providers apply to that runtime. Phone access and stopping
 phone mode appear only when running on the phone; pairing repair and **Unpair
 this phone** apply only to a computer connection.
 

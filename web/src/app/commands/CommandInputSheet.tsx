@@ -25,7 +25,7 @@ export interface CommandInputSheetProps {
  * the generic "type an argument" prompt. A rename is a name, not a prompt.
  */
 const COPY: Record<string, { title: string; placeholder: string; action: string }> = {
-  rename: { title: "Rename session", placeholder: "New name", action: "Rename" },
+  rename: { title: "Rename chat", placeholder: "Name", action: "Rename" },
 };
 
 export function CommandInputSheet({
@@ -92,9 +92,6 @@ export function CommandInputSheet({
     }
   };
 
-  const fieldClass =
-    "rounded-md border-0 bg-surface-2 px-4 text-body shadow-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40";
-
   return (
     <BottomSheet
       open={open}
@@ -103,19 +100,15 @@ export function CommandInputSheet({
       testId="command-input-sheet"
       description={description}
       footer={
-        <div className="flex items-center justify-end gap-2">
-          <Button variant="ghost" type="button" onClick={() => handleOpenChange(false)}>
-            Cancel
-          </Button>
-          <Button
-            disabled={required && !value.trim()}
-            onClick={handleSend}
-            type="button"
-            variant="primary"
-          >
-            {copy?.action ?? "Send"}
-          </Button>
-        </div>
+        <Button
+          className="w-full"
+          disabled={required && !value.trim()}
+          onClick={handleSend}
+          type="button"
+          variant="primary"
+        >
+          {copy?.action ?? "Send"}
+        </Button>
       }
     >
       <div className="flex flex-col gap-2">
@@ -126,7 +119,6 @@ export function CommandInputSheet({
             onChange={(e) => setValue(e.currentTarget.value)}
             onKeyDown={handleKeyDown}
             placeholder={placeholder}
-            className={`h-11 ${fieldClass}`}
             enterKeyHint="done"
             autoFocus
           />
@@ -136,15 +128,11 @@ export function CommandInputSheet({
             value={value}
             onChange={(e) => setValue(e.currentTarget.value)}
             onKeyDown={handleKeyDown}
-            placeholder={placeholder}
+            placeholder={required ? placeholder : `${placeholder} (optional)`}
             rows={3}
-            className={`min-h-24 resize-none py-3 ${fieldClass}`}
             autoFocus
           />
         )}
-        {!required ? (
-          <p className="px-4 text-meta text-muted-foreground">Optional. Leave empty to run without it.</p>
-        ) : null}
       </div>
     </BottomSheet>
   );

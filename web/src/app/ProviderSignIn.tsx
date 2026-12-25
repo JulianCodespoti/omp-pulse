@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { JSX } from "react";
-import { CheckIcon, KeyRoundIcon, PlusIcon, SearchIcon } from "lucide-react";
+import { ArrowUpIcon, CheckIcon, ExternalLinkIcon, KeyRoundIcon, PlusIcon, SearchIcon } from "lucide-react";
 
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,10 +15,10 @@ import { BecomeAdmin } from "./device-roles";
 import { CopyButton } from "./parts/CopyButton";
 import { providerLabel } from "./sessions/ModelPicker";
 import { EmptyState } from "./ui/EmptyState";
-import { Notice } from "./ui/Notice";
+import { Notice, NoticeDetails } from "./ui/Notice";
 import { humanizeDaemonError } from "./ui/OwnedBySession";
 import { ProviderLogo } from "./ui/ProviderLogo";
-import { Row, RowGroup, RowSkeleton, RowTile } from "./ui/Row";
+import { Row, RowGroup, RowSkeleton } from "./ui/Row";
 import { BottomSheet, SheetSearch } from "./ui/Sheet";
 
 /** How often a running sign-in is asked for its output. */
@@ -403,15 +403,23 @@ export function ProviderSignIn({
     const { url, code } = parseSignInPrompt(output);
     const useRelay = url !== null && openLoopback !== undefined && hasLoopbackCallback(url);
     const label = labelOf(login.id);
+    const printed = (
+      <pre
+        className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-card px-4 py-3 font-mono text-code text-muted-foreground [overflow-wrap:anywhere]"
+        data-testid="provider-output"
+      >
+        {output}
+      </pre>
+    );
     return (
       <div className="flex min-w-0 flex-col gap-6" data-testid="provider-sign-in">
-        <RowGroup inset title={title} footer={useRelay ? "Approve the sign-in in your browser, then return to Pulse." : "Finish in your browser, then paste the code here if it asks."}>
+        <RowGroup title={title}>
           <Row
-            leading={login.id ? <ProviderLogo provider={login.id} className="size-5" /> : <KeyRoundIcon aria-hidden />}
+            leading={login.id ? <ProviderLogo provider={login.id} className="size-[22px]" /> : <KeyRoundIcon />}
             title={label}
             subtitle="Signing in…"
             trailing={
-              <Button variant="secondary" className="pressable h-11 rounded-lg px-4" onClick={() => void cancel()} data-testid="provider-cancel">
+              <Button size="sm" variant="secondary" onClick={() => void cancel()} data-testid="provider-cancel">
                 Cancel
               </Button>
             }
@@ -420,8 +428,9 @@ export function ProviderSignIn({
         {error ? <Notice tone="danger" onDismiss={() => setError(null)}>{error}</Notice> : null}
         {url ? (
           useRelay ? (
-            <Button variant="primary" className="pressable h-12 w-full rounded-lg" data-testid="provider-auth-link"
+            <Button variant="primary" size="lg" className="w-full" data-testid="provider-auth-link"
               onClick={() => setError(openLoopback(url) || null)}>
+              <ExternalLinkIcon data-icon="inline-start" />
               Open sign-in page
             </Button>
           ) : (
@@ -429,66 +438,57 @@ export function ProviderSignIn({
               href={url}
               target="_blank"
               rel="noopener noreferrer"
-              className={cn(buttonVariants({ variant: "primary" }), "pressable h-12 w-full rounded-lg")}
+              className={cn(buttonVariants({ variant: "primary", size: "lg" }), "w-full")}
               data-testid="provider-auth-link"
             >
+              <ExternalLinkIcon aria-hidden data-icon="inline-start" />
               Open sign-in page
             </a>
           )
         ) : null}
         {code ? (
-          <div className="flex min-w-0 flex-col items-center gap-1 rounded-lg bg-surface-1 px-4 py-4" data-testid="provider-device-code">
-            <p className="text-meta text-muted-foreground">Type this code on the sign-in page</p>
+          <div className="flex min-w-0 flex-col items-center gap-1 rounded-xl bg-card px-4 py-4" data-testid="provider-device-code">
+            <p className="text-note text-tertiary">Type this on the sign-in page</p>
             <p className="select-all break-all font-mono text-large-title font-semibold tracking-widest">{code}</p>
             <CopyButton text={code} label="Copy code" showLabel />
           </div>
         ) : null}
-        {!useRelay ? <form
-          className="flex min-w-0 flex-col gap-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void send();
-          }}
-        >
-          <label htmlFor="provider-paste" className="text-meta font-medium text-muted-foreground">
-            Paste a code, link or key
-          </label>
-          <div className="flex gap-2">
+        {!useRelay ? (
+          <form
+            className="flex min-w-0 items-center rounded-full border border-transparent bg-card pr-1.5 transition-colors focus-within:border-foreground/25"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void send();
+            }}
+          >
             <Input
               id="provider-paste"
               aria-label="Code, redirect link or API key"
-              placeholder="Paste here"
+              placeholder="Paste a code, link or key"
               type="password"
               autoComplete="off"
               autoCapitalize="none"
               spellCheck={false}
-              className="h-12 min-w-0 flex-1 rounded-lg border border-control bg-surface-1 px-4 text-body md:text-body"
+              className="flex-1 bg-transparent focus-visible:border-transparent"
               value={input}
               onChange={(event) => setInput(event.target.value)}
             />
-            <Button type="submit" variant="primary" className="pressable h-12 shrink-0 rounded-lg px-5" disabled={!input.trim()}>
-              Send
+            <Button type="submit" variant="primary" size="icon-sm" aria-label="Send" disabled={!input.trim()}>
+              <ArrowUpIcon aria-hidden />
             </Button>
-          </div>
-        </form> : null}
-        {output ? (
-          <pre
-            className="max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-code text-muted-foreground [overflow-wrap:anywhere]"
-            data-testid="provider-output"
-          >
-            {output}
-          </pre>
+          </form>
         ) : null}
+        {/* What omp's own sign-in prints. The button and the field above carry it, so it waits behind Details. */}
+        {output && (url || code) ? <NoticeDetails>{printed}</NoticeDetails> : output ? printed : null}
       </div>
     );
   }
 
   const failed = succeeded ? null : finished;
   const addRow = (
-    <RowGroup inset>
+    <RowGroup>
       <Row
-        leadingSize="tile"
-        leading={<RowTile size="md" tone="page"><PlusIcon aria-hidden className="size-4.5" /></RowTile>}
+        leading={<PlusIcon />}
         title="Add a provider"
         chevron
         disabled={starting !== null || available.length === 0}
@@ -514,14 +514,14 @@ export function ProviderSignIn({
         <div className="flex min-w-0 flex-col gap-2">
           <Notice
             tone="danger"
-            action={available.some((p) => p.id === failed.id) ? { label: "Try again", onClick: () => void begin(failed.id) } : undefined}
+            action={available.some((p) => p.id === failed.id) ? { label: "Retry", onClick: () => void begin(failed.id) } : undefined}
             onDismiss={() => setSharedLogin(null)}
             testId="provider-failed"
           >
             Couldn’t sign in to {labelOf(failed.id)}.
           </Notice>
           {failed.state.output.trim() ? (
-            <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-code text-muted-foreground [overflow-wrap:anywhere]">
+            <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-card px-4 py-3 font-mono text-code text-muted-foreground [overflow-wrap:anywhere]">
               {failed.state.output.trim()}
             </pre>
           ) : null}
@@ -529,31 +529,26 @@ export function ProviderSignIn({
       ) : null}
       {error ? <Notice tone="danger" onDismiss={() => setError(null)}>{error}</Notice> : null}
       {listed === null && !anySigned ? (
-        <RowGroup inset title={title}>
+        <RowGroup title={title}>
           <RowSkeleton leading />
           <RowSkeleton leading />
         </RowGroup>
       ) : (
         <>
           {listed?.error ? (
-            <Notice tone="danger" action={{ label: "Try again", onClick: () => { setListed(null); setAttempt((n) => n + 1); } }}>
+            <Notice tone="danger" action={{ label: "Retry", onClick: () => { setListed(null); setAttempt((n) => n + 1); } }}>
               {listed.error}
             </Notice>
           ) : null}
           {anySigned ? (
-            <RowGroup inset title={title ?? "Signed in"}>
+            <RowGroup title={title} aria-label="Signed in">
               {signed.map((p) => (
                 <Row
                   key={p.id}
                   testId="provider-signed-in-row"
-                  leadingSize="tile"
-                  leading={<RowTile size="md" tone="page"><ProviderLogo provider={p.id} className="size-5" /></RowTile>}
-                  title={<span className="font-medium">{p.label}</span>}
-                  trailing={
-                    <span className="flex size-6 items-center justify-center rounded-full bg-success-tint text-success">
-                      <CheckIcon aria-label="Signed in" className="size-3.5" />
-                    </span>
-                  }
+                  leading={<ProviderLogo provider={p.id} className="size-[22px]" />}
+                  title={p.label}
+                  trailing={<CheckIcon aria-label="Signed in" className="size-5 text-success" strokeWidth={2.25} />}
                 />
               ))}
             </RowGroup>
@@ -563,7 +558,7 @@ export function ProviderSignIn({
               title="No providers yet"
               description={
                 canManage ? (
-                  "Sign in to a provider to use its models."
+                  undefined
                 ) : (
                   <>
                     Only an admin device can add providers. <BecomeAdmin />
@@ -575,15 +570,14 @@ export function ProviderSignIn({
             />
           ) : null}
           {paused.length > 0 ? (
-            <RowGroup inset title="Paused providers">
+            <RowGroup title="Paused">
               {paused.map((p) => (
                 <Row
                   key={p.id}
                   testId="provider-paused-row"
-                  leading={<ProviderLogo provider={p.id} className="size-5" />}
+                  leading={<ProviderLogo provider={p.id} className="size-[22px]" />}
                   title={p.label}
                   subtitle={<>In omp settings, add <code>{p.id}</code> to <code>auth.unpausedProviders</code>.</>}
-                  trailing={<span className="text-warning">Paused</span>}
                 />
               ))}
             </RowGroup>
@@ -591,7 +585,7 @@ export function ProviderSignIn({
           {canManage ? (
             anySigned ? addRow : null
           ) : anySigned ? (
-            <p className="px-1 text-meta text-muted-foreground" data-testid="provider-read-only">
+            <p className="px-4 text-note text-tertiary" data-testid="provider-read-only">
               Only an admin device can add providers. <BecomeAdmin />
             </p>
           ) : null}
@@ -640,15 +634,12 @@ function AddProviderSheet({
     <Row
       key={id}
       testId={`provider-${id}`}
-      leadingSize="tile"
-      leading={<RowTile size="md"><ProviderLogo provider={id} className="size-5" /></RowTile>}
+      leading={<ProviderLogo provider={id} className="size-[22px]" />}
       title={label}
       subtitle={detail}
       trailing={
         signedIds.has(id) ? (
-          <span className="flex size-6 items-center justify-center rounded-full bg-success-tint text-success">
-            <CheckIcon aria-label="Signed in" className="size-3.5" />
-          </span>
+          <CheckIcon aria-label="Signed in" className="size-5 text-success" strokeWidth={2.25} />
         ) : undefined
       }
       onClick={() => onPick(id)}
@@ -662,14 +653,14 @@ function AddProviderSheet({
       testId="provider-add-sheet"
       subHeader={
         <div className="px-4 pb-3">
-          <SheetSearch value={query} onChange={setQuery} placeholder="Search providers" testId="provider-search" />
+          <SheetSearch value={query} onChange={setQuery} placeholder="Search" testId="provider-search" />
         </div>
       }
     >
-      <div className="space-y-4">
-        {featured.length > 0 ? <RowGroup inset="sheet" title="Popular">{featured.map((f) => row(f.id, f.label, f.detail))}</RowGroup> : null}
+      <div className="space-y-6">
+        {featured.length > 0 ? <RowGroup title="Popular">{featured.map((f) => row(f.id, f.label, f.detail))}</RowGroup> : null}
         {others.length > 0 ? (
-          <RowGroup inset="sheet" title={featured.length > 0 ? "More providers" : undefined}>{others.map((p) => row(p.id, p.label))}</RowGroup>
+          <RowGroup title={featured.length > 0 ? "More" : undefined}>{others.map((p) => row(p.id, p.label))}</RowGroup>
         ) : null}
         {featured.length === 0 && others.length === 0 ? (
           <Notice tone="info" icon={SearchIcon} action={{ label: "Clear search", onClick: () => setQuery("") }}>

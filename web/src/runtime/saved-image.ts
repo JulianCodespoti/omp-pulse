@@ -200,7 +200,7 @@ function saveFailureMessage(status: number, code: string | null, host: string): 
     case "origin_not_allowed":
       return `${host} isn't approved for saving. Add it to this computer's saved-image allow-list, then try again.`;
     case "not_embedded":
-      return "This conversation doesn't contain that image address, so it can't be saved.";
+      return "That image isn’t in this chat, so it can’t be saved.";
     case "invalid_url":
       return "Only plain https image links can be saved.";
     case "import_busy":
@@ -216,7 +216,7 @@ function saveFailureMessage(status: number, code: string | null, host: string): 
     case "fetch_failed":
       return `The computer couldn't download the image from ${host}. Try again.`;
     case "no_session":
-      return "The computer no longer has this conversation.";
+      return "The computer no longer has this chat.";
     default:
   }
   switch (status) {
@@ -225,7 +225,7 @@ function saveFailureMessage(status: number, code: string | null, host: string): 
     case 403:
       return "This device has read-only access, so it can't save images.";
     case 404:
-      return "The computer no longer has this conversation.";
+      return "The computer no longer has this chat.";
     case 413:
       return "That image is too large to save.";
     case 502:

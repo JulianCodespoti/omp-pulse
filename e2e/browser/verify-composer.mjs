@@ -208,7 +208,7 @@ try {
   });
   check(
     "the microphone stays visible and says why it cannot be used",
-    mic !== null && mic.disabled === false && /voice input help/i.test(mic.label || "") && /not supported|secure context|unavailable|microphone/i.test(mic.title || ""),
+    mic !== null && mic.disabled === false && /voice input help/i.test(mic.label || "") && /can’t record|https|isn’t available/i.test(mic.title || ""),
     JSON.stringify(mic),
   );
 

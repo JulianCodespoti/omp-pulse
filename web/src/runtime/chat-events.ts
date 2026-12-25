@@ -194,7 +194,7 @@ export class ChatEvents {
           }
           await this.openSession(destination);
         })().catch((error: unknown) => {
-          const what = copied ? "Your message continued in a copy of this chat" : "The approved plan started in a new conversation";
+          const what = copied ? "Your message continued in a copy of this chat" : "The approved plan started in a new chat";
           showToast(`${what}, but this draft could not be saved: ${String(error)}`, "error");
         });
         return;

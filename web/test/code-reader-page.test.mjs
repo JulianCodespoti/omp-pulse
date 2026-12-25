@@ -153,12 +153,12 @@ test('change navigation crosses files, wraps, and quotes only the selected recor
   });
   const nav = () => f.q('[data-testid="change-nav"]').textContent;
   const step = direction => f.act(async () => f.q(`button[aria-label="${direction} change"]`).click());
-  assert.match(nav(), /src\/asset.txtChange 1 of 3/);
+  assert.match(nav(), /src\/asset.txt1 of 3/);
   await step('Previous');
-  assert.match(nav(), /test\/asset.txtChange 3 of 3/);
+  assert.match(nav(), /test\/asset.txt3 of 3/);
   await step('Next');
   await step('Next');
-  assert.match(nav(), /src\/asset.txtChange 2 of 3/);
+  assert.match(nav(), /src\/asset.txt2 of 3/);
   assert.equal(f.qa('[aria-current="step"]').length, 1);
   const quote = () => f.act(async () => f.q('[aria-current="step"] button').click());
   await quote();

@@ -33,13 +33,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A permission request says which call it is for, and a plan review opens the full plan.
 - Compaction offers Smolscan and Spotlight where omp does.
 - 34 more omp settings, and newer choices for existing ones.
-- **Settings → Diagnostics → Record how Pulse behaves** (off by default) saves timings, errors, taps and screen movement on your computer, so an agent there can find what went wrong instead of asking you to remember it. It never holds your messages or replies, nothing is sent anywhere else, it stops at 200 MB, and you can delete it there. It replaces the 30-second recording in Performance.
+- **Settings → Diagnostics → Record problems** (off by default) saves timings, errors, taps and screen movement on your computer, so an agent there can find what went wrong instead of asking you to remember it. It never holds your messages or replies, nothing is sent anywhere else, it stops at 200 MB, and you can delete it there. It replaces the 30-second recording in Performance.
 - The chat list says what each chat has to tell, in one line under its title: the question it waits with, what its agent is doing (with "4 of 7" when it works through a list of tasks), or the first sentence of a reply you have not opened. Chats with nothing new stay one line high. Turn it off under **Settings → Appearance → Status line**, and nothing that was said shows in the list.
 - Another screen of yours, such as a dashboard on a tablet, can open a chat on your Android phone: `POST /api/phone/show`. It comes to the front by itself once you allow Pulse to **appear on top** in Android's settings, and is one tap away until then.
 - A chat open on your computer says so when its omp still runs an older Pulse extension: **Activity** in the chat menu asks you to restart it. Fixes in the extension did not reach that chat until then, and nothing told you.
 
 ### Changed
 
+- Every screen now follows one design, after the ChatGPT app. Settings, sheets and menus are rounded groups with an icon on every row, usage shows each provider with its logo, buttons and answers are pills, and the **+** menu starts with Camera, Photos and Files. Labels replaced most explanations; a sentence stays only where something cannot be undone, failed, or is shared.
 - Director's screens are quieter: icons instead of worded buttons, one line per step, and plain lists instead of boxes. Its replies are shorter too, and no longer explain what you can see.
 - Swipe sideways in an open picture for the next one of that reply, also those behind "+3". The viewer says where you are ("2 of 8"). The pictures an agent looked at are nearly twice as high in the chat, and a wide one shows whole.
 - The button beside the microphone is **Send** or **Stop**. While a reply runs and the message box is empty, it stops the reply. Once you type, it sends, and **Stop** moves above the box. After a message goes out it rests for a moment, so tapping twice does not stop the reply.
@@ -147,7 +148,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A chat stays usable after `/move`, `/cd` or `/wt`. The phone goes with it to its new folder, and so does a message sent before that. It used to start an empty chat in the old place.
 - Leaving the app while a chat is being forked no longer sends your next messages into the fork.
 - **Open on computer**, Stop, settings and answers find the agent of a chat that went on in a copy, also when that copy is open in a terminal. A message sent from the original goes there instead of failing.
-- A message that was delivered no longer stays on **Check status** because omp put it in a copy or because it waited long for a free agent.
+- A message that was delivered no longer stays on **Check** because omp put it in a copy or because it waited long for a free agent.
 - A chat whose file is gone says so when you send to it.
 - Opening the settings of a chat that is open in another omp no longer leaves an empty copy behind.
 - Opening a chat on the computer while the phone starts an agent for it no longer leaves two agents on one chat. The phone's agent steps back before it opens the file, and before every message.

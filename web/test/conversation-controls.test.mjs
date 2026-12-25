@@ -73,7 +73,7 @@ test('spending caps accept decimal USD, a blank, and Warn equal to Stop', () => 
     assert.equal(JSON.stringify(parse('', '1.20')), '{"ok":true,"caps":{"warnCost":null,"maxCost":1.2}}');
     assert.equal(parse('0.01', '0.01').ok, true);
     for (const invalid of ['0', '-1', '1e2', '$2', 'NaN', 'Infinity', '1,000', '0xFF']) assert.equal(parse(invalid, '100').ok, false, invalid);
-    assert.match(parse('3', '2').error, /no higher/);
+    assert.match(parse('3', '2').error, /can’t be higher/);
   } finally { dom.close(); }
 });
 
@@ -97,7 +97,7 @@ test('advisor and prewalk switches show acknowledged owner state and pick target
   await act(async () => w.document.querySelector('[data-testid="model-item"][data-model="p/tiny"]').click());
   await act(async () => switchFor('session-prewalk').click());
   assert.equal(checked('session-prewalk'), true);
-  assert.match(w.document.body.textContent, /Armed.*p\/tiny/);
+  assert.match(w.document.body.textContent, /PrewalkTo p\/tiny/);
   await act(async () => switchFor('session-prewalk').click());
   assert.equal(checked('session-prewalk'), false);
   assert.deepEqual(Array.from(texts), ['/advisor on', '/advisor off', '/prewalk p/tiny', '/prewalk off']);
@@ -146,7 +146,7 @@ test('Snapcompact remains blocked on a text-only model, and an old desktop only 
   await act(async () => { unmount(); unmount = mountCompact({ styles: false, shake: false, desktop: true, imageInput: null, enabled: null, busy: false }, () => { }); });
   await act(async () => w.document.querySelector('[data-testid="compact-style"]').click());
   assert.deepEqual(Array.from(w.document.querySelectorAll('[data-testid^="compact-style-"]'), (el) => el.getAttribute('data-value')), ['auto']);
-  assert.match(w.document.body.textContent, /only supports Auto/);
+  assert.match(w.document.body.textContent, /Update the desktop extension to choose a style/);
 });
 
 test('an outdated desktop extension hides the controls behind one note and offers no Retry', async t => {

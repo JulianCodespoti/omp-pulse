@@ -152,7 +152,7 @@ export function useResultComments({ session, allowed, references, getOwner, read
     const problem = await markPicture(owner, picture, source, [...together, comment]);
     if (problem) return problem;
     originals.set(picture, source);
-    const left = mounted.current ? put(commentReference({ ...comment, picture })) : "The conversation changed. Open it again and try again.";
+    const left = mounted.current ? put(commentReference({ ...comment, picture })) : "The chat changed. Open it again and try again.";
     // A mark nothing in the message speaks of would only puzzle the agent.
     if (left) await markPicture(owner, picture, source, before ? [...together, before] : together);
     return left;

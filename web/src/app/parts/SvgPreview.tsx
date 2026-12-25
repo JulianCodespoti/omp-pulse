@@ -66,7 +66,7 @@ export function SvgPreview({
   return (
     <div
       data-testid={testId}
-      className={cn("not-prose relative overflow-hidden rounded-lg border border-hairline bg-white", !current && "min-h-24")}
+      className={cn("not-prose relative overflow-hidden rounded-lg bg-white", !current && "min-h-24")}
     >
       {current ? (
         <img

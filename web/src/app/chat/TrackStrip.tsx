@@ -1,6 +1,9 @@
 import { CircleAlertIcon } from "lucide-react";
 import type { JSX, ReactNode } from "react";
 
+import { buttonVariants } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+
 export interface TrackStripProps {
   sessionPath: string | null;
   /** A question waits for an answer. */
@@ -28,7 +31,8 @@ export function TrackStrip({ sessionPath, question, compact }: TrackStripProps):
         >
           <CircleAlertIcon className="size-4 shrink-0 text-warning" aria-hidden />
           <span className="line-clamp-2 min-w-0 flex-1 [overflow-wrap:anywhere]">{question.prompt || "Question waiting"}</span>
-          <span className="text-meta font-medium text-primary-text">Answer</span>
+          {/* A pill to look at; the whole row is the button. */}
+          <span className={cn(buttonVariants({ size: "sm" }), "-my-1")}>Answer</span>
         </button>
       ) : null}
       {compact}

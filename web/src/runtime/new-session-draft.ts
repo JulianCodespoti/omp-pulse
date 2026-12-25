@@ -41,7 +41,7 @@ interface Snapshot { value: NewSessionDraftValue; error: string | null }
 const owners = new Map<string, NewSessionDraft>();
 let lastKnownNamespace: string | null = null;
 const empty = (): NewSessionDraftValue => ({ revision: makeCommandId(), text: "", project: null, choice: null, createdSessionPath: null, transferredSessionPath: null });
-const failure = "Couldn’t preserve this new-session draft on this device. Keep this window open and retry when storage is available.";
+const failure = "Draft not saved. Copy it before closing Pulse, or free up space and try again.";
 
 export class NewSessionDraft {
   private snapshot: Snapshot;

@@ -1,14 +1,14 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { DownloadIcon, FileIcon, PencilIcon, SaveIcon, Share2Icon, XIcon } from "lucide-react";
+import { DownloadIcon, FileIcon, GlobeIcon, LoaderCircleIcon, PencilIcon, Share2Icon } from "lucide-react";
 
 import { FileSubject } from "@/app/comments/comment-host";
 import { PassageComments } from "@/app/comments/PassageComments";
 import { showToast } from "@/app/Notices";
 import { CopyButton } from "@/app/parts/CopyButton";
 import { PROSE } from "@/app/parts/prose";
+import { IconAction } from "@/app/ui/IconAction";
 import { Notice } from "@/app/ui/Notice";
 import { EmptyState } from "@/app/ui/EmptyState";
-import { Spinner } from "@/components/ui/spinner";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { readPairingToken } from "@/platform/browser-storage";
@@ -30,6 +30,7 @@ import { SvgPreview } from "@/app/parts/SvgPreview";
 import { Segmented } from "@/app/ui/Segmented";
 import { MessageResponse } from "@/components/ai-elements/message";
 
+import { fileIcon } from "./file-icon";
 import { formatBytes } from "./format";
 import { RichFileView } from "./viewers/RichFileView";
 import { parseCsv } from "./viewers/sheet-data";
@@ -59,7 +60,7 @@ function FileCode({ content, language }: { content: string; language: BundledLan
     <pre
       data-testid="file-content"
       style={{ "--gutter": `${String(count).length + 2}ch` } as CSSProperties}
-      className="-mx-4 whitespace-pre-wrap break-words bg-surface-2 px-4 py-3 font-mono text-code text-foreground [counter-reset:line] [overflow-wrap:anywhere]"
+      className="whitespace-pre-wrap break-words rounded-xl bg-card px-4 py-3 font-mono text-code text-foreground [counter-reset:line] [overflow-wrap:anywhere]"
     >
       <code>
         {Array.from({ length: count }, (_, index) => (
@@ -341,7 +342,7 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
     if (!open || !resolvedSession || !filePath || savePending.current) return;
     // binary/truncated must stay read-only — viewer already badges them
     if (!isEditable) {
-      setSaveError("This file can’t be edited (binary or truncated).");
+      setSaveError("This file can’t be edited");
       return;
     }
     const submitted = draftRef.current;
@@ -441,28 +442,29 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
     && filePath.split("/").every(part => part && !part.startsWith(".") && !/[\\:\0]/.test(part));
   const type = ext ? (languageName(ext) ?? ext.toUpperCase()) : "";
   const description = data
-    ? [formatBytes(data.size), readOnly ? "Read-only session file" : "", drawn || !data.binary ? type : "Binary", data.readOnly && !readOnly ? "Read-only" : ""].filter(Boolean).join(" · ")
+    ? [formatBytes(data.size), readOnly ? "Read-only" : "", drawn || !data.binary ? type : "Binary", data.readOnly && !readOnly ? "Read-only" : ""].filter(Boolean).join(" · ")
     : undefined;
   // The header's Download, offered again where the reader is looking: under a
   // truncated preview and in place of a binary file's body.
+  const DownloadActionIcon = saveMode === "share" ? Share2Icon : DownloadIcon;
   const downloadAction = filePath && resolvedSession && saveMode
     ? { label: saveMode === "share" ? "Share" : "Download", onClick: () => void handleDownload() }
     : undefined;
+  const KindIcon = fileIcon(fileName);
 
   const canEdit = Boolean(isEditable && data?.content !== undefined);
 
   let body: React.ReactNode;
   if (loading) body = <SheetLoading label="Loading…" />;
   else if (error) body = <Notice tone="danger" action={errorRecoveryAction(error) ?? { label: "Retry", onClick: () => void load() }}>{humanizeDaemonError(error)}</Notice>;
-  else if (!data) body = <EmptyState icon={<FileIcon />} title="No file selected." />;
+  else if (!data) body = <EmptyState icon={<FileIcon />} title="No file selected" />;
   else if (drawn && resolvedSession)
     body = <RichFileView session={resolvedSession} path={filePath} name={fileName} kind={kind} elsewhere={downloadAction} />;
   else if (data.binary)
     body = (
       <EmptyState
-        icon={<FileIcon />}
-        title="Binary file, not shown."
-        description={downloadAction ? (saveMode === "share" ? "Share it to open it in another app." : "Download it to open it in another app.") : undefined}
+        icon={<KindIcon />}
+        title="Binary file"
         action={downloadAction}
       />
     );
@@ -512,7 +514,7 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
           wrap="soft"
           enterKeyHint="enter"
           data-testid="file-editor"
-          className="field-sizing-fixed h-[min(45dvh,24rem)] min-h-0 w-full resize-none overflow-y-auto rounded-md border border-control bg-background font-mono text-code md:text-code tabular-nums shadow-none"
+          className="field-sizing-fixed h-[min(45dvh,24rem)] min-h-0 w-full resize-none overflow-y-auto font-mono text-code md:text-code tabular-nums"
           placeholder="Edit file…"
           aria-label="File editor"
         />
@@ -530,13 +532,14 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
     body = (
       <div className="space-y-3">
         {saved || saveError ? (
-          <p role={saveError ? "alert" : "status"} className={saveError ? "text-meta text-danger" : "text-meta text-success"}>
+          <p role={saveError ? "alert" : "status"} className={saveError ? "text-note text-danger" : "text-note text-tertiary"}>
             {saveError ? humanizeDaemonError(saveError) : "Saved"}
           </p>
         ) : null}
         {canPreview && resolvedSession ? (
-          <Button variant="secondary" className="min-h-12 w-full" data-testid="file-preview-page"
+          <Button variant="secondary" className="w-full" data-testid="file-preview-page"
             onClick={() => setPreview({ session: resolvedSession, target: { kind: "file", path: filePath, label: fileName } })}>
+            <GlobeIcon aria-hidden />
             Preview page
           </Button>
         ) : null}
@@ -549,26 +552,15 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
           // so nothing is cut off at the right edge of a phone.
           : <FileCode content={data.content ?? ""} language={EXTENSION_GRAMMAR.get(ext) ?? null} />}
         {data.truncated ? (
-          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 text-meta text-muted-foreground">
-            <span>Showing the first 1 MB</span>
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 text-note text-tertiary">
+            <span>The first 1 MB</span>
             {downloadAction ? (
-              <Button variant="secondary" className="min-h-11" onClick={downloadAction.onClick} disabled={downloading}>
+              <Button variant="secondary" size="sm" onClick={downloadAction.onClick} disabled={downloading}>
+                <DownloadActionIcon aria-hidden />
                 {downloadAction.label}
               </Button>
             ) : null}
           </div>
-        ) : null}
-        {canEdit ? (
-          <Button
-            variant="secondary"
-            className="w-full tabular-nums"
-            onClick={handleStartEdit}
-            aria-label="Edit file"
-            data-testid="file-edit"
-          >
-            <PencilIcon className="size-4" />
-            Edit
-          </Button>
         ) : null}
       </div>
     );
@@ -576,20 +568,18 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
   // Keep actions outside the scrolling body so long files cannot push them
   // off-screen. Match the editor body guards; never keep edit actions in a stale view.
   const editorFooter = open && !loading && !error && data && !data.binary && editing ? (
-    <div className="flex gap-2">
-      <Button variant="secondary" className="flex-1 tabular-nums" onClick={handleCancel} disabled={saving} aria-label="Cancel edit" title="Discard changes">
-        <XIcon className="size-4" />
+    <div className="flex gap-3">
+      <Button variant="secondary" className="flex-1" onClick={handleCancel} disabled={saving} aria-label="Cancel edit" title="Discard changes">
         Cancel
       </Button>
       <Button
         variant="primary"
-        className="flex-1 tabular-nums"
+        className="flex-1"
         onClick={() => void handleSave()}
         disabled={saving}
         aria-label={saving ? "Saving file" : "Save file"}
         data-testid="file-save" title="Save file (⌘/Ctrl+Enter)"
       >
-        <SaveIcon className="size-4" />
         {saving ? "Saving…" : "Save"}
       </Button>
     </div>
@@ -601,33 +591,25 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
   // Draft copy never changes save state.
   const headerActions =
     open && !loading && data ? (
-      <span className="flex items-center gap-1">
+      <span className="flex items-center gap-3">
+        {canEdit && !editing ? <IconAction Icon={PencilIcon} label="Edit file" data-testid="file-edit" onClick={handleStartEdit} /> : null}
         {!data.binary && !drawn ? (
           <CopyButton
             key={JSON.stringify([resolvedSession, filePath, editing])}
             text={editing ? draft : data.content}
             label={editing ? "Copy draft" : data.truncated ? "Copy file preview" : "Copy file content"}
-            className="text-muted-foreground [&_svg]:size-5"
           />
         ) : null}
         {!editing && filePath && resolvedSession && saveMode ? (
-          <Button
-            variant="ghost"
-            size="icon"
-            className="relative text-muted-foreground"
-            onClick={handleDownload}
-            disabled={downloading}
-            aria-label={saveMode === "share"
-              ? downloading ? "Sharing file" : "Share file"
-              : downloading ? "Downloading file" : "Download file"}
+          // One button throughout, so that focus stays on it.
+          <IconAction
+            Icon={downloading ? LoaderCircleIcon : DownloadActionIcon}
+            label={saveMode === "share" ? (downloading ? "Sharing file" : "Share file") : downloading ? "Downloading file" : "Download file"}
             aria-busy={downloading}
-          >
-            {downloading
-              ? <Spinner size={20} label={null} />
-              : saveMode === "share"
-                ? <Share2Icon aria-hidden className="size-5" />
-                : <DownloadIcon aria-hidden className="size-5" />}
-          </Button>
+            disabled={downloading}
+            className={downloading ? "motion-safe:[&_svg]:animate-spin" : undefined}
+            onClick={handleDownload}
+          />
         ) : null}
       </span>
     ) : undefined;
@@ -642,7 +624,7 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
       }
       onOpenChange(value);
     }} title={fileName || "File"} description={description} headerActions={headerActions} footer={editorFooter}>
-      {storageError ? <Notice tone="warning">{storageError}</Notice> : null}
+      {storageError ? <Notice tone="warning" className="mb-3">{storageError}</Notice> : null}
       <FileSubject value={subject}>{body}</FileSubject>
       {open && preview && preview.session === resolvedSession && preview.target.path === filePath ? (
         <LazyMount open onClose={() => setPreview(null)}>

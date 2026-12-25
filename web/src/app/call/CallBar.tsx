@@ -19,7 +19,7 @@ export function CallBar({ call }: { call: CallSnapshot }): JSX.Element {
         <CallOrb call={call} />
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline gap-2">
-            <span role="status" data-testid="call-status" className="truncate text-ui font-medium">{callLabel(call)}</span>
+            <span role="status" data-testid="call-status" className="truncate text-ui">{callLabel(call)}</span>
             {startedAt ? <CallTimer startedAt={startedAt} /> : null}
           </div>
         </div>

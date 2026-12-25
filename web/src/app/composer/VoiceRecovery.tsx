@@ -1,7 +1,6 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { showToast } from "../Notices";
 import { Notice } from "../ui/Notice";
-import { CopyButton } from "../parts/CopyButton";
 import { readDraft, removeDraft, seedDraft } from "./use-draft";
 
 // A late transcript must not become arguments to a newly typed command.
@@ -43,11 +42,8 @@ export function VoiceRecovery({ path, namespace, onInsert, reason, onDismiss }: 
   };
   return (
     <Notice testId="voice-recovery" title={reason ?? "Unsent text"} className="mb-2" tone="warning" onDismiss={dismiss}
-      action={{ label: "Insert into draft", onClick: () => { onInsert(text); dismiss(); } }}>
-      <div className="flex items-start">
-        <p className="max-h-28 min-w-0 flex-1 select-text overflow-y-auto whitespace-pre-wrap">{text}</p>
-        <CopyButton text={text} label="Copy unsent text" className="size-11" />
-      </div>
+      action={{ label: "Insert", onClick: () => { onInsert(text); dismiss(); } }}>
+      <p className="max-h-28 min-w-0 select-text overflow-y-auto whitespace-pre-wrap">{text}</p>
     </Notice>
   );
 }

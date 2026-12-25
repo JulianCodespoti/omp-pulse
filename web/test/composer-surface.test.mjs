@@ -38,10 +38,10 @@ test('tiles carry no filename caption; the name stays in alt text and the remove
   assert.match(html, /aria-label="Remove screenshot.png"/);
 });
 
-test('56px tiles keep a 44px remove target inside the tile corner with a 24px badge', () => {
+test('a tap in the middle of an 80px tile marks it up; the remove target keeps to its corner', () => {
   const html = render([image('image.png')]);
-  assert.ok(html.includes('size-14 rounded-md'));
-  assert.ok(/data-testid="attachment-remove"/.test(html) && html.includes('absolute right-0 top-0 flex size-11'));
+  assert.ok(html.includes('size-20 rounded-md'));
+  assert.ok(/data-testid="attachment-remove"/.test(html) && html.includes('absolute right-0 top-0 flex size-9'));
   assert.ok(html.includes('size-6 place-items-center rounded-full'));
 });
 

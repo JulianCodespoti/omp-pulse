@@ -327,11 +327,11 @@ function ImageResource({ src, alt, mimeType, width, thumbnail = false, id, place
       data-testid="image-save"
       disabled={save.phase === "saving"}
       aria-busy={save.phase === "saving"}
-      aria-label={save.phase === "saving" ? undefined : `Save image from ${remote.host} to conversation`}
+      aria-label={save.phase === "saving" ? undefined : `Save image from ${remote.host} to chat`}
       onClick={saveImage}
-      className="relative font-medium text-primary-text outline-none after:absolute after:-inset-x-2 after:-inset-y-3 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+      className="relative font-medium text-primary-text outline-none after:absolute after:-inset-x-2 after:-inset-y-3.5 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
     >
-      {save.phase === "saving" ? "Saving…" : save.phase === "error" ? "Try saving again" : "Save image to conversation"}
+      {save.phase === "saving" ? "Saving…" : save.phase === "error" ? "Try saving again" : "Save image to chat"}
     </button>
   ) : null;
   const saveError = save.phase === "error" ? (
@@ -347,7 +347,7 @@ function ImageResource({ src, alt, mimeType, width, thumbnail = false, id, place
     return <ImageTile state="blocked" icon={<ImageOffIcon aria-hidden className="size-5" />}>{BLOCKED_TEXT[source.reason]}</ImageTile>;
   }
   if ((source.kind === "computer" || source.kind === "sandbox") && !session) {
-    return <ImageTile state="absent" icon={<ImageOffIcon aria-hidden className="size-5" />}>This image can only be shown inside its conversation</ImageTile>;
+    return <ImageTile state="absent" icon={<ImageOffIcon aria-hidden className="size-5" />}>This image can only be shown inside its chat</ImageTile>;
   }
   if (failure === "missing") {
     return <ImageTile state="missing" icon={<ImageOffIcon aria-hidden className="size-5" />} role="status" onRetry={onRetry}>
@@ -435,11 +435,11 @@ function ImageResource({ src, alt, mimeType, width, thumbnail = false, id, place
           className="not-prose -mt-1 mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-meta text-muted-foreground"
         >
           <span data-testid="image-host">
-            {blobUrl ? "Saved to conversation · " : ""}From {remote.host}
+            {blobUrl ? "Saved to chat · " : ""}From {remote.host}
             {!blobUrl && !remote.saveKey ? (remote.url.startsWith("http:") ? " · not secure, can't be saved" : " · can't be saved from this link") : ""}
           </span>
           {saveControl}
-          {save.phase === "saving" ? <span role="status" className="sr-only">Saving image to conversation</span> : null}
+          {save.phase === "saving" ? <span role="status" className="sr-only">Saving image to chat</span> : null}
           {saveError}
         </div>
       ) : null}
@@ -482,7 +482,7 @@ function ImageTile({ icon, children, role, onRetry, anchorRef, box, state, actio
         <button
           type="button"
           onClick={onRetry}
-          className="relative font-medium text-primary-text outline-none after:absolute after:-inset-x-3 after:-inset-y-3 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring"
+          className="relative font-medium text-primary-text outline-none after:absolute after:-inset-x-3 after:-inset-y-3.5 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring"
         >
           Retry
         </button>

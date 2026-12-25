@@ -26,7 +26,7 @@ test("nothing is declared missing while the debounce or either search is in flig
   assert.equal(state({ messagesPending: true }).titlesPending, false, "titles answered; messages show their own progress");
 });
 
-test("No sessions match appears once, only when both searches came back empty", () => {
+test("No results appears once, only when both searches came back empty", () => {
   assert.equal(state().empty, true);
   assert.equal(state({ titleCount: 1 }).empty, false);
   assert.equal(state({ messageCount: 1 }).empty, false);

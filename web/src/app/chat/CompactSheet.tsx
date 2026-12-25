@@ -1,3 +1,4 @@
+import { MessageSquareIcon, MessagesSquareIcon, ScissorsIcon, SparklesIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -7,20 +8,20 @@ import { readPairingToken } from "@/platform/browser-storage";
 import { DaemonApi, type CompactionControls } from "@/runtime/rpc-client";
 import { Notice } from "../ui/Notice";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
-import { FieldRow, Row, RowGroup, SwitchRow } from "../ui/Row";
+import { Row, RowGroup, SwitchRow } from "../ui/Row";
 import { ChoiceRow } from "../ui/SelectRow";
 import { BottomSheet, SheetError, SheetLoading } from "../ui/Sheet";
 import { CompactionDefaults } from "./OmpSessionDefaults";
 
 const STYLES: readonly { style: CompactStyle; label: string; description: string }[] = [
-  { style: "auto", label: "Auto", description: "Let omp choose a compatible style from its configured order." },
-  { style: "remote", label: "Remote", description: "Use the model provider’s compaction, with Soft as a fallback." },
-  { style: "snapcompact", label: "Snapcompact", description: "Archive older context as images without a model call. Requires an image-capable model." },
-  { style: "handoff", label: "Handoff", description: "Prepare a handoff summary and continue in this conversation." },
-  { style: "soft", label: "Soft", description: "Summarise in place without using provider compaction." },
-  { style: "smolscan", label: "Smolscan", description: "A small model marks the key turns and writes a digest." },
-  { style: "spotlight", label: "Spotlight", description: "Rank context against your focus and trim the rest." },
-  { style: "shake", label: "Shake", description: "Remove heavy content from context without a model call." },
+  { style: "auto", label: "Auto", description: "omp chooses" },
+  { style: "remote", label: "Remote", description: "The provider’s own, or Soft" },
+  { style: "snapcompact", label: "Snapcompact", description: "Older context as images, no model call" },
+  { style: "handoff", label: "Handoff", description: "A handoff summary, same chat" },
+  { style: "soft", label: "Soft", description: "A summary in place" },
+  { style: "smolscan", label: "Smolscan", description: "A small model picks the key turns" },
+  { style: "spotlight", label: "Spotlight", description: "Ranked against your focus" },
+  { style: "shake", label: "Shake", description: "Heavy content removed, no model call" },
 ];
 const SHAKE_OPTIONS = [{ value: "elide", label: "Elide" }, { value: "images", label: "Images" }, { value: "thinking", label: "Thinking" }];
 
@@ -54,89 +55,85 @@ export function CompactPanel({ controls, disabled, draft, optionalStyles = [], o
       value: option.style,
       label: option.label,
       subtitle: option.style === "snapcompact" && controls.imageInput === false
-        ? "Needs image-capable model"
+        ? "Needs a model that reads images"
         : option.description,
       disabled: !available(option.style) || (option.style === "snapcompact" && controls.imageInput === false && option.style !== style),
     }));
 
   return (
-    <div className="space-y-4">
-      <RowGroup inset="sheet" title="Manual compaction">
-        <ChoiceRow
-          testId="compact-style"
-          optionTestIdPrefix="compact-style"
-          title="Style"
-          value={style}
-          options={styleOptions}
-          disabled={disabled}
-          onChange={(next) => {
-            setStyle(next);
-            setWarning(undefined);
-          }}
-        />
-        {controls.desktop && !controls.styles ? (
-          <p className="px-4 py-2.5 text-meta text-muted-foreground">
-            This desktop link only supports Auto. Update the desktop extension to choose a style.
-          </p>
-        ) : null}
-        {warning ? <div className="px-4 py-2.5"><Notice tone="warning">{warning}</Notice></div> : null}
-        {acceptsFocus ? (
-          <FieldRow label="Focus (optional)">
-            <Textarea
-              rows={2}
-              maxLength={980}
-              data-testid="compact-focus"
-              placeholder="What should the summary preserve?"
-              value={focus}
-              disabled={disabled}
-              className="resize-none rounded-md border-transparent bg-surface-3/65 px-3 py-2 text-body"
-              onChange={(event) => setFocus(event.currentTarget.value)}
-            />
-          </FieldRow>
-        ) : null}
-        {style === "shake" ? (
+    <div className="space-y-6">
+      <div className="space-y-3">
+        <RowGroup footer={controls.desktop && !controls.styles ? "Update the desktop extension to choose a style." : undefined}>
           <ChoiceRow
-            testId="compact-shake"
-            optionTestIdPrefix="compact-shake"
-            title="Content to remove"
-            value={shake}
-            options={SHAKE_OPTIONS}
+            testId="compact-style"
+            optionTestIdPrefix="compact-style"
+            leading={<SparklesIcon />}
+            title="Style"
+            value={style}
+            options={styleOptions}
             disabled={disabled}
-            onChange={(kind) => { if (kind === "elide" || kind === "images" || kind === "thinking") setShake(kind); }}
+            onChange={(next) => {
+              setStyle(next);
+              setWarning(undefined);
+            }}
+          />
+          {style === "shake" ? (
+            <ChoiceRow
+              testId="compact-shake"
+              optionTestIdPrefix="compact-shake"
+              leading={<ScissorsIcon />}
+              title="Remove"
+              value={shake}
+              options={SHAKE_OPTIONS}
+              disabled={disabled}
+              onChange={(kind) => { if (kind === "elide" || kind === "images" || kind === "thinking") setShake(kind); }}
+            />
+          ) : null}
+        </RowGroup>
+        {warning ? <Notice tone="warning">{warning}</Notice> : null}
+        {acceptsFocus ? (
+          <Textarea
+            rows={2}
+            maxLength={980}
+            data-testid="compact-focus"
+            aria-label="What to keep"
+            placeholder="What to keep (optional)"
+            value={focus}
+            disabled={disabled}
+            onChange={(event) => setFocus(event.currentTarget.value)}
           />
         ) : null}
-        <div className="space-y-2 px-4 py-3">
-          {controls.busy ? <p className="text-meta text-muted-foreground">Wait for the current turn or compaction to finish.</p> : null}
-          <Button
-            type="button"
-            variant="primary"
-            className="min-h-11 w-full"
-            data-testid="compact-confirm"
-            disabled={isLocked || visionBlocked || !supportsStyle}
-            onClick={() => onRun(compactionChoice(style, focus, shake))}
-          >
-            {style === "shake" ? "Shake" : "Compact"}
-          </Button>
-        </div>
-      </RowGroup>
+        <Button
+          type="button"
+          variant="primary"
+          size="lg"
+          className="w-full"
+          data-testid="compact-confirm"
+          disabled={isLocked || visionBlocked || !supportsStyle}
+          onClick={() => onRun(compactionChoice(style, focus, shake))}
+        >
+          {controls.busy ? "Waiting for this turn…" : style === "shake" ? "Shake" : "Compact"}
+        </Button>
+      </div>
 
-      <RowGroup inset="sheet" title="Auto-compaction">
+      <RowGroup title="Automatic">
         {controls.enabled !== null ? (
           <SwitchRow
             id="auto-compact"
-            title="This conversation"
+            leading={<MessageSquareIcon />}
+            title="This chat"
             checked={controls.enabled}
             disabled={isLocked}
             onCheckedChange={onSetAuto}
           />
         ) : (
-          <Row title="This conversation" subtitle="Not reported by this omp owner." />
+          <Row leading={<MessageSquareIcon />} title="This chat" trailing="Unknown" />
         )}
         <Row
-          title="Defaults for all conversations"
+          leading={<MessagesSquareIcon />}
+          title="Every chat"
           testId="compaction-defaults"
-          aria-expanded={defaultsOpen}
-          chevron={!defaultsOpen}
+          expanded={defaultsOpen}
           onClick={() => setDefaultsOpen((value) => !value)}
         />
       </RowGroup>
@@ -151,7 +148,7 @@ export function CompactSheet({ open, onOpenChange, sessionPath, draft, optionalS
   draft?: CompactDraft; optionalStyles?: readonly OptionalCompactStyle[]; busy: boolean; onRun: (choice: CompactionChoice) => void;
 }) {
   return (
-    <BottomSheet open={open} onOpenChange={onOpenChange} title="Compact context" testId="compact-sheet">
+    <BottomSheet open={open} onOpenChange={onOpenChange} title="Compact" testId="compact-sheet">
       {open && sessionPath ? <OwnerCompactPanel key={sessionPath} sessionPath={sessionPath} draft={draft} optionalStyles={optionalStyles} busy={busy} onRun={onRun} /> : null}
     </BottomSheet>
   );

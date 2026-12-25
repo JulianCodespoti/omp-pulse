@@ -69,7 +69,7 @@ async function fixture(t, kind, output = raw, extra = {}, { row = false } = {}) 
 function assertCard(f, title) {
   assert.equal(f.w.document.querySelectorAll('[data-testid="diff-part"]').length, 1, 'one diff card');
   const card = f.card(), header = card.firstElementChild;
-  for (const cls of ['rounded-lg', 'bg-surface-1', 'overflow-hidden']) assert.ok(card.classList.contains(cls), cls);
+  for (const cls of ['rounded-lg', 'bg-card', 'overflow-hidden']) assert.ok(card.classList.contains(cls), cls);
   for (const cls of ['border', 'shadow-sm']) assert.equal(card.classList.contains(cls), false, cls);
   assert.equal(header.firstElementChild.textContent, title);
   assert.match(header.textContent, /\+1 −1/);
@@ -110,7 +110,7 @@ for (const kind of ['bash', 'file']) {
     const long = 'value'.repeat(800), f = await fixture(t, kind, raw + '+' + long);
     const before = f.contents(), wrap = f.button('Wrap lines'), copy = f.button('Copy diff');
     assert.equal(before.at(-1), `Added: ${long}`);
-    for (const control of [wrap, copy]) assert.equal(control.getAttribute('data-size'), 'icon-sm', '32px header icon (44px hit area)');
+    for (const control of [wrap, copy]) assert.ok(control.classList.contains('size-8') || control.getAttribute('data-size') === 'icon-sm', '32px header icon (44px hit area)');
     assert.equal(wrap.getAttribute('aria-pressed'), 'false');
     assert.ok(f.region().firstElementChild.classList.contains('min-w-max'));
     await f.click('Wrap lines');
@@ -131,7 +131,7 @@ for (const kind of ['bash', 'file']) {
     const copy = f.button('Copy diff'), copyDiff = () => f.act(async () => copy.click());
     assert.equal(f.contents().length, 200);
     await copyDiff();
-    await f.click('Wrap lines'); await f.click('Show all (55 more lines)');
+    await f.click('Wrap lines'); await f.click('55 more lines');
     assert.equal(f.contents().length, 255);
     assert.equal(f.contents().at(-1), 'Added: line 249');
     none(f.button('Show less'), 'a diff expands once; the sheet scrolls');
@@ -172,7 +172,7 @@ for (const kind of ['bash', 'file']) {
     assert.equal(pres[0].textContent, 'diff --git a/demo.ts b/demo.ts\n');
     assert.ok(pres[0].classList.contains('text-danger'), 'the first line is the error');
     assert.equal(pres.map(pre => pre.textContent).join(''), raw);
-    assert.ok(f.w.document.body.textContent.includes('Output removed from the transcript to save space.'));
+    assert.ok(f.w.document.body.textContent.includes('Output removed to save space'));
     await f.click(kind === 'bash' ? 'Copy output' : 'Copy error');
     assert.deepEqual(f.copies, [raw]);
   });
@@ -184,12 +184,12 @@ test('file edit record renders its own diff with exact counts, truncation and em
   const header = f.card().firstElementChild;
   assert.equal(header.firstElementChild.textContent, 'src/exact.ts');
   assert.match(header.textContent, /\+12 −3/, 'counts cover the whole change, not the shortened diff');
-  assert.match(f.card().textContent, /Diff shortened; the counts cover the whole change\./);
+  assert.match(f.card().textContent, /Cut short/);
   none(f.w.document.querySelector('[data-bash-output]'), 'the edit replaces the tool text');
   await f.click('Copy diff'); assert.deepEqual(f.copies, [diff]);
   const empty = await fixture(t, 'file', 'Edited.', { edits: [{ path: 'src/exact.ts', added: 0, removed: 0, diff: '', truncated: false }] });
   none(empty.card());
-  assert.match(empty.w.document.body.textContent, /No diff was recorded for this change\./);
+  assert.match(empty.w.document.body.textContent, /No diff was saved/);
 });
 
 test('standalone DiffPart is the same single card', async t => {

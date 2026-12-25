@@ -52,7 +52,7 @@ export function TodoTaskRow({ task, notes = false, connector = false }: { task: 
       <span className="min-w-0 flex-1">
         <span className="sr-only">{statusWord(task)}: </span>
         <span className={cn("text-ui [overflow-wrap:anywhere]", finished ? "text-tertiary" : "text-foreground")}>{task.content}</span>
-        {detail ? <span className="block whitespace-pre-wrap text-meta text-muted-foreground [overflow-wrap:anywhere]">{detail}</span> : null}
+        {detail ? <span className="block whitespace-pre-wrap text-meta text-tertiary [overflow-wrap:anywhere]">{detail}</span> : null}
       </span>
     </span>
   );

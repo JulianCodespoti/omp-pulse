@@ -1,4 +1,4 @@
-import { CpuIcon, KeyRoundIcon, LinkIcon, ShieldCheckIcon, SmartphoneIcon, StethoscopeIcon, WifiIcon, type LucideIcon } from "lucide-react";
+import { KeyRoundIcon, LinkIcon, ShieldCheckIcon, SmartphoneIcon, SparklesIcon, StethoscopeIcon, WifiIcon, type LucideIcon } from "lucide-react";
 import { isPhoneMode } from "@/platform/local-mode";
 import { openSettingsPage } from "../nav/panels";
 import { daemonErrorCause } from "./OwnedBySession";
@@ -11,7 +11,7 @@ export function errorRecoveryAction(error: unknown, onChooseModel?: () => void):
   switch (cause) {
     case "model":
     case "provider-auth":
-      if (cause === "model" && onChooseModel) return { label: "Choose model", icon: CpuIcon, onClick: onChooseModel };
+      if (cause === "model" && onChooseModel) return { label: "Choose model", icon: SparklesIcon, onClick: onChooseModel };
       // Phone or computer, the page can sign in to a provider.
       return { label: "Model providers", icon: KeyRoundIcon, onClick: () => openSettingsPage("providers") };
     case "pairing":

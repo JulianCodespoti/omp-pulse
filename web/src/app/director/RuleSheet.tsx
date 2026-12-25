@@ -71,7 +71,7 @@ export function RuleSheet({ rule, memory, onClose }: {
       }
     >
       <div className="flex flex-col gap-5 pb-6">
-        <div className="flex flex-col divide-y divide-hairline">
+        <div className="flex flex-col divide-y divide-hairline rounded-xl bg-card px-4 py-3.5">
           <textarea
             data-testid="rule-text"
             aria-label="What Director should do or know"
@@ -83,27 +83,29 @@ export function RuleSheet({ rule, memory, onClose }: {
             onChange={(event) => setText(event.target.value)}
           />
           <label className="flex flex-col gap-0.5 pt-3.5">
-            <span className="text-meta text-tertiary">When</span>
+            <span className="text-note text-tertiary">When</span>
             <textarea data-testid="rule-when" rows={1} className={`${FIELD} text-body text-muted-foreground`} value={when} maxLength={500} aria-label="When it applies, and when not" placeholder="Any time" onChange={(event) => setWhen(event.target.value)} />
           </label>
         </div>
         <Segmented size="compact" aria-label="What the rule is about" options={KINDS} value={kind} onChange={setKind} />
         {rule?.quote || rule?.why ? (
           <section>
-            <div className="flex min-h-8 items-center justify-between">
+            <div className="flex items-center justify-between pb-2">
               <SectionLabel className="pb-0">Why</SectionLabel>
               {from && !isDirectorSessionPath(from) && director ? (
                 <IconAction Icon={ArrowUpRightIcon} className="-mr-1.5" label="Open the chat it came from" onClick={() => { onClose(); director.openChat(from); }} />
               ) : null}
             </div>
-            {rule.quote ? <p className="break-words text-ui text-muted-foreground">“{rule.quote}”</p> : null}
-            {rule.why ? <p className="mt-1 break-words text-ui text-tertiary">{rule.why}</p> : null}
+            <div className="flex flex-col gap-1 rounded-xl bg-card px-4 py-3">
+              {rule.quote ? <p className="break-words text-ui text-foreground">“{rule.quote}”</p> : null}
+              {rule.why ? <p className="break-words text-ui text-tertiary">{rule.why}</p> : null}
+            </div>
           </section>
         ) : null}
         {versions.length > 1 ? (
           <section data-testid="rule-versions">
-            <SectionLabel className="pb-0">History</SectionLabel>
-            <div className="divide-y divide-hairline">
+            <SectionLabel>History</SectionLabel>
+            <div className="divide-y divide-hairline rounded-xl bg-card px-4">
               {versions.map((version, at) => (
                 <div key={version.seq} className="flex items-start gap-3 py-3">
                   <p className="min-w-0 flex-1 break-words text-ui text-muted-foreground">{version.text}</p>

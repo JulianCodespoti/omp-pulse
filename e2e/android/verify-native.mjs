@@ -2118,10 +2118,10 @@ try {
     await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: box.x, y: box.y, button: "left", clickCount: 1 });
     return true;
   };
-  // "Add image" is a row of the + bottom sheet (data-testid composer-add-image), not a menu item.
+  // "Photos" is a tile of the + menu (data-testid composer-add-image).
   const addImageItem = `document.querySelector('[data-testid="composer-add-image"]')`;
   await until("bubble attach sheet opens", () => tapElement(bubblePage, `document.querySelector('[data-testid="composer-plus-btn"]')`));
-  await until("bubble attach sheet lists Add image", () => bubblePage.evaluate(`!!(${addImageItem})`));
+  await until("bubble attach menu lists Photos", () => bubblePage.evaluate(`!!(${addImageItem})`));
   const addImageTapped = await tapElement(bubblePage, addImageItem);
   const chooserOwner = await until('system document picker opens from the bubble host', () => {
     const owner = resumedComponent();

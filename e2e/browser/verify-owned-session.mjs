@@ -266,10 +266,10 @@ try {
   if (await openSessionAction("session-settings")) {
     const opened = await page.waitForSelector("[data-testid='session-settings-sheet']", { timeout: 5000 }).catch(() => null);
     await settled();
-    check("⋯ → Session settings opens the session settings sheet", opened !== null);
+    check("⋯ → Chat settings opens the session settings sheet", opened !== null);
     await scanForLeaks("session settings sheet");
   } else {
-    check("⋯ → Session settings opens the session settings sheet", false, "session-settings row not found or disabled");
+    check("⋯ → Chat settings opens the session settings sheet", false, "session-settings row not found or disabled");
   }
   await closeSheets();
 

@@ -44,7 +44,7 @@ async function mountRun(t, props) {
     toggleDanger: () => q("turn-work-title").classList.contains("text-danger"),
     label: () => q("turn-work-title").textContent,
     expand: () => act(async () => q("turn-work-title").click()),
-    dangerRows: () => Array.from(q("work-steps").querySelectorAll(".bg-danger-tint"), el => el.textContent ?? "").join("|"),
+    dangerRows: () => Array.from(q("work-steps").querySelectorAll('[data-testid="tool-row"]')).filter(row => row.querySelector(".work-ic")?.classList.contains("text-danger")).map(row => row.textContent ?? "").join("|"),
     failedLabels: () => q("work-steps").querySelectorAll('[data-testid="tool-row"][data-state="error"]').length,
   };
 }

@@ -134,7 +134,7 @@ test('a definitely unsent form answer stays editable across reconnect and closes
   await f.type(f.active(custom), ' Draft from this phone\n');
   await f.click(submit);
   await f.act(() => f.requests[0].reject(Object.assign(new Error('Desktop connection is not ready'), { status: 503, code: 'answer_retryable' })));
-  assert.doesNotMatch(f.el('extension-dialog-error').textContent, /Delivery is unknown/);
+  assert.doesNotMatch(f.el('extension-dialog-error').textContent, /may not have arrived/);
   await f.disconnect();
   await f.replay([request]);
   assert.equal(f.active(custom).value, ' Draft from this phone\n');
@@ -161,7 +161,7 @@ test('an uncertain form answer is kept and cannot be dispatched again on reconne
   await f.disconnect();
   await f.replay([request]);
   assert.equal(f.active(custom).value, 'Keep this');
-  assert.match(f.el('extension-dialog-error').textContent, /Delivery is unknown/);
+  assert.match(f.el('extension-dialog-error').textContent, /may not have arrived/);
   assert.equal(f.el(submit).disabled, true);
   await f.click(submit);
   assert.equal(f.requests.length, 1);

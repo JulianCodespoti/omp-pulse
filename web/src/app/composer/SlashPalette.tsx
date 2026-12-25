@@ -1,10 +1,11 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 
 import { Row, RowGroup } from "../ui/Row";
-import { displayDescription } from "../commands/CommandRow";
+import { commandIcon, displayDescription } from "../commands/CommandRow";
 import { useBackLayer } from "../back-layer";
 import { groupCommands, orderCommands, sourceLabel } from "../commands/command-order";
 import { rankSlashMatches, type SlashMatches } from "../../domain/slash-match";
+import { COMPOSER_POPOVER_CLASS } from "./composer-card";
 
 type PaletteCommand = { name: string; description?: string; aliases?: string[]; source?: string };
 
@@ -126,9 +127,9 @@ export function SlashPalette({ text, commands, onPick, onClose }: SlashPalettePr
 
   if (uncatalogued) {
     return (
-      <div data-testid="uncatalogued-command" role="status" className={`${PANEL} px-4 py-3`}>
+      <div data-testid="uncatalogued-command" role="status" className={`${COMPOSER_POPOVER_CLASS} px-4 py-3`}>
         <p className="text-meta text-muted-foreground">
-          <span className="text-foreground">{uncatalogued}</span> is not in this command list. OMP will resolve it when sent.
+          <span className="text-foreground">{uncatalogued}</span> isn’t in the list
         </p>
       </div>
     );
@@ -141,24 +142,28 @@ export function SlashPalette({ text, commands, onPick, onClose }: SlashPalettePr
   // starts on the first row; anything else waits for the arrow keys.
   let rowIndex = 0;
   return (
-    <div data-testid="slash-palette" className={PANEL}>
-      <div ref={listRef} className="max-h-[45dvh] overflow-y-auto overscroll-contain py-1">
+    <div data-testid="slash-palette" className={COMPOSER_POPOVER_CLASS}>
+      {/* The rows stand 6px in from the popover's edge, so the picked one is a rounded fill. */}
+      <div ref={listRef} className="max-h-[45dvh] overflow-y-auto overscroll-contain px-[22px] py-1.5">
         {groups.map(([source, list]) => (
           <RowGroup
+            plain
             key={source || "matches"}
-            inset
             title={source && groups.length > 1 ? sourceLabel(source) : undefined}
             className={source && groups.length > 1 ? "pt-2" : undefined}
           >
             {list.map((cmd) => {
               const idx = rowIndex++;
               const description = displayDescription(cmd.description);
+              const Icon = commandIcon(cmd.name, cmd.source);
               return (
                 <Row
                   key={cmd.name}
                   testId="command-row"
-                  // One text column: no per-row icon. Matches ranked across
-                  // sources say where a non-built-in command comes from.
+                  className="rounded-xl"
+                  leading={<Icon aria-hidden />}
+                  // Matches ranked across sources say where a non-built-in
+                  // command comes from.
                   trailing={query && cmd.source && cmd.source.toLowerCase() !== "builtin" ? sourceLabel(cmd.source) : undefined}
                   title={<span data-testid="command-name">{`/${cmd.name.replace(/^\/+/, "")}`}</span>}
                   subtitle={description ? <span data-testid="command-description" className="block truncate">{description}</span> : undefined}
@@ -173,10 +178,6 @@ export function SlashPalette({ text, commands, onPick, onClose }: SlashPalettePr
     </div>
   );
 }
-
-// A sheet-like panel anchored on the composer: it rises from the card and
-// caps at under half the screen so the conversation stays in view.
-const PANEL = "mb-2 overflow-hidden rounded-xl border border-hairline bg-surface-1 shadow-[var(--shadow-float)] motion-safe:animate-[slide-up_var(--dur-base)_var(--ease-spring)] motion-reduce:animate-none";
 
 /**
  * Only a nonempty list captures Enter. An uncatalogued template can still

@@ -153,7 +153,7 @@ export class ChatSocket {
     if (this.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
       this.store
         .getState()
-        .setError("Connection lost — session no longer available");
+        .setError("This chat is no longer available");
       // An open socket is still delivering frames; only a dead one is an
       // error, and it stays armed (scheduleReconnect slows down past the gate
       // instead of giving up).
