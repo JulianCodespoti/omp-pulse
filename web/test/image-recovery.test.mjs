@@ -8,9 +8,10 @@ const code=await bundleDomFixture(`
  import {createElement as h,act} from ${JSON.stringify(require.resolve('react'))};
  import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
  import {ImagePart} from ${JSON.stringify(resolve(root,'web/src/app/parts/ImagePart.tsx'))};
+ import {forgetPictures} from ${JSON.stringify(resolve(root,'web/src/app/parts/kept-pictures.ts'))};
  import {noteDaemonReachable} from ${JSON.stringify(resolve(root,'web/src/runtime/daemon-reachability.ts'))};
  let r;const render=src=>r.render(Array.isArray(src) ? src.map((value,key)=>h(ImagePart,{key,src:value,alt:'Synthetic screenshot',mimeType:'image/png'})) : h(ImagePart,{src,alt:'Synthetic screenshot',mimeType:'image/png'}));
- window.fixture={act,render,reachable:noteDaemonReachable,mount:src=>{r=createRoot(document.getElementById('root'));render(src);return r}};
+ window.fixture={act,render,forgetPictures,reachable:noteDaemonReachable,mount:src=>{r=createRoot(document.getElementById('root'));render(src);return r}};
 `,[{name:'viewer-shell',resolveId:(id,importer)=>importer?.endsWith('/PictureSet.tsx')&&id==='./ImageViewer'?'\0viewer':null,
  load:id=>id==='\0viewer'?`import {createElement as h} from ${JSON.stringify(require.resolve('react'))};export const ImageViewer=({src,open})=>open?h('div',{'data-testid':'viewer','data-src':src}):null;`:null}]);
 const A='blob:sha256:aaaaaaaa',B='blob:sha256:bbbbbbbb';
@@ -91,6 +92,11 @@ test('late old fetch cannot replace the new image or allocate an object URL',asy
 });
 test('unmount during fetch suppresses object URL creation',async t=>{
  const f=await fixture(t);await f.unmount();await f.resolve(0);assert.equal(f.created.length,0);
+});
+test('once the phone is unpaired no picture is kept',async t=>{
+ const f=await fixture(t);await f.resolve(0);await f.change(B);await f.resolve(1);
+ await f.act(async()=>f.w.fixture.forgetPictures());assert.deepEqual(f.revoked,['blob:synthetic-0','blob:synthetic-1']);
+ await f.change(A);assert.equal(f.requests.length,3,'it is asked for again');
 });
 test('a picture larger than all that is kept goes when another is read',async t=>{
  const f=await fixture(t);await f.resolve(0,true,200,30*1024*1024);await f.change(B);assert.deepEqual(f.revoked,[]);
