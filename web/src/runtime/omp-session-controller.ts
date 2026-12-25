@@ -397,11 +397,11 @@ export class OmpSessionController {
   }
 
   /**
-   * Boot the daemon child while the user is still typing (src/server/http.rs
+   * Boot the daemon child of the open chat, or of the one at `sessionPath`, while
+   * the message for it is still being written or read (src/server/http.rs
    * /api/prewarm). Fire-and-forget: a failure here only costs latency.
    */
-  async prewarm(): Promise<void> {
-    const sessionPath = this.chat.path;
+  async prewarm(sessionPath = this.chat.path): Promise<void> {
     if (!sessionPath) return;
     try {
       await this.http.request<JsonObject>("/api/prewarm", {
