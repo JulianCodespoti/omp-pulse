@@ -503,7 +503,7 @@ pub fn tell(chat: &Chat, story: &Story, moment: &Moment, depth: Depth) -> String
         let how = if step.ended {
             "- it stopped with"
         } else {
-            "- before that it said"
+            "- behind it by now: it said"
         };
         said.push(step_line(how, step, moment));
     }
@@ -589,7 +589,17 @@ fn since(story: &Story) -> Option<String> {
             clip(&done.text, 200)
         )
     }));
-    let words = clock(story.said.back().and_then(|said| said.at));
+    let words = story.said.back().and_then(|said| said.at);
+    // Several calls at once: the first of them is the one that runs.
+    let call = story.open.first().filter(|call| call.at > words);
+    if let Some(call) = call.filter(|call| call.tool != "wait" && !call.what.is_empty()) {
+        told.push(format!(
+            "it is in «{}»{}",
+            clip(&call.what, 90),
+            clock(call.at)
+        ));
+    }
+    let words = clock(words);
     (!told.is_empty()).then(|| format!("NOW it is past those words{words}: {}", told.join("; ")))
 }
 
