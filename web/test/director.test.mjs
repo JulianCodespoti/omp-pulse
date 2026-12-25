@@ -124,8 +124,8 @@ function mockFetch(w, handler) {
   return calls;
 }
 
-async function createEnv(t) {
-  const dom = createDomFixture(code);
+async function createEnv(t, options) {
+  const dom = createDomFixture(code, options);
   const w = dom.window;
   const f = w.fixture;
   w.Element.prototype.getAnimations = () => [];
@@ -419,10 +419,8 @@ test('a draft is sent whole to the chat the daemon named, once, and a replaced o
   await act(async () => view.unmount());
 });
 
-test('editing a draft keeps what is already typed in that chat', async (t) => {
-  const { w, f, act } = await createEnv(t);
 test('the agent of the newest unsent draft starts while the draft is on screen, and is asked for once a minute at most', async (t) => {
-  const { w, f, act } = await createEnv(t);
+  const { dom, w, f, act } = await createEnv(t, { standstill: true });
   const at = (name) => `/sessions/--repo--/${name}.jsonl`;
   const state = structuredClone(daemon);
   const draft = (id, name, fate) => ({ id, at: 1, session: at(name), title: name, text: 'Ship it', rules: [], outcome: { fate } });
@@ -441,8 +439,7 @@ test('the agent of the newest unsent draft starts while the draft is on screen, 
   let page = 'visible';
   Object.defineProperty(w.document, 'visibilityState', { configurable: true, get: () => page });
   const turn = async (to) => { page = to; await act(async () => w.document.dispatchEvent(new w.Event('visibilitychange'))); };
-  let clock = 1_000_000;
-  w.Date.now = () => clock;
+  const pass = (ms) => act(() => dom.clock.pass(ms));
   const warmed = [];
   const show = async (id, name) => {
     let view;
@@ -466,20 +463,22 @@ test('the agent of the newest unsent draft starts while the draft is on screen, 
   await turn('visible');
   assert.deepEqual(warmed, [at('payments')]);
   await act(async () => { look(false); look(true); });
-  clock += 59_000;
+  await pass(59_000);
   await turn('visible');
   assert.equal(warmed.length, 1, 'not again within a minute');
-  clock += 2_000;
+  await pass(2_000);
   await turn('visible');
   assert.equal(warmed.length, 2, 'its agent may have stopped since');
 
   await act(async () => seen(w, 'director-draft-send').click());
-  clock += 120_000;
+  await pass(120_000);
   await turn('visible');
   assert.equal(warmed.length, 2, 'nothing is left to send');
   await act(async () => view.unmount());
 });
 
+test('editing a draft keeps what is already typed in that chat', async (t) => {
+  const { w, f, act } = await createEnv(t);
   const path = '/sessions/--repo--/payments.jsonl';
   mockFetch(w, answer(daemon));
   const opened = [];
