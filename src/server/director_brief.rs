@@ -32,6 +32,8 @@ const NAMED: usize = 6;
 /// Past this many bytes the rest is told in short: every message pays for it.
 const WHOLE_CHARS: usize = 24_000;
 const REPLY_CHARS: usize = 2_600;
+/// Its choices and the reasons for them are not to be cut: past this it is a document.
+const QUESTION_CHARS: usize = 4_000;
 /// What they have been told already is only said again for what it asks.
 const TOLD_CHARS: usize = 900;
 /// What an agent said between its steps, of one chat.
@@ -251,7 +253,10 @@ fn by_a_program(chat: &Chat, story: &Story) -> bool {
 pub fn tell(chat: &Chat, story: &Story, moment: &Moment, depth: Depth) -> String {
     let mut said = vec![chat.heading(), stands(chat, story, moment)];
     if !chat.question.is_empty() {
-        said.push(format!("It asks: «{}»", clip(&chat.question, 900)));
+        said.push(format!(
+            "It asks: «{}»",
+            clip(&chat.question, QUESTION_CHARS)
+        ));
     }
     let Some(turn) = story.turns.last() else {
         return said.join("\n");

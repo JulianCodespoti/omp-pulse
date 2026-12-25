@@ -7,11 +7,11 @@ import { readPairingToken } from "@/platform/browser-storage";
 import { haptic } from "@/platform/haptic";
 import { relativeTime } from "../session-format";
 import { EmptyState } from "../ui/EmptyState";
+import { IconAction } from "../ui/IconAction";
 import { Notice } from "../ui/Notice";
 import { BottomSheet } from "../ui/Sheet";
 import { StatusDot } from "../ui/Status";
 import { useDirector } from "./DirectorScope";
-import { IconAction } from "./IconAction";
 import { fetchDirectorFleet, type DirectorFleetChat } from "./director-state";
 
 export interface DirectorFleetSheetProps {

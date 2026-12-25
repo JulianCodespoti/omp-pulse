@@ -40,7 +40,7 @@ function App({ showHeader }) {
   // for the cases which remove the header with a request still outstanding.
   return h('div', null,
     showHeader && h(SessionHeader, { key: path, sessionPath: path, store, summary: null, connection: 'open',
-      contextPercent: percent, onOpenUsage: noop, onBack: noop, onRename: noop, onOpenModelPicker: () => setOpen(true), onOpenSessionSettings: noop, onReload: noop }),
+      contextPercent: percent, onOpenUsage: noop, onRename: noop, onOpenSessionSettings: noop, onNewChat: noop }),
     h('button', { type: 'button', 'data-testid': 'model-probe', onClick: () => setOpen(true) }),
     percent === undefined ? null : h('span', { 'data-testid': 'context-probe', 'data-tone': contextTier(percent) ?? 'muted' }, Math.round(percent) + '%'),
     h(ModelPicker, { open, onOpenChange: setOpen, sessionPath: path,
@@ -100,13 +100,12 @@ async function fixture(t, { strict = false } = {}) {
   };
 }
 
-test('the real header opens the same session measurement in the picker, not a catalogue estimate', async t => {
+test('the header’s ring and the picker show the same session measurement, not a catalogue estimate', async t => {
   const f = await fixture(t);
-  const header = testId => f.w.document.querySelector(`header [data-testid="${testId}"]`);
   await f.peek({ model: { id: 'model-a', provider: 'fixture' }, contextUsage: { percent: 34, tokens: 68000, contextWindow: 200000 } });
   await f.finish();
-  assert.equal(header('composer-context').textContent, '34%');
-  await f.act(async () => header('composer-model').click());
+  assert.equal(f.w.document.querySelector('header [data-testid="composer-context"]').textContent, '34%');
+  await f.act(async () => f.w.document.querySelector('[data-testid="model-probe"]').click());
   await f.finish(1);
   assert.equal(f.w.document.querySelector('[data-testid="model-context"]').textContent, '68K/200K');
   assert.equal(f.cache()['model-a'], 100000, 'the session limit is not the catalogue default');

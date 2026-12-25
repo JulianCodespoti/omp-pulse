@@ -5,7 +5,7 @@ import type { OmpStoreApi } from "../../runtime/omp-store";
 import { voiceCall } from "../../runtime/voice-call";
 import { sessionTitle } from "../session-format";
 import { useStoreValue } from "../store-hooks";
-import { CallOrb } from "./CallOrb";
+import { CallMark } from "./CallMark";
 import { CallTimer } from "./CallTimer";
 import { callLabel, useCall } from "./use-call";
 
@@ -26,7 +26,7 @@ export function CallReturnBar({ store, openPath, onReturn }: {
         onClick={() => onReturn(path)}
         className="flex min-h-11 min-w-0 flex-1 items-center gap-3 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <CallOrb call={call} small />
+        <CallMark call={call} small />
         <span className="min-w-0 flex-1 truncate text-ui">
           <span className="sr-only">Return to call: </span>
           {callLabel(call)}

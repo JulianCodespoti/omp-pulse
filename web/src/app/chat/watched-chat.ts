@@ -17,8 +17,6 @@ export interface WatchedChat {
  * when a chat is being watched.
  */
 const KEY = "omp-pulse-watched-chat";
-/** The toast that says a chat is being watched. The card takes it down: both sit at the top, and it covered the card. */
-export const WATCH_TOAST = "watch";
 const listeners = new Set<() => void>();
 let current: WatchedChat | null | undefined;
 

@@ -202,17 +202,18 @@ runtime, and local MinGW builds link the MinGW-w64 runtime.
 
 ### npm packages (web client)
 
-The packages reachable from the `dependencies` of `web/package.json` (the same 200 that
+The packages reachable from the `dependencies` of `web/package.json` (the same 203 that
 `web/package-lock.json` marks as not development-only), by their declared `license`. Bundling
 keeps only what the client imports, so the shipped set is smaller.
 
 | Licence | Packages | Notable |
 |---|---:|---|
-| MIT | 182 | React, Base UI, Radix UI, shiki, unified/remark/micromark, Tailwind CSS, zustand, zod |
+| MIT | 183 | React, Base UI, Radix UI, shiki, unified/remark/micromark, Tailwind CSS, zustand, zod |
 | Apache-2.0 | 11 | `ai`, `@ai-sdk/*`, `streamdown`, `@streamdown/code`, `class-variance-authority`, `jsqr` |
 | ISC | 2 | `lucide-react`, `@ungap/structured-clone` |
 | OFL-1.1 | 2 | `@fontsource-variable/geist`, `@fontsource-variable/geist-mono` |
-| BSD-2-Clause | 1 | `entities` |
+| BSD-2-Clause | 2 | `entities` (two versions) |
+| EPL-2.0 | 1 | `elkjs`, which lays out the diagrams of a question (unmodified; source: <https://github.com/kieler/elkjs>) |
 | AFL-2.1 OR BSD-3-Clause | 1 | `json-schema` (used under BSD-3-Clause) |
 | 0BSD | 1 | `tslib` |
 

@@ -176,7 +176,7 @@ test("a finished run collapses cleanly and opens every step inline on tap with n
   assert.equal(f.q("work-steps") === null, true, "settled run auto-collapses");
   const toggle = f.q("turn-work-title");
   assert.equal(toggle.getAttribute("aria-expanded"), "false");
-  assert.match(toggle.textContent, /8 steps · interrupted/);
+  assert.match(toggle.textContent, /^Read 3 files.* · interrupted/);
   await f.click(toggle);
   assert.equal(toggle.getAttribute("aria-expanded"), "true");
   assert.equal(f.all('[data-testid="thought"]', f.q("work-steps")).length, 4);

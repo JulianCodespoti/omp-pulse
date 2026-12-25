@@ -1376,23 +1376,19 @@ export default function ompPulseDirector(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "pulse_answer_question",
     label: "Answer pending question",
-    description: "Answer the question that a chat has open on the user's screen.",
+    description: "Answer what a chat asks on the user's screen. One call answers one question, in their order.",
     parameters: T.Object({
       sessionPath: T.String({ description: CHAT }),
-      answer: T.String({ description: "The answer" }),
-      optionIndex: T.Optional(T.Number({ description: "To pick one of its choices: which, from 0" })),
+      answer: T.String({ description: "One of its choices as it is written, or other words" }),
       chatTitle: TITLE,
     }) as never,
     async execute(_id, rawParams, signal) {
-      const params = (rawParams ?? {}) as { sessionPath: string; answer: string; optionIndex?: number; chatTitle?: string };
+      const params = (rawParams ?? {}) as { sessionPath: string; answer: string; chatTitle?: string };
       const chat = await otherChat(params, signal);
       const data = await pulseFetch("/api/panes/answer", {
         method: "POST",
         signal,
-        body: {
-          sessionPath: chat.path, text: params.answer,
-          ...(Number.isInteger(params.optionIndex) ? { optionIndex: params.optionIndex } : {}),
-        },
+        body: { sessionPath: chat.path, text: params.answer },
       });
       if (data.ok === false) throw new Error(`${chat.title} was not answered: ${String(data.error || "failed")}`);
       return done("answer_question", chat, `Answered ${chat.title}: ${truncate(params.answer, 200)}`);

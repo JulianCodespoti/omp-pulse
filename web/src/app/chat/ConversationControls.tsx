@@ -131,7 +131,7 @@ export function spendingSummary(cost: NonNullable<ConversationControls["cost"]>)
   return cost.maxCost === null ? spent : `${spent} of ${usd.format(cost.maxCost)}`;
 }
 export function prewalkSummary(prewalk: ConversationControls["prewalk"]): string {
-  return prewalk ? `To ${prewalk.target}` : "Off";
+  return prewalk ? "On" : "Off";
 }
 export function cacheWarmingSummary(mode: CacheWarmingMode): string {
   return CACHE_CHOICES.find((choice) => choice.value === mode)?.label ?? mode;
@@ -142,7 +142,7 @@ export function ControlsUnavailable({ state }: { state: ConversationControlsStat
   if (state.outdated) {
     return (
       <p className="px-4 text-note text-tertiary" data-testid="controls-outdated">
-        Restart omp on your computer for spending caps, the advisor, prewalk and cache warming.
+        Restart omp on your computer for spending caps, the advisor, switching models and fast replies.
       </p>
     );
   }
@@ -332,8 +332,8 @@ export function PrewalkPage({ state, sessionPath }: { state: ConversationControl
               <SwitchRow
                 id="session-prewalk"
                 leading={<FootprintsIcon />}
-                title="Prewalk"
-                subtitle={prewalk ? prewalkSummary(prewalk) : undefined}
+                title="Switch model after planning"
+                subtitle={prewalk ? `To ${shortModel(prewalk.target)}` : undefined}
                 checked={prewalk !== null}
                 disabled={state.busy}
                 onCheckedChange={(enabled) => state.mutate((api) => api.setPrewalk(sessionPath, enabled ? { enabled, target: target || undefined } : { enabled }))}
@@ -344,7 +344,7 @@ export function PrewalkPage({ state, sessionPath }: { state: ConversationControl
                   leading={targetParts
                     ? <ProviderLogo model={targetParts.modelId} provider={targetParts.provider} className="size-[22px]" />
                     : <SparklesIcon />}
-                  title="Hand over to"
+                  title="Model to switch to"
                   trailing={<span className="truncate">{targetParts ? shortModel(targetParts.modelId) : "Default"}</span>}
                   chevron
                   disabled={state.busy}
@@ -353,7 +353,7 @@ export function PrewalkPage({ state, sessionPath }: { state: ConversationControl
               ) : null}
             </RowGroup>
           ) : (
-            <p className="px-4 text-note text-tertiary">This agent doesn’t report prewalk.</p>
+            <p className="px-4 text-note text-tertiary">This agent doesn’t offer this.</p>
           )}
           <AdvisorPrewalkDefaults />
           {requested ? (
@@ -382,7 +382,7 @@ export function CacheWarmingPage({ state, sessionPath }: { state: ConversationCo
             testId="session-cache-warming"
             optionTestIdPrefix="session-cache-warming"
             leading={<FlameIcon />}
-            title="Cache warming"
+            title="Keep replies fast"
             value={cacheWarming}
             options={CACHE_CHOICES}
             disabled={state.busy}
@@ -392,7 +392,7 @@ export function CacheWarmingPage({ state, sessionPath }: { state: ConversationCo
           />
         </RowGroup>
       ) : (
-        <p className="px-4 text-note text-tertiary">This agent doesn’t report cache warming.</p>
+        <p className="px-4 text-note text-tertiary">This agent doesn’t offer this.</p>
       ))}
     </ControlsPage>
   );

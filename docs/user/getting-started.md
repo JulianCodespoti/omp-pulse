@@ -122,7 +122,7 @@ Then write what should change. You can collect comments on several files. They w
 where a tap opens one to change it, and go to omp as one message when you press Send. Pictures and pages
 arrive with the spots marked.
 
-To follow one chat while you read another, open its **⋯** menu and choose **Watch**. It stays in a corner
+To follow one chat while you read another, hold it in the list and choose **Watch**. It stays in a corner
 of your other chats and shows when it is done or needs you.
 
 ### Suggested replies

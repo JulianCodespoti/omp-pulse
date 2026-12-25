@@ -406,7 +406,9 @@ to the system prompt, earlier messages or future sends.
 
 Your phone is told when a reply is ready, when the agent asks something, and
 when an agent has stopped but something it started, such as a dev server, has
-kept running for two minutes. It is not told about a turn that you stopped or
+kept running for two minutes. A question comes with the reason for it. You can
+answer from the notification when it holds all of the question; otherwise a tap
+opens it. It is not told about a turn that you stopped or
 that failed. An answered question disappears from every phone. An iPhone that was
 off still rings for a reply you have read elsewhere in the meantime.
 
@@ -417,7 +419,7 @@ on using the computer after the reply. This works on macOS, and on Linux under
 X11 with `xprintidle` installed. Anywhere else, or with
 `OMP_PULSE_DESKTOP_PRESENCE=0`, your phone is told at once.
 
-In a chat, open **⋮ → Activity** to see notifications for the conversation,
+In a chat, open **⋮ → Chat settings → Activity** to see notifications for the conversation,
 recent extension updates and suggestions to compact long chats. Reading a
 question there does not answer it. Use **Answer** above the message box for
 a live question. If the connection drops, **Retry** appears in the header.

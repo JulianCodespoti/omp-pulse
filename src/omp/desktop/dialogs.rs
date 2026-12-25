@@ -284,7 +284,12 @@ mod tests {
         let questions = shown["questions"].as_array().unwrap();
         assert_eq!(
             questions[0]["form"],
-            json!({"required": false, "allowCustom": false, "initialOptions": [1]}),
+            json!({"required": false, "allowCustom": false, "initialOptions": [2], "select": true}),
+        );
+        assert_eq!(
+            questions[0]["options"][0],
+            json!({"label": "Hidden", "disabled": true}),
+            "shown, though it cannot be picked"
         );
         assert_eq!(
             questions[1]["form"],
@@ -411,15 +416,15 @@ mod tests {
         let shown = dialogs.open(&request, 0).expect("offered");
         let questions = shown["questions"].as_array().expect("questions");
         assert_eq!(
-            questions[0]["blocks"],
+            questions[0]["before"],
             json!([{"type": "svg", "svg": svg, "label": "Plan"}])
         );
-        assert!(questions[1].get("blocks").is_none());
+        assert!(questions[1].get("before").is_none());
         let wire = shown.to_string();
         assert!(!wire.contains("<form") && !wire.contains("<input"));
         assert_eq!(
-            dialogs.stored()[0]["questions"][0]["blocks"],
-            questions[0]["blocks"]
+            dialogs.stored()[0]["questions"][0]["before"],
+            questions[0]["before"]
         );
     }
 }

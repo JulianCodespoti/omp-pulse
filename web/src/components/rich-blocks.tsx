@@ -4,8 +4,8 @@ import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from "rea
 import { isCallout, parseRichBlocks, parseStat, parseStep, richItems, type CalloutName, type RichSegment, type StepState } from "@/domain/rich-blocks";
 import { cn } from "@/lib/utils";
 
-/** Draws one run of ordinary Markdown. `tail`: the reply is still arriving into this run. */
-export type RenderMarkdown = (text: string, tail: boolean) => ReactNode;
+/** Draws one run of ordinary Markdown. */
+export type RenderMarkdown = (text: string) => ReactNode;
 
 const CALLOUT: Record<CalloutName, { label: string; icon: LucideIcon; box: string; tone: string }> = {
   note: { label: "Note", icon: InfoIcon, box: "bg-surface-1", tone: "text-primary-text" },
@@ -26,7 +26,7 @@ const STEP: Record<StepState, { label: string; icon: LucideIcon; tone: string }>
 export function RichBlocks({ segments, render, live }: { segments: readonly RichSegment[]; render: RenderMarkdown; live: boolean }): ReactNode {
   return segments.map((segment, at) => {
     const tail = live && at === segments.length - 1;
-    if (segment.kind === "markdown") return <div key={at} className="min-w-0">{render(segment.text, tail)}</div>;
+    if (segment.kind === "markdown") return <div key={at} className="min-w-0">{render(segment.text)}</div>;
     if (segment.kind === "block") return <Block key={at} block={segment} render={render} live={tail} />;
     if (segment.name === "tabs") return <Tabs key={at} members={segment.members} render={render} live={tail} />;
     return (

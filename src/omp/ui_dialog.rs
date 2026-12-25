@@ -253,7 +253,22 @@ impl PendingDialog {
     }
 }
 
-/// What a `needs_input` push should say: the question itself, never the
+/// The most a notification says for a question (an inbox record keeps 1024).
+const NOTICE_MAX_BYTES: usize = 1000;
+
+/// What a `needs_input` notification says, and the answers it offers. It asks
+/// with the reason for the question, and offers an answer only when it says
+/// everything there is to know: "Approve" beside a question that was cut off
+/// is an answer to something the person never read.
+pub fn notice(request: &Value) -> Option<(String, Option<Value>)> {
+    let question = question_text(request)?;
+    let notice = super::ask_words::notice(request, &question, NOTICE_MAX_BYTES);
+    let is_ask = request.get("method").and_then(Value::as_str) == Some("ask");
+    let actions = quick_actions(request).filter(|_| !is_ask || notice.is_whole);
+    Some((notice.text, actions))
+}
+
+/// What a request asks: the question itself, never the
 /// method name. `ask` carries its text per question; the first one leads.
 /// Every other method leads with its LAST blank-line-separated paragraph:
 /// omp's field-by-field ask sends `${context}\n\n${question}` as the title,
@@ -287,7 +302,7 @@ pub fn question_text(request: &Value) -> Option<String> {
 /// - `replyInput`: true when free-text inline `RemoteInput` can answer directly
 ///   (`input` or single-question free-text `ask`), paired with `replyKind`
 ///   (`"input"` or `"ask"`) and optional `questionId`.
-pub fn quick_actions(request: &Value) -> Option<Value> {
+fn quick_actions(request: &Value) -> Option<Value> {
     let id = request_id(request).ok()?;
     let method = request.get("method").and_then(Value::as_str)?;
     let clip_label = |label: &str| -> String {
@@ -331,6 +346,13 @@ pub fn quick_actions(request: &Value) -> Option<Value> {
             }
             let q = &questions[0];
             if q.multi {
+                return None;
+            }
+            // A button with half its answer on it is not one to press unseen.
+            if q.labels
+                .iter()
+                .any(|label| clip_label(label) != label.trim())
+            {
                 return None;
             }
             if !q.labels.is_empty() && q.labels.len() <= 3 {
@@ -445,6 +467,7 @@ fn ask_questions(request: &Value) -> Result<Vec<AskQuestion<'_>>, String> {
                 .and_then(Value::as_array)
                 .map(|opts| {
                     opts.iter()
+                        .filter(|o| o.get("disabled").and_then(Value::as_bool) != Some(true))
                         .filter_map(|o| o.get("label").and_then(Value::as_str))
                         .collect()
                 })

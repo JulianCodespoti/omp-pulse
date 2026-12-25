@@ -107,13 +107,18 @@ async fn recent_chats(state: &Arc<AppState>, limit: usize) -> Option<Value> {
 /// the listing is built ahead of time, and a turn can have ended since.
 async fn chats_now(state: &Arc<AppState>) -> Option<Vec<Chat>> {
     let listing = recent_chats(state, index::DEFAULT_PAGE_SIZE).await?;
+    let state = Arc::clone(state);
+    off_runtime(move || chats_of(&state, &listing)).await
+}
+
+fn chats_of(state: &Arc<AppState>, listing: &Value) -> Vec<Chat> {
     let awaiting = awaiting_set(state);
-    let chats = coding_chats(&listing).map(|(path, row)| {
+    let chats = coding_chats(listing).map(|(path, row)| {
         let (title, project) = title_and_project(row);
         let authority = session_authority(state, path);
         let awaiting = awaiting.contains(path);
         let question = if awaiting {
-            open_question(state, path, row)
+            super::dialog::asked_in_words(state, path)
         } else {
             String::new()
         };
@@ -139,33 +144,7 @@ async fn chats_now(state: &Arc<AppState>) -> Option<Vec<Chat>> {
             active_at: active_at(row),
         }
     });
-    Some(chats.collect())
-}
-
-/// What a chat asks, with its choices numbered as `/api/panes/answer` counts them.
-fn open_question(state: &AppState, path: &str, row: &Value) -> String {
-    let ask = row.get("pendingAsk");
-    let mut dialogs = state.children.pending_ui_requests(path);
-    dialogs.extend(crate::omp::desktop::pending_dialogs(path));
-    let dialog = dialogs.first();
-    let question = ask
-        .and_then(|ask| Some(ask.get("question")?.as_str()?.to_owned()))
-        .or_else(|| crate::omp::ui_dialog::question_text(dialog?))
-        .unwrap_or_default();
-    let choices = ask.or(dialog).and_then(|asks| asks.get("options"));
-    let choices: Vec<String> = choices
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|choice| choice.as_str().or_else(|| choice.get("label")?.as_str()))
-        .enumerate()
-        .map(|(index, label)| format!("{index}: {label}"))
-        .collect();
-    if choices.is_empty() {
-        question
-    } else {
-        format!("{question} [{}]", choices.join(", "))
-    }
+    chats.collect()
 }
 
 /// When the person was last told how things are: Director's newest answer.

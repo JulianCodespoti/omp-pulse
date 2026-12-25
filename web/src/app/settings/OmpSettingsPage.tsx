@@ -1,5 +1,5 @@
 import { useCallback, useId, useMemo, useRef, useState } from "react";
-import { ChevronsUpDownIcon, Minimize2Icon, PlusIcon, RotateCcwIcon, SlidersHorizontalIcon, UsersRoundIcon, XIcon } from "lucide-react";
+import { ChevronsUpDownIcon, Minimize2Icon, PencilIcon, PlusIcon, RotateCcwIcon, SlidersHorizontalIcon, UsersRoundIcon, XIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuChoice, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -11,7 +11,7 @@ import { readPairingToken } from "../../platform/browser-storage";
 import { haptic } from "../../platform/haptic";
 import { fetchOmpConfigConditional, writeOmpConfig, type OmpJson, type OmpSetting } from "../../runtime/omp-admin";
 import { mutateResourceOptimistic, resourceKeys } from "../../runtime/resource-cache";
-import { thinkingButtonLabel } from "../sessions/thinking-levels";
+import { useBackLayer } from "../back-layer";
 import { EmptyState } from "../ui/EmptyState";
 import { IconAction } from "../ui/IconAction";
 import { Notice } from "../ui/Notice";
@@ -20,7 +20,7 @@ import { ProviderLogo } from "../ui/ProviderLogo";
 import { Row, RowGroup } from "../ui/Row";
 import { SearchField } from "../ui/SearchField";
 import { BottomSheet, SheetFooter } from "../ui/Sheet";
-import { OmpReadOnly, OmpSettingsState, useCachedOmpSettingsData, type OmpSettingsPageProps } from "./omp-settings-data";
+import { OmpReadOnly, OmpSettingsState, selectorName, useCachedOmpSettingsData, type OmpSettingsPageProps } from "./omp-settings-data";
 import { settingIcon } from "./setting-icons";
 
 /** Settings owned by dedicated Pulse screens (Compaction sheet, Agents & roles). */
@@ -60,53 +60,17 @@ const TABS: readonly TabMeta[] = [
 
 const TAB_BY_ID = new Map<string, TabMeta>(TABS.map((tab) => [tab.id, tab]));
 
-const COMPACT_GROUPS = [
-  { title: "Defaults", matches: (key: string) => key === "defaultThinkingLevel" || key === "session.warnCost" || key === "session.maxCost", includesCompaction: true },
-  { title: "Models & providers", matches: (key: string) => key === "enabledModels" || key.startsWith("providers.") || key.startsWith("tier."), includesCompaction: false },
-  { title: "Behaviour", matches: (key: string) => key.startsWith("retry.") || key.startsWith("edit."), includesCompaction: false },
-];
+/** What the page opens on, with Compaction; everything else is behind All settings. */
+const SHORT_LIST = ["defaultThinkingLevel", "enabledModels", "session.warnCost", "session.maxCost", "retry.maxRetries"];
 
 const MAX_SEARCH_RESULTS = 80;
 
+/** Values whose words are not simply the value with a capital. */
 const ENUM_LABELS: Record<string, string> = {
-  off: "Off",
-  on: "On",
-  none: "None",
-  auto: "Auto",
-  default: "Default",
-  inherit: "Inherit",
   unset: "Ask",
-  yes: "Yes",
-  no: "No",
-  streaming: "Streaming",
-  idle: "Idle",
   keepalive: "Keep alive",
-  compact: "Compact",
-  flex: "Flex",
-  scale: "Scale",
-  priority: "Priority",
-  ultrafast: "Ultrafast",
-  replace: "Replace",
-  patch: "Patch",
-  hashline: "Hashline",
-  apply_patch: "Apply patch",
-  sloppy: "Sloppy",
-  magic: "Magic",
-  full: "Full",
-  reduced: "Reduced",
-  minimal: "Minimal",
-  custom: "Custom",
-  detailed: "Detailed",
-  concise: "Concise",
-  hidden: "Hidden",
-  embedded: "Embedded",
-  annotated: "Annotated",
-  percentage: "Percentage",
-  pipe: "Pipe",
-  slash: "Slash",
-  block: "Block",
+  xhigh: "Extra high",
   ascii: "ASCII",
-  unicode: "Unicode",
   nerd: "Nerd Font",
 };
 
@@ -127,8 +91,7 @@ function inferTab(setting: OmpSetting): TabId {
   return "model";
 }
 
-function formatEnumLabel(key: string, value: string): string {
-  if (key === "defaultThinkingLevel" || key === "task.maxEffort") return thinkingButtonLabel(value);
+function formatEnumLabel(value: string): string {
   return ENUM_LABELS[value] ?? value.replace(/[_-]+/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 }
 
@@ -136,7 +99,7 @@ function formatSettingSummary(setting: OmpSetting): string {
   const { key, value, schema } = setting;
   if (value === null || value === undefined) return "Not set";
   if (typeof value === "boolean") return value ? "On" : "Off";
-  if (schema.type === "enum" && typeof value === "string") return formatEnumLabel(key, value);
+  if (schema.type === "enum" && typeof value === "string") return formatEnumLabel(value);
   if (schema.type === "number" && typeof value === "number") {
     if (schema.unit === "USD") {
       return Number.isInteger(value) ? `$${value}` : `$${value.toFixed(2)}`;
@@ -157,7 +120,7 @@ function formatSettingSummary(setting: OmpSetting): string {
     const count = Object.keys(value).length;
     return count === 0 ? "None" : count === 1 ? "1 entry" : `${count} entries`;
   }
-  return String(value) || "Not set";
+  return (typeof value === "string" && value.startsWith("@") ? selectorName(value) : String(value)) || "Not set";
 }
 
 function draftText(setting: OmpSetting): string {
@@ -216,10 +179,9 @@ function matchesQuery(setting: OmpSetting, tokens: readonly string[]): boolean {
 }
 
 /**
- * Clean, single-screen omp settings with a sticky top tab bar, uniform
- * single-line rows (zero inline paragraph walls), crisp white value emphasis
- * for customised overrides, and one-tap revert. Tapping a setting opens its
- * description and editor sheet.
+ * omp's settings: the few that people change and a way to the ones they have
+ * changed, with all of them behind one row, in tabs and with search. A setting
+ * is one line; tapping it opens its description and editor.
  */
 export function OmpSettingsPage({ api, cwd, canManage, onCompaction, onAgents }: OmpSettingsPageProps & {
   onCompaction: () => void;
@@ -236,7 +198,8 @@ export function OmpSettingsPage({ api, cwd, canManage, onCompaction, onAgents }:
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [inlineError, setInlineError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [activeTab, setActiveTab] = useState<ActiveTab>("model");
+  // null: the short list.
+  const [activeTab, setActiveTab] = useState<ActiveTab | null>(null);
   const topRef = useRef<HTMLDivElement | null>(null);
 
   const selectTab = useCallback((tab: ActiveTab) => {
@@ -247,6 +210,7 @@ export function OmpSettingsPage({ api, cwd, canManage, onCompaction, onAgents }:
       scroller.scrollTop = 0;
     }
   }, []);
+  useBackLayer(activeTab !== null, { onBack: () => { setQuery(""); setActiveTab(null); } });
 
   const applySetting = useCallback(async (key: string, change: { value: OmpJson } | { reset: true }): Promise<OmpSetting> => {
     setPendingKey(key);
@@ -333,7 +297,7 @@ function OmpSettingsContent({
   pendingKey: string | null;
   editingKey: string | null;
   query: string;
-  activeTab: ActiveTab;
+  activeTab: ActiveTab | null;
   onQueryChange: (value: string) => void;
   onSelectTab: (tab: ActiveTab) => void;
   onInlineChange: (key: string, change: { value: OmpJson } | { reset: true }) => void;
@@ -346,7 +310,6 @@ function OmpSettingsContent({
     () => settings.filter((item) => !DEDICATED_SURFACE_KEYS.has(item.key)),
     [settings],
   );
-  const fullCatalog = visibleSettings.length > 25;
 
   const byTab = useMemo(() => {
     const map = new Map<TabId, OmpSetting[]>();
@@ -375,73 +338,45 @@ function OmpSettingsContent({
 
   const editing = editingKey ? settings.find((item) => item.key === editingKey) ?? null : null;
 
-  // Compact mode for small/minimal settings payloads (older omp or focused unit test fixtures).
-  if (!fullCatalog && !searching) {
-    const compactRows = COMPACT_GROUPS.map(({ title, matches, includesCompaction }) => ({
-      title,
-      includesCompaction,
-      rows: visibleSettings.filter(({ key }) => matches(key)),
-    })).filter(({ rows, includesCompaction }) => rows.length > 0 || includesCompaction);
-    const matchedKeys = new Set(compactRows.flatMap((g) => g.rows.map((r) => r.key)));
-    const otherRows = visibleSettings.filter((item) => !matchedKeys.has(item.key));
+  const row = (setting: OmpSetting) => (
+    <SettingRow
+      key={setting.key}
+      setting={setting}
+      canManage={canManage}
+      busy={pendingKey === setting.key}
+      onInlineChange={(change) => onInlineChange(setting.key, change)}
+      onEdit={() => onEdit(setting.key)}
+    />
+  );
+  const groupedByTab = (items: readonly OmpSetting[]) => TABS.map((tab) => {
+    const rows = items.filter((item) => inferTab(item) === tab.id);
+    return rows.length > 0 ? <RowGroup key={tab.id} title={tab.label}>{rows.map(row)}</RowGroup> : null;
+  });
+  const compaction = <Row leading={<Minimize2Icon />} title="Compaction" chevron onClick={onCompaction} testId="omp-settings-compaction" />;
+  const editor = editing ? (
+    <SettingEditSheet
+      key={editing.key}
+      setting={editing}
+      canManage={canManage}
+      onSave={(change) => onSave(editing.key, change)}
+      onClose={() => onEdit(null)}
+    />
+  ) : null;
 
+  if (activeTab === null) {
     return (
       <>
-        {visibleSettings.length > 6 ? (
-          <SearchField
-            value={query}
-            onChange={onQueryChange}
-            placeholder="Search"
-            ariaLabel="Search omp settings"
-            testId="omp-settings-search"
-          />
-        ) : null}
-        {compactRows.map(({ title, rows, includesCompaction }) => (
-          <RowGroup key={title} title={title}>
-            {rows.map((setting) => (
-              <SettingRow
-                key={setting.key}
-                setting={setting}
-                canManage={canManage}
-                busy={pendingKey === setting.key}
-                onInlineChange={(change) => onInlineChange(setting.key, change)}
-                onEdit={() => onEdit(setting.key)}
-              />
-            ))}
-            {includesCompaction ? (
-              <Row
-                leading={<Minimize2Icon />}
-                title="Compaction"
-                chevron
-                onClick={onCompaction}
-                testId="omp-settings-compaction"
-              />
-            ) : null}
-          </RowGroup>
-        ))}
-        {otherRows.length > 0 ? (
-          <RowGroup title="More">
-            {otherRows.map((setting) => (
-              <SettingRow
-                key={setting.key}
-                setting={setting}
-                canManage={canManage}
-                busy={pendingKey === setting.key}
-                onInlineChange={(change) => onInlineChange(setting.key, change)}
-                onEdit={() => onEdit(setting.key)}
-              />
-            ))}
-          </RowGroup>
-        ) : null}
-        {editing ? (
-          <SettingEditSheet
-            key={editing.key}
-            setting={editing}
-            canManage={canManage}
-            onSave={(change) => onSave(editing.key, change)}
-            onClose={() => onEdit(null)}
-          />
-        ) : null}
+        <RowGroup>
+          {SHORT_LIST.flatMap((key) => visibleSettings.filter((item) => item.key === key)).map(row)}
+          {compaction}
+        </RowGroup>
+        <RowGroup>
+          {modifiedSettings.length > 0 ? (
+            <Row leading={<PencilIcon />} title="Customised" trailing={modifiedSettings.length} chevron onClick={() => onSelectTab("modified")} testId="omp-settings-tab-modified" />
+          ) : null}
+          <Row leading={<SlidersHorizontalIcon />} title="All settings" chevron onClick={() => onSelectTab("model")} testId="omp-settings-all" />
+        </RowGroup>
+        {editor}
       </>
     );
   }
@@ -517,66 +452,22 @@ function OmpSettingsContent({
             {searchMatches.length > MAX_SEARCH_RESULTS ? (
               <p className="px-4 text-note text-tertiary tabular-nums">First {MAX_SEARCH_RESULTS} of {searchMatches.length}</p>
             ) : null}
-            {TABS.map((tab) => {
-              const items = searchMatches.slice(0, MAX_SEARCH_RESULTS).filter((item) => inferTab(item) === tab.id);
-              if (items.length === 0) return null;
-              return (
-                <RowGroup key={tab.id} title={tab.label}>
-                  {items.map((setting) => (
-                    <SettingRow
-                      key={setting.key}
-                      setting={setting}
-                      canManage={canManage}
-                      busy={pendingKey === setting.key}
-                      onInlineChange={(change) => onInlineChange(setting.key, change)}
-                      onEdit={() => onEdit(setting.key)}
-                    />
-                  ))}
-                </RowGroup>
-              );
-            })}
+            {groupedByTab(searchMatches.slice(0, MAX_SEARCH_RESULTS))}
           </div>
         )
       ) : resolvedTab === "modified" ? (
         <div className="flex min-w-0 flex-col gap-6" data-testid="omp-settings-section-modified">
-          {TABS.map((tab) => {
-            const items = modifiedSettings.filter((item) => inferTab(item) === tab.id);
-            if (items.length === 0) return null;
-            return (
-              <RowGroup key={tab.id} title={tab.label}>
-                {items.map((setting) => (
-                  <SettingRow
-                    key={setting.key}
-                    setting={setting}
-                    canManage={canManage}
-                    busy={pendingKey === setting.key}
-                    onInlineChange={(change) => onInlineChange(setting.key, change)}
-                    onEdit={() => onEdit(setting.key)}
-                  />
-                ))}
-              </RowGroup>
-            );
-          })}
+          {groupedByTab(modifiedSettings)}
         </div>
       ) : currentTabMeta ? (
         <div className="flex min-w-0 flex-col gap-6" data-testid={`omp-settings-section-${currentTabMeta.id}`}>
-          {currentTabMeta.id === "context" ? (
-            <RowGroup>
-              <Row
-                leading={<Minimize2Icon />}
-                title="Compaction"
-                chevron
-                onClick={onCompaction}
-                testId="omp-settings-compaction"
-              />
-            </RowGroup>
-          ) : null}
+          {currentTabMeta.id === "context" ? <RowGroup>{compaction}</RowGroup> : null}
 
           {currentTabMeta.id === "model" && onAgents ? (
             <RowGroup>
               <Row
                 leading={<UsersRoundIcon />}
-                title="Agents & model roles"
+                title="Agents and roles"
                 chevron
                 onClick={onAgents}
                 testId="omp-settings-agents"
@@ -585,31 +476,12 @@ function OmpSettingsContent({
           ) : null}
 
           {groupBySection(byTab.get(currentTabMeta.id) ?? []).map(({ title, items }) => (
-            <RowGroup key={title} title={title}>
-              {items.map((setting) => (
-                <SettingRow
-                  key={setting.key}
-                  setting={setting}
-                  canManage={canManage}
-                  busy={pendingKey === setting.key}
-                  onInlineChange={(change) => onInlineChange(setting.key, change)}
-                  onEdit={() => onEdit(setting.key)}
-                />
-              ))}
-            </RowGroup>
+            <RowGroup key={title} title={title}>{items.map(row)}</RowGroup>
           ))}
         </div>
       ) : null}
 
-      {editing ? (
-        <SettingEditSheet
-          key={editing.key}
-          setting={editing}
-          canManage={canManage}
-          onSave={(change) => onSave(editing.key, change)}
-          onClose={() => onEdit(null)}
-        />
-      ) : null}
+      {editor}
     </>
   );
 }
@@ -713,7 +585,7 @@ function SettingRow({
               title={schema.label}
               trailing={
                 <>
-                  <span data-slot="choice-value" data-choice={current} className="min-w-0 truncate">{shown(current ? formatEnumLabel(key, current) : "Choose")}</span>
+                  <span data-slot="choice-value" data-choice={current} className="min-w-0 truncate">{shown(current ? formatEnumLabel(current) : "Choose")}</span>
                   <ChevronsUpDownIcon aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />
                 </>
               }
@@ -728,7 +600,7 @@ function SettingRow({
               key={opt}
               data-testid={`omp-option-${key}-${opt}`}
               data-value={opt}
-              title={formatEnumLabel(key, opt)}
+              title={formatEnumLabel(opt)}
               selected={opt === current}
               disabled={busy}
               onClick={() => {

@@ -3,9 +3,10 @@
 
 pub(crate) mod admin;
 pub mod ansi;
+pub(crate) mod ask_words;
 pub mod autotitle;
 pub mod child;
 pub mod desktop;
-mod form_dialog;
+pub(crate) mod form_dialog;
 pub mod ui_dialog;
 pub mod ui_feedback;

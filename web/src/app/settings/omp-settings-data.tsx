@@ -2,8 +2,10 @@ import { useCallback, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 
 import { readPairingToken } from "../../platform/browser-storage";
-import { useCachedResource, type ResourceFetcher } from "../../runtime/resource-cache";
+import type { OmpRole } from "../../runtime/omp-admin";
+import { peekResource, resourceKeys, useCachedResource, type ResourceFetcher } from "../../runtime/resource-cache";
 import { ScreenActivityContext } from "../nav/screen-activity";
+import { shortModel } from "../session-format";
 import { Notice } from "../ui/Notice";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
 import { RowGroup, RowSkeleton } from "../ui/Row";
@@ -13,6 +15,19 @@ export interface OmpSettingsPageProps {
   api: DaemonApi;
   cwd?: string;
   canManage: boolean;
+}
+
+/** A model setting in words: a role ("@smol") by the model it stands for, else by the role's name. */
+export function selectorName(selector: string): string {
+  let model: string | undefined = selector;
+  if (selector.startsWith("@")) {
+    const roles = peekResource<{ roles: OmpRole[] }>(readPairingToken(), resourceKeys.ompAgents())?.data.roles;
+    const role = roles?.find((item) => `@${item.role}` === selector);
+    model = role?.model;
+    if (!model) return role?.label ?? selector.charAt(1).toUpperCase() + selector.slice(2);
+  }
+  // The first of a list is the one in use, and an effort after it is not its name.
+  return shortModel(model.split(",")[0]!.replace(/:(?:off|auto|minimal|low|medium|high|xhigh|max)$/, ""));
 }
 
 type Load<T> = { state: "loading" } | { state: "ready"; data: T } | { state: "error"; message: string };

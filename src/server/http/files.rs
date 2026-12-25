@@ -524,7 +524,51 @@ fn session_image_sync(state: &AppState, q: FilesQuery) -> Response {
     else {
         return err_status(StatusCode::BAD_REQUEST, "invalid session path");
     };
-    session_image_response(&session, q.path.as_deref().unwrap_or_default())
+    let requested = q.path.as_deref().unwrap_or_default();
+    // A question on the screen now may come from an extension, which writes
+    // nothing down; and a long transcript need not be searched for it.
+    if super::dialog::shows_image(state, &session, requested) {
+        return question_image_response(&session, requested);
+    }
+    session_image_response(&session, requested)
+}
+
+/// Whether the picture a question writes as `written` is the one `requested`.
+pub(super) fn is_image_reference(written: &str, requested: &str) -> bool {
+    image_embeds::question_image_is(written, requested)
+}
+
+/// Serve a picture of a question. omp's own dialog reads it from anywhere the
+/// agent points, relative to the project folder; so does this.
+fn question_image_response(session: &FsPath, requested: &str) -> Response {
+    let reference = image_embeds::file_url_path(requested).unwrap_or(requested);
+    if reference.is_empty() || reference.contains('\0') || image_embeds::network_path(reference) {
+        return err_status(StatusCode::BAD_REQUEST, "invalid image path");
+    }
+    let Some(mime) = image_mime(reference) else {
+        return err_status(StatusCode::BAD_REQUEST, "not an image");
+    };
+    let written = [
+        Some(reference.to_owned()),
+        image_embeds::percent_decode(reference),
+    ];
+    for path in written.into_iter().flatten() {
+        let target = if FsPath::new(&path).is_absolute() {
+            PathBuf::from(path)
+        } else {
+            match project_cwd(session) {
+                Ok(cwd) => cwd.join(path),
+                Err(response) => return *response,
+            }
+        };
+        // A link must not relabel a non-image as one.
+        if let Ok(real) = target.canonicalize()
+            && image_mime(&real.to_string_lossy()).is_some()
+        {
+            return image_file_response(&real, mime);
+        }
+    }
+    err_status(StatusCode::NOT_FOUND, "image is unavailable")
 }
 
 /// Serve the image `requested` if the conversation at `session` embeds it.
@@ -560,6 +604,17 @@ fn session_image_response(session: &FsPath, requested: &str) -> Response {
             );
         }
         Err(error) => return download_error(&error),
+    }
+    let climbs = FsPath::new(reference)
+        .components()
+        .any(|part| matches!(part, std::path::Component::ParentDir));
+    if climbs
+        && matches!(
+            image_embeds::file_asks_with_image(session, reference),
+            Ok(true)
+        )
+    {
+        return question_image_response(session, reference);
     }
     // A decoded spelling never changes whether the path is workspace-relative
     // (`%2Fetc%2Fx.png` must not become an unconfined absolute path).

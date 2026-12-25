@@ -35,7 +35,7 @@
 
 import { mkdirSync, writeFileSync, utimesSync } from "fs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
-import { showSessionsList } from "../lib/chat-nav.mjs";
+import { chooseInChatMenu, showSessionsList } from "../lib/chat-nav.mjs";
 import { currentFormat } from "../lib/session-file.mjs";
 
 
@@ -216,7 +216,7 @@ try {
   // Opening the switcher alone leaves the chat mounted. Selecting that row
   // again merely dismisses it, yielding a bogus 10ms paint and no page read.
   const backToList = async () => {
-    await page.click("[data-testid='session-new-chat']");
+    await chooseInChatMenu(page, "session-new-chat");
     await page.waitForSelector("[data-screen='home']:not([inert]) [data-testid='new-session-menu']");
     await page.waitForSelector(".chat-scroll", { hidden: true });
     await showSessionsList(page);

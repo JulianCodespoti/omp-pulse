@@ -13,6 +13,7 @@
 
 import { mkdirSync } from "fs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
+import { chooseInChatMenu } from "../lib/chat-nav.mjs";
 import { launchBrowser, startWebApp, testModel } from "../lib/env.mjs";
 import { atRest, until } from "../lib/wait.mjs";
 
@@ -66,9 +67,9 @@ try {
   await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
 
   // 1. Create a session the way the owner would. The app opens on the new-chat
-  // home when idle, else on the latest chat, whose header has a New chat button.
-  await page.waitForSelector("[data-testid='new-session-screen'], [data-testid='session-new-chat']", { timeout: 30000 });
-  check("new-session control is reachable", (await page.$("[data-testid='new-session-screen']")) !== null || (await clickLabel("new chat")));
+  // home when idle, else on the latest chat, whose menu has New chat.
+  await page.waitForSelector("[data-testid='new-session-screen'], [data-testid='session-actions']", { timeout: 30000 });
+  if (!(await page.$("[data-testid='new-session-screen']"))) await chooseInChatMenu(page, "session-new-chat");
   const sheetOpen = await soon(() => document.querySelector("[data-testid='new-session-screen']") !== null, 10_000);
   check("the new-session screen opens", sheetOpen);
 

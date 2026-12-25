@@ -4,7 +4,12 @@
 use super::*;
 use crate::omp::desktop::AnswerError;
 use crate::omp::ui_dialog::ChildAnswerError;
-use axum::{Json, extract::State, http::StatusCode, response::Response};
+use axum::{
+    Json,
+    extract::{Query, State},
+    http::StatusCode,
+    response::Response,
+};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -43,6 +48,122 @@ fn open_dialogs(state: &AppState, session: &str) -> (Asker, Vec<Value>) {
     } else {
         (Asker::Child, state.children.pending_ui_requests(session))
     }
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct AskQuery {
+    session: Option<String>,
+}
+
+/// What a chat is asking.
+struct Asking {
+    /// The open dialogs, each answered by its id at `/api/panes/answer`.
+    requests: Vec<Value>,
+    /// The question in the session file when no dialog of it is within reach (an
+    /// omp in a terminal without the control extension): it can be read here and
+    /// answered only there.
+    asked: Option<Value>,
+}
+
+impl Asking {
+    /// Reads the session file, so not on the runtime.
+    fn of(state: &AppState, session: &str) -> Self {
+        let requests = match open_dialogs(state, session) {
+            (Asker::Desktop, _) => crate::omp::desktop::pending_dialogs(session),
+            (Asker::Child, requests) => requests,
+        };
+        let asked = || {
+            let call = jsonl::pending_ask_call(FsPath::new(session))?;
+            let mut asked = readable(call.get("arguments")?)?;
+            asked["id"] = call.get("id").cloned().unwrap_or(Value::Null);
+            Some(asked)
+        };
+        let asked = if requests.is_empty() { asked() } else { None };
+        Self { requests, asked }
+    }
+
+    fn words(&self) -> String {
+        let all = self.requests.iter().chain(&self.asked);
+        all.map(crate::omp::ask_words::whole)
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+}
+
+/// All that `session` is asking, in plain words. Reads a file.
+pub(super) fn asked_in_words(state: &AppState, session: &str) -> String {
+    Asking::of(state, session).words()
+}
+
+/// Everything `session` is asking, for a phone that has another chat open, as
+/// data and in plain words.
+pub(super) async fn open_asks(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<AskQuery>,
+) -> Response {
+    let Some(path) = q
+        .session
+        .as_deref()
+        .and_then(|raw| resolve_session_path(&state, raw))
+    else {
+        return err_status(StatusCode::BAD_REQUEST, "invalid session path");
+    };
+    let Ok(session) = session_str(&path) else {
+        return err_status(StatusCode::BAD_REQUEST, "invalid session path");
+    };
+    let chat = Chat::act(&state.children, &session).await;
+    let session = state.children.working_file(&chat);
+    let read = off_runtime(move || (Asking::of(&state, &session), session)).await;
+    let Some((asking, session)) = read else {
+        return err_status(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the question could not be read",
+        );
+    };
+    ok(json!({
+        "ok": true,
+        "session": session,
+        "text": asking.words(),
+        "requests": asking.requests,
+        "asked": asking.asked,
+    }))
+}
+
+/// The arguments of an `ask` call as the phone draws a question.
+fn readable(arguments: &Value) -> Option<Value> {
+    if let Some(html) = jsonl::ask_html(arguments) {
+        return crate::omp::form_dialog::project(&jsonl::ask_form::parse(html));
+    }
+    let questions = arguments.get("questions").filter(|q| q.is_array())?;
+    Some(json!({ "questions": questions }))
+}
+
+/// More than any form an agent writes out.
+const MAX_READ_BYTES: usize = 512 * 1024;
+
+/// A question of the transcript as the phone draws one. WHY the daemon reads
+/// it: the transcript holds the form's HTML, and a second reader on the phone
+/// would come to disagree with the one that answers it.
+pub(super) async fn read_ask(body: Option<Json<Value>>) -> Response {
+    let arguments = body_value(body);
+    let size = jsonl::ask_html(&arguments).map_or(0, str::len);
+    if size > MAX_READ_BYTES {
+        return err_status(StatusCode::PAYLOAD_TOO_LARGE, "question is too large");
+    }
+    let ask = off_runtime(move || readable(&arguments)).await.flatten();
+    ok(json!({ "ok": true, "ask": ask }))
+}
+
+/// Whether a question `session` is asking now shows the picture `requested`.
+pub(super) fn shows_image(state: &AppState, session: &FsPath, requested: &str) -> bool {
+    let Ok(session) = session_str(session) else {
+        return false;
+    };
+    let (_, requests) = open_dialogs(state, &session);
+    requests
+        .iter()
+        .flat_map(crate::omp::ask_words::pictures)
+        .any(|written| files::is_image_reference(&written, requested))
 }
 
 /// Hand a checked reply to the asker. `Some` is the failure response to send.

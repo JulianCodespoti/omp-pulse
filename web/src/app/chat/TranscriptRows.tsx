@@ -130,15 +130,13 @@ export interface TurnWork {
  * `folded`: every run/edits index whose row moved into a group; `workHidden`:
  * message rows that stay but show prose only (their thoughts and calls moved
  * into the group after them). A stretch carries its own duration (first call
- * to the next prose). `worked`: the turns (keyed like `summarizeTurns`) that
- * have a group, whose footers leave the duration to it.
+ * to the next prose).
  */
 export interface FoldedTurnWork {
   folded: Set<number>;
   workHidden: Set<number>;
   steps: Map<number, TurnWork>;
   preSteps: Map<number, TurnWork>;
-  worked: Set<number>;
 }
 
 /**
@@ -277,7 +275,6 @@ export function foldTurnWork(timeline: readonly TimelineItem[], summaries: Reado
   const workHidden = new Set<number>();
   const steps = new Map<number, TurnWork>();
   const preSteps = new Map<number, TurnWork>();
-  const worked = new Set<number>();
   let last = -1;
   // Each stretch tracks: key index, its work items, when the prose that closed it landed,
   // whether it draws BEFORE a prose message, and the exact timeline indexes it owns
@@ -321,7 +318,6 @@ export function foldTurnWork(timeline: readonly TimelineItem[], summaries: Reado
           lastStretch.items[lastStretch.items.length - 1] = { ...lastItem, continued: false };
         }
         const summary = summaries.get(last);
-        if (!tailOpen) worked.add(last);
         for (const stretch of toFold) {
           for (const index of stretch.runIndexes) folded.add(index);
           for (const index of stretch.hiddenIndexes) workHidden.add(index);
@@ -368,7 +364,7 @@ export function foldTurnWork(timeline: readonly TimelineItem[], summaries: Reado
       return;
     }
     // EditSummary is already a single compact row after the final reply; never fold it into a
-    // second phantom "Worked for …" chip. Still advance `last` so `worked` matches `summarizeTurns`.
+    // second phantom "Worked for …" chip. Still advance `last`: `summarizeTurns` keys the turn by it.
     if (item.kind === "edits") {
       last = index;
       return;
@@ -423,7 +419,7 @@ export function foldTurnWork(timeline: readonly TimelineItem[], summaries: Reado
     }
   });
   close(true);
-  return { folded, workHidden, steps, preSteps, worked };
+  return { folded, workHidden, steps, preSteps };
 }
 
 /** The line a fold leaves in the flow. */

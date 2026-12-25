@@ -155,6 +155,7 @@ test('omp Settings opens for a Control device with the active project context', 
   assert.equal(row.closest('[data-slot="row-group"]').getAttribute('aria-label'), 'omp');
   await f.act(async () => row.click());
   const page = f.w.document.querySelector('[data-settings-page="omp-settings"]:not([aria-hidden])');
+  await f.act(async () => page.querySelector('[data-testid="omp-settings-all"]').click());
   assert.match(page.textContent, /Retry failed requests/);
   assert.match(page.textContent, /Only an admin device can change omp settings/);
   assert.equal(page.querySelector('[role="switch"]'), null);

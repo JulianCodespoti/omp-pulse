@@ -41,6 +41,42 @@ impl Drop for Fixture {
     }
 }
 
+/// A picture in a question is part of what is asked. It is read where omp's own
+/// dialog would read it: from the project folder, or wherever the agent points.
+#[tokio::test]
+async fn a_question_grants_the_pictures_it_shows_and_no_others() {
+    let f = Fixture::new("Look at shots/other.png");
+    let outside = f.root.join("beside.png");
+    std::fs::write(&outside, b"OUT").unwrap();
+    std::fs::write(f.project.join("shots/a b.png"), b"AAA").unwrap();
+    std::fs::write(f.project.join("shots/other.png"), b"NO").unwrap();
+    let absolute = f.project.join("shots").join("a b.png");
+    let html = format!(
+        r#"<form><p>Which?</p><img src="shots/a%20b.png" alt="A" style="x"><img src="../beside.png"><img src="{}">
+        <pre>&lt;img src="shots/other.png"></pre><label>Pick <input name="p"></label></form>"#,
+        absolute.display()
+    );
+    let call = json!({"type":"message","message":{"role":"assistant","content":[
+        {"type":"toolCall","id":"c","name":"ask","arguments":{"html":html}}]}});
+    let mut entries = std::fs::read_to_string(&f.session).unwrap();
+    entries.push_str(&format!("{call}\n"));
+    std::fs::write(&f.session, entries).unwrap();
+    for (path, bytes) in [
+        ("shots/a%20b.png", "AAA"),
+        ("../beside.png", "OUT"),
+        (&*absolute.to_string_lossy(), "AAA"),
+    ] {
+        let response = f.get(path);
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(body(response).await, bytes.as_bytes());
+    }
+    assert_eq!(f.get("shots/other.png").status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        f.get("../project/shots/other.png").status(),
+        StatusCode::FORBIDDEN
+    );
+}
+
 async fn body(response: Response) -> Vec<u8> {
     to_bytes(response.into_body(), usize::MAX)
         .await

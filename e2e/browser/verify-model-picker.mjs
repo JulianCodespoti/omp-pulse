@@ -17,7 +17,7 @@ import { mkdirSync, writeFileSync, utimesSync } from "fs";
 import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
 import { openPairedPage } from "../lib/browser-pairing.mjs";
-import { showSessionsList } from "../lib/chat-nav.mjs";
+import { chooseInChatMenu, showSessionsList } from "../lib/chat-nav.mjs";
 import { atRest, until } from "../lib/wait.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
@@ -79,18 +79,14 @@ try {
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e).slice(0, 140)));
-  const actionsMenu = "[data-testid='session-actions-sheet'][role='menu'][data-open]";
-  const modelRowSelector = `${actionsMenu} [data-testid='session-model'][role='menuitem']`;
   const activePicker = "[data-testid='model-picker'][data-open]";
-  const openModelFromActions = async () => {
-    await page.locator("[data-testid='session-actions'][aria-haspopup='menu']").click();
-    const row = await page.waitForSelector(modelRowSelector, { visible: true, timeout: 5000 });
-    const label = await row.evaluate((item) => item.textContent.trim());
-    // The header now uses an anchored menu. Activate its focused item while
-    // it is open, not a point that can move as the popup positions itself.
-    await row.focus();
-    await page.keyboard.press("Enter");
-    return label;
+  const composerModel = "[data-testid='composer-card'] [data-testid='composer-model']";
+  const settingsSheet = "[data-testid='session-settings-sheet'][data-open]";
+  /** The other way in: ⋮, Chat settings, its Model row. */
+  const openModelFromSettings = async () => {
+    await chooseInChatMenu(page, "session-settings");
+    const row = await page.waitForSelector(`${settingsSheet} [data-testid='settings-model']`, { visible: true, timeout: 20000 });
+    await row.evaluate((el) => el.click());
   };
 
   await Promise.all([
@@ -103,18 +99,19 @@ try {
   await page.waitForSelector("[data-testid='chat-message']");
   await atRest(page);
 
-  const header = "header [data-testid='composer-model']";
-  await page.waitForFunction(selector => document.querySelector(selector)?.textContent.trim(), {}, header).catch(() => undefined);
-  const chipEntry = await page.evaluate(selector => document.querySelector(selector)?.textContent, header);
-  check("the header shows the model without using composer width", !!chipEntry?.trim());
-  await page.click(header);
+  check("a chat at rest does not show its model", await page.$(composerModel) === null);
+  await page.click("[data-testid='composer-input']");
+  const chipEntry = await page.waitForSelector(composerModel, { visible: true, timeout: 5000 }).then((chip) => chip.evaluate((el) => el.textContent.trim()), () => "");
+  check("the composer names the model while it is in use", chipEntry !== "");
+  await page.click(composerModel);
   const openedFromChip = await page.waitForSelector(activePicker, { visible: true, timeout: 5000 }).then(() => true, () => false);
-  check("the chip opens the unified model picker directly", openedFromChip);
+  check("a tap on it opens the unified model picker directly", openedFromChip);
   await page.keyboard.press("Escape");
   await page.waitForSelector("[data-testid='model-picker']", { hidden: true, timeout: 5000 });
-  await openModelFromActions();
-  const openedFromHeader = await page.waitForSelector(activePicker, { visible: true, timeout: 5000 }).then(() => true, () => false);
-  check("the header menu's Model & thinking item opens the picker", openedFromHeader);
+  check("closing the picker gives the field its focus back", await page.waitForSelector("[data-testid='composer-input']:focus", { timeout: 5000 }).then(() => true, () => false));
+  await openModelFromSettings();
+  const openedFromSettings = await page.waitForSelector(activePicker, { visible: true, timeout: 5000 }).then(() => true, () => false);
+  check("the Model row of Chat settings opens the picker", openedFromSettings);
   await page.waitForSelector(`${activePicker} [data-testid='model-item']`, { visible: true, timeout: 20000 });
   // The list must OPEN on the model in use. 164 entries arrive oldest-first, so
   // without pinning it opened on a 2024 Sonnet with the live model below the
@@ -189,6 +186,16 @@ try {
   );
   check("tapping /model opens a picker, not transcript text", opened);
 
+  // From here on something is written: the model then stays on the composer under the picker, and the draft must outlive it.
+  const draft = "Look at the retry test";
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("[data-testid='model-picker']", { hidden: true, timeout: 5000 });
+  await atRest(page);
+  await page.click("[data-testid='composer-input']");
+  await page.keyboard.type(draft);
+  await page.click(composerModel);
+  await page.waitForSelector(activePicker, { visible: true, timeout: 8000 });
+
   // The list is populated over the child's RPC, so give it room.
   await page.waitForSelector("[data-testid='model-item']", { timeout: 20_000 }).catch(() => undefined);
   await atRest(page);
@@ -247,14 +254,14 @@ try {
   }
   const afterSelection = await page.evaluate(() => {
     const selected = document.querySelector("[data-testid='model-current-check']")?.closest("[data-testid='model-item']");
-    // The underlying header and the open sheet must agree.
+    // The composer underneath and the open sheet must agree.
     const chip = document.querySelector("[data-testid='composer-model']");
     return { selectedId: selected?.getAttribute("data-model"), chip: chip?.textContent };
   });
   if (chosen) {
     const detail = JSON.stringify({ chosen, ...afterSelection });
     check("the check moves to the selected model", afterSelection.selectedId === chosen.id, detail);
-    check("the header model control immediately names the chosen model", afterSelection.chip?.includes(chosen.label), detail);
+    check("the composer immediately names the chosen model", afterSelection.chip?.includes(chosen.label), detail);
   }
   // Reasoning controls are per model: the segments must be EXACTLY the chosen
   // model's catalogue ladder (Off, Auto when reasoning is verified, then
@@ -284,7 +291,7 @@ try {
       start: rail.x + inset,
       end: rail.x + inset + (rail.width - 2 * inset) * index / (stops.length - 1),
       y: rail.y + rail.height / 2,
-      previous: document.querySelector('header [data-testid=composer-model]')?.dataset.level,
+      previous: document.querySelector('[data-testid=composer-model]')?.dataset.level,
     };
   });
   check("the selected model offers High on an effort slider", !!high, await page.evaluate(() => document.querySelector("[data-testid=model-thinking]")?.outerHTML.slice(0, 900) ?? "no slider"));
@@ -294,7 +301,7 @@ try {
     await page.mouse.move(high.end, high.y, { steps: 10 });
     check("scrubbing previews High without changing the active chat", await page.evaluate(previous =>
       document.querySelector('[data-testid=effort-slider-popup]')?.textContent === 'High' &&
-      document.querySelector('header [data-testid=composer-model]')?.dataset.level === previous, high.previous));
+      document.querySelector('[data-testid=composer-model]')?.dataset.level === previous, high.previous));
     await page.mouse.up();
     await page.waitForFunction(() =>
       document.querySelector("[data-testid='model-thinking'] button[data-value='high']")?.getAttribute("aria-checked") === "true"
@@ -303,7 +310,7 @@ try {
       high: document.querySelector("[data-testid='model-thinking'] button[data-value='high']")?.getAttribute("aria-checked"),
       chip: document.querySelector("[data-testid='composer-model']")?.getAttribute("data-level"),
     }));
-    check("thinking updates the segment and the header model control", thinking.high === "true" && thinking.chip === "high", JSON.stringify(thinking));
+    check("thinking updates the segment and the composer", thinking.high === "true" && thinking.chip === "high", JSON.stringify(thinking));
     // The chip and the sheet share an optimistic store. Agreement between them
     // alone cannot prove either setting reached the process running the chat.
     // The taps are answered before they arrive, so ask until they have.
@@ -316,24 +323,20 @@ try {
     await page.keyboard.press("Escape");
     await page.waitForSelector("[data-testid='model-picker']", { hidden: true, timeout: 5000 });
     await atRest(page);
-    await page.click("[data-testid='composer-model']");
+    check("the draft outlives the picker", await page.$eval("[data-testid='composer-input']", (el) => el.value) === draft);
+    await page.click(composerModel);
     const chipPickerThinking = await page.waitForSelector(`${activePicker} [data-testid='model-thinking']`, { timeout: 8000 }).then(() => page.evaluate(() => document.querySelector("[data-testid='model-thinking']")?.getAttribute("data-level")), () => null);
     check("reopening from the chip shows the chosen thinking level", chipPickerThinking === "high", JSON.stringify(chipPickerThinking));
   }
   await page.keyboard.press("Escape");
   await page.waitForSelector("[data-testid='model-picker']", { hidden: true, timeout: 5000 });
-  const modelRow = await openModelFromActions();
-  check("the session actions menu offers Model & thinking", modelRow.startsWith("Model & thinking"), modelRow);
+  await openModelFromSettings();
   const reopened = await page.waitForFunction(
-    (picker, menu) => Boolean(document.querySelector(picker)) && !document.querySelector(menu),
+    (picker, sheet) => Boolean(document.querySelector(picker)) && !document.querySelector(sheet),
     { timeout: 5000 },
-    activePicker, actionsMenu,
+    activePicker, settingsSheet,
   ).then(() => true, () => false);
-  const surfaces = await page.evaluate((picker, menu) => ({
-    picker: Boolean(document.querySelector(picker)),
-    actions: Boolean(document.querySelector(menu)),
-  }), activePicker, actionsMenu);
-  check("⋯ → Model & thinking replaces the actions menu with the picker", reopened, JSON.stringify(surfaces));
+  check("the picker replaces Chat settings instead of stacking on it", reopened);
   if (chosen) {
     const selected = await page.waitForFunction(
       (picker, id) => document.querySelector(`${picker} [data-testid='model-current-check']`)

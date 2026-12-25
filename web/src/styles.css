@@ -199,7 +199,7 @@
  --primary-text: oklch(0.767 0.122 253);
  --primary-tint: oklch(0.718 0.154 248 / 0.16);
  --ring: oklch(1 0 0);
- /* The accent as light (live ring, working edge): never text, never a fill. */
+ /* The accent as light: never text, never a fill. */
  --accent-glow: oklch(0.718 0.154 248);
  --switch-on: oklch(0.718 0.154 248);
  --switch-thumb-on: oklch(1 0 0);
@@ -1429,28 +1429,16 @@ html[data-motion="reduce"] .fluid-collapse[data-open="true"] {
  }
 }
 
-/* Settings → Appearance → Streaming → Fade in: Streamdown 2.6's animate
-   plugin stamps words with data-sd-animate and leaves the keyframes to its
-   own styles.css, which is not imported (copied from streamdown/styles.css).
-   markdown.tsx already skips the plugin under reduced motion. */
-@keyframes sd-fadeIn {
- from {
+/* A reply's words fade in as they arrive (Streaming: Smooth). Streamdown stamps
+   each word with the length of its fade, and with 0ms from its next render on,
+   which is the next step of text: as an animation that ended the fade a frame
+   after it began. A transition keeps the length it started with. */
+[data-sd-animate] {
+ transition: opacity var(--sd-duration, 0ms) var(--sd-easing, ease);
+
+ @starting-style {
   opacity: 0;
  }
-}
-
-[data-sd-animate] {
- animation: var(--sd-animation, sd-fadeIn) var(--sd-duration, 150ms) var(--sd-easing, ease) var(--sd-delay, 0ms) both;
-}
-
-@keyframes sd-markerIn {
- from {
-  color: transparent;
- }
-}
-
-[data-sd-animate-marker]::marker {
- animation: sd-markerIn var(--sd-marker-duration, 150ms) var(--sd-marker-easing, ease) var(--sd-marker-delay, 0ms) both;
 }
 
 /* Settings → Appearance → Reduce motion: "Always" applies the same rule
@@ -1754,53 +1742,6 @@ html[data-background="light"] .nova-action-circle {
  background-attachment: local, local, scroll, scroll;
 }
 
-/* The session header's working edge: an accent highlight sweeping left to
-   right along a faint accent line, composited via transform instead of
-   background-position so it never triggers per-frame main-thread repaints. */
-@keyframes edge-sweep {
- from { transform: translateX(-100%); }
- to { transform: translateX(200%); }
-}
-
-@utility turn-shimmer {
- position: relative;
- overflow: hidden;
- background: color-mix(in oklch, var(--accent-glow) 25%, transparent);
-
- &::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  width: 50%;
-  background: linear-gradient(
-   90deg,
-   transparent 0%,
-   oklch(0.74 0.14 225) 45%,
-   var(--accent-glow) 65%,
-   transparent 100%
-  );
-  will-change: transform;
-  animation: edge-sweep 1.6s linear infinite;
-  pointer-events: none;
- }
-
- @media (prefers-reduced-motion: reduce) {
-  background: color-mix(in oklch, var(--accent-glow) 35%, transparent);
-
-  &::after {
-   display: none;
-  }
- }
-
- html[data-motion="reduce"] & {
-  background: color-mix(in oklch, var(--accent-glow) 35%, transparent);
-
-  &::after {
-   display: none;
-  }
- }
-}
-
 /* Compaction (chat/CompactPill.tsx): three lines folding toward one while
    omp summarizes. */
 @keyframes condense {
@@ -1846,27 +1787,21 @@ html[data-background="light"] .nova-action-circle {
   html[data-md-colour="on"] [data-testid="appearance-preview"] strong { color: var(--md-magenta); }
 }
 
-/* Director (ChatGPT Dot room theme): luminous orb motion, accent-tinted user
-   bubbles (DotAssistantRoomTheme) and accent Send button. */
-@keyframes dot-orb-breathe {
-  0%, 100% { transform: scale(1); }
-  50% { transform: scale(1.07); }
+/* Director's mark at work (DirectorMark.tsx): one beat along the line. Its
+   path counts as 100 long, so the gap keeps a second beat out of sight. */
+@keyframes director-beat {
+ from {
+  stroke-dashoffset: 31;
+ }
+
+ to {
+  stroke-dashoffset: -101;
+ }
 }
-@keyframes dot-orb-pulse {
-  0%, 100% { transform: scale(0.95); opacity: 0.45; }
-  50% { transform: scale(1.32); opacity: 0.9; }
-}
-.dot-orb-breathe { animation: dot-orb-breathe 2.2s ease-in-out infinite; }
-.dot-orb-pulse { animation: dot-orb-pulse 2.2s ease-in-out infinite; }
-@media (prefers-reduced-motion: reduce) {
-  .dot-orb-breathe,
-  .dot-orb-pulse { animation: none; }
-}
-[data-director-room] .is-user [data-message-box] {
-  background-color: var(--dot-user-bubble, var(--user-bubble));
-  color: var(--dot-user-fg, var(--foreground));
-}
-[data-director-room] .dot-send-btn {
-  background-color: var(--dot-accent, var(--primary));
-  color: var(--dot-accent-fg, var(--primary-foreground));
+
+@media (prefers-reduced-motion: no-preference) {
+ .director-beat {
+  stroke-dasharray: 30 130;
+  animation: director-beat 1.8s linear infinite;
+ }
 }

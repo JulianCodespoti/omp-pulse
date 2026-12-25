@@ -523,7 +523,7 @@ an expired model list. Failure is explicit rather than offering unrelated choice
 ## Session usage meters
 
 Listing rows carry three optional, never-null fields for the context and cost meters
-(chat header beside the model, session-row meta line): `costTotal` (USD, the sum of
+(the ring in the chat header, session-row meta line): `costTotal` (USD, the sum of
 every `usage.cost.total` in the file across assistant messages, `model_usage` records
 and `task` results, omp's own session-cost rule; present once the whole file is
 folded, `0` allowed), `ctxTokens` (the latest completed assistant measurement or
@@ -894,7 +894,7 @@ closes with Done, since it was never opened to look.
 
 ## Watching a chat
 
-**Watch** (the chat's ⋯ menu, a row's menu) keeps one chat on screen in a corner
+**Watch** (the menu of a held row) keeps one chat on screen in a corner
 of the others: its current step and time, its last words, and Done, Stopped
 early or the question it is waiting on. `WatchCard` opens no connection of its
 own; everything on it arrives with [the listing](#one-listing-for-the-whole-app). A
@@ -917,7 +917,7 @@ first loaded the phone's own localhost and the second nothing.
   `index.html` alone stays code).
 
 A path to any other file opens the file viewer ([above](#files-an-agent-made)),
-and outside a transcript the links stay ordinary anchors. The session menu's **Preview localhost…** opens
+and outside a transcript the links stay ordinary anchors. Chat settings' **Preview localhost** opens
 the same sheet with no target, as a port picker: one route for both.
 
 The sheet asks the daemon for a capability path (`src/server/http/preview.rs`):
@@ -1226,7 +1226,8 @@ What a page does to the position is nobody's business but `settle`'s.
   above them brought nearer the one being looked at was gone.
 - **`hold(target, offset)`** rests an element at an offset until the reader
   scrolls. `SendAnchor` uses it with `room` (blank space below a message whose
-  reply is still short) and `thenFollow` (follow once the reply has outgrown it).
+  reply is still short). A reply that outgrows the room is not followed: the reader
+  scrolls, and from the end on they are.
 - **`resume(place, onFound)`** is a standing request to return to a saved place.
   It is fulfilled when the row is on the page and there is enough above it, and
   dropped as soon as the reader moves. A row found at the very top of the page waits
@@ -1445,9 +1446,9 @@ one-shot modal. Its sessions live under `<sessions_root>/.pulse-director/`,
 hidden from the regular `/api/sessions` listing while using the same streaming
 WebSocket and transcript pipeline as any other conversation.
 
-`MainTabBar` switches between Chats and Director. The Director tab shows a live
-`DotOrb`. The header in `ChatScreen` opens `DirectorProfileSheet` for colour,
-model, thinking and reset controls. The Fleet button opens `DirectorFleetSheet`.
+`MainTabBar` switches between Chats and Director. The header in `ChatScreen`
+opens `DirectorProfileSheet` for jobs, rules, model and reset controls. The Fleet
+button opens `DirectorFleetSheet`.
 
 The daemon spawns Director children with `--no-lsp --no-context-files
 --no-extensions`, loads the bundled `extensions/omp-pulse-director.ts`

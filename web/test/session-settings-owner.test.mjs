@@ -11,6 +11,7 @@ import {SessionSettingsSheet} from ${JSON.stringify(resolve(root, 'web/src/app/t
 import {DaemonApi} from ${JSON.stringify(resolve(root, 'web/src/runtime/rpc-client.ts'))};
 import {useCompaction} from ${JSON.stringify(resolve(root, 'web/src/app/chat/CompactPill.tsx'))};
 import {createOmpStore} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
+import {Notices} from ${JSON.stringify(resolve(root, 'web/src/app/Notices.tsx'))};
 const reads=[],writes=[],compacts=[],states=[];
 DaemonApi.prototype.getState=(path)=>new Promise((resolve,reject)=>reads.push({path,resolve,reject}));
 DaemonApi.prototype.getConversationControls=async()=>({});
@@ -23,7 +24,7 @@ function Focused(){const compaction=useCompaction(store,store.getState().session
 window.fixture={act,reads,writes,compacts,states,modeWrites,mount(){
  const r=createRoot(document.getElementById('root'));
  let props={open:true,sessionPath:'/synthetic/a',onOpenChange:()=>{},onStateChanged:s=>states.push(s)};
- const render=(change={})=>{props={...props,...change};store.setState({sessionPath:props.sessionPath});r.render(h('div',null,h(SessionSettingsSheet,props),props.focused?h(Focused):null))};render();
+ const render=(change={})=>{props={...props,...change};store.setState({sessionPath:props.sessionPath});r.render(h('div',null,h(Notices),h(SessionSettingsSheet,props),props.focused?h(Focused):null))};render();
  return{render,unmount:()=>r.unmount()}
 }};
 `);
@@ -196,4 +197,25 @@ test('Compact asks in place, never in a second sheet', async t => {
  assert.equal(f.w.document.querySelectorAll('[role="dialog"]').length, 1);
  await f.back();
  assert.ok(f.button('Compact')); assert.equal(f.compacts.length, 0);
+});
+test('Copy path takes the exact path, says so or that it failed, and keeps quiet about a chat that was left', async t => {
+ const f = await fixture(t); await f.respond(0);
+ const copies = [];
+ Object.defineProperty(f.w.navigator, 'clipboard', { configurable: true, value: { writeText: text => new Promise((resolve, reject) => copies.push({ text, resolve, reject })) } });
+ const copy = () => f.act(async () => f.w.document.querySelector('[data-testid="session-copy-path"]').click());
+ await copy(); await copy();
+ assert.deepEqual(copies.map(c => c.text), ['/synthetic/a'], 'one copy at a time');
+ await f.render({ sessionPath: '/synthetic/b' }); await f.act(async () => copies[0].resolve());
+ assert.doesNotMatch(f.text(), /Copied path/);
+ await copy(); await f.act(async () => copies[1].reject(new Error('Synthetic refusal')));
+ assert.match(f.text(), /Couldn’t copy the path\./);
+ await copy(); await f.act(async () => copies[2].resolve());
+ assert.equal(copies[2].text, '/synthetic/b'); assert.match(f.text(), /Copied path/);
+});
+test('what the context card and the Tools rows open takes the sheet’s place', async t => {
+ const f = await fixture(t); await f.respond(0, { contextUsage: { percent: 45, tokens: 450 } });
+ const calls = [];
+ await f.render({ onOpenChange: open => calls.push(open), ...Object.fromEntries(['onOpenContext', 'onOpenActivity', 'onOpenPreview', 'onReload'].map(name => [name, () => calls.push(name)])) });
+ for (const id of ['context', 'activity', 'preview', 'reload']) await f.act(async () => f.w.document.querySelector(`[data-testid="session-${id}"]`).click());
+ assert.deepEqual(calls, [false, 'onOpenContext', false, 'onOpenActivity', false, 'onOpenPreview', false, 'onReload']);
 });

@@ -190,6 +190,7 @@ test('the chat and Agents list use the live count instead of four pending transc
  assert.equal(c.q('active-agents') === null, true, 'a child omits activeAgents for zero, not for unknown');
  assert.equal(c.q('tab-badge-agents') === null, true);
  await c.click(c.q('workspace-close'));
+ await c.click(c.q('session-actions'));
  await c.click(c.q('open-workspace'));
  assert.doesNotMatch(c.q('agents-summary')?.textContent ?? '', /running/, 'historical spawns do not become live when the roster is empty');
 });
@@ -470,6 +471,11 @@ test('Activity keeps routine updates out of a busy dock without disturbing the d
  });
  assert.equal(c.q('compact-pill'), null);
  assert.doesNotMatch(c.w.document.body.textContent, /16 of 16 jobs|Background checks complete/);
+ // At rest the menu has nothing to say about Activity, which stays a row of Chat settings.
+ await c.click(c.q('session-actions'));
+ assert.deepEqual(Array.from(c.w.document.querySelectorAll('[data-testid="session-actions-sheet"] [role="menuitem"]'), item => item.textContent),
+  ['New chat', 'Workspace', 'Rename', 'Share', 'Open on computer', 'Chat settings']);
+ await c.click(c.q('session-actions'));
  await c.act(async () => {
   store.getState().reconcileSessionState(path, { sessionState: { ...authority(1, true), activeAgents: 2 } }, 1);
   store.getState().setExtensionFeedback(previous => ({ ...previous, notices: [...previous.notices,
@@ -478,6 +484,7 @@ test('Activity keeps routine updates out of a busy dock without disturbing the d
  assert.ok(c.q('active-agents'));
  assert.equal(c.q('extension-notice'), null);
  await c.click(c.q('session-actions'));
+ assert.equal(c.w.document.querySelector('[data-testid="session-actions-sheet"] [role="menuitem"]'), c.q('session-activity'), 'what the dot is about comes first');
  await c.click(c.q('session-activity'));
  const sheet = c.q('extension-sheet');
  assert.match(sheet.textContent, /Hook failed/);

@@ -1,145 +1,120 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createRequire} from 'node:module';
-import {resolve} from 'node:path';
-import {bundleDomFixture,createDomFixture,root} from './support/react-dom.mjs';
-const require=createRequire(resolve(root,'web/package.json'));
-const code=await bundleDomFixture(`
- import {createElement as h,act} from ${JSON.stringify(require.resolve('react'))};
- import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
- import {AnswerSheet} from ${JSON.stringify(resolve(root,'web/src/app/sessions/AnswerSheet.tsx'))};
- const requests=[],closed=[];window.fixture={act,requests,closed,sent:0,mount:session=>{
- const r=createRoot(document.getElementById('root'));const render=(session,open=true,onOpenSession)=>r.render(h(AnswerSheet,{open,session,onOpenSession,onOpenChange:v=>closed.push(v),onSent:()=>window.fixture.sent++}));render(session);return {unmount:()=>r.unmount(),render};}};
-`,[{name:'synthetic-answer-transport',resolveId:id=>id.endsWith('runtime/rpc-client')?'\0answer-api':null,
- load:id=>id==='\0answer-api'?`export const answerPane=(path,text,identity)=>new Promise((resolve,reject)=>window.fixture.requests.push({path,text,identity,resolve,reject})); export const isOwnershipError=()=>false;`:null}]);
-const session=(extra={})=>({path:'/synthetic/session',title:'Recovery',pendingAsk:{id:'q1',index:0,total:1,question:'Which recovery path?',options:['Keep current draft','Start a new session','Stay offline'],recommended:0},...extra});
-async function fixture(t,value=session()){
- const dom=createDomFixture(code),w=dom.window,{act,requests,closed}=w.fixture;let mounted;
- await act(async()=>{mounted=w.fixture.mount(value)});
- t.after(async()=>{try{await act(async()=>mounted.unmount());assert.deepEqual(dom.blocked,[])}finally{dom.close()}});
- const el=id=>w.document.querySelector(`[data-testid="${id}"]`);
- return {w,act,requests,closed,el,mounted,click:id=>act(async()=>el(id).click()),type:async(text,id='answer-text-input')=>act(async()=>{const input=el(id);Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype,'value').set.call(input,text);input.dispatchEvent(new w.Event('input',{bubbles:true}));})};
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import { bundleDomFixture, createDomFixture, root } from './support/react-dom.mjs';
+
+const require = createRequire(resolve(root, 'web/package.json'));
+// The question of a chat that is not on the screen: from the chat list, from
+// the card over another chat. Only the daemon is replaced.
+const code = await bundleDomFixture(`
+ import { createElement as h, act } from ${JSON.stringify(require.resolve('react'))};
+ import { createRoot } from ${JSON.stringify(require.resolve('react-dom/client'))};
+ import { AnswerSheet } from ${JSON.stringify(resolve(root, 'web/src/app/sessions/AnswerSheet.tsx'))};
+ import { DaemonApi } from ${JSON.stringify(resolve(root, 'web/src/runtime/rpc-client.ts'))};
+ const reads = [], answers = [], log = [];
+ const wait = list => (...call) => new Promise((resolve, reject) => list.push({ call, resolve, reject }));
+ DaemonApi.prototype.openAsks = wait(reads);
+ DaemonApi.prototype.answerDialog = wait(answers);
+ window.fixture = { act, reads, answers, log, mount() {
+  const root = createRoot(document.getElementById('root'));
+  const render = (session, open = true) => root.render(h(AnswerSheet, { session, open, onOpenChange: next => log.push(next ? 'open' : 'close'), onSent: () => log.push('sent'), onOpenSession: () => log.push('chat') }));
+  return { render, unmount: () => root.unmount() };
+ } };
+`);
+const session = (path = '/a', extra = {}) => ({ path, title: 'Pair the phone', pendingAsk: { id: 'call', index: 0, total: 1, question: 'Is it on?', options: [], form: true }, ...extra });
+const ask = (id = 'd1', question = 'Is it on?') => ({ id, method: 'ask', questions: [{ id: 'q0', question, multi: false, options: [{ label: 'Yes' }, { label: 'No' }],
+  form: { required: false, allowCustom: true }, before: [{ type: 'text', spans: [{ text: 'Wireless debugging is ' }, { text: 'off', bold: true }] }] }] });
+const plain = value => JSON.parse(JSON.stringify(value));
+
+async function fixture(t) {
+  const dom = createDomFixture(code), w = dom.window, f = w.fixture;
+  w.Element.prototype.getAnimations = () => [];
+  const act = fn => f.act(async () => { await fn(); });
+  let mounted;
+  await act(() => { mounted = f.mount(); mounted.render(session()); });
+  t.after(async () => { try { await act(mounted.unmount); assert.deepEqual(dom.blocked, []); } finally { dom.close(); } });
+  const el = id => w.document.querySelector(`[data-testid="${id}"]`);
+  return { w, act, el, reads: f.reads, answers: f.answers, log: f.log,
+    render: (...args) => act(() => mounted.render(...args)),
+    click: id => act(() => el(id).click()),
+    answer: (index, requests, asked = null) => act(() => f.reads[index].resolve({ session: '/a', requests, asked })) };
 }
-test('Open session appears only when the opener supplies a way into the conversation',async t=>{
- const f=await fixture(t);assert.equal(f.el('answer-open-session')===null,true,'only when the opener supplies it');
+
+test('the sheet names the chat and the question at once, then shows all of it and answers by its id', async t => {
+  const f = await fixture(t);
+  assert.equal(f.reads[0].call[0], '/a');
+  assert.match(f.el('answer-sheet').textContent, /Pair the phone/);
+  assert.match(f.el('answer-sheet').textContent, /Is it on\?/);
+  await f.answer(0, [ask()]);
+  assert.equal(f.el('answer-sheet')?.hasAttribute('data-open') ?? false, false, 'one sheet, the one its own chat has');
+  assert.match(f.el('extension-dialog').textContent, /Pair the phone/);
+  assert.match(f.el('ask-form').textContent, /Wireless debugging is off/);
+  await f.click('extension-dialog-ask-option');
+  await f.click('extension-dialog-submit');
+  assert.deepEqual(plain(f.answers[0].call), ['/a', 'd1', { answers: [{ id: 'q0', selectedOptions: ['Yes'] }] }]);
+  assert.deepEqual([...f.log], []);
+  await f.act(() => f.answers[0].resolve({ ok: true }));
+  assert.deepEqual([...f.log], ['sent', 'close']);
 });
-test('option click dispatches exact text and index once even with repeated clicks',async t=>{
- const f=await fixture(t);await f.act(async()=>{f.el('answer-option-2').click();f.el('answer-option-2').click()});assert.equal(f.requests.length,1);assert.equal(f.requests[0].text,'Start a new session');assert.equal(f.requests[0].identity.optionIndex,1);assert.equal(f.requests[0].path,'/synthetic/session');assert.equal(f.el('answer-option-1').disabled,true);
- await f.act(async()=>f.requests[0].resolve({delivery:'handoff'}));assert.deepEqual(Array.from(f.closed),[]);assert.equal(f.el('answer-option-1').disabled,true);
+
+test('closing keeps the picks; the chat itself is one tap away', async t => {
+  const f = await fixture(t);
+  await f.answer(0, [ask()]);
+  await f.click('extension-dialog-ask-option');
+  await f.click('sheet-close');
+  assert.deepEqual([...f.log], ['close']);
+  await f.render(session(), false);
+  assert.equal(f.el('extension-dialog')?.hasAttribute('data-open') ?? false, false);
+  await f.render(session(), true);
+  await f.answer(1, [ask()]);
+  assert.equal(f.el('extension-dialog-ask-option').getAttribute('aria-checked'), 'true');
+  await f.click('answer-open-session');
+  assert.equal(f.log.at(-1), 'chat');
 });
-test('custom answer has an accessible label and retains normal submit behavior',async t=>{
- const f=await fixture(t);assert.equal(f.el('answer-text-input').getAttribute('aria-label'),'Your answer');await f.type('  Use a different approach  ');await f.click('answer-send-button');assert.equal(f.requests.length,1);assert.equal(f.requests[0].text,'Use a different approach');assert.equal(f.requests[0].identity.optionIndex,undefined);
+
+test('a refused answer stays to be corrected, and an unknown one is never sent twice', async t => {
+  const f = await fixture(t);
+  await f.answer(0, [ask()]);
+  await f.click('extension-dialog-ask-option');
+  await f.click('extension-dialog-submit');
+  await f.act(() => f.answers[0].reject(Object.assign(new Error('must be at most 5'), { status: 400 })));
+  assert.match(f.el('extension-dialog-error').textContent, /at most 5/);
+  await f.click('extension-dialog-submit');
+  await f.act(() => f.answers[1].reject(new Error('Network lost')));
+  assert.match(f.el('extension-dialog-error').textContent, /may not have arrived/);
+  assert.equal(f.el('extension-dialog-submit').disabled, true);
+  assert.equal(f.answers.length, 2);
+  assert.deepEqual([...f.log], []);
 });
-test('clearing the typed answer returns the sheet to the options, and stays cleared after close/reopen',async t=>{
- const initial=session(),f=await fixture(t,initial);assert.equal(f.el('answer-text-clear'),null,'nothing to clear before typing');
- await f.type('Something else');assert.ok(f.el('answer-text-clear'));await f.click('answer-text-clear');
- assert.equal(f.el('answer-text-input').value,'');assert.equal(f.el('answer-text-clear'),null);assert.equal(f.el('answer-send-button').disabled,true);
- await f.act(async()=>f.mounted.render(initial,false));await f.act(async()=>f.mounted.render(initial,true));
- assert.equal(f.el('answer-text-input').value,'','cleared draft does not come back');
- await f.click('answer-option-2');assert.equal(f.requests.length,1);assert.equal(f.requests[0].text,'Start a new session');assert.equal(f.requests[0].identity.optionIndex,1);
+
+test('a question answered on the computer closes the sheet; another chat brings its own', async t => {
+  const f = await fixture(t);
+  await f.answer(0, [ask()]);
+  await f.render(session('/b', { title: 'Second chat' }));
+  assert.equal(f.reads[1].call[0], '/b');
+  await f.answer(1, [ask('d2', 'Which one?')]);
+  assert.match(f.el('ask-form').textContent, /Which one\?/);
+  assert.equal(f.el('extension-dialog-ask-option').getAttribute('aria-checked'), 'false');
+  await f.act(() => new Promise(done => setTimeout(done, 2100)));
+  await f.answer(2, []);
+  assert.deepEqual([...f.log], ['close']);
 });
-test('failed answer keeps the draft and enables retry without a close',async t=>{
- const f=await fixture(t);await f.type('My answer');await f.click('answer-send-button');await f.act(async()=>f.requests[0].reject(Object.assign(new Error('Answer refused'),{status:400})));
- assert.equal(f.el('answer-text-input').value,'My answer');assert.equal(f.el('answer-send-button').disabled,false);assert.ok(f.el('answer-error'));assert.deepEqual(Array.from(f.closed),[]);
+
+test('a question only its terminal can answer is still shown whole', async t => {
+  const f = await fixture(t);
+  await f.answer(0, [], { questions: [{ id: 'q0', question: 'Which store?', multi: false, options: [{ label: 'SQLite', description: 'One file' }], before: [{ type: 'text', spans: [{ text: 'Both work.' }] }] }] });
+  const text = f.el('answer-sheet').textContent;
+  for (const piece of ['answered there', 'Both work.', 'Which store?', 'SQLite', 'One file']) assert.ok(text.includes(piece), piece);
+  assert.equal(f.el('extension-dialog-submit') === null, true);
+  assert.ok(f.el('answer-open-session'));
 });
-test('next question is still gated until its fresh identity arrives',async t=>{
- const initial=session({pendingAsk:{...session().pendingAsk,total:2}}),f=await fixture(t,initial);await f.click('answer-option-1');await f.act(async()=>f.requests[0].resolve());assert.equal(f.el('answer-option-2').disabled,true);assert.match(f.el('answer-progress').textContent,/Waiting for question 2 of 2/);
- await f.act(async()=>f.mounted.render({...initial,pendingAsk:{...initial.pendingAsk,index:1,question:'Next question'}}));assert.equal(f.el('answer-option-2').disabled,false);assert.deepEqual(Array.from(f.closed),[]);
-});
-test('close/reopen keeps draft and in-flight lock instead of dispatching again',async t=>{
- const initial=session(),f=await fixture(t,initial);await f.type('Keep my draft');await f.click('answer-send-button');
- await f.act(async()=>f.mounted.render(initial,false));await f.act(async()=>f.mounted.render(initial,true));
- assert.equal(f.el('answer-text-input').value,'Keep my draft');assert.equal(f.el('answer-send-button').disabled,true);await f.click('answer-send-button');assert.equal(f.requests.length,1);
- await f.act(async()=>f.requests[0].reject(new Error('Network lost')));assert.equal(f.el('answer-text-input').value,'Keep my draft');assert.equal(f.el('answer-send-button').disabled,true);assert.ok(f.el('answer-error').textContent.includes('may have arrived'));
-});
-test('session and question changes isolate drafts and stale completions',async t=>{
- const initial=session(),f=await fixture(t,initial);await f.type('First answer');await f.click('answer-send-button');
- const other=session({path:'/other'});await f.act(async()=>f.mounted.render(other));await f.type('Other draft');
- await f.act(async()=>f.requests[0].resolve({delivery:'handoff'}));assert.equal(f.el('answer-text-input').value,'Other draft');assert.equal(f.el('answer-send-button').disabled,false);assert.equal(f.w.fixture.sent,0);
- await f.act(async()=>f.mounted.render(initial));assert.equal(f.el('answer-text-input').value,'First answer');assert.equal(f.el('answer-send-button').disabled,true);
-});
-test('stale-question refusal keeps the answer but offers no retry',async t=>{
- const f=await fixture(t);await f.type('Keep for recovery');await f.click('answer-send-button');
- await f.act(async()=>f.requests[0].reject(Object.assign(new Error('that question is no longer waiting'),{status:409})));
- assert.equal(f.el('answer-text-input').value,'Keep for recovery');assert.equal(f.el('answer-send-button').disabled,true);assert.ok(f.el('answer-error').textContent.includes('no longer waiting'));
-});
-test('retained answer editors have a fixed bound and authoritative question end releases a slot',async t=>{
- const initial=session({path:'/owner/0'}),f=await fixture(t,initial);
- for(let i=0;i<64;i++){await f.act(async()=>f.mounted.render(session({path:'/owner/'+i})));await f.type('Draft '+i);}
- await f.act(async()=>f.mounted.render(session({path:'/overflow'})));assert.equal(f.el('answer-text-input').disabled,true);assert.ok(f.el('answer-error').textContent.includes('64'));
- await f.act(async()=>f.mounted.render(initial));assert.equal(f.el('answer-text-input').value,'Draft 0');assert.equal(f.el('answer-text-input').disabled,false);
- await f.act(async()=>f.mounted.render({...initial,pendingAsk:undefined}));
- await f.act(async()=>f.mounted.render(session({path:'/overflow'})));assert.equal(f.el('answer-text-input').disabled,false);await f.type('New draft');
- await f.act(async()=>f.mounted.render(session({path:'/owner/63'})));assert.equal(f.el('answer-text-input').value,'Draft 63');
-});
-test('question progression retires held state and a late completion cannot recreate it',async t=>{
- const initial=session({pendingAsk:{...session().pendingAsk,total:2}}),f=await fixture(t,initial);
- await f.type('First answer');await f.click('answer-send-button');
- await f.act(async()=>f.mounted.render({...initial,pendingAsk:{...initial.pendingAsk,index:1}}));await f.type('Next answer');
- await f.act(async()=>f.requests[0].reject(Object.assign(new Error('Refused old question'),{status:400})));assert.equal(f.el('answer-text-input').value,'Next answer');assert.equal(f.el('answer-error')===null,true);
- await f.act(async()=>f.mounted.render(initial));assert.equal(f.el('answer-text-input').value,'');assert.equal(f.el('answer-option-1').disabled,false);
-});
-test('new pairing cannot inherit a reused session/question answer or late completion',async t=>{
- const initial=session(),f=await fixture(t,initial);await f.type('Private old answer');await f.click('answer-send-button');
- f.w.localStorage.setItem('omp-remote-token','replacement-pairing');await f.act(async()=>f.mounted.render(initial));
- assert.equal(f.el('answer-text-input').value,'');await f.type('New pairing answer');
- await f.act(async()=>f.requests[0].resolve({delivery:'handoff'}));assert.equal(f.el('answer-text-input').value,'New pairing answer');assert.equal(f.el('answer-send-button').disabled,false);assert.equal(f.w.fixture.sent,0);
-});
-test('unidentified native and terminal prompts route to exact dialog UI without retaining a shared lock',async t=>{
- const generic=session({pendingAsk:undefined}),f=await fixture(t,generic);let opened=0;
- await f.act(async()=>f.mounted.render(generic,true,()=>{opened++}));
- assert.equal(f.el('answer-text-input')===null,true);assert.equal(f.el('answer-send-button')===null,true);
- await f.click('answer-open-session');assert.equal(opened,1);assert.equal(f.requests.length,0);
- for(let i=0;i<70;i++){
-   const next={...generic,title:'Later generic prompt '+i};
-   await f.act(async()=>f.mounted.render(next,false));
-   await f.act(async()=>f.mounted.render(next,true));
-   assert.equal(f.el('answer-text-input')===null,true);
- }
- // Generic visits consume none of the 64 retained-answer slots. A later real
- // ask identity remains answerable instead of inheriting session/null/0.
- await f.act(async()=>f.mounted.render(session()));
- await f.type('An identified later answer');await f.click('answer-send-button');
- assert.equal(f.requests.length,1);assert.equal(f.requests[0].identity.id,'q1');
- assert.equal(f.requests[0].text,'An identified later answer');
-});
-test('terminal submissions preserve remote typing without inventing a shared question lifecycle',async t=>{
- const generic=session({pendingAsk:undefined}),f=await fixture(t,generic);
- await f.click('terminal-response-start');await f.type('First terminal answer','terminal-response-input');
- await f.act(async()=>{f.el('terminal-response-send').click();f.el('terminal-response-send').click()});
- assert.equal(f.requests.length,1);assert.equal(f.requests[0].identity.terminalOnly,true);assert.equal(f.requests[0].identity.id,undefined);
- await f.act(async()=>f.requests[0].resolve({delivery:'handoff'}));
- assert.equal(f.el('terminal-response-input').disabled,true);
- await f.act(async()=>f.mounted.render(generic,false));await f.act(async()=>f.mounted.render(generic,true));
- assert.equal(f.el('terminal-response-input').value,'First terminal answer');assert.equal(f.el('terminal-response-send').disabled,true);
- await f.click('terminal-response-new');assert.equal(f.el('terminal-response-input').value,'');assert.equal(f.el('terminal-response-input').disabled,false);
- assert.match(f.el('terminal-response-saved').textContent,/First terminal answer/);
- await f.type('A distinct later response','terminal-response-input');await f.click('terminal-response-send');
- assert.equal(f.requests.length,2);assert.equal(f.requests[1].text,'A distinct later response');assert.equal(f.requests[1].identity.terminalOnly,true);
-});
-test('uncertain terminal submission stays locked across reopen and only an explicit distinct response can send again',async t=>{
- const generic=session({pendingAsk:undefined}),f=await fixture(t,generic);
- await f.click('terminal-response-start');await f.type('Possibly typed','terminal-response-input');await f.click('terminal-response-send');
- await f.act(async()=>f.requests[0].reject(new Error('Network lost')));
- await f.act(async()=>f.mounted.render(generic,false));await f.act(async()=>f.mounted.render(generic,true));
- assert.equal(f.el('terminal-response-input').value,'Possibly typed');assert.equal(f.el('terminal-response-send').disabled,true);
- await f.click('terminal-response-send');assert.equal(f.requests.length,1);
- await f.click('terminal-response-new');
- assert.match(f.el('terminal-response-saved').textContent,/Possibly typed/);
- await f.type('Explicit new response','terminal-response-input');await f.click('terminal-response-send');assert.equal(f.requests.length,2);
-});
-test('new pairing cannot display or resurrect an older terminal submission',async t=>{
- const generic=session({pendingAsk:undefined}),f=await fixture(t,generic);
- await f.click('terminal-response-start');await f.type('Private old response','terminal-response-input');await f.click('terminal-response-send');
- f.w.localStorage.setItem('omp-remote-token','new-terminal-pairing');await f.act(async()=>f.mounted.render(generic));
- assert.equal(f.el('terminal-response-input')===null,true);assert.equal(f.el('terminal-response-saved')===null,true);
- await f.click('terminal-response-start');await f.type('New private response','terminal-response-input');
- await f.act(async()=>f.requests[0].resolve({delivery:'handoff'}));
- assert.equal(f.el('terminal-response-input').value,'New private response');assert.equal(f.el('terminal-response-input').disabled,false);assert.equal(f.el('terminal-response-saved')===null,true);
-});
-test('a form ask offers no way to type an answer, only the way to the session',async t=>{
- // omp >= 18.18.3 asks with one HTML form; the daemon refuses to type into it, so the sheet must not invite a reply.
- const f=await fixture(t,session({pendingAsk:{id:'form1',index:0,total:1,question:'Which store?',options:[],form:true}}));
- assert.match(f.el('answer-form').textContent,/form/);assert.match(f.w.document.body.textContent,/Which store\?/);
- for(const id of ['answer-text-input','answer-send-button','answer-options','terminal-response-start','answer-unidentified'])assert.equal(f.el(id),null,id);
+
+test('a computer that cannot be reached is asked again on request', async t => {
+  const f = await fixture(t);
+  await f.act(() => f.reads[0].reject(new Error('Network lost')));
+  const retry = [...f.w.document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Retry');
+  await f.act(() => retry.click());
+  await f.answer(1, []);
+  assert.match(f.el('answer-gone').textContent, /Nothing is waiting/);
 });

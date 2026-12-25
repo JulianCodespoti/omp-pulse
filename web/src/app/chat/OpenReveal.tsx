@@ -15,7 +15,7 @@ export const Opening = createContext({ revealed: false, fade: false, onReveal: (
  */
 export const CURTAINED = "opacity-0 *:pointer-events-none";
 
-/** The longest a chat stays hidden behind its opening: a slow open shows what it has. */
+/** The longest a chat stays hidden behind its opening once its rows are here: a slow open shows what it has. */
 export const REVEAL_MAX_MS = 800;
 /**
  * Settled paragraphs can show at commit; rich text needs two stable frames. Any open
@@ -33,9 +33,10 @@ const PINNED_PX = 16;
  * arriving, or the view travelling to the end).
  *
  * A settled plain-text screen can be pinned at commit (no late renderer).
- * Otherwise wait until the rows have arrived, the markdown layer is loaded,
+ * Otherwise wait until the rows have arrived, however long that takes (the
+ * outline says a chat is coming), then until the markdown layer is loaded,
  * the view is at the end and `scrollHeight`/`clientHeight` match across two consecutive
- * frames, or after REVEAL_MAX_MS whatever is missing.
+ * frames, or REVEAL_MAX_MS later whatever is missing.
  */
 export function OpenReveal({
   rowsReady,
@@ -90,10 +91,10 @@ export function OpenReveal({
   useEffect(() => {
     // The ordinary 800ms cap must not show the tail for a frame (or several
     // seconds) before a long history read lands at the requested entry.
-    if (revealed || restoring) return;
+    if (revealed || restoring || !rowsReady) return;
     const cap = window.setTimeout(() => onReveal({ fade: skeletonShownRef.current }), REVEAL_MAX_MS);
     return () => window.clearTimeout(cap);
-  }, [revealed, restoring, onReveal]);
+  }, [revealed, restoring, rowsReady, onReveal]);
 
   useEffect(() => {
     if (revealed || restoring || !rowsReady || !markdown) return;

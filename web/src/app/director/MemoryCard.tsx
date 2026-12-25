@@ -3,10 +3,8 @@ import { useState, type JSX } from "react";
 
 import { cn } from "@/lib/utils";
 import { haptic } from "@/platform/haptic";
-import { useDirector } from "./DirectorScope";
-import { dotInkStyle } from "./director-state";
+import { IconAction } from "../ui/IconAction";
 import type { UiToolPart } from "./DotActionCard";
-import { IconAction } from "./IconAction";
 import { RuleSheet } from "./RuleSheet";
 import { undoChange, useDirectorMemory, useMemoryChange, type DirectorRule } from "./knowledge";
 
@@ -50,7 +48,6 @@ export function Suggestion({ rule, onEdit }: { rule: DirectorRule; onEdit: () =>
  * on another device, the card says so instead of asking again.
  */
 export function MemoryCard({ part, live }: { part: UiToolPart; live: boolean }): JSX.Element {
-  const director = useDirector();
   const memory = useDirectorMemory();
   const { busy, change } = useMemoryChange();
   const [editing, setEditing] = useState(false);
@@ -83,8 +80,7 @@ export function MemoryCard({ part, live }: { part: UiToolPart; live: boolean }):
     >
       <Icon
         aria-hidden
-        className={cn("mt-0.5 size-4 shrink-0", failed ? "text-danger" : "text-tertiary")}
-        style={over || failed || !rule ? undefined : dotInkStyle(director?.accent)}
+        className={cn("mt-0.5 size-4 shrink-0", failed ? "text-danger" : over || !rule ? "text-tertiary" : "text-primary-text")}
         strokeWidth={1.75}
       />
       <div className="min-w-0 flex-1">

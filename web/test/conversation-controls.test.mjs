@@ -97,7 +97,7 @@ test('advisor and prewalk switches show acknowledged owner state and pick target
   await act(async () => w.document.querySelector('[data-testid="model-item"][data-model="p/tiny"]').click());
   await act(async () => switchFor('session-prewalk').click());
   assert.equal(checked('session-prewalk'), true);
-  assert.match(w.document.body.textContent, /PrewalkTo p\/tiny/);
+  assert.match(w.document.body.textContent, /Switch model after planningTo Tiny/);
   await act(async () => switchFor('session-prewalk').click());
   assert.equal(checked('session-prewalk'), false);
   assert.deepEqual(Array.from(texts), ['/advisor on', '/advisor off', '/prewalk p/tiny', '/prewalk off']);

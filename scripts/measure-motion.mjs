@@ -40,7 +40,7 @@ import { readFileSync, writeFileSync, mkdirSync, utimesSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadPuppeteer, chromium, startWebApp } from "../e2e/lib/env.mjs";
-import { showSessionsList } from "../e2e/lib/chat-nav.mjs";
+import { chooseInChatMenu, showSessionsList } from "../e2e/lib/chat-nav.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BASELINE = resolve(HERE, "../bench/motion-baseline.json");
@@ -343,7 +343,7 @@ async function sequence() {
   }, "mount", async () => {
     await closeDrawer();
     if (SESSIONS) {
-      await page.click("[data-testid='session-new-chat']");
+      await chooseInChatMenu(page, "session-new-chat");
       await page.waitForSelector("[data-screen='home']:not([inert]) [data-testid='new-session-menu']");
     }
     await showSessionsList(page);

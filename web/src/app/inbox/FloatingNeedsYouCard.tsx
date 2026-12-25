@@ -30,26 +30,32 @@ interface WaitingOtherChat {
   body: string;
   notificationId?: string;
   quickActions?: InboxQuickActions;
+  /** Permission for a tool call, which only its own chat can show. */
+  isApproval?: boolean;
 }
 
 /**
  * Activity can offer a quick answer to another conversation without
  * covering this one's transcript or interrupting the draft.
  * If the prompt carries `quickActions` (Approve / Deny or 1-3 options), you
- * can answer it in one tap without leaving the chat you're in; otherwise Open
- * jumps straight there, and X snoozes that card for this visit.
+ * can answer it in one tap without leaving the chat you're in, so the card then
+ * shows all of the question; otherwise Answer opens it over this chat with
+ * everything the agent wrote, and X snoozes that card for this visit.
  */
 export function FloatingNeedsYouCard({
   controller,
   sessionPath,
   excludeSessionPath = null,
   hidden = false,
+  onAnswer,
 }: {
   controller: OmpSessionController;
   sessionPath: string | null;
   /** Optional session already surfaced by another banner (skipped when it has no quickActions). */
   excludeSessionPath?: string | null;
   hidden?: boolean;
+  /** Open a chat's question over this one. Without it, the card goes to that chat. */
+  onAnswer?: (sessionPath: string) => void;
 }): JSX.Element | null {
   const { inbox, state, visible } = useInbox(controller);
   const sessions = useStoreValue(controller.getStore(), (s) => s.sessions);
@@ -77,6 +83,7 @@ export function FloatingNeedsYouCard({
         body: item.body || "Waiting for you",
         notificationId: item.notificationId,
         quickActions: item.quickActions,
+        isApproval: !!row?.sessionState?.pendingApproval,
       });
     }
 
@@ -91,7 +98,8 @@ export function FloatingNeedsYouCard({
         sessionPath: row.path,
         title: sessionTitle(row),
         project: row.cwd ? projectName(row.cwd) : null,
-        body: approval ? "Needs your approval" : "Waiting for your answer",
+        body: approval ? "Needs your approval" : row.pendingAsk?.question ?? "Waiting for your answer",
+        isApproval: !!approval,
       });
     }
 
@@ -143,6 +151,7 @@ export function FloatingNeedsYouCard({
 
   const handleOpen = () => {
     haptic("light");
+    if (onAnswer && !current.isApproval) return onAnswer(current.sessionPath);
     if (current.notificationId && state.canMutate === true) {
       inbox.markRead([current.notificationId]);
     }
@@ -171,7 +180,9 @@ export function FloatingNeedsYouCard({
               <Chip tone="warning" className="ml-auto tabular-nums">{`+${extraCount}`}</Chip>
             ) : null}
           </div>
-          <p className="mt-0.5 line-clamp-2 text-note text-muted-foreground">{current.body}</p>
+          <p className={actions.length
+            ? "mt-0.5 max-h-40 overflow-y-auto whitespace-pre-line text-note text-muted-foreground"
+            : "mt-0.5 line-clamp-2 text-note text-muted-foreground"}>{current.body}</p>
         </div>
         <IconAction Icon={XIcon} label="Dismiss waiting chat alert" data-testid="floating-needs-you-dismiss" className="-mr-1.5 -mt-1.5" onClick={snoozeCurrent} />
       </div>
@@ -199,7 +210,7 @@ export function FloatingNeedsYouCard({
           data-testid="floating-needs-you-open"
           className="ml-auto"
         >
-          Open
+          {onAnswer && !current.isApproval ? "Answer" : "Open"}
           <ArrowRightIcon aria-hidden />
         </Button>
       </div>

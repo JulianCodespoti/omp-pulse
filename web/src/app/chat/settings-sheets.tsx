@@ -1,4 +1,4 @@
-/** The sheets the header opens: what fills the context window, and a preview of the page the agent is making. */
+/** The sheets Chat settings opens in its place: what fills the context window, and a preview of the page the agent is making. */
 import { useState } from "react";
 
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
@@ -16,7 +16,7 @@ const LazyContextBreakdownSheet = lazy(async () => {
   return { default: module.ContextBreakdownSheet };
 });
 
-export function useHeaderSheets(
+export function useSettingsSheets(
   controller: OmpSessionController,
   sessionPath: string | null,
   { open: openCompact, run: runCompaction }: ReturnType<typeof useCompactAction>,

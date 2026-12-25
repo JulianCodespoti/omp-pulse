@@ -3,8 +3,7 @@ import type { JSX } from "react";
 import { cn } from "@/lib/utils";
 import { haptic } from "@/platform/haptic";
 import { useDirector } from "../director/DirectorScope";
-import { DotOrb } from "../director/DotOrb";
-import { dotInkStyle } from "../director/director-state";
+import { DirectorMark } from "../director/DirectorMark";
 
 export type MainTab = "chats" | "director";
 
@@ -19,10 +18,7 @@ export interface MainTabBarProps {
 /** The bar's whole height: its row, its top border and the home indicator's space. */
 export const MAIN_TAB_BAR_HEIGHT = "calc(55px + env(safe-area-inset-bottom))";
 
-/**
- * Bottom navigation bar: compact 54dp dock with Chats and Director (live Dot
- * orb), hidden automatically when the keyboard is up.
- */
+/** Bottom navigation bar: Chats and Director, hidden while the keyboard is up. */
 export function MainTabBar({
   activeTab,
   hidden = false,
@@ -31,9 +27,6 @@ export function MainTabBar({
 }: MainTabBarProps): JSX.Element | null {
   const director = useDirector();
   if (hidden) return null;
-
-  const accent = director?.accent ?? "blue";
-  const directorWorking = Boolean(director?.working);
 
   const tabClass = (active: boolean) =>
     cn(
@@ -73,24 +66,16 @@ export function MainTabBar({
           data-testid="tab-director"
           aria-current={activeTab === "director" ? "page" : undefined}
           className={tabClass(activeTab === "director")}
-          style={activeTab === "director" ? dotInkStyle(accent) : undefined}
           onClick={() => {
             haptic("light");
             if (director) director.open();
             else onSelectDirector();
           }}
         >
-          <span className="relative flex size-[24px] items-center justify-center">
-            <DotOrb
-              size="md"
-              accent={accent}
-              working={directorWorking}
-              className={cn(
-                "transition-transform duration-[var(--dur-fast)]",
-                activeTab === "director" ? "scale-105" : "opacity-85",
-              )}
-            />
-          </span>
+          <DirectorMark
+            className={cn("h-[22px] w-7", activeTab === "director" && "stroke-[27]")}
+            working={Boolean(director?.working)}
+          />
           <span className={cn("text-[11px] leading-none", activeTab === "director" ? "font-semibold" : "font-medium")}>
             Director
           </span>

@@ -80,11 +80,9 @@ export interface WorkFoldPlan {
   inFlight: boolean;
   /** Active shimmering header label while live ("Running cargo test…", "Thinking…"), or null when nothing is in flight. */
   liveTitle: string | null;
-  /** Settled detailed header label ("Worked for 12s · Ran 5 commands", "Thought for 3s", "Stopped after 14s"). */
-  settledTitle: string;
   /** Calm, messenger-style live status ("Thinking", "Running command", "Editing WorkFold.tsx", or explicit tool intent). */
   calmLiveTitle: string | null;
-  /** Calm, messenger-style settled summary ("Worked for 43s · 3 steps", "Thought for 8s", "Failed after 12s"). */
+  /** Calm, messenger-style settled summary ("Worked for 43s", "Thought for 8s", "Failed after 12s"). */
   calmSettledTitle: string;
   /** Latest non-empty non-redacted thought text in this stretch, for the quiet 3-line live preview. */
   latestThoughtText: string | null;
@@ -415,24 +413,6 @@ export function planWorkFold(
       ? ` · ${runSummary.interrupted === 1 ? "interrupted" : `${runSummary.interrupted} interrupted`}`
       : "";
 
-  let settledTitle: string;
-  if (summary?.stopped) {
-    settledTitle = spoken ? `Stopped after ${spoken}` : "Stopped";
-  } else if (toolCount === 0) {
-    settledTitle = spoken ? `Thought for ${spoken}` : "Thought";
-    settledTitle += failedTail;
-  } else {
-    const countPart =
-      runSummary.label && runSummary.label !== "Working" && runSummary.label !== "Thought"
-        ? runSummary.label
-        : "";
-    if (spoken && countPart) settledTitle = `Worked for ${spoken} · ${countPart}`;
-    else if (spoken) settledTitle = `Worked for ${spoken}`;
-    else if (countPart) settledTitle = countPart;
-    else settledTitle = `Used ${toolCount} ${toolCount === 1 ? "tool" : "tools"}`;
-    settledTitle += `${failedTail}${interruptedTail}`;
-  }
-
   const inFlight = live && (hasRunningTool || lastPartKind === "thinking");
   let liveTitle: string | null = null;
   let calmLiveTitle: string | null = null;
@@ -458,12 +438,6 @@ export function planWorkFold(
     }
   }
 
-  const visibleStepCount = steps.length;
-  const stepCountText = visibleStepCount > 0 ? `${visibleStepCount} ${visibleStepCount === 1 ? "step" : "steps"}` : "";
-  const routineErrorTail =
-    !endedOnFailure && runSummary.failed > 0
-      ? ` · ${runSummary.failed} ${runSummary.failed === 1 ? "error" : "errors"}`
-      : "";
   let calmSettledTitle: string;
   if (summary?.stopped) {
     calmSettledTitle = spoken ? `Stopped after ${spoken}` : "Stopped";
@@ -472,13 +446,12 @@ export function planWorkFold(
     calmSettledTitle += failedTail;
   } else if (endedOnFailure) {
     calmSettledTitle = spoken ? `Failed after ${spoken}` : "Failed";
-    if (stepCountText) calmSettledTitle += ` · ${stepCountText}`;
   } else {
-    // Tern's head reads just the time ("Worked for 12.3s"); the count is only for a run without one.
+    // The head reads just the time ("Worked for 12s"); a run without one says what it did.
     if (spoken) calmSettledTitle = `Worked for ${spoken}`;
-    else if (stepCountText) calmSettledTitle = stepCountText;
+    else if (runSummary.label && runSummary.label !== "Working" && runSummary.label !== "Thought") calmSettledTitle = runSummary.label;
     else calmSettledTitle = `Used ${toolCount} ${toolCount === 1 ? "tool" : "tools"}`;
-    calmSettledTitle += `${routineErrorTail}${interruptedTail}`;
+    calmSettledTitle += `${failedTail}${interruptedTail}`;
   }
 
   return {
@@ -496,7 +469,6 @@ export function planWorkFold(
     hasRunningTool,
     inFlight,
     liveTitle,
-    settledTitle,
     calmLiveTitle,
     calmSettledTitle,
     latestThoughtText,

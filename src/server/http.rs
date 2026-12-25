@@ -694,6 +694,8 @@ pub fn router(state: Arc<AppState>) -> Router {
     let api = api
         .route("/sessions", get(sessions))
         .route("/awaiting", get(awaiting))
+        .route("/ask", get(open_asks))
+        .route("/ask/read", post(read_ask))
         .route("/version", get(version))
         .route("/bootstrap", get(bootstrap::bootstrap))
         .route("/status", get(status))

@@ -19,11 +19,8 @@ import {
   ensureDirectorSession,
   fetchDirectorSession,
   isDirectorSessionPath,
-  readDotAccent,
   resetDirectorSession,
-  writeDotAccent,
   type DirectorFleetSummary,
-  type DotAccentId,
 } from "./director-state";
 
 export type Origin = { path: string; id?: string; title: string; visit: object };
@@ -45,9 +42,6 @@ export interface DirectorPort {
   working: boolean;
   /** Live fleet counts (total / running / awaiting) across regular coding chats. */
   fleet: DirectorFleetSummary;
-  /** Chosen Dot accent palette. */
-  accent: DotAccentId;
-  setAccent: (accent: DotAccentId) => void;
   /** Pending quoted reply attached via "Discuss with Director" from another chat. */
   pendingContext: QuotedDirectorContext | null;
   /** Drop the quote; given the one a message was sent with, only while it is still that one. */
@@ -116,7 +110,6 @@ export function DirectorScope({
   const [sessionPath, setSessionPath] = useState<string | null>(null);
   const [working, setWorking] = useState(false);
   const [fleet, setFleet] = useState<DirectorFleetSummary>(EMPTY_FLEET);
-  const [accent, setAccentState] = useState<DotAccentId>(readDotAccent);
   const [pendingContext, setPendingContext] = useState<QuotedDirectorContext | null>(null);
   const sessionPathRef = useRef<string | null>(sessionPath);
   sessionPathRef.current = sessionPath;
@@ -127,11 +120,6 @@ export function DirectorScope({
       setSessionPath(activeSessionPath);
     }
   }, [activeSessionPath]);
-
-  const setAccent = useCallback((next: DotAccentId) => {
-    writeDotAccent(next);
-    setAccentState(next);
-  }, []);
 
   const pollScale = usePerformance().profile.pollScale;
   const pending = useRef<AbortController | null>(null);
@@ -284,8 +272,6 @@ export function DirectorScope({
       active: directorActive,
       working,
       fleet,
-      accent,
-      setAccent,
       pendingContext,
       clearPendingContext,
       open,
@@ -301,8 +287,6 @@ export function DirectorScope({
       directorActive,
       working,
       fleet,
-      accent,
-      setAccent,
       pendingContext,
       clearPendingContext,
       open,

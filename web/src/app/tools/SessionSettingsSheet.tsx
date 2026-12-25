@@ -1,7 +1,7 @@
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
-  ActivityIcon, BellIcon, FlameIcon, FootprintsIcon, HandIcon, HourglassIcon, ListChecksIcon, ListEndIcon,
-  MessagesSquareIcon, Minimize2Icon, PlugIcon, RotateCwIcon, SendIcon, SettingsIcon, UsersRoundIcon, WalletIcon, ZapIcon,
+  ActivityIcon, BellIcon, ChevronRightIcon, CopyIcon, FlameIcon, FootprintsIcon, GlobeIcon, HandIcon, HourglassIcon, InboxIcon, ListChecksIcon,
+  ListEndIcon, MessagesSquareIcon, Minimize2Icon, PlugIcon, RefreshCwIcon, RotateCwIcon, SendIcon, SettingsIcon, UsersRoundIcon, WalletIcon, ZapIcon,
 } from "lucide-react";
 
 import { CompactPanel } from "@/app/chat/CompactSheet";
@@ -15,6 +15,7 @@ import { Row, RowGroup } from "@/app/ui/Row";
 import { ChoiceRow } from "@/app/ui/SelectRow";
 import { Switch } from "@/components/ui/switch";
 import { readPairingToken } from "@/platform/browser-storage";
+import { ClipboardAttempt } from "@/platform/clipboard";
 import { isPhoneMode } from "@/platform/local-mode";
 import { DaemonApi, isOwnershipError, parseCompactionControls } from "@/runtime/rpc-client";
 import type { SessionState } from "@/runtime/api-types";
@@ -41,7 +42,7 @@ const AgentsPage = lazy(async () => ({ default: (await import("../settings/Agent
 type SettingsPage = "settings" | "compact" | "messages" | "spending" | "prewalk" | "cache" | "jobs" | "mcp" | "agents";
 const PAGE_TITLES: Record<SettingsPage, string> = {
   settings: "Chat settings", compact: "Compact", messages: "Messages", spending: "Spending caps",
-  prewalk: "Prewalk", cache: "Cache warming", jobs: "Jobs and services", mcp: "MCP servers", agents: "Agents and roles",
+  prewalk: "Switch model after planning", cache: "Keep replies fast", jobs: "Jobs and services", mcp: "MCP servers", agents: "Agents and roles",
 };
 
 type Option = { value: string; label: string };
@@ -159,11 +160,22 @@ type Props = {
    * refusals like every other row.
    */
   onSetPlanMode?: (enabled: boolean) => Promise<unknown>;
-  /** Opens the model and thinking picker (closes this sheet first). */
+  /** The model and thinking picker. Like the four below it opens in this sheet's place: over it, it would stack. */
   onOpenModelPicker?: () => void;
+  /** What fills the context, and the way to clear it. */
+  onOpenContext: () => void;
+  onOpenActivity: () => void;
+  /** The computer's omp still runs the Pulse extension from before an update. */
+  linkOutdated?: boolean;
+  /** A page that a dev server on the computer shows. */
+  onOpenPreview: () => void;
+  onReload: () => void;
 };
 
-export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project, cwd, initialPage, compactionEvidence, onStateChanged, sessionModelHint, planMode, onSetPlanMode, onOpenModelPicker }: Props) {
+export function SessionSettingsSheet({
+  open, onOpenChange, sessionPath, project, cwd, initialPage, compactionEvidence, onStateChanged, sessionModelHint, planMode, onSetPlanMode,
+  onOpenModelPicker, onOpenContext, onOpenActivity, linkOutdated, onOpenPreview, onReload,
+}: Props) {
   const [data, setData] = useState<SettingsData | null>(null);
   const [loading, setLoading] = useState(Boolean(open && sessionPath));
   const [error, setError] = useState<string | null>(null);
@@ -330,10 +342,18 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
     }
   }, [sessionPath, ownsView, beginMutation, compactOperation, data, compactionEvidence]);
 
-  // Recovery actions navigate away (a settings page, the sharing sheet), so this
-  // sheet closes first: a sheet opened over it would stack.
+  // A sheet opened over this one would stack, so this one closes first.
+  const instead = (act: () => void) => () => { onOpenChange(false); act(); };
   const leaving = (action: RecoveryAction | undefined): RecoveryAction | undefined =>
-    action && { ...action, onClick: () => { onOpenChange(false); action.onClick(); } };
+    action && { ...action, onClick: instead(action.onClick) };
+
+  const [pathCopy] = useState(() => new ClipboardAttempt());
+  useLayoutEffect(() => () => pathCopy.cancel(), [pathCopy, sessionPath]);
+  const copyPath = async (path: string) => {
+    const copied = await pathCopy.run(path);
+    // null: a copy is still under way, or the chat changed under it.
+    if (copied !== null) showToast(copied ? "Copied path" : "Couldn’t copy the path.", copied ? "success" : "warn");
+  };
 
   // Advisor, prewalk, spending caps and cache warming: the index shows their
   // state, their pages change it, and one note explains when the computer's
@@ -454,13 +474,17 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
                 title="Model"
                 trailing={<span className="truncate">{[shortModel(sessionModelHint?.model || model.model) || "Unknown", thinking ? thinkingButtonLabel(thinking) : ""].filter(Boolean).join(" · ")}</span>}
                 chevron={Boolean(onOpenModelPicker)}
-                onClick={onOpenModelPicker ? () => { onOpenChange(false); onOpenModelPicker(); } : undefined}
+                onClick={onOpenModelPicker ? instead(onOpenModelPicker) : undefined}
               />
             </RowGroup>
 
             <RowGroup aria-label="Context">
               {contextPercent !== null ? (
-                <ContextRow percent={contextPercent} used={context?.tokens} total={context?.contextWindow} testId="settings-context" />
+                // Tapped, it says what the context is full of.
+                <button type="button" data-testid="session-context" onClick={instead(onOpenContext)} className="pressable flex w-full items-center pr-4 text-left outline-none focus-visible:bg-foreground/5">
+                  <span className="min-w-0 flex-1"><ContextRow percent={contextPercent} used={context?.tokens} total={context?.contextWindow} testId="settings-context" /></span>
+                  <ChevronRightIcon aria-hidden className="-mr-1 size-[18px] shrink-0 text-tertiary" strokeWidth={1.75} />
+                </button>
               ) : null}
               <Row leading={<Minimize2Icon />} title="Compact" chevron onClick={() => setPage("compact")} disabled={busy} />
             </RowGroup>
@@ -515,8 +539,8 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
             <RowGroup title="More">
               <Row testId="settings-messages" leading={<MessagesSquareIcon />} title="Messages" trailing={messagesSummary || undefined} chevron onClick={() => setPage("messages")} />
               {cost ? <Row testId="settings-spending" leading={<WalletIcon />} title="Spending caps" trailing={spendingSummary(cost)} chevron onClick={() => setPage("spending")} /> : null}
-              {prewalk !== undefined ? <Row testId="settings-prewalk" leading={<FootprintsIcon />} title="Prewalk" trailing={prewalkSummary(prewalk)} chevron onClick={() => setPage("prewalk")} /> : null}
-              {cacheWarming ? <Row testId="settings-cache" leading={<FlameIcon />} title="Cache warming" trailing={cacheWarmingSummary(cacheWarming)} chevron onClick={() => setPage("cache")} /> : null}
+              {prewalk !== undefined ? <Row testId="settings-prewalk" leading={<FootprintsIcon />} title="Switch model after planning" trailing={prewalkSummary(prewalk)} chevron onClick={() => setPage("prewalk")} /> : null}
+              {cacheWarming ? <Row testId="settings-cache" leading={<FlameIcon />} title="Keep replies fast" trailing={cacheWarmingSummary(cacheWarming)} chevron onClick={() => setPage("cache")} /> : null}
             </RowGroup>
           </>}
         </div>
@@ -538,6 +562,10 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
           <Row leading={<ActivityIcon />} title="Jobs and services" chevron={Boolean(cwd)} onClick={cwd ? () => setPage("jobs") : undefined} disabled={!cwd} />
           <Row leading={<PlugIcon />} title="MCP servers" chevron onClick={() => setPage("mcp")} />
           <Row leading={<UsersRoundIcon />} title="Agents and roles" chevron={Boolean(cwd)} onClick={cwd ? () => setPage("agents") : undefined} disabled={!cwd} />
+          <Row testId="session-activity" leading={<InboxIcon />} title="Activity" subtitle={linkOutdated ? "Restart omp to finish updating" : undefined} chevron onClick={instead(onOpenActivity)} />
+          <Row testId="session-preview" leading={<GlobeIcon />} title="Preview localhost" chevron onClick={instead(onOpenPreview)} />
+          <Row testId="session-copy-path" leading={<CopyIcon />} title="Copy path" onClick={() => void copyPath(sessionPath)} />
+          <Row testId="session-reload" leading={<RefreshCwIcon />} title="Reload" onClick={instead(onReload)} />
         </RowGroup>
         {data ? <div className="mt-6"><ControlsUnavailable state={conversation} /></div> : null}
       </> : null}

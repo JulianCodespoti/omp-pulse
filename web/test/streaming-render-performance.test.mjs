@@ -15,10 +15,11 @@ import { TurnFooter } from ${JSON.stringify(resolve(root, 'web/src/app/parts/Tur
 import { tellChat } from ${JSON.stringify(resolve(root, 'web/test/support/transcript.mjs'))};
 import { createOmpStore } from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
 import { createLastUserMessageAtSelector } from ${JSON.stringify(resolve(root, 'web/src/app/chat/turn-status-selectors.ts'))};
-// The live turn exactly as ChatScreen composes it: useLiveTurn feeding a running TurnFooter.
+// useLiveTurn feeding a running TurnFooter, which also names the steps that ChatScreen leaves to the row above it.
 function LiveFooter({ controller }) {
   const live = useLiveTurn(controller);
-  return live ? h(TurnFooter, { running: true, startedAt: live.startedAt, currentStep: live.currentStep, action: live.action }) : null;
+  window.quiet = live?.quiet;
+  return live ? h(TurnFooter, { running: true, ...live, quiet: false }) : null;
 }
 window.fixture = { act, createOmpStore, tellChat, createLastUserMessageAtSelector, mount(store, strict = false) {
   const r = createRoot(document.getElementById('root'));
@@ -54,10 +55,11 @@ async function fixture(t, messages, strict = false) {
   t.after(async () => { try { await act(async () => mounted.unmount()); assert.deepEqual(dom.blocked, []); assert.equal(intervals.size, 0); } finally { dom.close(); } });
   const update = patch => act(async () => store.setState(patch));
   const status = () => w.document.querySelector('[data-testid="turn-footer"][data-state="running"]');
-  const elapsed = () => status()?.querySelector('[data-testid="turn-elapsed"]')?.textContent ?? null;
+  const elapsed = () => status()?.querySelector('[data-testid="turn-elapsed"]')?.textContent.replace('· ', '') ?? null;
   // What the footer says the agent is doing: its text without the trailing clock.
-  const step = () => { const el = status(); return el ? el.textContent.slice(0, el.textContent.length - (elapsed() ?? '').length) : null; };
-  return { w, store, ...w.fixture.tellChat(store), act, update, stream, intervals, status, elapsed, step,
+  const step = () => status()?.textContent.replace(/· [\dhms ]+$/, '') ?? null;
+  return {
+    w, store, ...w.fixture.tellChat(store), act, update, stream, intervals, status, elapsed, step,
     tick: () => act(async () => { for (const fn of intervals.values()) fn(); }),
     remount: () => act(async () => { mounted.unmount(); mounted = w.fixture.mount(store, strict); }) };
 }
@@ -145,7 +147,7 @@ test('real history actions replace snapshots and keep the mounted timestamp trut
     assert.deepEqual(Array.from(before), beforeEntries, 'old array contents remain unchanged');
     assert.equal(duration(), expected);
   };
-  // The live clock is a Timer metric in short units (`20s`, `1m 04s`).
+  // Short units (`20s`, `1m 04s`), and nothing before five seconds.
   assert.equal(duration(), '20s');
   await change(() => { f.read([message('user', 'user', new f.w.Date(990_000))], 1000); f.save([message('a', 'assistant')]); }, '10s');
   await change(() => f.save([message('user', 'user', new f.w.Date(995_000))]), '5s');
@@ -155,18 +157,18 @@ test('real history actions replace snapshots and keep the mounted timestamp trut
   await change(() => f.older([message('restored', 'user', new f.w.Date(990_000))]), '10s');
   await change(() => f.read([]), null);
   await change(() => f.read([message('different', 'user', new f.w.Date(980_000))]), '20s');
-  await change(() => f.send(message('local:newest', 'user', new f.w.Date(997_000))), '3s');
+  await change(() => f.send(message('local:newest', 'user', new f.w.Date(994_000))), '6s');
   await f.act(async () => f.store.getState().beginSession('/synthetic/b'));
   assert.equal(f.status() === null, true, 'session switch clears active state and old history');
   assert.equal(f.store.getState().messages.length, 0);
   await f.act(async () => {
-    f.read([message('session-b', 'user', new Date(999_000))]);
+    f.read([message('session-b', 'user', new Date(993_000))]);
     f.write(f.stream('new session reasoning'));
     f.store.setState({ connection: 'open', agentWorking: true, activity: null });
   });
-  assert.equal(duration(), '1s');
+  assert.equal(duration(), '7s');
   await f.remount();
-  assert.equal(duration(), '1s');
+  assert.equal(duration(), '7s');
 });
 
 test('stream commits and tool results publish immutable transcript snapshots', t => {
@@ -197,6 +199,7 @@ test('live reasoning, tools, reconnecting and idle truth remain live while times
   assert.equal(f.step(), 'Thinking…');
   await f.update({ streamingMessage: { ...f.stream(''), parts: [{ kind: 'text', text: 'Exact café\n' }] } });
   assert.equal(f.step(), 'Working…');
+  assert.equal(f.w.quiet, true, 'the words arriving say it');
   assert.equal(f.store.getState().streamingMessage.parts[0].text, 'Exact café\n');
   await f.update({ streamingMessage: { ...f.stream(''), parts: [
     { kind: 'tool', callId: 'call', name: 'read', args: { path: 'synthetic.txt' }, intent: 'Inspect synthetic file', state: 'running' },
@@ -209,7 +212,9 @@ test('live reasoning, tools, reconnecting and idle truth remain live while times
   await f.update({ sessionAuthorities: { '/synthetic/a': { turn: 'running', connection: 'connected', activity: null } }, connection: 'open' });
   assert.equal(f.step(), 'Inspect synthetic file…');
   assert.equal(f.elapsed(), '20s');
-  await f.update({ sessionAuthorities: {}, connection: 'open', agentWorking: false, streamingMessage: null });
+  await f.update({ streamingMessage: null });
+  assert.equal(f.w.quiet, false, 'between two steps nothing else says it');
+  await f.update({ sessionAuthorities: {}, connection: 'open', agentWorking: false });
   assert.equal(f.status() === null, true);
 });
 

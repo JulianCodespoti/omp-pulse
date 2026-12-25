@@ -2,7 +2,6 @@ import { useState, type JSX, type ReactNode } from "react";
 import {
   ActivityIcon,
   ALargeSmallIcon,
-  ArrowDownToLineIcon,
   ArrowUpIcon,
   BrainIcon,
   ChevronRightIcon,
@@ -15,7 +14,6 @@ import {
   MessageCircleIcon,
   MessagesSquareIcon,
   PaletteIcon,
-  PanelBottomIcon,
   PipetteIcon,
   RotateCcwIcon,
   Rows3Icon,
@@ -35,7 +33,6 @@ import { cn } from "@/lib/utils";
 
 import {
   ACCENTS,
-  AUTO_SCROLL,
   BACKGROUNDS,
   CODE_SIZES,
   CONTRASTS,
@@ -53,7 +50,6 @@ import {
   STREAMING,
   TEXT_SIZES,
   THINKING,
-  TURN_FOOTER,
   USER_BUBBLES,
   customAccentTokens,
   matchingPreset,
@@ -190,11 +186,9 @@ export function AppearanceSettings(): JSX.Element {
       {tab === "chat" ? (
         <RowGroup>
           {choose("streaming", "Streaming", <TextCursorIcon />, STREAMING)}
-          {choose("autoScroll", "Auto-scroll", <ArrowDownToLineIcon />, AUTO_SCROLL)}
           {toggle("foldWork", "Fold work", <FoldVerticalIcon />)}
           {choose("thinking", "Thinking", <BrainIcon />, THINKING)}
           {choose("longReplies", "Long replies", <ScrollTextIcon />, LONG_REPLIES)}
-          {choose("turnFooter", "Turn footer", <PanelBottomIcon />, TURN_FOOTER)}
         </RowGroup>
       ) : null}
 
@@ -308,6 +302,7 @@ function AccentPicker({ value, hue, onChange }: { value: Accent; hue: number; on
 function AppearancePreview({ appearance }: { appearance: Appearance }): JSX.Element {
   const gap = { gap: "calc(12px * var(--gap-scale))" };
   const bubbles = appearance.messageStyle === "bubbles";
+  const arriving = appearance.streaming === "smooth" ? "opacity-40" : undefined;
   return (
     // Pinned (by its parent) so each change shows while its control is on
     // screen; capped so Larger text cannot crowd out the controls it previews.
@@ -331,7 +326,7 @@ function AppearancePreview({ appearance }: { appearance: Appearance }): JSX.Elem
           )}
           {appearance.foldWork ? (
             <span className="flex items-center gap-1 text-meta text-tertiary">
-              Worked for 12s · Read 1 file, ran 1 command
+              Worked for 12s
               <ChevronRightIcon className="size-3.5" />
             </span>
           ) : (
@@ -346,18 +341,15 @@ function AppearancePreview({ appearance }: { appearance: Appearance }): JSX.Elem
             <AgentAvatar />
             <p className={cn("text-body", AGENT_BUBBLE)}>
               The timer in <code className="rounded-sm bg-surface-2 px-1 font-mono text-code">retry.ts</code> <strong data-streamdown="strong" className="font-medium">never fires</strong>. I’ll fake the clock and{" "}
-              <StreamingTail streaming={appearance.streaming}>run it again.</StreamingTail>
+              <span className={arriving}>run it again.</span>
             </p>
           </div>
         ) : (
           <p className="text-body">
             The timer in <code className="rounded-sm bg-surface-2 px-1 font-mono text-code">retry.ts</code> <strong data-streamdown="strong" className="font-medium">never fires</strong>. I’ll fake the clock and{" "}
-            <StreamingTail streaming={appearance.streaming}>run it again.</StreamingTail>
+            <span className={arriving}>run it again.</span>
           </p>
         )}
-        {appearance.turnFooter === "full" ? (
-          <span className="-mt-1 text-meta text-tertiary">Worked for 12s · 48 tok/s</span>
-        ) : null}
         <div className="flex items-center gap-2 rounded-full bg-surface-2 py-1 pl-4 pr-1">
           <span className="min-w-0 flex-1 text-meta text-tertiary">Message</span>
           <span className="flex size-7 items-center justify-center rounded-full bg-primary text-primary-foreground">
@@ -367,17 +359,4 @@ function AppearancePreview({ appearance }: { appearance: Appearance }): JSX.Elem
       </div>
     </div>
   );
-}
-
-function StreamingTail({ streaming, children }: { streaming: Appearance["streaming"]; children: string }): JSX.Element {
-  if (streaming === "fade") return <span className="opacity-40">{children}</span>;
-  if (streaming === "caret" || streaming === "smooth") {
-    return (
-      <>
-        {children}
-        <span className="ml-0.5 inline-block h-[1em] w-[0.5em] translate-y-[0.15em] bg-foreground/70" />
-      </>
-    );
-  }
-  return <>{children}</>;
 }

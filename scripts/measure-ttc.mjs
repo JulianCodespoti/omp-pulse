@@ -231,10 +231,10 @@ async function escape() {
 async function goHome() {
   for (let i = 0; i < 4 && (await page.$("[data-testid='settings-screen'], [data-testid='model-picker']")); i++) await escape();
   for (let i = 0; i < 3 && !(await page.$("[data-screen='home']:not([inert]) [data-testid='new-session-model']")); i++) {
-    // The app's own way home: "New chat" in the drawer or the chat header.
+    // The app's own way home: "New chat" in the drawer, or in the chat's menu, which a first round opens.
     await page.evaluate(() => {
       const visible = (el) => el && el.getClientRects().length > 0 && !el.closest("[inert]");
-      const button = [document.querySelector("[data-testid='switcher-new-chat']"), document.querySelector("[data-testid='session-new-chat']")].find(visible);
+      const button = ["switcher-new-chat", "session-new-chat", "session-actions"].map((id) => document.querySelector(`[data-testid='${id}']`)).find(visible);
       button?.click();
     });
     await settle(700);
@@ -253,10 +253,15 @@ async function openDrawerList() {
   await settle(500);
 }
 async function openFixtureChat() {
-  if (await page.$("[data-screen='chat']:not([inert]) [data-testid='composer-model']")) return;
-  await openDrawerList();
-  await page.evaluate(() => document.querySelector("[data-ttc-fixture]")?.click());
-  await page.waitForSelector("[data-screen='chat']:not([inert]) button[data-testid='composer-model']:enabled", { visible: true, timeout: TIMEOUT_MS }).catch(async (error) => {
+  const composer = "[data-screen='chat']:not([inert]) [data-testid='composer-input']";
+  if (!(await page.$(composer))) {
+    await openDrawerList();
+    await page.evaluate(() => document.querySelector("[data-ttc-fixture]")?.click());
+    await page.waitForSelector(composer, { visible: true, timeout: TIMEOUT_MS });
+  }
+  // The model stands on the composer while it is in use.
+  await page.focus(composer);
+  await page.waitForSelector("[data-screen='chat']:not([inert]) button[data-testid='composer-model']", { visible: true, timeout: TIMEOUT_MS }).catch(async (error) => {
     const shown = await page.evaluate(() => [...new Set([...document.querySelectorAll("[data-screen='chat'] [data-testid]")].map((e) => e.dataset.testid))].join(" "));
     throw new Error(`${String(error).slice(0, 80)}; chat shows: ${shown.slice(0, 600)}`);
   });

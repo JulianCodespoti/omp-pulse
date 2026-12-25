@@ -133,8 +133,9 @@ function askPlan(questions: unknown): DialogPlan | undefined {
 
 /**
  * A tool approval as the select omp itself offers a host without an approval
- * dialog (its `approvalChoiceLabels`): each grant for this session, each grant
- * across sessions, this call only, the session answer when offered, and Deny.
+ * dialog (its `approvalChoiceLabels`), the narrowest permission first: this
+ * call only, the session answer when offered, each grant for this session,
+ * each grant across sessions, and Deny.
  */
 function approvePlan(prompt: unknown): DialogPlan | undefined {
   if (!isRecord(prompt) || typeof prompt.full !== "string") return undefined;
@@ -149,10 +150,10 @@ function approvePlan(prompt: unknown): DialogPlan | undefined {
   }
   const once = grants.length ? "Approve Once" : "Approve";
   const labels = [
-    ...grants.map((grant) => grant.label),
-    ...grants.map((grant) => grant.alwaysLabel),
     once,
     ...(session ? [session] : []),
+    ...grants.map((grant) => grant.label),
+    ...grants.map((grant) => grant.alwaysLabel),
     "Deny",
   ];
   return {

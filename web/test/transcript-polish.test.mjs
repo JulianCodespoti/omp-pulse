@@ -59,11 +59,9 @@ test('a tap opens the steps in the transcript and a second tap folds them', asyn
   assert.equal(f.el('work-steps') === null, true);
 });
 
-test('failed activity retains visible failure text and danger tone on the header', async t => {
+test('a failed run says so on its header', async t => {
   const f = await fixture(t, { messages: [message([tool('bash', 'error')])] });
-  const toggle = f.el('turn-work-title');
-  assert.match(toggle.textContent, /^Failed/);
-  assert.equal(toggle.classList.contains('text-danger'), true);
+  assert.match(f.el('turn-work-title').textContent, /^Failed/);
 });
 
 test('one live tool stays behind its own title and opens inline without a drawer', async t => {

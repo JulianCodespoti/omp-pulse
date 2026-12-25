@@ -15,37 +15,8 @@ import { ContextRing } from "../ui/ContextRing";
 // The agent editor keeps its own read-only model and context.
 const CHIP = "press-bounce relative inline-flex h-9 min-w-9 shrink-0 items-center gap-1 rounded-full px-1.5 text-meta font-medium outline-none transition-transform duration-[var(--dur-fast)] active:scale-[0.96] after:absolute after:-inset-y-1 after:inset-x-0 focus-visible:ring-2 focus-visible:ring-ring";
 
-export function ModelChip({
-  store,
-  sessionPath,
-  fallbackModel,
-  onOpenModelPicker,
-  readOnly,
-}: {
-  store?: OmpStoreApi;
-  sessionPath: string | null;
-  /** The listing row's model, for a cold open before the session state arrives. */
-  fallbackModel?: string | null;
-  onOpenModelPicker?: () => void;
-  /**
-   * Shows a model that cannot be changed from here (a delegated agent's own):
-   * the same chip, disabled, so what it runs on is still readable.
-   */
-  readOnly?: { model: string | null; level: string | null };
-}): JSX.Element | null {
-  if (readOnly) return <ReadOnlyModelChip model={readOnly.model} level={readOnly.level} />;
-  if (!store) return null;
-  return (
-    <LiveModelChip
-      store={store}
-      sessionPath={sessionPath}
-      fallbackModel={fallbackModel}
-      onOpenModelPicker={onOpenModelPicker}
-    />
-  );
-}
-
-function ReadOnlyModelChip({ model, level }: { model: string | null; level: string | null }): JSX.Element | null {
+/** A delegated agent's own model, which cannot be changed from here: what it runs on is still readable. */
+export function ReadOnlyModelChip({ model, level }: { model: string | null; level: string | null }): JSX.Element | null {
   if (!model && !level) return null;
   const name = model ? shortModel(model) : "";
   const effort = level ? thinkingButtonLabel(level) : "";
@@ -63,40 +34,52 @@ function ReadOnlyModelChip({ model, level }: { model: string | null; level: stri
   );
 }
 
-function LiveModelChip({
-  store,
-  sessionPath,
-  fallbackModel,
-  onOpenModelPicker,
-}: {
+/** The model the next message goes to, on the composer's row: its name, then how hard it thinks. */
+export function ComposerModelButton({ store, sessionPath, onOpen }: {
   store: OmpStoreApi;
-  sessionPath: string | null;
-  fallbackModel?: string | null;
-  onOpenModelPicker?: () => void;
+  sessionPath: string;
+  onOpen: () => void;
 }): JSX.Element | null {
   const held = useStoreValue(store, (s) => s.sessionModel);
-  const model = held?.model ?? fallbackModel ?? undefined;
-
-  if (!model || !onOpenModelPicker) return null;
+  // The listing row names it on a cold open, before the chat's own state arrives.
+  const listed = useStoreValue(store, (s) => s.sessions.find((row) => row.path === sessionPath)?.model);
+  const model = held?.model ?? (typeof listed === "string" ? listed : undefined);
+  if (!model) return null;
   const level = held?.thinkingLevel && held.thinkingLevel !== "inherit" ? held.thinkingLevel : held?.effectiveThinkingLevel ?? "";
-  return <HeaderModelButton model={model} level={level} disabled={!sessionPath} onOpen={onOpenModelPicker} />;
+  const effort = level && level !== "inherit" ? thinkingButtonLabel(level) : "";
+  return (
+    <button
+      type="button"
+      data-testid="composer-model"
+      data-level={level || undefined}
+      aria-label={`Model: ${modelChipLabel(model, level)}. Change model`}
+      // Keep the field focused (and the keyboard up) through the tap: the picker gives focus back to it.
+      onPointerDown={(event) => event.preventDefault()}
+      onClick={() => {
+        haptic("selection");
+        onOpen();
+      }}
+      className="col-start-2 flex min-h-11 min-w-11 max-w-full items-center gap-1.5 justify-self-end rounded-full px-2 text-ui outline-none active:opacity-70 focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <span className="min-w-0 truncate">{shortModel(model)}</span>
+      {effort ? <span data-testid="composer-model-effort" className="shrink-0 text-muted-foreground">{effort}</span> : null}
+    </button>
+  );
 }
 
-/** Shared by a new draft and an open chat so the model stays put after Send. */
-export function HeaderModelButton({ model, level, disabled, onOpen, draft = false }: {
+/** The new chat's model, in its header. */
+export function HeaderModelButton({ model, level, disabled, onOpen }: {
   model: string;
   level?: string;
   disabled?: boolean;
   onOpen: () => void;
-  draft?: boolean;
 }): JSX.Element {
   const name = shortModel(model);
   const effort = level && level !== "inherit" ? thinkingButtonLabel(level) : "";
-  const testId = draft ? "new-session-model" : "composer-model";
   return (
     <button
       type="button"
-      data-testid={testId}
+      data-testid="new-session-model"
       data-level={level || undefined}
       disabled={disabled}
       aria-label={`Model: ${modelChipLabel(model, level ?? "")}. Change model`}
@@ -111,7 +94,7 @@ export function HeaderModelButton({ model, level, disabled, onOpen, draft = fals
         <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
       </span>
       {effort ? (
-        <span data-testid={`${testId}-effort`} className="mt-0.5 max-w-full shrink-0 truncate text-meta font-medium leading-tight text-muted-foreground">
+        <span data-testid="new-session-model-effort" className="mt-0.5 max-w-full shrink-0 truncate text-meta font-medium leading-tight text-muted-foreground">
           <span aria-hidden className="sr-only"> · </span>{effort}
         </span>
       ) : null}

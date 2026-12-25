@@ -33,12 +33,12 @@ const EditMessageSheet = lazy(() =>
 import {
   CopyIcon,
   CompassIcon,
-  MessageSquareQuoteIcon,
   FileCodeIcon,
   GitBranchIcon,
   PencilIcon,
   RotateCcwIcon,
   ShareIcon,
+  SparklesIcon,
   TextSelectIcon,
   SquareIcon,
   Volume2Icon,
@@ -116,7 +116,8 @@ type MenuLayout = {
 };
 
 export type MessageActionsOptions = {
-  messages?: readonly UiMessage[];
+  /** Answering the newest prompt again, offered on its reply. */
+  redo?: { replyId: string | null; disabled: boolean; again: () => void; withAnotherModel: () => void } | null;
   sessionPath?: string | null;
   onBranched?: (sessionPath: string) => void;
   onSendPrompt?: typeof sendPromptDurably;
@@ -143,20 +144,16 @@ const SELECTABLE_STYLE: React.CSSProperties = {
 
 export function useMessageActions(options: MessageActionsOptions = {}): {
   bind: (message: UiMessage) => MessageBindings;
-  /**
-   * Open the action sheet without a long-press (assistant prose is all selectable text, so it has no blank point to press).
-   * `detail` is an optional quiet line for the sheet header: the latest reply's duration and speed, one tap deep.
-   */
-  open: (message: UiMessage, detail?: string) => void;
+  /** Open the action sheet without a long-press (assistant prose is all selectable text, so it has no blank point to press). */
+  open: (message: UiMessage) => void;
   edit: (message: UiMessage) => void;
   sheet: JSX.Element;
 } {
-  const { messages, sessionPath, onBranched, onSendPrompt } = options;
+  const { redo, sessionPath, onBranched, onSendPrompt } = options;
   const director = useDirector();
   const token = readPairingToken() ?? "";
 
   const [active, setActive] = useState<UiMessage | null>(null);
-  const [activeDetail, setActiveDetail] = useState<string | undefined>(undefined);
   const [open, setOpen] = useState(false);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [layout, setLayout] = useState<MenuLayout | null>(null);
@@ -241,19 +238,18 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
     setPendingConfirm(null);
   }, [active?.id]);
 
-  const fire = useCallback((msg: UiMessage, detail?: string, box?: HTMLElement | null) => {
+  const fire = useCallback((msg: UiMessage, box?: HTMLElement | null) => {
     invalidateActions();
     cancelEditTransition();
     actionView.current = { open: true, message: msg, sessionPath: sessionRef.current };
     setActive(msg);
-    setActiveDetail(detail);
     setAnchor(box ?? null);
     setOpen(true);
   }, [cancelEditTransition, invalidateActions]);
   // The ⋯ path: no press, so no haptic from the long-press hook.
-  const openReply = useCallback((msg: UiMessage, detail?: string) => {
+  const openReply = useCallback((msg: UiMessage) => {
     haptic("medium");
-    fire(msg, detail, replyBox(msg.id));
+    fire(msg, replyBox(msg.id));
   }, [fire]);
 
   // 700ms, not the 500ms default. Android begins its text-selection gesture at
@@ -297,7 +293,7 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
           // an assistant turn, or any non-text area still opens it.
           if (pressIsOnText(e.clientX, e.clientY, target)) return;
           const box = boxFor(target ?? e.currentTarget, e.currentTarget);
-          longPress.onPointerDown(e, () => fire(message, undefined, box));
+          longPress.onPointerDown(e, () => fire(message, box));
         },
         onPointerMove: longPress.onPointerMove,
         onPointerUp: longPress.onPointerUp,
@@ -321,7 +317,7 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
               : "";
           if (selection.trim()) return;
           haptic("light");
-          fire(message, undefined, boxFor(e.target as Element, e.currentTarget));
+          fire(message, boxFor(e.target as Element, e.currentTarget));
         },
         style: SELECTABLE_STYLE,
       };
@@ -349,38 +345,6 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
     if (!active || !selectionCurrent() || actionPending.current) return;
     await copyAndClose(markdownForMessage(active), "Copied as markdown");
   }, [active, copyAndClose, selectionCurrent]);
-
-  const handleCopyRequest = useCallback(async () => {
-    if (!active || !selectionCurrent() || actionPending.current) return;
-    let reqText: string | null = null;
-    if (messages && messages.length > 0) {
-      const idx = messages.findIndex((m) => m.id === active.id);
-      if (idx > 0) {
-        for (let i = idx - 1; i >= 0; i--) {
-          const m = messages[i];
-          if (!m) continue;
-          if (m.role === "user") {
-            reqText = m.text;
-            break;
-          }
-        }
-      } else if (idx === -1) {
-        // Active not in supplied array (e.g. streaming) — scan backwards for last user.
-        for (let i = messages.length - 1; i >= 0; i--) {
-          const m = messages[i];
-          if (m && m.role === "user") {
-            reqText = m.text;
-            break;
-          }
-        }
-      }
-    }
-    if (!reqText) {
-      showToast("No prompt found before this reply", "warn");
-      return;
-    }
-    await copyAndClose(reqText, "Copied prompt");
-  }, [active, messages, copyAndClose, selectionCurrent]);
 
   const startEditor = useCallback((message: UiMessage) => {
     if (actionPending.current || !sessionPath || sessionRef.current !== sessionPath ||
@@ -493,9 +457,7 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
 
   const isUser = active?.role === "user";
   const busy = busyAction !== null;
-  // Speed lives in the turn footer's metrics; the menu names only the model.
   const model = active?.role === "assistant" && active.model ? shortModel(active.model) : "";
-  const description = [model || null, activeDetail ?? null].filter(Boolean).join(" · ");
   const speaking = useSpeaking();
   const canSelect = Boolean(anchor?.isConnected);
 
@@ -534,6 +496,10 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
 
   const items: { key: string; icon: JSX.Element; label: string; onClick: () => void; disabled?: boolean }[] = [
     { key: "copy", icon: <CopyIcon aria-hidden />, label: "Copy text", onClick: () => void handleCopyText(), disabled: busy },
+    ...(redo && !isUser && active && active.id === redo.replyId ? [
+      { key: "redo", icon: <RotateCcwIcon aria-hidden />, label: "Try again", disabled: busy || redo.disabled, onClick: () => { closeMenu(); redo.again(); } },
+      { key: "redo-model", icon: <SparklesIcon aria-hidden />, label: "Try another model", disabled: busy || redo.disabled, onClick: () => { closeMenu(); redo.withAnotherModel(); } },
+    ] : []),
     ...(director && active?.role === "assistant" && sessionPath && !isDirectorSessionPath(sessionPath) ? [{
       key: "director", icon: <CompassIcon aria-hidden />, label: "Discuss with Director", disabled: busy,
       onClick: () => {
@@ -544,7 +510,6 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
       },
     }] : []),
     { key: "markdown", icon: <FileCodeIcon aria-hidden />, label: "Copy as markdown", onClick: () => void handleCopyMarkdown(), disabled: busy },
-    ...(isUser ? [] : [{ key: "prompt", icon: <MessageSquareQuoteIcon aria-hidden />, label: "Copy prompt", onClick: () => void handleCopyRequest(), disabled: busy }]),
     ...(canSelect ? [{ key: "select", icon: <TextSelectIcon aria-hidden />, label: "Select text", onClick: handleSelectText }] : []),
     ...(isUser ? [
       // A local echo has no position to rewrite. Only its outbox controls
@@ -607,7 +572,7 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
     }
     const left = Math.min(Math.max(isUser ? rect.right - mw : rect.left, EDGE), vw - mw - EDGE);
     setLayout({ box: { top, left: rect.left, width: rect.width, height }, menu: { top: menuTop, left }, above });
-  }, [open, anchor, isUser, items.length, description]);
+  }, [open, anchor, isUser, items.length, model]);
 
   useEffect(() => {
     if (!layout) return;
@@ -681,8 +646,8 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
               transformOrigin: `${isUser ? "right" : "left"} ${layout?.above ? "bottom" : "top"}`,
             }}
           >
-            {description ? (
-              <p data-testid="sheet-description" className="px-[18px] pt-3 text-note text-tertiary">{description}</p>
+            {model ? (
+              <p data-testid="sheet-description" className="px-[18px] pt-3 text-note text-tertiary">{model}</p>
             ) : null}
             <div role="menu" aria-label="Message actions" className="p-1.5">
               {items.map((item) => (

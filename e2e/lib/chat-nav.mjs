@@ -39,3 +39,12 @@ export async function showSessionsList(page) {
     { timeout: 15000 },
   );
 }
+
+/** Choose a row of the open chat's ⋮ menu by its testid. */
+export async function chooseInChatMenu(page, testid) {
+  const menu = await page.waitForSelector("[data-testid='session-actions']", { visible: true, timeout: 10000 });
+  await menu.evaluate((el) => el.click());
+  // Not a point on the screen: the menu is still growing into its place.
+  const row = await page.waitForSelector(`[data-testid='session-actions-sheet'][data-open] [data-testid='${testid}']`, { visible: true, timeout: 10000 });
+  await row.evaluate((el) => el.click());
+}

@@ -5,7 +5,9 @@
 // request when a socket attaches, so this reducer only has to be idempotent:
 // a request id seen again replaces itself, and an id the phone already
 // answered (or omp cancelled) never comes back, even when a replay raced the
-// answer. Pure and import-free so a plain Node test can exercise it.
+// answer. Pure, so a plain Node test can exercise it.
+
+import { parseAskBlocks, parseAskSpans, type AskBlock, type AskSpan } from "./ask-content.ts";
 
 /** omp's select-dialog presentation hints (RPC `select` frames). */
 export interface SelectMetadata {
@@ -56,33 +58,35 @@ export interface ExtensionDialogOption {
   label: string;
   description?: string;
   preview?: string;
+  /** `label` in the agent's own styles, when it has any. */
+  title?: AskSpan[];
+  /** What the choice says besides its label. */
+  blocks?: AskBlock[];
+  /** What the agent wrote between this choice and the one above it. */
+  before?: AskBlock[];
+  /** The group a long list files it under. */
+  group?: string;
+  /** Shown, and not to be picked. */
+  disabled?: true;
 }
 
-/**
- * A picture the question carries. `svg` is document text to draw only as an
- * image; `label` is literal text, never markup or a link.
- */
-export interface ExtensionAskSvgBlock {
-  type: "svg";
-  svg: string;
-  label: string;
-}
-
-/** Blocks past these bounds, and block types this client does not know, are ignored. */
-const MAX_ASK_BLOCKS = 4;
-const MAX_ASK_SVG_CHARS = 262_144;
-const MAX_ASK_LABEL_CHARS = 200;
-
+/** A question and, in the agent's order, everything written around it. */
 export interface ExtensionAskQuestion {
   id: string;
   question: string;
+  /** `question` in the agent's own styles, when it has any. */
+  title?: AskSpan[];
   header?: string;
   options: ExtensionDialogOption[];
   multi: boolean;
   /** Index into `options` the agent recommends. */
   recommended?: number;
-  /** Typed pictures for the question; absent on older daemons and plain asks. */
-  blocks?: ExtensionAskSvgBlock[];
+  /** What leads up to the question. */
+  before?: AskBlock[];
+  /** Between the question and its choices. */
+  blocks?: AskBlock[];
+  /** Behind its choices. */
+  after?: AskBlock[];
   /** Native form controls projected by the daemon; absent on older asks. */
   form?: {
     required: boolean;
@@ -91,6 +95,17 @@ export interface ExtensionAskQuestion {
     initialText?: string;
     secret?: true;
     multiline?: true;
+    /** A deck card: a quick yes or no, or neither. */
+    card?: true;
+    /** The agent expects a long list. */
+    select?: true;
+    /** The input type of a text box: number, date, email, … */
+    kind?: string;
+    placeholder?: string;
+    min?: string;
+    max?: string;
+    minLength?: number;
+    maxLength?: number;
   };
 }
 
@@ -123,6 +138,8 @@ export interface ExtensionDialog {
   /** The plan file a plan approval asks about. */
   planFilePath?: string;
   questions?: ExtensionAskQuestion[];
+  /** What the agent wrote after its last question. */
+  after?: AskBlock[];
   /** Daemon transport evidence only; OMP does not acknowledge callback acceptance. */
   delivery?: "sending" | "handoff" | "uncertain";
   /** Local epoch ms after which omp gives up on the dialog; null when untimed. */
@@ -164,6 +181,11 @@ function text(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+function blocksOf<Key extends "before" | "blocks" | "after">(raw: Record<string, unknown> | null, key: Key): { [K in Key]?: AskBlock[] } {
+  const blocks = parseAskBlocks(raw?.[key]);
+  return (blocks.length ? { [key]: blocks } : {}) as { [K in Key]?: AskBlock[] };
+}
+
 function parseOptions(raw: unknown, details?: unknown): ExtensionDialogOption[] {
   if (!Array.isArray(raw)) return [];
   const extra = Array.isArray(details) ? details : [];
@@ -175,7 +197,17 @@ function parseOptions(raw: unknown, details?: unknown): ExtensionDialogOption[] 
     const detail = record(extra[index]);
     const description = text(obj?.description) ?? text(detail?.description);
     const preview = text(obj?.preview) ?? text(detail?.preview);
-    out.push({ label, ...(description?.trim() ? { description: description.trim() } : {}), ...(preview ? { preview } : {}) });
+    const title = parseAskSpans(obj?.title);
+    out.push({
+      label,
+      ...(description?.trim() ? { description: description.trim() } : {}),
+      ...(preview ? { preview } : {}),
+      ...(title.length ? { title } : {}),
+      ...blocksOf(obj, "before"),
+      ...blocksOf(obj, "blocks"),
+      ...(text(obj?.group) ? { group: text(obj?.group) } : {}),
+      ...(obj?.disabled === true ? { disabled: true as const } : {}),
+    });
   });
   return out;
 }
@@ -196,28 +228,20 @@ function parseFormQuestion(raw: unknown, options: readonly ExtensionDialogOption
       if (!multi) break;
     }
   }
+  const hint = (key: "kind" | "placeholder" | "min" | "max") => (text(form[key])?.trim() ? { [key]: text(form[key]) } : {});
+  const length = (key: "minLength" | "maxLength") => (typeof form[key] === "number" && Number.isSafeInteger(form[key]) ? { [key]: form[key] } : {});
   return {
     required: form.required === true,
     allowCustom,
+    ...(form.card === true ? { card: true } : {}),
+    ...(form.select === true ? { select: true } : {}),
+    ...hint("kind"), ...hint("placeholder"), ...hint("min"), ...hint("max"),
+    ...length("minLength"), ...length("maxLength"),
     ...(initialSelection ? { initialSelection } : {}),
     ...(initialText !== undefined ? { initialText } : {}),
     ...(secret ? { secret: true } : {}),
     ...(!secret && form.multiline === true ? { multiline: true } : {}),
   };
-}
-
-function parseBlocks(raw: unknown): ExtensionAskSvgBlock[] | undefined {
-  if (!Array.isArray(raw)) return undefined;
-  const out: ExtensionAskSvgBlock[] = [];
-  for (const entry of raw) {
-    if (out.length >= MAX_ASK_BLOCKS) break;
-    const block = record(entry);
-    const svg = text(block?.svg);
-    if (block?.type !== "svg" || !svg?.trim() || svg.length > MAX_ASK_SVG_CHARS) continue;
-    const label = (text(block.label) ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_ASK_LABEL_CHARS);
-    out.push({ type: "svg", svg, label });
-  }
-  return out.length ? out : undefined;
 }
 
 function parseQuestions(raw: unknown): ExtensionAskQuestion[] {
@@ -234,19 +258,36 @@ function parseQuestions(raw: unknown): ExtensionAskQuestion[] {
     const header = text(obj.header)?.trim();
     const multi = obj.multi === true;
     const form = parseFormQuestion(obj.form, options, multi);
-    const blocks = parseBlocks(obj.blocks);
+    const title = parseAskSpans(obj.title);
     out.push({
       id,
       question,
+      ...(title.length ? { title } : {}),
       ...(header ? { header } : {}),
       options,
       multi,
       ...(recommended !== undefined ? { recommended } : {}),
-      ...(blocks ? { blocks } : {}),
+      ...blocksOf(obj, "before"),
+      ...blocksOf(obj, "blocks"),
+      ...blocksOf(obj, "after"),
       ...(form ? { form } : {}),
     });
   }
   return out;
+}
+
+/** A question as the transcript shows it: `/api/ask/read` and `asked` of `/api/ask`. */
+export interface AskContent {
+  questions: ExtensionAskQuestion[];
+  after?: AskBlock[];
+}
+
+export function parseAskContent(raw: unknown): AskContent | null {
+  const obj = record(raw);
+  // Questions of an older ask need no id to be read.
+  const questions = parseQuestions(Array.isArray(obj?.questions)
+    ? obj.questions.map((entry, index) => ({ id: `q${index}`, ...record(entry) })) : null);
+  return questions.length ? { questions, ...blocksOf(obj, "after") } : null;
 }
 
 /**
@@ -287,7 +328,7 @@ export function parseExtensionDialog(raw: unknown, now: number): ExtensionDialog
       return { ...base, method, prefill: text(obj.prefill) ?? "" };
     case "ask": {
       const questions = parseQuestions(obj.questions);
-      return questions.length ? { ...base, method, questions } : null;
+      return questions.length ? { ...base, method, questions, ...blocksOf(obj, "after") } : null;
     }
     default:
       return null;
@@ -406,11 +447,16 @@ export function askCustomText(question: ExtensionAskQuestion, draft: AskDraft): 
   return question.form?.initialText ?? "";
 }
 
-/** Toggle one option: single-select replaces the pick and clears typed text. */
+/**
+ * Pick one option: a single choice replaces the pick and clears typed text.
+ * Tapping the picked one keeps it: the recommended answer comes picked, and a
+ * tap to say "yes, that one" used to clear it. Only a deck card goes back to
+ * undecided, which is an answer there.
+ */
 export function toggleAskOption(draft: AskDraft, question: ExtensionAskQuestion, label: string): AskDraft {
   const current = askPickedOptions(question, draft);
   if (!question.multi) {
-    const nextSelected = current.length === 1 && current[0] === label ? [] : [label];
+    const nextSelected = question.form?.card && current.length === 1 && current[0] === label ? [] : [label];
     return { selected: { ...draft.selected, [question.id]: nextSelected }, custom: { ...draft.custom, [question.id]: "" } };
   }
   const next = current.includes(label) ? current.filter((entry) => entry !== label) : [...current, label];
@@ -439,7 +485,7 @@ function askSubmittedText(question: ExtensionAskQuestion, draft: AskDraft): stri
 }
 
 function askOptionExists(question: ExtensionAskQuestion, label: string): boolean {
-  return question.options.some((option) => option.label === label);
+  return question.options.some((option) => option.label === label && !option.disabled);
 }
 
 function askSubmittedOptions(question: ExtensionAskQuestion, draft: AskDraft, custom: string): string[] {

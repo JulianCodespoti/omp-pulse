@@ -4,9 +4,10 @@
 //! conversation itself shows it: the text of a user or assistant message (or
 //! a desktop-written prompt) embeds exactly that reference as a Markdown
 //! image or as a benign HTML `<img>` tag, in a place the phone renders as a
-//! picture. Metadata (`cwd`, titles), tool calls and results, thinking, and
-//! text that only mentions a path, links to it, or shows the syntax in code
-//! or an HTML comment or script grant nothing.
+//! picture. So does a question the agent asked: the phone draws the pictures
+//! in an `ask` form. Metadata (`cwd`, titles), any other tool call, results,
+//! thinking, and text that only mentions a path, links to it, or shows the
+//! syntax in code or an HTML comment or script grant nothing.
 //!
 //! Markdown is read by `pulldown-cmark` (CommonMark, as the phone's parser
 //! is); the HTML rules are ported from the phone in [`html_img`].
@@ -18,6 +19,7 @@
 //! project folder: a page preview and a file read open one only when the chat
 //! names it.
 
+use crate::sessions::jsonl;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use serde_json::Value;
 use std::cell::Cell;
@@ -49,6 +51,8 @@ enum Embed<'a> {
     Link(&'a str),
     /// A benign `<img>` source accepted by the phone's image renderer.
     Html(&'a str),
+    /// A picture in a question the agent asked (`ask`), by its `src`.
+    Question(&'a str),
 }
 
 /// True when the transcript file embeds the local reference `wanted`: an absolute
@@ -104,7 +108,8 @@ pub(in crate::server::http) fn file_names_paths(
                 for i in left() {
                     named[i].set(
                         wrote_file(entry, wanted[i])
-                            || displayed_texts(entry, &mut |text| names_path(text, wanted[i])),
+                            || displayed_texts(entry, &mut |text| names_path(text, wanted[i]))
+                            || jsonl::asked_forms(entry).any(|html| names_path(html, wanted[i])),
                     );
                 }
                 left().next().is_none()
@@ -119,6 +124,34 @@ pub(in crate::server::http) fn file_names_paths(
 fn scan_file(session: &Path, mut accept: impl FnMut(Embed<'_>) -> bool) -> io::Result<bool> {
     any_entry(session, mentions_embed, &mut |entry| {
         displayed_texts(entry, &mut |text| scan_text(text, &mut accept))
+            || question_shows(entry, &mut |src| accept(Embed::Question(src)))
+    })
+}
+
+/// Whether `accept` takes a picture that a question in `entry` shows.
+fn question_shows(entry: &Value, accept: &mut dyn FnMut(&str) -> bool) -> bool {
+    jsonl::asked_forms(entry).any(|html| {
+        jsonl::ask_form::image_sources(html)
+            .iter()
+            .any(|src| accept(src))
+    })
+}
+
+/// Whether `written` in a question is the local image the phone asks for as
+/// `wanted`.
+pub(super) fn question_image_is(written: &str, wanted: &str) -> bool {
+    local_matches(
+        Embed::Question(written),
+        file_url_path(wanted).unwrap_or(wanted),
+    )
+}
+
+/// True when a question the agent asked shows the local image `wanted`.
+pub(super) fn file_asks_with_image(session: &Path, wanted: &str) -> io::Result<bool> {
+    any_entry(session, mentions_embed, &mut |entry| {
+        question_shows(entry, &mut |src| {
+            local_matches(Embed::Question(src), wanted)
+        })
     })
 }
 
@@ -242,13 +275,14 @@ pub(super) fn file_references_sandbox_image(
 fn remote_matches(embed: Embed<'_>, url: &str) -> bool {
     (url.starts_with("https://") || url.starts_with("http://"))
         && match embed {
-            Embed::Markdown(found) | Embed::Html(found) => found == url,
+            Embed::Markdown(found) | Embed::Html(found) | Embed::Question(found) => found == url,
             Embed::Link(_) => false,
         }
 }
 
 fn sandbox_matches(embed: Embed<'_>, wanted: &sandbox::SandboxImage) -> bool {
-    let (Embed::Markdown(found) | Embed::Link(found) | Embed::Html(found)) = embed;
+    let (Embed::Markdown(found) | Embed::Link(found) | Embed::Html(found) | Embed::Question(found)) =
+        embed;
     sandbox::parse(found).is_some_and(|image| image == *wanted)
 }
 
@@ -271,11 +305,11 @@ pub(in crate::server::http) fn file_url_path(src: &str) -> Option<&str> {
 fn local_matches(embed: Embed<'_>, wanted: &str) -> bool {
     let found = match embed {
         Embed::Html(src) => src,
-        Embed::Markdown(dest) => file_url_path(dest).unwrap_or(dest),
+        Embed::Markdown(dest) | Embed::Question(dest) => file_url_path(dest).unwrap_or(dest),
         Embed::Link(_) => return false,
     };
-    let legacy_file =
-        matches!(embed, Embed::Markdown(dest) if file_url_path(dest).is_some() || drive_path(dest));
+    let legacy_file = matches!(embed, Embed::Markdown(dest) | Embed::Question(dest)
+            if file_url_path(dest).is_some() || drive_path(dest));
     if network_path(wanted) || (!legacy_file && !html_img::is_computer_image_path(found)) {
         return false;
     }

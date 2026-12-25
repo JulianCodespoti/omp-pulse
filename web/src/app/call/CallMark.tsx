@@ -1,12 +1,10 @@
 import { useEffect, useRef, type JSX } from "react";
 import { prefersReducedMotion } from "@/platform/appearance";
 import { voiceCall, type CallSnapshot } from "../../runtime/voice-call";
-import { useDirector } from "../director/DirectorScope";
-import { DotOrb } from "../director/DotOrb";
+import { DirectorMark } from "../director/DirectorMark";
 
-/** Director's orb, swelling with whichever voice is louder. */
-export function CallOrb({ call, small = false }: { call: CallSnapshot; small?: boolean }): JSX.Element {
-  const accent = useDirector()?.accent;
+/** The app's mark, swelling with whichever voice is louder. */
+export function CallMark({ call, small = false }: { call: CallSnapshot; small?: boolean }): JSX.Element {
   const ref = useRef<HTMLSpanElement | null>(null);
   const live = call.status === "live";
   useEffect(() => {
@@ -27,8 +25,8 @@ export function CallOrb({ call, small = false }: { call: CallSnapshot; small?: b
     };
   }, [live]);
   return (
-    <span ref={ref} className="inline-flex shrink-0" data-testid="call-orb">
-      <DotOrb size={small ? "sm" : "lg"} accent={accent} working={!live || call.activity === "working"} />
+    <span ref={ref} className="inline-flex shrink-0 text-primary-text" data-testid="call-mark">
+      <DirectorMark className={small ? "w-7" : "w-11"} working={!live || call.activity === "working"} />
     </span>
   );
 }

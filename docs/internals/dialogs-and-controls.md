@@ -50,30 +50,49 @@ extensions, tool approval and login flows. The sheet uses a select request's
 
 `/api/panes/answer` takes `requestId` and a structured `response`: `confirmed`
 for a confirm, the exact `value` (option label or text) for a select, input or
-editor, `answers[]` for an ask, or `cancelled` to dismiss. The answer sheet
-can also send plain `text`, held per question for a structured ask until its
-last answer.
+editor, `answers[]` for an ask, or `cancelled` to dismiss. Director and the quick
+rows in a chat send plain `text` instead, held per question for a structured ask
+until its last answer.
 
 Structured `method:"ask"` permits an explicit empty selection for a multi-select;
 single-choice still requires a choice or custom answer. Supplied option previews
 are independent disclosures: inspecting one neither selects nor submits it.
 
-An ask with several questions is a pager (`AskPager`, a scroll-snap track, so a swipe
-and the progress bar's segments both change the page; `AskProgress` is pinned in the
-sheet's sub-header). Next stays disabled until a single-choice question has an answer;
-the last page is a review listing every answer, where a row jumps back to its question
-and Submit enables once `askDraftComplete` holds. A single question skips paging and
-review. "Other…" is a choice row that reveals the text field: on a single-choice
-question opening it drops the pick it replaces (`askUseOther`) and choosing an option
-closes it, so no hidden pick is ever submitted. A question with no options shows the
-field directly. What counts as answered lives in `askQuestionAnswered`,
-`askQuestionNeedsAnswer` and `askAnswerSummary` (`web/src/runtime/extension-dialogs.ts`),
-the same rule `askResponse` sends.
+### The sheet
+
+An ask is one page (`web/src/app/ask/AskForm.tsx`): what the agent wrote, in its
+order, with each question's answers under it. It used to be a pager with a page per
+question and a review at the end, which put what led up to a question on another page
+and took four taps to send two recommended answers.
+
+One button leads through it (`use-ask-walk.ts`). It names the next question that has
+not been on the screen and scrolls there, then the first that is still open, and only
+then becomes Send. So it is obvious from the first look what is being asked, and
+nothing is sent that was never seen. A question has been seen once its answers stood
+on the screen for 0.7 seconds; a picture that loads late may still push it out. The
+buttons are different elements, so a second quick tap cannot land on Send.
+
+- An answer the agent checked is its recommendation (omp's tool prompt says so) and
+  comes picked. Tapping it again keeps it; only a deck card goes back to undecided.
+- A single choice left open is asked for once and can then be sent open. A required
+  one cannot. The rule is `askQuestionNeedsAnswer`, the same that `askResponse` sends.
+- "Other…" reveals the text field. On a single choice it drops the pick it
+  replaces (`askUseOther`), so no hidden pick is ever submitted.
+- In a long question the words that ask are set as its title (`askKeyWords`), and the
+  first words of a long choice stand out from the rest (`askChoiceLead`). Both only
+  change how text looks, never which text there is.
+
+The same sheet answers for a chat that is not on the screen
+(`web/src/app/sessions/AnswerSheet.tsx`): from the chat list, and from the card that
+says another chat is waiting. `GET /api/ask?session=` gives it that chat's open
+dialogs. When there are none, the chat runs in a terminal that Pulse is not linked
+to; the answer then has `asked`, the question in the session file, which the sheet
+shows whole and read-only (`AskRecord.tsx`).
 
 Cancelling an OMP ask throws `ToolAbortError` and aborts its turn, so its action is
 `Stop turn` (behind a confirmation). Any other extension question is dismissed with
-`Skip question`. Close hides the sheet without answering or
-cancelling.
+`Skip`, except a permission: cancelling one denies it, which its own `Deny` says.
+Close hides the sheet without answering or cancelling.
 
 A pending dialog survives a reload. The child manager retains the full request
 payload per id and replays it with its remaining timeout and transport delivery
@@ -115,32 +134,59 @@ adapter (`src/omp/form_dialog.rs`) offers those requests as `method:"ask"`,
 without sending raw HTML or hidden values to the phone. It retains the form's
 field map and submits `extension_ui_response` with `data` keyed by control
 name, or `cancelled: true`. A rejected field value does not reserve a child
-pipe write, so the phone can correct it. Push notifications use the first
-question, and reconnects replay the same questions with the remaining timeout.
+pipe write, so the phone can correct it. Reconnects replay the same questions
+with the remaining timeout. Without a live dialog, Pulse can show what is
+waiting but cannot submit the form, and it never types answers into a terminal.
 
-For a saved form, the session list and notifications use the first named
-field's prompt rather than the form's introduction. Without a live dialog,
-Pulse can show what is waiting but cannot submit the form. Open the linked
-session or answer in the terminal instead. Pulse never types form answers into
-the terminal.
+### Everything around the questions
+
+The parser reads the whole form, not only its controls. It once kept the title and
+the options, so the phone asked "Is it on?" while the paragraphs that said what "it"
+was, and what to do, were dropped in the daemon.
+
+INVARIANT: every word and picture a person could read in the form is in exactly one
+place on the phone, in the agent's order. `ask_form/read.rs` walks the form once and
+puts each block before a question's title, between its title and its answers, between
+two choices, after its answers, or after the last question. A property test builds
+random forms and counts every word (`every_word_of_a_form_is_drawn_once`).
+
+Blocks are typed data (`ask_form/content.rs`; `web/src/runtime/ask-content.ts`):
+`text` in styled spans with links, `list`, `table`, `code`, `mermaid`, `image`,
+`svg`, `rule`, and `missing` for a picture that cannot be sent. A client draws an
+unknown type's `text`. A question carries them as `before`, `blocks` and `after`, a
+choice as `before` and `blocks`, the request as `after`. The rules for titles are in
+`title_field`: a legend, a label, or the words before the control that ask. A table
+with controls becomes its questions, as in omp's dialog.
+
+Links, files and pages open as they do in a reply (`AskText.tsx`), so
+`https://localhost:47990/pin` opens the computer's page and not the phone's. A local
+picture is read through `/api/image`. A question grants its own pictures and files,
+like a message does: from the open dialog, else from the `ask` call in the
+transcript. As in omp's dialog, the path is relative to the project folder and may
+leave it. A `mermaid` diagram is drawn by the library omp uses, loaded for the first
+one; what it cannot draw is shown as text.
+
+A notification leads with the question and says why it is asked
+(`src/omp/ask_words.rs`). It offers the answers themselves only when it says
+everything there is to know: one question, nothing cut off, no picture, table or
+code, no explained choice, and labels that fit on a button.
+
+The transcript shows a finished ask as it was asked, with the answers marked
+(`AskTool.tsx`). It sends the call's arguments to `POST /api/ask/read`, so the one
+parser reads them; a second one on the phone would come to disagree with it.
 
 The native terminal can attach images to option notes, but omp 19.1's RPC
 form result only reads `data`; it does not accept notes or image attachments.
 
 A form's SVG pictures (inline `<svg>`, or an `<img>` whose `src` is an
-`image/svg+xml` data URL) reach the phone as typed blocks on the question they
-precede, `blocks: [{type: "svg", svg, label}]`; one after the last control joins
-the last question, and one inside a deck card joins that card. The daemon keeps
-at most 4 per question, 8 and 128 KiB per form, and 48 KiB each, and leaves out
-any with script, foreign content, event handlers, entity or processing
-instructions, or a reference leaving the document. A picture left out never
-refuses the form; any other `<img>` `src` is neither fetched nor sent. The
-client ignores block types it does not know, so older daemons and clients
-simply show no picture. It draws a block only through the shared inert
-`SvgPreview` `<img>`, and shows the label as literal text, also when the
-picture cannot be drawn. Pictures are context: they never change what an
-answer submits. The saved-session fallback (`pendingAsk`) carries none, to keep
-the ETag-validated session list small.
+`image/svg+xml` data URL) are sent as their text. The daemon takes at most
+128 KiB for one and 384 KiB for a form, and none with script, foreign content,
+event handlers, entity or processing instructions, or a reference leaving the
+document. One it does not take is named as `missing`, never dropped in silence:
+the question may be about it. The client draws a picture only through the shared
+inert `SvgPreview` `<img>`, and shows its label as literal text, also when it
+cannot be drawn. The listing's `pendingAsk` carries only the question, to keep the
+ETag-validated session list small.
 
 RPC gives no receipt for an answer, so an answered dialog stays pending (marked
 `pulseDelivery`) until something proves it settled. For a form, that proof is the
@@ -179,11 +225,9 @@ closure without retaining an unbounded log of closed IDs.
 
 ## Finding the blocked conversation
 
-Dialogs without a persisted ask ID open in their own conversation, where the exact
-request identity is available. Structured asks can also be answered from the list
-using their ask ID and question index; `/api/panes/answer` maps that plain text onto
-the oldest pending dialog and refuses an answer whose question has moved on. Nothing
-is ever typed into a terminal.
+A tap on a waiting chat in the list opens its question there, with everything the
+agent wrote (see [the sheet](#the-sheet)); answering goes to the exact request ID.
+Dialogs of an extension open in their own conversation.
 
 `GET /api/awaiting` answers "which sessions are holding a question", from the child
 manager's pending dialogs and the desktop link's together. It is
