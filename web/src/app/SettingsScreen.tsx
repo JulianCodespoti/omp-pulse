@@ -40,6 +40,7 @@ import { cn } from "@/lib/utils";
 import { bindPairingRecovery, readPairingRecovery, readPairingRecoveryEntries, readPairingRecoveryEntry, readPairingRecoveryText, readPairingRecoveryImage, savePairingRecoveryAttachment, type PairingRecoveryArchive, type PairingRecoveryEntry } from "../runtime/offline-queue";
 import { CopyButton } from "./parts/CopyButton";
 import { clearPairingToken, readPairingToken } from "../platform/browser-storage";
+import { handleNativeBack } from "../platform/native-back";
 import { getPerformance } from "../platform/performance";
 import {
   fetchOmpAgentsConditional,
@@ -630,7 +631,8 @@ export function SettingsScreen({
             <ScreenHeader
               title={title}
               backLabel={depth === 1 ? "Close settings" : "Back"}
-              onBack={depth === 1 ? onClose : pop}
+              // As the phone's own Back: a page with a list of its own goes back to that first.
+              onBack={depth === 1 ? onClose : () => void handleNativeBack("commit")}
             />
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[max(2rem,env(safe-area-inset-bottom))] pt-2">
               <NoticeRoom below={SCREEN_HEADER_HEIGHT} />

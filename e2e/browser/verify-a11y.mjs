@@ -18,7 +18,7 @@ import { mkdirSync, writeFileSync, utimesSync } from "fs";
 import { launchBrowser, startWebApp } from "../lib/env.mjs";
 
 import { openPairedPage } from "../lib/browser-pairing.mjs";
-import { showSessionsList } from "../lib/chat-nav.mjs";
+import { chooseInChatMenu, showSessionsList } from "../lib/chat-nav.mjs";
 import { UI_PROBE } from "../lib/ui-probe.mjs";
 import { atRest } from "../lib/wait.mjs";
 
@@ -101,32 +101,27 @@ try {
   await page.waitForFunction(() => document.querySelector(".chat-scroll:not(.opacity-0) pre span[style]"), { timeout: 15000 });
   await settled(); await scan("chat");
 
-  // The project below the title distinguishes two chats with the same name.
+  // The project below the title distinguishes two chats with the same name. Both can be read: they used to give way to the model.
   const header = await page.evaluate(() => {
     // The chat's own header landmark, not one left mounted by another screen.
     const el = document.querySelector("[data-testid='session-back']")?.closest("header");
     const attr = (id, name) => el?.querySelector(`[data-testid='${id}']`)?.getAttribute(name) ?? null;
     return {
       h1: el?.querySelector("h1[data-testid='chat-heading'] > span:first-child")?.textContent ?? null,
+      width: el?.querySelector("h1")?.getBoundingClientRect().width ?? 0,
       project: el?.querySelector("h1 [data-testid='chat-heading-project']")?.textContent ?? null,
       menu: attr("session-back", "aria-label"),
-      newChat: attr("session-new-chat", "aria-label"),
       title: attr("session-actions", "aria-label"),
-      workspace: attr("open-workspace", "aria-label"),
       actionsPopup: attr("session-actions", "aria-haspopup"),
     };
   });
-  check("the chat keeps its title as the page heading", header.h1 === "Accessibility audit fixture", JSON.stringify(header));
+  check("the chat shows its title as the page heading", header.h1 === "Accessibility audit fixture" && header.width > 100, JSON.stringify(header));
   check("the heading identifies the project", header.project === "-tmp-verify-a11y", JSON.stringify(header));
-  check("the menu button is named Open chats and new chat is named", header.menu === "Open chats" && header.newChat === "New chat", JSON.stringify(header));
-  check(
-    "the more button is named Chat actions",
-    !!header.title && header.title.startsWith("Chat actions"),
-    JSON.stringify(header),
-  );
+  check("the menu button is named Open chats", header.menu === "Open chats", JSON.stringify(header));
+  check("the more button is named Chat actions and announces a menu", header.title === "Chat actions" && header.actionsPopup === "menu", JSON.stringify(header));
   // The workspace drawer's sections: one named tablist whose tabs each
   // control a panel, with exactly one selected.
-  await page.click("[data-testid='open-workspace']");
+  await chooseInChatMenu(page, "open-workspace");
   await page.waitForSelector("[data-testid='workspace-drawer'][data-open]", { timeout: 5000 }).catch(() => null);
   await atRest(page);
   const tabs = await page.evaluate(() => {
@@ -142,7 +137,6 @@ try {
   await page.waitForFunction(() => !document.querySelector("[data-testid='workspace-drawer'][data-open]"), { timeout: 5000 }).catch(() => null);
   await atRest(page);
   check("the workspace sections are one tablist, one selected, each tab controlling a panel", tabs.count === 5 && tabs.selected.length === 1 && tabs.panels, JSON.stringify(tabs));
-  check("the more button announces a menu and the workspace button is named", header.actionsPopup === "menu" && !!header.workspace?.startsWith("Workspace"), JSON.stringify(header));
 
   // The ⋮ menu is a floating menu of menuitems, scanned like any other surface.
   await page.click("[data-testid='session-actions']");
@@ -155,7 +149,7 @@ try {
   });
   check(
     "session actions open as a floating menu of menuitems",
-    sheet.role === "menu" && sheet.items.some((t) => t.startsWith("Rename")) && sheet.items.some((t) => t.startsWith("Reload")),
+    sheet.role === "menu" && sheet.items[0] === "New chat" && sheet.items.includes("Rename") && sheet.items.includes("Chat settings"),
     JSON.stringify(sheet),
   );
   await scan("chat-actions-sheet");

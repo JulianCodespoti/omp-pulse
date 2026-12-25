@@ -32,17 +32,13 @@ export type Font = "system" | "serif" | "mono";
 export type LineSpacing = "tight" | "default" | "relaxed";
 /** "neutral": your messages stay grey whatever the accent. */
 export type UserBubble = "tinted" | "neutral";
-/** How assistant text arrives while streaming. "fade" is ChatGPT's word-by-word arrival; "smooth" types at a steady pace, with a caret, however unevenly the text arrives. */
-export type Streaming = "instant" | "fade" | "caret" | "smooth";
+/** How assistant text arrives while streaming. "smooth": at a steady pace, however unevenly it comes in, each word fading in. */
+export type Streaming = "instant" | "smooth";
 /** "latest": the newest turn's thinking stays open after it settles. */
 export type Thinking = "hidden" | "collapsed" | "latest";
 export type LongReplies = "preview" | "full";
-/** "stay": a streaming reply grows below the view instead of pulling it down. */
-export type AutoScroll = "follow" | "stay";
 /** "newline": Enter adds a line; Ctrl/Cmd+Enter or the send button sends. */
 export type EnterKey = "send" | "newline";
-/** "compact": a finished turn's footer keeps Copy and ⋯ but drops its duration and speed. */
-export type TurnFooterStyle = "full" | "compact";
 /** When each session was last active, at the end of its row's second line. */
 export type SessionTime = "hidden" | "relative" | "clock";
 /** Size of code, diffs and command output, independent of the text size. */
@@ -74,9 +70,7 @@ export interface Appearance {
   readonly colourMarkdown: boolean;
   readonly motion: MotionPreference;
   readonly haptics: boolean;
-  readonly autoScroll: AutoScroll;
   readonly enterKey: EnterKey;
-  readonly turnFooter: TurnFooterStyle;
   readonly sessionTime: SessionTime;
   /** Under a chat's title: the question it waits with, what its agent is doing, or the reply nobody has opened. */
   readonly sessionLine: boolean;
@@ -139,8 +133,6 @@ export const USER_BUBBLES: readonly Choice<UserBubble>[] = [
 ];
 export const STREAMING: readonly Choice<Streaming>[] = [
   { value: "instant", label: "Instant" },
-  { value: "fade", label: "Fade in" },
-  { value: "caret", label: "Caret" },
   { value: "smooth", label: "Smooth" },
 ];
 export const THINKING: readonly Choice<Thinking>[] = [
@@ -152,17 +144,9 @@ export const LONG_REPLIES: readonly Choice<LongReplies>[] = [
   { value: "preview", label: "Preview" },
   { value: "full", label: "Full" },
 ];
-export const AUTO_SCROLL: readonly Choice<AutoScroll>[] = [
-  { value: "follow", label: "Follow" },
-  { value: "stay", label: "Stay put" },
-];
 export const ENTER_KEY: readonly Choice<EnterKey>[] = [
   { value: "send", label: "Sends" },
   { value: "newline", label: "New line" },
-];
-export const TURN_FOOTER: readonly Choice<TurnFooterStyle>[] = [
-  { value: "full", label: "Full" },
-  { value: "compact", label: "Compact" },
 ];
 export const SESSION_TIME: readonly Choice<SessionTime>[] = [
   { value: "hidden", label: "Hidden" },
@@ -207,9 +191,7 @@ export const DEFAULT_APPEARANCE: Appearance = {
   colourMarkdown: false,
   motion: "system",
   haptics: true,
-  autoScroll: "follow",
   enterKey: "send",
-  turnFooter: "full",
   sessionTime: "hidden",
   sessionLine: true,
   codeSize: "default",
@@ -267,9 +249,7 @@ export function parseAppearance(raw: string | null, legacyTextSize: string | nul
     colourMarkdown: flag(stored.colourMarkdown, d.colourMarkdown),
     motion: pick(MOTION, stored.motion, d.motion),
     haptics: flag(stored.haptics, d.haptics),
-    autoScroll: pick(AUTO_SCROLL, stored.autoScroll, d.autoScroll),
     enterKey: pick(ENTER_KEY, stored.enterKey, d.enterKey),
-    turnFooter: pick(TURN_FOOTER, stored.turnFooter, d.turnFooter),
     sessionTime: pick(SESSION_TIME, stored.sessionTime, d.sessionTime),
     sessionLine: flag(stored.sessionLine, d.sessionLine),
     codeSize: pick(CODE_SIZES, stored.codeSize, d.codeSize),
@@ -446,7 +426,7 @@ export const PRESETS: readonly { readonly value: string; readonly label: string;
   { value: "daylight", label: "Daylight", patch: { accent: "violet", background: "light", corners: "default", font: "system", messageStyle: "plain", userBubble: "tinted", density: "comfortable", lineSpacing: "default" } },
   { value: "chatgpt", label: "ChatGPT", patch: { accent: "chatgpt", background: "black", corners: "default", font: "system", messageStyle: "plain", userBubble: "tinted", density: "comfortable", lineSpacing: "default" } },
   { value: "deepseek", label: "DeepSeek", patch: { accent: "custom", accentHue: 268, background: "grey", corners: "round", font: "system", messageStyle: "plain", userBubble: "neutral", density: "comfortable", lineSpacing: "relaxed" } },
-  { value: "terminal", label: "Terminal", patch: { accent: "mono", background: "black", corners: "square", font: "mono", messageStyle: "plain", userBubble: "neutral", density: "compact", lineSpacing: "tight", streaming: "caret", foldWork: false, colourMarkdown: true } },
+  { value: "terminal", label: "Terminal", patch: { accent: "mono", background: "black", corners: "square", font: "mono", messageStyle: "plain", userBubble: "neutral", density: "compact", lineSpacing: "tight", streaming: "instant", foldWork: false, colourMarkdown: true } },
   { value: "messenger", label: "Messenger", patch: { accent: "violet", background: "dim", corners: "round", font: "system", messageStyle: "bubbles", userBubble: "tinted", density: "comfortable", lineSpacing: "default" } },
 ];
 

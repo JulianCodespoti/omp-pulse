@@ -235,7 +235,8 @@ fade-in. `web/src/domain/stream-pacing.ts` uses Tern's pacer: every
 `REVEAL_COMMIT_MS` (33 ms) step reveals an eighth of what waits, at least
 `REVEAL_MIN_STEP` (3) characters, so a burst drains within about a second and a
 steady stream is shown a few hundred milliseconds behind. A link's destination,
-a `$$` formula and a table row are revealed whole. The previous pacer capped
+a `$$` formula and a table row are revealed whole. Each word fades in over 500 ms
+as it is revealed, which softens the paced steps. The previous pacer capped
 the speed at 240 characters per second, below what current models produce: on
 a long reply the backlog climbed to its 1.5 s lag ceiling, and after the turn
 ended it typed the last second out and handed its place to the saved row
@@ -245,14 +246,6 @@ of typing after the end is gone. A reply now shows whole the moment it stops
 streaming. Appearance → Streaming → Instant turns it off, and a
 hidden page or reduced motion shows everything at once. Settings → Diagnostics
 → Technical details shows the measured lag and paint gap ("Reply streaming").
-
-**Following a long reply after a send.** The send anchor holds the sent message
-at the top and the reply grows into the room below. Once the reply outgrows
-that room the view follows it (Auto-scroll "Follow"), unless the reader has
-touched the transcript since the send. The hold survives the echo's element being
-swapped for the saved one, and ends on the reader's touch or scroll alone, so its
-being there is the signal. `verify-reading-position.mjs` holds the follow to
-showing every new piece of text within a quarter of a second.
 
 **What holding the reader's place costs.** Once in each frame in which something
 moved, `settle` reads three rectangles and, when the paragraph at the reading line

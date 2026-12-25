@@ -23,8 +23,8 @@ export interface LiveTurn {
    * while a retry wait owns the footer: the countdown outranks "taking longer".
    */
   activityAt?: () => number;
-  /** Which live state this is, for the footer's data-state and tests. */
-  state: "running" | "retrying";
+  /** What is arriving is on the page and says it itself: the words, or a thought under its own "Thinking…". */
+  quiet?: boolean;
 }
 
 /**
@@ -114,8 +114,6 @@ export function useLiveTurn(controller: OmpSessionController): LiveTurn | null {
       }
     };
     return {
-      state: "retrying",
-      startedAt: freshStart,
       currentStep: detail ? `${retryLine} · ${detail}` : retryLine,
       action: canCancel ? { label: "Cancel", onClick: () => void cancel() } : undefined,
     };
@@ -124,9 +122,9 @@ export function useLiveTurn(controller: OmpSessionController): LiveTurn | null {
   if (activity === null && turn !== "running" && !foreign) return null;
   const currentStep = activity?.state === "tool" ? step || activity.label : step;
   return {
-    state: "running",
     startedAt: freshStart,
     activityAt: () => lastActivity.current,
+    quiet: tail !== null,
     currentStep: currentStep?.trim()
       ? `${currentStep.trim().replace(/[.…]+$/, "")}…`
       : (tail === "thinking" || (tail !== "text" && activity?.state === "thinking")) ? "Thinking…" : "Working…",

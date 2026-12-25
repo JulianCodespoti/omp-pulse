@@ -117,7 +117,7 @@ const save = '[data-testid="agent-settings-save"]';
 
 test("Agents shows compact rows, switches between Agents and Roles tabs, and honours project scope", async (t) => {
   const x = await fixture(t);
-  assert.match(x.text(agentRow), /reviewer.*@slow.*Low/);
+  assert.match(x.text(agentRow), /reviewer.*Base.*Low/);
   await x.tab("roles");
   assert.match(x.text(roleRow), /^Thinking.*Base/);
   assert.match(x.text('[data-testid="role-setting-custom"]'), /Custom role.*Automatic/);
@@ -161,7 +161,7 @@ test("An agent override uses EffortGaugeSlider for the chosen model's thinking l
   assert.deepEqual({ ...x.calls.writes[1] }, {
     endpoint: "/api/omp/agents", name: "reviewer", scope: "global", model: null, thinking: null,
   });
-  assert.match(x.text(agentRow), /@slow/);
+  assert.match(x.text(agentRow), /Base/);
 });
 
 test("Disabling an agent saves only the enabled state and can be undone", async (t) => {

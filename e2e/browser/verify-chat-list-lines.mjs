@@ -59,7 +59,7 @@ const says = (path, line, timeout = 30_000) => until(`"${line}" in the list`, as
 
 try {
   await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
-  await page.waitForSelector("[data-testid='new-session-screen'], [data-testid='session-new-chat']", { timeout: 30_000 });
+  await page.waitForSelector("[data-testid='new-session-screen'], [data-testid='session-actions']", { timeout: 30_000 });
 
   // 1. A working chat: its agent's words, then the task that it noted down, and never the command.
   const { sessionPath: chat } = await api("new", { cwd });
@@ -122,7 +122,7 @@ try {
   // 6. Whoever wants no words of a chat in the list turns them off.
   await page.evaluate(() => localStorage.setItem("omp-appearance", JSON.stringify({ sessionTime: "relative", sessionLine: false })));
   await page.reload({ waitUntil: "domcontentloaded" });
-  await page.waitForSelector("[data-testid='new-session-screen'], [data-testid='session-new-chat']", { timeout: 30_000 });
+  await page.waitForSelector("[data-testid='new-session-screen'], [data-testid='session-actions']", { timeout: 30_000 });
   await showSessionsList(page);
   await says(asking, "Waiting for answer");
   check("with the status line off the list says only that a chat waits", true);

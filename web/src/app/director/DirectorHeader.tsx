@@ -10,8 +10,8 @@ import { openSwitcher } from "../nav/panels";
 import { NeedsYouDot } from "../sessions/NeedsYouDot";
 import { useStoreValue } from "../store-hooks";
 import { useDirector } from "./DirectorScope";
-import { DotOrb } from "./DotOrb";
-import { fleetSubtitle, getDotAccent } from "./director-state";
+import { DirectorMark } from "./DirectorMark";
+import { fleetSubtitle } from "./director-state";
 
 export interface DirectorHeaderProps {
   sessionPath: string | null;
@@ -24,10 +24,8 @@ export interface DirectorHeaderProps {
 }
 
 /**
- * ChatGPT 1.2026.335 DotsHeader / DotsHeaderName (fm40.java + rl40.java + vl40.java):
- * Left Menu button, centered floating elevated frosted pill with the live Dot orb,
- * bold "Director" name and animated WorkingSubtitle / fleet status, and a quiet
- * right-hand Fleet button showing active/awaiting chats.
+ * Director's header, after ChatGPT's: the menu, a floating pill that names
+ * Director and says what it is doing, and its chats on the right.
  */
 export function DirectorHeader({
   sessionPath,
@@ -41,10 +39,8 @@ export function DirectorHeader({
   const working = useStoreValue(store, (s) =>
     sessionPath ? selectSessionTurn(s, sessionPath) === "running" : false,
   );
-  const accent = director?.accent ?? "blue";
-  const preset = getDotAccent(accent);
   const fleet = director?.fleet ?? { total: 0, running: 0, awaiting: 0 };
-  const subtitle = fleetSubtitle(fleet, working, activeStep);
+  const subtitle = fleetSubtitle(fleet, working, activeStep) || "Ready";
   const needsYouHint = useId();
   const topFadeRef = useRef<HTMLDivElement>(null);
 
@@ -70,14 +66,6 @@ export function DirectorHeader({
 
   return (
     <div className="pointer-events-none absolute inset-x-0 top-0 z-sticky pt-[env(safe-area-inset-top)]">
-      {/* Subtle Dot room ambient glow at the top edge, tinted by the chosen Dot accent. */}
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-x-0 top-0 -z-20 h-[calc(env(safe-area-inset-top)+7rem)]"
-        style={{
-          background: `radial-gradient(ellipse 75% 100% at 50% 0%, ${preset.ambient} 0%, transparent 78%)`,
-        }}
-      />
       <div
         ref={topFadeRef}
         aria-hidden
@@ -119,7 +107,7 @@ export function DirectorHeader({
             }}
             className="pressable pointer-events-auto flex min-h-[42px] max-w-[16rem] items-center gap-2.5 rounded-full bg-surface-1/90 px-3.5 py-1.5 text-left backdrop-blur-md ring-1 ring-inset ring-border-subtle shadow-[0_10px_30px_-10px_oklch(0_0_0/0.45)] outline-none transition-transform duration-[var(--dur-fast)] active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
           >
-            <DotOrb size="md" accent={accent} working={working} />
+            <DirectorMark working={working} className="w-8 text-primary-text" />
             <span className="flex min-w-0 flex-col leading-tight">
               <span
                 data-testid="chat-heading"
@@ -130,22 +118,9 @@ export function DirectorHeader({
               <span
                 key={subtitle}
                 data-testid="director-header-subtitle"
-                className="step-crossfade flex min-w-0 items-center gap-1.5 text-[0.75rem] leading-tight text-muted-foreground"
+                className="step-crossfade truncate text-[0.75rem] leading-tight text-muted-foreground"
               >
-                <span
-                  aria-hidden
-                  className={cn(
-                    "size-1.5 shrink-0 rounded-full",
-                    working && "animate-pulse",
-                    fleet.awaiting > 0 && !working && "bg-warning",
-                  )}
-                  style={
-                    working || fleet.awaiting === 0
-                      ? { backgroundColor: preset.accent }
-                      : undefined
-                  }
-                />
-                <span className="truncate">{subtitle}</span>
+                {subtitle}
               </span>
             </span>
           </button>
@@ -177,11 +152,8 @@ export function DirectorHeader({
               data-tone={fleetBadgeTone}
               className={cn(
                 "absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[0.6875rem] font-semibold leading-none tabular-nums ring-1 ring-background/85",
-                fleetBadgeTone === "warning"
-                  ? "bg-warning text-warning-foreground"
-                  : "text-white",
+                fleetBadgeTone === "warning" ? "bg-warning text-warning-foreground" : "bg-primary text-primary-foreground",
               )}
-              style={fleetBadgeTone === "running" ? { backgroundColor: preset.accent } : undefined}
             >
               {fleetBadgeCount}
             </span>

@@ -417,7 +417,7 @@ on using the computer after the reply. This works on macOS, and on Linux under
 X11 with `xprintidle` installed. Anywhere else, or with
 `OMP_PULSE_DESKTOP_PRESENCE=0`, your phone is told at once.
 
-In a chat, open **⋮ → Activity** to see notifications for the conversation,
+In a chat, open **⋮ → Chat settings → Activity** to see notifications for the conversation,
 recent extension updates and suggestions to compact long chats. Reading a
 question there does not answer it. Use **Answer** above the message box for
 a live question. If the connection drops, **Retry** appears in the header.

@@ -114,6 +114,8 @@ try {
   for (let y = 270; y <= 700; y += 20) { await touch("touchMove", y); await wait(12); }
   await touch("touchEnd");
   await atRest(page);
+  // The model stands on the composer while it is in use.
+  await page.click("[data-testid='composer-input']").catch(() => undefined);
   await page.click("[data-testid='composer-model']").catch(() => undefined);
   await page.waitForSelector("[data-testid='model-search'] input, input[data-testid='model-search']", { timeout: 8000 }).then(async (input) => {
     await input.type("no such model");

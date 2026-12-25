@@ -1,15 +1,12 @@
 import { useLayoutEffect, useRef } from "react";
 
 import { useTranscriptViewport } from "@/components/ai-elements/transcript-viewport";
-import { useAppearance } from "@/platform/appearance";
 
 /**
  * ChatGPT's send: your message scrolls to the top of the view and the reply
- * streams into the room below it. While the reply fits in that room the view
- * stays put. Once it outgrows the room, the view starts following the growing
- * edge (Appearance → Auto-scroll "Follow"), so a long reply can be watched as
- * it is written; with "Stay put" the reader scrolls, or taps the Down button.
- * A reader who touched the view since the send is never followed.
+ * streams into the room below it. The view stays put, also once the reply has
+ * outgrown that room: text that moves while it is read cannot be read. The
+ * reader scrolls, or taps the Down button, and from the end on it is followed.
  *
  * The room is NOT given back when the turn ends: a short reply would jump down
  * the moment it finished. It goes as the reply grows or the reader scrolls up.
@@ -20,9 +17,6 @@ export function SendAnchor({ sentId }: { sentId: string | null }) {
   const { hold, scrollRef } = useTranscriptViewport();
   // Opening a chat whose newest message is still an echo is not a send.
   const seen = useRef(sentId);
-  // Asked when the reply outgrows the room, long after the send.
-  const following = useRef(false);
-  following.current = useAppearance().autoScroll === "follow";
 
   useLayoutEffect(() => {
     if (!sentId || sentId === seen.current) return;
@@ -34,7 +28,7 @@ export function SendAnchor({ sentId }: { sentId: string | null }) {
     const gap = parseFloat(getComputedStyle(content).paddingTop) || 0;
     // Gliding: the old reply slides away and the sent message rises to the top, instead of one frame
     // replacing the other (measured: 540 px of scroll in a single step).
-    void hold(sent, gap, { glide: true, room: true, thenFollow: () => following.current });
+    void hold(sent, gap, { glide: true, room: true });
   }, [sentId, hold, scrollRef]);
 
   return null;

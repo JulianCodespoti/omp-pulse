@@ -133,6 +133,8 @@ if (!(await until(`!window.__beforePair && document.readyState === "complete" &&
 }
 // Start the warm tap from home. A recent-session launch might already have
 // selected this conversation and would mask a lost or rejected native intent.
+await evaluate(`document.querySelector('[data-testid="session-actions"]')?.click()`);
+await until(`!document.querySelector('[data-testid="session-back"]') || !!document.querySelector('[data-testid="session-actions-sheet"][data-open] [data-testid="session-new-chat"]')`);
 await evaluate(`document.querySelector('[data-testid="session-new-chat"]')?.click()`);
 if (!(await until(`!!document.querySelector('[data-screen="home"]:not([inert]) [data-testid="new-session-menu"]') && !history.state?.ompChat`))) {
   throw new Error("Cannot establish the home screen before the question tap");

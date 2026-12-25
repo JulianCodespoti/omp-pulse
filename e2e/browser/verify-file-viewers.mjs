@@ -316,16 +316,26 @@ try {
 
   // ── watching a chat ───────────────────────────────────────────────────────
   await openChat("Marigold");
-  await tap("[data-testid='session-actions']");
-  await page.waitForSelector("[data-testid='session-watch']", { visible: true, timeout: 8_000 });
-  await tap("[data-testid='session-watch']");
-  // The notice comes with the watch, so a card over this chat would be there by now.
-  await page.waitForFunction(() => /Watching\. Open another chat/.test(document.body.textContent), { timeout: 5_000 });
+  // Watch is in the menu of a held row.
+  await showSessionsList(page);
+  const held = await page.evaluateHandle(() => [...document.querySelectorAll("[data-testid='session-row']")].find((row) => row.textContent.includes("Marigold")));
+  await held.evaluate((row) => {
+    const { x, y } = row.getBoundingClientRect();
+    row.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, clientX: x + 40, clientY: y + 20, pointerType: "touch" }));
+  });
+  const watch = await page.waitForSelector("[data-testid='drawer-action-watch']", { visible: true, timeout: 8_000 });
+  await held.evaluate((row) => {
+    row.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerType: "touch" }));
+    row.click(); // The click of the release, which the row takes for the hold's own.
+  });
+  await watch.evaluate((item) => item.click());
+  await page.waitForSelector("[data-testid='drawer-actions']", { hidden: true, timeout: 5_000 });
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.querySelector("[data-testid='session-switcher'][data-open]"), { timeout: 5_000 });
   await atRest(page);
   check("the chat being watched does not cover itself", (await page.$("[data-testid='watch-card']")) === null);
   await openChat("Zinnia");
   check("it stays on screen over another chat, with its last words", await seen("[data-testid='watch-card']") && /Marigold[\s\S]*Done[\s\S]*nine berths checked/.test(await text("[data-testid='watch-card']")), await text("[data-testid='watch-card']"));
-  check("the notice that it is watched does not stay over it", !/Watching\. Open another chat/.test(await page.evaluate(() => document.body.textContent)));
   // Other notices sit over the card for the seconds they last. Drag it once they have gone.
   await page.waitForFunction(() => { const card = document.querySelector("[data-testid='watch-card']"), { left, top } = card.getBoundingClientRect(); return card.contains(document.elementFromPoint(left + 60, top + 30)); }, { timeout: 20_000 });
   await shot("watch");

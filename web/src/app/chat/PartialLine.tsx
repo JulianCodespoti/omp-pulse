@@ -7,8 +7,8 @@ export interface PartialLineProps {
 /**
  * Provisional tail your computer is still writing (a desktop turn the phone
  * only sees as file growth). It reads as the reply forming: chat prose,
- * muted, never parsed as markdown, ending in a caret so it cannot be mistaken
- * for settled content. No box and no monospace: it is prose, not output.
+ * muted and never parsed as markdown, so it cannot be mistaken for settled
+ * content. No box and no monospace: it is prose, not output.
  */
 export function PartialLine({ text }: PartialLineProps): JSX.Element | null {
   if (!text) return null;
@@ -22,10 +22,7 @@ export function PartialLine({ text }: PartialLineProps): JSX.Element | null {
       aria-label="Streaming"
       className="partial-line min-w-0 motion-safe:animate-[fade-in_var(--dur-base)_var(--ease-smooth)] motion-reduce:animate-none"
     >
-      <p className="whitespace-pre-wrap break-words text-body text-muted-foreground">
-        {text}
-        <span aria-hidden className="ml-0.5 inline-block h-[1.1em] w-[2px] translate-y-[2px] bg-foreground/60 align-text-bottom" />
-      </p>
+      <p className="whitespace-pre-wrap break-words text-body text-muted-foreground">{text}</p>
     </div>
   );
 }

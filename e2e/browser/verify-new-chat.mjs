@@ -15,7 +15,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
-import { showSessionsList } from "../lib/chat-nav.mjs";
+import { chooseInChatMenu, showSessionsList } from "../lib/chat-nav.mjs";
 import { launchBrowser, startWebApp } from "../lib/env.mjs";
 import { atRest, until } from "../lib/wait.mjs";
 
@@ -101,7 +101,7 @@ const roomForAnother = () => until("a slot", () => answeredAt.length < cap || Da
 async function beginWriting() {
   await atRest(page);
   if (!(await page.$(`${HOME} [data-testid='new-session-input']`))) {
-    await page.click("[data-testid='session-new-chat']");
+    await chooseInChatMenu(page, "session-new-chat");
     await page.waitForSelector(`${HOME} [data-testid='new-session-input']`);
   }
   await atRest(page);
@@ -147,7 +147,7 @@ try {
 
   // 3. On the phone, a few times: from the second one on the app has its parts loaded.
   await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
-  await page.waitForSelector("[data-testid='new-session-screen'], [data-testid='session-new-chat']", { timeout: 30_000 });
+  await page.waitForSelector("[data-testid='new-session-screen'], [data-testid='session-actions']", { timeout: 30_000 });
   const times = [], had = [];
   // The last two are sent while the agent is still starting, by somebody who is quick.
   for (const [word, awaited] of Object.entries({ one: "ready", two: "ready", three: "ready", four: "started", five: "started" })) {
@@ -197,7 +197,7 @@ try {
   await until("an agent for it", async () => await counter("child_spare") > spares);
   for (const _ of "No") await page.keyboard.press("Backspace");
   await page.reload({ waitUntil: "domcontentloaded" });
-  await page.waitForSelector("[data-testid='new-session-screen'], [data-testid='session-new-chat']", { timeout: 30_000 });
+  await page.waitForSelector("[data-testid='new-session-screen'], [data-testid='session-actions']", { timeout: 30_000 });
   check("a chat nobody began leaves nothing behind", readdirSync(folder).filter((name) => name.endsWith(".jsonl")).length === chats);
 
   // 6. Every agent is at work: the message waits in its chat, which can be left and found again.

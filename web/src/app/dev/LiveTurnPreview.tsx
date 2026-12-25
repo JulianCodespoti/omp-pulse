@@ -52,7 +52,7 @@ function TodayView({ messages, live }: { messages: UiMessage[]; live: boolean })
   const lastAssistantId = messages.findLast((m) => m.role === "assistant")?.id ?? null;
   const lastText = messages.findLast((m) => m.role === "assistant" && m.text.trim())?.id ?? null;
   const summaries = useMemo(() => summarizeTurns(timeline), [timeline]);
-  const { folded, workHidden, steps, worked } = useMemo(() => foldTurnWork(timeline, summaries, live), [timeline, summaries, live]);
+  const { folded, workHidden, steps } = useMemo(() => foldTurnWork(timeline, summaries, live), [timeline, summaries, live]);
   const run = (item: Pick<Extract<WorkItem, { kind: "run" }>, "key" | "messages" | "continued" | "reply">) => (
     <WorkFold
       stretchKey={item.key}
@@ -78,8 +78,7 @@ function TodayView({ messages, live }: { messages: UiMessage[]; live: boolean })
             toolsLive={live && item.message.id === lastAssistantId} finalReply={item.message.id === lastText} latestThought={false} hideWork={workHidden.has(i)} />{chip}</div>
         ) : item.kind === "run" ? (folded.has(i) ? (chip ? <div style={gap}>{chip}</div> : null) : <div style={gap}>{run(item)}</div>)
           : item.kind === "edits" ? (folded.has(i) ? (chip ? <div style={gap}>{chip}</div> : null) : <div style={gap}><EditSummary messages={item.messages} /></div>) : null;
-        const footer = summary && !live ? <div style={{ marginTop: scaledGap(TURN_FOOTER_GAP) }}><TurnFooter running={false} startedAt={summary.startedAt} endedAt={summary.endedAt}
-          durationShown={worked.has(i)} /></div> : null;
+        const footer = summary && !live ? <div style={{ marginTop: scaledGap(TURN_FOOTER_GAP) }}><TurnFooter running={false} endedAt={summary.endedAt} /></div> : null;
         return <Fragment key={item.kind === "message" ? item.message.id : item.key}>{row}{footer}</Fragment>;
       })}
       {live ? <div style={{ marginTop: scaledGap(TURN_FOOTER_GAP) }}><TurnFooter running /></div> : null}

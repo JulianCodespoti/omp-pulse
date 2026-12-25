@@ -1,15 +1,11 @@
-import { BookmarkIcon, CheckIcon, RepeatIcon, RotateCcwIcon, SparklesIcon } from "lucide-react";
+import { BookmarkIcon, RepeatIcon, RotateCcwIcon, SparklesIcon } from "lucide-react";
 import { useState, type JSX } from "react";
 
-import { cn } from "@/lib/utils";
-import { haptic } from "@/platform/haptic";
 import { showErrorToast, showToast } from "../Notices";
 import { openWorkspace } from "../nav/panels";
 import { Row, RowGroup } from "../ui/Row";
 import { BottomSheet, ConfirmSheet } from "../ui/Sheet";
 import { useDirector } from "./DirectorScope";
-import { DotOrb } from "./DotOrb";
-import { DOT_ACCENTS, fleetSubtitle } from "./director-state";
 import { useDirectorJobs } from "./jobs";
 import { useDirectorMemory } from "./knowledge";
 
@@ -20,11 +16,7 @@ export interface DirectorProfileSheetProps {
   onOpenModelPicker: () => void;
 }
 
-/**
- * Opened by tapping the floating DotsHeaderName pill in Director's header.
- * Lets the user customise Director's Dot accent colour (ChatGPT c930 palette),
- * switch model/thinking level, and start a fresh conversation.
- */
+/** Opened by the pill in Director's header: its jobs, rules and model, and a fresh start. */
 export function DirectorProfileSheet({
   open,
   onOpenChange,
@@ -35,9 +27,6 @@ export function DirectorProfileSheet({
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetting, setResetting] = useState(false);
 
-  const accent = director?.accent ?? "blue";
-  const fleet = director?.fleet ?? { total: 0, running: 0, awaiting: 0 };
-  const working = Boolean(director?.working);
   const rules = useDirectorMemory(open).data?.rules ?? [];
   const inForce = rules.filter((rule) => rule.state === "active").length;
   const suggested = rules.filter((rule) => rule.state === "suggested").length;
@@ -66,49 +55,7 @@ export function DirectorProfileSheet({
         title="Director"
         testId="director-profile-sheet"
       >
-        <div className="flex flex-col gap-5 pb-4">
-          <div className="flex flex-col items-center gap-2.5 pt-1 text-center">
-            <DotOrb size="lg" accent={accent} working={working} />
-            <div>
-              <div className="text-meta text-muted-foreground">
-                {fleetSubtitle(fleet, working)}
-              </div>
-            </div>
-          </div>
-
-          <section aria-label="Accent colour" className="flex flex-col gap-2">
-            <div
-              data-testid="director-accent-picker"
-              className="flex items-center justify-between gap-2 px-1 py-1"
-            >
-              {DOT_ACCENTS.map((preset) => {
-                const selected = preset.id === accent;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    data-testid={`dot-accent-${preset.id}`}
-                    aria-label={preset.label}
-                    aria-pressed={selected}
-                    onClick={() => {
-                      haptic("light");
-                      director?.setAccent(preset.id);
-                    }}
-                    className={cn(
-                      "pressable relative flex size-8 items-center justify-center rounded-full outline-none after:absolute after:-inset-1.5 after:content-[''] transition-transform duration-[var(--dur-fast)] active:scale-90 focus-visible:ring-2 focus-visible:ring-ring",
-                      selected && "ring-2 ring-foreground ring-offset-2 ring-offset-surface-1",
-                    )}
-                    style={{
-                      background: `radial-gradient(circle at 32% 28%, ${preset.orbCore} 0%, ${preset.orbMid} 45%, ${preset.orbEdge} 100%)`,
-                    }}
-                  >
-                    {selected ? <CheckIcon aria-hidden className="size-4 text-white drop-shadow" strokeWidth={2.6} /> : null}
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-
+        <div className="pb-4">
           <RowGroup>
             <Row
               leading={<RepeatIcon />}
@@ -155,7 +102,6 @@ export function DirectorProfileSheet({
               onClick={() => setConfirmReset(true)}
             />
           </RowGroup>
-
         </div>
       </BottomSheet>
 

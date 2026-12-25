@@ -116,8 +116,6 @@ export interface HoldOptions {
   glide?: boolean;
   /** Leave blank room under the content when the target cannot reach its offset without it. */
   room?: boolean;
-  /** Asked once what comes after the target has outgrown the screen: follow it from there? Not after the reader has touched the transcript. */
-  thenFollow?: () => boolean;
 }
 
 export interface TranscriptViewport {
@@ -189,8 +187,6 @@ interface Asked extends HoldOptions {
   readonly fromTop: boolean;
   /** A fold being opened: once its content is laid out, bring that into view. */
   opens: boolean;
-  /** Where the content ended once the target was laid out. */
-  end: number | null;
 }
 
 /** Where an element started in the content when that was last looked at. */
@@ -529,7 +525,7 @@ class ViewportEngine {
     this.back = null;
     this.leave("hold");
     draw(target, this.content, this.drawn);
-    this.anchorTo(target, painted, { ...options, fromTop: true, opens: false, end: null }, offsetPx);
+    this.anchorTo(target, painted, { ...options, fromTop: true, opens: false }, offsetPx);
     return this.arrival();
   };
 
@@ -573,7 +569,7 @@ class ViewportEngine {
     this.openUntil = 0;
     this.back = null;
     this.leave("fold");
-    this.anchorTo(trigger, painted, { fromTop: false, opens, glide: true, end: null });
+    this.anchorTo(trigger, painted, { fromTop: false, opens, glide: true });
     this.arm();
   };
 
@@ -1035,13 +1031,6 @@ class ViewportEngine {
     if (this.held && anchor) return still;
     const rest = anchor ? Math.max(0, still + anchor.offset - anchor.goal) : still;
     const asked = anchor?.asked;
-    if (anchor && asked?.thenFollow) {
-      asked.end ??= end;
-      if (end > asked.end && end > rest + height && asked.thenFollow()) {
-        this.rejoin("reply");
-        anchor.asked = null;
-      }
-    }
     if (this.following) {
       if (this.travelling) return bottom;
       if (this.resting) return still;

@@ -8,6 +8,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { launchBrowser } from "../lib/env.mjs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
+import { chooseInChatMenu } from "../lib/chat-nav.mjs";
 
 const { OMP_PULSE_TEST_BASE: base, OMP_PULSE_TEST_TOKEN: token, OMP_PULSE_TEST_TMP: tmp,
   OMP_PULSE_TEST_SESSIONS: sessions, PI_CODING_AGENT_DIR: agentDir } = process.env;
@@ -118,7 +119,7 @@ try {
   const second = await open();
   await find(second, prefix);
   await first.bringToFront();
-  await first.$eval('[data-testid="session-new-chat"]', el => el.click());
+  await chooseInChatMenu(first, "session-new-chat");
   await first.waitForSelector('.chat-scroll', { hidden: true });
   // The outgoing screen still covers Home during the navigation animation.
   const menu = '[data-screen="home"]:not([inert]) [data-testid="new-session-menu"]';

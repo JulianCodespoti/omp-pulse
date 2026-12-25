@@ -83,8 +83,8 @@ export function useSessionTracking(controller: OmpSessionController, sessionPath
   const tasksLeft = open ? todo.total - todo.done : 0;
   const tasksDone = todo?.done ?? 0;
   const tasksTotal = todo?.total ?? 0;
-  // A stable object while nothing changes: SessionPager keys the chat header on it, and a fresh one per render
-  // re-rendered the whole header (~60ms at 4x CPU) every time a drawer opened.
+  // A stable object while nothing changes: SessionPager's workspace is memoised on it, and a fresh one per render
+  // re-rendered every mounted tab whenever a drawer opened.
   return useMemo(
     () => ({ working, tasksLeft, tasksDone, tasksTotal, agents: { working: agents.working, needsYou: agents.needsYou }, changes }),
     [working, tasksLeft, tasksDone, tasksTotal, agents.working, agents.needsYou, changes],

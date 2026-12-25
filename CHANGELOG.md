@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Finished replies show which tests, builds and other checks the agent really ran, and how they ended. Tap to see each command and its output. Checks from before the last file change are marked out of date.
 - Files made by a script are listed under the reply even when the reply doesn't name them.
 - Comment on a spot in what an agent made: tap or draw a box on a picture or PDF page, pick a cell in a spreadsheet, or tap a paragraph in a Word or Markdown file, and write what should change. Comments collect above the message box and go as one message. Pictures and pages arrive with the spots marked.
-- **Watch**, in a chat's menu, keeps that chat live in a corner while you read another: what its agent is doing, its last words, and when it is done or needs you. Drag it to another corner, or tap it to open the chat.
+- **Watch**, in the menu of a chat you hold in the list, keeps that chat live in a corner while you read another: what its agent is doing, its last words, and when it is done or needs you. Drag it to another corner, or tap it to open the chat.
 - Talk with omp: send `/live`. omp works in the same chat and answers aloud. You can mute, look at other chats and come back. A call ends itself after 3 quiet minutes, and reconnects when the phone changes network. Needs a Codex (ChatGPT) or Stencil sign-in on the computer, and bills by the minute.
 - On Android 14 and later, a call with omp is a call to the phone too: a car or headset shows it, carries its sound and can hang it up, and it goes on with the screen locked. **Call omp** in the widget or the app icon's menu starts one with Director.
 - Replies can draw callouts, before-and-after figures, checklists, cards, tabs and folded details. Agents in Pulse-hosted chats are told the phone can show them; GitHub `> [!WARNING]` callouts draw too.
@@ -43,6 +43,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every answer in a chat is shown in full, older and very long ones too. Settings → Appearance → Long replies → Preview brings back the short ones with “Read more”.
 - Notes that an extension leaves one after another share one line, which says how many there are and what the newest one is about. A tap shows them all.
 - Every screen now follows one design, after the ChatGPT app. Settings, sheets and menus are rounded groups with an icon on every row, usage shows each provider with its logo, buttons and answers are pills, and the **+** menu starts with Camera, Photos and Files. Labels replaced most explanations; a sentence stays only where something cannot be undone, failed, or is shared.
+- A chat is calmer to read. Its name stays at the top, with only the context ring and the menu beside it and no moving line above it, and the model is in the message box while you write. As a reply arrives its words fade in without a cursor or "Working…" under them, and the page stays where you are reading instead of running after the text; the **Down** button follows it. A finished reply has **Copy** and **⋯**, with Try again, another model and Read aloud in there. Work that failed reads in grey, like all other work, and says what it was instead of counting steps.
+- **New chat** and **Workspace** are in a chat's **⋮** menu, which is half as long. Activity, Preview localhost, Copy path and Reload moved to its Chat settings.
+- Director's mark is the line of the app's icon, in the app's colour, instead of a blue ball. It has no colours of its own to choose any more.
+- A permission shows the command in a box of its own, puts the answer for this once first, and says which answers count from now on. **Skip** is gone from it: it denied the request.
+- **Settings → omp settings** opens on the few that people change. The rest is behind **All settings**, and what you have changed under **Customised**. Some have plainer names, such as "Switch model after planning" for Prewalk.
+- Appearance no longer asks how a reply scrolls or what stands under it, and Streaming is **Smooth** or **Instant**.
 - Director's screens are quieter: icons instead of worded buttons, one line per step, and plain lists instead of boxes. Its replies are shorter too, and no longer explain what you can see.
 - Swipe sideways in an open picture for the next one of that reply, also those behind "+3". The viewer says where you are ("2 of 8"). The pictures an agent looked at are nearly twice as high in the chat, and a wide one shows whole.
 - The button beside the microphone is **Send** or **Stop**. While a reply runs and the message box is empty, it stops the reply. Once you type, it sends, and **Stop** moves above the box. After a message goes out it rests for a moment, so tapping twice does not stop the reply.
@@ -55,7 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Phone mode installs omp 19.8.9. It needs about 600 MB of free storage.
 - File paths in backticks and Markdown links to files on your computer open in Pulse. A file outside the chat's folder opens too, read-only, when the chat names it.
 - Director now fetches one compact chat overview per prompt, outside the system prompt, and skips repeating unchanged snapshots in recent context.
-- Open **Activity** from the chat menu for notifications, extension updates and context suggestions. The composer prioritizes one action at a time, and a lost connection shows Retry in the header instead of covering the conversation.
+- Open **Activity** from Chat settings for notifications, extension updates and context suggestions. The composer prioritizes one action at a time, and a lost connection shows Retry in the header instead of covering the conversation.
 - An open chat no longer keeps asking your computer for news. The chat list, notifications and agent counts reach the phone as they change, which saves battery and data. "Reply ready" for another chat appears as soon as its turn ends, and the context gauge follows each reply during a long turn.
 - Pulse skips redundant state requests and connection checks. It distinguishes rejected messages from missing acknowledgements and keeps recovery actions and Undo ahead of routine confirmations.
 - Director shows running and waiting chats instead of describing a page of recent results as watched chats.
@@ -87,7 +93,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A phone in your pocket is no longer sent every word of a reply as it is written. It gets the whole of it when you look, which saves data and battery.
 - A message sent from the Android app just before you go to another computer still goes out. It waited until you came back to the first one.
 - Adding a second computer to the Android app no longer hands it the first one's pairing.
-- Your bubbles in Director take the colour chosen for it. Blue came out plum.
 - The first tap after you flick a picture away works. It did nothing, and a sideways swipe on a picture opened the chat list behind it.
 - A step with nothing behind it (no command, no result) no longer opens to an empty space.
 - Pulse on your computer no longer takes gigabytes of memory while an agent runs a command that prints a lot, and gives back what it did take. It kept the last thousand messages of all agents whole, whatever their size: once 19 GB.

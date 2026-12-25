@@ -41,25 +41,26 @@ function props({ connection = "open", working = false, row = {} } = {}) {
   store.setState({ sessionPath: PATH, agentWorking: working,
     sessions: [{ path: PATH, cwd: "/home/u/Coding/pulse-app", title: "Synthetic header fixture", ...row }] });
   const noop = () => {};
-  return { store, connection, sessionPath: PATH, project: "pulse-app",
-    onRename: noop, onOpenModelPicker: noop, onOpenSessionSettings: noop, onReload: noop, onNewChat: noop };
+  return {
+    store, connection, sessionPath: PATH, project: "pulse-app",
+    onRename: noop, onOpenSessionSettings: noop, onNewChat: noop
+  };
 }
-// The document heading stays available while the model takes the visual slot.
 const h1 = (html) => html.match(/data-testid="chat-heading"[^>]*>\s*<span[^>]*>(.*?)<\/span>/s)?.[1] ?? null;
-const tracking = (over = {}) => ({ working: false, tasksLeft: 0, tasksDone: 0, tasksTotal: 0, agents: { working: 0, needsYou: 0 }, changes: null, ...over });
 
-test("floating header: menu, title and folder, then workspace, new chat and actions", () => {
-  const html = header({ ...props(), tracking: tracking(), onOpenWorkspace() {} });
-  const order = ['data-testid="session-back"', 'data-testid="open-workspace"', 'data-testid="session-new-chat"', 'data-testid="session-actions"'].map((id) => html.indexOf(id));
+test("floating header: the chats, title and folder, the context ring, then the menu", () => {
+  const html = header({ ...props(), contextPercent: 83.6, onOpenUsage() { } });
+  const order = ['data-testid="session-back"', 'data-testid="chat-heading"', 'data-testid="composer-context"', 'data-testid="session-actions"'].map((id) => html.indexOf(id));
   assert.ok(order.every((at) => at >= 0), "every control renders");
   assert.deepEqual([...order].sort((a, b) => a - b), order, "in reading order");
-  assert.ok(html.includes("relative flex h-14 items-center"), "56px row");
+  assert.equal(html.match(/<button/g).length, 3, "and nothing else to tap");
+  assert.match(html, /aria-label="Context 84% full. Open usage"/);
+  assert.match(html, /<header class="[^"]*\bh-14\b/, "56px row");
   assert.ok(html.includes("pointer-events-none absolute inset-x-0 top-0"), "absolutely over the transcript; only its controls take taps");
   // A page-colour shade masked to fade out, never a bar with blur or a border.
   assert.ok(html.includes("bg-background") && html.includes("mask-image:linear-gradient") && !html.includes("backdrop-blur") && !html.includes("border-b"), "a fading shade, not a bar");
   assert.ok(!html.includes("glass-pill"), "no permanent glass backgrounds around the controls");
   assert.ok(html.includes('aria-label="Open chats"'));
-  assert.ok(html.includes('aria-label="New chat"'));
   // The title and the folder this chat runs in are on screen: two chats with
   // the same name were indistinguishable once the transcript had messages.
   assert.equal(h1(html), "Synthetic header fixture");
@@ -68,20 +69,13 @@ test("floating header: menu, title and folder, then workspace, new chat and acti
   assert.ok(!/<h1[^>]*class="sr-only"/.test(html), "no title hidden from sight");
 });
 
-test("chat header keeps context and the effective reasoning level next to the live model", () => {
-  const base = props({ row: { model: 'stale-model' } });
-  base.store.setState({ sessionModel: { model: 'current-model', thinkingLevel: 'inherit', effectiveThinkingLevel: 'high' } });
-  const html = header({ ...base, contextPercent: 83.6, onOpenUsage() {} });
-  assert.match(html, /data-testid="composer-model" data-level="high"/);
-  assert.match(html, /aria-label="Model: Current Model · High\. Change model"/);
-  assert.match(html, /aria-label="Context 84% full. Open usage"/);
-  assert.doesNotMatch(html, /stale-model/);
-  assert.equal(h1(html), 'Synthetic header fixture');
-});
-
-test("the actions button's aria label carries usage and spend", () => {
-  const html = header({ ...props(), modelLabel: "Opus 5.5 · High", contextPercent: 83.6, cost: "$4.76" });
-  assert.match(html, /aria-label="Chat actions, context 84% used, \$4.76 spent"/);
+test("the title stays on screen once the model is known, and gives way to a link status", () => {
+  const base = props({ row: { model: 'listed-model' } });
+  base.store.setState({ sessionModel: { model: 'current-model', thinkingLevel: 'high' } });
+  assert.ok(!/<h1[^>]*class="sr-only"/.test(header(base)));
+  const offline = header({ ...base, linkStatus: "You’re offline" });
+  assert.match(offline, /<h1[^>]*class="sr-only"/);
+  assert.equal(h1(offline), 'Synthetic header fixture', 'still the heading of the page');
 });
 
 test("the menu button shows an accent dot only while ANOTHER chat needs you", () => {
@@ -92,14 +86,6 @@ test("the menu button shows an accent dot only while ANOTHER chat needs you", ()
   assert.ok(render().includes('data-testid="needs-you-dot"'));
   store.setState({ sessions: store.getState().sessions.map((row) => ({ ...row, status: "waiting" })).filter((row) => row.path === PATH) });
   assert.ok(!render().includes('data-testid="needs-you-dot"'), "the open chat waiting on you is not elsewhere");
-});
-
-test("the workspace badge shows what needs you first, then what is working, then what is left", () => {
-  const badge = (t) => header({ ...props(), tracking: tracking(t), onOpenWorkspace() {} }).match(/data-testid="workspace-badge" data-tone="(\w+)"[^>]*>(\d+)</)?.slice(1) ?? null;
-  assert.equal(badge({}), null);
-  assert.deepEqual(badge({ tasksLeft: 2, tasksDone: 1, tasksTotal: 3 }), ["neutral", "2"]);
-  assert.deepEqual(badge({ tasksLeft: 2, agents: { working: 3, needsYou: 0 } }), ["running", "3"]);
-  assert.deepEqual(badge({ tasksLeft: 2, agents: { working: 3, needsYou: 1 } }), ["warning", "1"]);
 });
 
 test("the header never states turn or connection state", () => {

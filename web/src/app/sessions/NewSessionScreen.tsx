@@ -841,7 +841,6 @@ export function NewSessionScreen({
         </Button>
         <div className="flex min-w-0 flex-1 justify-center">
           <HeaderModelButton
-            draft
             model={choice ? choice.model.name || choice.model.id : "Default"}
             level={choice?.thinkingLevel}
             disabled={sending || transferredSessionPath !== null}

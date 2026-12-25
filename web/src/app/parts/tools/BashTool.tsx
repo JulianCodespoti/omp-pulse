@@ -113,7 +113,7 @@ export function BashTool({ part, sessionPath, live }: {
   const status = running ? (
     <span className="flex items-center gap-1.5"><Spinner size={14} label={null} />Running</span>
   ) : part.state !== "running" ? (
-    <span className={failed ? "tabular-nums text-danger" : "tabular-nums"}>{shellStatusLabel(outcome)}</span>
+    <span className={failed ? "tabular-nums text-danger" : "tabular-nums"}>{shellStatusLabel(outcome, failed)}</span>
   ) : null;
   return (
     <div className="flex min-w-0 flex-col gap-3">

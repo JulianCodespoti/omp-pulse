@@ -284,7 +284,7 @@ for (const output of ['{"output":"ok","items":[1,2]}', '{"output":"ok","exitCode
   });
 }
 
-for (const [shell, label] of [[{kind:'exit',code:23},'exit 23'],[{kind:'timeout'},'Timed out'],[{kind:'cancelled'},'Cancelled'],[undefined,'Exit status unknown']]) {
+for (const [shell, label] of [[{kind:'exit',code:23},'exit 23'],[{kind:'timeout'},'Timed out'],[{kind:'cancelled'},'Cancelled'],[undefined,'Failed']]) {
   test(`bash details and card show the reported outcome: ${label}`, async t => {
     const part = bash({state:'error',shell,output:'original failure text'});
     const detail = await fixture(t,'bash',part);

@@ -12,8 +12,6 @@ const code = await bundleDomFixture(`
   import { createRoot } from ${JSON.stringify(require.resolve('react-dom/client'))};
   import { DirectorScope, useDirector, useDirectorDestination } from ${src('app/director/DirectorScope.tsx')};
   import {
-    DOT_ACCENTS,
-    dotAccentStyle,
     fleetSubtitle,
     isDirectorSessionPath,
   } from ${src('app/director/director-state.ts')};
@@ -34,8 +32,6 @@ const code = await bundleDomFixture(`
 
   window.fixture = {
     act,
-    DOT_ACCENTS,
-    dotAccentStyle,
     fleetSubtitle,
     isDirectorSessionPath,
     isDirectorToolPart,
@@ -150,12 +146,7 @@ test('director path detection and fleet subtitle formatting', async (t) => {
 
   assert.equal(f.fleetSubtitle({ total: 8, running: 2, awaiting: 1 }, true, 'Checking chats…'), 'Checking chats…');
   assert.equal(f.fleetSubtitle({ total: 8, running: 2, awaiting: 1 }, false), '1 needs you · 2 running');
-  assert.equal(f.fleetSubtitle({ total: 8, running: 0, awaiting: 0 }, false), 'Ready');
-  assert.equal(f.fleetSubtitle({ total: 0, running: 0, awaiting: 0 }, false), 'Ready');
-
-  assert.equal(f.DOT_ACCENTS.length, 7);
-  const violet = f.dotAccentStyle('violet');
-  assert.equal(violet['--dot-accent'], '#7c3aed');
+  assert.equal(f.fleetSubtitle({ total: 8, running: 0, awaiting: 0 }, false), '');
 });
 
 test('DirectorScope bootstraps persistent session, hands off quoted reply context, resets and opens target chats', async (t) => {
@@ -294,7 +285,7 @@ test('DotActionCard renders cross-chat actions and jumps directly to the target 
   await act(async () => view.unmount());
 });
 
-test('MainTabBar renders Chats and Director orb, and hides when keyboard is open', async (t) => {
+test('MainTabBar renders Chats and Director, and hides when keyboard is open', async (t) => {
   const { w, f, act } = await createEnv(t);
   mockFetch(w, () => ({ body: { ok: true, sessionPath: null, exists: false, running: false, model: '', fleet: { total: 0, running: 0, awaiting: 0 } } }));
 
@@ -312,7 +303,7 @@ test('MainTabBar renders Chats and Director orb, and hides when keyboard is open
 
   assert.ok(w.document.querySelector('[data-testid="main-tab-bar"]'));
   assert.equal(w.document.querySelector('[data-testid="tab-director"]').getAttribute('aria-current'), 'page');
-  assert.ok(w.document.querySelector('[data-testid="tab-director"] [data-testid="dot-orb"]'));
+  assert.ok(w.document.querySelector('[data-testid="tab-director"] [data-testid="director-mark"]'));
   assert.equal(w.document.querySelector('[data-testid="tab-inbox"]'), null);
 
   await act(async () => w.document.querySelector('[data-testid="tab-chats"]').click());

@@ -77,7 +77,10 @@ try {
     const timing = request.response().timing();
     answers.push({ chat: JSON.parse(request.postData()).sessionPath, ms: timing.receiveHeadersEnd - timing.sendStart });
   });
+  // The home asks which models there are. That is no look at a chat, and it fell into the count or not by chance.
+  const home = page.waitForResponse((response) => response.url().includes("/api/omp/models"), { timeout: 60_000 });
   await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
+  await home;
 
   const look = async ({ title, file }) => {
     const before = answers.length;

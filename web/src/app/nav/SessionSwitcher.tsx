@@ -57,8 +57,8 @@ import { retryableLazy as lazy } from "../ui/retryable-lazy";
 import { SearchField } from "../ui/SearchField";
 import { DrawerComputerRow } from "./DrawerComputerRow";
 import { useDirector } from "../director/DirectorScope";
-import { DotOrb } from "../director/DotOrb";
-import { fleetSubtitle, getDotAccent } from "../director/director-state";
+import { DirectorMark } from "../director/DirectorMark";
+import { fleetSubtitle } from "../director/director-state";
 import { DrawerRowActions, type RowActionsTarget } from "./DrawerRowActions";
 import { DrawerSessionRow, markMatches } from "./DrawerSessionRow";
 import { useListedAlone } from "./list-scope";
@@ -761,19 +761,10 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                 className={cn(navRow, director.active && "bg-foreground/[0.08]")}
                 onClick={() => director.open()}
               >
-                <span className="flex size-[22px] shrink-0 items-center justify-center">
-                  <DotOrb size="md" accent={director.accent} working={director.working} />
-                </span>
+                <DirectorMark className="-mr-1.5 w-7 text-primary-text" working={director.working} />
                 <span className="flex min-w-0 flex-1 items-baseline gap-2.5">
                   <span className="shrink-0">Director</span>
-                  <span className="inline-flex min-w-0 items-center gap-1.5 text-note font-normal tracking-normal text-muted-foreground">
-                    <span
-                      aria-hidden
-                      className={cn("size-1.5 shrink-0 rounded-full", director.working && "animate-pulse")}
-                      style={{ backgroundColor: director.fleet.awaiting > 0 && !director.working ? "var(--warning)" : getDotAccent(director.accent).accent }}
-                    />
-                    <span className="truncate">{fleetSubtitle(director.fleet, director.working)}</span>
-                  </span>
+                  <span className="truncate text-note font-normal tracking-normal text-muted-foreground">{fleetSubtitle(director.fleet, director.working)}</span>
                 </span>
               </button>
             )}

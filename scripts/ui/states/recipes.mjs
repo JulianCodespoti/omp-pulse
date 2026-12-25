@@ -261,6 +261,11 @@ async function openSessionMenu(ui, row) {
   await ui.click("[data-testid='session-actions']");
   await ui.click(`[data-testid='session-actions-sheet'] [data-testid='${row}']`);
 }
+/** The chat's Activity, from Chat settings: ⋮ offers it only while something in it is unread. */
+async function openActivity(ui) {
+  await openSessionMenu(ui, "session-settings");
+  await ui.click("[data-testid='session-settings-sheet'] [data-testid='session-activity']");
+}
 /** One of the workspace drawer's pages (SessionPager), opened from its tab. */
 async function openWorkspaceTab(ui, tab) {
   // Programmatic: selecting the tab opens the closed drawer; no pointer path is needed.
@@ -369,7 +374,7 @@ const OMP_SETTINGS_FIXTURE = [
   { key: "defaultThinkingLevel", value: "medium", source: "global", schema: { type: "enum", enum: ["minimal", "low", "medium", "high", "xhigh", "max", "auto"], label: "Default thinking level", description: "Reasoning effort for models that support it.", projectScope: false } },
   { key: "enabledModels", value: ["anthropic/*", "openai-codex/*"], source: "global", schema: { type: "string[]", label: "Enabled models", description: "Model selector patterns available to pick; an empty list leaves them unrestricted.", projectScope: false } },
   { key: "retry.maxRetries", value: 3, source: "default", schema: { type: "number", min: 0, unit: "attempts", label: "Maximum retries", description: "How many times to retry a failed model request.", projectScope: false } },
-  { key: "providers.cacheWarming", value: "idle", source: "global", schema: { type: "enum", enum: ["off", "streaming", "idle"], label: "Cache warming", description: "When to refresh the provider's prompt cache before it expires.", projectScope: false } },
+  { key: "providers.cacheWarming", value: "idle", source: "global", schema: { type: "enum", enum: ["off", "streaming", "idle"], label: "Keep replies fast", description: "When to refresh the provider's prompt cache before it expires.", projectScope: false } },
   { key: "tier.openai", value: "priority", source: "global", schema: { type: "enum", enum: ["none", "auto", "default", "flex", "scale", "priority", "ultrafast"], label: "OpenAI service tier", description: "Processing tier for eligible OpenAI-family requests.", projectScope: false } },
   { key: "compaction.enabled", value: true, source: "default", schema: { type: "boolean", label: "Automatic compaction", description: "Compact context when it reaches the configured threshold.", projectScope: false } },
   { key: "advisor.enabled", value: true, source: "global", schema: { type: "boolean", label: "Advisor", description: "Use the advisor model to review turns.", projectScope: false } },
@@ -435,8 +440,8 @@ const OMP_FULL_CATALOG_FIXTURE = [
   { key: "session.warnCost", value: 2.5, source: "global", schema: { type: "number", min: 0, unit: "USD", label: "Spending warning", description: "Warn when a conversation and its subagents reach this cost in USD.", tab: "model", group: "Budget", projectScope: false } },
   { key: "session.maxCost", value: null, source: "default", schema: { type: "number", min: 0, unit: "USD", label: "Spending cap", description: "Block new model requests after reaching this cost in USD.", tab: "model", group: "Budget", projectScope: false } },
   { key: "advisor.enabled", value: true, source: "global", schema: { type: "boolean", label: "Advisor", description: "Use the advisor model to review turns and provide feedback.", tab: "model", group: "Advisor", projectScope: false } },
-  { key: "prewalk.enabled", value: false, source: "default", schema: { type: "boolean", label: "Prewalk", description: "Plan with the active model, then switch models at the first eligible edit.", tab: "model", group: "Prewalk", projectScope: false } },
-  { key: "prewalk.auto", value: "suggest", source: "global", schema: { type: "enum", enum: ["off", "suggest", "on"], label: "Automatic prewalk", description: "Have the judge model decide when to recommend or arm prewalk.", tab: "model", group: "Prewalk", projectScope: false } },
+  { key: "prewalk.enabled", value: false, source: "default", schema: { type: "boolean", label: "Switch model after planning", description: "Plan with the active model, then switch models at the first eligible edit.", tab: "model", group: "Prewalk", projectScope: false } },
+  { key: "prewalk.auto", value: "suggest", source: "global", schema: { type: "enum", enum: ["off", "suggest", "on"], label: "Switch by itself", description: "Have the judge model decide when to recommend or arm prewalk.", tab: "model", group: "Prewalk", projectScope: false } },
   { key: "retry.maxRetries", value: 3, source: "default", schema: { type: "number", min: 0, unit: "attempts", label: "Maximum retries", description: "How many times to retry a failed model request.", tab: "model", group: "Retries", projectScope: false } },
   { key: "retry.maxDelayMs", value: 30000, source: "default", schema: { type: "number", min: 0, unit: "ms", label: "Maximum retry delay", description: "Fail instead of waiting longer than this; zero disables the ceiling.", tab: "model", group: "Retries", projectScope: false } },
   { key: "enabledModels", value: ["anthropic/*", "openai-codex/*"], source: "global", schema: { type: "string[]", label: "Enabled models", description: "Model selector patterns available to pick.", tab: "model", group: "Models", projectScope: false } },
@@ -454,7 +459,7 @@ const OMP_FULL_CATALOG_FIXTURE = [
   { key: "task.enableEffort", value: true, source: "default", schema: { type: "boolean", label: "Per-task effort", description: "Allow callers to request a reasoning effort for each subagent spawn.", tab: "tasks", group: "Subagents", projectScope: false } },
   { key: "task.maxEffort", value: "high", source: "default", schema: { type: "enum", enum: ["minimal", "low", "medium", "high", "xhigh", "max"], label: "Maximum task effort", description: "Maximum reasoning effort available to task spawns.", tab: "tasks", group: "Subagents", projectScope: false } },
   { key: "task.isolation.mode", value: "auto", source: "default", schema: { type: "enum", enum: ["auto", "worktree", "none"], label: "Isolation Backend", description: "Backend used for isolated subagent worktrees.", tab: "tasks", group: "Isolation", projectScope: false } },
-  { key: "providers.cacheWarming", value: "idle", source: "project", schema: { type: "enum", enum: ["off", "streaming", "idle"], label: "Cache warming", description: "When to refresh the provider's prompt cache before it expires.", tab: "providers", group: "Prompt Cache", projectScope: false } },
+  { key: "providers.cacheWarming", value: "idle", source: "project", schema: { type: "enum", enum: ["off", "streaming", "idle"], label: "Keep replies fast", description: "When to refresh the provider's prompt cache before it expires.", tab: "providers", group: "Prompt Cache", projectScope: false } },
   { key: "tier.openai", value: "priority", source: "global", schema: { type: "enum", enum: ["none", "auto", "default", "flex", "scale", "priority", "ultrafast"], label: "OpenAI service tier", description: "Processing tier for eligible OpenAI-family requests.", tab: "providers", group: "Service Tiers", projectScope: false } },
   { key: "tier.anthropic", value: "none", source: "default", schema: { type: "enum", enum: ["none", "priority"], label: "Anthropic service tier", description: "Processing tier for eligible Claude requests.", tab: "providers", group: "Service Tiers", projectScope: false } },
   { key: "composer.tokenRate", value: true, source: "global", schema: { type: "boolean", label: "Generation rate", description: "Show a live generation tok/s readout next to the session title.", tab: "appearance", group: "Composer", projectScope: false } },
@@ -666,6 +671,11 @@ async function discussReply(ui) {
 async function focusComposer(ui) {
   await ui.chat();
   await ui.click("[data-testid='composer-input']");
+}
+/** The model stands on the composer while that is in use. */
+async function openModelPicker(ui) {
+  await focusComposer(ui);
+  await ui.click("[data-testid='composer-model']");
 }
 
 /** Real deletion owns the Undo deadline; keep its drain transition from the camera's global 1ms clamp. */
@@ -995,7 +1005,7 @@ export const RECIPES = [
     id: "chat-inbox-strip", group: "Notifications", title: "Chat: its own unread notifications",
     note: "only this conversation's question row; its finished reply gets no row (the transcript is the reply) and is read once the chat is seen",
     setup: (env) => ({ hash: env.chatHash(PARTS), stubs: [INBOX_STUB(env)] }),
-    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-activity"); await ui.el("[data-testid='chat-inbox-row']"); }
+    run: async (ui) => { await ui.chat(); await openActivity(ui); await ui.el("[data-testid='chat-inbox-row']"); }
   },
 
   ...[false, true].map(expanded => ({
@@ -1012,7 +1022,7 @@ export const RECIPES = [
     },
     run: async (ui) => {
       await ui.chat();
-      await openSessionMenu(ui, "session-activity");
+      await openActivity(ui);
       const more = "[data-testid='chat-inbox-more']";
       await ui.el(more);
       if (expanded) await ui.click(more);
@@ -1629,9 +1639,9 @@ export const RECIPES = [
     }
   },
   {
-    id: "chat-header-long-title", group: "Chat", title: "Header: long title", note: "one 56px row: the title truncates over its project; the full name is in the ⋯ sheet",
+    id: "chat-header-long-title", group: "Chat", title: "Header: long title", note: "one 56px row: the title truncates over its project, between the buttons",
     setup: (env) => ({ hash: env.chatHash("p99 latency") }),
-    run: async (ui) => { await ui.chat(); await ui.el("[data-testid='session-actions'][title*='p99']"); }
+    run: async (ui) => { await ui.chat(); await ui.page.waitForFunction(() => document.querySelector("[data-testid='chat-heading']")?.textContent.includes("p99")); }
   },
   {
     id: "chat-thinking-expanded", group: "Chat", title: "Reasoning expanded",
@@ -1648,7 +1658,7 @@ export const RECIPES = [
   },
   {
     id: "chat-parts", group: "Chat", title: "Error turn and unfinished tool", note: "provider error message and an unresolved historical bash call",
-    setup: (env) => ({ hash: env.chatHash(PARTS) }), run: async (ui) => { await ui.chat(); await ui.revealText("Half an answer"); await ui.el("[data-testid='turn-footer'][data-state='error']"); }
+    setup: (env) => ({ hash: env.chatHash(PARTS) }), run: async (ui) => { await ui.chat(); await ui.revealText("Half an answer"); await ui.el("[data-testid='turn-footer']"); }
   },
   {
     id: "chat-markers", group: "Chat", title: "Markers and day separator",
@@ -1803,12 +1813,12 @@ export const RECIPES = [
     }
   },
   {
-    id: "director-profile", group: "Director", title: "Director profile and colour picker sheet",
+    id: "director-profile", group: "Director", title: "Director profile sheet",
     setup: env => directorSetup(env),
     run: async ui => {
       await openDirectorTab(ui);
       await ui.click("[data-testid='director-header-pill']");
-      await ui.el("[data-testid='director-accent-picker']");
+      await ui.el("[data-testid='director-profile-sheet']");
     }
   },
   {
@@ -1937,7 +1947,7 @@ export const RECIPES = [
   {
     id: "chat-outdated-extension", group: "Chat", title: "Activity: omp on the computer runs an old Pulse extension", note: "a terminal omp keeps the extension it started with until it restarts",
     setup: (env) => ({ hash: env.chatHash("tsconfig"), stubs: [env.listingStub((row) => row.path === env.path("tsconfig") ? { bridge: true, linkOutdated: true } : null)] }),
-    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-activity"); await ui.el("[data-testid='extension-outdated']"); }
+    run: async (ui) => { await ui.chat(); await openActivity(ui); await ui.el("[data-testid='extension-outdated']"); }
   },
 
   // ── Connection ────────────────────────────────────────────────────────────
@@ -2020,7 +2030,7 @@ export const RECIPES = [
   {
     id: "chat-compact-offer", group: "Connection", title: "Compaction offered", note: "from 80% on an idle turn the row above the composer offers to compact",
     setup: (env) => ({ hash: env.chatHash("tsconfig"), stubs: [{ method: "POST", path: "/api/rpc", rpc: "get_state", body: { ok: true, data: { model: { provider: "anthropic", id: "claude-opus-4-1", name: "Claude Opus 4.1" }, contextUsage: { percent: 82, tokens: 164_000, contextWindow: 200_000 } } } }] }),
-    run: async (ui) => { await ui.chat(); await finishedTurn(ui); await openSessionMenu(ui, "session-activity"); await ui.el("[data-testid='compact-pill'][data-state='offer']"); }
+    run: async (ui) => { await ui.chat(); await finishedTurn(ui); await openActivity(ui); await ui.el("[data-testid='compact-pill'][data-state='offer']"); }
   },
   {
     id: "chat-compacting", group: "Connection", title: "Compacting", note: "omp answers the compact request only when it is done; the row holds the running state for the whole wait",
@@ -2030,7 +2040,7 @@ export const RECIPES = [
         { method: "POST", path: "/api/rpc", rpc: "get_state", body: { ok: true, data: { model: { provider: "anthropic", id: "claude-opus-4-1", name: "Claude Opus 4.1" }, contextUsage: { percent: 82, tokens: 164_000, contextWindow: 200_000 } } } },
       ]
     }),
-    run: async (ui) => { await ui.chat(); await finishedTurn(ui); await openSessionMenu(ui, "session-activity"); await ui.click("[data-testid='compact-pill-run']"); await ui.click("[data-testid='compact-confirm']:enabled"); await ui.el("[data-testid='compact-pill'][data-state='compacting']"); }
+    run: async (ui) => { await ui.chat(); await finishedTurn(ui); await openActivity(ui); await ui.click("[data-testid='compact-pill-run']"); await ui.click("[data-testid='compact-confirm']:enabled"); await ui.el("[data-testid='compact-pill'][data-state='compacting']"); }
   },
   {
     id: "chat-error-banner", group: "Connection", title: "Error banner",
@@ -2220,7 +2230,6 @@ export const RECIPES = [
       await ui.frames("chat", [ASK({ method: "select", options: ["3 attempts", "5 attempts (Recommended)", "No retries"] })]);
       await ui.click("[data-testid='extension-dialog'] [data-testid='sheet-close']");
       await ui.el("[data-testid='track-strip'] [data-testid='question-banner']");
-      await ui.el("[data-testid='workspace-badge']");
     }
   },
   {
@@ -2265,7 +2274,7 @@ export const RECIPES = [
   },
 
   // ── Composer ──────────────────────────────────────────────────────────────
-  { id: "composer-focused", group: "Composer", title: "Composer focused", setup: (env) => ({ hash: env.chatHash("tsconfig") }), run: focusComposer },
+  { id: "composer-focused", group: "Composer", title: "Composer focused", setup: (env) => ({ hash: env.chatHash(PARTS) }), run: focusComposer },
   {
     id: "composer-filled", group: "Composer", title: "Composer with a draft",
     setup: (env) => ({ hash: env.chatHash("tsconfig") }),
@@ -2309,8 +2318,8 @@ export const RECIPES = [
   ...[["listening", "Listening"], ["working", "Working"], ["muted", "Muted"], ["elsewhere", "Seen from another chat"]].map(([state, title]) => ({
     id: `call-${state}`, group: "Voice call", title: `Voice call: ${title}`,
     setup: (env) => ({ hash: env.chatHash("tsconfig"), stubs: callStubs }),
-    // The clock runs, and the orb follows the (fake) microphone.
-    mask: ["[data-testid='call-timer']", "[data-testid='call-orb']"],
+    // The clock runs, and the mark follows the (fake) microphone.
+    mask: ["[data-testid='call-timer']", "[data-testid='call-mark']"],
     run: async (ui) => {
       await ui.chat(); await ui.socket("chat");
       await startCall(ui);
@@ -2424,19 +2433,19 @@ export const RECIPES = [
   // ── Model picker ──────────────────────────────────────────────────────────
   {
     id: "model-picker", group: "Model picker", title: "Model picker", setup: (env) => ({ hash: env.chatHash("tsconfig") }),
-    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-model"); await ui.el("[data-testid='model-item']"); }
+    run: async (ui) => { await openModelPicker(ui); await ui.el("[data-testid='model-item']"); }
   },
   {
     id: "model-picker-details", group: "Model picker", title: "Model details", setup: (env) => ({ hash: env.chatHash("tsconfig") }),
-    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-model"); await ui.click("[data-testid='model-info']"); await ui.el("[data-testid='model-metrics']"); }
+    run: async (ui) => { await openModelPicker(ui); await ui.click("[data-testid='model-info']"); await ui.el("[data-testid='model-metrics']"); }
   },
   {
     id: "model-picker-search-empty", group: "Model picker", title: "Model search: no match", setup: (env) => ({ hash: env.chatHash("tsconfig") }),
-    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-model"); await ui.type("[data-testid='model-search']", "zzqx"); }
+    run: async (ui) => { await openModelPicker(ui); await ui.type("[data-testid='model-search']", "zzqx"); }
   },
   {
     id: "model-picker-thinking", group: "Model picker", title: "Model and thinking", setup: (env) => ({ hash: env.chatHash("tsconfig") }),
-    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-model"); await ui.el("[data-testid='model-thinking']"); }
+    run: async (ui) => { await openModelPicker(ui); await ui.el("[data-testid='model-thinking']"); }
   },
 
   // ── Commands ──────────────────────────────────────────────────────────────
@@ -2463,7 +2472,7 @@ export const RECIPES = [
   // ── Session sheets ────────────────────────────────────────────────────────
   {
     id: "session-menu", group: "Session sheets", title: "Chat actions (⋯) sheet", setup: (env) => ({ hash: env.chatHash(MAIN) }),
-    run: async (ui) => { await ui.chat(); await ui.click("[data-testid='session-actions']"); await ui.el("[data-testid='session-actions-sheet'] [data-testid='session-reload']"); }
+    run: async (ui) => { await ui.chat(); await ui.click("[data-testid='session-actions']"); await ui.el("[data-testid='session-actions-sheet'] [data-testid='session-settings']"); }
   },
   {
     id: "session-open-queued", group: "Session sheets", title: "Open on computer queued during a reply",
@@ -2831,7 +2840,7 @@ export const RECIPES = [
   {
     id: "settings-omp-catalog", group: "Settings pages", title: "Settings › omp settings (Model tab)",
     setup: { stubs: OMP_FULL_CATALOG_STUBS },
-    run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-omp']"); await ui.el("[data-testid='omp-settings-tabs']"); }
+    run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-omp']"); await ui.click("[data-testid='omp-settings-all']"); await ui.el("[data-testid='omp-settings-tabs']"); }
   },
   {
     id: "settings-omp-category", group: "Settings pages", title: "Settings › omp settings (Customised tab)",
@@ -2841,7 +2850,7 @@ export const RECIPES = [
   {
     id: "settings-omp-search", group: "Settings pages", title: "Settings › omp settings (search)",
     setup: { stubs: OMP_FULL_CATALOG_STUBS },
-    run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-omp']"); await ui.type("[data-testid='omp-settings-search']", "compaction"); await ui.el("[data-testid='omp-settings-search-results']"); }
+    run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-omp']"); await ui.click("[data-testid='omp-settings-all']"); await ui.type("[data-testid='omp-settings-search']", "compaction"); await ui.el("[data-testid='omp-settings-search-results']"); }
   },
   {
     id: "settings-agents", group: "Settings pages", title: "Settings › Agents and roles",
@@ -2869,26 +2878,21 @@ export const RECIPES = [
     run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-omp-plugins']"); await ui.el("[data-testid='omp-plugin-@omp/git-helpers']"); }
   },
 
-  // ── Usage: ⋯ › Usage, /usage and the composer's context meter open one surface ──
-  {
-    id: "session-usage", group: "Usage", title: "Usage (⋯ › Usage)", note: "this conversation, then plan limits per provider, then the counts grid",
-    setup: (env) => ({ hash: env.chatHash("tsconfig"), stubs: [USAGE_STUB] }),
-    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-usage"); await ui.el("[data-testid='usage-limits']"); await ui.el("[data-testid='usage-summary']"); }
-  },
+  // ── Usage: /usage and the header's context ring open one surface ──
   {
     id: "session-usage-bottom", group: "Usage", title: "Usage: scrolled to the details grid",
     setup: (env) => ({ hash: env.chatHash("tsconfig"), stubs: [USAGE_STUB] }),
-    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-usage"); await ui.el("[data-testid='usage-limits']"); await ui.revealText("Cache write"); }
+    run: async (ui) => { await runSlash(ui, "usage"); await ui.el("[data-testid='usage-limits']"); await ui.revealText("Cache write"); }
   },
   {
     id: "session-usage-loading", group: "Usage", title: "Usage: provider limits loading",
     setup: (env) => ({ hash: env.chatHash("tsconfig"), stubs: [{ method: "GET", path: "/api/omp/usage", hang: true }] }),
-    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-usage"); await ui.el("[data-testid='usage-limits-loading']"); }
+    run: async (ui) => { await runSlash(ui, "usage"); await ui.el("[data-testid='usage-limits-loading']"); }
   },
   {
     id: "session-usage-error", group: "Usage", title: "Usage: provider limits failed (Retry in the limits group)",
     setup: (env) => ({ hash: env.chatHash("tsconfig"), stubs: [{ method: "GET", path: "/api/omp/usage", status: 502, body: { ok: false, error: "Your computer didn’t answer." } }] }),
-    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-usage"); await ui.el("[data-testid='usage-limits-error']"); }
+    run: async (ui) => { await runSlash(ui, "usage"); await ui.el("[data-testid='usage-limits-error']"); }
   },
   {
     id: "session-usage-ring", group: "Usage", title: "Header context meter: opens Usage",
@@ -2910,7 +2914,7 @@ export const RECIPES = [
   {
     id: "session-settings-behaviour", group: "Chat settings", title: "Chat settings: this conversation's switches and More",
     setup: (env) => ({ hash: env.chatHash(MAIN), stubs: [stateStub({ body: FULL_STATE }), controlsStub({ body: CONTROLS })] }),
-    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-settings"); await ui.el("[data-testid='settings-cache']"); await ui.revealText("Cache warming"); }
+    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-settings"); await ui.el("[data-testid='settings-cache']"); await ui.revealText("Keep replies fast"); }
   },
   {
     id: "session-settings-choice", group: "Chat settings", title: "Chat settings: a Messages choice changed inline (no nested sheet)",
@@ -2923,7 +2927,7 @@ export const RECIPES = [
     run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-settings"); await ui.click("[data-testid='settings-spending']"); await ui.el("[data-testid='session-warn-cost']"); await ui.text("Stop at"); }
   },
   {
-    id: "session-settings-prewalk", group: "Chat settings", title: "Chat settings: Prewalk page",
+    id: "session-settings-prewalk", group: "Chat settings", title: "Chat settings: Switch model after planning",
     setup: (env) => ({ hash: env.chatHash(MAIN), stubs: [stateStub({ body: FULL_STATE }), controlsStub({ body: CONTROLS }), { method: "GET", path: "/api/omp/models", body: OMP_MODELS_FIXTURE }] }),
     run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-settings"); await ui.click("[data-testid='settings-prewalk']"); await ui.el("[data-testid='prewalk-target']"); }
   },
@@ -2967,19 +2971,19 @@ export const RECIPES = [
   // ── Model picker states ───────────────────────────────────────────────────
   {
     id: "model-picker-loading", group: "Model picker", title: "Model picker: loading", setup: (env) => ({ hash: env.chatHash("tsconfig"), stubs: [modelsStub({ hang: true })] }),
-    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-model"); await ui.el("[data-testid='model-picker']"); }
+    run: async (ui) => { await openModelPicker(ui); await ui.el("[data-testid='model-picker']"); }
   },
   {
     id: "model-picker-stalled", group: "Model picker", title: "Model picker: taking longer than usual", setup: (env) => ({ hash: env.chatHash("tsconfig"), stubs: [modelsStub({ hang: true })] }),
-    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-model"); await ui.text("Taking longer than usual"); }
+    run: async (ui) => { await openModelPicker(ui); await ui.text("Taking longer than usual"); }
   },
   {
     id: "model-picker-empty", group: "Model picker", title: "Model picker: no models (no provider signed in)", setup: (env) => ({ hash: env.chatHash("tsconfig"), stubs: [modelsStub({ body: { ok: true, data: { models: [] } } })] }),
-    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-model"); await ui.text("Add a provider"); }
+    run: async (ui) => { await openModelPicker(ui); await ui.text("Add a provider"); }
   },
   {
     id: "model-picker-auth", group: "Model picker", title: "Model picker: provider sign-in needed", setup: (env) => ({ hash: env.chatHash("tsconfig"), stubs: [modelsStub({ status: 500, body: { ok: false, error: "No API key for provider anthropic" } })] }),
-    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-model"); await ui.el("[data-testid='model-load-failed']"); }
+    run: async (ui) => { await openModelPicker(ui); await ui.el("[data-testid='model-load-failed']"); }
   },
   {
     id: "model-picker-speed", group: "Model picker", title: "Model picker: model speed choices",
@@ -3008,7 +3012,7 @@ export const RECIPES = [
       };
     },
     run: async (ui) => {
-      await ui.chat(); await openSessionMenu(ui, "session-model");
+      await openModelPicker(ui);
       await ui.click("[data-testid='model-speed']"); await ui.el("[data-testid='model-speed-ultrafast']");
     }
   },
@@ -3526,7 +3530,7 @@ export const RECIPES = [
     run: async (ui) => { await runningWorkers(ui); await openWorkspaceTab(ui, "agents"); await ui.clickText("Check the retry budget", { within: "[data-testid='agents-tab']" }); await ui.el("[data-testid='agent-transcript']"); }
   },
   ...[
-    ["live-permission", "Permission for a command", { title: "Run `git push --force origin main`?", options: ["Allow once", "Always allow", "Deny"], approval: true }],
+    ["live-permission", "Permission for a command", { title: "Allow tool: bash\nCommand: git push --force origin main", options: ["Approve for git push", "Always approve for git push", "Approve Once", "Approve bash for this session", "Deny"], approval: true }],
     ["live-plan-review", "A plan to review", { title: "Plan ready", options: ["Approve and start", "Approve in a new chat", "Keep planning"], planFilePath: "local://PLAN.md" }],
   ].map(([id, title, dialog]) => ({
     id, group: "Live turn", title, setup: (env) => ({ hash: env.chatHash("tsconfig") }),

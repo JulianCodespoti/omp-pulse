@@ -28,14 +28,13 @@ import { useNow } from "../parts/duration";
 import { relativeTime } from "../session-format";
 import { Chip } from "../ui/Chip";
 import { EmptyState } from "../ui/EmptyState";
+import { IconAction } from "../ui/IconAction";
 import { Row, RowGroup } from "../ui/Row";
 import { BottomSheet, SectionLabel } from "../ui/Sheet";
 import { Page } from "./DirectorPage";
 import { useDirector } from "./DirectorScope";
-import { dotInkStyle } from "./director-state";
 import type { UiToolPart } from "./DotActionCard";
 import { Draft } from "./DraftCard";
-import { IconAction } from "./IconAction";
 import { jobStanding, useDirectorJobs, useJobChange, type DirectorJob, type JobReport, type RunOutcome } from "./jobs";
 
 /** Often enough for "in 12m". */
@@ -58,7 +57,6 @@ function PauseAction({ job, className }: { job: DirectorJob; className?: string 
 }
 
 export function JobsPage({ active }: { active: boolean }): JSX.Element {
-  const director = useDirector();
   const read = useDirectorJobs(active);
   const now = useNow(active, CLOCK_MS);
   const [open, setOpen] = useState<string | null>(null);
@@ -74,7 +72,7 @@ export function JobsPage({ active }: { active: boolean }): JSX.Element {
                 key={job.id}
                 testId="job-row"
                 data-state={job.running ? "running" : job.state}
-                leading={job.running ? <Spinner size={20} label={null} /> : <RepeatIcon className={job.state === "paused" ? "text-tertiary" : undefined} style={job.state === "active" ? dotInkStyle(director?.accent) : undefined} />}
+                leading={job.running ? <Spinner size={20} label={null} /> : <RepeatIcon className={job.state === "paused" ? "text-tertiary" : job.state === "active" ? "text-primary-text" : undefined} />}
                 title={<span className={job.state === "paused" ? "text-tertiary" : undefined}>{job.title}</span>}
                 subtitle={<span className="tabular-nums">{jobStanding(job, now)}</span>}
                 onClick={() => setOpen(job.id)}
@@ -98,7 +96,6 @@ const OUTCOME: Record<RunOutcome, { Icon: LucideIcon; label: string }> = {
 
 /** One job: when, what it cost, what it does and what it found. */
 function JobSheet({ job, onClose }: { job: DirectorJob; onClose: () => void }): JSX.Element {
-  const director = useDirector();
   const { busy, change } = useJobChange();
   const now = useNow(true, CLOCK_MS);
   const [whole, setWhole] = useState(false);
@@ -136,7 +133,7 @@ function JobSheet({ job, onClose }: { job: DirectorJob; onClose: () => void }): 
         {job.looks > 0 ? (
           <p data-testid="job-looks" className="flex items-baseline gap-2 rounded-xl bg-card px-4 py-3.5 tabular-nums text-tertiary">
             <span className="text-[2.75rem] font-medium leading-none tracking-tight">
-              <span style={dotInkStyle(director?.accent)}>{job.runs}</span>/{job.looks}
+              <span className="text-primary-text">{job.runs}</span>/{job.looks}
             </span>
             <span className="min-w-0 flex-1 text-ui">looks used AI</span>
             {cost ? <span className="text-ui text-muted-foreground">{cost}</span> : null}
@@ -165,12 +162,11 @@ function JobSheet({ job, onClose }: { job: DirectorJob; onClose: () => void }): 
 
 /** What one run came to; a tap shows all of it. */
 function RunRow({ run, now }: { run: DirectorJob["log"][number]; now: number }): JSX.Element {
-  const director = useDirector();
   const [whole, setWhole] = useState(false);
   const { Icon, label } = OUTCOME[run.outcome];
   return (
     <li data-testid="job-run-row" data-outcome={run.outcome} className="flex items-start gap-3 py-3">
-      <span role="img" aria-label={label} title={label} className={cn("mt-0.5 shrink-0", run.outcome === "failed" ? "text-danger" : "text-tertiary")} style={run.outcome === "told" ? dotInkStyle(director?.accent) : undefined}>
+      <span role="img" aria-label={label} title={label} className={cn("mt-0.5 shrink-0", run.outcome === "failed" ? "text-danger" : run.outcome === "told" ? "text-primary-text" : "text-tertiary")}>
         <Icon aria-hidden className="size-4" strokeWidth={1.75} />
       </span>
       <button type="button" aria-expanded={whole} onClick={() => setWhole((is) => !is)} className="-my-3 min-h-11 min-w-0 flex-1 rounded-sm py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
@@ -197,7 +193,6 @@ function JobName({ id, className, children }: { id: string | undefined; classNam
 
 /** A job Director set up or changed, as it is now, not as it was when this was said. */
 export function JobCard({ part, live }: { part: UiToolPart; live: boolean }): JSX.Element {
-  const director = useDirector();
   const jobs = useDirectorJobs();
   const { busy, change } = useJobChange();
   const now = useNow(true, CLOCK_MS);
@@ -210,7 +205,7 @@ export function JobCard({ part, live }: { part: UiToolPart; live: boolean }): JS
   const name = job?.title ?? title ?? (typeof args.title === "string" ? args.title : "Job");
   return (
     <section data-testid="director-job-card" data-state={failed ? "error" : gone ? "removed" : job?.state} aria-label={name} className="my-3 flex min-w-0 items-start gap-2.5">
-      <RepeatIcon aria-hidden className={cn("mt-0.5 size-4 shrink-0", failed ? "text-danger" : "text-tertiary")} style={job?.state === "active" ? dotInkStyle(director?.accent) : undefined} strokeWidth={1.75} />
+      <RepeatIcon aria-hidden className={cn("mt-0.5 size-4 shrink-0", failed ? "text-danger" : job?.state === "active" ? "text-primary-text" : "text-tertiary")} strokeWidth={1.75} />
       <JobName id={id} className="flex flex-1 flex-col gap-0.5">
         <span className={cn("w-full break-words text-ui text-foreground", (gone || failed) && "text-tertiary", gone && "line-through")}>{name}</span>
         <span className="w-full break-words text-meta tabular-nums text-tertiary">{failed ? "Not saved" : job ? jobStanding(job, now) : when}</span>
@@ -231,7 +226,7 @@ export function JobReportCard({ report, children }: { report: JobReport; childre
   return (
     <section data-testid="director-job-report" aria-label={report.title} className="my-1 flex min-w-0 flex-col gap-3">
       <JobName id={report.job} className="flex min-h-8 items-center gap-2 self-start text-meta text-tertiary">
-        <RepeatIcon aria-hidden className="size-3.5 shrink-0" style={dotInkStyle(director?.accent)} strokeWidth={2} />
+        <RepeatIcon aria-hidden className="size-3.5 shrink-0 text-primary-text" strokeWidth={2} />
         <span className="min-w-0 truncate">{report.title}</span>
       </JobName>
       {children}

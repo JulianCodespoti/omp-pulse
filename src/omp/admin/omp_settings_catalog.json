@@ -107,7 +107,7 @@
   {
     "key": "prewalk.enabled",
     "type": "boolean",
-    "label": "Prewalk",
+    "label": "Switch model after planning",
     "description": "Plan with the active model, then switch models at the first eligible edit.",
     "tab": "model",
     "group": "Prewalk"
@@ -115,7 +115,7 @@
   {
     "key": "prewalk.from",
     "type": "string",
-    "label": "Prewalk planning model",
+    "label": "Planning model",
     "description": "Model or role used when restarting prewalk.",
     "tab": "model",
     "group": "Prewalk"
@@ -123,7 +123,7 @@
   {
     "key": "prewalk.into",
     "type": "string",
-    "label": "Prewalk target",
+    "label": "Model to switch to",
     "description": "Model or role used to implement the plan after the handoff.",
     "tab": "model",
     "group": "Prewalk"
@@ -137,7 +137,7 @@
       "on",
       "escalate"
     ],
-    "label": "Automatic prewalk",
+    "label": "Switch by itself",
     "description": "Have the judge model decide when to recommend or arm prewalk.",
     "tab": "model",
     "group": "Prewalk"
@@ -145,7 +145,7 @@
   {
     "key": "prewalk.autoTarget",
     "type": "string",
-    "label": "Automatic prewalk target",
+    "label": "Switch by itself to",
     "description": "Model or role used by automatic prewalk handoffs.",
     "tab": "model",
     "group": "Prewalk"
@@ -223,7 +223,7 @@
       "streaming",
       "idle"
     ],
-    "label": "Cache warming",
+    "label": "Keep replies fast",
     "description": "When to refresh the provider's prompt cache before it expires.",
     "tab": "providers",
     "group": "Prompt Cache"
@@ -236,7 +236,7 @@
       "keepalive",
       "compact"
     ],
-    "label": "Cache warming strategy",
+    "label": "How to keep replies fast",
     "description": "Whether to keep refreshing or compact before the cache expires.",
     "tab": "providers",
     "group": "Prompt Cache"

@@ -53,13 +53,14 @@ export function shellOutcome(part: ToolUiPart): UiShellOutcome {
   return parseShellOutcome(part.name, undefined, part.output ?? "", part.state === "error") ?? { kind: "unknown" };
 }
 
-export function shellStatusLabel(outcome: UiShellOutcome): string {
+/** @param failed the call is known to have failed, whatever is known of how */
+export function shellStatusLabel(outcome: UiShellOutcome, failed: boolean): string {
   switch (outcome.kind) {
     // Tern says "Done" for a clean finish; only a failure needs its code.
     case "exit": return outcome.code === 0 ? "Done" : `exit ${outcome.code}`;
     case "timeout": return "Timed out";
     case "cancelled": return "Cancelled";
-    case "unknown": return "Exit status unknown";
+    case "unknown": return failed ? "Failed" : "Exit status unknown";
   }
 }
 
@@ -238,7 +239,7 @@ export function toolFace(part: ToolUiPart, unsettled = false): ToolFace {
         // An intent already says what the command is for; gluing the command
         // after it pushed both off a phone row. The detail shows `$ command`.
         target: intent ? "" : command,
-        failure: failed ? shellStatusLabel(outcome) : null,
+        failure: failed ? shellStatusLabel(outcome, true) : null,
       };
     }
     case "file": {

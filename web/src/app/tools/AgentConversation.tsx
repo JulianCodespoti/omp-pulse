@@ -64,7 +64,7 @@ function AgentTimeline({ messages, live }: { messages: UiMessage[]; live: boolea
   const { turnModels, turnStarts } = useMemo(() => turnHeads(timeline), [timeline]);
   const tailTurnIndex = useMemo(() => Math.max(-1, ...summaries.keys()), [summaries]);
   const foldLive = useLiveWhileSheetOpen(live);
-  const { folded, workHidden, steps: workSteps, worked } = useMemo(() => foldTurnWork(timeline, summaries, foldLive), [timeline, summaries, foldLive]);
+  const { folded, workHidden, steps: workSteps } = useMemo(() => foldTurnWork(timeline, summaries, foldLive), [timeline, summaries, foldLive]);
   const renderRun = (item: Pick<Extract<WorkItem, { kind: "run" }>, "key" | "messages" | "continued" | "reply">) => (
     <WorkFold
       stretchKey={item.key}
@@ -90,13 +90,9 @@ function AgentTimeline({ messages, live }: { messages: UiMessage[]; live: boolea
           <div style={{ marginTop: scaledGap(TURN_FOOTER_GAP) }}>
             <TurnFooter
               running={false}
-              startedAt={summary.startedAt}
               endedAt={summary.endedAt}
               stopped={summary.stopped}
-              error={summary.error}
               onCopy={summary.reply ? () => copyText(summary.reply!.text) : undefined}
-              speakText={summary.reply?.text}
-              durationShown={worked.has(index)}
             />
           </div>
         ) : null;

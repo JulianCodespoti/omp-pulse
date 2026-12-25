@@ -221,7 +221,9 @@ try {
           if (!anchor?.isConnected || !scroller) return 0;
           range.setStartAfter(anchor);
           range.setEnd(scroller, scroller.childNodes.length);
-          return range.toString().replace(/\s+/g, "").length;
+          // "Working…" gives its place to the first words: it is not one of them.
+          const status = document.querySelector("[data-testid='turn-footer'][data-state='running']")?.textContent ?? "";
+          return range.toString().replace(/\s+/g, "").length - status.replace(/\s+/g, "").length;
         };
         const baseLen = visible();
         let done = false; let endAt = Infinity;

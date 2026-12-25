@@ -863,12 +863,12 @@ interface HeavyProps {
 
 /**
  * DeepSeek's reply animation (StreamingTextFadeRange): everything that arrived
- * together fades in together, 300ms on cubic-bezier(0,0,0.2,1), no per-word
- * cascade. stagger 0 makes Streamdown's timeline take() return a zero step and
+ * together fades in together, no per-word cascade, over ChatGPT's 500ms.
+ * stagger 0 makes Streamdown's timeline take() return a zero step and
  * zero baseDelay, so the 320ms maxBacklog cap never adds delays. Module-level
  * so Streamdown's memo comparison sees one stable object.
  */
-const FADE_IN = { animation: "fadeIn", duration: 300, stagger: 0, easing: "cubic-bezier(0,0,0.2,1)", sep: "word" } as const;
+const FADE_IN = { animation: "fadeIn", duration: 500, stagger: 0, easing: "cubic-bezier(0,0,0.2,1)", sep: "word" } as const;
 
 async function buildHeavyMarkdown() {
   const { Streamdown, Block, CodeBlockContainer, CodeBlockCopyButton, parseMarkdownIntoBlocks, defaultRehypePlugins, defaultRemarkPlugins } =
@@ -1126,7 +1126,7 @@ async function buildHeavyMarkdown() {
     const schedule = useBlockReveal();
     const { streaming } = useAppearance();
     // Visual only: `isAnimating` itself also drives the live buffer and parser repair.
-    const animated = isAnimating && streaming === "fade" && !prefersReducedMotion() ? FADE_IN : undefined;
+    const animated = isAnimating && streaming === "smooth" && !prefersReducedMotion() ? FADE_IN : undefined;
     // New components object per handler identity only: the transcript passes
     // one stable callback, so this memoizes to a constant in practice.
     const components = React.useMemo(
@@ -1162,7 +1162,7 @@ async function buildHeavyMarkdown() {
         </PlainFallback>
       );
     }
-    const renderMarkdown = (text: string, tail: boolean) => (
+    const renderMarkdown = (text: string) => (
       <Streamdown
         // Streamdown 2.6's memo comparison omits the parser/BlockComponent
         // props. Changing modes must invalidate it even for identical text.
@@ -1179,7 +1179,6 @@ async function buildHeavyMarkdown() {
         remarkPlugins={IMAGE_HINT_RE.test(text) ? withImageRemarkPlugins() : undefined}
         isAnimating={isAnimating}
         animated={animated}
-        caret={tail && isAnimating && (streaming === "caret" || streaming === "smooth") ? "block" : undefined}
         controls={CONTROLS}
         plugins={pluginOptions}
       >
@@ -1195,7 +1194,7 @@ async function buildHeavyMarkdown() {
         >
           {rich && hasBlocks ? (
             <RichBlocks segments={rich} live={!!isAnimating} render={renderMarkdown} />
-          ) : renderMarkdown(source, true)}
+          ) : renderMarkdown(source)}
         </RevealContext.Provider>
         {fence ? <PlainCodeBlock code={fence.code} language={fenceLanguage(fence.info)} live /> : null}
       </TableStreaming.Provider>

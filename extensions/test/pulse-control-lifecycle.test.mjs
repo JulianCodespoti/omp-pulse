@@ -1388,7 +1388,7 @@ test('phone answers become exactly what each terminal method returns', async (t)
   };
   const once = await settle(f.ui.approve(prompt), { value: 'Approve Once' });
   assert.equal(once.asked.approval, true);
-  assert.deepEqual(once.asked.options, ['Approve for build/', 'Always approve for build/', 'Approve Once', 'Approve bash for this session', 'Deny']);
+  assert.deepEqual(once.asked.options, ['Approve Once', 'Approve bash for this session', 'Approve for build/', 'Always approve for build/', 'Deny']);
   assert.equal(once.asked.title, prompt.full);
   assert.equal(once.value, 'once');
   assert.equal((await settle(f.ui.approve(prompt), { value: 'Approve bash for this session' })).value, 'session');

@@ -24,7 +24,7 @@ const run = (key, ...parts) => ({ kind: "run", key, continued: true, reply: "", 
 test("each stretch of a turn's work is one group where it happened, and carries its own failure", () => {
   // The turn ends on the failed call, so its stretch reads as failed (a failure carried past would not).
   const timeline = [user, prose("m0", "Let me look.", [call("a")]), prose("m1", "Now the build:", [call("b")]), { ...run("r2", call("c", "error")), continued: false }];
-  const { steps, workHidden, folded, worked } = fold(timeline);
+  const { steps, workHidden, folded } = fold(timeline);
   assert.deepEqual([...steps.keys()], [1, 2], "stretches key at the prose message whose text precedes them");
   assert.deepEqual(ids(steps.get(1)), ["a"]);
   assert.deepEqual(ids(steps.get(2)), ["b", "c"], "a message's own calls join the runs after it, up to the next prose");
@@ -32,7 +32,6 @@ test("each stretch of a turn's work is one group where it happened, and carries 
   assert.equal(steps.get(1).failed, false);
   assert.ok(workHidden.has(1) && workHidden.has(2));
   assert.ok(folded.has(3), "the run moved into the group");
-  assert.deepEqual([...worked], [3], "the turn, keyed at its last item, has a group");
 });
 
 test("work before the reply is one group in the run's own place, not a chip above the turn", () => {
@@ -101,10 +100,9 @@ test("an unsent local user echo at the end of a live turn does not prematurely c
 test("edits items stay unfolded as their own EditSummary row instead of becoming a phantom post-reply Worked chip", () => {
   const reply = prose("m1", "Done.");
   const edits = { kind: "edits", key: "edits:m1", messages: [run("r1", call("a")).messages[0], reply.message] };
-  const { steps, folded, worked } = fold([user, run("r1", call("a")), reply, edits]);
+  const { steps, folded } = fold([user, run("r1", call("a")), reply, edits]);
   assert.deepEqual([...steps.keys()], [1], "only the pre-reply work is a Worked chip");
   assert.ok(!folded.has(3), "edits stays unfolded so EditSummary renders directly");
-  assert.ok(worked.has(3), "worked still marks the turn end so TurnFooter does not duplicate duration");
 });
 
 // A bare shell call after the sentence takes the thinking along as its title (step-chip-merge), so a
