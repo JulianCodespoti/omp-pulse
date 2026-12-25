@@ -40,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Every answer in a chat is shown in full, older and very long ones too. Settings → Appearance → Long replies → Preview brings back the short ones with “Read more”.
+- Notes that an extension leaves one after another share one line, which says how many there are and what the newest one is about. A tap shows them all.
 - Every screen now follows one design, after the ChatGPT app. Settings, sheets and menus are rounded groups with an icon on every row, usage shows each provider with its logo, buttons and answers are pills, and the **+** menu starts with Camera, Photos and Files. Labels replaced most explanations; a sentence stays only where something cannot be undone, failed, or is shared.
 - Director's screens are quieter: icons instead of worded buttons, one line per step, and plain lists instead of boxes. Its replies are shorter too, and no longer explain what you can see.
 - Swipe sideways in an open picture for the next one of that reply, also those behind "+3". The viewer says where you are ("2 of 8"). The pictures an agent looked at are nearly twice as high in the chat, and a wide one shows whole.

@@ -117,10 +117,13 @@ test("foldWork toggles between folded runs and direct inline steps", async (t) =
   assert.equal(unfolded.count("tool-row"), 2, "steps render directly inline");
 });
 
-test("longReplies 'full' never offers a preview on a long assistant reply", async (t) => {
-  const message = assistant([], "word ".repeat(600));
-  assert.equal((await mount(t, "MessageParts", { message })).count("reply-expand"), 1);
-  assert.equal((await mount(t, "MessageParts", { message }, { longReplies: "full" })).count("reply-expand"), 0);
+test("a reply is whole however long it is, unless longReplies asks for previews", async (t) => {
+  const message = assistant([], "word ".repeat(600)), longest = assistant([], `${"word ".repeat(4000)}END`);
+  assert.equal((await mount(t, "MessageParts", { message })).count("reply-expand"), 0);
+  const view = await mount(t, "MessageParts", { message: longest });
+  assert.equal(view.count("reply-expand"), 0);
+  assert.match(view.q("reply-text").textContent, /END$/);
+  assert.equal((await mount(t, "MessageParts", { message }, { longReplies: "preview" })).count("reply-expand"), 1);
 });
 
 const user = (text) => ({ id: "u1", role: "user", text, parts: [{ kind: "text", text }] });

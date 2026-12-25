@@ -103,7 +103,7 @@ async function fixture(t, { rows = [agent()], rpc = 'owned', scan = [], messages
   // Tool rows are the Grouped mode's; these tests read a recorded call's state
   // through its row and sheet. The default Summary mode draws the same calls as
   // rail chips over the same callState and sheet (work-rail.test.mjs).
-  w.localStorage.setItem('omp-appearance', JSON.stringify(appearance ?? { toolCalls: 'grouped' }));
+  w.localStorage.setItem('omp-appearance', JSON.stringify(appearance ?? { toolCalls: 'grouped', longReplies: 'preview' }));
   f.store.setState({ liveAgents: rows, messages, ...state });
   f.otherStore.setState({ liveAgents: rows, messages, ...state });
   let mounted, unmounted = false;

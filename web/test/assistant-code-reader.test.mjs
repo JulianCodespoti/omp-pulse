@@ -39,7 +39,7 @@ const download = '[data-streamdown="code-block-download-button"]';
 const source = '\tconst path = "src/features/conversations/markdown/renderers/assistant-code.ts";  \n\n  // café 🪴 <literal> &\n';
 const fence = (value = source, info = 'typescript') => `\`\`\`${info}\n${value}\`\`\`\n`;
 async function fixture(t, props) {
- const dom = createDomFixture(code), w = dom.window, api = w.fixture;
+ const dom = createDomFixture(`localStorage.setItem('omp-appearance', '{"longReplies":"preview"}');${code}`), w = dom.window, api = w.fixture;
  w.HTMLElement.prototype.scrollTo = () => {}; // no synthetic geometry claim
  const frames = new Map(), feedback = []; let id = 0;
  const nativeTimeout = w.setTimeout.bind(w);
