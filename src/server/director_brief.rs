@@ -301,8 +301,10 @@ pub fn tell(chat: &Chat, story: &Story, moment: &Moment, depth: Depth) -> String
         && turn.request.chars().count() < 280
         && !last_word(before).is_empty()
     {
+        let when = time(before.reply_at).map(|at| format!(" ({})", moment.when(at)));
         said.push(format!(
-            "Before their last message it had said: «{}»",
+            "Before their last message it had said{}: «{}»",
+            when.unwrap_or_default(),
             tail(last_word(before), 420)
         ));
     }
@@ -364,6 +366,7 @@ pub fn tell(chat: &Chat, story: &Story, moment: &Moment, depth: Depth) -> String
             clip(&step.text, STEP_CHARS)
         ));
     }
+    said.extend(since(story).filter(|_| !ended));
     if ended && !turn.reply.is_empty() {
         let max = if report.is_some() {
             600
@@ -409,7 +412,35 @@ fn on_the_way(story: &Story, moment: &Moment) -> Vec<String> {
         .then(|| head.to_owned())
         .into_iter()
         .chain(told)
+        .chain(since(story))
         .collect()
+}
+
+/// How far an agent has got since its last words.
+fn since(story: &Story) -> Option<String> {
+    let since = &story.since;
+    let newest = since.newest.iter().filter(|call| !call.text.is_empty());
+    let newest: Vec<String> = newest
+        .map(|call| format!("«{}»", clip(&call.text, 90)))
+        .collect();
+    let mut told = match (since.calls, newest.as_slice()) {
+        (0, _) | (_, []) => String::new(),
+        (calls, newest) => format!(
+            "- since then {calls} calls without a word, the newest{}: {}",
+            clock(since.newest.back().and_then(|call| call.at)),
+            newest.join(", ")
+        ),
+    };
+    if let Some(ticked) = &since.ticked {
+        told.push_str(if told.is_empty() { "- since then" } else { ";" });
+        let _ = write!(
+            told,
+            " it ticked off{} «{}»",
+            clock(ticked.at),
+            clip(&ticked.text, 200)
+        );
+    }
+    (!told.is_empty()).then_some(told)
 }
 
 fn clock(at: Option<i64>) -> String {
@@ -638,7 +669,7 @@ fn on_one_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sessions::jsonl::OpenCall;
+    use crate::sessions::jsonl::{OpenCall, Since};
 
     const NOW: u64 = 1_800_000_000_000;
 
@@ -817,6 +848,11 @@ mod tests {
             tool: "wait".into(),
             ..OpenCall::default()
         }];
+        story.since = Since {
+            calls: 7,
+            newest: vec![said(1, "Reading the sheet".into())].into(),
+            ticked: Some(said(1, "Fix the header".into())),
+        };
         story.jobs = vec![OpenCall {
             what: "Running all tests".into(),
             ..OpenCall::default()
@@ -833,7 +869,11 @@ mod tests {
         assert!(place("The big one") < place("Now the small faults."));
         assert!(place("Now the small faults.") < place("Step 6"));
         assert_eq!(told.matches("it said at").count(), STEPS);
-        assert!(told.ends_with("«Step 9»") && !told.contains("Step 5"));
+        assert!(!told.contains("Step 5"));
+        // Its last words are of a step that is over.
+        let last = told.lines().next_back().unwrap_or_default();
+        assert!(last.contains("7 calls without a word") && last.contains("«Reading the sheet»"));
+        assert!(last.contains("ticked off") && last.contains("«Fix the header»"));
         assert!(told.contains("jobs of its own: «Running all tests»"));
         // It never said that it shipped.
         assert!(told.contains("error: «gh pr merge 7» at "), "{told}");

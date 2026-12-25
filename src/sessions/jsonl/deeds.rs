@@ -32,11 +32,14 @@ const DEPLOYERS: [&str; 18] = [
     "wrangler",
     "yarn",
 ];
-/// What a script does around the command that it is for.
-const AROUND: [&str; 34] = [
-    "[", "awk", "cat", "cd", "cp", "cut", "date", "do", "done", "echo", "else", "export", "fi",
-    "for", "grep", "head", "if", "jq", "ls", "mkdir", "printf", "read", "rg", "rm", "sed", "set",
-    "sleep", "sort", "tail", "then", "true", "ulimit", "umask", "wc",
+/// What a script does around the commands that it is for.
+const AROUND: [&str; 20] = [
+    "[", "cd", "date", "do", "done", "echo", "else", "export", "fi", "for", "if", "mkdir",
+    "printf", "read", "set", "sleep", "then", "true", "ulimit", "umask",
+];
+/// Commands that only show something, or make it shorter.
+const LOOKS: [&str; 14] = [
+    "awk", "cat", "cp", "cut", "grep", "head", "jq", "ls", "rg", "rm", "sed", "sort", "tail", "wc",
 ];
 
 /// Those among the commands of a shell script, each as it would be typed.
@@ -57,12 +60,19 @@ pub(super) fn deeds(script: &str) -> Vec<String> {
 /// What a script is for: its last commands that are not only there to help.
 pub(super) fn gist(script: &str) -> String {
     let all = commands(script);
-    let mains = all.iter().filter_map(|words| bare(words));
-    let mains = mains.filter(|(program, args)| !AROUND.contains(program) && args[..] != ["-"]);
-    let named: Vec<String> = mains
-        .map(|(program, args)| typed(program, &args, NAME_CHARS))
-        .collect();
-    named[named.len().saturating_sub(3)..].join(", ")
+    let does = all.iter().filter_map(|words| bare(words));
+    let does = does.filter(|(program, args)| !AROUND.contains(program) && args[..] != ["-"]);
+    let (looks, mains): (Vec<_>, Vec<_>) = does.partition(|(program, _)| LOOKS.contains(program));
+    // One that only looks is named by what it looks at first.
+    let named = if mains.is_empty() {
+        &looks[..looks.len().min(1)]
+    } else {
+        &mains[mains.len().saturating_sub(3)..]
+    };
+    let named = named
+        .iter()
+        .map(|(program, args)| typed(program, args, NAME_CHARS));
+    named.collect::<Vec<_>>().join(", ")
 }
 
 fn typed(program: &str, args: &[&str], max: usize) -> String {
@@ -247,7 +257,8 @@ mod tests {
                 "cd web; python3 - <<'E'\nprint(1)\nE\ntimeout 60 npm test -- menu > /tmp/a",
                 "npm test -- menu",
             ),
-            ("cat a.txt | head", ""),
+            ("cd x; cat a.txt | head", "cat a.txt"),
+            ("cd x", ""),
         ] {
             assert_eq!(gist(script), name, "{script}");
         }

@@ -28,6 +28,7 @@ const SAID_CHARS: usize = 800;
 const ANSWERS_KEPT: usize = 4;
 const DEEDS_KEPT: usize = 6;
 const JOBS_KEPT: usize = 16;
+const CALLS_KEPT: usize = 5;
 const QUESTION_CHARS: usize = 160;
 /// Chats whose folds are kept: the ones at work and those of the last days.
 const CHATS_KEPT: usize = 32;
@@ -89,6 +90,16 @@ pub struct OpenCall {
     pub deeds: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct Since {
+    pub calls: u32,
+    /// The newest of them, newest last.
+    pub newest: VecDeque<Said>,
+    /// What it ticked off on its own list. Only that is told of the list: the rest
+    /// of it says what the agent meant to do hours ago.
+    pub ticked: Option<Said>,
+}
+
 /// How a chat stands in its file, whoever may be running it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Standing {
@@ -113,6 +124,10 @@ pub struct Story {
     /// The calls that run on beside its steps, newest last, each under the id of its
     /// job. omp answers such a call at once, so its answer is no result.
     pub jobs: Vec<OpenCall>,
+    /// What it has done since it last said anything. An agent that has found what it
+    /// looked for goes on without a word, and its last words are then of a step that
+    /// is long over.
+    pub since: Since,
     /// The merges, releases and deploys that it ran without an error, newest last.
     pub deeds: VecDeque<Said>,
     pub standing: Standing,
@@ -315,6 +330,7 @@ impl Story {
             self.standing = Standing::Unanswered;
         }
         self.alive_at = written(entry).or(self.alive_at);
+        self.since = Since::default();
         self.entries.push(Vec::new());
         self.turns.push(StoryTurn {
             at: written(entry),
@@ -365,16 +381,20 @@ impl Story {
         };
         let count = u32::try_from(calls.len()).unwrap_or(u32::MAX);
         turn.tool_calls = turn.tool_calls.saturating_add(count);
+        let text = super::concat_text_blocks(content).unwrap_or_default();
+        let text = text.trim();
+        // What it says is about the calls that it says it with.
+        if text.is_empty() {
+            self.since.add(&calls, parts, at);
+        } else {
+            self.since = Since::default();
+        }
         // One that ends has nothing running, whatever became of the results.
         if self.standing == Standing::Working {
             self.open.extend(calls);
         } else {
             self.open.clear();
         }
-        let Some(text) = super::concat_text_blocks(content) else {
-            return;
-        };
-        let text = text.trim();
         if text.is_empty() {
             return;
         }
@@ -402,6 +422,40 @@ impl Story {
         turn.report = report
             .chain(stopped.then_some(before))
             .max_by_key(|report| report.text.len());
+    }
+}
+
+impl Since {
+    fn add(&mut self, calls: &[OpenCall], parts: Option<&Vec<Value>>, at: Option<i64>) {
+        let said = |text: String| Said {
+            at,
+            text,
+            ended: false,
+        };
+        for call in calls {
+            match call.tool.as_str() {
+                "wait" | "todo" => continue,
+                "bash" | "eval" => self.newest.push_back(said(call.what.clone())),
+                tool => self
+                    .newest
+                    .push_back(said(format!("{tool} {}", call.what).trim().to_owned())),
+            }
+            self.calls = self.calls.saturating_add(1);
+        }
+        let over = self.newest.len().saturating_sub(CALLS_KEPT);
+        self.newest.drain(..over);
+        let done = parts.into_iter().flatten().filter_map(|part| {
+            let list = part.get("arguments").filter(|_| part["name"] == "todo")?;
+            (list["op"] == "done").then_some(&list["task"])
+        });
+        let tasks = done.flat_map(|task| match task {
+            Value::Array(tasks) => tasks.iter().collect(),
+            task => vec![task],
+        });
+        let tasks: Vec<&str> = tasks.filter_map(Value::as_str).collect();
+        if !tasks.is_empty() {
+            self.ticked = Some(said(clip(&tasks.join("; "), SAID_CHARS)));
+        }
     }
 }
 
@@ -688,6 +742,40 @@ mod tests {
             let story = told("story-jobs", &[lines.as_slice(), &[last]].concat());
             assert_eq!((story.jobs.len(), story.deeds.len()), (0, deeds));
         }
+    }
+
+    #[test]
+    fn what_it_does_without_a_word_is_newer_than_its_last_words() {
+        let quiet = |minute: u32, name: &str, arguments: Value| {
+            serde_json::json!({"type":"message",
+                "timestamp":format!("2026-12-16T01:{minute:02}:00.000Z"),
+                "message":{"role":"assistant","stopReason":"toolUse","content":[
+                    {"type":"toolCall","id":format!("q{minute}"),"name":name,"arguments":arguments}]}})
+            .to_string()
+        };
+        let mut lines = vec![
+            user("a", "", "Compare them"),
+            step(1, "Running the comparison again.", &[("c1", "bash")]),
+            quiet(2, "wait", serde_json::json!({})),
+            quiet(
+                3,
+                "todo",
+                serde_json::json!({"op":"done","task":["Compare the two"]}),
+            ),
+            quiet(
+                4,
+                "bash",
+                serde_json::json!({"command":"cd x; sed -n 1,9p socket.ts"}),
+            ),
+            quiet(5, "read", serde_json::json!({"path":"notes.md"})),
+        ];
+        let since = told("story-since", &lines).since;
+        assert_eq!(since.calls, 2);
+        let newest: Vec<&str> = since.newest.iter().map(|call| call.text.as_str()).collect();
+        assert_eq!(newest, ["sed -n 1,9p socket.ts", "read notes.md"]);
+        assert_eq!(since.ticked.unwrap().text, "Compare the two");
+        lines.push(step(6, "It came from the socket.", &[("c2", "bash")]));
+        assert_eq!(told("story-since", &lines).since.calls, 0);
     }
 
     #[test]

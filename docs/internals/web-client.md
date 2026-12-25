@@ -1497,7 +1497,10 @@ agent said last. Now one request with a note answers it.
   waits for, and what a person answered on a form. A command that runs on in the
   background has done nothing until its job is over (`Story::settle`). Director used to say that a change was not live an hour after
   it was, as its agent had only gone on with the next thing. An agent's own to-do
-  list is left out: it is ticked late or never, and was told as how far the work is.
+  list is left out, except what it has just ticked off: the rest is out of date.
+- **Last words age.** An agent goes on for minutes without a word, so the note adds
+  how many calls it has made since, and the newest of them (`Since` in `story.rs`).
+  Director used to tell a step as under way that was long over.
 - **A cut leaves whole sentences**, and the note says what `[…]` means. The last
   words of one remark behind the first of another read as one thing that nobody said.
 - **How a long turn went** is in what the agent said on the way. The fold keeps the
