@@ -531,6 +531,7 @@ interface Message {
 
 const OWN_CHAT = "this conversation";
 const HISTORY_CHARS = 10_000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * The conversation as the next request sees it: what they said, what Director
@@ -551,9 +552,16 @@ export function lean(messages: Message[]): Message[] {
     const before = messages.slice(0, now).findLast((message) => message.role !== "custom");
     if (!before || ended(before)) break;
   }
+  // After a day without a word they are not going on with what they said then, and
+  // Director brought up what had been open a week before as if it still was.
+  // What its jobs reported in the last day of the silence may be what they answer.
+  const wrote = messages.flatMap(({ role, timestamp }) => (role === "user" && timestamp ? [timestamp] : []));
+  const again = wrote.findLast((at, n) => n > 0 && at - wrote[n - 1]! > DAY_MS);
+  const earlier = messages.slice(0, Math.max(0, now));
+  const lately = again ? earlier.filter(({ timestamp }) => !timestamp || timestamp > again - DAY_MS) : earlier;
   const did = new Set<string>();
   const kept: Message[] = [];
-  for (const message of messages.slice(0, Math.max(0, now))) {
+  for (const message of lately) {
     if (message.role === "assistant") {
       const acts = calls(message).filter((call) => DEEDS.has(call.name));
       if (acts.length === 0 && !ended(message)) continue;
@@ -581,11 +589,11 @@ export function lean(messages: Message[]): Message[] {
   const total = kept.reduce((sum, message) => sum + size(message), 0);
   const step = HISTORY_CHARS / 2;
   let over = Math.ceil(Math.max(0, total - HISTORY_CHARS) / step) * step;
-  if (over > 0) {
-    let from = 0;
-    while (from < kept.length && (over > 0 || kept[from]!.role !== "user")) over -= size(kept[from++]!);
+  let cut = 0;
+  while (cut < kept.length && (over > 0 || (cut > 0 && kept[cut]!.role !== "user"))) over -= size(kept[cut++]!);
+  if (cut > 0 || lately.length < earlier.length) {
     const content = `This conversation began earlier. pulse_read_chat with "${OWN_CHAT}" has the rest.`;
-    kept.splice(0, from, { role: "custom", customType: NOTE, content, display: false, timestamp: 0 });
+    kept.splice(0, cut, { role: "custom", customType: NOTE, content, display: false, timestamp: 0 });
   }
   return [...kept, ...messages.slice(Math.max(0, now))];
 }
@@ -610,18 +618,26 @@ What you know without looking:
 
 How their chats are going, what has changed, what needs them:
 - Answer from the note at once. It holds what a chat would show you: what it set out to do, what it is at and what it stopped with. So do not open one to confirm it, to see more of one at work, or to look for what came of an old offer. Open one only if the answer turns on something that the note leaves out: the middle of a cut report, an older exchange, a claim they doubt.
-- A chat needs them when it cannot get to the end of what they asked for without them: an open question or approval, a decision it stopped for, or a turn that was cut off, failed or was left.
-- A question that it stopped with stays open until they answer it, so never say that everything has been answered while one is. Say what hangs on it: if what they asked for is done without it, it is optional.
-- Of a chat under "Nothing new" tell only a decision about its work that they still owe it. An offer to do more, or a "what would you like to change?", is not one, and another chat may have done it since: leave it out, unless they ask about that chat.
-- One at work can need them as well: its report asked for a yes, and it does other things meanwhile. If they have answered since, it needs nothing.
+- Sort every chat in the note, also the ones that have rested for days:
+  1. It waits for them: it has stopped short of what they asked for, and goes on once they answer or do something. An open question or approval, a choice, a yes to begin what it has only planned, a test or a step with their own hands, now or once they are home, a turn that was cut off, failed or was left.
+  2. Optional: what they asked for is done. What is left is an extra, a check for some day, or a list of things that they do for themselves.
+  3. At work.
+  4. Finished: it asks nothing, or only an open "anything else?", "what would you like to change?". One that they stopped themselves is finished.
+- Name every chat that waits for them, with the whole of what it asks: what to do, and what to tell it after. Never open with "nothing needs you" while there is one. If they ask about messages and what is due is a step, say that no message is due yet and which chats wait for what. Those that have waited for a day or more go together in one last line. Never call an optional one waiting: leave it out, or say that it can wait.
+- The quotes are enough to sort a chat that has rested: do not open it for that.
+- What it asked stays open until they answer it or do it. A short exchange about something else after it does not close it.
+- What it asked for may have been settled in another chat since. "Since it asked" quotes what the others wrote and did about it, and what the user answered them: if they told another chat to do it, it is no longer open, so do not tell them to answer. If you cannot tell, find out with one pulse_search_chats, or say that it may be done.
+- One at work can wait for them as well: its report asked for a yes, and it does other things meanwhile. If they have answered since, it needs nothing.
 - One at work is on track unless something says otherwise. Waiting for its own build or tests is work. Say so if it may be stuck or its last try failed, with the times. A slept computer explains a silence. The time that the app shows beside a chat at work is how long its turn has run, not how long it has been silent.
-- Say first which chats need them, each with the decision it needs and what you would answer. Then one line for each other chat that is at work or has news. Leave out chats with nothing new, or name them together in a few words. Call a chat by what it is about. Keep apart what is live, what is only built, and what the agent only says. A merge or deploy that it ran without an error has happened, said or not. The last words of one at work are of the moment it said them: what it has done since, and what it waits for, show how far it is now. Do not call something not live, not sent or not finished only because the note does not mention it.
-- 150 words at most, unless more than three chats need them.
-- If a chat needs more of an answer than a word, call pulse_draft_message for it first and answer after that: your last message is the one they read, so it has the whole answer. Whenever you use a tool before you answer, begin with one line that names the chats that need them, for them to have while you work. Do not draft for one that needs nothing, nor again what is still on their screen unsent.
+- Say first which chats wait for them, each with what you would answer. Then one line for each other chat that is at work or has news. Leave out finished ones with nothing new, or name them together in a few words. Call a chat by what it is about.
+- Say only what is so now. Keep apart what is live, what is only built, and what the agent only says or suspects. A merge or deploy that it ran without an error has happened, said or not. The last words of one at work are of the moment it said them: what it has done since, and what it waits for, show how far it is now. What an earlier report was still waiting for may be over: leave it out. Do not call something not live, not sent or not finished only because the note does not mention it, and ask nothing of them that no chat asks for now.
+- What you said here before is of its time: begin with the note, not with what was open then. A chat that the note does not name has been quiet for days, so do not bring it up.
+- 150 words at most, unless more than three chats wait for them.
+- If a chat needs more of an answer than a word, call pulse_draft_message for it first and answer after that: your last message is the one they read, so it has the whole answer. Whenever you use a tool before you answer, begin with one line that names the chats that wait for them, for them to have while you work. Do not draft for one that needs nothing, nor again what is still on their screen unsent.
 
 Your tools, all called directly:
 - pulse_read_chat: how the work in a chat went, all they asked in it and how each turn ended, the newest whole. view "steps" gives the raw recent steps. Read several with several calls at once.
-- pulse_list_chats and pulse_search_chats: chats that the note does not name, and what was said in any of them, also by the user in similar situations before.
+- pulse_list_chats: chats that the note does not name. pulse_search_chats: who wrote of something, in any chat, and what the user answered, also in similar situations before.
 - pulse_check_changes: branch, changed files and subagents. read opens any file, folder, picture or web page, grep searches files: to check claims against the real code, plans and logs.
 - pulse_draft_message: show the user a message for a chat, ready to send with one tap. Nothing is sent.
 - pulse_send_message, pulse_run_command, pulse_start_chat, pulse_stop_chat, pulse_answer_question, pulse_open_on_computer: act on a chat, once they have said to.
@@ -912,87 +928,45 @@ export default function ompPulseDirector(pi: ExtensionAPI): void {
     name: "pulse_search_chats",
     label: "Search chats",
     description:
-      "Search across ALL chats by title, project, model, or full message transcript text to locate a conversation, error, file, or decision.",
+      "Where the chats speak of something: who wrote it and when, in which chat, and what the user answered there. Finds what holds all of the words, in any order. Use two to four telling words, such as names of features.",
     parameters: T.Object({
-      query: T.String({ description: "Search term or phrase" }),
-      project: T.Optional(T.String({ description: "Optional project directory to scope search" })),
-      limit: T.Optional(T.Number({ description: "Maximum matching hits (default 15, max 30)" })),
+      query: T.String({ description: "Two to four telling words" }),
+      project: T.Optional(T.String({ description: "Only in this project: its name as the note gives it" })),
     }) as never,
     async execute(_id, rawParams, signal) {
-      const params = (rawParams ?? {}) as { query: string; project?: string; limit?: number };
-      const query = (params.query || "").trim();
-      if (!query) {
-        return {
-          content: [{ type: "text", text: "Provide a non-empty search query." }],
-          details: { action: "search_chats", query: "", count: 0 },
-          isError: true,
-        };
-      }
-      const limit = Math.min(Math.max(Number(params.limit) || 15, 1), 30);
-      const searchQs = new URLSearchParams({ q: query, limit: String(limit) });
-      if (params.project) searchQs.set("project", params.project);
-
-      const [searchRes, listRes] = await Promise.all([
-        pulseFetch(`/api/search?${searchQs.toString()}`, { signal }).catch(() => ({ hits: [] })),
+      const { query: asked = "", project } = (rawParams ?? {}) as { query?: string; project?: string };
+      const query = asked.trim();
+      if (!query) throw new Error("Say what to search for.");
+      const where = new URLSearchParams({ q: query });
+      if (project) where.set("project", project);
+      const words = query.toLowerCase().split(/\s+/);
+      const [recent, old, listed] = await Promise.all([
+        pulseFetch(`/api/director/find?${where}`, { signal }),
+        pulseFetch(`/api/search?${where}&words=1&each=2&limit=30`, { signal }).catch(() => ({ hits: [] })),
         sessionListing("/api/sessions?limit=50", signal).catch(() => ({ sessions: [] })),
       ]);
-
-      // /api/search returns { hits: [{ path, title, line, role, offset }] }.
-      const hits = Array.isArray(searchRes.hits) ? (searchRes.hits as Record<string, unknown>[]) : [];
-      const rows = Array.isArray(listRes.sessions) ? (listRes.sessions as SessionSummary[]) : [];
-      const lower = query.toLowerCase();
-
-      const byPath = new Map<string, { title: string; path: string; meta: string; snippets: string[] }>();
-
-      for (const r of rows) {
-        if (params.project && r.cwd !== params.project) continue;
-        const sn = snippetText(r.snippet);
-        const hay = [chatTitle(r), r.cwd || "", modelLabel(r), sn].join(" ").toLowerCase();
-        if (!hay.includes(lower)) continue;
-        byPath.set(r.path, {
-          title: chatTitle(r),
-          path: r.path,
-          meta: [projectBase(r.cwd), modelLabel(r), r.running ? "running" : "idle"].filter(Boolean).join(" · "),
-          snippets: sn ? [`last: ${truncate(sn, 180)}`] : [],
-        });
+      const found = typeof recent.text === "string" ? recent.text : "";
+      // The first search knows the recent chats whole, the second the ends of the older ones.
+      const older = new Map<string, string[]>();
+      for (const hit of Array.isArray(old.hits) ? (old.hits as Record<string, unknown>[]) : []) {
+        const path = String(hit.path || "");
+        if (!path || isSelfSession(path) || found.includes(` · id ${shortId(path)}`)) continue;
+        const head = `- ${String(hit.title || "Untitled chat")} · id ${shortId(path)}`;
+        const at = typeof hit.at === "string" ? Date.parse(hit.at) : NaN;
+        const place = `  ${at ? `${onTheirClock(at)}, ` : ""}${hit.role === "user" ? "they wrote" : "it said"}: «${oneLine(String(hit.line ?? ""), 240)}»`;
+        older.set(path, [...(older.get(path) ?? [head]), place]);
       }
-
-      for (const h of hits) {
-        const path = String(h.path || "");
-        if (!path) continue;
-        const line = truncate(String(h.line || "").replace(/\s+/g, " "), 200);
-        const role = String(h.role || "");
-        const existing = byPath.get(path);
-        if (existing) {
-          if (line && existing.snippets.length < 3) {
-            existing.snippets.push(`${role ? `${role}: ` : ""}${line}`);
-          }
-        } else {
-          byPath.set(path, {
-            title: String(h.title || path.split(/[\\/]/).pop() || "Chat"),
-            path,
-            meta: "",
-            snippets: line ? [`${role ? `${role}: ` : ""}${line}`] : [],
-          });
-        }
-      }
-
-      const combined = [...byPath.values()].slice(0, limit);
-      if (combined.length === 0) {
-        return {
-          content: [{ type: "text", text: `No chats matched "${query}".` }],
-          details: { action: "search_chats", query, count: 0 },
-        };
-      }
-
-      const formatted = combined.map((item) => {
-        const head = `- ${item.title}${item.meta ? ` (${item.meta})` : ""} · id ${shortId(item.path)}`;
-        const snips = item.snippets.map((s) => `  match: ${s}`).join("\n");
-        return snips ? `${head}\n${snips}` : head;
-      });
+      const called = (Array.isArray(listed.sessions) ? (listed.sessions as SessionSummary[]) : [])
+        .filter((row) => words.every((word) => chatTitle(row).toLowerCase().includes(word)))
+        .map((row) => `- ${chatTitle(row)} (${projectBase(row.cwd)}) · id ${shortId(row.path)}`);
+      const parts = [
+        called.length ? `Called that:\n${called.join("\n")}` : "",
+        found,
+        older.size ? `In older chats:\n${[...older.values()].slice(0, 8).flat().join("\n")}` : "",
+      ].filter(Boolean);
       return {
-        content: [{ type: "text", text: `Search matches for "${query}" (${combined.length}):\n${formatted.join("\n")}` }],
-        details: { action: "search_chats", query, count: combined.length },
+        content: [{ type: "text", text: parts.join("\n\n") || `Nobody has written "${query}" in any chat.` }],
+        details: { action: "search_chats", query, count: parts.length },
       };
     },
   });

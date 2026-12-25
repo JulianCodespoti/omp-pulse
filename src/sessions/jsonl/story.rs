@@ -25,6 +25,8 @@ const OLD_REPLY_CHARS: usize = 400;
 /// is kept whole, and of the older one the longest.
 const SAID_KEPT: usize = 128;
 const SAID_CHARS: usize = 800;
+/// A turn can stop many times, and its story keeps only the last and the longest.
+const STOP_CHARS: usize = 4_000;
 const ANSWERS_KEPT: usize = 4;
 const DEEDS_KEPT: usize = 6;
 const JOBS_KEPT: usize = 16;
@@ -404,10 +406,11 @@ impl Story {
             let least = old.enumerate().min_by_key(|(_, said)| said.text.len());
             self.said.remove(least.map_or(0, |(at, _)| at));
         }
+        let ended = self.standing != Standing::Working;
         self.said.push_back(Said {
             at,
-            text: clip(text, SAID_CHARS),
-            ended: self.standing != Standing::Working,
+            text: clip(text, if ended { STOP_CHARS } else { SAID_CHARS }),
+            ended,
         });
         turn.pictures = turn.pictures.saturating_add(pictures(text));
         if turn.first.is_none() {

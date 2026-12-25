@@ -1495,14 +1495,23 @@ agent said last. Now one request with a note answers it.
 - **What an agent does not say is told as well.** The merges, releases and deploys
   that it ran without an error (`src/sessions/jsonl/deeds.rs`), the jobs that it
   waits for, and what a person answered on a form. A command that runs on in the
-  background has done nothing until its job is over (`Story::settle`). Director used to say that a change was not live an hour after
-  it was, as its agent had only gone on with the next thing. An agent's own to-do
+  background has done nothing until its job is over (`Story::settle`). Director used
+  to say that a change was not live an hour after it was, as its agent had only gone
+  on with the next thing. An agent's own to-do
   list is left out, except what it has just ticked off: the rest is out of date.
 - **Last words age.** An agent goes on for minutes without a word, so the note adds
   how many calls it has made since, and the newest of them (`Since` in `story.rs`).
   Director used to tell a step as under way that was long over.
-- **A cut leaves whole sentences**, and the note says what `[…]` means. The last
-  words of one remark behind the first of another read as one thing that nobody said.
+- **A question can be settled in another chat.** One that stopped with "say merge
+  it" goes on asking after the person has had another chat do it. The note adds what
+  others on the project have written about it since, what was answered there, and
+  what they merged or deployed (`Elsewhere` in `src/server/director_talk.rs`). It
+  matches by rare words, and weighs the name of the chat double.
+- **A question outlives small talk.** "Her name is Kim, by the way" gets a short
+  answer, and what the chat had asked before that still stands. The note tells both.
+- **A cut leaves whole sentences**, and keeps the ones that ask something of the
+  person. The note says what `[…]` means. The last words of one remark behind the
+  first of another read as one thing that nobody said.
 - **How a long turn went** is in what the agent said on the way. The fold keeps the
   newest remarks, and of the older ones the longest, where the results are;
   `pulse_read_chat` shows them (`way=true`). Without them Director searched raw steps
@@ -1511,8 +1520,13 @@ agent said last. Now one request with a note answers it.
   (`activity::asleep`). An agent that slept with it has not hung.
 - **What Director looked at is not kept for its next question** (`lean` in the
   extension, on omp's `context` event). A request holds the turn under way, and of
-  earlier ones what was said and what Director did, up to 10,000 characters. The
-  file keeps everything, and Director can read it like any other chat.
+  earlier ones what was said and what Director did, up to 10,000 characters. After
+  a day without a word it starts afresh, or Director brings up what was open a week
+  before. The file keeps everything, and Director can read it like any other chat.
+- **Its search finds words, not a phrase** (`GET /api/director/find`): the recent
+  chats whole, with who wrote it, when, and what was answered. `/api/search` adds the
+  ends of older ones. It used to look for the exact phrase in a project's exact
+  directory, and "no chats matched" was told as "nobody has done that".
 
 ### What Director learns
 

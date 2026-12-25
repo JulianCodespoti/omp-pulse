@@ -130,6 +130,18 @@ test('a long conversation loses its oldest part in steps, so that a cache holds 
   assert.ok(new Set(starts).size <= 6, `cut at ${[...new Set(starts)]}`);
 });
 
+test('after a day without a word, what was open before is not brought up again', () => {
+  const hour = 60 * 60 * 1000;
+  const at = (hours, message) => ({ ...message, timestamp: 1_800_000_000_000 + hours * hour });
+  const report = (hours) => at(hours, { role: 'custom', customType: 'pulse-job-report', content: `Report ${hours}` });
+  const week = [at(0, asked('How is FOCUS?')), at(0, said('It waits for a yes.')), report(100), report(160)];
+  const kept = lean([...week, at(170, asked('How are they?')), at(170, said('Fine.')), at(171, asked('And now?'))]);
+  assert.match(kept[0].content, /began earlier/);
+  assert.deepEqual(kept.slice(1), [week[3], at(170, asked('How are they?')), at(170, said('Fine.')), at(171, asked('And now?'))]);
+  const day = [at(0, asked('How is FOCUS?')), at(0, said('It waits for a yes.')), at(20, asked('And now?'))];
+  assert.deepEqual(lean(day), day);
+});
+
 test('parallel Director tools share only identical pending listings', async t => {
   const { state, tools, calls } = fixture(t);
   state.answers['/api/director/story'] = { total: 0, until: 0, turns: [] };

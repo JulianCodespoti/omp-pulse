@@ -10,6 +10,7 @@ pub mod director_brief;
 pub mod director_drafts;
 pub mod director_jobs;
 pub mod director_memory;
+pub mod director_talk;
 pub mod git_changes;
 pub mod http;
 pub mod push;

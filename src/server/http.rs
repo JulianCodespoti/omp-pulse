@@ -777,6 +777,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/director/reset", post(director::reset_session))
         .route("/director/fleet", get(director::fleet))
         .route("/director/brief", get(director::board))
+        .route("/director/find", get(director::find))
         .route("/director/story", get(director::story))
         .route(
             "/director/memory",

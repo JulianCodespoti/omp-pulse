@@ -11,6 +11,7 @@
 //! It is written anew for each message to Director, and for each run of a job.
 
 use super::director_jobs::local;
+use super::director_talk::Elsewhere;
 use crate::sessions::jsonl::{self, Said, Standing, Story, StoryTurn};
 use regex::Regex;
 use std::borrow::Cow;
@@ -126,7 +127,7 @@ impl Moment {
     }
 
     /// "19:13, 29 min ago". Both: the clock compares with what was said before.
-    fn when(&self, at: u64) -> String {
+    pub fn when(&self, at: u64) -> String {
         let clock = local(at).strftime("%H:%M").to_string();
         match self.now.saturating_sub(at) {
             ago if ago < MINUTE => format!("{clock}, just now"),
@@ -150,7 +151,7 @@ pub enum Depth {
     State,
 }
 
-fn time(at: Option<i64>) -> Option<u64> {
+pub fn time(at: Option<i64>) -> Option<u64> {
     at.and_then(|at| u64::try_from(at).ok())
 }
 
@@ -204,6 +205,7 @@ pub fn board<'a>(
         .filter(|chat| !near.iter().any(|told| told.path == chat.path));
     let (named, older): (Vec<&Chat>, Vec<&Chat>) =
         rest.partition(|chat| now.saturating_sub(chat.active_at) < NAMED_MS);
+    let quiet = named.len();
     let known = near.iter().position(|chat| !chat.live() && !new(chat));
     let known = known.or((!named.is_empty()).then_some(near.len()));
     // Every quiet chat ends with an offer, and most have been overtaken elsewhere.
@@ -212,6 +214,9 @@ pub fn board<'a>(
          been done in another chat since"
             .to_owned()
     };
+    let named = &named[..named.len().min(NAMED)];
+    let shown: Vec<&Chat> = near.iter().chain(named).copied().collect();
+    let elsewhere = Elsewhere::new(&shown, &mut story);
     for (at, chat) in near.iter().enumerate() {
         if known == Some(at) {
             said.push(nothing_new());
@@ -226,6 +231,7 @@ pub fn board<'a>(
             let told = tell(chat, story, moment, depth);
             size += told.len();
             said.push(told);
+            said.extend(elsewhere.settled(chat, story, moment));
         });
     }
     if known == Some(near.len()) {
@@ -234,24 +240,61 @@ pub fn board<'a>(
     if !named.is_empty() {
         said.push("## Quiet for longer".to_owned());
     }
-    for chat in named.iter().take(NAMED) {
+    for chat in named {
         story(&chat.path, &mut |story| {
             let last = story.turns.last().map_or("", last_word);
+            let last = ending(last, 300);
             said.push(format!(
-                "- {} ({}) · id {} · {}: «{}»",
+                "- {} ({}) · id {} · {}{}: «{}»",
                 chat.title,
                 chat.project,
                 chat.id(),
                 moment.when(chat.active_at),
-                tail(last, 130)
+                match story.standing {
+                    Standing::Ended if last.contains('?') => ", with a question",
+                    Standing::Ended => "",
+                    // What they stopped themselves is not left undone.
+                    Standing::Aborted => ", when they stopped it",
+                    _ => ", in mid-turn",
+                },
+                last
             ));
+            said.extend(elsewhere.settled(chat, story, moment));
         });
     }
-    let more = older.len() + named.len().saturating_sub(NAMED);
+    let more = older.len() + quiet - named.len();
     if more > 0 {
         said.push(format!("{more} or more older chats: pulse_list_chats."));
     }
     said.join("\n")
+}
+
+/// What a chat had said before a short exchange such as "her name is Kim, by the
+/// way": what it asked for then still stands, and its last words say nothing of it.
+fn before(story: &Story, moment: &Moment, max: usize) -> Option<String> {
+    let (_, earlier) = story.turns.split_last()?;
+    let mut lately = earlier
+        .iter()
+        .rev()
+        .filter(|turn| !last_word(turn).is_empty());
+    let last = lately.clone().next()?;
+    let mut lately = lately.by_ref().take(4);
+    let turn = lately.find(|turn| !small(turn)).unwrap_or(last);
+    let when = time(turn.reply_at).map(|at| format!(" ({})", moment.when(at)));
+    let stands = match story.standing == Standing::Ended && story.turns.last().is_some_and(small) {
+        true => ", which stands unless that settled it",
+        false => "",
+    };
+    Some(format!(
+        "Before their last message it had said{}{stands}: «{}»",
+        when.unwrap_or_default(),
+        ending(last_word(turn), max)
+    ))
+}
+
+/// A turn that was a word or two about something, and not work.
+fn small(turn: &StoryTurn) -> bool {
+    turn.tool_calls <= 3 && last_word(turn).chars().count() < 1_000
 }
 
 /// One that a program started and nobody has talked to: its name is only the
@@ -283,8 +326,9 @@ pub fn tell(chat: &Chat, story: &Story, moment: &Moment, depth: Depth) -> String
         said.push(format!("It ran, without an error: {}", done.join(", ")));
     }
     if depth == Depth::Short {
+        said.extend(before(story, moment, 300).filter(|_| small(turn)));
         said.push(format!("They wrote: «{}»", clip(&turn.request, 140)));
-        said.push(format!("It ended with: «{}»", tail(last_word(turn), 300)));
+        said.push(format!("It ended with: «{}»", ending(last_word(turn), 360)));
         return said.join("\n");
     }
     if matches!(depth, Depth::State | Depth::Way) {
@@ -297,16 +341,8 @@ pub fn tell(chat: &Chat, story: &Story, moment: &Moment, depth: Depth) -> String
         said.push(format!("Began with: «{}»", clip(&first.request, 220)));
     }
     // "Yes to both" means nothing without what it answers.
-    if let [.., before, _] = story.turns.as_slice()
-        && turn.request.chars().count() < 280
-        && !last_word(before).is_empty()
-    {
-        let when = time(before.reply_at).map(|at| format!(" ({})", moment.when(at)));
-        said.push(format!(
-            "Before their last message it had said{}: «{}»",
-            when.unwrap_or_default(),
-            tail(last_word(before), 420)
-        ));
+    if turn.request.chars().count() < 280 {
+        said.extend(before(story, moment, 420));
     }
     let wrote = time(turn.at).map_or_else(String::new, |at| format!(" ({})", moment.when(at)));
     said.push(format!("They wrote{wrote}: «{}»", clip(&turn.request, 600)));
@@ -328,7 +364,7 @@ pub fn tell(chat: &Chat, story: &Story, moment: &Moment, depth: Depth) -> String
         said.push(format!(
             "It stopped{} with this report: «{}»",
             clock(report.at),
-            clip(&report.text, room(report.at))
+            quote(&report.text, room(report.at))
         ));
         said.push(if ended {
             "After that something woke it again:".to_owned()
@@ -373,7 +409,7 @@ pub fn tell(chat: &Chat, story: &Story, moment: &Moment, depth: Depth) -> String
         } else {
             room(turn.reply_at)
         };
-        said.push(format!("It ended with: «{}»", clip(&turn.reply, max)));
+        said.push(format!("It ended with: «{}»", quote(&turn.reply, max)));
     }
     said.join("\n")
 }
@@ -450,7 +486,7 @@ fn clock(at: Option<i64>) -> String {
 }
 
 /// What it stopped with, and not the reminder after that.
-fn last_word(turn: &StoryTurn) -> &str {
+pub fn last_word(turn: &StoryTurn) -> &str {
     let report = turn.report.as_ref().map_or("", |report| &report.text);
     if report.len() > turn.reply.len() {
         report
@@ -617,6 +653,54 @@ pub fn clip(text: &str, max: usize) -> String {
     let whole = breaks(&start).filter(|at| *at > start.len() / 3).last();
     let start = &start[..whole.or_else(|| start.rfind(' ')).unwrap_or(start.len())];
     format!("{start} […] {}", from_a_break(&end))
+}
+
+/// The same, with the sentences that ask something of the person, which would go
+/// with the middle: "what I need from you" is often followed by a last remark.
+fn quote(text: &str, max: usize) -> String {
+    keeping_requests(text, max, clip)
+}
+
+/// The end of a text, and what it asks before that.
+fn ending(text: &str, max: usize) -> String {
+    keeping_requests(text, max, tail)
+}
+
+fn keeping_requests(text: &str, max: usize, cut: fn(&str, usize) -> String) -> String {
+    static ASKS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?i)\?\W*$|\b(need from you|for you:|tell me|let me know|say ["“]|your (yes|call|decision|choice|go-ahead)|once you|you need to)"#,
+        )
+        .expect("a fixed pattern")
+    });
+    let short = cut(text, max);
+    if !short.contains("[…]") {
+        return short;
+    }
+    let mut room = max / 3;
+    let mut asked = Vec::new();
+    for line in text.lines().rev() {
+        let line = on_one_line(line);
+        let ends: Vec<usize> = breaks(&line).chain([line.len()]).collect();
+        let starts = std::iter::once(0).chain(ends.iter().copied());
+        let sentences: Vec<&str> = starts
+            .zip(&ends)
+            .map(|(from, to)| line[from..*to].trim())
+            .collect();
+        for sentence in sentences.into_iter().rev() {
+            let long = sentence.chars().count();
+            if long <= room && ASKS.is_match(sentence) && !short.contains(sentence) {
+                room -= long;
+                asked.push(sentence.to_owned());
+            }
+        }
+    }
+    if asked.is_empty() {
+        return short;
+    }
+    asked.reverse();
+    let short = cut(text, max - (max / 3 - room));
+    short.replacen("[…]", &format!("[…] {} […]", asked.join(" […] ")), 1)
 }
 
 /// Where a sentence of a one-line text is over.
@@ -927,6 +1011,31 @@ mod tests {
     }
 
     #[test]
+    fn a_word_about_something_else_does_not_close_what_was_asked() {
+        let turn = |asked, calls, reply: &str| StoryTurn {
+            at: at(asked),
+            request: "By the way".into(),
+            reply: reply.into(),
+            reply_at: at(asked - 1),
+            tool_calls: calls,
+            ..StoryTurn::default()
+        };
+        let mut story = story(Standing::Ended, 90, 80, "Try the test pieces and tell me.");
+        story.turns[0].tool_calls = 40;
+        story.turns.push(turn(70, 1, "Her name is Kim, noted."));
+        story.turns.push(turn(60, 0, "Yes, on Friday."));
+        for depth in [Depth::Whole, Depth::Short] {
+            let told = tell(&chat("a", 59), &story, &moment(30), depth);
+            assert!(told.contains("said") && told.contains("«Try the test pieces and tell me.»"));
+            assert!(told.ends_with("It ended with: «Yes, on Friday.»"), "{told}");
+        }
+        // After real work what it had asked for is behind it.
+        story.turns.push(turn(50, 30, "Printed."));
+        let told = tell(&chat("a", 49), &story, &moment(30), Depth::Short);
+        assert!(!told.contains("test pieces"));
+    }
+
+    #[test]
     fn a_cut_leaves_whole_sentences() {
         let text = "The version without a model got all six right, which is a surprise to me. \
             The local model chose the same thing every time, whatever I gave it to read. \
@@ -941,6 +1050,32 @@ mod tests {
             "One. Two is longer. […] a while and then some more. Four. Five."
         );
         assert_eq!(tail(text, 20), "[…] Four. Five.");
+    }
+
+    #[test]
+    fn a_cut_keeps_what_is_asked_of_them() {
+        let text = format!(
+            "It is ready.\n{0}\n**What I need from you:** plug it in and tell me. I'll read it then.\n\
+             Is blue all right?\n{0}\nIf it fails, the old one still works.",
+            "All of the tests pass. ".repeat(20)
+        );
+        let kept =
+            "[…] **What I need from you:** plug it in and tell me. […] Is blue all right? […]";
+        let short = ending(&text, 300);
+        assert!(
+            short.starts_with(kept) && short.ends_with("still works."),
+            "{short}"
+        );
+        assert!(short.chars().count() < 340, "{short}");
+        let short = quote(&text, 300);
+        assert!(
+            short.starts_with("It is ready.") && short.contains(kept),
+            "{short}"
+        );
+        assert_eq!(ending("Shall I?", 300), "Shall I?");
+        // It is in the end already.
+        let text = format!("{} Shall I?", "word ".repeat(200));
+        assert_eq!(ending(&text, 100).matches("Shall I?").count(), 1);
     }
 
     #[test]

@@ -14,6 +14,7 @@ use crate::authority::{
     session_state::{Connection, Turn},
 };
 use crate::server::director_brief::{self as brief, Chat, Depth, Moment};
+use crate::server::director_talk as talk;
 use crate::sessions::{index, jsonl};
 use crate::telemetry::now_ms;
 use axum::{
@@ -180,6 +181,40 @@ pub(super) async fn board(
             "the chats could not be read",
         ),
     }
+}
+
+#[derive(Deserialize)]
+pub(super) struct FindQuery {
+    q: String,
+    /// The name of a project, or a directory.
+    project: Option<String>,
+}
+
+/// `GET /api/director/find`: where the recent chats speak of something, and what
+/// was answered there (`director_talk.rs`). `/api/search` reaches further back, and
+/// sees only the end of a long chat.
+pub(super) async fn find(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<FindQuery>,
+) -> Response {
+    let Some(chats) = chats_now(&state).await else {
+        return err_status(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the chats could not be read",
+        );
+    };
+    let text = off_runtime(move || {
+        let project = query.project.as_deref().map(project_basename);
+        let project = project.as_deref().filter(|project| !project.is_empty());
+        let moment = Moment {
+            now: now_ms(),
+            ..Moment::default()
+        };
+        talk::find(&chats, &query.q, project, &moment, |path, read| {
+            jsonl::with_story(Path::new(path), read);
+        })
+    });
+    ok(json!({ "ok": true, "text": text.await }))
 }
 
 async fn write_board(state: &Arc<AppState>, only: Option<(String, Depth)>) -> Option<String> {

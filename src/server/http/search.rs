@@ -8,6 +8,7 @@
 //! an offset: both come from the original JSONL.
 
 use super::*;
+use crate::server::director_talk::same_project;
 use crate::sessions::jsonl;
 use crate::sessions::sqlite_read::{Database, Field};
 use crate::types::SessionInfo;
@@ -51,12 +52,64 @@ const SEARCH_TAIL_BYTES: u64 = 512 * 1024;
 /// 198 chars and an untouched short message stays verbatim.
 const SEARCH_LINE_MAX: usize = 200;
 
+/// What a message must hold to be found: the query as it was typed, or each of
+/// its words, wherever they stand.
+struct Needle(Vec<Regex>);
+
+impl Needle {
+    fn new(query: &str, by_word: bool) -> Result<Self, regex::Error> {
+        let mut parts = vec![query];
+        if by_word {
+            let words = query.split_whitespace();
+            let words = words.map(|word| word.trim_matches(['"', '\'', ',', '.', ':', '?', '!']));
+            let words: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
+            // "it" and "to" are in every message, and tell nothing.
+            let telling = words.iter().filter(|word| word.chars().count() > 2);
+            let telling: Vec<&str> = telling.copied().collect();
+            parts = match (telling.is_empty(), words.is_empty()) {
+                (false, _) => telling,
+                (true, false) => words,
+                (true, true) => parts,
+            };
+            // The longest is the rarest: most messages fail on it at once.
+            parts.sort_by_key(|word| std::cmp::Reverse(word.len()));
+        }
+        let parts = parts.into_iter().map(|part| {
+            RegexBuilder::new(&regex::escape(part))
+                .case_insensitive(true)
+                .build()
+        });
+        parts.collect::<Result<_, _>>().map(Self)
+    }
+
+    /// Where the rarest part stands, if all of them are there.
+    fn find<'t>(&self, text: &'t str) -> Option<regex::Match<'t>> {
+        let (rarest, others) = self.0.split_first()?;
+        let found = rarest.find(text)?;
+        others
+            .iter()
+            .all(|part| part.is_match(text))
+            .then_some(found)
+    }
+}
+
+/// How much of what is found is told.
+#[derive(Clone, Copy)]
+struct Room {
+    limit: usize,
+    /// Of one chat: otherwise the newest says it thirty times, and the one that
+    /// decided it is never reached.
+    each: usize,
+}
+
 /// Full-text search across session JSONL files: case-insensitive substring
 /// match on user/assistant message text only (tool entries and non-text
 /// content blocks are skipped as noise), newest sessions and newest lines
-/// first, stopping as soon as `limit` hits are found. A hit is
-/// `{path, title, line, role, offset}` with `line` ≤ 200 chars and `offset`
-/// the byte offset of the matching message's line in the file. The reply
+/// first, stopping as soon as `limit` hits are found. `words=1` finds messages
+/// with every word of the query instead of the phrase, and `each` caps the hits
+/// of one session. A hit is `{path, title, line, role, at, offset}` with `line`
+/// ≤ 200 chars and `offset` the byte offset of the matching message's line in the
+/// file. `project` is a directory, or the name of one with its worktrees. The reply
 /// also carries `scannedFiles` and `truncated` ([`search_truncated`]).
 pub(super) async fn search(
     State(state): State<Arc<AppState>>,
@@ -69,10 +122,8 @@ pub(super) async fn search(
     else {
         return err_status(StatusCode::BAD_REQUEST, "q required");
     };
-    let Ok(needle) = RegexBuilder::new(&regex::escape(needle))
-        .case_insensitive(true)
-        .build()
-    else {
+    let by_word = q.get("words").is_some_and(|value| value == "1");
+    let Ok(needle) = Needle::new(needle, by_word) else {
         return err_status(StatusCode::BAD_REQUEST, "search query too long");
     };
     let limit = q
@@ -80,6 +131,8 @@ pub(super) async fn search(
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(SEARCH_DEFAULT_LIMIT)
         .clamp(1, SEARCH_MAX_LIMIT);
+    let each = q.get("each").and_then(|each| each.parse().ok());
+    let each = each.unwrap_or(limit).clamp(1, limit);
 
     // The scan reads up to SEARCH_MAX_FILES transcript tails (~1 s worst case
     // measured on the desktop, slower under proot). On a runtime worker — the
@@ -95,7 +148,7 @@ pub(super) async fn search(
             archive_db.as_deref(),
             project.as_deref(),
             &needle,
-            limit,
+            Room { limit, each },
         )
     })
     .await
@@ -109,13 +162,13 @@ fn search_sessions(
     root: &FsPath,
     archive_db: Option<&FsPath>,
     project: Option<&str>,
-    needle: &Regex,
-    limit: usize,
+    needle: &Needle,
+    Room { limit, each }: Room,
 ) -> (Vec<Value>, usize, bool) {
     let mut hits = Vec::new();
     let mut sessions = jsonl::list_sessions(root);
-    if let Some(cwd) = project {
-        sessions.retain(|session| session.cwd == cwd);
+    if let Some(project) = project {
+        sessions.retain(|session| in_project(&session.cwd, project));
     }
     let total = sessions.len();
     let mut scanned = 0;
@@ -126,7 +179,13 @@ fn search_sessions(
         if budget == 0 {
             break;
         }
-        window_cut |= search_file(&session.path, &session.title, needle, &mut hits, budget);
+        window_cut |= search_file(
+            &session.path,
+            &session.title,
+            needle,
+            &mut hits,
+            budget.min(each),
+        );
         scanned += 1;
     }
     if hits.len() < limit
@@ -139,12 +198,29 @@ fn search_sessions(
                 break;
             }
             let session = &older[index];
-            window_cut |= search_file(&session.path, &session.title, needle, &mut hits, budget);
+            window_cut |= search_file(
+                &session.path,
+                &session.title,
+                needle,
+                &mut hits,
+                budget.min(each),
+            );
             scanned += 1;
         }
     }
     let truncated = search_truncated(hits.len() >= limit, total, scanned, window_cut);
     (hits, scanned, truncated)
+}
+
+/// Director knows a project by its name. A search in "shop" found nothing, because
+/// no directory is called that, and was told as "nobody has said so".
+fn in_project(cwd: &str, project: &str) -> bool {
+    if project.contains(['/', '\\']) {
+        return cwd == project;
+    }
+    let name = cwd.trim_end_matches(['/', '\\']);
+    let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    same_project(name, project)
 }
 
 /// Match the archived text as a hint, but only open paths in the validated
@@ -153,8 +229,9 @@ fn search_sessions(
 fn archive_candidates(
     db_path: &FsPath,
     sessions: &[SessionInfo],
-    needle: &Regex,
+    needle: &Needle,
 ) -> Option<Vec<usize>> {
+    let needle = needle.0.first()?;
     let before = fs::metadata(db_path).ok()?;
     if !before.is_file() {
         return None;
@@ -234,7 +311,7 @@ fn search_truncated(full: bool, total: usize, scanned: usize, window_cut: bool) 
 fn search_file(
     path: &str,
     title: &str,
-    needle: &Regex,
+    needle: &Needle,
     hits: &mut Vec<Value>,
     budget: usize,
 ) -> bool {
@@ -270,6 +347,7 @@ fn search_file(
             "title": title,
             "line": search_snippet(&text, matched),
             "role": role,
+            "at": entry.get("timestamp"),
             "offset": offset,
         });
         // The entry's own id lets the phone open the chat AT this message.
@@ -370,12 +448,14 @@ fn truncate_search_line(text: &str) -> String {
 mod tests {
     use super::*;
 
-    fn needle(query: &str) -> Regex {
-        RegexBuilder::new(&regex::escape(query))
-            .case_insensitive(true)
-            .build()
-            .unwrap()
+    fn needle(query: &str) -> Needle {
+        Needle::new(query, false).unwrap()
     }
+
+    const ALL: Room = Room {
+        limit: 50,
+        each: 50,
+    };
 
     #[test]
     fn search_only_opens_terminal_sessions_in_the_exact_project() {
@@ -397,12 +477,50 @@ mod tests {
         }
         let query = needle("needle");
         let (hits, scanned, truncated) =
-            search_sessions(&dir, None, Some("/work/pulse"), &query, 50);
+            search_sessions(&dir, None, Some("/work/pulse"), &query, ALL);
         assert_eq!(scanned, 1);
         assert!(!truncated);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0]["title"], "normal");
         assert_eq!(hits[0]["entryId"], "hit");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_search_by_words_reaches_every_chat_of_a_project_by_its_name() {
+        let dir = crate::paths::testenv::scratch("search-words");
+        let files = dir.join("project");
+        std::fs::create_dir_all(&files).unwrap();
+        for (id, cwd) in [
+            ("main", "/work/shop"),
+            ("tree", "/work/trees/shop-1a2b"),
+            ("other", "/work/shopping"),
+        ] {
+            let mut lines = json!({"type":"session","id":id,"title":id,"cwd":cwd}).to_string();
+            for text in [
+                "The voice calls are in",
+                "Merged, with calls by VOICE",
+                "Merged: voice, calls",
+            ] {
+                let line = json!({"type":"message","message":{"role":"assistant","content":text}});
+                lines.push_str(&format!("\n{line}"));
+            }
+            std::fs::write(files.join(format!("{id}.jsonl")), lines + "\n").unwrap();
+        }
+        let found = |query: &str, by_word, each| {
+            let query = Needle::new(query, by_word).unwrap();
+            let room = Room { limit: 50, each };
+            let (hits, ..) = search_sessions(&dir, None, Some("shop"), &query, room);
+            let mut titles: Vec<String> = hits
+                .iter()
+                .map(|hit| hit["title"].as_str().unwrap().to_owned())
+                .collect();
+            titles.sort();
+            titles
+        };
+        assert_eq!(found("is merged, \"voice calls\"", true, 50).len(), 4);
+        assert_eq!(found("merged voice calls", true, 1), ["main", "tree"]);
+        assert!(found("merged voice calls", false, 50).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -498,7 +616,7 @@ mod tests {
 
         let query = needle("chapter marker");
         let (hits, scanned, truncated) =
-            search_sessions(&root, Some(&db_path), Some("/work"), &query, 50);
+            search_sessions(&root, Some(&db_path), Some("/work"), &query, ALL);
         assert_eq!(scanned, SEARCH_MAX_FILES + 2);
         assert!(truncated, "the unindexed file was not searched");
         assert_eq!(hits.len(), 1, "an old index row alone is not a result");
@@ -508,7 +626,7 @@ mod tests {
 
         fs::write(&db_path, b"truncated checkpoint").unwrap();
         let (hits, scanned, truncated) =
-            search_sessions(&root, Some(&db_path), Some("/work"), &query, 50);
+            search_sessions(&root, Some(&db_path), Some("/work"), &query, ALL);
         assert!(hits.is_empty());
         assert_eq!(scanned, SEARCH_MAX_FILES);
         assert!(truncated);
