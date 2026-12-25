@@ -69,3 +69,8 @@ export function forgetPicture(address: string): void {
   URL.revokeObjectURL(picture.url);
   kept.delete(address);
 }
+
+/** This phone is no longer paired with the computer these are from. */
+export function forgetPictures(): void {
+  for (const address of [...kept.keys()]) forgetPicture(address);
+}
