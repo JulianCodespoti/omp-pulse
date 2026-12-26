@@ -85,7 +85,8 @@ function how(suite) {
   const daemon = "e2e/with-test-daemon.sh";
   // One emulator, one screen.
   if (suite.startsWith("e2e/android/")) return { command: [daemon, "e2e/with-emulator.sh", ...command], alone: true };
-  if (name === "verify-director") return { command: ["env", `OMP_BIN=${join(ROOT, "e2e/lib/director-omp.sh")}`, daemon, "--isolated-agent", ...command] };
+  // Exercise a fresh Director child on the same conversation, without waiting a quarter of an hour.
+  if (name === "verify-director") return { command: ["env", "OMP_PULSE_CHILD_IDLE_SECS=3", `OMP_BIN=${join(ROOT, "e2e/lib/director-omp.sh")}`, daemon, "--isolated-agent", ...command] };
   if (/^verify-(stream-continuity|ask-compat|desktop-control|desktop-dialogs|modes|private-surfaces)$/.test(name)) return { command: [daemon, "--isolated-agent", ...command] };
   // These open omp in terminal programs, which look for their configuration in
   // the real home.
@@ -94,6 +95,7 @@ function how(suite) {
     herdr ??= spawnSync("scripts/test/herdr.sh", { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).stdout.trim();
     return { command: ["env", `PATH=${[herdr, env.PATH].filter(Boolean).join(":")}`, daemon, ...command], alone: true };
   }
+  if (name === "verify-library") return { command: [daemon, "--scripted-model", ...command] };
   // It gives every agent work at once, and six take 2 GB.
   if (name === "verify-new-chat") return { command: ["env", "OMP_PULSE_MAX_CHILDREN=3", daemon, "--scripted-model", ...command] };
   // The scripted model, unless a real one was asked for by name.

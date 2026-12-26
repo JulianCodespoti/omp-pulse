@@ -6,7 +6,7 @@ import { haptic } from "@/platform/haptic";
 import { IconAction } from "../ui/IconAction";
 import type { UiToolPart } from "./DotActionCard";
 import { RuleSheet } from "./RuleSheet";
-import { undoChange, useDirectorMemory, useMemoryChange, type DirectorRule } from "./knowledge";
+import { scopeLabel, undoChange, useDirectorMemory, useMemoryChange, type DirectorRule } from "./knowledge";
 
 /**
  * A rule waiting for a yes, the same wherever it is shown. A tap on it opens
@@ -28,12 +28,12 @@ export function Suggestion({ rule, onEdit }: { rule: DirectorRule; onEdit: () =>
         className="-my-[3px] flex min-h-11 w-full flex-col justify-center gap-1 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <span className="break-words text-ui text-foreground">{rule.text}</span>
-        {whole && rule.when ? <span className="break-words text-meta text-tertiary">{rule.when}</span> : null}
-        {whole && rule.quote ? <span className="mt-1 break-words text-meta text-muted-foreground">“{rule.quote}”</span> : null}
+        {rule.when ? <span className="break-words text-meta text-tertiary">{rule.when}</span> : null}
+        {rule.quote ? <span className={cn("mt-1 break-words text-meta text-muted-foreground", !whole && "line-clamp-2")}>“{rule.quote}”</span> : null}
         {whole && rule.why ? <span className="break-words text-meta text-tertiary">{rule.why}</span> : null}
       </button>
       <div className="-mr-1.5 mt-1 flex min-h-8 items-center gap-3">
-        <p className="min-w-0 flex-1 truncate text-meta text-tertiary">{whole ? null : rule.when}</p>
+        <p className="min-w-0 flex-1 break-words text-meta text-muted-foreground">{scopeLabel(rule)}</p>
         <IconAction Icon={XIcon} label="Dismiss" data-testid="rule-dismiss" disabled={busy} onClick={() => answer("dismiss")} />
         <IconAction Icon={PencilLineIcon} label="Edit" data-testid="rule-edit" disabled={busy} onClick={onEdit} />
         <IconAction Icon={CheckIcon} label="Remember" tone="accent" data-testid="rule-keep" disabled={busy} onClick={() => answer("keep")} />
@@ -65,7 +65,7 @@ export function MemoryCard({ part, live }: { part: UiToolPart; live: boolean }):
     : !rule
       ? [BookmarkIcon, live && !part.output ? "Remembering" : "Rule"]
       : ({
-          active: [BookmarkCheckIcon, "Remembered"],
+          active: [BookmarkCheckIcon, rule.needsCheck ? "Needs confirmation" : "Remembered"],
           suggested: [BookmarkIcon, "Remember this?"],
           dismissed: [BookmarkXIcon, "Not remembered"],
           removed: [BookmarkXIcon, "Forgotten"],
@@ -86,7 +86,7 @@ export function MemoryCard({ part, live }: { part: UiToolPart; live: boolean }):
       <div className="min-w-0 flex-1">
         {rule?.state === "suggested" ? <Suggestion rule={rule} onEdit={() => setEditing(true)} /> : (
           <div className="-mr-1.5 flex min-w-0 items-start gap-3">
-            <p className={cn("min-w-0 flex-1 break-words text-ui text-foreground", (over || failed) && "text-tertiary", over && "line-through")}>{text || label}</p>
+            <p className={cn("min-w-0 flex-1 break-words text-ui text-foreground", (over || failed) && "text-tertiary", over && "line-through")}>{text || label}{rule?.needsCheck ? <span className="block text-meta text-muted-foreground">Paused · confirm in Rules</span> : null}</p>
             {rule?.state === "active" ? <IconAction Icon={PencilLineIcon} label="Edit" className="-my-1.5" onClick={() => setEditing(true)} /> : null}
             {newest ? (
               <IconAction Icon={Undo2Icon} label="Undo" className="-my-1.5" data-testid="rule-undo" disabled={busy} onClick={() => { haptic("light"); void change(undoChange(memory.data, rule)); }} />

@@ -41,6 +41,12 @@ pub fn look(
     story: impl FnMut(&str, &mut dyn FnMut(&Story)),
 ) -> Look {
     match &job.watch {
+        // The specialised review reader needs a sessions root. Without it a
+        // look at a review must never start an ordinary job instead.
+        Watch::Review | Watch::Dream => Look {
+            seen: BTreeMap::new(),
+            news: None,
+        },
         Watch::Time => Look {
             seen: BTreeMap::new(),
             news: Some(String::new()),
@@ -271,7 +277,7 @@ impl Watch {
                     return Err(format!("{page} is not a web address."));
                 }
             }
-            Self::Chats(_) | Self::Time => {}
+            Self::Chats(_) | Self::Time | Self::Review | Self::Dream => {}
         }
         Ok(self)
     }

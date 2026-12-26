@@ -16,9 +16,11 @@ import { useDirector } from "./DirectorScope";
 import { FateMark } from "./DraftCard";
 import { Suggestion } from "./MemoryCard";
 import { RuleSheet } from "./RuleSheet";
+import { jobStanding, useDirectorJobs, useJobChange, type DirectorJob } from "./jobs";
 import {
   changeVerb,
   KIND_LABEL,
+  scopeLabel,
   undoChange,
   useDirectorDrafts,
   useDirectorMemory,
@@ -43,16 +45,60 @@ export function AddRule(): JSX.Element {
   );
 }
 
+function WeeklyReview({ job }: { job?: DirectorJob }): JSX.Element {
+  const { busy, change } = useJobChange();
+  const action = !job ? "review" : job.state === "paused" ? "resume" : "pause";
+  const score = job?.lastReview;
+  return (
+    <section data-testid="rule-review" className="flex flex-col gap-1">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <h3 className="text-ui text-foreground">Weekly review</h3>
+          <p className="text-meta text-tertiary">{job ? jobStanding(job, Date.now()) : "Off · Mondays at 09:00"}</p>
+        </div>
+        <button type="button" data-testid="rule-review-toggle" disabled={busy} className="min-h-11 shrink-0 px-2 text-ui text-foreground disabled:opacity-50" onClick={() => void change(job?.id ?? "", action)}>
+          {!job ? "Turn on" : action === "pause" ? "Pause" : "Resume"}
+        </button>
+      </div>
+      <p className="text-meta text-muted-foreground">Director’s model checks a sample of your messages from the last seven days. It can suggest rules, never approve them. Uses model allowance.</p>
+      {score ? (
+        <div data-testid="rule-score" className="mt-1 text-meta tabular-nums text-muted-foreground">
+          <p>{relativeTime(score.at)} · {score.messages} messages{score.partial ? " (limited sample)" : ""} · {score.suggestions} suggested</p>
+          <p>Possible repeats: {score.repeats} · Wrong recalls: {score.wrong}</p>
+          <p className="text-tertiary">Reported in your messages, not an accuracy score.</p>
+        </div>
+      ) : null}
+      {job?.runs ? <p className="text-meta tabular-nums text-tertiary">Total: {(job.tokens ?? 0).toLocaleString()} tokens over {job.runs} {job.runs === 1 ? "run" : "runs"}{job.cost > 0 ? ` · $${job.cost.toFixed(2)} estimated` : ""}</p> : null}
+    </section>
+  );
+}
+
 export function RulesPage({ active }: PageProps): JSX.Element {
   const memory = useDirectorMemory(active);
+  const jobs = useDirectorJobs(active);
+  const review = jobs.data?.jobs.find((job) => job.watch?.kind === "review");
+  const conflict = (rule: DirectorRule) => review?.lastReview?.checks.find((check) => check.id === rule.id && check.seq === rule.seq);
   const [open, setOpen] = useState<DirectorRule | null>(null);
   const rules = memory.data?.rules ?? [];
   const waiting = rules.filter((rule) => rule.state === "suggested");
   const inForce = rules.filter((rule) => rule.state === "active");
-  const { used = 0, limit = 1 } = memory.data ?? {};
+  const { used = 0, limit = 6000, maxRules = 30, sharedChars = 0, syncError } = memory.data ?? {};
+  const needsReview = inForce.filter((rule) => rule.needsCheck || conflict(rule));
   return (
     <>
       <Page testId="director-rules" read={memory}>
+        {syncError ? <p role="alert" className="break-words text-ui text-danger">{syncError}</p> : null}
+        {needsReview.length > 0 ? (
+          <section>
+            <SectionLabel>Check these</SectionLabel>
+            {needsReview.map((rule) => (
+              <button key={rule.id} type="button" data-testid="rule-check" onClick={() => setOpen(rule)} className="block min-h-11 w-full break-words py-2 text-left text-ui text-foreground">
+                {rule.text}
+                <span className="mt-0.5 block text-meta text-muted-foreground">{scopeLabel(rule)} · {rule.needsCheck ? "Paused after 90 days. Still true?" : `Still active. Possible conflict: “${conflict(rule)?.quote}”`}</span>
+              </button>
+            ))}
+          </section>
+        ) : null}
         {waiting.length > 0 ? (
           <section>
             <SectionLabel>Suggested</SectionLabel>
@@ -63,7 +109,7 @@ export function RulesPage({ active }: PageProps): JSX.Element {
         ) : null}
         {inForce.length === 0 && waiting.length === 0 ? <EmptyState testId="director-rules-empty" icon={<BookmarkIcon />} title="No rules yet" /> : null}
         {KINDS.map((kind) => {
-          const of = inForce.filter((rule) => rule.kind === kind);
+          const of = inForce.filter((rule) => rule.kind === kind && !needsReview.includes(rule));
           return of.length > 0 ? (
             <section key={kind}>
               <SectionLabel>{KIND_LABEL[kind]}</SectionLabel>
@@ -71,15 +117,20 @@ export function RulesPage({ active }: PageProps): JSX.Element {
                 {of.map((rule) => (
                   <button key={rule.id} type="button" data-testid="rule-row" onClick={() => setOpen(rule)} className="block min-h-11 w-full break-words py-3.5 text-left text-ui text-foreground outline-none active:opacity-70 focus-visible:ring-2 focus-visible:ring-ring">
                     {rule.text}
+                    <span className="mt-0.5 block text-meta text-tertiary">{scopeLabel(rule)}{rule.when ? ` · ${rule.when}` : ""}</span>
                   </button>
                 ))}
               </div>
             </section>
           ) : null;
         })}
-        {used > limit * 0.7 ? <p className="px-4 text-note tabular-nums text-tertiary">{Math.round((used / limit) * 100)}% full</p> : null}
+        <div data-testid="rule-budget" className="px-4 text-meta tabular-nums text-tertiary">
+          <p>{inForce.length}/{maxRules} rules · {used.toLocaleString()}/{limit.toLocaleString()} characters</p>
+          <p>Shared in every new omp chat: ~{Math.ceil(sharedChars / 4).toLocaleString()} tokens of rule text.</p>
+        </div>
+        {jobs.data ? <WeeklyReview job={review} /> : jobs.error ? <p className="text-meta text-danger">Could not load the weekly review.</p> : null}
       </Page>
-      {open ? <RuleSheet rule={open} memory={memory.data} onClose={() => setOpen(null)} /> : null}
+      {open ? <RuleSheet rule={open} conflict={conflict(open)?.quote} memory={memory.data} onClose={() => setOpen(null)} /> : null}
     </>
   );
 }
@@ -107,6 +158,7 @@ export function HistoryPage({ active }: PageProps): JSX.Element {
                 <div className="min-w-0 flex-1">
                   {before && before.text !== version.text ? <p className="break-words text-ui text-tertiary line-through">{before.text}</p> : null}
                   <p className={cn("break-words text-ui", gone ? "text-tertiary line-through" : "text-foreground")}>{version.text}</p>
+                  <p className="mt-0.5 break-words text-meta text-tertiary">{scopeLabel(version)}</p>
                   {before && (before.when ?? "") !== (version.when ?? "") ? <p className="mt-0.5 break-words text-meta text-tertiary">{version.when || "Always"}</p> : null}
                 </div>
                 <span className="pt-0.5 text-meta tabular-nums text-tertiary">{relativeTime(version.changed)}</span>

@@ -42,6 +42,10 @@ pub struct StoryTurn {
     /// When the user sent it (epoch ms).
     pub at: Option<i64>,
     pub request: String,
+    /// An agent can queue a visible user turn too. Useful in a story, not
+    /// evidence for a personal rule. Old omp files carry no attribution.
+    #[serde(skip)]
+    pub generated: bool,
     /// The last thing the agent said in this turn; empty when it said nothing.
     pub reply: String,
     pub reply_at: Option<i64>,
@@ -65,6 +69,10 @@ pub struct StoryTurn {
     /// Whether it stopped with `reply`.
     #[serde(skip)]
     pub(crate) stopped: bool,
+    /// Unlike `stopped`, follows even an empty wake-up. A failure after a
+    /// visible success must not turn the earlier reply into training evidence.
+    #[serde(skip)]
+    pub(crate) incomplete: bool,
     pub tool_calls: u32,
     pub tool_errors: u32,
 }
@@ -365,6 +373,11 @@ impl Story {
         self.since = Since::default();
         self.entries.push(Vec::new());
         self.turns.push(StoryTurn {
+            generated: entry["type"] != "message"
+                || entry["message"]["synthetic"] == true
+                || [&entry["message"]["attribution"], &entry["attribution"]]
+                    .iter()
+                    .any(|value| !value.is_null() && value.as_str() != Some("user")),
             at: written(entry),
             request: clip(text.trim(), REQUEST_CHARS),
             ..StoryTurn::default()
@@ -414,6 +427,7 @@ impl Story {
         turn.tool_calls = turn.tool_calls.saturating_add(count);
         let text = super::concat_text_blocks(content).unwrap_or_default();
         let text = text.trim();
+        turn.incomplete = text.is_empty() || !matches!(stop, None | Some("stop" | "end_turn"));
         // What it says is about the calls that it says it with.
         if text.is_empty() {
             self.since.tick(parts, at);

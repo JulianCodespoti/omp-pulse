@@ -6,6 +6,7 @@ import type { AnySetting } from "@oh-my-pi/pi-coding-agent/config/registry";
 import { OwnerQueueAccess, type QueueOwner } from "./pulse-queue.ts";
 import { applyModelSpeed, loadModelSpeedApi, modelSpeedState, modelTierCapabilities, type ModelSpeedOwner } from "./pulse-model-speed.ts";
 import { refreshModels, refreshProviderModels, type ModelRegistryRefresh } from "./pulse-models.ts";
+import { registerLibrary } from "./pulse-library.ts";
 import { watchQuietRun, type RunOwner } from "./pulse-quiet-run.ts";
 
 /**
@@ -511,6 +512,7 @@ Tables of numbers draw as charts: one figure per cell with its unit, no remarks 
 Use blocks only where they make the answer quicker to read. Most replies need none.`;
 
 export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettingHandles, loadSpeed = loadModelSpeedApi): void {
+  registerLibrary(pi, process.env.OMP_PULSE_LIBRARY_DIR ?? "");
   pi.on("retry_fallback_applied", (event, ctx) => {
     // Native OMP records the model switch but not the recovery explanation.
     // Keep a non-prompt journal entry so returning readers can explain it.

@@ -33,6 +33,7 @@ pub(crate) const SHARED_MODULES: &[Module] = modules![
     "pulse-model-speed",
     "pulse-models",
     "pulse-quiet-run",
+    "pulse-library",
 ];
 
 /// The rest of the desktop extension, by topic. Installed as written: only the

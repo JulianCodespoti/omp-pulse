@@ -46,6 +46,7 @@ mod director;
 mod export;
 mod files;
 mod history;
+mod library;
 mod local_direct;
 mod media;
 mod notify;
@@ -88,6 +89,7 @@ use telemetry::*;
 pub use bootstrap::spawn_admin_warmup;
 pub use director::start_director_jobs;
 pub use export::spawn_export_sweeper;
+pub(crate) use library::agent_request;
 #[cfg(unix)]
 pub use prompt::Unfinished;
 #[cfg(unix)]
@@ -779,6 +781,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/director/brief", get(director::board))
         .route("/director/find", get(director::find))
         .route("/director/story", get(director::story))
+        .route(
+            "/director/library",
+            get(library::get)
+                .post(library::change)
+                .layer(DefaultBodyLimit::max(64 * 1024)),
+        )
         .route(
             "/director/memory",
             get(director::get_memory).post(director::change_memory),

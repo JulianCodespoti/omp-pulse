@@ -98,6 +98,10 @@ pub async fn serve(state: Arc<AppState>) -> Result<(), String> {
 
     let app = Router::new()
         .route("/link", get(upgrade))
+        .route(
+            "/library",
+            axum::routing::post(library).layer(axum::extract::DefaultBodyLimit::max(64 * 1024)),
+        )
         .with_state(Arc::new(Server {
             state,
             token_digest: digest(&token),
@@ -129,14 +133,40 @@ async fn upgrade(
     headers: HeaderMap,
     socket: WebSocketUpgrade,
 ) -> Response {
+    if let Err(response) = check_link(&headers, &server) {
+        return *response;
+    }
+    let state = Arc::clone(&server.state);
+    socket
+        .max_message_size(MAX_FRAME_BYTES)
+        .max_frame_size(MAX_FRAME_BYTES)
+        .on_upgrade(move |socket| connection(state, socket))
+}
+
+// An ordinary worker gets neither the phone credential nor Director's. A
+// fresh lookup of link.json also survives a daemon swap during a task.
+async fn library(
+    State(server): State<Arc<Server>>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    if let Err(response) = check_link(&headers, &server) {
+        return *response;
+    }
+    crate::server::http::agent_request(Arc::clone(&server.state), body).await
+}
+
+fn check_link(headers: &HeaderMap, server: &Server) -> Result<(), Box<Response>> {
     // A page in a browser on this machine can open loopback sockets; it
     // always sends Origin, and an omp never does.
     if headers.contains_key(header::ORIGIN) {
-        return (
-            StatusCode::FORBIDDEN,
-            "browser-origin requests are not accepted",
-        )
-            .into_response();
+        return Err(Box::new(
+            (
+                StatusCode::FORBIDDEN,
+                "browser-origin requests are not accepted",
+            )
+                .into_response(),
+        ));
     }
     let authorised = headers
         .get(header::AUTHORIZATION)
@@ -144,13 +174,11 @@ async fn upgrade(
         .and_then(|value| value.strip_prefix("Bearer "))
         .is_some_and(|token| bool::from(digest(token)[..].ct_eq(&server.token_digest[..])));
     if !authorised {
-        return (StatusCode::UNAUTHORIZED, "invalid desktop link credentials").into_response();
+        return Err(Box::new(
+            (StatusCode::UNAUTHORIZED, "invalid desktop link credentials").into_response(),
+        ));
     }
-    let state = Arc::clone(&server.state);
-    socket
-        .max_message_size(MAX_FRAME_BYTES)
-        .max_frame_size(MAX_FRAME_BYTES)
-        .on_upgrade(move |socket| connection(state, socket))
+    Ok(())
 }
 
 /// One owner's connection, from hello to close.

@@ -55,6 +55,23 @@ export function answer(messages, tools = []) {
   // omp's own side requests (titles, summaries, suggestions) offer no tools.
   if (tools.length === 0) return say("Scripted fixture");
 
+  // Exercise the real omp tool bridge with synthetic, recognisable data. No
+  // model inference is involved and no knowledge lives in this fixture.
+  const lesson = /Fixture notebook: (save|search|read|source|history|revise|late)\b/.exec(prompt)?.[1];
+  if (lesson) {
+    if (results) return say("Fixture complete.");
+    const [name, input] = {
+      save: ["pulse_learn", { action: "save", title: "Checks/Synthetic", text: "Check the quartz fixture before starting." }],
+      search: ["pulse_lookup", { action: "search", query: "quartz" }],
+      read: ["pulse_lookup", { action: "read", id: 1 }],
+      source: ["pulse_lookup", { action: "source", id: 1 }],
+      history: ["pulse_lookup", { action: "history", query: "blueberry" }],
+      revise: ["pulse_learn", { action: "save", id: 1, revision: 1, title: "Checks/Synthetic", text: "Use the clean quartz fixture." }],
+      late: ["pulse_learn", { action: "save", id: 1, revision: 1, title: "Checks/Synthetic", text: "A stale edit." }],
+    }[lesson];
+    return tool(name) ? call(tool(name), input) : say(`Unavailable: ${name}`);
+  }
+
   // One message for each number, as an agent works: `Say "…" and run `…``, `Note (or Finish) the tasks "…", "…"`, `Say "…"`.
   if (prompt.includes("Do these in order")) {
     const step = prompt.split(/\s(?=\d+\. )/).slice(1)[results] ?? "";

@@ -1,4 +1,4 @@
-import { BookmarkIcon, RepeatIcon, RotateCcwIcon, SparklesIcon } from "lucide-react";
+import { BookOpenIcon, BookmarkIcon, RepeatIcon, RotateCcwIcon, SparklesIcon } from "lucide-react";
 import { useState, type JSX } from "react";
 
 import { showErrorToast, showToast } from "../Notices";
@@ -28,7 +28,7 @@ export function DirectorProfileSheet({
   const [resetting, setResetting] = useState(false);
 
   const rules = useDirectorMemory(open).data?.rules ?? [];
-  const inForce = rules.filter((rule) => rule.state === "active").length;
+  const inForce = rules.filter((rule) => rule.state === "active" && !rule.needsCheck).length;
   const suggested = rules.filter((rule) => rule.state === "suggested").length;
   const jobs = useDirectorJobs(open).data?.jobs.filter((job) => job.state === "active").length ?? 0;
 
@@ -66,6 +66,16 @@ export function DirectorProfileSheet({
               onClick={() => {
                 onOpenChange(false);
                 openWorkspace("jobs");
+              }}
+            />
+            <Row
+              leading={<BookOpenIcon />}
+              title="Memory"
+              chevron
+              data-testid="director-library-row"
+              onClick={() => {
+                onOpenChange(false);
+                openWorkspace("library");
               }}
             />
             <Row

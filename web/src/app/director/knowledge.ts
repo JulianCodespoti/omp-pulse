@@ -16,6 +16,7 @@ import { DaemonApi } from "../../runtime/rpc-client";
 import { showErrorToast } from "../Notices";
 
 export type RuleState = "active" | "suggested" | "dismissed" | "removed";
+export type RuleScope = "director" | "all" | "files" | "text";
 export type RuleKind = "prompting" | "you" | "fact";
 
 /** One version of a rule. `seq` counts every change, across all rules. */
@@ -26,6 +27,9 @@ export interface DirectorRule {
   by: "you" | "director";
   changed: number;
   kind: RuleKind;
+  scope?: RuleScope;
+  trigger?: string;
+  needsCheck?: boolean;
   text: string;
   when?: string;
   why?: string;
@@ -41,6 +45,9 @@ export interface DirectorMemory {
   /** Characters the rules in force may take, and take now. */
   limit: number;
   used: number;
+  maxRules: number;
+  sharedChars: number;
+  syncError?: string;
 }
 
 export type DraftFate = "waiting" | "sent" | "reworded" | "other" | "redrafted" | "unused";
@@ -61,8 +68,8 @@ export interface DirectorDrafts {
 }
 
 export type MemoryChange =
-  | { action: "save"; text: string; when: string; kind: RuleKind }
-  | { action: "keep"; id: string; seen: number; text?: string; when?: string; kind?: RuleKind }
+  | { action: "save"; text: string; when: string; kind: RuleKind; scope: RuleScope; trigger: string }
+  | { action: "keep"; id: string; seen: number; text?: string; when?: string; kind?: RuleKind; scope?: RuleScope; trigger?: string }
   | { action: "dismiss" | "remove"; id: string; seen: number }
   | { action: "restore"; id: string; seen: number; to: number };
 
@@ -87,13 +94,14 @@ export function useDirectorResource<T>(key: string, path: string, enabled: boole
 
 async function changeDirectorMemory(change: MemoryChange): Promise<DirectorRule> {
   const token = readPairingToken() ?? "";
-  const { rule } = await new DaemonApi(token).fetchJson<{ rule: DirectorRule }>("/api/director/memory", {
+  const { rule, syncError } = await new DaemonApi(token).fetchJson<{ rule: DirectorRule; syncError?: string }>("/api/director/memory", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(change),
   });
   // The daemon tells every device as well; this one should not wait for it.
   invalidateResourceScopes(token, ["director"]);
+  if (syncError) showErrorToast(new Error(syncError));
   return rule;
 }
 
@@ -132,9 +140,19 @@ export function undoChange(memory: DirectorMemory | undefined, rule: DirectorRul
     : { action: "remove", id: rule.id, seen: rule.seq };
 }
 
+/** Keep the audience visible before a one-tap approval or undo. */
+export function scopeLabel(rule: DirectorRule): string {
+  switch (rule.scope) {
+    case "all": return "All agents";
+    case "files": return `File edits · ${rule.trigger}`;
+    case "text": return `Reply contains “${rule.trigger}”`;
+    default: return "Director only";
+  }
+}
+
 export const KIND_LABEL: Record<RuleKind, string> = {
-  prompting: "Agents",
-  you: "You",
+  prompting: "Briefs",
+  you: "Working style",
   fact: "Facts",
 };
 

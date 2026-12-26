@@ -12,7 +12,7 @@ import { track } from "../../platform/telemetry";
 
 /** `plugins` exists only while an enabled plugin declares the `workspace` slot (SessionPager). */
 /** The first six are a chat's workspace, the last four are Director's pages in the same drawer. */
-export type WorkspaceTab = "changes" | "files" | "agents" | "tasks" | "terminal" | "plugins" | "jobs" | "rules" | "history" | "drafts";
+export type WorkspaceTab = "changes" | "files" | "agents" | "tasks" | "terminal" | "plugins" | "jobs" | "library" | "rules" | "history" | "drafts";
 /** A page of the workspace drawer's pager. */
 export type SessionTab = "chat" | WorkspaceTab;
 

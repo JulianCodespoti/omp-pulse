@@ -46,6 +46,7 @@ export const resourceKeys = {
   directorMemory: () => "director:memory",
   directorDrafts: () => "director:drafts",
   directorJobs: () => "director:jobs",
+  directorLibrary: (id?: number) => id === undefined ? "director:library" : `director:library:${id}`,
 } as const;
 
 export interface ResourceDevice {
