@@ -71,14 +71,14 @@ fn raw_deflate(data: &[u8]) -> Vec<u8> {
 fn bundle_frame(
     state: &Arc<AppState>,
     session: &str,
-    history_limit: usize,
+    history_limit: BackwardLimit,
     snapshot: Option<Snapshot>,
     lean: bool,
 ) -> String {
     let mut history = json!({ "entries": [], "endOffset": 0, "fileSize": 0, "nextBefore": null });
     let path = FsPath::new(session);
     if path.is_file() {
-        let br = jsonl::read_backward(path, None, history_limit);
+        let br = history_limit.read(path, None);
         let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
         history = json!({
             "entries": br.entries,
@@ -223,14 +223,46 @@ pub(super) async fn ws_handler(
         return err_status(StatusCode::NOT_FOUND, "session file not found");
     };
     let caps = socket_caps(q.caps.as_deref(), &headers);
-    let history_limit = backward_limit(q.limit.as_deref());
+    let history_limit = backward_limit(q.limit.as_deref(), q.fill);
     ws.on_upgrade(move |socket| handle_ws(socket, state, session, caps, context, history_limit))
+}
+
+pub(super) struct BackwardLimit {
+    count: usize,
+    fill: bool,
+}
+
+impl BackwardLimit {
+    /// Ten parallel tools can fill a 20-entry page with starts and results.
+    /// None draws a row without its call. Include a turn before the connection
+    /// can drop, but never widen an explicit cursor read (including edits).
+    pub(super) fn read(&self, path: &FsPath, before: Option<u64>) -> jsonl::BackwardRead {
+        let mut count = self.count;
+        loop {
+            // Take the wider page whole: a rewrite between reads can move every cursor.
+            let page = jsonl::read_backward(path, before, count);
+            if !self.fill
+                || before.is_some()
+                || page.next_before.is_none()
+                || count == HISTORY_BACKWARD_MAX
+                || page.entries.iter().any(|entry| {
+                    matches!(
+                        entry["message"]["role"].as_str(),
+                        Some("user" | "assistant")
+                    )
+                })
+            {
+                return page;
+            }
+            count = (count * 2).clamp(HISTORY_BACKWARD_DEFAULT, HISTORY_BACKWARD_MAX);
+        }
+    }
 }
 
 /// A backward history page size from a raw query value: absent, empty,
 /// unparseable or zero means the default; anything larger is capped.
-pub(super) fn backward_limit(raw: Option<&str>) -> usize {
-    match raw.filter(|s| !s.is_empty()) {
+pub(super) fn backward_limit(raw: Option<&str>, fill: bool) -> BackwardLimit {
+    let count = match raw.filter(|s| !s.is_empty()) {
         Some(l) => l
             .parse::<usize>()
             .ok()
@@ -238,8 +270,10 @@ pub(super) fn backward_limit(raw: Option<&str>) -> usize {
             .unwrap_or(HISTORY_BACKWARD_DEFAULT)
             .min(HISTORY_BACKWARD_MAX),
         None => HISTORY_BACKWARD_DEFAULT,
-    }
+    };
+    BackwardLimit { count, fill }
 }
+
 /// `GET /ws/sessions` — the listing's live nudge channel. The client holds
 /// this socket from the sessions screen and refetches on every
 /// `{"type":"sessions","etag"}` frame; without it the phone is pure 3 s
@@ -560,7 +594,7 @@ async fn handle_ws(
     session: String,
     caps: ClientCaps,
     context: AuthContext,
-    history_limit: usize,
+    history_limit: BackwardLimit,
 ) {
     let mut life = SocketLife::new(&session, &context, caps);
     let (client_id, mut hub_rx, snapshot) = attach_viewer(&state, &session, caps);
@@ -970,6 +1004,36 @@ mod tests {
         assert_eq!((frames.len(), orders), (TAIL_BATCHES, 1));
         std::fs::remove_file(&path).unwrap();
         assert_eq!(tail_of(&path, bytes).await, (vec![], 1), "it is gone");
+    }
+
+    #[test]
+    fn only_an_empty_tail_can_grow_and_it_still_pages_without_a_hole() {
+        let path = std::env::temp_dir().join(format!("omp-fill-{}.jsonl", std::process::id()));
+        let file = (0..300)
+            .map(|i| {
+                let role = if i == 230 { "assistant" } else { "toolResult" };
+                format!("{}\n", json!({"id": i, "message": {"role": role}}))
+            })
+            .collect::<String>();
+        std::fs::write(&path, &file).unwrap();
+        let short = backward_limit(Some("20"), false).read(&path, None);
+        assert_eq!(short.entries.len(), 20);
+        let fill = backward_limit(Some("20"), true);
+        let tail = fill.read(&path, None);
+        assert!(tail.entries.iter().any(|e| e["id"] == 230));
+        let older = fill.read(&path, tail.next_before);
+        assert_eq!(older.entries.len(), 20);
+        assert_eq!(
+            older.entries.last().unwrap()["id"],
+            299 - tail.entries.len()
+        );
+        let with_row = backward_limit(Some("70"), true).read(&path, None);
+        assert_eq!(with_row.entries.len(), 70);
+        std::fs::write(&path, file.replace("assistant", "toolResult")).unwrap();
+        let capped = fill.read(&path, None);
+        assert_eq!(capped.entries.len(), 200);
+        assert!(capped.next_before.is_some());
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

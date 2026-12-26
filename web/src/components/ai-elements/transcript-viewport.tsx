@@ -78,6 +78,9 @@ const COAST_MS = 1_500;
 
 /** What folds in place. A popup menu does not change the transcript. */
 const SHOW_ALL = "[data-testid='show-all'], [data-testid='made-files-all']";
+// The old panel goes away, or (for Table, still needed by Copy) stays connected with a zero-sized box.
+// Neither is a reading anchor. Hold the control above it instead, just as for a fold.
+const VIEW_SWITCH = "[data-testid='table-view'] [role='radio'], [data-rich='tabs'] [role='tab']";
 const DISCLOSURE = `[aria-expanded]:not([aria-haspopup]), ${SHOW_ALL}`;
 /** Whether the browser can hold on to a block by itself (scroll anchoring). Safari can't. */
 const ANCHORS = globalThis.CSS?.supports?.("overflow-anchor", "auto") === true;
@@ -560,9 +563,11 @@ class ViewportEngine {
    * near the end never flings it upward. If what opens would be behind the
    * composer, `settle` glides just enough of it into view.
    */
-  readonly holdToggledRow = (event: MouseEvent<HTMLElement>): void => {
-    if (!(event.target instanceof Element)) return;
-    const trigger = event.target.closest(DISCLOSURE);
+  readonly holdToggledRow = (target: EventTarget, byArrow = false): void => {
+    if (!(target instanceof Element)) return;
+    const choice = target.closest(VIEW_SWITCH);
+    if (!byArrow && choice?.matches("[aria-checked='true'], [aria-selected='true']")) return;
+    const trigger = choice ?? (byArrow ? null : target.closest(DISCLOSURE));
     if (!trigger || !this.content?.contains(trigger)) return;
     const opens = trigger.getAttribute("aria-expanded") === "false" || trigger.matches(SHOW_ALL);
     const painted = this.painted(trigger);
@@ -1362,7 +1367,7 @@ export type TranscriptViewportRootProps = ComponentProps<"div"> & {
 };
 
 /** The transcript's root: owns the viewport and provides it to everything inside. */
-export function TranscriptViewportRoot({ children, onClickCapture, onTouchStartCapture, streaming, working = false, earlier = false, ...props }: TranscriptViewportRootProps) {
+export function TranscriptViewportRoot({ children, onClickCapture, onKeyDown, onTouchStartCapture, streaming, working = false, earlier = false, ...props }: TranscriptViewportRootProps) {
   const [engine] = useState(() => new ViewportEngine());
   engine.streaming = streaming;
   engine.working = working;
@@ -1398,7 +1403,12 @@ export function TranscriptViewportRoot({ children, onClickCapture, onTouchStartC
           onClickCapture={(event) => {
             if (engine.redirectTap(event)) return;
             onClickCapture?.(event);
-            engine.holdToggledRow(event);
+            engine.holdToggledRow(event.target);
+          }}
+          onKeyDown={(event) => {
+            // Both switches handle arrow keys without a click. Only take a key they consumed.
+            if (event.defaultPrevented && event.key.startsWith("Arrow")) engine.holdToggledRow(event.target, true);
+            onKeyDown?.(event);
           }}
         >
           {children}

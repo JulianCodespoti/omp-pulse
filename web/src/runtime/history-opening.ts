@@ -28,8 +28,8 @@ export interface OpeningHistoryPage {
 }
 
 /**
- * Entries in the FIRST page of an open (the `/ws` bundle or its HTTP
- * fallback). Every row costs React render plus a markdown parse even under
+ * Target entries in the first page (socket or HTTP). A page of tool results
+ * alone can grow to include their call. Every row costs a render and parse under
  * `content-visibility: auto`, and only the last 6-10 are on screen: profiled
  * at 306 ms of JS for a 50-row open on the phone. The page above can load
  * while idle but stays off the screen until the reader scrolls towards it.
@@ -170,9 +170,7 @@ export class HistoryOpening {
       this.startInitialHistoryFallback(opening);
     }, BUNDLE_HISTORY_FALLBACK_MS);
 
-    // /ws sends the same tail page as /api/history (FIRST_HISTORY_PAGE
-    // entries), so its first frame replaces the old HTTP-then-socket
-    // two-round-trip open.
+    // /ws sends the same tail page as /api/history, saving a round trip.
     try {
       this.socket.connectSocket(generation, path);
     } catch {

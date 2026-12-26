@@ -250,6 +250,9 @@ struct HistoryQuery {
     /// Entry id of the line `after` or `before` was read at, so a rewrite of the file since then is noticed.
     id: Option<String>,
     limit: Option<String>,
+    /// A tail with no user or assistant row may grow to the history cap.
+    #[serde(default)]
+    fill: bool,
     feedback: Option<bool>,
 }
 
@@ -305,6 +308,9 @@ struct WsQuery {
     /// and cap as `/api/history`. The phone asks for a short first page so the
     /// first rows render sooner, then pages earlier history in when idle.
     limit: Option<String>,
+    /// A tail with no user or assistant row may grow to the history cap.
+    #[serde(default)]
+    fill: bool,
 }
 
 #[derive(Deserialize)]

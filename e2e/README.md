@@ -251,6 +251,7 @@ failures.
 | `verify-director.mjs` | browser | open Director from a chat and verify its private session, chat search and tool results through real omp, what it learns, and a job it repeats | own |
 | `verify-features.mjs` | browser | the client's core surfaces (collapsed work groups, reasoning disclosure, command labels and output sheets, projects, slash palette, long-press sheet, image prompts, day separators, no overflow, settings), each its own named check; fails on any page error or `console.error` | no |
 | `verify-history-autoload.mjs` | browser | earlier history loads by itself on scroll-up | no |
+| `verify-history-tool-tail.mjs` | browser | the socket and HTTP show the latest prompt when ten tools finish together and the next history read fails | no |
 | `verify-image-stash.mjs` | browser | per-session attachment trays survive a switch and back | no |
 | `verify-projects.mjs` | browser | the drawer lists folders as projects, a folder opens only its chats, and New chat there arrives with it chosen | no |
 | `verify-link-state.mjs` | browser | cutting the network raises the connection banner in the drawer, keeps its chats, and clears by itself when the link returns | no |

@@ -53,7 +53,7 @@ const LIST = "[data-testid='session-switcher'][data-open]";
 const row = (path) => page.evaluate((list, path) => {
   const found = [...document.querySelectorAll(`${list} [data-testid='session-row']`)].find((node) => node.dataset.sessionPath === path);
   const text = (id) => found?.querySelector(`[data-testid='${id}']`)?.textContent ?? null;
-  return found && { line: text("session-line"), time: text("session-time"), state: found.dataset.state, height: found.getBoundingClientRect().height, spoken: found.getAttribute("aria-label") };
+  return found && { line: text("session-line"), time: text("session-time"), state: found.dataset.state, top: found.getBoundingClientRect().top, height: found.getBoundingClientRect().height, spoken: found.getAttribute("aria-label") };
 }, LIST, path);
 const says = (path, line, timeout = 30_000) => until(`"${line}" in the list`, async () => { const now = await row(path); return now?.line === line && now; }, { timeout });
 
@@ -77,10 +77,25 @@ try {
   check("a working chat says what its agent said, as one plain sentence", true, working.line);
   check("and for how long it has worked", working.time === "<1m", working.time);
   check("a screen reader hears it too", working.spoken.includes("Working") && working.spoken.includes(working.line), working.spoken);
+
+  // The other turn starts later but its tool takes longer. Each step of the
+  // first used to swap the chats under the reader, sometimes on every poll.
+  const { sessionPath: other } = await api("new", { cwd });
+  await send(other, `Do these in order: 1. Say "Checking the receipt." and run \`${wait("receipt")}\` 2. Say "Receipt printed."`);
+  await says(other, "Checking the receipt.");
+  await atRest(page);
+  const first = await row(other), second = await row(chat);
+  check("the newer turn starts above the older one", first.state === "working" && first.top < second.top && first.top > 0);
   writeFileSync(gate("one"), "");
   const tasked = await says(chat, "Fix the cart total · 1 of 2");
   check("the task that it is on takes the place of its words", true, tasked.line);
   check("a row keeps its height while its agent works", tasked.height === working.height, `${working.height}, ${tasked.height} px`);
+
+  await atRest(page);
+  const after = await row(other);
+  check("the slower tool's row stays put when the other agent reports a step",
+    after.state === "working" && Math.abs(after.top - first.top) <= 1, `moved ${Math.round(after.top - first.top)} px`);
+  writeFileSync(gate("receipt"), "");
 
   // 2. It ends: the reply waits in the list until somebody has read it.
   await page.evaluate((path) => localStorage.setItem(`omp-seen:${path}`, "r:0"), chat);

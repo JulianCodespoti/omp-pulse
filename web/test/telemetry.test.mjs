@@ -15,11 +15,11 @@ Object.assign(window, { telemetry, recorder, createOmpStore, showToast, tellChat
 `);
 
 /** A page with its uploads answered by `answer(body)`: a status, or an object for a 200. */
-function phone(t, { on = true, answer = () => ({ ok: true, enabled: true }), stored = {} } = {}) {
+function phone(t, { standstill = false, on = true, answer = () => ({ ok: true, enabled: true }), stored = {} } = {}) {
   // The flag is read as the module loads, so it has to be there first.
   const seed = Object.entries({ ...(on ? { "omp-telemetry": "1" } : {}), "omp-remote-token": "token", ...stored })
     .map(([key, value]) => `localStorage.setItem(${JSON.stringify(key)}, ${JSON.stringify(value)});`).join("");
-  const dom = createDomFixture(`${seed}${code}`);
+  const dom = createDomFixture(`${seed}${code}`, { standstill });
   t.after(() => dom.close());
   const w = dom.window;
   const sent = [];
@@ -36,7 +36,7 @@ function phone(t, { on = true, answer = () => ({ ok: true, enabled: true }), sto
   Object.defineProperty(w.document, "visibilityState", { configurable: true, get: () => (hidden ? "hidden" : "visible") });
   Object.defineProperty(w.document, "hidden", { configurable: true, get: () => hidden });
   return {
-    w, sent, ...w.telemetry,
+    w, sent, clock: dom.clock, ...w.telemetry,
     rows: () => sent.flatMap((batch) => batch.rows),
     show(shown) { hidden = !shown; w.document.dispatchEvent(new w.Event("visibilitychange")); },
     settle: () => new Promise((resolve) => setTimeout(resolve, 20)),
@@ -159,6 +159,30 @@ test("a reply whose row changed its id is still there; one that is gone is repor
   assert.equal(lostNewest([live], [message("e9", "assistant", LONG, { slotKey: "live-1" })]), null);
   assert.equal(lostNewest([message("e1", "user", "hi"), live], [message("e1", "user", "hi")]).id, "live-1");
   assert.equal(lostNewest([message("local:1", "user", "hi")], []), null, "an echo may be taken back");
+});
+
+test("leaving a chat is not losing its newest reply, even after the first ten seconds", async (t) => {
+  const p = phone(t, { standstill: true });
+  const store = p.w.createOmpStore();
+  p.setTelemetryStore(store);
+  const stop = p.w.recorder.startRecorder();
+  t.after(() => stop(false));
+  const chat = p.w.tellChat(store);
+  store.getState().beginSession("/s/2026_chat-1.jsonl");
+  chat.read([message("saved", "assistant", LONG)]);
+  store.getState().setOpening(false);
+  await p.clock.pass(10_001);
+  store.getState().clearSession();
+  const missing = () => Array.from(p.bufferedRows().filter((row) => row.k === "bug.vanished"), (row) => row.id);
+  assert.deepEqual(missing(), [], "Back deliberately cleared the view");
+
+  store.getState().beginSession("/s/2026_chat-1.jsonl");
+  chat.read([message("saved", "assistant", LONG)]);
+  store.getState().setOpening(false);
+  await p.clock.pass(10_001);
+  store.getState().setConnection("reconnecting");
+  chat.read([]);
+  assert.deepEqual(missing(), ["saved"], "an empty transcript in the same chat still counts");
 });
 
 test("what the open chat does is recorded, and never what it says", async (t) => {

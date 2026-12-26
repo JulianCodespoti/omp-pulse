@@ -224,3 +224,49 @@ async fn a_spare_that_died_is_not_given_to_a_chat() {
     omp.send(&chat, "c1").await.unwrap();
     assert_ne!(omp.manager.child(&chat).unwrap().pid, dead.pid);
 }
+
+#[tokio::test]
+async fn a_spare_lost_during_open_must_not_cost_the_first_send_or_repeat_it() {
+    for command in ["switch_session", "prompt"] {
+        let omp = Scripted::new("spare-lost", 1);
+        omp.hold(command);
+        omp.manager.keep_ready(omp.home());
+        omp.reads("get_state").await;
+        let spare = lock_poisoned(&omp.manager.spare)
+            .as_ref()
+            .and_then(|spare| spare.child.get().cloned())
+            .unwrap();
+        let chat = new_chat(&omp);
+        let crash = async {
+            omp.reads(command).await;
+            let owner = spare.physical.as_ref().unwrap();
+            assert!(owner.request_stop(|process| process.start_kill().is_ok()));
+            eventually("the spare gave up its slot", || owner.reaped()).await;
+            omp.release(command);
+        };
+        let (sent, ()) = tokio::join!(omp.send(&chat, "c1"), crash);
+        if command == "switch_session" {
+            assert!(sent.is_ok(), "lost before dispatch: {sent:?}");
+            assert_eq!(omp.calls("negotiate_protocol").len(), 2);
+            assert_ne!(omp.manager.child(&chat).unwrap().pid, spare.pid);
+        } else {
+            // No receipt is not proof of non-delivery.
+            assert!(matches!(sent, Err(DispatchError::Unconfirmed(_))));
+            assert_eq!(omp.calls("negotiate_protocol").len(), 1);
+        }
+        assert_eq!(omp.calls("prompt"), ["pulse-prompt:c1"]);
+        assert_eq!(chats(&omp), 1);
+        omp.manager.shutdown().await;
+        omp.gone().await;
+    }
+
+    // A live agent that refuses to switch is not a crash.
+    let omp = Scripted::new("spare-refusal", 1);
+    omp.manager.keep_ready(omp.home());
+    omp.refuse("switch_session", true);
+    let sent = omp.send(&new_chat(&omp), "c1").await;
+    assert!(matches!(sent, Err(DispatchError::Unsent(e)) if e.contains("no switch_session today")));
+    assert_eq!(omp.calls("negotiate_protocol").len(), 1);
+    assert!(omp.calls("prompt").is_empty());
+    omp.gone().await;
+}
