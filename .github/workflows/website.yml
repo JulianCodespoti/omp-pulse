@@ -48,6 +48,16 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Install web workspace dependencies
         run: npm ci --prefix web --no-audit --no-fund
+      # CHANGELOG.md triggers a build before the tag's assets are public.
+      # Keep serving the last good page if we cannot identify a stable release.
+      - name: Match downloads to the published release
+        if: github.event_name != 'pull_request' && vars.OMP_PULSE_PAGES_ENABLED == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          [[ "$tag" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]] || { echo "::error::Expected a stable release tag"; exit 1; }
+          echo "OMP_PULSE_SITE_VERSION=${tag#v}" >> "$GITHUB_ENV"
       - name: Build & verify static site
         env:
           OMP_PULSE_GOOGLE_SITE_VERIFICATION: ${{ vars.OMP_PULSE_GOOGLE_SITE_VERIFICATION }}
