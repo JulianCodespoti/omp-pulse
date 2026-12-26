@@ -200,3 +200,70 @@ for (const guide of ["README.md", "docs/user/getting-started.md"]) {
     assert.match(afterInstall, /\$env:Path\s*=\s*"\$env:LOCALAPPDATA\\Programs\\omp-pulse;\$env:Path"/i);
   });
 }
+
+// Only change the two origins. Give the default (unpinned) installers a real
+// HTTP 403 for the API, as on shared runners, but working release assets.
+for (const shell of ["sh", "pwsh", "powershell"]) {
+  test(`${shell}: latest works without API access and the archive stays pinned to the manifest`, async (t) => {
+    const windows = shell !== "sh";
+    if (windows && spawnSync(shell, ["-NoProfile", "-Command", "exit"]).error?.code === "ENOENT") {
+      return t.skip(`${shell} is not installed`);
+    }
+    if (!windows && !targetForHost()) return t.skip("no install.sh target");
+    const dir = mkdtempSync(join(tmpdir(), "pulse-latest-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const exe = windows ? "omp-pulse.exe" : "omp-pulse";
+    const suffix = windows ? "x86_64-pc-windows-msvc.zip" : `${targetForHost()}.tar.gz`;
+    const asset = `omp-pulse-0.1.0-${suffix}`;
+    writeFileSync(join(dir, exe), "fixture");
+    if (windows) {
+      execFileSync(shell, ["-NoProfile", "-Command", `Compress-Archive ${exe} fixture.zip`], { cwd: dir });
+    } else {
+      execFileSync("tar", ["-czf", "fixture.tar.gz", exe], { cwd: dir });
+    }
+    const bytes = readFileSync(join(dir, windows ? "fixture.zip" : "fixture.tar.gz"));
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    const line = `${hash} *${asset}\r\n`;
+    let manifest = `${hash}  omp-pulse.apk\r\n${line}`;
+    const requests = [];
+    const server = createServer((req, res) => {
+      requests.push(req.url);
+      if (req.url.startsWith("/api/")) return res.writeHead(403).end("API rate limit exceeded");
+      if (req.url === "/latest/download/SHA256SUMS" || req.url === "/mirror/SHA256SUMS") return res.end(manifest);
+      if (req.url === `/download/v0.1.0/${asset}` || req.url === `/mirror/${asset}`) return res.end(bytes);
+      res.writeHead(404).end();
+    });
+    const origin = `http://127.0.0.1:${await listen(server)}`;
+    t.after(() => close(server));
+    const script = windows ? "install.ps1" : "install.sh";
+    const source = readFileSync(new URL(`../../${script}`, import.meta.url), "utf8")
+      .replaceAll("https://api.github.com/", `${origin}/api/`)
+      .replace(/https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/releases/g, origin);
+    writeFileSync(join(dir, script), source);
+    const args = windows ? ["-NoProfile", "-NonInteractive", "-File", script] : [script];
+    const dest = join(dir, "bin");
+    const run = (env = {}) => execFileAsync(shell, args, {
+      cwd: dir,
+      env: {
+        ...process.env, OMP_PULSE_VERSION: "", OMP_PULSE_BASE_URL: "", OMP_PULSE_INSTALL_DIR: dest,
+        TEMP: dir, LOCALAPPDATA: dir, PROCESSOR_ARCHITECTURE: "AMD64", ...env,
+      },
+    });
+    await run();
+    assert.deepEqual(requests, ["/latest/download/SHA256SUMS", `/download/v0.1.0/${asset}`]);
+    assert.equal(readFileSync(windows ? join(dir, "Programs", "omp-pulse", exe) : join(dest, exe), "utf8"), "fixture");
+    for (manifest of [line + line, line.replace("0.1.0", "../other"), line.replace(hash, "invalid")]) {
+      requests.length = 0;
+      await assert.rejects(run());
+      assert.deepEqual(requests, ["/latest/download/SHA256SUMS"]);
+    }
+    manifest = line;
+    requests.length = 0;
+    await run({ OMP_PULSE_BASE_URL: `${origin}/mirror` });
+    assert.deepEqual(requests, ["/mirror/SHA256SUMS", `/mirror/${asset}`]);
+    const pin = { OMP_PULSE_BASE_URL: `${origin}/mirror`, OMP_PULSE_VERSION: "0.1.0" };
+    await assert.rejects(run({ ...pin, OMP_PULSE_VERSION: "0.1.1" }));
+    manifest = line.replace(hash, "0".repeat(64));
+    await assert.rejects(run(pin), (error) => /SHA256 mismatch/.test(error.stderr));
+  });
+}

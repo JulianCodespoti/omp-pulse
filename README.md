@@ -82,7 +82,7 @@ You need [omp](https://github.com/can1357/oh-my-pi) working first. The [Getting 
    export PATH="$HOME/.local/bin:$PATH"
    ```
 
-   Homebrew (Mac or Linux):
+   Homebrew (Mac or Linux) can be a release behind. For the latest version use `curl` above instead. To use the tap:
 
    ```sh
    brew install juliancodespoti/tap/omp-pulse

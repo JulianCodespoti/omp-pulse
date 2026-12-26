@@ -56,7 +56,7 @@ import { MainTabBar } from "./nav/MainTabBar";
 import { useKeyboardInset } from "./hooks/use-keyboard-inset";
 import { Notices, showToast } from "./Notices";
 import { humanizeDaemonError } from "./ui/OwnedBySession";
-import { updateClientNow } from "./update-client";
+import { updateClientNow, warnBeforeUnload } from "./update-client";
 import { importChatScreen, preloadChat } from "./chat-chunk";
 import { arrived, arriving } from "../platform/arrival";
 import { getPerformance } from "../platform/performance";
@@ -403,12 +403,8 @@ export function App() {
   useEffect(() => {
     const shouldGuard = agentWorking || isStreaming || queuedCount > 0;
     if (!shouldGuard) return;
-    const handler = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = "";
-    };
-    window.addEventListener("beforeunload", handler);
-    return () => window.removeEventListener("beforeunload", handler);
+    window.addEventListener("beforeunload", warnBeforeUnload);
+    return () => window.removeEventListener("beforeunload", warnBeforeUnload);
   }, [agentWorking, isStreaming, queuedCount]);
 
   const screenRef = useRef(screen);
