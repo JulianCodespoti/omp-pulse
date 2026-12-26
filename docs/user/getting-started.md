@@ -16,13 +16,18 @@ On Mac and Linux:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/JulianCodespoti/omp-pulse/main/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
 On Windows (PowerShell):
 
 ```powershell
 irm https://raw.githubusercontent.com/JulianCodespoti/omp-pulse/main/install.ps1 | iex
+$env:Path = "$env:LOCALAPPDATA\Programs\omp-pulse;$env:Path"
 ```
+
+Keep this terminal open for setup. If a new terminal cannot find `omp-pulse`,
+repeat the PATH line for your system.
 
 Both installers check the download against the release's published checksums
 (`SHA256SUMS`) before installing. Pulse goes to `~/.local/bin` on Mac and Linux,
