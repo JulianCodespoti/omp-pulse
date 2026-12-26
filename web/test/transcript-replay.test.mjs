@@ -14,6 +14,7 @@ const promises = {
   gone: "nothing leaves the screen on its own",
   reload: "rows out of sight are let go only by the window",
   place: "the row being read stays",
+  "stuck-send": "a saved prompt stays settled even if this phone missed its page",
   "lost-send": "a message sent from the phone stays until omp has it",
   hole: "nothing is missing between two rows",
   behind: "the newest row arrives",

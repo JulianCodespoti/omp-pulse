@@ -251,3 +251,45 @@ for (const indexedDB of [false, true]) test(`only the interrupted send whose row
   assert.deepEqual(pending(), ['written'], 'a new local intent is not an old one');
   assert.equal(f.calls.length, 0);
 });
+
+for (const storage of ['IDB', 'fallback']) test(`only a matching receipt can locate a saved prompt outside the window (${storage})`, async t => {
+  const { f, w, settle } = await fixture(t, { indexedDB: storage === 'IDB' });
+  const { controller, queue, namespace, store } = f;
+  const path = '/synthetic/raw-alias';
+  const replies = new Map(), reads = [];
+  controller.http.fetchAuthed = async (url, init) => {
+    const { pathname, searchParams } = new URL(url, 'https://example.invalid');
+    const id = pathname.split('/').at(-1);
+    reads.push([id, init.method, searchParams.get('session'), searchParams.get('written')]);
+    return { ok: true, status: 200, json: async () => replies.get(id) };
+  };
+  const ids = ['shown', 'missing', 'other', 'late', 'invalid', 'different-turn', 'another-id', 'daemon'];
+  for (const id of ids) {
+    await f.seed(id);
+    const state = id === 'daemon' ? 'forwarded' : 'completed';
+    const code = state === 'forwarded' ? 'agent_accepted_outcome_untracked' : 'agent_interrupted';
+    const receipt = { commandId: id, sessionPath: '/canonical', state, code, createdAt: w.now, updatedAt: w.now + 300 };
+    const receiptBinding = { version: 1, requestedSessionPath: path, canonicalSessionPath: '/canonical' };
+    await queue.update(id, { state, receipt, receiptBinding }, namespace);
+    replies.set(id, { ok: true, receipt: { ...receipt }, receiptBinding: { ...receiptBinding }, written: { id: `user-${id}`, at: w.now } });
+    w.now += 500;
+  }
+  delete replies.get('missing').written;
+  replies.get('other').receiptBinding.canonicalSessionPath = replies.get('other').receipt.sessionPath = '/not-here';
+  replies.get('late').written.at += 301;
+  replies.get('invalid').written.id = '';
+  replies.get('different-turn').receipt.updatedAt++;
+  replies.get('another-id').receipt.commandId = 'shown';
+  const original = plain(f.raw());
+  controller.chat.path = path;
+  controller.sends.reset();
+  store.getState().beginSession(path);
+  for (const id of ['newer', 'newest']) {
+    const row = { id, sourceEntryId: id, text: id, role: 'user', parts: [], createdAt: new w.Date(w.now + 10000) };
+    store.getState().apply({ type: 'page', alone: true, page: { lines: [{ id, type: 'message', row }], from: 1000, to: 2000 } });
+    await settle();
+  }
+  assert.deepEqual(reads, ids.map(id => [id, 'GET', path, 'true']), 'one scoped check per interruption, not per page');
+  assert.deepEqual(Array.from(f.snapshot()).filter(row => row.shownRow).map(row => row.shownRow.id), ['user-shown', 'user-daemon']);
+  assert.deepEqual(plain(f.raw()), original, 'this does not change delivery');
+});
