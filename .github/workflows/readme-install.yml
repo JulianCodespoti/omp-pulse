@@ -1,87 +1,178 @@
-name: Paste the proposed guide and website commands in a clean shell
+name: Public README to first reply on fresh hosts and minimal Linux
 on:
   push:
     branches: [test/readme-first-reply]
     paths: [.github/workflows/readme-install.yml]
 permissions:
   contents: read
+env:
+  SOURCE: 4484dd77ed83782f283e67c88510cd7ea145cfd8
 jobs:
-  paste:
-    name: Paste / ${{ matrix.os }} / ${{ matrix.shell }} / local
+  public:
+    name: Public / ${{ matrix.os }} / ${{ matrix.method }} / local
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 42
     env:
-      INSTALL_METHOD: ${{ matrix.shell }}
+      INSTALL_METHOD: ${{ matrix.method }}
       MODEL: local
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
-        shell: [bash, zsh, fish]
+        include:
+          - { os: ubuntu-24.04, method: sh }
+          - { os: macos-15, method: sh }
+          - { os: macos-15-intel, method: sh }
+          - { os: ubuntu-24.04-arm, method: sh }
+          - { os: windows-latest, method: powershell }
+          - { os: windows-latest, method: pwsh }
+          - { os: macos-15, method: brew }
+          - { os: ubuntu-24.04, method: brew }
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ env.SOURCE }}
           persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: driver
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /web/hosted-install.*
+            /web/model-download.sh
+            /web/base-install.sh
+      - name: Use the README as published and only the browser driver from this branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(git -C driver rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "${OMP_PULSE_VERSION:-}${OMP_PULSE_INSTALL_DIR:-}${OMP_PULSE_BASE_URL:-}${INSTALL_SOURCE:-}"
+          # Bypass Git for Windows' CRLF conversion, as on GitHub's copy button.
+          for name in README.md docs/user/windows.md docs/user/getting-started.md; do
+            git show "HEAD:$name" > "$name"
+          done
+          for name in web/hosted-install.{mjs,sh,ps1} web/model-download.sh web/base-install.sh; do
+            test ! -e "$name"
+            git -C driver show "HEAD:$name" > "$name"
+          done
+          git hash-object --no-filters README.md
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - name: Provide the selected shell
+      - name: Install Homebrew on Linux when absent
+        if: runner.os == 'Linux' && matrix.method == 'brew'
         shell: bash
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
         run: |
           set -euo pipefail
-          if ! command -v "$INSTALL_METHOD" >/dev/null; then
-            if [[ $RUNNER_OS == macOS ]]; then brew install "$INSTALL_METHOD"; else
-              sudo apt-get update -qq
-              sudo apt-get install -y --no-install-recommends "$INSTALL_METHOD"
-            fi
+          if [[ ! -x /home/linuxbrew/.linuxbrew/bin/brew ]]; then
+            NONINTERACTIVE=1 bash -c "$(curl -fsSL --retry 3 https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
           fi
-          "$INSTALL_METHOD" --version
-      - name: Try interrupted downloads, build the website and prepare the driver
-        shell: bash
-        run: |
-          set -euo pipefail
-          node --test --test-reporter=tap --test-name-pattern=': paste |failed downloads' scripts/release/release-tooling.test.mjs
-          npm ci --ignore-scripts --no-audit --no-fund --prefix web
-          node website/build.mjs
-      - name: Install from the generated copy button and the README in separate homes
+          echo '/home/linuxbrew/.linuxbrew/bin' >> "$GITHUB_PATH"
+      - name: Clean machine, upstream omp
+        if: runner.os != 'Windows'
         shell: bash
         env:
           VM_KIND: ${{ runner.environment }}
         run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import html, os, re, subprocess, shutil, tempfile
-          from pathlib import Path
-          assert os.environ['VM_KIND']=='github-hosted'
-          shell=shutil.which(os.environ['INSTALL_METHOD'])
-          assert shell and not shutil.which('omp') and not shutil.which('omp-pulse') and not (Path.home()/'.omp').exists()
-          env=dict(os.environ, SHELL=shell)
-          blocks=re.findall(r'```sh\n([\s\S]*?)```',Path('README.md').read_text())
-          omp,= [b for b in blocks if 'https://omp.sh/install' in b]
-          pulse,=[b for b in blocks if '/main/install.sh' in b]
-          site,=[html.unescape(b) for b in re.findall(r'data-cmd="([^"]+)"',Path('website/dist/index.html').read_text()) if '/main/install.sh' in b]
-          assert site==re.sub(r'\n\s*',' ',pulse.strip())
-          def paste(cmd,name,home):
-              folder=Path(home)
-              result=subprocess.run([shell,'-c',cmd+'\n'+name+' --version'],cwd=folder,env=dict(env,HOME=home),check=True,text=True,stdout=subprocess.PIPE,timeout=360)
-              exe=folder/'.local'/'bin'/name
-              assert exe.is_file() and os.access(exe,os.X_OK)
-              print('PASS paste in',Path(shell).name, result.stdout.strip().splitlines()[-1])
-          with tempfile.TemporaryDirectory(prefix='website ') as fresh:
-              paste(site,'omp-pulse',fresh)
-          assert not (Path.home()/'.local/bin/omp-pulse').exists()
-          paste(omp,'omp',str(Path.home()))
-          with open(os.environ['GITHUB_PATH'],'a') as paths:
-              print(Path.home()/'.local/bin',file=paths)
-          PY
-      - name: Read the proposed local model steps
+          if [[ $RUNNER_OS == macOS ]]; then zsh -f web/hosted-install.sh; else bash web/hosted-install.sh; fi
+      - name: Clean machine, upstream omp in PowerShell
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: ${{ matrix.method }} -NoProfile -NonInteractive -File web/hosted-install.ps1 omp
+      - name: Browser driver and the README local model
         shell: bash
-        run: bash web/model-download.sh
-      - name: Check omp, paste the Pulse block and get a reply from local Qwen
-        shell: bash
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund --prefix web
+          bash web/model-download.sh
+      - name: Get ready, install Pulse, pair and ask for pineapple
         env:
           VM_KIND: ${{ runner.environment }}
           INSTALL_FROM_GUIDE: 'yes'
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        shell: bash
         run: node web/hosted-install.mjs
+      - name: Check Mac publisher and policy without changing security settings
+        if: runner.os == 'macOS' && matrix.method == 'sh'
+        shell: zsh -ef {0}
+        run: |
+          exe="$HOME/.local/bin/omp-pulse"
+          shasum -a 256 "$exe" | cut -d" " -f1
+          if xattr -p com.apple.quarantine "$exe" >/dev/null 2>&1; then
+            echo 'Quarantine attribute present'
+          else
+            echo 'No quarantine attribute found'
+          fi
+          if details=$(codesign -dv --verbose=4 "$exe" 2>&1); then
+            printf '%s\n' "$details" | grep -E '^(Signature=|CodeDirectory )' || true
+            if [[ $details == *'Authority=Developer ID'* ]]; then echo 'Developer ID present'; else echo 'No Developer ID found'; fi
+          else
+            echo 'No readable code signature'
+          fi
+          if codesign --verify --strict "$exe"; then echo 'Code signature verifies'; else echo 'Signature did not verify'; fi
+          spctl --status || true
+          if review=$(spctl --assess --type execute --verbose "$exe" 2>&1); then
+            echo 'System policy assessment: accepted'
+          else
+            echo "System policy assessment exit: $?"
+          fi
+          printf '%s\n' "$review" | grep -E 'rejected|accepted|^source=|not supported|not enabled' || true
+          echo 'No Finder or Safari interaction'
+      - name: Check Windows publisher and zone marker only
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $exe = "$env:LOCALAPPDATA\Programs\omp-pulse\omp-pulse.exe"
+          Write-Host 'EXE SHA256:' (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash
+          Write-Host 'Authenticode:' (Get-AuthenticodeSignature -LiteralPath $exe).Status
+          $streams = @((Get-Item -LiteralPath $exe -Stream *).Stream)
+          Write-Host 'Zone identifier present:' ($streams -contains 'Zone.Identifier')
+          Write-Host 'No Explorer or SmartScreen interaction'
+  clean:
+    name: Linux base / ${{ matrix.image }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:24.04', 'debian:trixie-slim', 'alpine:3.24']
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: driver
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /web/hosted-install.*
+            /web/model-download.sh
+            /web/base-install.sh
+      - name: Use the README as published and only the browser driver from this branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(git -C driver rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "${OMP_PULSE_VERSION:-}${OMP_PULSE_INSTALL_DIR:-}${OMP_PULSE_BASE_URL:-}${INSTALL_SOURCE:-}"
+          # Bypass Git for Windows' CRLF conversion, as on GitHub's copy button.
+          for name in README.md docs/user/windows.md docs/user/getting-started.md; do
+            git show "HEAD:$name" > "$name"
+          done
+          for name in web/hosted-install.{mjs,sh,ps1} web/model-download.sh web/base-install.sh; do
+            test ! -e "$name"
+            git -C driver show "HEAD:$name" > "$name"
+          done
+          git hash-object --no-filters README.md
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Browser driver only on host
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix web
+      - name: Test the public downloads and a real model in the base image
+        env:
+          IMAGE: ${{ matrix.image }}
+          VM_KIND: ${{ runner.environment }}
+        run: bash web/base-install.sh

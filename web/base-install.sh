@@ -24,7 +24,8 @@ ROOT
 user=(--user demo --env HOME=/home/demo --workdir /home/demo)
 docker exec -i "${user[@]}" pulse-demo sh -es <<'INSTALL'
   test "$(id -u)" != 0 && test ! -e .omp
-  sed -n '/^curl .*omp.sh\/install | sh$/{p;n;p;}' /guide > agent.sh
+  sed -n '/curl .*https:\/\/omp\.sh\/install[ )]/{p;n;p;}' /guide > agent.sh
+  test "$(wc -l < agent.sh)" -eq 2
   . ./agent.sh
   omp --version
   mkdir -p .omp/agent 'Example project' model
@@ -59,7 +60,8 @@ docker exec -i "${user[@]}" pulse-demo sh -es <<'PREPARE'
   (cd 'Example project'; sh ../preflight </dev/null) > answer 2>&1
   grep -iq 'ready' answer
   echo 'PASS CLI preflight: ready'
-  sed -n '/^ *curl .*\/main\/install.sh | sh$/{p;n;p;}' /guide > pulse.sh
+  sed -n '/curl .*\/main\/install\.sh[ )]/{p;n;p;}' /guide > pulse.sh
+  test "$(wc -l < pulse.sh)" -eq 2
   . ./pulse.sh
   omp-pulse --version
   omp-pulse setup > setup.log 2>&1
