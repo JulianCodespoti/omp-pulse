@@ -121,19 +121,20 @@ function isMade({ startedAt, createdAt }: UiMessage, span: Span | undefined): bo
   return span !== undefined && at !== undefined && span[0] <= at && at <= span[1];
 }
 
-/** When the first and the last saved row, and the last row of any kind, were written, on the phone's clock. */
-function windowSpan(messages: readonly UiMessage[], clockShift: number): { first: number; lastSaved: number; last: number } {
-  let first = Infinity, lastSaved = -Infinity, last = -Infinity;
+/** Bounds of the conversation and of the file, on the phone's clock. */
+function windowSpan(messages: readonly UiMessage[], clockShift: number): { first: number; lastSaved: number; lastPrompt: number; last: number } {
+  let first = Infinity, lastSaved = -Infinity, lastPrompt = -Infinity, last = -Infinity;
   for (const message of messages) {
     if (!message.createdAt || isEcho(message)) continue;
     const at = message.createdAt.getTime() + clockShift;
     if (message.sourceEntryId) {
       first = Math.min(first, at);
       lastSaved = Math.max(lastSaved, at);
+      if (typedText(message) !== null) lastPrompt = Math.max(lastPrompt, (message.startedAt ?? message.createdAt.getTime()) + clockShift);
     }
     last = Math.max(last, at);
   }
-  return { first, lastSaved, last };
+  return { first, lastSaved, lastPrompt, last };
 }
 
 /**
@@ -289,6 +290,11 @@ export function projectPendingIntents(
     const isDone = (waits && state === "completed" || isCommand(entry) && state === "forwarded" && isQueueKnown(entry))
       && !isStale && (entry.receipt ? reachedAt(entry) : sentAt) < lastSaved;
     if (passed(entry) || isDone || hasLater && isCommand(entry) && state === "forwarded") consumed.add(commandId);
+    // A quick reply can finish before the POST answers. A saved prompt
+    // could be this template written out, or someone else's message. Keep
+    // its status, not a second question under the answer, until we know.
+    else if (waits && (state === "dispatching" || state === "uncertain") && isCommand(entry)
+      && span.lastPrompt + CLOCK_SLACK_MS >= entry.createdAt) inBar.add(commandId);
     // Nor does anybody say of another one that it still waits, so with nothing running it is not said to.
     else if (waits && (busy || sentAt < last && state !== "forwarded") && !turnOutcome(entry)) inBar.add(commandId);
   }
