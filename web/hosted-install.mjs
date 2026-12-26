@@ -323,8 +323,16 @@ try {
   }
 } finally {
   await browser?.close();
-  daemon?.kill();
+  if (update && daemon && !process.exitCode) await daemon.interrupt();
+  else daemon?.kill();
   server?.closeAllConnections();
   server?.close();
-  model?.kill();
+  if (model?.kill()) await once(model, 'exit', {signal: AbortSignal.timeout(10000)});
+}
+// node-pty 1.1 leaves ConPTY's output worker alive when the child has
+// already exited normally, including after Ctrl+C. End only this test
+// process, after the browser and model have closed and stdout has drained.
+if (process.platform === 'win32' && (built || update)) {
+  await new Promise(resolve => process.stdout.write('Windows terminal test finished\n', resolve));
+  process.exit(process.exitCode ?? 0);
 }

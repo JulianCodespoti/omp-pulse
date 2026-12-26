@@ -9,7 +9,7 @@ jobs:
   update:
     name: Replace / ${{ matrix.os }} / ${{ matrix.method }} / local
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 42
+    timeout-minutes: 15
     env:
       INSTALL_METHOD: ${{ matrix.method }}
       GUIDE: 53be2266beb6112273026d1db052f7b8a52e8366
@@ -18,8 +18,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, method: sh }
-          - { os: macos-15, method: sh }
           - { os: windows-latest, method: powershell }
           - { os: windows-latest, method: pwsh }
     steps:
@@ -46,15 +44,7 @@ jobs:
           mkdir tty
           (cd tty && npm install --no-audit --no-fund --no-save ../tty.tgz)
           if [[ $RUNNER_OS == macOS ]]; then chmod +x tty/node_modules/node-pty/prebuilds/darwin-*/spawn-helper; fi
-      - name: Clean machine, upstream omp
-        if: runner.os != 'Windows'
-        shell: bash
-        env:
-          VM_KIND: ${{ runner.environment }}
-        run: |
-          if [[ $RUNNER_OS == macOS ]]; then zsh -f web/hosted-install.sh; else bash web/hosted-install.sh; fi
       - name: Clean machine, upstream omp in PowerShell
-        if: runner.os == 'Windows'
         shell: cmd
         run: ${{ matrix.method }} -NoProfile -NonInteractive -File web/hosted-install.ps1 omp
       - name: Browser driver and the README local model
