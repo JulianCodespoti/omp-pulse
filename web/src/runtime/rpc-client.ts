@@ -66,6 +66,7 @@ import {
   assertDispatchCurrent,
   assertNoPendingEdit,
   captureQueueScope,
+  type BeforeSave,
   type QueuedPrompt,
 } from "./offline-queue";
 
@@ -2124,7 +2125,7 @@ export async function sendPromptDurably(
   sessionPath: string,
   text: string,
   images: readonly { data: string; mimeType: string }[] = [],
-  options: { token?: string; baseUrl?: string; commandId?: string; onSaved?: () => void } = {},
+  options: { token?: string; baseUrl?: string; commandId?: string; beforeSave?: BeforeSave; onSaved?: () => void } = {},
 ): Promise<CommandReceipt> {
   const token = options.token ?? readPairingToken() ?? "";
   const namespace = offlineQueueNamespaceForCredential(token);
@@ -2158,7 +2159,7 @@ export async function sendPromptDurably(
     images: options.commandId ? retainedImages : images,
     commandId: options.commandId,
     namespace,
-  });
+  }, options.beforeSave);
   options.onSaved?.();
   if (usesNativeOutbox()) {
     // Native enqueue has already scheduled delivery. Do not make a saved
@@ -2220,6 +2221,7 @@ export interface StartSessionOptions {
   sessionPath?: string;
   /** What to set instead of omp's defaults. The computer does it before the first turn, and says so in the chat if it cannot. */
   start?: NewChatStart;
+  beforeSave?: BeforeSave;
   /** First message; omit to only create (and configure) the session. */
   prompt?: string;
   attachments?: readonly { data: string; mimeType: string }[];
@@ -2268,6 +2270,7 @@ export async function startSession(options: StartSessionOptions): Promise<string
     sendPromptDurably(sessionPath, text, attachments, {
       token,
       baseUrl: options.baseUrl,
+      beforeSave: options.beforeSave,
       onSaved: () => resolve(sessionPath),
       // What fails after that is in the outbox, and shown in the chat.
     }).catch((error: unknown) => reject(new StartSessionError(sessionPath, error)));

@@ -93,3 +93,54 @@ test('fractional viewport noise never hides tabs and overlay animation does not 
   }
   assert.equal(w.renders.length, renders);
 });
+
+test('a sheet borrows the editor while the keyboard catches up in each direction', async t => {
+  const { w, editor, other, frame, hidden } = await keyboard(t);
+  const panel = w.document.createElement('div');
+  panel.dataset.sheetPanel = '';
+  panel.tabIndex = -1;
+  w.document.body.append(panel);
+  const height = w.innerHeight;
+  const resize = async h => {
+    w.innerHeight = h;
+    w.dispatchEvent(new w.Event('resize'));
+    await frame();
+  };
+  await w.act(w.mount);
+  editor.focus(); await frame();
+  await resize(height - 336);
+  panel.focus(); await frame();
+  assert.equal(hidden(), true, 'do not raise the draft on blur');
+  await resize(height);
+  assert.equal(hidden(), false);
+  panel.blur(); await frame(); // During the closing animation focus rests on the body.
+  editor.focus(); await frame();
+  assert.equal(hidden(), false, 'do not lower the draft before the keyboard comes back');
+  await resize(height - 336);
+  assert.equal(hidden(), true);
+  await resize(height);
+  assert.equal(hidden(), false);
+  other.focus(); await frame();
+  editor.focus(); await frame();
+  assert.equal(hidden(), true, 'a new edit still claims its space immediately');
+});
+
+test('a sheet returning to a different editor does not pass on the old keyboard height', async t => {
+  const { w, editor, other, frame, hidden } = await keyboard(t);
+  other.dataset.composerInput = '';
+  const panel = w.document.createElement('button');
+  panel.dataset.sheetPanel = '';
+  w.document.body.append(panel);
+  await w.act(w.mount);
+  editor.focus(); await frame();
+  w.innerHeight -= 336;
+  w.dispatchEvent(new w.Event('resize'));
+  await frame();
+  panel.focus(); await frame();
+  w.innerHeight += 336;
+  w.dispatchEvent(new w.Event('resize'));
+  await frame();
+  editor.remove();
+  other.focus(); await frame();
+  assert.equal(hidden(), true);
+});

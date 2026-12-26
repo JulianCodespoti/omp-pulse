@@ -998,8 +998,11 @@ if (typeof window !== "undefined") {
   void ensureHydrated().catch(() => undefined);
 }
 
-export function enqueue(input: EnqueueInput): Promise<QueuedPrompt> {
-  return storeCommand(input, "saved");
+/** Let a draft name the command it is handing over before either store can commit. */
+export type BeforeSave = (sessionPath: string, commandId: string) => void;
+
+export function enqueue(input: EnqueueInput, beforeSave?: BeforeSave): Promise<QueuedPrompt> {
+  return storeCommand(input, "saved", beforeSave);
 }
 
 /** Imported commands retain their IDs and must reconcile before any replay. */
@@ -1007,12 +1010,13 @@ export function recoverCommand(input: EnqueueInput): Promise<QueuedPrompt> {
   return storeCommand(input, "uncertain");
 }
 
-async function storeCommand(input: EnqueueInput, state: "saved" | "uncertain"): Promise<QueuedPrompt> {
+async function storeCommand(input: EnqueueInput, state: "saved" | "uncertain", beforeSave?: BeforeSave): Promise<QueuedPrompt> {
   const namespace = scopeOf(input.namespace);
   if (usesNativeOutbox()) {
     if (state === "saved") await assertNoPendingEdit(input.sessionPath, namespace);
     const images = input.images ?? [];
     const commandId = input.commandId ?? nativeSaveAttempt(namespace, input.sessionPath, sha256Hex(JSON.stringify([input.text, images])));
+    beforeSave?.(input.sessionPath, commandId);
     const command = { ...input, commandId, images, state };
     // A save can commit while its acknowledgement is stuck behind a busy
     // Android main thread. Treating that as a failed send restored the text
@@ -1090,6 +1094,7 @@ async function storeCommand(input: EnqueueInput, state: "saved" | "uncertain"): 
       } as StoredCommand,
       namespace,
     );
+    beforeSave?.(input.sessionPath, commandId);
     await putRecord(record, namespace, state === "saved");
     const next = retained.filter(
       (candidate) => candidate.commandId !== commandId,
@@ -1621,8 +1626,8 @@ export async function flush(
  * preview URLs are display detail and change with every restore.
  */
 export function sameDraftAttachments(
-  a: readonly DraftAttachment[] | undefined,
-  b: readonly DraftAttachment[] | undefined,
+  a: readonly QueuedImage[] | undefined,
+  b: readonly QueuedImage[] | undefined,
 ): boolean {
   if (!a || !b || a.length !== b.length) return false;
   for (let index = 0; index < a.length; index++) {

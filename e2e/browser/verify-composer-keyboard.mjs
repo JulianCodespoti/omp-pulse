@@ -43,6 +43,53 @@ try {
     assert.equal(await page.evaluate(() => innerHeight), height);
   }
 
+  async function modelDuringDraft(chip) {
+    await page.keyboard.sendCharacter(Array.from({ length: 31 }, (_, i) => `\nLine ${i + 1}: red green blue.`).join(''));
+    const field = await page.$(chat);
+    await field.evaluate(node => { node.scrollTop = node.scrollHeight / 2; });
+    await atRest(page);
+    await page.touchscreen.tap(71, 281);
+    await atRest(page);
+    const draft = () => field.evaluate(node => [node.value, node.selectionStart, node.selectionEnd, node.scrollTop]);
+    const before = await draft();
+    assert.ok(before[3] > 0 && before[1] < before[0].length, 'editing in the middle of the draft');
+
+    // Android resizes *after* focus changes in both directions. Look at
+    // the gap between the editor and the bottom edge in the intervening
+    // paints, not just the two positions after the keyboard has caught up.
+    const bottom = () => field.evaluate(node => new Promise(resolve => {
+      const observer = new IntersectionObserver(([entry]) => {
+        observer.disconnect();
+        resolve(Math.round(entry.boundingClientRect.bottom));
+      });
+      observer.observe(node);
+    }));
+    const positions = [await bottom()];
+    const panel = '[data-testid="model-picker"]';
+    await page.tap(chip);
+    await page.waitForSelector(`${panel}:focus-within`);
+    await atRest(page);
+    positions.push(await bottom());
+    await resize(phone.height);
+    await atRest(page);
+    positions.push(await bottom());
+    await page.tap(`${panel} [data-testid="sheet-close"]`);
+    await page.waitForSelector(`${chat}:focus`);
+    await atRest(page);
+    positions.push(await bottom());
+    await resize(444);
+    await atRest(page);
+    positions.push(await bottom());
+    console.log(`Editor across Model, with the keyboard lagging focus (px): ${positions.join(', ')}`);
+    assert.deepEqual(await draft(), before, 'return to the same text, selection and scroll position');
+    assert.equal(positions[0], positions[4]);
+    assert.equal(positions[1], positions[0], 'Model taking focus must not lift the draft ahead of the keyboard');
+    assert.equal(positions[3], positions[2], 'returning focus must not drop the draft ahead of the keyboard');
+    await field.evaluate(node => node.select());
+    await page.keyboard.sendCharacter('Draft');
+    await field.dispose();
+  }
+
   const afterBack = [];
   async function edit(selector, screen) {
     await page.waitForSelector(tabs, { visible: true });
@@ -77,6 +124,7 @@ try {
       const after = await bottom();
       console.log(`Editor before and after the model appears (px): ${before}, ${after}`);
       assert.equal(after, before, 'the model name must not lift the field being edited');
+      await modelDuringDraft(chip);
       await resize(phone.height);
       await page.waitForSelector(tabs, { visible: true });
       await page.tap(selector);
