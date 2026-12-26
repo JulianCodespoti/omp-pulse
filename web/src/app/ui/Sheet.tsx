@@ -81,6 +81,8 @@ export type BottomSheetProps = {
    * Cancel + confirm). Scrim tap, swipe, Escape and Back still close it.
    */
   hideClose?: boolean;
+  /** A result or catalogue whose rows are discarded at close. Editors and confirmations must release their state immediately. */
+  keepRowsOnExit?: boolean;
 };
 
 // Drag constants
@@ -102,6 +104,31 @@ export function BottomSheet(props: BottomSheetProps) {
   return <SheetVisit {...props} />;
 }
 
+// Usage drops its result and Model drops its catalogue on close. Let the
+// popup animate and restore focus, but leave what it last showed in place
+// until its portal unmounts. A reopen takes new contents straight away.
+const SheetContents = React.memo(function SheetContents({ children }: {
+  hold: boolean;
+  children: React.ReactNode;
+}) {
+  return children;
+}, (_, next) => next.hold);
+
+// Inert stops user input, but not a stale control's click() or requestSubmit().
+// Stop those before they reach a callback captured while this visit was open.
+function blockAction(event: React.SyntheticEvent) {
+  event.preventDefault();
+  event.stopPropagation();
+}
+
+function SheetPanel({ hold, children, ...popup }: React.ComponentPropsWithRef<typeof DialogPrimitive.Popup> & { hold: boolean }) {
+  return (
+    <DialogPrimitive.Popup {...popup}>
+      <SheetContents hold={hold}>{children}</SheetContents>
+    </DialogPrimitive.Popup>
+  );
+}
+
 function SheetVisit({
   open: requestedOpen,
   onOpenChange: requestedOpenChange,
@@ -115,9 +142,13 @@ function SheetVisit({
   testId,
   returnFocus,
   hideClose = false,
+  keepRowsOnExit = false,
 }: BottomSheetProps) {
   const active = React.useContext(ScreenActivityContext);
   const open = requestedOpen && active;
+  // A page underneath another settings page is suspended, not closing. Its portal is already hidden and inert,
+  // and the visit (including a confirmation still in progress) belongs to that page until its owner closes it.
+  const closing = !requestedOpen;
   const onOpenChange = React.useCallback((next: boolean) => {
     if (active) requestedOpenChange(next);
   }, [active, requestedOpenChange]);
@@ -610,14 +641,20 @@ function SheetVisit({
           className="fixed inset-0 z-overlay sheet-scrim will-change-[opacity] data-open:animate-[scrim-in_320ms_var(--ease-sheet)_backwards] data-closed:animate-[scrim-out_240ms_var(--ease-sheet)_both]"
           ref={backdropRef}
         />
-        <DialogPrimitive.Popup
+        <SheetPanel
+          hold={closing && keepRowsOnExit}
+          inert={closing}
           data-testid={testId}
           data-sheet-panel
           onClickCapture={(event) => {
-            if (performance.now() < suppressClickUntilRef.current) {
-              event.preventDefault();
-              event.stopPropagation();
-            }
+            if (closing || performance.now() < suppressClickUntilRef.current) blockAction(event);
+          }}
+          onSubmitCapture={closing ? blockAction : undefined}
+          onChangeCapture={closing ? blockAction : undefined}
+          // Escape belongs to the open dialog's document listener. The key can still be addressed to the
+          // previous panel when the timeline swaps its actions for a summary choice in a single commit.
+          onKeyDownCapture={(event) => {
+            if (closing && event.key !== "Escape") blockAction(event);
           }}
           // The panel itself takes initial focus on a tap: screen readers enter
           // the dialog at its top, and no control wears a focus ring nobody
@@ -768,7 +805,7 @@ function SheetVisit({
             // safe-area for sheets without a footer — pad the scroll viewport bottom via spacer
             <div className="shrink-0 pb-[env(safe-area-inset-bottom)]" aria-hidden="true" />
           )}
-        </DialogPrimitive.Popup>
+        </SheetPanel>
       </DialogPortal>
     </Dialog>
   );

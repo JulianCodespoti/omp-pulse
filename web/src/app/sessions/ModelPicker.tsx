@@ -696,6 +696,7 @@ function ModelSheet({
     <BottomSheet
       open={open}
       onOpenChange={onOpenChange}
+      keepRowsOnExit
       testId="model-picker"
       title="Model"
       headerActions={headerActions}

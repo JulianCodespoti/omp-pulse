@@ -767,6 +767,81 @@ for (const [state, asks] of [["forwarded", 1], ["completed", 0]])
     assert.equal(asked, asks);
   });
 
+for (const noteFirst of [true, false])
+  test(`a note ${noteFirst ? "before" : "after"} word of the writer's death retires only the unfinished reply`, () => {
+    const { store, controller } = fixture({ cap: 60 });
+    controller.sends.askForOutcomes = () => {};
+    const worker = (revision, pid, turn = "running", daemonInstanceId = "one") => controller.state.reconcileSessionState(path, { sessionState: {
+      daemonInstanceId, revision, bindingEpoch: revision, observedAt: revision, owner: { kind: "child", pid }, turn,
+      confidence: "confirmed", connection: "connected", activity: null, capabilities: { read: true, stream: true },
+    } });
+    const model = { role: "assistant", api: "test", provider: "test", model: "one", timestamp: 3000 };
+    const reply = { ...model, content: [{ type: "text", text: "Half a" }] };
+    const texts = () => [...store.getState().messages, store.getState().streamingMessage].filter(Boolean).map(row => row.text);
+    const note = () => controller.pages.takePage([{
+      type: "custom_message", customType: "job", id: "note", parentId: "u9", timestamp: 5000, content: "Job done", display: true,
+    }], { from: 100, to: 110, isNews: true });
+    assert.ok(worker(1, 5));
+    controller.live.setStreamingMessage(reply, "begins");
+    store.getState().apply({ type: "sent", message: sent("pending", "Wait"), waits: true });
+    if (noteFirst) {
+      note();
+      assert.ok(texts().includes("Half a"), "a job may finish during a reply");
+      assert.ok(worker(2, 5, "idle", "next"));
+      assert.ok(texts().includes("Half a"), "daemon replacement is not proof of a new writer");
+      assert.equal(worker(7, 9, "idle"), false, "a delayed frame from the old daemon");
+      assert.ok(texts().includes("Half a"));
+    }
+    assert.ok(worker(3, 6, "running", "next"));
+    if (!noteFirst) {
+      assert.ok(texts().includes("Half a"), "the file has not moved on yet");
+      note();
+    }
+    assert.deepEqual(texts(), ["u8", "u9", "Job done", "Wait"]);
+    controller.pages.takePage([{
+      type: "message", id: "saved", parentId: "note", timestamp: 6000, message: { ...reply, content: [{ type: "text", text: "Half a loaf" }] },
+    }], { from: 110, to: 120, isNews: true });
+    assert.deepEqual(texts(), ["u8", "u9", "Job done", "Half a loaf", "Wait"], "a saved answer always wins");
+  });
+
+test("a note overtaking the socket still leaves a place for the reply it overtook", () => {
+  const { store, controller } = fixture({ cap: 60 });
+  const reply = (text, at = 3000) => ({ role: "assistant", api: "test", provider: "test", model: "one", timestamp: at, content: [{ type: "text", text }] });
+  const shown = () => [...store.getState().messages, store.getState().streamingMessage].filter(Boolean).map(row => row.text);
+  const note = (id, parentId, timestamp) => ({ type: "custom_message", customType: "job", id, parentId, timestamp, content: id, display: true });
+  controller.pages.takePage([note("One", "u9", 2000), note("Two", "One", 4000), note("Three", "Two", 5000)], { from: 100, to: 130, isNews: true });
+  controller.live.setStreamingMessage(reply("Half"), "begins");
+  assert.deepEqual(shown(), ["u8", "u9", "One", "Half", "Two", "Three"]);
+  controller.live.setStreamingMessage(reply("Half a loaf"));
+  assert.deepEqual(shown(), ["u8", "u9", "One", "Half a loaf", "Two", "Three"]);
+  controller.live.commitStreamingMessage();
+  assert.deepEqual(shown(), ["u8", "u9", "One", "Half a loaf", "Two", "Three"]);
+  // omp can save the whole answer after reporting the jobs. The file decides.
+  controller.pages.takePage([{
+    type: "message", id: "saved", parentId: "Three", timestamp: 6000, message: reply("Half a loaf"),
+  }], { from: 130, to: 140, isNews: true });
+  assert.deepEqual(shown(), ["u8", "u9", "One", "Two", "Three", "Half a loaf"]);
+  const held = store.getState().messages;
+  controller.live.setStreamingMessage(reply("Another", 7000), "begins");
+  controller.live.setStreamingMessage(reply("Another loaf", 7000));
+  assert.equal(store.getState().messages, held, "the usual stream changes only the live row");
+  assert.equal(store.getState().streamingMessage.text, "Another loaf");
+});
+
+test("a note after a crash must not wipe an earlier error that omp never writes to the file", () => {
+  const { store, controller } = fixture({ cap: 60 });
+  controller.live.commitStreamingMessage({
+    role: "assistant", api: "test", provider: "test", model: "one", timestamp: 3000, content: [], stopReason: "error", errorMessage: "Context full",
+  });
+  store.getState().apply({ type: "child-ended" });
+  controller.pages.takePage([{
+    type: "custom_message", customType: "job", id: "note", parentId: "u9", timestamp: 5000, content: "Job done", display: true,
+  }], { from: 100, to: 110, isNews: true });
+  assert.deepEqual(store.getState().messages.map(row => row.errorMessage ?? row.text), ["u8", "u9", "Context full", "Job done"]);
+  controller.pages.takePage([written("Again")], { from: 110, to: 120, isNews: true });
+  assert.ok(!store.getState().messages.some(row => row.errorMessage));
+});
+
 test("what a dead process had begun to say does not stand under the message sent after it", () => {
   const { store, controller } = fixture({ cap: 60 });
   store.getState().apply({ type: "reply", reply: { id: "live", role: "assistant", text: "Half a", parts: [{ kind: "text", text: "Half a" }], startKey: "start:3000", startedAt: 3_000 }, begins: true });
@@ -840,5 +915,42 @@ test("a message that waited long for its turn stays when the newest page comes w
   controller.sends.hearMessage({ role: "user", timestamp: now, content: [{ type: "text", text: "Wait" }] }, false);
   const page = { entries: [{ ...entry(48), timestamp: now - 9_000 }, { ...entry(49), timestamp: now - 5_000 }], nextBefore: 480, endOffset: 500 };
   controller.pages.takeTail(page, true);
+  assert.deepEqual(store.getState().messages.map((message) => message.id), ["u48", "u49", "local:a"]);
+});
+
+for (const kind of ["skill", "user"]) {
+  test(`a late ${kind} event does not put a prompt seen past a hole beneath the newest page`, () => {
+    const { store, controller } = fixture({ cap: 60 });
+    controller.sends.getSavedPrompts = () => [];
+    const text = kind === "skill" ? "/skill:two it" : "Go on";
+    const skill = { customType: "skill-prompt", content: "A long skill", display: true, details: { name: "two", args: "it" } };
+    const at = 1_700_000_000_000;
+    const live = kind === "skill" ? { role: "custom", ...skill, timestamp: at } : { ...written(text).message, timestamp: at };
+    const saved = kind === "skill" ? { type: "custom_message", id: "asked", timestamp: at, ...skill }
+      : { ...written(text), message: live, timestamp: at + 1_000 };
+    const shown = () => store.getState().messages.map((message) => message.id);
+    // Two identical messages taken in the same millisecond. Only one made it into the page we heard twice.
+    for (const id of ["a", "b"]) {
+      store.getState().apply({ type: "sent", message: sent(id, text), waits: true });
+      controller.sends.hearMessage(live, false, at + 20_000);
+    }
+    for (let i = 0; i < 2; i++) controller.pages.takePage([{ ...saved, parentId: "u19" }], { from: 200, to: 210, isNews: true });
+    assert.deepEqual(shown(), ["u8", "u9", "local:a", "local:b"], "the hole is still open");
+    const entries = [48, 49].map((n) => ({ ...entry(n), timestamp: saved.timestamp + n - 47 }));
+    controller.pages.takeTail({ entries, nextBefore: 480, endOffset: 500 }, true);
+    assert.deepEqual(shown(), ["u48", "u49", "local:b"], "only the one known to be further up has left the window");
+  });
+}
+
+test("an older copy of the same words past a hole cannot retire a later send", () => {
+  const { store, controller } = fixture({ cap: 60 });
+  controller.sends.getSavedPrompts = () => [];
+  store.getState().apply({ type: "sent", message: sent("a", "Go on"), waits: true });
+  const at = 1_700_000_000_000;
+  const live = { ...written("Go on").message, timestamp: at };
+  controller.sends.hearMessage(live, false, at + 20_000);
+  const other = { ...written("Go on"), parentId: "u19", timestamp: at + 1_000, message: { ...live, timestamp: at - 1 } };
+  controller.pages.takePage([other], { from: 200, to: 210, isNews: true });
+  controller.pages.takeTail({ entries: [{ ...entry(48), timestamp: at + 16_000 }, { ...entry(49), timestamp: at + 17_000 }], nextBefore: 480, endOffset: 500 }, true);
   assert.deepEqual(store.getState().messages.map((message) => message.id), ["u48", "u49", "local:a"]);
 });
