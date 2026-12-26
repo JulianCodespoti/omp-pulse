@@ -15,6 +15,11 @@ check() {
 }
 curl -fsSL --retry 2 "https://github.com/ggml-org/llama.cpp/releases/download/b13718/llama-b13718-bin-$suffix" -o server
 printf '%s  server\n' "$sum" | check
-if [[ $suffix == *.zip ]]; then unzip -q server; else tar xzf server; fi
+if [[ $suffix == *.zip ]]; then
+  mv server server.zip
+  powershell.exe -NoProfile -NonInteractive -Command 'Expand-Archive -Path server.zip -DestinationPath . -ErrorAction Stop'
+else
+  tar xzf server
+fi
 curl -fsSL --retry 2 'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf' -o model.gguf
 printf '%s  model.gguf\n' 74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db | check

@@ -83,7 +83,10 @@ try {
   await prepareProvider();
   stage = 'omp preflight';
   if (!readme.includes('omp --no-session -p "Reply with exactly: ready"')) throw new Error('README has no independent provider check');
-  const preflight = await promisify(execFile)('omp',['--no-session','-p','Reply with exactly: ready'],{cwd,timeout:150000}).catch(error=>{throw new Error('provider check exit '+error.code);});
+  // omp also accepts a piped prompt. Never leave it waiting for more input.
+  const command = promisify(execFile)('omp',['--no-session','-p','Reply with exactly: ready'],{cwd,timeout:180000});
+  command.child.stdin.end();
+  const preflight = await command.catch(error=>{throw new Error('provider check exit '+error.code);});
   if (!/\bready\b/i.test(stripVTControlCharacters(preflight.stdout))) throw new Error('model did not return ready');
   console.log('PASS CLI preflight: ready');
   requests = 0;
@@ -127,12 +130,15 @@ try {
   await page.click(chip);
   await page.waitForSelector('[data-testid="dir-row"], [data-testid="project-other-folder"]', {visible:true});
   if (await page.$('[data-testid="project-other-folder"]')) await page.click('[data-testid="project-other-folder"]');
+  stage = 'find example folder';
   const target = '[data-testid="dir-row"][aria-label$="Example project"]';
   await page.waitForSelector(target, {visible:true});
   await atRest(page);
   await page.click(target);
+  stage = 'choose the folder';
   await page.waitForFunction(() => document.querySelector('[data-testid="folder-crumb-current"]')?.textContent === 'Example project');
   await page.click('[data-testid="folder-use"]:enabled');
+  stage = 'check selected project';
   await page.waitForFunction(sel => document.querySelector(sel)?.textContent.includes('Example project'), {}, chip);
   await atRest(page);
   console.log('PASS chose empty project folder');
