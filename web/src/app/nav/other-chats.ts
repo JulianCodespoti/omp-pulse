@@ -110,6 +110,27 @@ const subscribe = (listener: () => void) => {
   return () => { listeners.delete(listener); };
 };
 
+// Director and Chats can be on screen together. They read the same revision,
+// and even an unchanged revision makes the WebView wait for Android. Share
+// the clock as well as the result, including while a closed list warms up.
+const readers = new Set<{ active: boolean; left: number }>();
+let stopPolling: (() => void) | null = null;
+
+function stopIfIdle(): void {
+  if (readers.size) return;
+  stopPolling?.();
+  stopPolling = null;
+}
+
+function readForLists(): void {
+  if (!poll()) readers.clear();
+  const checking = computers.some((computer) => computer.state === "checking");
+  for (const reader of readers) {
+    if (!reader.active && (!checking || --reader.left === 0)) readers.delete(reader);
+  }
+  stopIfIdle();
+}
+
 /**
  * The other computers, read while the list is open (`active`). Asked once before that, as the app
  * starts and each time somebody comes back to it, so that the list opens whole and not hours old.
@@ -117,13 +138,16 @@ const subscribe = (listener: () => void) => {
 export function useOtherComputers(active: boolean, visible: boolean): readonly OtherComputer[] {
   useEffect(() => {
     if (!visible) return;
-    let left = active ? Infinity : FIRST_READS;
-    const step = () => {
-      if (!poll() || --left <= 0 || (!active && computers.every((computer) => computer.state !== "checking"))) stop();
+    const reader = { active, left: FIRST_READS };
+    readers.add(reader);
+    if (!stopPolling) {
+      stopPolling = startVisibleInterval(readForLists, POLL_MS, { tickOnShow: true });
+      if (document.visibilityState !== "hidden") readForLists();
+    }
+    return () => {
+      readers.delete(reader);
+      stopIfIdle();
     };
-    const stop = startVisibleInterval(step, POLL_MS);
-    step();
-    return stop;
   }, [active, visible]);
   return useSyncExternalStore(subscribe, () => computers, () => NONE);
 }
