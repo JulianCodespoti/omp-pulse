@@ -193,18 +193,22 @@ export class HistoryRecovery {
    */
   async closeGap(newest: OmpHistoryPage): Promise<void> {
     const { generation, path } = this.chat;
-    const isClosed = await this.catchUpWithResult("gap", 1);
+    const isClosed = await this.catchUpWithResult("gap", newest);
     if (isClosed || !path || !this.chat.isCurrent(generation, path) || this.catchUpInFlight) return;
-    // Until a read joins the two runs, `to` can still be from before omp pruned
-    // a long result. Even hundreds of new lines can end below that old offset.
-    const { adrift, heard, to } = this.store.getState().transcript;
-    if (!adrift && heard <= to) return;
+    // A skipped or failed read cannot tell a shorter file from a late socket
+    // bundle overtaken by the HTTP opening. Never rewind on that evidence.
+    if ((newest.endOffset ?? 0) <= this.store.getState().transcript.to) return;
     if (!this.pages.staysWithNewest()) return this.store.getState().apply({ type: "behind" });
-    this.pages.takeTail(newest, true);
+    this.useGapTail(path, newest);
+  }
+
+  private useGapTail(path: string, page: OmpHistoryPage): void {
+    this.pages.takeTail(page, true);
     this.pages.persistCurrentTail(path);
   }
 
-  async catchUpWithResult(reason: string, maxPages = CATCH_UP_PAGES): Promise<boolean> {
+  async catchUpWithResult(reason: string, gapTail?: OmpHistoryPage): Promise<boolean> {
+    const maxPages = gapTail ? 1 : CATCH_UP_PAGES;
     const sessionPath = this.chat.path;
     if (!sessionPath) return false;
     const owes = reason === "resync" ? "resync" : reason === "poll" || reason === "gap" ? "poll" : null;
@@ -298,8 +302,14 @@ export class HistoryRecovery {
       // Too far to read it all. A reader at the end wants the end; one who is
       // elsewhere keeps his rows, and reads on from them when he gets there.
       if (more && this.pages.awaitsNewest()) {
-        // `closeGap` holds the newest page already.
-        if (maxPages < CATCH_UP_PAGES) return false;
+        // Compare the tail with the end of the page the daemon read after
+        // our last id, not the old offset from before it pruned tool output.
+        // If even this page overtook the tail, ask again for the current one.
+        if (gapTail && (gapTail.endOffset ?? 0) >= reached && this.store.getState().transcript.lines.at(-1) === newest) {
+          this.useGapTail(sessionPath, gapTail);
+          note.result = "reloaded";
+          return true;
+        }
         if (await reread(true)) return true;
         if (!this.chat.isCurrent(gen, sessionPath)) return false;
       }
@@ -316,7 +326,7 @@ export class HistoryRecovery {
       }
       if (more) {
         if (this.pages.staysWithNewest()) {
-          if (maxPages < CATCH_UP_PAGES) return false;
+          if (gapTail && (gapTail.endOffset ?? 0) > reached) return false;
           if (await reread(true)) return true;
           if (!this.chat.isCurrent(gen, sessionPath)) return false;
         }
