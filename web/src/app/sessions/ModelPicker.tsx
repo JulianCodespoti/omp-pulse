@@ -981,9 +981,15 @@ type PickerRead = {
   stalled?: boolean;
 };
 
-function useNativePicker(sessionPath: string | null, open: boolean, token: string) {
+function useNativePicker(sessionPath: string | null, open: boolean, token: string, hint: SessionModel) {
   const enabled = open && use(ScreenActivityContext);
   const visit = useMemo(() => ({ sessionPath, token, enabled }), [sessionPath, token, enabled]);
+  // The first list belongs to this opening. A background read (even one
+  // still waiting for prices) replaces the shared cache for the next one.
+  const opening = useMemo(() => {
+    if (!visit.enabled) return;
+    return warmPicker(visit.token, hint);
+  }, [visit]);
   const [search, setSearch] = useState<{ visit: PickerVisit; value: string }>();
   const [revision, refresh] = useState(0);
   const [read, setRead] = useState<PickerRead>();
@@ -1034,12 +1040,26 @@ function useNativePicker(sessionPath: string | null, open: boolean, token: strin
         shared.byKey ??= new Map(models.map((model) => [modelKey(model), model]));
       }
       const { byKey } = shared;
-      return {
-        ...data, rows: data.rows.map((row) => {
-          const model = byKey.get(modelKey(row.model));
-          return model ? { ...row, model } : row;
-        })
-      };
+      const rows = data.rows.map((row) => {
+        const model = byKey.get(modelKey(row.model));
+        return model ? { ...row, model } : row;
+      });
+      // A recent model in the last chat can fall beyond this chat's first
+      // 200. Dropping its button during a press selects the model below it.
+      // Keep only choices confirmed by this project's full catalogue, not
+      // the previous owner's roles or context warnings. Searches stand alone.
+      if (!requested && opening && rows.length < data.total) {
+        const included = new Set(rows.map((row) => modelKey(row.model)));
+        for (const row of opening.rows.slice(0, opening.recent)) {
+          if (rows.length === data.total) break;
+          const key = modelKey(row.model);
+          const model = byKey.get(key);
+          if (!model || included.has(key)) continue;
+          rows.push({ model, current: false, overContext: false });
+          included.add(key);
+        }
+      }
+      return { ...data, rows };
     };
     const load = () => {
       void readRows().then(
@@ -1055,10 +1075,11 @@ function useNativePicker(sessionPath: string | null, open: boolean, token: strin
       window.clearTimeout(patience);
       controller.abort();
     };
-  }, [visit, requested, revision, unsupported]);
+  }, [visit, requested, revision, unsupported, opening]);
 
   return {
     visit,
+    warm: unsupported ? undefined : opening,
     query,
     setQuery: (value: string) => setSearch({ visit, value }),
     data: current?.data ?? undefined,
@@ -1118,17 +1139,11 @@ function warmPicker(token: string, hint: SessionModel): NativeModelPicker | unde
 
 function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint, sessionModelHint, onStateChanged, onChanged }: { open: boolean; onOpenChange: (open: boolean) => void } & SessionProps) {
   const token = readPairingToken();
-  const native = useNativePicker(sessionPath, open, token);
+  const native = useNativePicker(sessionPath, open, token, { model: currentModelHint ?? undefined, ...sessionModelHint });
+  const { warm } = native;
   const catalogue = useModelCatalogue(sessionPath, open && native.unsupported);
   const load = native.unsupported ? catalogue : native;
   const nativeModels = useMemo(() => native.data?.rows.map((row) => row.model), [native.data]);
-  // The first list belongs to this opening. A background read (even one
-  // still waiting for prices) replaces the shared cache for the next one.
-  const opening = useMemo(() => {
-    if (!native.visit.enabled) return;
-    return warmPicker(native.visit.token, { model: currentModelHint ?? undefined, ...sessionModelHint });
-  }, [native.visit]);
-  const warm = native.unsupported ? undefined : opening;
   const warmModels = useMemo(() => warm?.rows.map((row) => row.model), [warm]);
   const models = nativeModels ?? (native.unsupported ? catalogue.models : warmModels ?? EMPTY_CATALOGUE.models);
   const recent = native.unsupported ? catalogue.recent : EMPTY_CATALOGUE.recent;
