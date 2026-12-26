@@ -8,6 +8,14 @@ export function isPendingIntent(entry: QueuedPrompt): boolean {
   return entry.state === "saved" || entry.state === "dispatching" || entry.state === "uncertain";
 }
 
+/** The daemon answered for this exact id, either with no record or with
+ * an uncertain handoff. Matching the words would let another phone's
+ * "Continue" hide the only way to check what happened to ours. A locally
+ * generated receipt, before we have asked, has no session binding. */
+export function needsOwnStatus(entry: QueuedPrompt, neverArrived?: ReadonlySet<string>): boolean {
+  return entry.state === "uncertain" && (entry.receiptBinding != null || neverArrived?.has(entry.commandId) === true);
+}
+
 const isEcho = (message: UiMessage) => message.role === "user" && !message.sourceEntryId && message.id.startsWith("local:");
 
 function rowKey(text: string, images: number): string {
@@ -28,8 +36,7 @@ const CLOCK_SLACK_MS = 1_000;
  * A send whose answer was lost is settled by its id: the daemon keeps every one
  * it ever took. Until it has been asked, a row with the same words is taken for
  * the message, which it nearly always is, and the words are on screen either
- * way. One the daemon does not know (`neverArrived`) is none of the rows,
- * whatever they say; "continue" sent twice used to lose the one that was lost. */
+ * way. Once asked, only a later receipt can confirm that send. */
 function canonicalIntents(
   messages: readonly UiMessage[], entries: readonly QueuedPrompt[], { taken, notTaken }: Record<"taken" | "notTaken", ReadonlySet<string>>,
   clockShift: number, neverArrived: ReadonlySet<string>,
@@ -37,7 +44,7 @@ function canonicalIntents(
   const rows = new Map<string, UiMessage[]>(), matched = new Set<string>();
   /** The rows that are none of these messages, by their words. */
   const others = new Set<UiMessage>();
-  const lost = new Set(entries.filter((entry) => entry.state === "uncertain" && neverArrived.has(entry.commandId)).map((entry) => `local:${entry.commandId}`));
+  const lost = new Set(entries.filter((entry) => needsOwnStatus(entry, neverArrived)).map((entry) => `local:${entry.commandId}`));
   const byId = new Map(entries.map((entry) => [`local:${entry.commandId}`, entry]));
   for (const message of messages) {
     const words = typedText(message);
@@ -255,7 +262,8 @@ export function projectPendingIntents(
   };
   for (const message of waiting) {
     const commandId = message.id.slice(6), entry = sent.get(commandId);
-    if (!(entry?.state === "failed" && !turnOutcome(entry) || entry?.state === "uncertain" && neverArrived.has(commandId))) inQueue(commandId, message.text);
+    if (entry && (entry.state === "failed" && !turnOutcome(entry) || needsOwnStatus(entry, neverArrived))) continue;
+    inQueue(commandId, message.text);
   }
   // The app restarts and forgets its echoes; what it saved of a delivered message is all there is until the row comes.
   const isDelivered = ({ state }: QueuedPrompt) => state === "accepted" || state === "received" || state === "running";

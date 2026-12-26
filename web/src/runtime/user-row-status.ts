@@ -1,6 +1,6 @@
 import type { UiMessage } from "../domain/messages";
 import { isRefusalText } from "../domain/turn-errors";
-import { isPendingIntent } from "./browser-pending-presentation";
+import { isPendingIntent, needsOwnStatus } from "./browser-pending-presentation";
 import type { QueuedPrompt } from "./offline-queue";
 import { turnOutcome } from "./receipt-outcome";
 
@@ -34,8 +34,9 @@ function ownsTranscriptRow(entry: QueuedPrompt): boolean {
     case "running":
     case "completed":
     case "forwarded":
-    case "uncertain":
       return true;
+    case "uncertain":
+      return !needsOwnStatus(entry);
     case "failed":
       return turnOutcome(entry) !== null;
     default:
