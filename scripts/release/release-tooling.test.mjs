@@ -79,7 +79,7 @@ test("install.sh verifies SHA256SUMS, installs executable, and rejects tampered 
   const port = await listen(server);
   t.after(() => close(server));
 
-  const dest = join(work, "bin");
+  const dest = join(work, "O'Brien $HOME `true`", "bin");
   const ok = await execFileAsync("sh", [INSTALL_SH], {
     env: {
       ...process.env,
@@ -93,6 +93,12 @@ test("install.sh verifies SHA256SUMS, installs executable, and rejects tampered 
   assert.equal(statSync(installed).mode & 0o111, 0o111);
   assert.match(ok.stdout, /note: .* is not on your PATH/);
   assert.match(execFileSync(installed, [], { encoding: "utf8" }), /omp-pulse 0\.1\.0/);
+
+  const command = ok.stdout.split("\n").find((line) => line.trimStart().startsWith("export PATH="));
+  assert.ok(command, "installer needs a PATH command for this shell, not just the next login");
+  assert.equal(execFileSync("sh", ["-ec", `${command}\ncommand -v omp-pulse`], {
+    encoding: "utf8", env: { PATH: "/usr/bin:/bin" },
+  }).trim(), installed);
 
   tamper = true;
   const destBad = join(work, "bin-bad");
@@ -171,3 +177,114 @@ test("a fork's README, Cargo.toml and website name the same site after set-repo.
 
   assert.match(retarget("BetaCo", "pulse-fork"), /nothing to change/);
 });
+
+for (const guide of ["README.md", "docs/user/getting-started.md"]) {
+  const text = readFileSync(new URL(`../../${guide}`, import.meta.url), "utf8");
+  test(`${guide}: setup finds Pulse in the same shell after the piped install`, (t) => {
+    if (process.platform === "win32") return t.skip("POSIX sh");
+    const home = mkdtempSync(join(tmpdir(), "pulse O'Brien "));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const bin = join(home, ".local", "bin");
+    mkdirSync(bin, { recursive: true });
+    const installed = join(bin, "omp-pulse");
+    writeFileSync(installed, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const afterInstall = text.split("/main/install.sh | sh")[1].split("```")[0];
+    const result = spawnSync("sh", ["-ec", `${afterInstall}\ncommand -v omp-pulse`], {
+      env: { HOME: home, PATH: "/usr/bin:/bin" }, encoding: "utf8",
+    });
+    assert.equal(result.stdout.trim(), installed, "the next command cannot find the installed binary");
+  });
+
+  test(`${guide}: PowerShell adds the per-user install directory before setup`, () => {
+    const afterInstall = text.split("/main/install.ps1 | iex")[1].split("```")[0];
+    assert.match(afterInstall, /\$env:Path\s*=\s*"\$env:LOCALAPPDATA\\Programs\\omp-pulse;\$env:Path"/i);
+  });
+}
+
+// Only change the two origins. Give the default (unpinned) installers a real
+// HTTP 403 for the API, as on shared runners, but working release assets.
+for (const shell of ["sh", "pwsh", "powershell"]) {
+  test(`${shell}: latest works without API access and the archive stays pinned to the manifest`, async (t) => {
+    const windows = shell !== "sh";
+    if (windows && spawnSync(shell, ["-NoProfile", "-Command", "exit"]).error?.code === "ENOENT") {
+      return t.skip(`${shell} is not installed`);
+    }
+    if (!windows && !targetForHost()) return t.skip("no install.sh target");
+    const dir = mkdtempSync(join(tmpdir(), "pulse-latest-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const exe = windows ? "omp-pulse.exe" : "omp-pulse";
+    const suffix = windows ? "x86_64-pc-windows-msvc.zip" : `${targetForHost()}.tar.gz`;
+    const asset = `omp-pulse-0.1.0-${suffix}`;
+    if (windows) {
+      // A child of pwsh can be missing the archive module too. Don't let
+      // fixture creation mask a failure in the installer itself.
+      mkdirSync(join(dir, "payload"));
+      writeFileSync(join(dir, "payload", exe), "fixture");
+      execFileSync(shell, ["-NoProfile", "-Command", `
+        $ErrorActionPreference = "Stop"
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::CreateFromDirectory("$PWD/payload", "$PWD/fixture.zip")
+      `], { cwd: dir });
+    } else {
+      writeFileSync(join(dir, exe), "fixture");
+      execFileSync("tar", ["-czf", "fixture.tar.gz", exe], { cwd: dir });
+    }
+    const bytes = readFileSync(join(dir, windows ? "fixture.zip" : "fixture.tar.gz"));
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    const line = `${hash} *${asset}\r\n`;
+    let manifest = `${hash}  omp-pulse.apk\r\n${line}`;
+    const requests = [];
+    const server = createServer((req, res) => {
+      requests.push(req.url);
+      if (req.url.startsWith("/api/")) return res.writeHead(403).end("API rate limit exceeded");
+      if (req.url === "/latest/download/SHA256SUMS" || req.url === "/mirror/SHA256SUMS") return res.end(manifest);
+      if (req.url === `/download/v0.1.0/${asset}` || req.url === `/mirror/${asset}`) return res.end(bytes);
+      res.writeHead(404).end();
+    });
+    const origin = `http://127.0.0.1:${await listen(server)}`;
+    t.after(() => close(server));
+    const script = windows ? "install.ps1" : "install.sh";
+    const source = readFileSync(new URL(`../../${script}`, import.meta.url), "utf8")
+      .replaceAll("https://api.github.com/", `${origin}/api/`)
+      .replace(/https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/releases/g, origin);
+    writeFileSync(join(dir, script), source);
+    const args = windows ? ["-NoProfile", "-NonInteractive", "-File", script] : [script];
+    const dest = join(dir, "bin");
+    const run = (env = {}) => execFileAsync(shell, args, {
+      cwd: dir,
+      env: {
+        ...process.env, OMP_PULSE_VERSION: "", OMP_PULSE_BASE_URL: "", OMP_PULSE_INSTALL_DIR: dest,
+        TEMP: dir, LOCALAPPDATA: dir, PROCESSOR_ARCHITECTURE: "AMD64", ...env,
+      },
+    });
+    await run();
+    assert.deepEqual(requests, ["/latest/download/SHA256SUMS", `/download/v0.1.0/${asset}`]);
+    assert.equal(readFileSync(windows ? join(dir, "Programs", "omp-pulse", exe) : join(dest, exe), "utf8"), "fixture");
+    for (manifest of [line + line, line.replace("0.1.0", "../other"), line.replace(hash, "invalid")]) {
+      requests.length = 0;
+      await assert.rejects(run());
+      assert.deepEqual(requests, ["/latest/download/SHA256SUMS"]);
+    }
+    manifest = line;
+    requests.length = 0;
+    await run({ OMP_PULSE_BASE_URL: `${origin}/mirror` });
+    assert.deepEqual(requests, ["/mirror/SHA256SUMS", `/mirror/${asset}`]);
+    const pin = { OMP_PULSE_BASE_URL: `${origin}/mirror`, OMP_PULSE_VERSION: "0.1.0" };
+    await assert.rejects(run({ ...pin, OMP_PULSE_VERSION: "0.1.1" }));
+    // pwsh -> Node -> Windows PowerShell 5.1 inherits PowerShell 7's
+    // module search path. Both shells worked when started on their own.
+    if (shell === "powershell" && process.platform === "win32") {
+      await t.test("install with the module path inherited from pwsh", async (t) => {
+        const parent = spawnSync("pwsh", ["-NoProfile", "-Command", "$env:PSModulePath"], { encoding: "utf8" });
+        if (parent.error?.code === "ENOENT") return t.skip("pwsh is not installed");
+        assert.equal(parent.status, 0, parent.stderr);
+        const key = Object.keys(process.env).find((k) => k.toLowerCase() === "psmodulepath") ?? "PSModulePath";
+        const appData = join(dir, "child");
+        await run({ ...pin, [key]: parent.stdout.trim(), LOCALAPPDATA: appData });
+        assert.equal(readFileSync(join(appData, "Programs", "omp-pulse", exe), "utf8"), "fixture");
+      });
+    }
+    manifest = line.replace(hash, "0".repeat(64));
+    await assert.rejects(run(pin), (error) => /SHA256 mismatch/.test(error.stderr));
+  });
+}

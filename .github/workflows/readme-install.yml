@@ -1,4 +1,4 @@
-name: README on minimal Linux
+name: Windows installer verification
 on:
   push:
     branches: [test/readme-first-reply]
@@ -6,51 +6,39 @@ on:
 permissions:
   contents: read
 jobs:
-  clean:
-    name: Linux base / ${{ matrix.image }}
-    runs-on: ubuntu-24.04
+  check:
+    runs-on: windows-latest
     timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        image: ['ubuntu:24.04', 'debian:trixie-slim', 'alpine:3.24']
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Install prerequisites, switch to an ordinary account, install both programs
-        env:
-          IMAGE: ${{ matrix.image }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Which commands resolve in Windows PowerShell started from PowerShell 7 via Node?
+        shell: pwsh
         run: |
-          docker run --rm -i -v "$PWD/README.md:/guide:ro" "$IMAGE" sh -se <<'CONTAINER'
-          test ! -x /usr/bin/curl && test ! -x /usr/bin/openssl
-          if test -e /etc/alpine-release; then
-            adduser -D demo
-            pre=$(grep '^- Alpine: ' /guide | cut -d'`' -f2)
-          else
-            useradd -m demo
-            pre=$(grep '^- Debian or Ubuntu: ' /guide | cut -d'`' -f2)
-          fi
-          test -n "$pre"
-          printf 'y\n' | sh -ec "$pre" > /tmp/packages
-          cat > /tmp/first.sh <<'USER'
-          set -eu
-          test "$(id -u)" != 0
-          cd "$HOME"
-          for cmd in curl openssl tar install sha256sum; do command -v "$cmd"; done
-          sed -n '/^curl .*omp.sh\/install | sh$/{p;n;p;}' /guide > agent.sh
-          . ./agent.sh
-          omp --version
-          sed -n '/^ *curl .*\/main\/install.sh | sh$/{p;n;p;}' /guide > pulse.sh
-          . ./pulse.sh
-          omp-pulse --version
-          umask 077
-          omp-pulse setup > setup.log 2>&1
-          grep -q '127.0.0.1:7681/app/' setup.log
-          omp-pulse serve > serve.log 2>&1 &
-          curl --retry 6 --retry-connrefused -fsSL http://127.0.0.1:7681/app/ -o page
-          grep -q '<title>' page
-          echo 'PASS non-root public packages and embedded app'
-          USER
-          su -s /bin/sh demo -c 'sh /tmp/first.sh'
-          CONTAINER
+          @'
+          const {spawnSync} = require('node:child_process');
+          const check = `
+            $PSVersionTable.PSVersion.ToString()
+            foreach ($name in @('Invoke-WebRequest','Add-Type','Get-FileHash','Expand-Archive','Compress-Archive','Copy-Item')) {
+              $found = Get-Command $name -ErrorAction SilentlyContinue
+              Write-Output "$name available $([bool]$found) $($found.CommandType)"
+            }
+          `;
+          process.exit(spawnSync('powershell',['-NoProfile','-NonInteractive','-Command',check],{stdio:'inherit'}).status ?? 1);
+          '@ | node
+      - name: Check real script against a loopback fixture in both shells
+        shell: cmd
+        run: |
+          node --test --test-reporter=tap --test-name-pattern="(powershell|pwsh): latest|Windows installer parses" scripts/release/release-tooling.test.mjs extensions/test/windows-installer.test.mjs
+      - name: Exercise the script's public download in the affected environment
+        if: always()
+        shell: pwsh
+        run: |
+          if (Get-Command omp-pulse -ErrorAction SilentlyContinue) { throw 'not clean' }
+          node -e "process.exit(require('node:child_process').spawnSync('powershell',['-NoProfile','-NonInteractive','-File','install.ps1'],{stdio:'inherit'}).status ?? 1)"
+          if ($LASTEXITCODE) { throw 'script failed' }
+          & "$env:LOCALAPPDATA\Programs\omp-pulse\omp-pulse.exe" --version
