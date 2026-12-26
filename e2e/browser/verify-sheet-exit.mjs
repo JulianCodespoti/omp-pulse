@@ -67,6 +67,9 @@ await run(async () => {
     else if (how === "Escape") await page.keyboard.press("Escape");
     else await page.tap('[data-sheet-panel][data-open] [data-testid="sheet-close"]');
     await page.waitForSelector("[data-sheet-panel][data-closed]");
+    // Filtering runs on a deferred copy. On close the input used to clear
+    // one paint before the rows changed, even with sheet-out paused.
+    if (how === "Commands") await atRest(page);
     const after = await painted(panel);
     const moved = Math.round(after.top - before.top);
     check(`${how}: ${before.title} slides away intact`, before.visible > 0 && Math.abs(after.visible - before.visible) < 1
