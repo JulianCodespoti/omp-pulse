@@ -16,6 +16,7 @@ indexed in [docs/README.md](../README.md).
 | `omp-pulse serve` | run the daemon in the foreground |
 | `omp-pulse setup [--bind HOST] [--port PORT] [--yes] [--no-service] [--no-tailscale]` | everything the computer needs: writes `config.toml`, creates the desktop owner credential, installs the desktop-control extension, then (after asking, or with `--yes`) starts the background service and creates the Tailscale HTTPS address, and prints a one-use enrollment QR. Safe to run again. Without a terminal and without `--yes` it changes only Pulse's own files. `--bind` and `--port` are saved in `config.toml` |
 | `omp-pulse pair [--role admin\|control\|read] [--name NAME]` | ask the running daemon for a five-minute, single-use enrollment QR (default role `admin`) |
+| `omp-pulse director [add LINK \| remove COMPUTER]` | list the computers whose chats Director looks after, add one, or remove one ([more](#one-director-for-several-computers)) |
 | `omp-pulse doctor` | walk the live-sync chain and print one line per check, with a remedy on every failure |
 | `omp-pulse service install [--bind HOST] [--port PORT]` / `status` / `restart [--force]` / `uninstall` | run as a background service: systemd user unit on Linux, launchd on macOS, Task Scheduler on Windows. Installing never stops a running Pulse; `restart` applies the change and refuses while an agent is working, unless you add `--force`. More in [the service environment](#the-daemons-service-environment) |
 | `omp-pulse push-test [--session PATH]` | send a real notification to every subscribed device |
@@ -123,6 +124,33 @@ recent context. Director can request more detail using its tools. Like other
 conversation history, these notes can be stored on disk and sent to the
 selected model provider.
 
+#### One Director for several computers
+
+Director looks after the chats of the computer it runs on. To have it look after
+those of another computer too, pair that computer with the one Director is to live
+on:
+
+1. On the other computer: `omp-pulse pair --role control`. Copy the link that it
+   prints, with the code behind `#pair=`. It works once, for five minutes.
+2. On the computer that Director lives on: `omp-pulse director add <link>`.
+
+From then on Director is told of all of their chats, and reads, drafts, sends,
+starts and stops on either. Its jobs look at all of them. The **Director** tab of
+the other computer goes to the same Director, takes a reply along that you want to
+discuss, and **Chats** leads back to the chat you were in. For that, the phone has
+to be paired with both.
+
+The other computer's own Director, with its jobs, rests for as long. Rules for every
+omp agent, Memory and its reviews stay with each computer. A computer that is off is
+told as it last stood, and Director says that it does not answer.
+
+Both computers need this version of Pulse, and the one that Director lives on must
+reach the other, on the same network or through Tailscale. Director's computer keeps
+a credential that lets it read and write chats there, but not change settings,
+devices or sign-ins. To take that back, remove "Director on …" under **Settings →
+Devices** on the other computer, or run `omp-pulse director remove <computer>`. The
+other computer has its own Director again from that moment.
+
 ### Model speed
 
 Open the model picker in a new or existing chat. The speed menu beside
@@ -176,6 +204,7 @@ The state directory holds:
 | `turns-in-flight.json` | turns running when the daemon stopped, so the phone can say they were interrupted |
 | `telemetry.json`, `telemetry/` | whether **Record problems** is on, and what it recorded (at most 200 MB, 30 days) |
 | `director/` | the rules Director remembers, the messages it drafted and the jobs it repeats |
+| `computers.json` | the other computers whose chats Director looks after, with the credential for each (a live secret) |
 | `child-extension/`, `queue-recovery/` | the child extension the daemon's omp children load, and the withdrawn-queue recovery journal |
 | `logs/` | service logs on macOS and Windows; on Linux, run `journalctl --user -u omp-pulse.service` |
 | `catalogues/`, `exports/`, `omp-child-settings.yml`, `doctor-version.json` | caches and scratch files the daemon regenerates |

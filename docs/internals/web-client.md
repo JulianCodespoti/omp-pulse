@@ -1469,9 +1469,8 @@ one-tap navigation to each target chat. All cross-chat sends route through
 `/api/prompt` and the existing single-writer authority guard; sending to a
 Director session itself is refused.
 
-`GET /api/director/session` and `GET /api/director/fleet` require read access;
-`POST /api/director/session` and `POST /api/director/reset` require control
-access. Selecting **Discuss with Director** from any regular chat's reply menu
+`GET /api/director/session` requires read access; `POST /api/director/session` and
+`POST /api/director/reset` require control access. Selecting **Discuss with Director** from any regular chat's reply menu
 captures that reply's plain text and local image previews (matched by reply ID,
 never fetching URLs) and attaches a removable quoted context pill to Director's
 composer. `e2e/browser/verify-director.mjs` exercises the real endpoints,
@@ -1544,6 +1543,32 @@ nearly all of which is the model thinking and writing.
   chats whole, with who wrote it, when, and what was answered. `/api/search` adds the
   ends of older ones. It used to look for the exact phrase in a project's exact
   directory, and "no chats matched" was told as "nobody has done that".
+
+### One Director for several computers
+
+Director lives on one computer and is a paired device, with Control, of the others
+(`src/server/computers.rs`, `src/server/http/computers.rs`). A chat on one of those
+goes by `pulse://<computer>/<its path there>` wherever Director names it: in the note,
+in a tool's answer, in a job and in a draft.
+
+- **What Director knows of a chat is kept here.** `POST /api/director/stand` on the
+  other computer answers how its chats stand, with the story of each that has changed
+  since the last time. So the note, the search, a job and what became of a draft read
+  one kind of thing, wherever a chat is. A computer that is off is told as it was, with
+  the time, and is waited for 1.5 seconds once, not with every question.
+- **What is done to a chat is done there.** `/api/computers/{id}/…` passes on a short
+  list of requests about chats, with the credential for that computer. The guard, the
+  receipts and the agent are its own. Settings, devices and sign-ins are not on the list.
+- **It ends on either side.** That the other computer has its Director elsewhere is tied
+  to the paired device (`director/home.json`). With the device revoked it has its own
+  again, and here its chats are gone and Director is told why.
+- **The app goes there.** Director's conversation is a chat of its computer, so its tab,
+  **Discuss with Director** and **Call omp** on another computer's page go to that one's
+  page (`#s=director`). What goes along (a quoted reply, a draft to edit, the way back)
+  is kept by the Android app on the way (`platform/handover.ts`), as the pages have no
+  other storage in common.
+
+`e2e/browser/verify-one-director.mjs` does all of it with two daemons.
 
 ### What Director learns
 

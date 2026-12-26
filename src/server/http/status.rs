@@ -185,7 +185,7 @@ struct CachedOrigin {
 /// startup found no `tailscale serve` front door, so enabling `tailscale serve`
 /// after `omp-pulse` booted does not require restarting the daemon.
 #[cfg(not(test))]
-fn resolved_https_origin(state: &Arc<AppState>) -> Option<String> {
+pub(super) fn resolved_https_origin(state: &Arc<AppState>) -> Option<String> {
     use std::sync::{LazyLock, Mutex};
     static CACHE: LazyLock<Mutex<Option<CachedOrigin>>> = LazyLock::new(|| Mutex::new(None));
     if let Some(origin) = state.https_origin.get() {
@@ -219,7 +219,7 @@ fn resolved_https_origin(state: &Arc<AppState>) -> Option<String> {
 }
 
 #[cfg(test)]
-fn resolved_https_origin(state: &Arc<AppState>) -> Option<String> {
+pub(super) fn resolved_https_origin(state: &Arc<AppState>) -> Option<String> {
     state.https_origin.get().cloned()
 }
 

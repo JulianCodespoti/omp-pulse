@@ -15,16 +15,22 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 /// What this computer's address is for a phone and for the other computers.
-fn own_address(state: &AppState) -> String {
-    state.https_origin.get().cloned().unwrap_or_else(|| {
+fn own_address(state: &Arc<AppState>) -> String {
+    // Where it listens, which a port of 0 leaves to the system.
+    let at = crate::paths::read_runtime(&state.cfg.paths);
+    address(state, at.map_or(state.cfg.port, |at| at.port))
+}
+
+fn address(state: &Arc<AppState>, port: u16) -> String {
+    super::status::resolved_https_origin(state).unwrap_or_else(|| {
         let host = crate::cli::lan_host(&state.cfg.host);
         let host = host.unwrap_or_else(|| state.cfg.host.clone());
-        format!("http://{}", crate::cli::authority(&host, state.cfg.port))
+        format!("http://{}", crate::cli::authority(&host, port))
     })
 }
 
-pub(super) fn own_name(state: &AppState) -> String {
-    computers::name_of(&own_address(state))
+pub(super) fn own_name(state: &Arc<AppState>) -> String {
+    computers::name_of(&address(state, state.cfg.port))
 }
 
 /// `GET /api/computers`: the ones whose chats Director sees here, without their
