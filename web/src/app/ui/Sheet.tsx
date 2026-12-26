@@ -15,6 +15,7 @@ import { SETTLE, springFrames, springKeyframes } from "./motion";
 import { EmptyState } from "@/app/ui/EmptyState";
 import { Notice } from "@/app/ui/Notice";
 import { SearchField } from "@/app/ui/SearchField";
+import { SheetClosingContext } from "./sheet-closing";
 import { ScreenActivityContext } from "../nav/screen-activity";
 
 // BottomSheet — single unified sheet shell
@@ -108,12 +109,15 @@ export function BottomSheet(props: BottomSheetProps) {
 // Usage drops its result and Model drops its catalogue on close. Let the
 // popup animate and restore focus, but leave what it last showed in place
 // until its portal unmounts. A reopen takes new contents straight away.
+// Decide from the last OPEN render. Escape can turn an editor back into a
+// preview in the same update that closes it. Never hold the editor's controls.
+type SheetPhase = "live" | "keep" | "closing";
 const SheetContents = React.memo(function SheetContents({ children }: {
-  hold: boolean;
+  phase: SheetPhase;
   children: React.ReactNode;
 }) {
   return children;
-}, (_, next) => next.hold);
+}, (previous, next) => previous.phase === "keep" && next.phase === "closing");
 
 // Inert stops user input, but not a stale control's click() or requestSubmit().
 // Stop those before they reach a callback captured while this visit was open.
@@ -122,10 +126,12 @@ function blockAction(event: React.SyntheticEvent) {
   event.stopPropagation();
 }
 
-function SheetPanel({ hold, children, ...popup }: React.ComponentPropsWithRef<typeof DialogPrimitive.Popup> & { hold: boolean }) {
+function SheetPanel({ phase, children, ...popup }: React.ComponentPropsWithRef<typeof DialogPrimitive.Popup> & { phase: SheetPhase }) {
   return (
     <DialogPrimitive.Popup {...popup}>
-      <SheetContents hold={hold}>{children}</SheetContents>
+      <SheetClosingContext value={phase === "closing"}>
+        <SheetContents phase={phase}>{children}</SheetContents>
+      </SheetClosingContext>
     </DialogPrimitive.Popup>
   );
 }
@@ -643,7 +649,7 @@ function SheetVisit({
           ref={backdropRef}
         />
         <SheetPanel
-          hold={closing && keepRowsOnExit}
+          phase={closing ? "closing" : keepRowsOnExit ? "keep" : "live"}
           inert={closing}
           data-testid={testId}
           data-sheet-panel

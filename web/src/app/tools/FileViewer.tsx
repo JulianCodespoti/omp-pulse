@@ -615,7 +615,9 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
     ) : undefined;
 
   return (
-    <BottomSheet open={open} onOpenChange={(value) => {
+    // Clearing data on dismissal must not replace the page with "No file
+    // selected" while it is sliding out. Release editors and nested pages.
+    <BottomSheet open={open} keepRowsOnExit={!editing && !preview} onOpenChange={(value) => {
       if (!value) {
         readGeneration.current++;
         downloadGeneration.current++;

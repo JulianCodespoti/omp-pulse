@@ -1,11 +1,12 @@
 "use client";
 
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useContext, useLayoutEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { ClipboardAttempt } from "@/platform/clipboard";
 import { haptic } from "@/platform/haptic";
+import { SheetClosingContext } from "../ui/sheet-closing";
 import { showToast } from "../Notices";
 import { CopyFeedbackIcon } from "./CopyFeedbackIcon";
 
@@ -24,12 +25,15 @@ export function CopyButton({
   /** Show `label` beside the icon, where two copies sit side by side and an icon alone would not say which. */
   showLabel?: boolean;
 }) {
+  const closing = useContext(SheetClosingContext);
   const [copied, setCopied] = useState(false);
   const [copying, setCopying] = useState(false);
   const [attempt] = useState(() => new ClipboardAttempt());
   const timerRef = useRef<number | null>(null);
 
   useLayoutEffect(() => {
+    // Cancel the clipboard fallback at close, even if the button is still visible.
+    if (closing) return;
     setCopied(false);
     setCopying(false);
     return () => {
@@ -37,10 +41,10 @@ export function CopyButton({
       if (timerRef.current !== null) window.clearTimeout(timerRef.current);
       timerRef.current = null;
     };
-  }, [attempt, text]);
+  }, [attempt, closing, text]);
 
   const handleCopy = useCallback(async () => {
-    if (attempt.busy) return;
+    if (closing || attempt.busy) return;
     setCopying(true);
     setCopied(false);
     const ok = await attempt.run(text);
@@ -59,7 +63,7 @@ export function CopyButton({
       setCopied(false);
       timerRef.current = null;
     }, 1200);
-  }, [attempt, text]);
+  }, [attempt, closing, text]);
 
   return (
     <Button
