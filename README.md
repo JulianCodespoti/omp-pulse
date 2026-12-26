@@ -101,6 +101,8 @@ Run `omp setup` in the terminal. Sign in to your provider or enter its API key t
 <details>
 <summary>No provider account? Try a small local model instead of signing in</summary>
 
+**Alpine 3.24:** Skip the server download in step 1. As root, install the Alpine packages with `apk add --no-cache -X https://dl-cdn.alpinelinux.org/alpine/v3.24/community llama-server llama.cpp-cpu`. As your usual user, save the linked model as `model.gguf` in an empty folder. In step 2 run `llama-server` without `./` from that folder.
+
 On a fresh machine you can skip `omp setup` and use these files instead. Don't overwrite an existing omp configuration. This small model is for trying a first message, not for coding.
 
 On Ubuntu 24.04 or Debian 13, use the Ubuntu build. It needs `libgomp.so.1`. If it's missing, run `apt-get update && apt-get install libgomp1` as root, then switch back to your usual account.
