@@ -15,7 +15,7 @@ skip this guide and read [Phone mode](phone-mode.md).
 On Mac and Linux:
 
 ```sh
-(installer=$(curl -fsSL --retry 2 https://raw.githubusercontent.com/JulianCodespoti/omp-pulse/main/install.sh) && sh -c "$installer") &&
+sh -c 'installer=$(curl -fsSL --retry 2 https://raw.githubusercontent.com/JulianCodespoti/omp-pulse/main/install.sh) && sh -c "$installer"' &&
 export PATH="$HOME/.local/bin:$PATH"
 ```
 

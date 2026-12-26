@@ -41,7 +41,7 @@ const RAW_MAIN = `https://raw.githubusercontent.com/${REPO_SLUG}/main`;
 const RELEASE_PAGE = `${REPO_URL}/releases/tag/v${VERSION}`;
 const DOWNLOADS = `${REPO_URL}/releases/download/v${VERSION}`;
 const APK_DIRECT = `${DOWNLOADS}/omp-pulse.apk`;
-const UNIX_INSTALL = `(installer=$(curl -fsSL --retry 2 ${RAW_MAIN}/install.sh) && sh -c "$installer") && export PATH="$HOME/.local/bin:$PATH"`;
+const UNIX_INSTALL = `sh -c 'installer=$(curl -fsSL --retry 2 ${RAW_MAIN}/install.sh) && sh -c "$installer"' && export PATH="$HOME/.local/bin:$PATH"`;
 const WIN_INSTALL = String.raw`irm ${RAW_MAIN}/install.ps1 | iex; $env:Path = "$env:LOCALAPPDATA\Programs\omp-pulse;$env:Path"`;
 const BREW_INSTALL = `brew install ${REPO_OWNER.toLowerCase()}/tap/${REPO_NAME}`;
 const OBTAINIUM_ADD_URL = `https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/${encodeURIComponent(
