@@ -240,6 +240,42 @@ test("a socket bundle overtaken by the HTTP opening cannot rewind the phone whil
   assert.deepEqual(ids(f.store), rows(210, 229));
 });
 
+test("a larger socket bundle must not replace a newer HTTP opening when the phone sleeps", async t => {
+  globalThis.document = { visibilityState: "hidden" };
+  t.after(() => { delete globalThis.document; });
+  const f = fixture({ held: [210, 229], last: 229, cap: 400 });
+  const late = { ...f.span(90, 109), nextBefore: 9800, endOffset: 10000 };
+  assert.equal(f.controller.pages.takeTail(late), false);
+  await f.controller.recovery.closeGap(late);
+  assert.equal(f.reads.length, 0);
+  assert.deepEqual(ids(f.store), rows(210, 229));
+  globalThis.document.visibilityState = "visible";
+  await f.controller.recovery.catchUp("resync");
+  assert.equal(f.reads[0].id, "u229");
+});
+
+for (const result of ["failed", "more"]) {
+  test(`a larger socket bundle loses the race with HTTP before the next read says ${result}`, async t => {
+    globalThis.document = { visibilityState: "visible" };
+    globalThis.window = { setTimeout: () => 1, clearTimeout() {} };
+    t.after(() => { delete globalThis.document; delete globalThis.window; });
+    const f = fixture({ held: [210, 229], last: 229, cap: 400 });
+    f.controller.opening.openingHistory = { path, generation: 1, pageApplied: true, settled: true };
+    f.controller.owner.seedQueuedMessages = async () => {};
+    f.answer = (_q, page) => {
+      if (result === "failed") throw new Error("failed one read");
+      return page;
+    };
+    if (result === "more") f.last = 234;
+    const history = { ...f.span(90, 109), nextBefore: 9800, endOffset: 10000 };
+    f.controller.frames.handleFrame({ type: "bundle", history }, 1, path);
+    await new Promise(setImmediate);
+    assert.equal(f.reads[0]?.id, "u229");
+    assert.equal(ids(f.store).at(-1), `u${f.last}`);
+    assert.ok(ids(f.store).includes("u229"));
+  });
+}
+
 test("a backward read can still precede a title without an id, but a live frame cannot", async () => {
   const f = fixture({ cap: 10 });
   f.controller.pages.takeTail({ entries: [{ type: "title", title: "Example" }, { ...entry(9), parentId: "u7" }], nextBefore: 80, endOffset: 100 }, true);

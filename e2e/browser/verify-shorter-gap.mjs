@@ -81,6 +81,56 @@ try {
   const actual = (await steps(warm)).slice(-20);
   console.log({ oldEnd, newEnd, from: page.from, read: page.entries.length, cold: expected.at(-1), warm: actual.at(-1) });
   assert.deepEqual(actual, expected, "the same latest messages in order on both phones");
+
+  // Reverse the race. Hold a real bundle from before the rewrite. The HTTP
+  // fallback opens the chat further on. Lose the first verification read.
+  await warm.browserContext().close();
+  await cold.browserContext().close();
+  write(10, 100_000);
+  const late = await phone();
+  await late.evaluate(() => {
+    window.WebSocket = class extends WebSocket {
+      constructor(...args) {
+        super(...args);
+        if (new URL(this.url).pathname !== "/ws") return;
+        this.addEventListener("message", event => {
+          event.stopImmediatePropagation();
+          window.releaseBundle ??= () => this.onmessage(event);
+        });
+      }
+    };
+  });
+  const ready = Promise.withResolvers();
+  const reads = [];
+  await late.setRequestInterception(true);
+  late.on("request", async req => {
+    const url = new URL(req.url());
+    if (url.pathname === "/api/history") {
+      await ready.promise;
+      if (url.searchParams.has("after")) {
+        reads.push(req);
+        if (reads.length === 1) return req.respond({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "missed a read" }) });
+        if (reads.length === 2) return;
+      }
+    }
+    return req.continue();
+  });
+  await open(late);
+  await late.waitForFunction(() => !!window.releaseBundle);
+  write(230, 0);
+  ready.resolve();
+  await until("HTTP to show the shorter file", async () => (await steps(late)).at(-1) === 229);
+  await late.evaluate(() => window.releaseBundle());
+  await until("a retry after the failed verification", () => reads.length >= 2);
+  await atRest(late);
+  const waiting = (await steps(late)).at(-1);
+  const cursors = reads.slice(0, 2).map(req => Number(new URL(req.url()).searchParams.get("after")));
+  await reads[1].continue();
+  console.log({ waiting, cursors });
+  assert.equal(waiting, 229, "the newest message must stay while a read is retried");
+  assert.deepEqual(cursors, [newEnd, newEnd], "retry from the last message we actually reached");
+  await atRest(late);
+  assert.deepEqual((await steps(late)).slice(-20), expected);
 } finally {
   await browser.close();
   app.stop();
