@@ -36,6 +36,17 @@ archived receipts. Invalid scope is 400, canonical mismatch is 409, and only an
 absent exact ID after valid scope is 404. Unscoped lookup remains unchanged for older
 and native clients. The list endpoint is not recovery proof.
 
+If the agent stopped and the phone missed the page with the prompt, the phone can
+ask for `&written=true` on that scoped GET. It checks interrupted sends one at a
+time, once per visit, with one retry if the link failed. The daemon returns
+`written: {id, at}` only for one complete user row in the last 8 MiB of that file,
+timed between admission and interruption.
+It checks the stored fingerprint or transcript witness (text and photo count),
+and withholds the row if another active ledger record could claim it too. A prompt
+sent on to a copy, an archived receipt or a missing match leaves the interruption
+available for review. Like seeing the row on a page, this only changes what the
+phone shows. It never changes the receipt, removes the send or permits a retry.
+
 This is authenticated server-resolved agreement, not cryptographic or historical
 inode identity. Alias retargeting or deletion can leave earlier work unconfirmed; it
 never authorizes replay. No writer arbitration, ledger format, shared path resolver

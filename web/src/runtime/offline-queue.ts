@@ -58,7 +58,7 @@ export interface QueuedPrompt {
   state: CommandReceiptState;
   receipt?: CommandReceipt;
   receiptBinding?: unknown;
-  /** This phone has shown the saved row. Only on a view of the outbox, never a delivery receipt. */
+  /** This phone has located the saved row. Only on a view of the outbox, never a delivery receipt. */
   shownRow?: { id: string; at: number };
   /** Browser row incarnation; legacy/native rows are deliberately not backfilled. */
   intentToken?: string;

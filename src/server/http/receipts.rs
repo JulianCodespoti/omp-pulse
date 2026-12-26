@@ -39,6 +39,7 @@ pub(super) fn bound_receipt_response(
     raw: &str,
     canonical: &str,
     receipt: CommandReceipt,
+    look_in: Option<&CommandLedger>,
 ) -> Response {
     if receipt.session_path != canonical {
         return json_response(
@@ -50,7 +51,7 @@ pub(super) fn bound_receipt_response(
             }),
         );
     }
-    ok(json!({
+    let mut value = json!({
         "ok": true,
         "receipt": receipt,
         "receiptBinding": {
@@ -58,7 +59,13 @@ pub(super) fn bound_receipt_response(
             "requestedSessionPath": raw,
             "canonicalSessionPath": canonical,
         },
-    }))
+    });
+    if let Some(row) =
+        look_in.and_then(|ledger| crate::authority::receipt_proof::written_prompt(ledger, &receipt))
+    {
+        value["written"] = row;
+    }
+    ok(value)
 }
 
 pub(super) fn receipt_response(
@@ -66,6 +73,7 @@ pub(super) fn receipt_response(
     commands: &CommandLedger,
     command_id: &str,
     raw: Option<&str>,
+    written: bool,
 ) -> Response {
     // Validate before looking up the ID: 404 means absent after a valid scope,
     // never an invalid path or a receipt for a different canonical session.
@@ -89,7 +97,9 @@ pub(super) fn receipt_response(
     // Exact-ID reads include the archive. The hot session list cannot prove absence.
     match commands.get(command_id) {
         Ok(Some(receipt)) => match (raw, canonical.as_deref()) {
-            (Some(raw), Some(canonical)) => bound_receipt_response(raw, canonical, receipt),
+            (Some(raw), Some(canonical)) => {
+                bound_receipt_response(raw, canonical, receipt, written.then_some(commands))
+            }
             _ => ok(json!({ "ok": true, "receipt": receipt })),
         },
         Ok(None) => err_status(StatusCode::NOT_FOUND, "receipt not found"),
@@ -102,12 +112,22 @@ pub(super) async fn receipt(
     Path(command_id): Path<String>,
     Query(q): Query<ReceiptsQuery>,
 ) -> Response {
-    receipt_response(
-        &state.cfg,
-        &state.commands,
-        &command_id,
-        q.session.as_deref(),
-    )
+    let read = move || {
+        receipt_response(
+            &state.cfg,
+            &state.commands,
+            &command_id,
+            q.session.as_deref(),
+            q.written,
+        )
+    };
+    if q.written {
+        off_runtime(read)
+            .await
+            .unwrap_or_else(|| err_status(StatusCode::INTERNAL_SERVER_ERROR, "receipt read failed"))
+    } else {
+        read()
+    }
 }
 
 /// Only a new durable admission can continue to writer selection/dispatch.
@@ -119,7 +139,9 @@ pub(super) fn prompt_admission_response(
 ) -> Option<Response> {
     match submission {
         Ok(Submission::New(_)) => None,
-        Ok(Submission::Existing(receipt)) => Some(bound_receipt_response(raw, canonical, receipt)),
+        Ok(Submission::Existing(receipt)) => {
+            Some(bound_receipt_response(raw, canonical, receipt, None))
+        }
         Err(SubmitError::Conflict(existing)) => Some(json_response(
             StatusCode::CONFLICT,
             json!({"ok": false, "error": "commandId already used for a different request", "receipt": existing}),

@@ -14,6 +14,7 @@ const promises = {
   gone: "nothing leaves the screen on its own",
   reload: "rows out of sight are let go only by the window",
   place: "the row being read stays",
+  "stuck-send": "a saved prompt stays settled even if this phone missed its page",
   "lost-send": "a message sent from the phone stays until omp has it",
   hole: "nothing is missing between two rows",
   behind: "the newest row arrives",
@@ -137,6 +138,21 @@ for (const end of ["crash", "restart"]) for (const cold of [false, true])
       assert.deepEqual(last, { held: false, visit: 2, status: end === "crash" ? "agent_interrupted" : "agent_accepted_outcome_untracked", pending: [] });
     }
   });
+
+test("the replay keeps the timestamp of a forwarded receipt across a second restart", async () => {
+  const receipts = [];
+  const broken = await run({
+    profile: { provider: 1, owner: "child", window: 100, queue: 6, steady: true },
+    ops: [["open"], ["flow"], ["send", 0.5, 0.4], ["flow"], ["flow"], ["restart"], ["flow"], ["restart"]],
+  }, {
+    trace: ([kind], { omp, phone }) => {
+      if (kind === "restart") receipts.push(omp.progress(phone.shown().outbox[0].commandId));
+    },
+  });
+  assert.equal(broken, null, broken?.message);
+  assert.equal(receipts[0].code, "agent_accepted_outcome_untracked");
+  assert.deepEqual(receipts[1], receipts[0], "CommandLedger::open_after skips terminal receipts");
+});
 
 test("the replay catches a missing first prompt when there is no earlier page", async () => {
   const broken = await run({

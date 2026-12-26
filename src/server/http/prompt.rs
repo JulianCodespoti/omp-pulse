@@ -272,7 +272,7 @@ async fn prompt_route(state: Arc<AppState>, sending: Arc<Sending>) -> Response {
                 Some(&reason),
             );
             return match receipt {
-                Ok(receipt) => bound_receipt_response(raw, session, receipt),
+                Ok(receipt) => bound_receipt_response(raw, session, receipt, None),
                 Err(e) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e),
             };
         }
@@ -280,7 +280,7 @@ async fn prompt_route(state: Arc<AppState>, sending: Arc<Sending>) -> Response {
             let receipt =
                 send_to_desktop(&state.children, &state.commands, &chat, pid, &sending).await;
             return match receipt {
-                Ok(receipt) => bound_receipt_response(raw, session, receipt),
+                Ok(receipt) => bound_receipt_response(raw, session, receipt, None),
                 Err(e) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e),
             };
         }
@@ -372,12 +372,12 @@ async fn prompt_route(state: Arc<AppState>, sending: Arc<Sending>) -> Response {
         }
     });
     match tokio::time::timeout(PROMPT_ACK_WAIT, &mut dispatch).await {
-        Ok(Ok(Ok(receipt))) => bound_receipt_response(raw, session, receipt),
+        Ok(Ok(Ok(receipt))) => bound_receipt_response(raw, session, receipt, None),
         Ok(Ok(Err(e))) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e),
         Ok(Err(e)) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
         // Still dispatching: answer with the durable receipt as it stands.
         Err(_) => match ledger.get(command_id) {
-            Ok(Some(receipt)) => bound_receipt_response(raw, session, receipt),
+            Ok(Some(receipt)) => bound_receipt_response(raw, session, receipt, None),
             Ok(None) => err_status(StatusCode::INTERNAL_SERVER_ERROR, "command receipt missing"),
             Err(e) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e),
         },

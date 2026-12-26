@@ -11,7 +11,7 @@ function painted(panel) {
       observer.disconnect();
       const title = el.querySelector('[data-testid="sheet-title-text"]');
       resolve({ title: title.textContent, top: title.getBoundingClientRect().top, visible: intersectionRect.height,
-        rows: el.querySelectorAll('[data-testid="model-item"], [data-testid="usage-details"] [data-slot="row"]').length });
+        rows: el.querySelectorAll('[data-testid="command-row"], [data-testid="model-item"], [data-testid="usage-details"] [data-slot="row"]').length });
     });
     observer.observe(el);
   }));
@@ -26,9 +26,23 @@ await run(async () => {
     if (new URL(req.url()).pathname !== "/api/omp/usage") return void req.continue();
     void req.respond({ status: 200, contentType: "application/json", body: JSON.stringify({ plans: [] }) });
   });
-  for (const how of ["Close", "Android Back", "Escape"]) {
+  for (const how of ["Close", "Android Back", "Commands", "Escape"]) {
     await atRest(page);
-    if (how === "Escape") {
+    if (how === "Commands") {
+      await page.tap('[data-testid="composer-plus-btn"]');
+      await page.waitForSelector('[data-testid="composer-commands"]');
+      await atRest(page);
+      await page.tap('[data-testid="composer-commands"]');
+      const search = await page.waitForSelector('[data-testid="command-palette"] input');
+      await page.waitForFunction((el) => el.value === "/", {}, search);
+      await atRest(page);
+      await search.tap();
+      await page.keyboard.type("usage");
+      await page.waitForFunction(() => {
+        const rows = [...document.querySelectorAll('[data-testid="command-palette"] [data-testid="command-row"]')];
+        return rows.some((row) => row.textContent.trim().startsWith("/usage")) && rows.length < 10;
+      });
+    } else if (how === "Escape") {
       await page.tap('[data-testid="composer-input"]');
       const chip = '[data-testid="composer-card"] [data-testid="composer-model"]';
       await page.waitForSelector(chip, { visible: true });
@@ -53,6 +67,9 @@ await run(async () => {
     else if (how === "Escape") await page.keyboard.press("Escape");
     else await page.tap('[data-sheet-panel][data-open] [data-testid="sheet-close"]');
     await page.waitForSelector("[data-sheet-panel][data-closed]");
+    // Filtering runs on a deferred copy. On close the input used to clear
+    // one paint before the rows changed, even with sheet-out paused.
+    if (how === "Commands") await atRest(page);
     const after = await painted(panel);
     const moved = Math.round(after.top - before.top);
     check(`${how}: ${before.title} slides away intact`, before.visible > 0 && Math.abs(after.visible - before.visible) < 1

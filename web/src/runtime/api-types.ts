@@ -424,7 +424,10 @@ export interface ReceiptsResponse {
   receipts: CommandReceipt[];
 }
 
-export interface ReceiptResponse extends PromptResponse { }
+export interface ReceiptResponse extends PromptResponse {
+  /** On a scoped lookup only: a saved row for an interrupted prompt. */
+  written?: { id: string; at: number };
+}
 
 // ─── Branch / timeline ─────────────────────────────────────────────────
 

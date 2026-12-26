@@ -160,7 +160,7 @@ impl AdmissionProbe {
         let receipt = ledger
             .update("exact-id", ReceiptState::Dispatching, None, None)
             .unwrap();
-        bound_receipt_response(raw, &canonical, receipt)
+        bound_receipt_response(raw, &canonical, receipt, None)
     }
 }
 
@@ -193,8 +193,8 @@ async fn bound_prompt_and_scoped_get_preserve_all_eight_states() {
             .unwrap();
         let expected_receipt = serde_json::to_value(&receipt).unwrap();
         for response in [
-            bound_receipt_response(&raw, &canonical, receipt),
-            receipt_response(&fixture.config(), &ledger, "exact-id", Some(&raw)),
+            bound_receipt_response(&raw, &canonical, receipt, None),
+            receipt_response(&fixture.config(), &ledger, "exact-id", Some(&raw), false),
             prompt_admission_response(
                 ledger.submit("exact-id", &canonical, "payload"),
                 &raw,
@@ -219,7 +219,7 @@ async fn bound_success_rejects_a_receipt_that_cannot_certify_its_request() {
     let b = fixture.path("b");
     ledger.submit("exact-id", &a, "payload").unwrap();
     let receipt = ledger.get("exact-id").unwrap().unwrap();
-    let response = bound_receipt_response(&b, &b, receipt);
+    let response = bound_receipt_response(&b, &b, receipt, None);
     assert_eq!(response.status(), StatusCode::CONFLICT);
     let value = body(response).await;
     assert_eq!(value["ok"], false);
@@ -244,7 +244,7 @@ async fn scoped_status_distinguishes_invalid_mismatch_absence_and_legacy_reads()
         .to_owned();
     for raw in ["", "not-a-session", outside.as_str()] {
         for id in ["exact-id", "absent"] {
-            let response = receipt_response(&cfg, &ledger, id, Some(raw));
+            let response = receipt_response(&cfg, &ledger, id, Some(raw), false);
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
             let value = body(response).await;
             assert_eq!(value["ok"], false);
@@ -252,13 +252,13 @@ async fn scoped_status_distinguishes_invalid_mismatch_absence_and_legacy_reads()
             assert!(value.get("receiptBinding").is_none());
         }
     }
-    let mismatch = receipt_response(&cfg, &ledger, "exact-id", Some(&b));
+    let mismatch = receipt_response(&cfg, &ledger, "exact-id", Some(&b), false);
     assert_eq!(mismatch.status(), StatusCode::CONFLICT);
     assert_eq!(body(mismatch).await["code"], "receipt_session_mismatch");
     for scope in [None, Some(a.as_str())] {
         // GET must preserve exact ID identity, including whitespace.
         for id in ["absent", " exact-id "] {
-            let response = receipt_response(&cfg, &ledger, id, scope);
+            let response = receipt_response(&cfg, &ledger, id, scope, false);
             assert_eq!(response.status(), StatusCode::NOT_FOUND);
             assert_eq!(
                 body(response).await,
@@ -266,7 +266,7 @@ async fn scoped_status_distinguishes_invalid_mismatch_absence_and_legacy_reads()
             );
         }
     }
-    let legacy = receipt_response(&cfg, &ledger, "exact-id", None);
+    let legacy = receipt_response(&cfg, &ledger, "exact-id", None, false);
     assert_eq!(legacy.status(), StatusCode::OK);
     assert_eq!(
         body(legacy).await,
@@ -340,6 +340,7 @@ async fn exact_replay_conflicts_and_lost_ack_status_never_redispatch() {
             &ledger,
             "exact-id",
             Some(&raw),
+            false,
         ))
         .await;
         assert_binding(&value, &raw, &canonical);
@@ -376,7 +377,8 @@ async fn real_symlink_alias_replay_and_retarget_or_deletion_fail_closed() {
         if deleted {
             fs::remove_file(&alias).unwrap();
         }
-        let response = receipt_response(&fixture.config(), &ledger, "exact-id", Some(&alias));
+        let response =
+            receipt_response(&fixture.config(), &ledger, "exact-id", Some(&alias), false);
         assert_eq!(response.status(), StatusCode::CONFLICT);
         assert_eq!(body(response).await["code"], "receipt_session_mismatch");
         assert_eq!(
@@ -434,7 +436,14 @@ async fn archived_scoped_receipt_survives_restart_and_replay_without_dispatch() 
     );
     drop(ledger);
     let ledger = fixture.ledger();
-    let value = body(receipt_response(&cfg, &ledger, "exact-id", Some(&raw))).await;
+    let value = body(receipt_response(
+        &cfg,
+        &ledger,
+        "exact-id",
+        Some(&raw),
+        false,
+    ))
+    .await;
     assert_binding(&value, &raw, &canonical);
     assert_eq!(value["receipt"]["state"], "completed");
     let mut probe = AdmissionProbe::default();
@@ -456,7 +465,7 @@ async fn archived_scoped_receipt_survives_restart_and_replay_without_dispatch() 
         .path();
     fs::write(archive, b"malformed archive").unwrap();
     for scope in [None, Some(raw.as_str())] {
-        let response = receipt_response(&cfg, &ledger, "exact-id", scope);
+        let response = receipt_response(&cfg, &ledger, "exact-id", scope, false);
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert!(body(response).await.get("receiptBinding").is_none());
     }
@@ -478,6 +487,7 @@ async fn restarted_inflight_receipt_becomes_bound_uncertain_without_dispatch() {
         &ledger,
         "exact-id",
         Some(&raw),
+        false,
     ))
     .await;
     assert_binding(&recovered, &raw, &canonical);
@@ -554,4 +564,86 @@ async fn a_full_pool_refusal_is_a_coded_sentence() {
     let other = child_error("agent process not running");
     assert_eq!(other.status(), StatusCode::OK);
     assert_eq!(body(other).await["error"], "agent process not running");
+}
+
+#[tokio::test]
+async fn only_a_scoped_interruption_can_locate_an_uncontested_row() {
+    use crate::authority::command_ledger::{ACCEPTED_OUTCOME_UNTRACKED, AGENT_INTERRUPTED};
+    let fixture = Fixture::new();
+    let cfg = fixture.config();
+    fs::create_dir_all(&cfg.state_dir).unwrap();
+    let raw = fixture.path("./one");
+    let path = fixture.canonical(&raw);
+    let other = fixture.path("two");
+    let at = 1_800_000_000_000u64;
+    let row = |id, timestamp| {
+        json!({"type":"message", "id":id,
+        "message":{"role":"user","timestamp":timestamp,"content":[{"type":"text","text":"Again"}, {"type":"image","data":"blob:photo"}]}})
+    };
+    let command = |id, created, state, code| {
+        json!({
+            "receipt":{"commandId":id, "sessionPath":path, "state":state, "code":code,
+                       "createdAt":created, "updatedAt":at+20},
+            "fingerprint":CommandLedger::fingerprint(&path,"Again",&[json!({"data":"original"})]),
+            "witness":CommandLedger::transcript_witness(&path,"Again",1)
+        })
+    };
+    for (state, code) in [
+        ("completed", AGENT_INTERRUPTED),
+        ("forwarded", ACCEPTED_OUTCOME_UNTRACKED),
+    ] {
+        let sent = command("first", at, state, code);
+        fs::write(
+            cfg.state_dir.join("commands.json"),
+            serde_json::to_vec(&json!({"version":1,"receipts":{
+                "first":sent, "second":command("second",at+10,"completed",AGENT_INTERRUPTED)
+            }}))
+            .unwrap(),
+        )
+        .unwrap();
+        let ledger = fixture.ledger();
+        let lookup = |id, scope, written| body(receipt_response(&cfg, &ledger, id, scope, written));
+        let write = |line: String| {
+            fs::write(
+                &path,
+                format!("{{\"type\":\"session\",\"id\":\"one\"}}\n{line}"),
+            )
+            .unwrap()
+        };
+        write(format!("{}\n", row("mine", at)));
+        let found = lookup("first", Some(&raw), true).await;
+        assert_binding(&found, &raw, &path);
+        assert_eq!(found["written"], json!({"id":"mine", "at":at}));
+        assert_eq!(found["receipt"], sent["receipt"]);
+        assert!(
+            lookup("second", Some(&raw), true)
+                .await
+                .get("written")
+                .is_none()
+        );
+        assert!(
+            lookup("first", Some(&raw), false)
+                .await
+                .get("written")
+                .is_none()
+        );
+        assert!(lookup("first", None, true).await.get("written").is_none());
+        assert_eq!(
+            receipt_response(&cfg, &ledger, "first", Some(&other), true).status(),
+            StatusCode::CONFLICT
+        );
+        for lines in [
+            format!("{}", row("torn", at)),
+            format!("{}\n", row("before", at - 1)),
+            format!("{}\n", row("after", at + 21)),
+            format!("{}\n", row("either", at + 10)),
+            format!("{}\n{}\n", row("one", at), row("two", at + 1)),
+            format!("{}\n", row("", at)),
+        ] {
+            write(lines);
+            for id in ["first", "second"] {
+                assert!(lookup(id, Some(&raw), true).await.get("written").is_none());
+            }
+        }
+    }
 }

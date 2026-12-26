@@ -42,7 +42,7 @@ export class HistoryRecovery {
   private readonly owner: OwnerState;
   private readonly extensions: ExtensionSurfaces;
   private readonly socket: ChatSocket;
-  private catchUpInFlight = false;
+  private catchUpInFlight: AbortController | null = null;
   private lastCatchUpAt = 0;
   /**
    * A `resync` or `poll` that could not run yet: another catch-up was in
@@ -77,7 +77,8 @@ export class HistoryRecovery {
     this.cancelOwedCatchUp();
     // Recovery belongs to a conversation, not the lifetime of the controller.
     // A hung request from the previous chat must not block this one.
-    this.catchUpInFlight = false;
+    this.catchUpInFlight?.abort();
+    this.catchUpInFlight = null;
     this.lastCatchUpAt = 0;
   }
 
@@ -143,7 +144,7 @@ export class HistoryRecovery {
    * newest: the read failed or, with `keepsPlace`, the reader is among rows
    * too far up for the new ones to join.
    */
-  async reloadBranch(keepsPlace = false): Promise<boolean> {
+  async reloadBranch(keepsPlace = false, signal?: AbortSignal): Promise<boolean> {
     const sessionPath = this.chat.path;
     if (!sessionPath) return false;
     const gen = this.chat.generation;
@@ -151,11 +152,11 @@ export class HistoryRecovery {
     track("history", { read: "branch" });
     const modelBefore = this.store.getState().sessionModel;
     try {
-      let page = await this.pages.fetchHistory(sessionPath, { limit: HISTORY_PAGE });
-      if (!this.chat.isCurrent(gen, sessionPath)) return false;
+      let page = await this.pages.fetchHistory(sessionPath, { limit: HISTORY_PAGE }, signal);
+      if (signal?.aborted || !this.chat.isCurrent(gen, sessionPath)) return false;
       if (keepsPlace && !this.pages.awaitsNewest() && this.pages.staysWithNewest()) {
-        page = await this.pages.pageAtStreamedReply(page);
-        if (!this.chat.isCurrent(gen, sessionPath)) return false;
+        page = await this.pages.pageAtStreamedReply(page, signal);
+        if (signal?.aborted || !this.chat.isCurrent(gen, sessionPath)) return false;
       }
       this.owner.leaveBranch(modelBefore);
       const markers = timelineMarkers(0);
@@ -176,7 +177,7 @@ export class HistoryRecovery {
       void this.owner.seedQueuedMessages(gen, sessionPath, false);
       return isNewest;
     } catch (error) {
-      if (this.chat.isCurrent(gen, sessionPath))
+      if (!signal?.aborted && this.chat.isCurrent(gen, sessionPath))
         this.store.getState().setError(errorMessage(error, "Couldn’t refresh this chat"));
       return false;
     }
@@ -215,11 +216,19 @@ export class HistoryRecovery {
     this.pages.persistCurrentTail(path);
   }
 
-  /** True for a completed read, false if it fell short, null if no read started. */
+  /** True for a completed read, false if it fell short, null if deferred or superseded. */
   async catchUpWithResult(reason: string, gapTail?: OmpHistoryPage): Promise<boolean | null> {
     const maxPages = gapTail ? 1 : CATCH_UP_PAGES;
     const sessionPath = this.chat.path;
     if (!sessionPath) return null;
+    // The old network can deliver headers and no body. Waiting for its
+    // deadline left the phone behind even on a healthy new socket when its
+    // first bundle missed our last line. Keep the debt, not the old read.
+    if (reason === "online" && this.catchUpInFlight) {
+      this.catchUpInFlight.abort();
+      this.catchUpInFlight = null;
+      this.owe();
+    }
     const owes = reason === "resync" ? "resync" : reason === "poll" || reason === "gap" ? "poll" : null;
     if (owes) {
       this.resyncPending = true;
@@ -273,11 +282,13 @@ export class HistoryRecovery {
     const resyncVersion = this.resyncVersion;
     const gen = this.chat.generation;
     this.lastCatchUpAt = now;
-    this.catchUpInFlight = true;
+    const { signal } = this.catchUpInFlight = new AbortController();
+    const current = () => !signal.aborted && this.chat.isCurrent(gen, sessionPath);
     const began = performance.now();
     const note: Fields = { why: reason, result: "superseded" };
     const reread = async (keepsPlace = false) => {
-      const isNewest = await this.reloadBranch(keepsPlace);
+      const isNewest = await this.reloadBranch(keepsPlace, signal);
+      signal.throwIfAborted();
       if (isNewest || !keepsPlace) note.result = "reloaded";
       return isNewest;
     };
@@ -286,8 +297,8 @@ export class HistoryRecovery {
       const newest = lines.at(-1);
       note.after = offset;
       const takeSurfaces = this.extensions.beginRead(sessionPath);
-      let page = await this.pages.fetchHistory(sessionPath, newest ? { after: offset, id: newest.id, feedback: true } : { limit: HISTORY_PAGE, feedback: true });
-      if (!this.chat.isCurrent(gen, sessionPath)) return false;
+      let page = await this.pages.fetchHistory(sessionPath, newest ? { after: offset, id: newest.id, feedback: true } : { limit: HISTORY_PAGE, feedback: true }, signal);
+      if (!current()) return null;
       // A resync while this read was in flight invalidates the bundle as
       // well. The owed read must start at the last joined id: the skipped
       // pages can include the only evidence of an interrupted send.
@@ -303,8 +314,8 @@ export class HistoryRecovery {
       let more = page.more === true;
       for (let pages = 1; newest && pages < maxPages && (more || this.store.getState().transcript.heard > reached); pages++) {
         note.pages = pages + 1;
-        page = await this.pages.fetchHistory(sessionPath, { after: reached, id: entries.at(-1)?.id ?? newest.id, feedback: true });
-        if (!this.chat.isCurrent(gen, sessionPath)) return false;
+        page = await this.pages.fetchHistory(sessionPath, { after: reached, id: entries.at(-1)?.id ?? newest.id, feedback: true }, signal);
+        if (!current()) return null;
         if (page.lost) return await reread();
         entries.push(...(page.entries ?? []));
         more = page.more === true;
@@ -325,7 +336,7 @@ export class HistoryRecovery {
           return true;
         }
         if (await reread(true)) return true;
-        if (!this.chat.isCurrent(gen, sessionPath)) return false;
+        if (!current()) return null;
         // A reader who moved to a saved row can read on from the partial
         // page. At the live end it would hide the very reply being read,
         // and report success despite the failed request for the tail.
@@ -358,7 +369,7 @@ export class HistoryRecovery {
       note.end = reached;
       return true;
     } catch (error) {
-      if (!this.chat.isCurrent(gen, sessionPath)) return false;
+      if (!current()) return null;
       note.result = "failed";
       note.error = noticeText(errorMessage(error, ""));
       const ejected = this.socket.recordFailure();
@@ -371,8 +382,8 @@ export class HistoryRecovery {
     } finally {
       note.ms = Math.round(performance.now() - began);
       track("sync", note);
-      if (this.chat.isCurrent(gen, sessionPath)) {
-        this.catchUpInFlight = false;
+      if (current()) {
+        this.catchUpInFlight = null;
         const owed = this.catchUpOwed;
         this.catchUpOwed = null;
         if (owed) void this.catchUpWithResult(owed);
