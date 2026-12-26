@@ -293,3 +293,63 @@ for (const storage of ['IDB', 'fallback']) test(`only a matching receipt can loc
   assert.deepEqual(Array.from(f.snapshot()).filter(row => row.shownRow).map(row => row.shownRow.id), ['user-shown', 'user-daemon']);
   assert.deepEqual(plain(f.raw()), original, 'this does not change delivery');
 });
+
+for (const change of ['chat', 'pairing', 'replacement']) test(`a late saved row does not cross a ${change} change`, async t => {
+  const { f, w, settle } = await fixture(t, { indexedDB: true });
+  const { controller, queue, namespace, store } = f;
+  const path = '/synthetic/raw-alias';
+  const receipt = { state: 'completed', commandId: 'recover', sessionPath: path, createdAt: w.now, updatedAt: w.now + 100, code: 'agent_interrupted' };
+  const receiptBinding = { version: 1, requestedSessionPath: path, canonicalSessionPath: path };
+  const interrupt = async () => {
+    await f.seed();
+    await queue.update('recover', { state: receipt.state, receipt, receiptBinding }, namespace);
+  };
+  await interrupt();
+  const late = Promise.withResolvers();
+  let read = false;
+  controller.http.fetchAuthed = async () => { read = true; return late.promise; };
+  controller.chat.path = path;
+  controller.sends.reset();
+  store.getState().beginSession(path);
+  const row = { id: 'next', sourceEntryId: 'next', text: 'later', role: 'user', parts: [], createdAt: new w.Date(w.now + 5000) };
+  store.getState().apply({ type: 'page', alone: true, page: { lines: [{ id: row.id, type: 'message', row }], from: 1000, to: 2000 } });
+  assert.equal(read, true);
+  if (change === 'chat') controller.closeSession();
+  if (change === 'pairing') await f.rehydrate();
+  if (change === 'replacement') {
+    assert.equal(await queue.removeIntent(f.snapshot()[0], namespace, () => true), true);
+    await interrupt();
+  }
+  late.resolve({ ok: true, status: 200, json: async () => ({ ok: true, receipt, receiptBinding, written: { id: 'old', at: w.now } }) });
+  await settle();
+  assert.equal(f.snapshot().length, 1);
+  assert.equal(f.snapshot()[0].shownRow, undefined);
+});
+
+for (const lost of [1, 2]) test(`an interrupted row above the first page: ${lost} lost answers`, async t => {
+  const { f, w, settle } = await fixture(t);
+  const { controller, queue, namespace, store } = f;
+  const path = '/synthetic/raw-alias';
+  const receipt = { state: 'completed', commandId: 'recover', sessionPath: path, createdAt: w.now, updatedAt: w.now + 100, code: 'agent_interrupted' };
+  const receiptBinding = { version: 1, requestedSessionPath: path, canonicalSessionPath: path };
+  await f.seed();
+  await queue.update('recover', { state: receipt.state, receipt, receiptBinding }, namespace);
+  const reads = [];
+  controller.http.fetchAuthed = async (url, init) => {
+    reads.push([init.method, url.endsWith('&written=true')]);
+    if (reads.length <= lost) throw new TypeError('Failed to fetch');
+    return { ok: true, status: 200, json: async () => ({ ok: true, receipt, receiptBinding, written: { id: 'saved', at: w.now } }) };
+  };
+  controller.chat.path = path;
+  controller.sends.reset();
+  store.getState().beginSession(path);
+  for (const delta of [-1000, 5000, 6000]) {
+    const id = `row${delta}`, row = { id, sourceEntryId: id, text: id, role: 'user', parts: [], createdAt: new w.Date(w.now + delta) };
+    store.getState().apply({ type: 'page', alone: true, page: { lines: [{ id, type: 'message', row }], from: 1000, to: 2000 } });
+    await settle();
+    assert.equal(reads.length, delta < 0 ? 0 : 1);
+  }
+  for (const tick of [1, 2, 30, 60]) { controller.sends.checkReceipts(tick); await settle(); }
+  assert.deepEqual(reads, [['GET', true], ['GET', true]]);
+  assert.equal(f.snapshot()[0].shownRow?.id, lost === 1 ? 'saved' : undefined);
+});

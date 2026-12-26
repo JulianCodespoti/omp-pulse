@@ -477,7 +477,12 @@ export class SimOmp {
   /** The process dies, of itself or with the daemon. What it had not written is gone, and so is its queue. */
   crash(withDaemon = false) {
     const unwritten = new Set(this.#unwritten.map((line) => line.id));
-    for (const command of this.#taken.keys()) if (this.progress(command).state !== "completed") this.#cut.set(command, { at: clock.now, withDaemon });
+    // A forwarded receipt is terminal too (CommandLedger::open_after).
+    // Re-stamping it on the next restart made a valid row lookup look like
+    // evidence about a different interruption.
+    for (const command of this.#taken.keys()) {
+      if (!this.#cut.has(command) && this.progress(command).state !== "completed") this.#cut.set(command, { at: clock.now, withDaemon });
+    }
     for (const row of this.rows) if (unwritten.has(row.uid) && row.command) this.#ends.set(row.command, "lost");
     for (const row of this.rows) if (row.uid === this.#reply?.id || unwritten.has(row.uid)) row.gone = row.isCut = true;
     for (const { message } of this.#unwritten) if (message?.role === "toolResult") this.lost.add(message.toolCallId);

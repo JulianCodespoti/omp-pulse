@@ -37,7 +37,7 @@ import { selectSessionCapability, type OmpStoreApi } from "./omp-store";
 import type { OpenChat } from "./open-chat";
 import type { PromptTiming } from "./prompt-timing";
 import { consumeReceiptAbsenceBody } from "./receipt-absence-body";
-import { deliveryFailed } from "./receipt-outcome";
+import { deliveryFailed, turnOutcome } from "./receipt-outcome";
 import type { ServerVersion } from "./server-version";
 import type { StateIngress } from "./state-ingress";
 import { isSentHere, type WaitingSends } from "./transcript-record";
@@ -118,6 +118,7 @@ export class DurableSends {
   /** The user message omp has begun to take, until its end is heard too. */
   private hearing: string | null = null;
   private stopWatchingRows?: () => void;
+  private retryLookup?: () => void;
   private reconcilingReceipts = false;
   private outcomeTicks = 0;
   /** The opening of a chat whose messages have been asked after. */
@@ -142,21 +143,65 @@ export class DurableSends {
     this.hearing = null;
     this.stopWatchingRows?.();
     this.stopWatchingRows = undefined;
-    const path = this.chat.path;
+    const { path, generation } = this.chat;
     if (!path) return;
     // Either the saved page or the receipt can get here first. Do not wait
     // for a render or for the chat to close: the phone can be killed too.
+    const asked = new Set<string>(), retried = new Set<string>();
+    let looking: AbortController | undefined;
     const record = () => {
-      const { sessionPath, queuedMessages, transcript: { saved, waiting } } = this.store.getState();
+      const { sessionPath, queuedMessages, historyCursor, transcript: { saved, waiting } } = this.store.getState();
       if (!saved.length || sessionPath !== path || !this.getReceiptScope()) return;
       const entries = this.getSavedPrompts().filter(entry => entry.sessionPath === path && !wasWithdrawn(entry, queuedMessages));
-      rememberShown(this.namespace, shownPrompts(saved, entries, waiting, this.state.clockShift));
+      const shown = shownPrompts(saved, entries, waiting, this.state.clockShift);
+      if (shown.size) return rememberShown(this.namespace, shown); // notifies this subscription
+      // A late receipt can describe an echo newer than this entire page.
+      // Only look further UP. Taking that echo away now leaves a hole until
+      // we have read forward to its row (replay 60).
+      const first = saved[0]?.createdAt?.getTime();
+      if (looking || this.retryLookup || historyCursor === null || first === undefined) return;
+      const next = entries.find(entry => !entry.shownRow && entry.receiptBinding && entry.receipt
+        && entry.receipt.createdAt < first && turnOutcome(entry) === "interrupted" && !asked.has(entry.commandId));
+      if (!next) return;
+      asked.add(next.commandId);
+      looking = new AbortController();
+      const { signal } = looking;
+      void this.locatePrompt(next, signal).catch(error => {
+        // The phone can lose this GET too. Give a transport failure one
+        // more try on the next receipt check, not on every transcript change.
+        if (signal.aborted || !isNetworkError(error) || retried.has(next.commandId)) return;
+        retried.add(next.commandId);
+        this.retryLookup = () => {
+          this.retryLookup = undefined;
+          asked.delete(next.commandId);
+          record();
+        };
+      }).finally(() => {
+        looking = undefined;
+        if (!signal.aborted && this.chat.isCurrent(generation, path)) record();
+      });
     };
     const rows = this.store.subscribe((now, before) => {
-      if (now.transcript.saved !== before.transcript.saved) record();
+      if (now.transcript.saved !== before.transcript.saved || now.historyCursor !== before.historyCursor) record();
     });
     const queue = subscribeQueue(record);
-    this.stopWatchingRows = () => { rows(); queue(); };
+    this.stopWatchingRows = () => { rows(); queue(); looking?.abort(); this.retryLookup = undefined; };
+  }
+
+  /** A positive answer only changes the projection. A different turn,
+   * another pairing or an ambiguous match leaves the words recoverable. */
+  private async locatePrompt(intent: QueuedPrompt, signal: AbortSignal): Promise<void> {
+    const reply = await this.inspectCommandReceipt(intent, undefined, signal);
+    if (signal.aborted || !reply?.written || this.chat.path !== intent.sessionPath) return;
+    const entry = this.getSavedPrompts().find(item => sameQueuedIntent(item, intent));
+    if (!entry?.receipt || !entry.receiptBinding || entry.shownRow || turnOutcome(entry) !== "interrupted") return;
+    validateBoundReceiptResponse(reply, entry);
+    const { receipt, written: { id, at } } = reply;
+    const first = this.store.getState().transcript.saved[0]?.createdAt?.getTime();
+    if (entry.state !== receipt.state || entry.receipt.state !== receipt.state || entry.receipt.code !== receipt.code || entry.receipt.createdAt !== receipt.createdAt
+      || entry.receipt.updatedAt !== receipt.updatedAt || typeof id !== "string" || !id || !Number.isSafeInteger(at)
+      || at < receipt.createdAt || at > receipt.updatedAt || first === undefined || at >= first) return;
+    rememberShown(this.namespace, new Map([[entry, { id, at }]]));
   }
 
   syncQueuedCount(): void {
@@ -237,6 +282,7 @@ export class DurableSends {
 
   /** Ask the computer how unfinished sends stand; `unsureAt`, a tick: those it may not have, as far as they are due. */
   async reconcileReceipts(sessionPath?: string, unsureAt?: number): Promise<void> {
+    this.retryLookup?.();
     const onlyUnsure = unsureAt !== undefined;
     const isDue = ({ state, updatedAt }: QueuedPrompt) => {
       const age = Date.now() - updatedAt;
@@ -308,13 +354,13 @@ export class DurableSends {
   }
 
   /** On-demand observation only, including native mode: never wake or mutate delivery. */
-  async inspectCommandReceipt(intent: QueuedPrompt, previous?: ReceiptResponse): Promise<ReceiptResponse | null> {
+  async inspectCommandReceipt(intent: QueuedPrompt, previous?: ReceiptResponse, locate?: AbortSignal): Promise<ReceiptResponse | null> {
     const scope = this.getReceiptScope();
     const generation = this.chat.generation;
     const isCurrent = captureQueueScope(this.namespace);
     const retained = () => this.getSavedPrompts().find(entry => sameQueuedIntent(entry, intent));
     if (!scope || !retained()) throw new Error("Send details are no longer in the current scope");
-    const response = await this.getReceipt(intent);
+    const response = await this.getReceipt(intent, locate);
     const current = retained();
     if (!isCurrent() || scope !== this.getReceiptScope() || generation !== this.chat.generation || !current)
       throw new Error("Send details scope changed");
@@ -327,11 +373,11 @@ export class DurableSends {
     return response;
   }
 
-  private async getReceipt(intent: QueuedPrompt): Promise<ReceiptResponse | null> {
+  private async getReceipt(intent: QueuedPrompt, locate?: AbortSignal): Promise<ReceiptResponse | null> {
     retainedReceiptBinding(intent);
     const response = await this.http.fetchAuthed(
-      `/api/receipts/${encodeURIComponent(intent.commandId)}?session=${encodeURIComponent(intent.sessionPath)}`,
-      { method: "GET", cache: "no-store" },
+      `/api/receipts/${encodeURIComponent(intent.commandId)}?session=${encodeURIComponent(intent.sessionPath)}${locate ? "&written=true" : ""}`,
+      { method: "GET", cache: "no-store", signal: locate },
     );
     if (response.status === 404) {
       await consumeReceiptAbsenceBody(response);

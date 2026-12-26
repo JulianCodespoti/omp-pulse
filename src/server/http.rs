@@ -316,6 +316,9 @@ struct WsQuery {
 #[derive(Deserialize)]
 struct ReceiptsQuery {
     session: Option<String>,
+    /// Only on a scoped, single-command GET after an interruption.
+    #[serde(default)]
+    written: bool,
 }
 
 #[derive(Deserialize)]
