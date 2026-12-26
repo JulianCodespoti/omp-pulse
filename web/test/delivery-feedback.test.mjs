@@ -122,11 +122,18 @@ test('slow saved messages offer Try again with the same command callback',async 
 });
 
 test('a saved message turns slow on its own once the grace period passes',async t=>{
-  const f=await fixture(t,'saved',{createdAt:Date.now()-5_900});
+  const f=await fixture(t,'saved',{createdAt:Date.now()-5_999});
   assert.equal(f.text(),'Sending…');
+  assert.deepEqual(f.labels(),['Remove']);
   await f.w.fixture.act(()=>new Promise(r=>setTimeout(r,250)));
   assert.equal(f.status().getAttribute('data-slow'),'true');
   assert.deepEqual(f.labels(),['Try again','Remove']);assert.equal(f.calls.retry.length,0);
+});
+
+test('a send in flight still says Sending at 5999 ms and never offers Try again',async t=>{
+  const f=await fixture(t,'dispatching',{createdAt:Date.now()-5_999});
+  assert.equal(f.text(),'Sending…');
+  assert.deepEqual(f.labels(),[]);
 });
 
 // Each automatic re-dispatch bumps updatedAt; the age must not restart with it.
