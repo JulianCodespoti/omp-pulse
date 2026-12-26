@@ -851,11 +851,20 @@ class ViewportEngine {
       // A long block that is now so short that it would be above the screen, or a picture drawn afresh that has yet to load. Its
       // end is what is left of what they read. It stays where it was if they could see it, and so does the text after it.
       const ended = anchor.offset + anchor.height;
+      still = scrolled + at - anchor.offset;
       if (ended > 0 && anchor.offset + tall <= 0) {
-        anchor.goal = anchor.offset = (ended <= height ? ended : height * READING_LINE) - tall;
+        if (this.following && this.working && !this.held) {
+          // A screenful of thinking folded to one line as the next thought arrived. Putting that line at the old end
+          // pushed the new thought 417 px below the screen, then sent us gliding after it. Let it fill the room first.
+          // If even its last line would be gone, bring that much back to the reading line, clear of the composer.
+          const padding = parseFloat(getComputedStyle(content).paddingBottom) || 0;
+          still = Math.min(still, end - Math.min(height, height * READING_LINE + padding));
+        } else {
+          anchor.goal = anchor.offset = (ended <= height ? ended : height * READING_LINE) - tall;
+          still = scrolled + at - anchor.offset;
+        }
         meant = true;
       }
-      still = scrolled + at - anchor.offset;
       // Near the top of what is loaded there may be too little above it to bring it down to where it was. An older page is on
       // its way.
       if (returning && this.back) this.back.there = still > -1;
