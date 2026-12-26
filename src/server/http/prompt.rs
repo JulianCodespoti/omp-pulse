@@ -248,139 +248,115 @@ pub(super) async fn prompt(
     // until the next daemon restart, and every outbox retry of the same
     // commandId replayed that receipt: a send pending forever. A JoinHandle
     // dropped with the request leaves the task running to its final receipt.
-    let route = crate::task::spawn(prompt_route(Arc::clone(&state), sending));
-    match route.await {
-        Ok(response) => response,
-        Err(e) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    }
-}
-
-/// Route and dispatch an admitted prompt whose receipt is `dispatching`, and
-/// answer with its receipt. Spawned by [`prompt`]; see the comment there.
-async fn prompt_route(state: Arc<AppState>, sending: Arc<Sending>) -> Response {
-    let (raw, session) = (sending.named.as_str(), sending.session.as_str());
-    let command_id = sending.command_id.as_str();
-    // The receipt stays bound to the chat the phone sent it for. Everything else
-    // is about the file its conversation goes on in, whoever has that one.
-    let chat = Chat::act(&state.children, session).await;
-    match write_path(&state, chat.file()).await {
-        WritePath::Refused(reason) => {
-            let receipt = state.commands.update(
-                command_id,
-                ReceiptState::Failed,
-                Some("session_owned_by_terminal"),
-                Some(&reason),
-            );
-            return match receipt {
-                Ok(receipt) => bound_receipt_response(raw, session, receipt, None),
-                Err(e) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e),
-            };
-        }
-        WritePath::Desktop(pid) => {
-            let receipt =
-                send_to_desktop(&state.children, &state.commands, &chat, pid, &sending).await;
-            return match receipt {
-                Ok(receipt) => bound_receipt_response(raw, session, receipt, None),
-                Err(e) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e),
-            };
-        }
-        WritePath::Child => {}
-    }
-
-    let children = Arc::clone(&state.children);
-    let ledger = Arc::clone(&state.commands);
-    // The child boot and prompt RPC acknowledgement run in a task the HTTP
-    // request does not own. A slow link or a cold child (session switch, model
+    //
+    // The timeout covers waiting for earlier messages as well as child boot
+    // and the RPC. A slow link or a cold child (session switch, model
     // negotiation) used to hold this response past the Android client's 20 s
     // read deadline, so a prompt omp had already accepted looked unsent on the
     // phone. The ledger already records `dispatching`; whichever way the task
     // ends it writes the final receipt, and the client's receipt reconciliation
     // picks it up. A fast child still answers inline with the final receipt.
-    let source_states = Arc::clone(&state.session_states);
-    let mut dispatch = crate::task::spawn({
-        let ledger = Arc::clone(&ledger);
-        let sending = Arc::clone(&sending);
-        let title_state = Arc::clone(&state);
-        async move {
-            let command_id = sending.command_id.as_str();
-            let result = dispatch_child_prompt(&children, &ledger, &chat, &sending).await;
-            // Its terminal linked before anything was sent, and can have it.
-            let linked = match &result {
-                Err(DispatchError::Unsent(e)) if owned_by_terminal(e) => {
-                    crate::omp::desktop::live_pid(chat.file())
-                }
-                _ => None,
-            };
-            if let Some(pid) = linked {
-                return send_to_desktop(&children, &ledger, &chat, pid, &sending).await;
-            }
-            match result {
-                Ok(Sent {
-                    session,
-                    source,
-                    events,
-                }) => {
-                    crate::task::spawn(title_untitled_session(
-                        title_state,
-                        session.clone(),
-                        sending.text.clone(),
-                    ));
-                    let receipt = ledger.update(command_id, ReceiptState::Received, None, None);
-                    if receipt.is_ok() {
-                        crate::task::spawn(watch_child_receipt(
-                            Arc::clone(&ledger),
-                            events,
-                            command_id.to_owned(),
-                            session,
-                            source,
-                            source_states,
-                        ));
-                    }
-                    receipt
-                }
-                // Held past AGENT_WAIT_MAX: never reached an agent.
-                Err(DispatchError::Unsent(e))
-                    if crate::omp::child::agents_busy_message(&e).is_some() =>
-                {
-                    ledger.update(
-                        command_id,
-                        ReceiptState::Failed,
-                        Some(crate::omp::child::AGENTS_BUSY),
-                        crate::omp::child::agents_busy_message(&e),
-                    )
-                }
-                Err(e) => {
-                    let (state, code, e) = match e {
-                        DispatchError::Unsent(reason) if owned_by_terminal(&reason) => {
-                            (ReceiptState::Failed, "session_owned_by_terminal", reason)
-                        }
-                        DispatchError::Unsent(reason) => {
-                            (ReceiptState::Failed, "child_unsent", reason)
-                        }
-                        DispatchError::Rejected(reason) => {
-                            (ReceiptState::Failed, "agent_rejected", reason)
-                        }
-                        DispatchError::Unconfirmed(reason) => (
-                            ReceiptState::Uncertain,
-                            "child_transport_unacknowledged",
-                            reason,
-                        ),
-                    };
-                    ledger.update(command_id, state, Some(code), Some(&e))
-                }
-            }
-        }
+    let route = crate::task::spawn({
+        let state = Arc::clone(&state);
+        async move { prompt_route(&state, &sending).await }
     });
-    match tokio::time::timeout(PROMPT_ACK_WAIT, &mut dispatch).await {
-        Ok(Ok(Ok(receipt))) => bound_receipt_response(raw, session, receipt, None),
+    match tokio::time::timeout(PROMPT_ACK_WAIT, route).await {
+        Ok(Ok(Ok(receipt))) => bound_receipt_response(raw, &session, receipt, None),
         Ok(Ok(Err(e))) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e),
         Ok(Err(e)) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
         // Still dispatching: answer with the durable receipt as it stands.
-        Err(_) => match ledger.get(command_id) {
-            Ok(Some(receipt)) => bound_receipt_response(raw, session, receipt, None),
+        Err(_) => match state.commands.get(command_id) {
+            Ok(Some(receipt)) => bound_receipt_response(raw, &session, receipt, None),
             Ok(None) => err_status(StatusCode::INTERNAL_SERVER_ERROR, "command receipt missing"),
             Err(e) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e),
         },
+    }
+}
+
+/// Route and dispatch an admitted prompt. The HTTP deadline limits only the
+/// caller's wait, never the lifetime of this send or its place in the queue.
+async fn prompt_route(state: &Arc<AppState>, sending: &Sending) -> Result<CommandReceipt, String> {
+    sending.wait_for_turn().await;
+    let session = sending.session.as_str();
+    let command_id = sending.command_id.as_str();
+    // The receipt stays bound to the chat the phone sent it for. Everything else
+    // is about the file its conversation goes on in, whoever has that one.
+    let chat = Chat::act(&state.children, session).await;
+    match write_path(state, chat.file()).await {
+        WritePath::Refused(reason) => {
+            return state.commands.update(
+                command_id,
+                ReceiptState::Failed,
+                Some("session_owned_by_terminal"),
+                Some(&reason),
+            );
+        }
+        WritePath::Desktop(pid) => {
+            return send_to_desktop(&state.children, &state.commands, &chat, pid, sending).await;
+        }
+        WritePath::Child => {}
+    }
+
+    let ledger = &state.commands;
+    let result = dispatch_child_prompt(&state.children, ledger, &chat, sending).await;
+    // Its terminal linked before anything was sent, and can have it.
+    let linked = match &result {
+        Err(DispatchError::Unsent(e)) if owned_by_terminal(e) => {
+            crate::omp::desktop::live_pid(chat.file())
+        }
+        _ => None,
+    };
+    if let Some(pid) = linked {
+        return send_to_desktop(&state.children, ledger, &chat, pid, sending).await;
+    }
+    match result {
+        Ok(Sent {
+            session,
+            source,
+            events,
+        }) => {
+            crate::task::spawn(title_untitled_session(
+                Arc::clone(state),
+                session.clone(),
+                sending.text.clone(),
+            ));
+            let receipt = ledger.update(command_id, ReceiptState::Received, None, None);
+            if receipt.is_ok() {
+                crate::task::spawn(watch_child_receipt(
+                    Arc::clone(ledger),
+                    events,
+                    command_id.to_owned(),
+                    session,
+                    source,
+                    Arc::clone(&state.session_states),
+                ));
+            }
+            receipt
+        }
+        // Held past AGENT_WAIT_MAX: never reached an agent.
+        Err(DispatchError::Unsent(e)) if crate::omp::child::agents_busy_message(&e).is_some() => {
+            ledger.update(
+                command_id,
+                ReceiptState::Failed,
+                Some(crate::omp::child::AGENTS_BUSY),
+                crate::omp::child::agents_busy_message(&e),
+            )
+        }
+        Err(e) => {
+            let (state, code, e) = match e {
+                DispatchError::Unsent(reason) if owned_by_terminal(&reason) => {
+                    (ReceiptState::Failed, "session_owned_by_terminal", reason)
+                }
+                DispatchError::Unsent(reason) => (ReceiptState::Failed, "child_unsent", reason),
+                DispatchError::Rejected(reason) => (ReceiptState::Failed, "agent_rejected", reason),
+                DispatchError::Unconfirmed(reason) => (
+                    ReceiptState::Uncertain,
+                    "child_transport_unacknowledged",
+                    reason,
+                ),
+            };
+            ledger.update(command_id, state, Some(code), Some(&e))
+        }
     }
 }
 
@@ -456,8 +432,8 @@ const AGENT_WAIT_MAX: Duration = Duration::from_secs(60 * 60);
 /// without an event).
 const AGENT_WAIT_RECHECK: Duration = Duration::from_secs(15);
 
-/// One FIFO gate per session for child prompt dispatch, so a send held for a
-/// free agent is never overtaken by a later send to the same chat.
+/// Two paths named by the phones can lead to the same copy. Serialise
+/// dispatch to the actual child too, once we know which file that is.
 static PROMPT_ORDER: std::sync::LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 

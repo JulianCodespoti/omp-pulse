@@ -7,6 +7,7 @@ use crate::omp::child::PromptDelivery;
 use serde::{Deserialize, Serialize};
 use std::sync::Weak;
 use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::sync::Notify;
 
 /// A message as the phone sent it.
 #[derive(Serialize, Deserialize)]
@@ -22,6 +23,8 @@ pub(in crate::server::http) struct Sending {
     /// It waits for its turn or for a free agent, and nobody has been given it.
     #[serde(skip)]
     held: AtomicBool,
+    #[serde(skip)]
+    done: Arc<Notify>,
 }
 
 /// In the order they came. Each lasts for as long as somebody is sending it.
@@ -41,6 +44,7 @@ impl Sending {
             images,
             delivery,
             held: AtomicBool::new(false),
+            done: Arc::default(),
         }
     }
 
@@ -52,9 +56,38 @@ impl Sending {
         sending
     }
 
+    // Registering a send, not reaching the writer, gives it its place.
+    // Otherwise a phone can beat the task that resumes a whole chat's
+    // waiting sends after an update. A replay can leave the line early, so
+    // check again after each wake. Never keep the earlier send alive here.
+    fn previous(&self) -> Option<tokio::sync::futures::OwnedNotified> {
+        let sends = SENDS.lock().unwrap_or_else(|p| p.into_inner());
+        let here = sends.iter().position(|s| std::ptr::eq(s.as_ptr(), self))?;
+        sends[..here]
+            .iter()
+            .rev()
+            .filter_map(Weak::upgrade)
+            .find(|other| other.session == self.session)
+            .map(|other| Arc::clone(&other.done).notified_owned())
+    }
+
+    pub(super) async fn wait_for_turn(&self) {
+        while let Some(done) = self.previous() {
+            self.is_held(true);
+            done.await;
+        }
+        self.is_held(false);
+    }
+
     /// To be said once its receipt says so, and taken back before that changes.
     pub fn is_held(&self, held: bool) {
         self.held.store(held, Ordering::SeqCst);
+    }
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        self.done.notify_waiters();
     }
 }
 
@@ -145,16 +178,19 @@ impl Unfinished {
                 }
             }
         }
-        // One after another within a chat, so that they arrive in order.
+        // Reserve all their places before accepting requests. A second
+        // update can take even the ones this task hasn't reached yet.
         let mut chats: HashMap<String, Vec<Arc<Sending>>> = HashMap::new();
         for sending in self.held {
             let chat = chats.entry(sending.session.clone()).or_default();
+            sending.is_held(true);
             chat.push(sending.begin());
         }
         for sends in chats.into_values() {
             let state = Arc::clone(state);
             crate::task::spawn(async move {
                 for sending in sends {
+                    sending.is_held(false);
                     let id = &sending.command_id;
                     let begun = state
                         .commands
@@ -163,9 +199,44 @@ impl Unfinished {
                         tracing::warn!(%error, "a message that waited for an agent is not sent");
                         continue;
                     }
-                    prompt_route(Arc::clone(&state), sending).await;
+                    if let Err(error) = prompt_route(&state, &sending).await {
+                        tracing::warn!(%error, "could not record the outcome of a waiting message");
+                    }
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_later_send_waits_even_if_a_replay_between_them_returns_early() {
+        let begin = |session: &str, id: &str| {
+            Sending::new(
+                [session, session, id, "test"],
+                vec![],
+                PromptDelivery::Queue,
+            )
+            .begin()
+        };
+        let first = begin("reserved", "1");
+        let replay = begin("reserved", "1");
+        let last = begin("reserved", "2");
+        let other = begin("unrelated", "3");
+        let wait = last.wait_for_turn();
+        tokio::pin!(wait);
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        assert!(last.held.load(Ordering::SeqCst));
+        let other_wait = other.wait_for_turn();
+        tokio::pin!(other_wait);
+        assert!(futures_util::poll!(&mut other_wait).is_ready());
+        drop(replay);
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        drop(first);
+        assert!(futures_util::poll!(&mut wait).is_ready());
+        assert!(!last.held.load(Ordering::SeqCst));
     }
 }
