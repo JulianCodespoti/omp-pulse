@@ -752,10 +752,10 @@ export const SessionSwitcher = memo(function SessionSwitcher({
         }}
       />
 
-      {/* Only render a floating top header when actively searching or scoped to a project;
-          browsing starts with the first row at the top. */}
+      {/* Give the header its own space. Rows scrolled behind the floating
+          project name were both legible through it and taking its taps. */}
       {searchOpen || project !== null ? (
-        <header className="pointer-events-none absolute inset-x-0 top-0 z-raised flex shrink-0 items-center gap-2.5 px-5 pb-2 pt-[calc(env(safe-area-inset-top)+0.75rem)]">
+        <header className="z-raised flex shrink-0 items-center gap-2.5 px-5 pb-2 pt-[calc(env(safe-area-inset-top)+0.75rem)]">
           {searchOpen ? (
             <>
               <Button
@@ -764,12 +764,12 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                 data-testid="switcher-search-toggle"
                 variant="ghost"
                 size="icon"
-                className="pointer-events-auto size-11 shrink-0 rounded-full nova-action-circle text-foreground transition-transform duration-[var(--dur-fast)] active:scale-[0.94] motion-reduce:transition-none"
+                className="size-11 shrink-0 rounded-full nova-action-circle text-foreground transition-transform duration-[var(--dur-fast)] active:scale-[0.94] motion-reduce:transition-none"
                 onClick={clearSearch}
               >
                 <ArrowLeftIcon className="size-5" aria-hidden />
               </Button>
-              <div className="pointer-events-auto min-w-0 flex-1" data-testid="session-search-toolbar">
+              <div className="min-w-0 flex-1" data-testid="session-search-toolbar">
                 <SearchField
                   autoFocus
                   ariaLabel="Search chats and messages"
@@ -789,7 +789,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                 data-testid="switcher-clear-project"
                 variant="ghost"
                 size="icon"
-                className="pointer-events-auto size-11 shrink-0 rounded-full nova-action-circle text-foreground transition-transform duration-[var(--dur-fast)] active:scale-[0.94] motion-reduce:transition-none"
+                className="size-11 shrink-0 rounded-full nova-action-circle text-foreground transition-transform duration-[var(--dur-fast)] active:scale-[0.94] motion-reduce:transition-none"
                 onClick={() => openSwitcherProject(null)}
               >
                 <ArrowLeftIcon className="size-5" aria-hidden />
@@ -811,7 +811,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
           "pb-[calc(6.5rem+env(safe-area-inset-bottom)+var(--warning-room,0px))]",
           "scroll-pb-[calc(6.5rem+env(safe-area-inset-bottom)+var(--warning-room,0px))]",
           searchOpen || project !== null
-            ? "pt-[calc(env(safe-area-inset-top)+4.5rem)]"
+            ? "pt-2"
             : "pt-[calc(env(safe-area-inset-top)+2.75rem)]",
         )}
       >
