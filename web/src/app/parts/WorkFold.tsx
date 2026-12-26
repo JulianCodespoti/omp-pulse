@@ -785,7 +785,13 @@ export const WorkFold = memo(function WorkFold({
   );
 
   const inlinePhotos = useMemo(() => plan.photos.filter((photo) => photo.inline), [plan.photos]);
-  const [photosOpen, setPhotosOpen] = useState(false);
+  // A page can prepend six screenshots to the very run being inspected.
+  // Keep the first thumbnail in its square: changing it between touch and
+  // lift made Chromium open picture 1 instead of the one pressed (7).
+  const firstPhoto = uiState.firstPhoto ? Math.max(0, inlinePhotos.findIndex(photo => photo.key === uiState.firstPhoto)) : 0;
+  useLayoutEffect(() => {
+    uiState.firstPhoto = inlinePhotos[firstPhoto]?.key;
+  }, [uiState, inlinePhotos, firstPhoto]);
   const inlineCalls = useMemo(() => {
     const ids = inlinePhotos.flatMap((photo) => (photo.callId === null ? [] : [photo.callId]));
     return ids.length ? new Set(ids) : EMPTY_SET;
@@ -966,30 +972,49 @@ export const WorkFold = memo(function WorkFold({
   // hidden ones too, are a swipe away (`PictureSet`). As wide as its picture, a box was narrow
   // until that had loaded, then put its neighbours on another line. Three share the width: at
   // 96 by 80 px nothing in a screenshot could be told, so each had to be opened.
-  const cut = photosOpen || inlinePhotos.length <= PHOTO_CAP ? inlinePhotos.length : PHOTO_CAP - 1;
+  const cut = uiState.photosOpen || inlinePhotos.length - firstPhoto <= PHOTO_CAP
+    ? inlinePhotos.length : firstPhoto + PHOTO_CAP - 1;
+  const hiddenPhotos = firstPhoto + inlinePhotos.length - cut;
+  // If the row was full, even adding the +N square can shift the whole
+  // gallery by a row. The heading has room without moving any pictures.
+  const inHeading = foldWork && !onlyDirectorSteps && !singleRedacted && cut === inlinePhotos.length;
+  const showPhotos = hiddenPhotos > 0 && (
+    <button
+      type="button"
+      data-testid="work-shots-more"
+      aria-label={`Show all ${inlinePhotos.length} pictures`}
+      onClick={() => {
+        uiState.firstPhoto = inlinePhotos[0]?.key;
+        uiState.photosOpen = true;
+        redraw();
+      }}
+      className={inHeading
+        ? "relative ml-auto inline-flex min-h-8 shrink-0 items-center gap-1 rounded-lg px-1.5 text-meta tabular-nums text-tertiary after:absolute after:inset-x-0 after:-inset-y-1.5 hover:text-foreground"
+        : "grid h-36 place-items-center rounded-lg bg-card text-meta tabular-nums text-muted-foreground"}
+    >
+      {inHeading && <ImageIcon aria-hidden className="size-3.5" />}
+      +{hiddenPhotos}
+    </button>
+  );
+  const squares = inlinePhotos.map((photo, index) => (
+    <figure
+      key={photo.key}
+      hidden={index < firstPhoto || index >= cut}
+      className="m-0 h-36 overflow-hidden rounded-lg bg-surface-1 [&_button]:my-0 [&_button]:size-full [&_img]:size-full [&_img]:max-h-none [&_img]:object-cover [&_img]:object-top [&_[data-wide]_img]:object-contain [&_[data-wide]_img]:object-center"
+      data-testid="run-photo"
+      title={photo.caption || undefined}
+    >
+      <ImagePart thumbnail src={photo.src} mimeType={photo.mimeType} alt={photo.caption || "Agent screenshot"} />
+    </figure>
+  ));
+  // The viewer reads the DOM in order. Keep the earlier pictures before
+  // these, in a single slot even when it is empty: the scroll anchor finds
+  // its thumbnail by child index. A hidden figure there sent it 405px away.
   const photosStrip = inlinePhotos.length ? (
     <div className="mt-1.5 grid max-w-[27rem] grid-cols-3 gap-1.5" data-testid="work-shots">
-      {inlinePhotos.map((photo, index) => (
-        <figure
-          key={photo.key}
-          hidden={index >= cut}
-          className="m-0 h-36 overflow-hidden rounded-lg bg-surface-1 [&_button]:my-0 [&_button]:size-full [&_img]:size-full [&_img]:max-h-none [&_img]:object-cover [&_img]:object-top [&_[data-wide]_img]:object-contain [&_[data-wide]_img]:object-center"
-          data-testid="run-photo"
-          title={photo.caption || undefined}
-        >
-          <ImagePart thumbnail src={photo.src} mimeType={photo.mimeType} alt={photo.caption || "Agent screenshot"} />
-        </figure>
-      ))}
-      {cut < inlinePhotos.length ? (
-        <button
-          type="button"
-          data-testid="work-shots-more"
-          onClick={() => setPhotosOpen(true)}
-          className="grid h-36 place-items-center rounded-lg bg-card text-meta tabular-nums text-muted-foreground"
-        >
-          +{inlinePhotos.length - cut}
-        </button>
-      ) : null}
+      <div hidden>{squares.slice(0, firstPhoto)}</div>
+      {squares.slice(firstPhoto)}
+      {!inHeading && showPhotos}
     </div>
   ) : null;
 
@@ -1195,6 +1220,7 @@ export const WorkFold = memo(function WorkFold({
               )}
             />
           </button>
+          {inHeading && showPhotos}
           {!live && more}
         </div>
 
