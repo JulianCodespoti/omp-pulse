@@ -91,6 +91,17 @@ try {
   check("the drawer lists the chats while connected", await until(() => document.querySelectorAll("[data-testid='session-switcher'] [data-testid='session-row']").length >= 2, 15000));
   check("no connection banner while the link is live", (await page.$("[data-testid='link-banner']")) === null);
   const before = await rows();
+  // Keep measuring the first chat, not the drawer or scrollTop: those
+  // both stayed in place while the warning pushed a row past the finger.
+  const row = await page.waitForSelector('[data-testid="session-switcher"] [data-testid="session-row"]', { visible: true });
+  const place = (control = row) => control.evaluate(button => new Promise(resolve => {
+    const observer = new IntersectionObserver(([frame]) => {
+      observer.disconnect();
+      resolve(frame.isIntersecting ? Math.round(frame.boundingClientRect.top) : NaN);
+    });
+    observer.observe(button);
+  }));
+  const positions = [await place()];
 
   await cutLink();
   check("cutting the link raises the banner without a tap", await until(() => !!document.querySelector("[data-testid='link-banner']"), 20000));
@@ -99,10 +110,26 @@ try {
   check("the computer row says the link is down, as the one indicator reads it", state === "unreachable" || state === "offline", state);
   check("the chats it already had stay on screen", (await rows()) === before && before >= 2, `rows=${await rows()}/${before}`);
   check("no skeleton replaces them", (await page.$("[aria-label='Loading chats']")) === null);
+  positions.push(await place());
+  const retry = '[data-testid="session-switcher"] [data-testid="link-banner"] button';
+  check("Retry is on screen and clear of the bottom actions", await page.$eval(retry, button => {
+    const box = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)) &&
+      box.bottom <= document.querySelector('[data-testid="sidebar-actions"]').getBoundingClientRect().top;
+  }));
+  const retryButton = await page.waitForSelector(retry, { visible: true });
+  const idle = await place(retryButton);
+  await page.tap(retry);
+  const busy = await place(retryButton);
+  check("Retry stays put while checking", Math.abs(idle - busy) <= 1, `button at ${idle} then ${busy} px`);
+  positions.push(await place());
 
   await page.setOfflineMode(false);
   check("the banner clears by itself when the link returns", await until(() => !document.querySelector("[data-testid='link-banner']"), 45000));
   check("the computer row says Connected again", (await page.$eval("[data-testid='switcher-computer']", (n) => n.getAttribute("data-state")).catch(() => "")) === "ok");
+  positions.push(await place());
+  check("the same chat stays put through connection loss, Retry and recovery",
+    positions.every(y => Math.abs(y - positions[0]) <= 1), `top in px: ${positions.join(", ")}`);
 
   // The chat is where the old "Reconnecting to your computer…" spinner sat for
   // as long as the computer was away, saying nothing.
