@@ -12,19 +12,32 @@ import { onReturn, readShared, share } from "../../platform/shared";
  */
 const listeners = new Set<() => void>();
 
-const read = (): boolean => typeof window !== "undefined" && readShared("computer") === window.location.origin;
+// React checks this snapshot for the drawer, its switch and both counts,
+// even on unrelated renders. Crossing to Android synchronously for each
+// check blocked the first frame back on as many as 24 identical reads.
+// Other pages can change the choice while this page is behind them.
+let alone: boolean | undefined;
+const read = (): boolean => (alone ??= typeof window !== "undefined" && readShared("computer") === window.location.origin);
+
+function publish(next: boolean): void {
+  if (next === alone) return;
+  alone = next;
+  for (const listener of listeners) listener();
+}
 
 /** Null: the chats of every computer. */
 export function listOnly(url: string | null): void {
   share("computer", url === null ? "" : new URL(url).origin);
-  for (const listener of listeners) listener();
+  publish(readShared("computer") === window.location.origin);
 }
 
 // Somebody who comes for a chat on this computer while the list is another's would not find the
 // chat in it: a list never hides the chat that is open.
 if (typeof document !== "undefined") onReturn(() => {
-  if (!read() && readShared("computer")) listOnly(null);
-  else for (const listener of listeners) listener();
+  const choice = readShared("computer");
+  const here = choice === window.location.origin;
+  if (choice && !here) share("computer", "");
+  publish(here);
 });
 
 const subscribe = (listener: () => void) => {
