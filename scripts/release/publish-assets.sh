@@ -66,7 +66,12 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/assets"
 gh release download "$tag" --dir "$work/assets" --pattern '*'
 rm -f "$work/assets/SHA256SUMS"
-(cd "$work/assets" && sha256sum -- * | LC_ALL=C sort -k2) >"$work/SHA256SUMS"
+# Git Bash marks a binary checksum with ` *` instead of two spaces. Only
+# change that marker: both the guard and the tap match exact filenames.
+(
+  cd "$work/assets"
+  sha256sum -- * | sed -E 's/^([0-9a-f]{64}) \*/\1  /' | LC_ALL=C sort -k2
+) >"$work/SHA256SUMS"
 gh release upload "$tag" "$work/SHA256SUMS" --clobber
 echo "=== SHA256SUMS"
 sed 's/^/  /' "$work/SHA256SUMS"
