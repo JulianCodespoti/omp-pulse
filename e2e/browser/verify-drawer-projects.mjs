@@ -13,8 +13,8 @@ const { OMP_PULSE_TEST_BASE: base, OMP_PULSE_TEST_TOKEN: token, OMP_PULSE_TEST_T
 if (!base || !token || !tmp || sessions !== join(tmp, "data", "omp", "sessions") || new URL(base).port === "7682") {
   throw new Error("Run through e2e/run.sh against a throwaway daemon");
 }
-const files = Array.from({ length: 14 }, (_, i) => {
-  const cwd = join(sessions, i < 12 ? "shop" : "manuals");
+const files = Array.from({ length: 26 }, (_, i) => {
+  const cwd = join(sessions, i < 24 ? "shop" : "manuals");
   mkdirSync(cwd, { recursive: true });
   const id = `019ff500-0000-7000-0000-${String(i + 1).padStart(12, "0")}`;
   const timestamp = new Date(Date.now() - (i + 1) * 60_000).toISOString();
@@ -70,10 +70,39 @@ try {
   // In a short viewport the end of the list is not in sight yet.
   await page.$eval(`${list} [data-testid="session-load-more"]`, button => button.click());
   await (await until("the next drawer page", () => older)).continue();
-  await rows(14);
+  await rows(files.length);
   const after = await place();
   console.log("All projects during the first swipe, first page, next page (px):", before, during, after);
   assert.ok(before !== null && before === during && during === after, "the two recent projects keep their places");
+
+  // Chats and the project share a scroller. The project can be a long
+  // way down when Back puts the project shortcuts back on screen.
+  const scroll = top => page.$eval(`${list} [data-testid="switcher-sessions"]`, (group, y) => {
+    group.parentElement.scrollTop = y;
+    return group.parentElement.scrollTop;
+  }, top);
+  const project = `${list} [data-testid="switcher-project"]`;
+  const back = `${list} [data-testid="switcher-clear-project"]`;
+  const returned = [];
+  for (const [how, start] of [["arrow", 73], ["Back", 0]]) {
+    assert.equal(await scroll(start), start);
+    const left = await place();
+    await page.tap(project);
+    await page.waitForSelector(back);
+    await rows(24);
+    await atRest(page);
+    assert.ok(await scroll(488) > 300, "scrolled into the project's chats");
+    await atRest(page);
+    if (how === "arrow") await page.tap(back);
+    else await page.goBack();
+    await page.waitForSelector(project, { visible: true });
+    const firstPaint = await place();
+    await atRest(page);
+    const settled = await place();
+    console.log(`${how}: All projects before, on return, after refresh (px):`, left, firstPaint, settled);
+    returned.push(left !== null && left === firstPaint && left === settled);
+  }
+  assert.ok(returned.every(Boolean), "back from a project returns to the same place in Chats");
 } finally {
   await browser.close();
   app.stop();
