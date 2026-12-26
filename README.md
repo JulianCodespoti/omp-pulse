@@ -96,6 +96,8 @@ Run `omp setup` in the terminal. Sign in to your provider or enter its API key t
 <details>
 <summary>No provider account? Try a small local model instead of signing in</summary>
 
+**Alpine 3.24:** Skip the server download in step 1. As root, install the Alpine packages with `apk add --no-cache -X https://dl-cdn.alpinelinux.org/alpine/v3.24/community llama-server llama.cpp-cpu`. As your usual user, save the linked model as `model.gguf` in an empty folder. In step 2 run `llama-server` without `./` from that folder.
+
 On a fresh machine you can skip `omp setup` and use these files instead. Don't overwrite an existing omp configuration. This small model is for trying a first message, not for coding.
 
 1. Download and extract the [llama.cpp CPU build](https://github.com/ggml-org/llama.cpp/releases/tag/b13718) for your system. Save [this Qwen model](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf) as `model.gguf` next to `llama-server`.
