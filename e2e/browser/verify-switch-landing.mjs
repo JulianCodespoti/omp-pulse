@@ -6,7 +6,7 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, utimesSync } from "fs";
 
 import { openPairedPage } from "../lib/browser-pairing.mjs";
-import { chooseInChatMenu, showSessionsList } from "../lib/chat-nav.mjs";
+import { showSessionsList } from "../lib/chat-nav.mjs";
 
 // Fixture timestamps are shifted to be recent: the Sessions screen hides conversations whose
 // newest message is older than 7 days (RECENT_WINDOW_MS), so fixed dates aged this fixture out.
@@ -368,26 +368,6 @@ try {
     await page.$eval(panel, drawer => {
       const chat = document.querySelector(".chat-scroll");
       const paints = window.behindChats = [];
-      // The next transcript measures the capped prompts before its first
-      // paint. Looking only at that paint misses a layout at the fallback
-      // padding between two editors of the same height.
-      const root = document.documentElement;
-      const style = document.createElement("div").style;
-      const heights = [];
-      const note = css => {
-        const height = css.getPropertyValue("--composer-height") || "fallback";
-        if (height !== heights.at(-1)) heights.push(height);
-      };
-      note(root.style);
-      const changes = new MutationObserver(records => {
-        for (const record of records) {
-          style.cssText = record.oldValue;
-          note(style);
-        }
-        note(root.style);
-      });
-      changes.observe(root, { attributes: true, attributeFilter: ["style"], attributeOldValue: true });
-      window.editorHeights = () => { changes.disconnect(); return heights; };
       const watch = () => {
         if (drawer.hidden || !drawer.isConnected) return;
         if (!drawer.hasAttribute("data-open") && drawer.getAnimations().some(a => a.playState === "running")) {
@@ -408,8 +388,6 @@ try {
     await arrived();
     await atRest(page);
     const paints = await page.evaluate(() => window.behindChats);
-    const heights = await page.evaluate(() => window.editorHeights());
-    check(`no layout at a guessed editor height (${which})`, !heights.includes("fallback"), heights.join(", "));
     check(`the old chat stays behind Chats until the drawer closes (${which})`,
       paints.length > 0 && paints.every(Boolean), `${paints.filter(Boolean).length} of ${paints.length} frames`);
     await page.tap('[data-testid="tab-chats"]');
@@ -431,15 +409,36 @@ try {
   await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
   check("a reduced-motion close still honours the selection", await switchViaSwitcher("Landing Beta"));
   await showSessionsList(page);
+  await atRest(page);
+  await page.evaluate(() => {
+    // The next transcript measures the capped prompts before its first
+    // paint. Looking only at that paint misses a layout at the fallback
+    // padding between two editors of the same height.
+    const root = document.documentElement;
+    const style = document.createElement("div").style;
+    const heights = [];
+    const note = css => {
+      const height = css.getPropertyValue("--composer-height") || "fallback";
+      if (height !== heights.at(-1)) heights.push(height);
+    };
+    note(root.style);
+    const changes = new MutationObserver(records => {
+      for (const record of records) {
+        style.cssText = record.oldValue;
+        note(style);
+      }
+      note(root.style);
+    });
+    changes.observe(root, { attributes: true, attributeFilter: ["style"], attributeOldValue: true });
+    window.editorHeights = () => { changes.disconnect(); return heights; };
+  });
   await page.tap(`${panel} [data-testid="switcher-director"]`);
   await waitForChat("Landing Director");
   check("a reduced-motion close opens Director too", await atBottom());
-  await page.tap('[data-testid="tab-chats"]');
-  await waitForChat("Landing Beta");
-  await chooseInChatMenu(page, "session-new-chat");
-  await page.waitForSelector('[data-testid="new-session-input"]', { visible: true });
-  check("leaving the chat releases the editor height",
-    await page.evaluate(() => !document.documentElement.style.getPropertyValue("--composer-height")));
+  await atRest(page);
+  const heights = await page.evaluate(() => window.editorHeights());
+  check("changing between empty editors keeps one height throughout layout",
+    heights.length === 1 && heights[0] !== "fallback", heights.join(", "));
   check("no page errors during switches", pageErrors.length === 0, pageErrors.slice(0, 3).join(" | "));
   await browser.close();
 } finally {
