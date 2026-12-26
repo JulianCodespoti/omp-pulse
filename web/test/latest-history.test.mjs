@@ -256,7 +256,7 @@ for (const cap of [4, 60])
     f.last = 49;
     const message = n => ({ role: "assistant", api: "test", model: "one", provider: "test", timestamp: 1_700_000_000_000 + n, content: [{ type: "text", text: `Reply ${n}` }] });
     live.commitStreamingMessage(message(45));
-    pages.viewportMetrics = () => ({ awaitsNewest: false, onScreen: () => ({ atEnd: true }) });
+    pages.viewportMetrics = () => ({ scrollHeight: 10_000, clientHeight: 500, awaitsNewest: false, onScreen: () => ({ atEnd: true }) });
     f.answer = ({ before, id }, page) => {
       if (before !== undefined) assert.equal(id, `u${before / 10}`, "find the page by id even if the file changed length");
       return { ...page, entries: page.entries.map(row => ({ ...row, message: message(Number(row.id.slice(1))) })) };

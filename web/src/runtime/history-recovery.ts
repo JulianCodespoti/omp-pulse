@@ -151,8 +151,12 @@ export class HistoryRecovery {
     track("history", { read: "branch" });
     const modelBefore = this.store.getState().sessionModel;
     try {
-      const page = await this.pages.fetchHistory(sessionPath, { limit: HISTORY_PAGE });
+      let page = await this.pages.fetchHistory(sessionPath, { limit: HISTORY_PAGE });
       if (!this.chat.isCurrent(gen, sessionPath)) return false;
+      if (keepsPlace && !this.pages.awaitsNewest() && this.pages.staysWithNewest()) {
+        page = await this.pages.pageAtStreamedReply(page);
+        if (!this.chat.isCurrent(gen, sessionPath)) return false;
+      }
       this.owner.leaveBranch(modelBefore);
       const markers = timelineMarkers(0);
       clearTimelineMarkers();
@@ -203,7 +207,7 @@ export class HistoryRecovery {
     const { heard, to } = this.store.getState().transcript;
     if (heard <= to || (newest.endOffset ?? 0) <= to) return;
     if (!this.pages.staysWithNewest()) return this.store.getState().apply({ type: "behind" });
-    this.useGapTail(path, newest);
+    if (this.pages.awaitsNewest()) this.useGapTail(path, newest);
   }
 
   private useGapTail(path: string, page: OmpHistoryPage): void {
@@ -314,7 +318,7 @@ export class HistoryRecovery {
         // Compare the tail with the end of the page the daemon read after
         // our last id, not the old offset from before it pruned tool output.
         // If even this page overtook the tail, ask again for the current one.
-        if (gapTail && (gapTail.endOffset ?? 0) >= reached && this.store.getState().transcript.lines.at(-1) === newest) {
+        if (gapTail && this.pages.awaitsNewest() && (gapTail.endOffset ?? 0) >= reached && this.store.getState().transcript.lines.at(-1) === newest) {
           this.useGapTail(sessionPath, gapTail);
           note.result = "reloaded";
           return true;

@@ -1,5 +1,6 @@
 import { entriesToTranscript, entryToUiMessage, type UiMessage } from "../domain/messages";
 import { isJsonObject, type JsonObject, type OmpActivity, type OmpEntry, type OmpHistoryPage } from "../domain/protocol";
+import { replyStart } from "../domain/reply-identity";
 import { timelineMarkers } from "../domain/timeline";
 import { isPhoneMode } from "../platform/local-mode";
 import { track } from "../platform/telemetry";
@@ -228,6 +229,35 @@ export class HistoryWindow {
     if (evictedBottom > 0 || !view || (!live && unsaved.length === 0)) return false;
     const { first } = view.onScreen();
     return first === undefined || !lines.some((line) => line.id === first);
+  }
+
+  /**
+   * Only a streamed reply is in view. It can already be above the newest
+   * page when that arrives. Find its saved line before giving up the live
+   * copy. As for a Timeline jump, bound the search and hold at most a
+   * window: what no longer fits can be read on the way down.
+   */
+  async pageAtStreamedReply(tail: OmpHistoryPage): Promise<OmpHistoryPage> {
+    const { path, generation } = this.chat;
+    const { unsaved, live } = this.store.getState().transcript;
+    const reply = unsaved.find(row => row.role === "assistant" && row.startKey) ?? live;
+    if (!path || !reply?.startKey || reply.startedAt === undefined) return tail;
+    let page = tail;
+    for (let n = 0; n < REVEAL_MAX_PAGES; n++) {
+      const before = normalizeOffset(page.nextBefore), id = page.entries[0]?.id;
+      if (before === null || !id) break;
+      // The copy may still be unwritten. Read back only if the page starts
+      // with replies newer than this one, not on every ordinary live turn.
+      const first = page.entries.find(entry => entry.message?.role === "assistant")?.message?.timestamp;
+      if (typeof first !== "number" || first <= reply.startedAt) break;
+      const older = await this.fetchHistory(path, { before, id, limit: Math.min(HISTORY_MAX_PAGE, this.windowMessages) });
+      if (!this.chat.isCurrent(generation, path) || this.awaitsNewest() || !this.staysWithNewest() || older.lost || !older.entries.length) return tail;
+      page = older.entries.length + page.entries.length <= this.windowMessages
+        ? { ...page, entries: [...older.entries, ...page.entries], nextBefore: older.nextBefore }
+        : { ...older, endOffset: before, more: true };
+      if (older.entries.some(entry => entry.message && replyStart(entry.message) === reply.startKey)) return page;
+    }
+    return tail;
   }
 
   /**
@@ -553,7 +583,7 @@ export class HistoryWindow {
     if (isPlanUnknown) {
       this.owner.forgetPlan();
     }
-    const joined = this.takePage(page.entries ?? [], { from, to: normalizeOffset(page.endOffset) ?? 0 },
+    const joined = this.takePage(page.entries ?? [], { from, to: normalizeOffset(page.endOffset) ?? 0, more: page.more },
       { tail: true, alone, configured: page.sessionModel !== undefined });
     if (isPlanUnknown && this.chat.path && this.store.getState().planMode === null) void this.owner.seedQueuedMessages(this.chat.generation, this.chat.path);
     return joined;
