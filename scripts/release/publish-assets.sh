@@ -75,7 +75,8 @@ sed 's/^/  /' "$work/SHA256SUMS"
 
 # An assignment, not `for t in $(jq ...)`: set -e ignores a failed substitution
 # in a for list, and an empty list would publish without a single archive.
-targets="$(jq -r '.[].target' scripts/release/targets.json)"
+# Windows jq writes CRLF. A stray CR changes the archive name in Git Bash.
+targets="$(jq -r '.[].target' scripts/release/targets.json | tr -d '\r')"
 [ -n "$targets" ] || {
   echo "refusing to publish: scripts/release/targets.json lists no targets" >&2
   exit 1
