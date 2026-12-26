@@ -79,7 +79,7 @@ test("install.sh verifies SHA256SUMS, installs executable, and rejects tampered 
   const port = await listen(server);
   t.after(() => close(server));
 
-  const dest = join(work, "bin");
+  const dest = join(work, "O'Brien $HOME `true`", "bin");
   const ok = await execFileAsync("sh", [INSTALL_SH], {
     env: {
       ...process.env,
@@ -93,6 +93,12 @@ test("install.sh verifies SHA256SUMS, installs executable, and rejects tampered 
   assert.equal(statSync(installed).mode & 0o111, 0o111);
   assert.match(ok.stdout, /note: .* is not on your PATH/);
   assert.match(execFileSync(installed, [], { encoding: "utf8" }), /omp-pulse 0\.1\.0/);
+
+  const command = ok.stdout.split("\n").find((line) => line.trimStart().startsWith("export PATH="));
+  assert.ok(command, "installer needs a PATH command for this shell, not just the next login");
+  assert.equal(execFileSync("sh", ["-ec", `${command}\ncommand -v omp-pulse`], {
+    encoding: "utf8", env: { PATH: "/usr/bin:/bin" },
+  }).trim(), installed);
 
   tamper = true;
   const destBad = join(work, "bin-bad");
@@ -171,3 +177,26 @@ test("a fork's README, Cargo.toml and website name the same site after set-repo.
 
   assert.match(retarget("BetaCo", "pulse-fork"), /nothing to change/);
 });
+
+for (const guide of ["README.md", "docs/user/getting-started.md"]) {
+  const text = readFileSync(new URL(`../../${guide}`, import.meta.url), "utf8");
+  test(`${guide}: setup finds Pulse in the same shell after the piped install`, (t) => {
+    if (process.platform === "win32") return t.skip("POSIX sh");
+    const home = mkdtempSync(join(tmpdir(), "pulse O'Brien "));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const bin = join(home, ".local", "bin");
+    mkdirSync(bin, { recursive: true });
+    const installed = join(bin, "omp-pulse");
+    writeFileSync(installed, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const afterInstall = text.split("/main/install.sh | sh")[1].split("```")[0];
+    const result = spawnSync("sh", ["-ec", `${afterInstall}\ncommand -v omp-pulse`], {
+      env: { HOME: home, PATH: "/usr/bin:/bin" }, encoding: "utf8",
+    });
+    assert.equal(result.stdout.trim(), installed, "the next command cannot find the installed binary");
+  });
+
+  test(`${guide}: PowerShell adds the per-user install directory before setup`, () => {
+    const afterInstall = text.split("/main/install.ps1 | iex")[1].split("```")[0];
+    assert.match(afterInstall, /\$env:Path\s*=\s*"\$env:LOCALAPPDATA\\Programs\\omp-pulse;\$env:Path"/i);
+  });
+}
