@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rename
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { createServer } from 'node:net';
+import { createRequire } from 'node:module';
 import { once } from 'node:events';
 import puppeteer from 'puppeteer-core';
 import { installScriptedModel, startScriptedModel } from '../e2e/lib/scripted-model.mjs';
@@ -80,7 +81,9 @@ function installPulse() {
     if (start < 0) throw new Error('missing install command');
     const commands = lines.slice(start,start+(brew?1:2)).join('\n');
     const script = commands+'\nomp-pulse --version\necho "INSTALLED_DIR:$(dirname "$(command -v omp-pulse)")"';
-    result = spawnSync('bash',['-eo','pipefail','-c',script],{encoding:'utf8',timeout:360000});
+    const apple = process.platform === 'darwin';
+    const args = [...(apple ? ['-f'] : []),'-e','-o','pipefail','-c',script];
+    result = spawnSync(apple ? 'zsh' : 'bash',args,{encoding:'utf8',timeout:360000});
   }
   const dir = result.stdout?.match(/^INSTALLED_DIR:(.+)$/m)?.[1].trim();
   if (result.status!==0 || !dir) {
@@ -93,6 +96,40 @@ function installPulse() {
   }
   env.PATH = dir + (process.platform==='win32'?';':':') + env.PATH;
   console.log('PASS README install in original shell:', method);
+  return dir;
+}
+// The release rehearsal needs a real terminal for both stdin and stdout.
+// Keep the pairing link in memory and only accept the local service prompt.
+function interactiveSetup(dir) {
+  const pty = createRequire(import.meta.url)(join(env.RUNNER_TEMP,'tty','node_modules','node-pty'));
+  return new Promise((resolve,reject) => {
+    const exe = join(dir,process.platform === 'win32' ? 'omp-pulse.exe' : 'omp-pulse');
+    const child = pty.spawn(exe,['setup'],{cwd,cols:180,rows:60});
+    let reply='', answered=false;
+    const limit = setTimeout(() => {
+      reject(new Error('terminal setup timeout; accepted: '+answered));
+      child.kill();
+    },70000);
+    child.onData(chunk => {
+      reply += chunk;
+      const output = stripVTControlCharacters(reply);
+      if (!answered && output.includes('Go ahead? [Y/n]')) {
+        if (!output.includes('start Pulse in the background') || output.includes('give Pulse a private HTTPS')) {
+          reject(new Error('unexpected setup offer'));
+          child.kill();
+          return;
+        }
+        answered = true;
+        console.log('PASS README setup in a terminal: accepted local background service');
+        child.write('y\r');
+      }
+    });
+    child.onExit(({exitCode}) => {
+      clearTimeout(limit);
+      if (exitCode !== 0 || !answered) reject(new Error('terminal setup exit '+exitCode+'; accepted: '+answered));
+      else resolve(stripVTControlCharacters(reply));
+    });
+  });
 }
 let daemon, browser, page;
 let stage = 'provider';
@@ -116,7 +153,7 @@ async function startHost() {
   console.log('CLI seconds:',Math.round((Date.now()-started)/1000));
   requests = 0;
   stage = 'Pulse installer';
-  if (env.INSTALL_FROM_GUIDE === 'yes') installPulse();
+  const dir = env.INSTALL_FROM_GUIDE === 'yes' ? installPulse() : undefined;
   stage = 'version';
   const version = run('--version').trim();
   console.log(version, process.platform, process.arch);
@@ -130,7 +167,7 @@ async function startHost() {
     }
   }
   stage = 'setup';
-  const setup = built ? run('setup', '--yes') : run('setup');
+  const setup = built && dir ? await interactiveSetup(dir) : built ? run('setup', '--yes') : run('setup');
   console.log('setup printed loopback link:', setup.includes(address), 'tells user to run serve:',setup.includes('omp-pulse serve'));
   if (built) console.log('Background running:',await serving(), 'Tailscale missing:', /Tailscale/i.test(setup));
   if (!(await serving())) {
@@ -139,6 +176,12 @@ async function startHost() {
     console.log('Continuing with README foreground serve');
     daemon = spawn('omp-pulse', ['serve'], {cwd, stdio: 'ignore'});
     await until('serve', serving, {every: 100});
+  }
+  if (built && dir) {
+    const response = await fetch(address + '/app/release-id');
+    const id = (await response.text()).trim();
+    if (!response.ok || !/^[a-f0-9]{20}$/.test(id)) throw new Error('no embedded identity');
+    console.log('Rehearsal client:',id);
   }
   return setup;
 }

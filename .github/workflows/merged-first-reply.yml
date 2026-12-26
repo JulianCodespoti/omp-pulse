@@ -1,4 +1,4 @@
-name: Merged desktop rehearsal
+name: Rehearse the next minor from merged source
 on:
   push:
     branches: [test/readme-first-reply]
@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 env:
-  SOURCE: cc9010c34bef289aabc8968e6cfbce865838e450
+  SOURCE: 6d82fa67b2f2a4b6960cfa2e12aea95be6ddec3a
 
 jobs:
   web:
@@ -25,6 +25,44 @@ jobs:
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
+      - name: Rehearsal versions only, in this runner checkout
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          node <<'JS'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const get = f => fs.readFileSync(f, 'utf8');
+          const version = JSON.parse(get('web/package.json')).version;
+          assert.match(version, /^\d+\.\d+\.\d+$/);
+          const [major,minor] = version.split('.');
+          const next = `${major}.${Number(minor)+1}.0`;
+          for (const path of ['Cargo.toml','Cargo.lock','web/package.json','web/package-lock.json']) {
+            const text = get(path);
+            const web = path.startsWith('web/');
+            const pattern = web ? /("name": "omp-pulse-web",\s+"version": ")([^"]+)"/g : /(name = "omp-pulse"\r?\nversion = ")([^"]+)"/g;
+            const matches = [...text.matchAll(pattern)];
+            assert.equal(matches.length,path === 'web/package-lock.json' ? 2 : 1,path);
+            for (const match of matches) assert.equal(match[2],version,path);
+            fs.writeFileSync(path, text.replace(pattern, (_,pre) => `${pre}${next}"`));
+          }
+          console.log(`Rehearsing ${next} from ${version}`);
+          JS
+          git diff --stat
+          sha256sum Cargo.toml Cargo.lock web/package{,-lock}.json
+          echo "client $(scripts/release/release-id.sh client)"
+          echo "daemon $(scripts/release/release-id.sh daemon)"
+          echo "apk $(scripts/release/release-id.sh apk)"
+          cargo metadata --locked --no-deps --format-version 1 > /dev/null
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rehearsal-metadata
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            Cargo.toml
+            Cargo.lock
+            web/package.json
+            web/package-lock.json
       - name: One merged web client for all five targets
         run: |
           npm ci --prefix web --no-audit --no-fund
@@ -34,7 +72,7 @@ jobs:
         with:
           name: web-client
           path: public/app
-          retention-days: 3
+          retention-days: 1
           if-no-files-found: error
   build:
     needs: web
@@ -55,6 +93,10 @@ jobs:
         with:
           ref: ${{ env.SOURCE }}
           persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: rehearsal-metadata
+          path: .
       - uses: actions/download-artifact@v8
         with:
           name: web-client
@@ -78,7 +120,9 @@ jobs:
         run: |
           exe="target/$TARGET/release/omp-pulse"
           [[ "$TARGET" == *-windows-* ]] && exe+=".exe"
-          "$exe" --version
+          out="$("$exe" --version)"
+          echo "$out"
+          test "$out" = "omp-pulse $(node -p 'require("./web/package.json").version')"
           case "$TARGET" in
             *-linux-musl) file "$exe" | tee /dev/stderr | grep -q 'static' ;;
             *-windows-msvc) ! grep -aqiE 'vcruntime[0-9]+\.dll|api-ms-win-crt-' "$exe" ;;
@@ -87,12 +131,12 @@ jobs:
         with:
           name: bin-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/omp-pulse${{ contains(matrix.target, '-windows-') && '.exe' || '' }}
-          retention-days: 3
+          retention-days: 1
           if-no-files-found: error
-  packaging:
-    needs: build
+  windows-gnu:
+    needs: web
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
@@ -100,22 +144,144 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
+          name: rehearsal-metadata
+          path: .
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-client
+          path: public/app
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends gcc-mingw-w64-x86-64
+      - run: cargo check --locked --target x86_64-pc-windows-gnu --all-targets
+  runtime:
+    needs: web
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: rehearsal-metadata
+          path: .
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-client
+          path: public/app
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends musl-tools
+      - name: Verify the static phone-mode executable
+        env:
+          CC_aarch64_unknown_linux_musl: musl-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+        run: scripts/android/build-runtime.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: runtime
+          path: mobile/android/app/build/generated/runtime-jni/arm64-v8a/libomppulse.so
+          retention-days: 1
+          if-no-files-found: error
+  android:
+    name: Assemble a debug APK only (no upload or release key)
+    needs: runtime
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: rehearsal-metadata
+          path: .
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-client
+          path: public/app
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtime
+          path: mobile/android/app/build/generated/runtime-jni/arm64-v8a
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Bundle without a default computer
+        run: |
+          set -euo pipefail
+          unset OMP_PULSE_SERVER_URL
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          OMP_PULSE_RELEASE_ID=$(scripts/release/release-id.sh apk)
+          export OMP_PULSE_RELEASE_ID
+          npm ci --prefix mobile --no-audit --no-fund
+          cd mobile
+          npx cap sync android
+          cd android
+          ./gradlew --quiet assembleDebug
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          unzip -tq "$apk"
+          unzip -p "$apk" assets/capacitor.config.json | jq -e '.server.url == null'
+          unzip -p "$apk" assets/public/release-id | cmp - ../../public/app/release-id
+          unzip -p "$apk" lib/arm64-v8a/libomppulse.so > "$RUNNER_TEMP/daemon.elf"
+          cmp "$RUNNER_TEMP/daemon.elf" app/build/generated/runtime-jni/arm64-v8a/libomppulse.so
+          echo 'PASS rehearsal debug APK carries the same client, static daemon and no server URL'
+  packaging:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: rehearsal-metadata
+          path: .
+      - uses: actions/download-artifact@v8
+        with:
           pattern: bin-*
           path: bins
-      - run: scripts/release/package.sh bins dist
+      - name: Five packages and Homebrew pins from the rehearsal checksums
+        run: |
+          set -euo pipefail
+          scripts/release/package.sh bins dist
+          (cd dist && sha256sum -- * > SHA256SUMS && sha256sum -c SHA256SUMS)
+          test "$(wc -l < dist/SHA256SUMS)" -eq "$(jq length scripts/release/targets.json)"
+          formula=$(node scripts/release/homebrew.mjs dist/SHA256SUMS "$RUNNER_TEMP/formula")
+          ruby -c "$formula"
+          test "$(grep -c '^ *sha256 ' "$formula")" -eq 4
+          echo 'PASS rehearsal packages and Homebrew formula'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rehearsal-archives
+          path: dist
+          retention-days: 1
+          if-no-files-found: error
   rehearsal:
-    name: Merged first reply / ${{ matrix.os }}
-    needs: build
-    if: always() && needs.build.result != 'skipped' && !cancelled()
+    name: Rehearsal / ${{ matrix.os }}
+    needs: packaging
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, target: x86_64-unknown-linux-musl }
-          - { os: macos-15, target: aarch64-apple-darwin }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { os: ubuntu-24.04, method: sh }
+          - { os: ubuntu-24.04-arm, method: sh }
+          - { os: macos-15, method: sh }
+          - { os: macos-15-intel, method: sh }
+          - { os: windows-latest, method: powershell }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
+    timeout-minutes: 42
+    env:
+      INSTALL_METHOD: ${{ matrix.method }}
+      MODEL: local
     steps:
       - uses: actions/checkout@v7
         with:
@@ -125,30 +291,68 @@ jobs:
           node-version: 22
       - uses: actions/download-artifact@v8
         with:
-          name: bin-${{ matrix.target }}
-          path: candidate
-      - if: runner.os != 'Windows'
+          name: rehearsal-archives
+          path: archives
+      - name: Open a terminal for the interactive setup prompt
         shell: bash
         run: |
           set -euo pipefail
-          test ! -e "$HOME/.omp"
-          curl -fsSL https://omp.sh/install | sh
-          "$HOME/.local/bin/omp" --version
-          chmod +x candidate/omp-pulse
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - if: runner.os == 'Windows'
-        shell: pwsh
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://registry.npmjs.org/node-pty/-/node-pty-1.1.0.tgz -o tty.tgz
+          node -e "if (require('node:crypto').createHash('sha256').update(require('node:fs').readFileSync('tty.tgz')).digest('hex') !== 'c7517f19083ddcb05f276904680eb2b11a6b5ecab778b8e4e5685a6d645b3f60') process.exit(1)"
+          mkdir tty
+          (cd tty && npm install --no-audit --no-fund --no-save ../tty.tgz)
+          if [[ $RUNNER_OS == macOS ]]; then chmod +x tty/node_modules/node-pty/prebuilds/darwin-*/spawn-helper; fi
+      - name: Only the model and browser driver, no public release
+        shell: bash
         run: |
-          if (Test-Path "$HOME\.omp") { throw 'not clean' }
-          irm https://omp.sh/install.ps1 | iex
-          & "$env:LOCALAPPDATA\omp\omp.exe" --version
-          "$env:LOCALAPPDATA\omp" >> $env:GITHUB_PATH
-      - shell: bash
+          set -euo pipefail
+          npm ci --prefix web --ignore-scripts --no-audit --no-fund
+          curl --retry 3 -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$SOURCE/README.md" -o README.md
+          node -e "if (require('node:crypto').createHash('sha256').update(require('node:fs').readFileSync('README.md')).digest('hex') !== '16b3d5270cb0021dcb0e2fb705da4ed4aa0925c183d67b9c468807e1153ff1fc') process.exit(1)"
+          if [[ $RUNNER_OS == macOS && $RUNNER_ARCH == X64 ]]; then
+            echo 'Intel Mac only: use the CPU model link from the proposed README fix'
+            git show HEAD:README.md > proposed.md
+            GUIDE_FOR_DOWNLOAD=proposed.md bash web/model-download.sh
+          else
+            bash web/model-download.sh
+          fi
+      - name: Install upstream omp
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          VM_KIND: ${{ runner.environment }}
         run: |
-          echo "$(pwd -W 2>/dev/null || pwd)/candidate" >> "$GITHUB_PATH"
-          npm ci --ignore-scripts --no-audit --no-fund --prefix web
-      - name: Consent to setup, follow its one-use link and send in a fresh browser
+          if [[ $RUNNER_OS == macOS ]]; then zsh -f web/hosted-install.sh; else bash web/hosted-install.sh; fi
+      - name: Install upstream omp in PowerShell
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: ${{ matrix.method }} -NoProfile -NonInteractive -File web/hosted-install.ps1 omp
+      - name: Use public scripts with a private loopback mirror of this build, no tag
+        shell: bash
         env:
           VM_KIND: ${{ runner.environment }}
           BUILT_MAIN: 'yes'
-        run: node web/hosted-install.mjs
+          INSTALL_FROM_GUIDE: 'yes'
+        run: |
+          set -euo pipefail
+          interpreter=python3
+          if [[ $RUNNER_OS == Windows ]]; then interpreter=python; fi
+          "$interpreter" - <<'PY'
+          from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+          from functools import partial
+          import os, pathlib, re, subprocess, threading
+          releases = pathlib.Path('archives')
+          files = (releases/'SHA256SUMS').read_text()
+          versions = set(re.findall(r'omp-pulse-([0-9.]+)-', files))
+          assert len(versions) == 1
+          version, = versions
+          with ThreadingHTTPServer(('127.0.0.1',0), partial(SimpleHTTPRequestHandler,directory=str(releases))) as http:
+              os.environ['OMP_PULSE_BASE_URL'] = f'http://127.0.0.1:{http.server_port}'
+              os.environ['EXPECTED_VERSION'] = version
+              threading.Thread(target=http.serve_forever, daemon=True).start()
+              try:
+                  subprocess.run(['node','web/hosted-install.mjs'],check=True)
+              finally:
+                  http.shutdown()
+          PY

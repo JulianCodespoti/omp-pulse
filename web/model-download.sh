@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Temporary runner files, never uploaded. Verify both the upstream binary and model.
 set -euo pipefail
-guide=$PWD/README.md
+guide=$PWD/${GUIDE_FOR_DOWNLOAD:-README.md}
 cd "$RUNNER_TEMP"
 mkdir model
 cd model

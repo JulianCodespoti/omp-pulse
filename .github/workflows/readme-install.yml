@@ -1,4 +1,4 @@
-name: No-account path in minimal Linux images
+name: Public downloads and merged README, proposed model link on Intel Mac
 on:
   push:
     branches: [test/readme-first-reply]
@@ -6,14 +6,26 @@ on:
 permissions:
   contents: read
 jobs:
-  clean:
-    name: Linux base / ${{ matrix.image }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+  public:
+    name: Public / ${{ matrix.os }} / ${{ matrix.method }} / local
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 42
+    env:
+      INSTALL_METHOD: ${{ matrix.method }}
+      GUIDE: 6d82fa67b2f2a4b6960cfa2e12aea95be6ddec3a
+      MODEL: local
     strategy:
       fail-fast: false
       matrix:
-        image: ['ubuntu:24.04', 'debian:trixie-slim', 'alpine:3.24']
+        include:
+          - { os: ubuntu-24.04, method: sh }
+          - { os: macos-15, method: sh }
+          - { os: macos-15-intel, method: sh }
+          - { os: ubuntu-24.04-arm, method: sh }
+          - { os: windows-latest, method: powershell }
+          - { os: windows-latest, method: pwsh }
+          - { os: macos-15, method: brew }
+          - { os: ubuntu-24.04, method: brew }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -21,10 +33,45 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - name: Browser driver only on host
-        run: npm ci --ignore-scripts --no-audit --no-fund --prefix web
-      - name: Test the public downloads and a real model in the base image
+      - name: Get the merged README, leave its URLs unchanged
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GUIDE/README.md" -o README.md
+          echo '16b3d5270cb0021dcb0e2fb705da4ed4aa0925c183d67b9c468807e1153ff1fc  README.md' > "$RUNNER_TEMP/guide.sum"
+          if command -v sha256sum >/dev/null; then sha256sum -c "$RUNNER_TEMP/guide.sum"; else shasum -a 256 -c "$RUNNER_TEMP/guide.sum"; fi
+          if [[ $RUNNER_OS == Linux && $INSTALL_METHOD == brew ]]; then
+            if [[ ! -x /home/linuxbrew/.linuxbrew/bin/brew ]]; then
+              NONINTERACTIVE=1 bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+            fi
+            echo '/home/linuxbrew/.linuxbrew/bin' >> "$GITHUB_PATH"
+          fi
+      - name: Clean machine, upstream omp
+        if: runner.os != 'Windows'
+        shell: bash
         env:
-          IMAGE: ${{ matrix.image }}
           VM_KIND: ${{ runner.environment }}
-        run: bash web/base-install.sh
+        run: |
+          if [[ $RUNNER_OS == macOS ]]; then zsh -f web/hosted-install.sh; else bash web/hosted-install.sh; fi
+      - name: Clean machine, upstream omp in PowerShell
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: ${{ matrix.method }} -NoProfile -NonInteractive -File web/hosted-install.ps1 omp
+      - name: Browser driver and the README local model
+        shell: bash
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund --prefix web
+          if [[ $RUNNER_OS == macOS && $RUNNER_ARCH == X64 ]]; then
+            echo 'Intel Mac only: use the CPU model link from the proposed README fix'
+            git show HEAD:README.md > proposed.md
+            GUIDE_FOR_DOWNLOAD=proposed.md bash web/model-download.sh
+          else
+            bash web/model-download.sh
+          fi
+      - name: Get ready, install Pulse, pair and ask for pineapple
+        env:
+          VM_KIND: ${{ runner.environment }}
+          INSTALL_FROM_GUIDE: 'yes'
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        shell: bash
+        run: node web/hosted-install.mjs
