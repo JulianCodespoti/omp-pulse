@@ -601,9 +601,13 @@ for (const native of [false, true]) {
   assert.equal(restored.f.started.length, 0, 'returning to Home does not take over the screen');
   await restored.type('Reply once');
   await restored.tap(restored.q('[data-testid="new-session-send"]')); await restored.release();
-  const second = native ? restored.w.enqueued : restored.f.calls.find(call => call.path === '/api/prompt')?.body;
-  assert.ok(second, 'the same words typed again are a separate send');
-  assert.notEqual(second.commandId, saved.commands[0].commandId);
+  // Browser flush drains the earlier command too. On Android it is already
+  // with the native sender, which is not driven by this screen.
+  const commands = native ? [saved.commands[0], restored.w.enqueued]
+   : Array.from(restored.f.calls).filter(call => call.path === '/api/prompt').map(call => call.body);
+  assert.equal(commands.length, 2);
+  assert.equal(commands.filter(c => c.commandId === saved.commands[0].commandId).length, 1);
+  assert.ok(commands.every(c => c.text === 'Reply once'), 'deliberately typing the same words again is a separate send');
  });
 }
 for (const written of [true, false]) {
