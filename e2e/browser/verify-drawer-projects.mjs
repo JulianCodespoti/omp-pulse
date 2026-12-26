@@ -72,6 +72,8 @@ try {
   await (await until("the next drawer page", () => older)).continue();
   await rows(files.length);
   const after = await place();
+
+  await checkProjectTitle(page, list, rows);
   console.log("All projects during the first swipe, first page, next page (px):", before, during, after);
   assert.ok(before !== null && before === during && during === after, "the two recent projects keep their places");
 
@@ -106,4 +108,41 @@ try {
 } finally {
   await browser.close();
   app.stop();
+}
+
+async function checkProjectTitle(page, list, rows) {
+  await page.tap(`${list} [data-testid="switcher-project"]`);
+  await rows(24);
+  await atRest(page);
+  // Line the tenth receipt up with the letters of the project name.
+  // It should be clipped, not showing through and taking the tap.
+  const target = await page.$eval(list, panel => {
+    const name = panel.querySelector("header h2").getBoundingClientRect();
+    const row = panel.querySelectorAll('[data-testid="session-row"]')[9];
+    const rect = row.getBoundingClientRect();
+    const scroller = row.closest('[data-testid="switcher-sessions"]').parentElement;
+    const y = name.top + name.height / 2;
+    scroller.scrollBy(0, rect.top + rect.height / 2 - y);
+    return { x: name.left + 15, y };
+  });
+  await atRest(page);
+  const { hit, drawn } = await page.$eval(list, (panel, point) => new Promise(resolve => {
+    const row = panel.querySelectorAll('[data-testid="session-row"]')[9];
+    const observer = new IntersectionObserver(([frame]) => {
+      observer.disconnect();
+      const chat = document.elementFromPoint(point.x, point.y).closest('[data-testid="session-row"]');
+      resolve({
+        hit: chat?.querySelector('[data-testid="session-title"]')?.textContent ?? null,
+        drawn: Math.round(frame.intersectionRect.height),
+      });
+    });
+    observer.observe(row);
+  }), target);
+  await page.touchscreen.tap(target.x, target.y);
+  await atRest(page);
+  const stayed = !!(await page.$(`${list}[data-open] header h2`));
+  console.log("Tap on project name:", { hit, drawn, stayed });
+  assert.ok(stayed && hit === null && drawn === 0, "the project name is clear of chats and does not open one");
+  await page.tap(`${list} [data-testid="switcher-clear-project"]`);
+  await page.waitForSelector(`${list} [data-testid="switcher-project"]`);
 }
