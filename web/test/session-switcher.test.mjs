@@ -413,8 +413,8 @@ test('chats of another computer stand among these by their time, and an older on
 });
 test('a cold swipe has one page across computers plus pinned, open and busy chats', async t => {
  const own = Array.from({length:50}, (_,i) => session(i));
- own[47].sessionState = { ...authority, turn: 'running' };
  const away = Array.from({length:50}, (_,i) => session(i + 0.5, {path:`/desk/${i}`}));
+ away[47].sessionState = { ...authority, turn: 'running' };
  const app = appWith(away, {awaiting:['/desk/49'], shared:{pins:JSON.stringify({[new URL(DESK).origin]:['/desk/48']})}});
  const f = await fixture(t, [], own[49].path, {app, active:false, manual:true, storage:{'omp-pins':JSON.stringify([own[48].path])}});
  await f.act(async () => f.store.getState().setSessions(own));
@@ -422,7 +422,7 @@ test('a cold swipe has one page across computers plus pinned, open and busy chat
  const first = own.slice(0,6).flatMap((s,i) => [s.path, away[i].path]);
  assert.equal(f.rows().length, 17);
  assert.deepEqual(f.sections(), [
-  ['Needs you', ['/desk/49']], ['Working', [own[47].path]], ['Pinned', [own[48].path, '/desk/48']],
+  ['Needs you', ['/desk/49']], ['Working', [away[47].path]], ['Pinned', [own[48].path, '/desk/48']],
   ['Recent', [...first,own[49].path]],
  ]);
  await f.act(async () => f.setActive(true));
