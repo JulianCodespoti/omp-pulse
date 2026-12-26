@@ -344,6 +344,7 @@ class ViewportEngine {
   private width = 0;
   private height = 0;
   private end = 0;
+  private padding = 0;
   /** From the bottom of the view to the end of the content. Negative: blank room. */
   private left = 0;
   /** Where the scroll area ends (`reach`). */
@@ -785,6 +786,8 @@ class ViewportEngine {
     const first = this.height === 0;
     const turned = !first && width !== this.width;
     const taller = first ? 0 : height - this.height;
+    const padding = parseFloat(getComputedStyle(content).paddingBottom) || 0;
+    const reserved = first ? 0 : padding - this.padding;
     if (!this.populated && content.querySelector(ROW)) {
       // Not before there are rows: an empty chat waiting on a slow link would use the time up.
       this.populated = true;
@@ -842,8 +845,11 @@ class ViewportEngine {
         } else if (!this.held) {
           // The keyboard, or a composer growing: chat apps move the conversation with it, once it has covered what blank room
           // there is. Not under a finger, though. The drag that puts the keyboard away had the text jump 320 px beneath it.
+          // At the live edge the editor's padding is part of the keyboard, not of the reply. Steer and Queue growing
+          // used to hide the last lines until the spring caught up. Their going away looked like a thought folding.
+          const room = this.following ? taller - reserved : taller;
           const blank = Math.max(0, -this.left);
-          const lift = taller < 0 ? Math.min(0, taller + blank) : blank > 1 ? 0 : taller;
+          const lift = room < 0 ? Math.min(0, room + blank) : blank > 1 ? 0 : room;
           anchor.offset += lift;
           anchor.goal += lift;
         }
@@ -857,7 +863,6 @@ class ViewportEngine {
           // A screenful of thinking folded to one line as the next thought arrived. Putting that line at the old end
           // pushed the new thought 417 px below the screen, then sent us gliding after it. Let it fill the room first.
           // If even its last line would be gone, bring that much back to the reading line, clear of the composer.
-          const padding = parseFloat(getComputedStyle(content).paddingBottom) || 0;
           still = Math.min(still, end - Math.min(height, height * READING_LINE + padding));
         } else {
           anchor.goal = anchor.offset = (ended <= height ? ended : height * READING_LINE) - tall;
@@ -883,6 +888,12 @@ class ViewportEngine {
         // Where it will be, not where it is: something above may have pushed it away in this very frame.
         anchor.goal -= hiddenByFold(anchor.node, anchor.offset, height);
       }
+    }
+
+    // A downward scroll can reach the new end between the editor growing and the tabs hiding. It was the end,
+    // not 55px of empty space to hold open while the agent worked.
+    if (this.following && !this.held && by > 0 && (taller !== 0 || reserved !== 0)) {
+      still = Math.min(still, Math.max(this.highest, end - height));
     }
 
     if (by > 0 && !rounded && this.drift >= 1 && !turned && !this.following && end - height - still <= RELOCK_PX) {
@@ -917,6 +928,7 @@ class ViewportEngine {
     this.carried = 0;
     this.width = width;
     this.height = height;
+    this.padding = padding;
     this.end = end;
     this.left = end - height - this.top;
     this.look(content, box.top + height * READING_LINE * scale, changed);
