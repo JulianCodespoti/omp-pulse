@@ -8,12 +8,14 @@ export function isPendingIntent(entry: QueuedPrompt): boolean {
   return entry.state === "saved" || entry.state === "dispatching" || entry.state === "uncertain";
 }
 
-/** The daemon answered for this exact id, either with no record or with
- * an uncertain handoff. Matching the words would let another phone's
- * "Continue" hide the only way to check what happened to ours. A locally
- * generated receipt, before we have asked, has no session binding. */
+/** A saved send hasn't left this device. Once a POST is on its way a
+ * matching row could be ours, but a missing or uncertain receipt for this
+ * very id takes precedence, even if the row inherited our local slot. A
+ * later positive answer wins: an absence check can overtake the POST. */
 export function needsOwnStatus(entry: QueuedPrompt, neverArrived?: ReadonlySet<string>): boolean {
-  return entry.state === "uncertain" && (entry.receiptBinding != null || neverArrived?.has(entry.commandId) === true);
+  if (entry.state === "saved") return true;
+  if (entry.state === "uncertain" && entry.receiptBinding != null) return true;
+  return isPendingIntent(entry) && neverArrived?.has(entry.commandId) === true;
 }
 
 const isEcho = (message: UiMessage) => message.role === "user" && !message.sourceEntryId && message.id.startsWith("local:");

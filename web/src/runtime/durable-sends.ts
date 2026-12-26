@@ -252,7 +252,9 @@ export class DurableSends {
           if (!isCurrent()) break;
           const response = await this.getReceipt(entry);
           if (response) await applyReceipt(entry, response, namespace, isCurrent);
-          else if (entry.state === "uncertain" && isCurrent()) this.store.getState().noteNeverArrived(entry.commandId);
+          // After the app dies a dispatch keeps its lease. During that
+          // minute another phone's identical prompt is not our receipt.
+          else if (isPendingIntent(entry) && isCurrent()) this.store.getState().noteNeverArrived(entry.commandId);
         } catch {
           // Keep the existing state. An unavailable reconciliation route is not
           // evidence that the command failed or should be replayed.

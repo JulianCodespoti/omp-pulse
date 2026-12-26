@@ -16,6 +16,7 @@ import { errorRecoveryAction } from "@/app/ui/error-recovery";
 import { typedText } from "@/domain/messages";
 import { haptic } from "@/platform/haptic";
 import { pendingIntentActions } from "@/runtime/browser-pending-actions";
+import { isPendingIntent } from "@/runtime/browser-pending-presentation";
 import type { QueuedPrompt } from "@/runtime/offline-queue";
 import type { OmpSessionController } from "@/runtime/omp-session-controller";
 import { selectCanPromoteQueuedMessage } from "@/runtime/omp-store";
@@ -80,11 +81,12 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
     return () => inflight.reset();
   }, [inflight, sessionPath, controller]);
 
-  // The file can beat confirmation of our own send. Keep Check on this
-  // device's receipt, but don't print the same prompt twice in the meantime.
-  const checking = pending.some(entry => entry.state === "uncertain" && entry.text);
+  // The file or a queue chip can beat confirmation of our own send. Keep
+  // this device's status without printing the same prompt twice.
+  const checking = pending.some(entry => isPendingIntent(entry) && entry.text);
   const messages = useStoreValue(store, state => checking ? state.messages : null);
   const inChat = new Set(messages?.flatMap(message => message.sourceEntryId ? typedText(message)?.trim() ?? [] : []));
+  if (checking) for (const text of [...queued.steering, ...queued.followUp]) inChat.add(text.trim());
   const counts = new Map<string, number>();
   const visible = pending.filter(entry => !undo.hidden.has(entry.commandId));
   // Several delivered-but-unconfirmed sends (the transcript row can lag, or
@@ -259,7 +261,7 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
               >
                 <RowGlyph row={row} phase={phase} />
                 {/* Room for a few words of the message: the actions go to a second line before it is cut to nothing. */}
-                {row.kind === "outbox" && row.entry.state === "uncertain" && row.text && inChat.has(row.text.trim()) ? (
+                {row.kind === "outbox" && isPendingIntent(row.entry) && row.text && inChat.has(row.text.trim()) ? (
                   <NoticeDetails summary="Your message" className="min-w-24 flex-1">
                     <span className="block truncate text-ui text-foreground">{row.text}</span>
                   </NoticeDetails>
