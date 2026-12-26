@@ -353,3 +353,45 @@ for (const lost of [1, 2]) test(`an interrupted row above the first page: ${lost
   assert.deepEqual(reads, [['GET', true], ['GET', true]]);
   assert.equal(f.snapshot()[0].shownRow?.id, lost === 1 ? 'saved' : undefined);
 });
+
+for (const indexedDB of [true, false]) for (const when of ['socket', 'history', 'both', 'resume', 'left', 'replaced'])
+  test(`outbox opens after ${when} (${indexedDB ? 'IDB' : 'fallback'})`, async t => {
+    const { f, w, settle } = await fixture(t, { indexedDB });
+    const { queue, namespace, controller, store } = f;
+    const path = '/synthetic/raw-alias';
+    // Both are with the computer when this app closes. An opening should
+    // ask only for this conversation, a foreground wake for both.
+    for (const [id, sessionPath] of [['recover', path], ['other', '/other']]) {
+      await queue.enqueue({ commandId: id, sessionPath, text: 'follow up', namespace });
+      const receipt = { state: 'received', commandId: id, sessionPath, createdAt: w.now, updatedAt: w.now };
+      const receiptBinding = { version: 1, requestedSessionPath: sessionPath, canonicalSessionPath: sessionPath };
+      await queue.update(id, { state: receipt.state, receipt, receiptBinding }, namespace);
+    }
+    const lock = Promise.withResolvers(), ready = Promise.withResolvers();
+    Object.defineProperty(w.navigator, 'locks', { configurable: true, value: {
+      async request(name, _options, run) {
+        if (name === `omp-pulse-outbox:${namespace}`) { ready.resolve(); await lock.promise; }
+        return run();
+      },
+    } });
+    const loading = f.rehydrate();
+    await ready.promise;
+    assert.equal(f.snapshot().length, 0);
+    controller.chat.path = path;
+    controller.sends.reset();
+    store.getState().beginSession(path);
+    if (when === 'resume') void controller.sends.reconcileReceipts();
+    else {
+      if (when !== 'history') void controller.sends.reconcileReceipts(path);
+      if (when !== 'socket') controller.sends.reconcileOpened(path);
+    }
+    if (when === 'left') controller.closeSession();
+    if (when === 'replaced') queue.setOfflineQueueNamespace('another-pairing');
+    assert.equal(f.calls.length, 0);
+    lock.resolve();
+    await loading;
+    await settle();
+    const expected = when === 'left' || when === 'replaced' ? [] : when === 'resume' ? ['other', 'recover'] : ['recover'];
+    assert.deepEqual(Array.from(f.calls, ({ path, method }) => `${method} ${path.split('?')[0]}`).sort(),
+      expected.map(id => `GET /api/receipts/${id}`), 'do not wait for a timer or a second opening');
+  });

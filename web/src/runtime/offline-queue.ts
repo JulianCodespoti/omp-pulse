@@ -401,7 +401,12 @@ export function rememberShown(namespace: string, matches: ReadonlyMap<QueuedProm
   emitQueueChange();
 }
 
-function refreshSnapshot(records: readonly QueuedPrompt[]): void {
+/** Only a full read can tell an empty outbox from one still opening. */
+export function queueOpening(namespace: string): boolean {
+  return namespace === activeNamespace && cachedRaw === undefined;
+}
+
+function refreshSnapshot(records: readonly QueuedPrompt[], partial = false): void {
   const next = records
     .slice()
     .sort((a, b) => a.createdAt - b.createdAt)
@@ -410,7 +415,9 @@ function refreshSnapshot(records: readonly QueuedPrompt[]): void {
   if (raw === cachedRaw) return;
   // A local committed save also supersedes any older in-flight listing.
   nativeSnapshotGeneration++;
-  cachedRaw = raw;
+  // An Android save can beat the first list. Publish its row, but make
+  // the first full list notify even if the saved row is all it contains.
+  if (!partial || cachedRaw !== undefined) cachedRaw = raw;
   const shown = readShown();
   cachedEntries = shown.size === 0 ? next : next.map(entry => {
     if (!mayBeInterrupted(entry)) return entry;
@@ -1025,7 +1032,10 @@ async function storeCommand(input: EnqueueInput, state: "saved" | "uncertain"): 
     if (!entry) throw new QueueStorageError("This command was already dismissed; it was not resent.");
     // Persistence has committed. A later snapshot failure must never make
     // Composer restore a draft whose native sender already owns the message.
-    if (namespace === activeNamespace) refreshSnapshot([...cachedEntries.filter((row) => row.commandId !== commandId), entry]);
+    if (namespace === activeNamespace) {
+      refreshSnapshot([...cachedEntries.filter((row) => row.commandId !== commandId), entry], true);
+      if (queueOpening(namespace)) refreshVisibleNativeQueue();
+    }
     return entry;
   }
   await ensureHydrated(namespace);
@@ -1112,6 +1122,7 @@ export function pendingAll(namespace?: string): QueuedPrompt[] {
 export function hasUnsent(namespace?: string): boolean {
   return pendingAll(namespace).some((entry) => entry.state === "saved" && !entry.editToken);
 }
+let wakingSnapshot: QueuedPrompt[] | undefined;
 /**
  * Have Android's own sender send what is saved, and ask the computer again how
  * the messages in `commandIds` stand: those there is news of, or doubt about.
@@ -1119,7 +1130,13 @@ export function hasUnsent(namespace?: string): boolean {
  */
 export async function wakeNativeSender(commandIds: readonly string[], namespace?: string): Promise<void> {
   const scope = scopeOf(namespace);
-  await nativeOutboxRequest("wake", scope, { commandIds });
+  const snapshot = getSnapshot(scope);
+  wakingSnapshot = snapshot;
+  try {
+    await nativeOutboxRequest("wake", scope, { commandIds });
+  } finally {
+    if (wakingSnapshot === snapshot) wakingSnapshot = undefined;
+  }
   await refreshNativeSnapshot(scope);
 }
 export function queuedCount(sessionPath?: string, namespace?: string): number {
@@ -1535,7 +1552,9 @@ export async function flush(
     // With nothing left to send, a wake only had the sender ask again about
     // every message that is already with an agent.
     await refreshNativeSnapshot(scope);
-    if (hasUnsent(scope)) await wakeNativeSender([], scope);
+    // Publishing this list may already have woken Android to check a
+    // receipt. Every such wake also sends the saved messages on the list.
+    if (hasUnsent(scope) && wakingSnapshot !== cachedEntries) await wakeNativeSender([], scope);
     return;
   }
   const queueCurrent = captureQueueScope(scope);

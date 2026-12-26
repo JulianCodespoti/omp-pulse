@@ -531,6 +531,55 @@ test('on Android sending a message or opening its chat asks the sender once', as
   assert.equal(wakes(), 2, 'with nothing to send the sender is left alone');
 });
 
+for (const when of ['opening', 'list overtaken', 'import', 'wake', 'wake during opening', 'other chat', 'closed', 'saved', 'both', 'empty'])
+  test('Android outbox opens after ' + when, async (t) => {
+    const f = fixture(t, { native: true });
+    f.w.nativeRows = [row('running'), { ...row('received', 'c2'), sessionPath: '/synthetic/b' }];
+    // The first listing also wakes the sender for work it has yet to
+    // post. That and asking about the first send cost one wake together.
+    if (when === 'saved') f.w.nativeRows = [row('saved')];
+    if (when === 'both') f.w.nativeRows.push(row('saved', 'c3'));
+    if (when === 'empty') f.w.nativeRows = [];
+    const { c } = f.controller();
+    delete c.sends.reconcileReceipts; delete c.sends.flushQueue;
+    const wakes = () => Array.from(f.w.nativeCalls.filter(call => call.op === 'wake'), call => Array.from(call.commandIds));
+    assert.equal(f.lists(), 1, 'reading from Android');
+    if (when === 'wake') void c.sends.reconcileReceipts();
+    else {
+      void c.sends.reconcileReceipts(c.chat.path);
+      void c.sends.flushQueue();
+      c.sends.reconcileOpened(c.chat.path);
+    }
+    if (when === 'closed' || when === 'other chat') c.closeSession();
+    if (when === 'other chat') {
+      c.chat.path = '/synthetic/b';
+      c.sends.reset();
+      c.sends.reconcileOpened(c.chat.path);
+    }
+    if (when === 'wake during opening') void c.sends.reconcileReceipts();
+    if (when === 'import') {
+      // A save in the other chat is not the whole list. Its acknowledgement
+      // gets to the app before Android replies to either request for it.
+      const entry = { ...row('uncertain', 'c3'), sessionPath: '/synthetic/b' };
+      const importing = f.f.queue.recoverCommand(entry);
+      f.w.nativeRows.push(entry);
+      f.reply(f.w.nativeReplies.find(item => item.call.op === 'import'), { value: entry });
+      await importing;
+      f.push();
+    }
+    if (when === 'list overtaken') {
+      // A push after the socket opened supersedes the list the app asked for at boot.
+      f.push();
+      f.reply(f.w.nativeReplies[0]);
+      await nextTask();
+    }
+    assert.deepEqual(wakes(), []);
+    await f.settle();
+    const expected = when === 'closed' || when === 'empty' ? [] : when === 'saved' ? [[]]
+      : when === 'other chat' ? [['c2']] : when.startsWith('wake') ? [['c1', 'c2']] : [['c1']];
+    assert.deepEqual(wakes(), expected, 'one request for the relevant sends, without starting a timer');
+  });
+
 test('an old APK keeps 1 s pending / 5 s idle polling until capability is confirmed', async (t) => {
   const f = fixture(t, { native: true });
   f.w.changeEvents = undefined;
