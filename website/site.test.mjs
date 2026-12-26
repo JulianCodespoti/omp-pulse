@@ -1,14 +1,28 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { buildSite, DOC_PAGES } from "./build.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..");
+
+// A Windows drive letter becomes a URL scheme in a bare import. A # in a
+// Unix checkout exposes the same bug by turning the rest into a fragment.
+test("the site generator loads its web dependencies from a path containing #", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pulse-site-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const checkout = join(dir, "Project #1");
+  symlinkSync(ROOT, checkout, "junction");
+  // Keep the alias when Node resolves web/node_modules. Importing the builder
+  // alone exercises its dependencies without writing to the checkout's dist.
+  const url = pathToFileURL(join(checkout, "website", "build.mjs"));
+  execFileSync(process.execPath, ["--preserve-symlinks", "--input-type=module", "-e", "await import(process.argv[1])", url.href]);
+});
 
 test("website builds cleanly and all internal links, anchors, and media resolve", () => {
   const out = mkdtempSync(join(tmpdir(), "omp-pulse-site-test-"));
