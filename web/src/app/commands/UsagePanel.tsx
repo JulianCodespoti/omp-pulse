@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useState, type JSX } from "react";
 
+import { cn } from "@/lib/utils";
 import { MeterBlock } from "@/app/ui/ContextMeter";
 import { ContextRow } from "@/app/ui/ContextRing";
 import { humanizeDaemonError } from "@/app/ui/OwnedBySession";
@@ -85,14 +86,15 @@ function CountsSkeleton(): JSX.Element {
   );
 }
 
-/** The shape of two meters while omp is asked for the limits. */
+/** Stand in for the accounts as well as their meters. */
 function LimitsSkeleton(): JSX.Element {
   return (
-    <RowGroup title="Plan limits" testId="usage-limits-loading">
-      <div role="status" aria-busy="true" className="divide-y divide-hairline">
+    <RowGroup title="Plan limits" testId="usage-limits-loading" className="grow [&>[data-slot=row-group-list]]:grow">
+      <div role="status" aria-busy="true" className="flex grow flex-col divide-y divide-hairline">
         <span className="sr-only">Checking provider limits…</span>
-        {[0, 1].map((i) => (
-          <div key={i} aria-hidden className="flex flex-col gap-2.5 px-4 py-3.5">
+        <RowSkeleton leading subtitle />
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} aria-hidden className="flex grow flex-col justify-center gap-2.5 px-4 py-3.5">
             <div className="flex items-center justify-between gap-3">
               <span className="h-3.5 w-2/5 rounded-full bg-foreground/10" />
               <span className="h-3 w-1/5 rounded-full bg-foreground/10" />
@@ -176,39 +178,45 @@ export function UsagePanel({
 
   return (
     <div className="space-y-6">
-      {progress || cost ? (
-        <RowGroup title="This chat" testId="usage-summary">
-          {progress ? (
-            <ContextRow
-              percent={progress.percent}
-              used={progress.used}
-              total={progress.max}
-              note={progress.tint === "red" ? <span className="text-note text-danger">Almost full. It may be compacted soon.</span> : null}
-              testId="usage-context"
-            />
-          ) : null}
-          {cost ? (
-            <Row
-              leading={<CircleDollarSignIcon />}
-              title="Cost"
-              subtitle={cost.scope || undefined}
-              trailing={cost.value}
-              testId="usage-cost"
-            />
-          ) : null}
-          {aiCredits ? (
-            <Row
-              leading={<SparklesIcon />}
-              title="AI credits"
-              subtitle={aiCredits.scope}
-              trailing={aiCredits.value}
-              testId="usage-ai-credits"
-            />
-          ) : null}
-        </RowGroup>
-      ) : null}
+      {/* Account count is unknown. Two placeholder meters let the reader start
+          reading counts which then jumped a screen. Reserve the first page of
+          the sheet (88dvh less its header) until we know. Counts are still a
+          scroll away: let the browser anchor to them, never the placeholder. */}
+      <div className={cn("flex flex-col gap-6 [overflow-anchor:none]", limits === "loading" && "min-h-[calc(88dvh-76px)]")}>
+        {progress || cost ? (
+          <RowGroup title="This chat" testId="usage-summary">
+            {progress ? (
+              <ContextRow
+                percent={progress.percent}
+                used={progress.used}
+                total={progress.max}
+                note={progress.tint === "red" ? <span className="text-note text-danger">Almost full. It may be compacted soon.</span> : null}
+                testId="usage-context"
+              />
+            ) : null}
+            {cost ? (
+              <Row
+                leading={<CircleDollarSignIcon />}
+                title="Cost"
+                subtitle={cost.scope || undefined}
+                trailing={cost.value}
+                testId="usage-cost"
+              />
+            ) : null}
+            {aiCredits ? (
+              <Row
+                leading={<SparklesIcon />}
+                title="AI credits"
+                subtitle={aiCredits.scope}
+                trailing={aiCredits.value}
+                testId="usage-ai-credits"
+              />
+            ) : null}
+          </RowGroup>
+        ) : null}
 
-      {limits ? <Limits limits={limits} onRetry={onRetryLimits} /> : null}
+        {limits ? <Limits limits={limits} onRetry={onRetryLimits} /> : null}
+      </div>
 
       {counts === "loading" ? <CountsSkeleton /> : counts ? (
         <div data-testid="usage-details-error"><SheetError message={counts.error} /></div>
