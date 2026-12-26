@@ -215,10 +215,18 @@ for (const shell of ["sh", "pwsh", "powershell"]) {
     const exe = windows ? "omp-pulse.exe" : "omp-pulse";
     const suffix = windows ? "x86_64-pc-windows-msvc.zip" : `${targetForHost()}.tar.gz`;
     const asset = `omp-pulse-0.1.0-${suffix}`;
-    writeFileSync(join(dir, exe), "fixture");
     if (windows) {
-      execFileSync(shell, ["-NoProfile", "-Command", `Compress-Archive ${exe} fixture.zip`], { cwd: dir });
+      // Keep fixture creation independent of PowerShell module lookup,
+      // which is what the inherited-path regression exercises.
+      mkdirSync(join(dir, "payload"));
+      writeFileSync(join(dir, "payload", exe), "fixture");
+      execFileSync(shell, ["-NoProfile", "-Command", `
+        $ErrorActionPreference = "Stop"
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::CreateFromDirectory("$PWD/payload", "$PWD/fixture.zip")
+      `], { cwd: dir });
     } else {
+      writeFileSync(join(dir, exe), "fixture");
       execFileSync("tar", ["-czf", "fixture.tar.gz", exe], { cwd: dir });
     }
     const bytes = readFileSync(join(dir, windows ? "fixture.zip" : "fixture.tar.gz"));
@@ -263,6 +271,19 @@ for (const shell of ["sh", "pwsh", "powershell"]) {
     assert.deepEqual(requests, ["/mirror/SHA256SUMS", `/mirror/${asset}`]);
     const pin = { OMP_PULSE_BASE_URL: `${origin}/mirror`, OMP_PULSE_VERSION: "0.1.0" };
     await assert.rejects(run({ ...pin, OMP_PULSE_VERSION: "0.1.1" }));
+    // pwsh -> Node -> Windows PowerShell 5.1 inherits PowerShell 7's
+    // module search path. Both shells worked when started on their own.
+    if (shell === "powershell" && process.platform === "win32") {
+      await t.test("install with the module path inherited from pwsh", async (t) => {
+        const parent = spawnSync("pwsh", ["-NoProfile", "-Command", "$env:PSModulePath"], { encoding: "utf8" });
+        if (parent.error?.code === "ENOENT") return t.skip("pwsh is not installed");
+        assert.equal(parent.status, 0, parent.stderr);
+        const key = Object.keys(process.env).find((k) => k.toLowerCase() === "psmodulepath") ?? "PSModulePath";
+        const appData = join(dir, "child");
+        await run({ ...pin, [key]: parent.stdout.trim(), LOCALAPPDATA: appData });
+        assert.equal(readFileSync(join(appData, "Programs", "omp-pulse", exe), "utf8"), "fixture");
+      });
+    }
     manifest = line.replace(hash, "0".repeat(64));
     await assert.rejects(run(pin), (error) => /SHA256 mismatch/.test(error.stderr));
   });

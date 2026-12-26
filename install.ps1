@@ -58,12 +58,28 @@ try {
     Invoke-WebRequest -Uri "$Base/$Asset" -OutFile $Zip -UseBasicParsing
 
     Write-Host "Verifying SHA256"
-    $Actual = (Get-FileHash -Algorithm SHA256 -Path $Zip).Hash.ToLower()
+    # A tool started in PowerShell 7 can pass its module path on to Windows
+    # PowerShell 5.1, where Get-FileHash then disappears. Stream the archive
+    # through .NET in both shells without changing the user's module path.
+    $Hasher = [Security.Cryptography.SHA256]::Create()
+    $Stream = $null
+    try {
+        $Stream = [IO.File]::OpenRead($Zip)
+        $Actual = [BitConverter]::ToString($Hasher.ComputeHash($Stream)).Replace("-", "").ToLowerInvariant()
+    }
+    finally {
+        if ($Stream) { $Stream.Dispose() }
+        $Hasher.Dispose()
+    }
     if ($Actual -ne $Expected) { throw "SHA256 mismatch: expected $Expected, got $Actual" }
 
     Write-Host "Installing to $InstallDir"
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-    Expand-Archive -Path $Zip -DestinationPath $Tmp -Force
+    # The same inherited path loads PowerShell 7's Expand-Archive, which
+    # calls an overload absent from .NET Framework. The two-argument form
+    # works in both runtimes and the temporary directory is fresh.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($Zip, $Tmp)
     Copy-Item -Path (Join-Path $Tmp "omp-pulse.exe") -Destination $InstallDir -Force
 }
 finally {
