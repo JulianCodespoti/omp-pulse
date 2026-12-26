@@ -1,4 +1,4 @@
-import { Component, createRef, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Component, createRef, memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { JSX, ReactNode, UIEvent } from "react";
 import {
   ArrowLeftIcon,
@@ -232,6 +232,15 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     nextCursor: string | null;
     error: string | null;
   } | null>(null);
+  // The first swipe reveals the mounted list before `active` changes.
+  // Preparing all 50 chats per computer blocked the chat opening behind
+  // it. Keep a first page ready. Once opened, make the rest of the cache
+  // available at lower priority in case the drawer's own page is slow.
+  const [preview, setPreview] = useState(!active);
+  useEffect(() => {
+    if (active && preview) startTransition(() => setPreview(false));
+  }, [active, preview]);
+
   const [good, setGood] = useState<DrawerPages | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [failedCursor, setFailedCursor] = useState<string | null>(null);
@@ -561,6 +570,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     sessions: liveSessions, projects: liveProjects, awaiting: liveAwaiting, pinnedSet: livePins,
     others: useListedAlone() ? NO_COMPUTERS : paired,
     hasMoreLoaded: listed.length > RECENT_LIMIT, hasOlder: nextCursor !== null,
+    firstSwipe: preview && !result,
   };
   const [press, setPress] = useState<{ id: number; request: typeof request; rows: typeof live } | null>(null);
   useLayoutEffect(() => {
@@ -583,7 +593,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
       window.removeEventListener("pointercancel", lift, true);
     };
   }, [press, request]);
-  const { sessions, projects, awaiting, pinnedSet, others, hasMoreLoaded, hasOlder } = press?.request === request ? press.rows : live;
+  const { sessions, projects, awaiting, pinnedSet, others, hasMoreLoaded, hasOlder, firstSwipe } = press?.request === request ? press.rows : live;
   const elsewhere = useOtherChats(others);
 
   const trimmedQuery = searchOpen ? query.trim() : "";
@@ -604,7 +614,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
           (!searching || matchesQuery(session, trimmedQuery)) &&
           (!isUnsentChat(session) || isKept(session) || statusOf(session) !== "idle"),
       );
-    if (searching || project !== null || hasMoreLoaded || beside.length > 0) return base;
+    if (searching || project !== null || (!firstSwipe && (hasMoreLoaded || beside.length > 0))) return base;
     return base.filter(
       (session, index) =>
         index < RECENT_LIMIT ||
@@ -612,7 +622,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
         statusOf(session) === "needs-you" ||
         statusOf(session) === "working",
     );
-  }, [sessions, elsewhere, searching, trimmedQuery, currentPath, pinnedSet, awaiting, project, hasMoreLoaded, hasOlder]);
+  }, [sessions, elsewhere, searching, trimmedQuery, currentPath, pinnedSet, awaiting, project, hasMoreLoaded, hasOlder, firstSwipe]);
 
   const dupTitles = useMemo(() => duplicateTitles(sessions), [sessions]);
 
