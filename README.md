@@ -73,7 +73,72 @@ The same app either way. There is no Pulse account and no Pulse server in the mi
 
 ### On your computer
 
-You need [omp](https://github.com/can1357/oh-my-pi) working first. The [Getting started guide](docs/user/getting-started.md) has every step in detail.
+Pulse uses [omp](https://github.com/can1357/oh-my-pi) on your computer. You'll need a model you can use through a provider account, API key or local server. Your provider may charge for prompts. If omp already answers you, skip to **Install Pulse**.
+
+**Get omp working first.** Use a terminal on Linux or Mac (x86_64 or Arm64), or 64-bit PowerShell on x64 Windows. Run just the block for your system. On Alpine Linux, install `libstdc++` and `libgcc` with `apk` first.
+
+Linux or Mac:
+
+```sh
+curl -fsSL https://omp.sh/install | sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://omp.sh/install.ps1 | iex
+$env:Path = "$env:LOCALAPPDATA\omp;$env:Path"
+```
+
+Run `omp setup` in the terminal. Sign in to your provider or enter its API key there. Press **Esc** on the provider list to continue. Pick a default model you have access to and press **Enter**. Finish setup, then type `/exit` in omp to get back to your terminal.
+
+<details>
+<summary>No provider account? Try a small local model instead of signing in</summary>
+
+On a fresh machine you can skip `omp setup` and use these files instead. Don't overwrite an existing omp configuration. This small model is for trying a first message, not for coding.
+
+1. Download and extract the [llama.cpp CPU build](https://github.com/ggml-org/llama.cpp/releases/tag/b13718) for your system. Save [this Qwen model](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf) as `model.gguf` next to `llama-server`.
+2. Open a second terminal in that folder. Run this and leave it open. On Windows use `.\llama-server.exe` in place of `./llama-server`.
+
+   ```sh
+   ./llama-server -m model.gguf -a qwen2.5-0.5b-instruct -ngl 0 -c 32768 -np 1 --host 127.0.0.1 --port 8099 --temp 0 --jinja
+   ```
+
+3. In your home folder, create `.omp/agent` if needed. Save these two plain text files there:
+
+`models.yml`
+
+```yaml
+providers:
+  localtest:
+    baseUrl: http://127.0.0.1:8099/v1
+    auth: none
+    api: openai-completions
+    models:
+      - id: qwen2.5-0.5b-instruct
+        name: Qwen 2.5 0.5B Instruct
+        contextWindow: 32768
+        maxTokens: 512
+        reasoning: false
+```
+
+`config.yml`
+
+```yaml
+modelRoles:
+  default: localtest/qwen2.5-0.5b-instruct
+```
+
+</details>
+
+Back in the first terminal, check you can get an answer before installing Pulse:
+
+```sh
+omp --no-session -p "Reply with exactly: ready"
+```
+
+If you don't get `ready`, run `omp` and use `/login` or `/model` to check your sign-in and model. Exit omp and repeat the check. Never paste a key into a chat.
 
 1. **Install Pulse.** Linux or Mac:
 
@@ -111,7 +176,13 @@ You need [omp](https://github.com/can1357/oh-my-pi) working first. The [Getting 
 
    Open the full link from setup (including `#pair=...`) in your browser and select **Connect**. A link starting with `http://127.0.0.1` works only on this computer. Keep the link and QR code private: each grants admin access, works once and expires in five minutes. For a new one, run `omp-pulse pair` in a second terminal with Pulse on PATH.
 
-3. **Pair a phone (optional).** Install [Tailscale](https://tailscale.com/download) on both devices and sign in to the same network. If setup already gave you an unused `https://` link, scan that code. Otherwise, open a second terminal with Pulse on PATH.
+3. **Get your first reply.** If asked about notifications, choose **Not now**. On the new chat screen, tap the folder near the message box. If you see recent projects, tap **Other folder**. Choose an empty folder under your home directory (create one on the computer first), then tap **Use this folder**.
+
+   In **Describe a task**, type `Reply with exactly: pineapple` and tap the up arrow beside it. Look for `pineapple` in the reply below your message. A local model on a CPU can take a few minutes.
+
+   If nothing comes back, run `omp-pulse doctor` in another terminal. Check that it found omp and repeat the `ready` test there. Keep the computer awake and Pulse running while you use it.
+
+4. **Pair a phone (optional).** Install [Tailscale](https://tailscale.com/download) on both devices and sign in to the same network. If setup already gave you an unused `https://` link, scan that code. Otherwise, open a second terminal with Pulse on PATH.
 
    Check `tailscale serve status`. On a Mac without `tailscale` on PATH, use `/Applications/Tailscale.app/Contents/MacOS/Tailscale` in its place. If nothing uses `/`, run both commands below and follow any prompt to enable HTTPS. If Pulse already uses it, run only the second. Don't replace another service.
 
