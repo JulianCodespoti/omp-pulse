@@ -52,6 +52,15 @@ test("a phone that was away while omp wrote hundreds of lines shows the same con
   }
 });
 
+// Both the desktop and child miss more than a thousand lines. The end
+// of a partial read cannot let a concurrent recovery skip the rest.
+for (const seed of [744, 4248]) {
+  test(`a resync during a long read keeps the messages either side of the cursor (seed ${seed})`, async () => {
+    const broken = await run(schedule(seed, true));
+    assert.equal(broken, null, broken?.message);
+  });
+}
+
 /**
  * A chat of 160 lines is read, left, and opened again after omp went on for `steps` tool calls of three lines each.
  * Its newest 20 lines draw five to seven rows, fewer than the phone saved. Then `back` happens. What the chat holds
