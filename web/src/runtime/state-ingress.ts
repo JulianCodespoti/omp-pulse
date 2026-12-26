@@ -1,6 +1,6 @@
 import { onPhoneClock, parseOmpActivity, type JsonObject, type OmpActivity } from "../domain/protocol";
 import type { OpenChat } from "./open-chat";
-import { NO_QUEUED_MESSAGES, sameSessionBinding, selectSessionAuthority, selectSessionTurn, type OmpStoreApi } from "./omp-store";
+import { NO_QUEUED_MESSAGES, releasedByScan, sameSessionBinding, selectSessionAuthority, selectSessionTurn, type OmpStoreApi } from "./omp-store";
 import type { OwnerState } from "./owner-state";
 import { invalidatePromptConfig } from "./prompt-config";
 
@@ -98,9 +98,19 @@ export class StateIngress {
       // Reuse metadata catch-up if a listing carried the release without a fold.
       this.owner.configurationPending = true;
     }
+    let childEnded = false;
     if (accepted && isCurrent() && path === this.chat.path) {
-      const was = selectSessionAuthority(before, path)?.owner, now = selectSessionAuthority(this.store.getState(), path)?.owner;
+      const previous = selectSessionAuthority(before, path), authority = selectSessionAuthority(this.store.getState(), path);
+      const was = previous?.owner, now = authority?.owner;
       if (was && was.kind !== "none" && now && (now.kind !== was.kind || now.pid !== was.pid || now.processStart !== was.processStart)) {
+        // The daemon can change while the same child carries on. A missing
+        // start time or a disconnected desktop is not evidence of a death.
+        const replaced = now.kind !== "ambiguous" && now.pid !== undefined && was.pid !== undefined
+          && (now.pid !== was.pid || (now.processStart !== undefined && was.processStart !== undefined && now.processStart !== was.processStart));
+        // A scan can get here between the crash and the next writer. Its
+        // epoch is evidence only within the daemon that owned that child.
+        const scanned = authority !== null && previous?.daemonInstanceId === authority.daemonInstanceId && releasedByScan(previous, authority);
+        childEnded = was.kind === "child" && (scanned || authority?.confidence === "confirmed" && (now.kind === "none" || replaced));
         // omp's queue went with its process, and what this phone had there will never run.
         this.store.getState().setQueuedMessages(NO_QUEUED_MESSAGES);
         this.askForOutcomes();
@@ -118,7 +128,12 @@ export class StateIngress {
         void this.owner.seedQueuedMessages(this.chat.generation, path);
       }
     }
-    if (accepted && isCurrent() && path === this.chat.path && selectSessionTurn(this.store.getState(), path) === "idle") this.onIdle(isCurrent);
+    if (accepted && isCurrent() && path === this.chat.path && (childEnded || selectSessionTurn(this.store.getState(), path) === "idle")) {
+      // Drain the old stream even if the replacement is running already.
+      this.onIdle(isCurrent);
+      const state = this.store.getState();
+      if (childEnded && isCurrent() && path === this.chat.path && before.openGeneration === state.openGeneration) state.apply({ type: "child-ended" });
+    }
     return accepted;
   }
 

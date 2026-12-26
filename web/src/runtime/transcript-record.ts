@@ -89,6 +89,8 @@ export type TranscriptChange =
   | { type: "reply-end"; reply: UiMessage }
   /** The turn is over, with or without word of how its last reply ended. */
   | { type: "idle" }
+  /** The child that supplied the pending replies is no longer the writer. */
+  | { type: "child-ended" }
   | { type: "call"; part: ToolPart }
   | { type: "results"; results: readonly UiToolResult[] }
   /** `waits`: a turn was already running, so the reply after this one is not its answer. */
@@ -112,7 +114,7 @@ export interface TranscriptRecord {
   readonly heard: number;
   readonly adrift: boolean;
   readonly behind: boolean;
-  readonly unsaved: readonly UiMessage[];
+  readonly unsaved: readonly (UiMessage & { readonly unfinished?: true; readonly childEnded?: true })[];
   readonly waiting: readonly UiMessage[];
   readonly live: UiMessage | null;
   /** The running turn answers something already: what waits here is not what the next reply is about. */
@@ -193,6 +195,10 @@ function reduce(held: TranscriptRecord, change: TranscriptChange): TranscriptRec
       const next = finishLive(held);
       return next.asked ? { ...next, asked: false } : next;
     }
+    case "child-ended":
+      return !held.unsaved.some(row => row.unfinished) ? held : {
+        ...held, unsaved: held.unsaved.map(row => row.unfinished ? { ...row, childEnded: true as const } : row),
+      };
     // A tool at work is work on something already asked, though the turn's own start was never heard.
     case "call": return takeCall(held.asked ? held : { ...held, asked: true }, change.part);
     case "results": return settleCalls(held, change.results);
@@ -521,7 +527,12 @@ function finishLive(held: TranscriptRecord): TranscriptRecord {
   const { live } = held;
   if (!live) return held;
   const said = live.text || live.parts.length > 0 || live.errorMessage;
-  return { ...held, live: null, unsaved: said ? [...held.unsaved, live] : held.unsaved };
+  // Even message_start carries stopReason: "stop". An idle frame draining
+  // the stream is not message_end. Keep that distinction until its line
+  // arrives, without losing an error that omp never writes to the file.
+  const copy = live.errorMessage || live.stopReason === "error" || live.stopReason === "aborted"
+    ? live : { ...live, unfinished: true as const };
+  return { ...held, live: null, unsaved: said ? [...held.unsaved, copy] : held.unsaved };
 }
 
 function takeMessage(held: TranscriptRecord, { text, startKey, at, toldAt, ...sends }: Extract<TranscriptChange, { type: "taken" }>): TranscriptRecord {
@@ -697,6 +708,17 @@ function present(before: TranscriptRecord, held: TranscriptRecord): TranscriptRe
     if (gap >= 0) below = Math.max(below, 1);
     saved = unchanged(before.saved, rows);
   } else if (held.unsaved === before.unsaved && held.waiting === before.waiting && held.behind === before.behind) return held;
+  // A shell result can arrive during a live reply. Only retire the fragment
+  // when both the end of its writer and a newer saved execution are known,
+  // whichever the listing and the file watcher brought us first.
+  if (held.unsaved.some(row => row.childEnded)) {
+    const execution = saved.findLast(row => row.execution && row.createdAt)?.createdAt;
+    if (execution) {
+      const unsaved = held.unsaved.filter(row => !row.childEnded || row.startedAt === undefined
+        || row.startedAt + (row.duration ?? 0) >= execution.getTime());
+      if (unsaved.length !== held.unsaved.length) held = { ...held, unsaved };
+    }
+  }
   // Newer rows cannot stand right under a window that stops short of them. What omp has not taken is not among them.
   const own = below > 0 || held.behind ? held.waiting : [...held.unsaved, ...held.waiting];
   return { ...held, leaf, abandoned, left, saved, below, gap, messages: unchanged(before.messages, own.length > 0 ? [...saved, ...own] : saved) };
