@@ -24,7 +24,8 @@ const resume = Promise.withResolvers();
 const read = Promise.withResolvers();
 const finish = Promise.withResolvers();
 const settled = Promise.withResolvers();
-const suggestion = "Compare the previous run too.";
+const predict = Promise.withResolvers();
+const suggestion = "Compare the retry limits with those in the previous build report.";
 let predictions = 0;
 let prompts = 0;
 const provider = createServer(async (req, res) => {
@@ -42,6 +43,7 @@ const provider = createServer(async (req, res) => {
   })}\n\n`);
   if (JSON.stringify(messages.at(-1)).includes("NO_PREDICTION")) {
     predictions++;
+    await predict.promise;
     frame({ role: "assistant", content: suggestion });
     frame({}, "stop");
   } else if (!main) {
@@ -152,6 +154,16 @@ try {
   await first.waitForSelector('[data-testid="turn-copy"]', { visible: true });
   await first.waitForSelector(modes, { hidden: true });
   await first.waitForFunction(() => window.__painted.length >= 4 && window.__painted.slice(-3).every(f => Math.abs(f.distance) <= 1));
+  // The suggestion can arrive after the footer settles. Its inline hint
+  // wraps onto another line on some phones. Count that first paint as well.
+  const compact = await first.$eval(input, node => node.getBoundingClientRect().height);
+  predict.resolve();
+  const ghost = '[data-testid="composer-reply-ghost"]';
+  await first.waitForSelector(ghost, { visible: true });
+  await first.waitForSelector('[data-testid="composer-reply-hint"]', { visible: true });
+  assert.ok(await first.$eval(input, (node, height) => node.getBoundingClientRect().height > height, compact), "the prediction wraps in the focused editor");
+  const wrapped = await first.evaluate(() => performance.now());
+  await first.waitForFunction(since => window.__painted.filter(f => f.time > since).length >= 3, {}, wrapped);
   const gaps = (await takePainted(first)).filter(f => f.shown).map(f => f.distance);
   console.log("End of the reply relative to the editor (px):", gaps.join(", "));
   assert.ok(gaps.length && gaps.every(px => Math.abs(px) <= 2), "the reply stays against the editor as the turn ends");
@@ -163,8 +175,6 @@ try {
     return a.isConnected && b.isConnected && ["Amber", "Jade"].every(word => replies.filter(el => el.textContent.includes(word)).length === 1);
   }, before, final);
   assert.ok(intact, "a live reply was duplicated or replaced on commit");
-  const ghost = '[data-testid="composer-reply-ghost"]';
-  await first.waitForSelector(ghost, { visible: true });
   assert.equal(await first.$eval(`${ghost} span`, node => node.textContent), suggestion);
   const placement = await first.evaluate((sel, field) => {
     const ghost = document.querySelector(sel).getBoundingClientRect();
@@ -187,7 +197,7 @@ try {
   assert.equal(prompts, 1);
   console.log("ok: paused joins, drawer return, tool execution and finalisation preserve the live replies");
 } finally {
-  resume.resolve(); read.resolve(); finish.resolve();
+  resume.resolve(); read.resolve(); finish.resolve(); predict.resolve();
   await browser?.close();
   provider.closeAllConnections();
   provider.close();
