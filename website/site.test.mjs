@@ -9,6 +9,7 @@ import { buildSite, DOC_PAGES } from "./build.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..");
+const readme = readFileSync(join(ROOT, "README.md"), "utf8").replaceAll("\r\n", "\n");
 
 test("website builds cleanly and all internal links, anchors, and media resolve", () => {
   const out = mkdtempSync(join(tmpdir(), "omp-pulse-site-test-"));
@@ -36,7 +37,6 @@ test("website builds cleanly and all internal links, anchors, and media resolve"
     const landing = pageHtml.get("index.html");
     assert.match(landing, new RegExp(repoSlug.replace("/", "\\/")));
     assert.match(landing, /Run on this phone/);
-    const readme = readFileSync(join(ROOT, "README.md"), "utf8");
     const unix = [...readme.matchAll(/```sh\n([\s\S]*?)```/g)].find(([, body]) => body.includes("/main/install.sh"))[1];
     const copy = unix.trim().replace(/\n\s*/g, " ").replaceAll("&", "&amp;").replaceAll('"', "&quot;");
     assert.ok(landing.includes(`data-cmd="${copy}"`), "copy the README's complete download and PATH command");
@@ -230,7 +230,6 @@ test("source installs use the README's web build before Cargo, including in Powe
     assert.ok(!page.includes("cargo install --git"), `${name} bypasses Vite and has no public/app to embed`);
     assert.ok(page.includes(`${repository}#build-from-source`), `${name} must point to the complete instructions`);
   }
-  const readme = readFileSync(join(ROOT, "README.md"), "utf8");
   const block = readme.split("## Build from Source")[1].split("```")[1];
   assert.doesNotMatch(block, /\(cd |&&/, "not valid in Windows PowerShell 5.1");
   assert.match(block, /cd web\nnpm ci\nnpx vite build .*--outDir \.\.\/public\/app .*\ncd \.\.\ncargo install --path \. --locked\nomp-pulse --version/);

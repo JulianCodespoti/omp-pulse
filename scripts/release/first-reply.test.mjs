@@ -15,7 +15,7 @@ test("Alpine has a native CPU server and runs it from the model folder", () => {
 });
 
 function installerCommands(text, shell) {
-  const blocks = [...text.matchAll(/```(sh|powershell)\n([\s\S]*?)```/g)];
+  const blocks = [...text.replaceAll("\r\n", "\n").matchAll(/```(sh|powershell)\n([\s\S]*?)```/g)];
   return blocks.filter(([, lang]) => lang === shell).map(([, , body]) => body).join("\n");
 }
 
