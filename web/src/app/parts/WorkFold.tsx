@@ -764,7 +764,6 @@ export const WorkFold = memo(function WorkFold({
   const onToggleStep = useCallback((stepKey: string) => toggleStepRef.current(stepKey), []);
 
   const key = stretchKeyOf(messages, explicitKey);
-  const uiState = readStretchState(sessionPath ? JSON.stringify([sessionPath, key]) : key, live);
 
   const plan = useMemo(
     () =>
@@ -777,6 +776,12 @@ export const WorkFold = memo(function WorkFold({
         failedOverride,
       }),
     [messages, toolsLive, continued, reply, thinking, summary, failedOverride],
+  );
+  const end = sessionPath && !live ? plan.steps.at(-1) : undefined;
+  const uiState = readStretchState(
+    sessionPath ? JSON.stringify([sessionPath, key]) : key,
+    live,
+    end && JSON.stringify([sessionPath, end.messageId, end.key]),
   );
 
   const inlinePhotos = useMemo(() => plan.photos.filter((photo) => photo.inline), [plan.photos]);
@@ -864,11 +869,13 @@ export const WorkFold = memo(function WorkFold({
   const toggleHead = () => {
     if (inlineTool) uiState.readInPlace = true;
     uiState.userOpen = !isOpen;
+    if (!live) uiState.firstShown = isOpen ? undefined : visibleSteps[0]?.key;
     redraw();
   };
 
   const toggleShowAll = () => {
-    uiState.showAll = !uiState.showAll;
+    if (live) uiState.showAll = !uiState.showAll;
+    else uiState.firstShown = visibleSteps[0]?.key;
     redraw();
   };
 
@@ -1096,19 +1103,38 @@ export const WorkFold = memo(function WorkFold({
     );
   }
 
-  const capTail = live && !uiState.showAll && visibleSteps.length > WORK_VISIBLE_TAIL;
-  const hiddenSteps = capTail ? visibleSteps.slice(0, -WORK_VISIBLE_TAIL) : [];
-  const drawnSteps = capTail ? visibleSteps.slice(-WORK_VISIBLE_TAIL) : visibleSteps;
+  // A reader who opened six commands was looking at the first. When another
+  // page brought 29 more, inserting them before it pushed it off the screen.
+  // Offer them beside the title: even a new row above the commands moves them.
+  const hidden = live
+    ? uiState.showAll ? 0 : Math.max(0, visibleSteps.length - WORK_VISIBLE_TAIL)
+    : uiState.firstShown ? Math.max(0, visibleSteps.findIndex(step => step.key === uiState.firstShown)) : 0;
+  const drawnSteps = hidden ? visibleSteps.slice(hidden) : visibleSteps;
   const hiddenCategories: WorkCategory[] = [];
-  if (hiddenSteps.length > 0) {
-    const seen = new Set<WorkCategory>();
-    for (const step of hiddenSteps) {
-      if (step.kind !== "tool" || seen.has(step.category)) continue;
-      seen.add(step.category);
-      hiddenCategories.push(step.category);
-      if (hiddenCategories.length >= 4) break;
+  if (live && hidden) {
+    for (let i = 0; i < hidden && hiddenCategories.length < 4; i++) {
+      const step = visibleSteps[i]!;
+      if (step.kind === "tool" && !hiddenCategories.includes(step.category)) hiddenCategories.push(step.category);
     }
   }
+  const more = hidden > 0 && (
+    <button
+      type="button"
+      data-testid="work-more"
+      onClick={toggleShowAll}
+      aria-label={`Show ${hidden} earlier ${hidden === 1 ? "step" : "steps"}`}
+      className={cn(
+        "relative flex min-h-8 items-center gap-1.5 rounded-lg text-left text-[13px] text-tertiary outline-none transition-colors duration-[var(--dur-fast)] after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-[''] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+        live ? "w-full min-w-0" : "ml-auto shrink-0 px-1.5",
+      )}
+    >
+      {hiddenCategories.map((category) => {
+        const CatIcon = WORK_CATEGORY_ICON[category];
+        return <CatIcon key={category} aria-hidden className="size-3.5 shrink-0" strokeWidth={1.8} />;
+      })}
+      <span className="tabular-nums">+{hidden} earlier</span>
+    </button>
+  );
 
   const headShimmer = live && plan.calmLiveTitle !== null;
   const headText = headShimmer ? plan.calmLiveTitle! : plan.calmSettledTitle;
@@ -1169,6 +1195,7 @@ export const WorkFold = memo(function WorkFold({
               )}
             />
           </button>
+          {!live && more}
         </div>
 
         {photosStrip}
@@ -1212,21 +1239,7 @@ export const WorkFold = memo(function WorkFold({
                 className="mt-0.5 flex min-w-0 flex-col pb-1"
                 data-testid="work-steps"
               >
-                {hiddenSteps.length > 0 ? (
-                  <button
-                    type="button"
-                    data-testid="work-more"
-                    onClick={toggleShowAll}
-                    aria-label={`Show ${hiddenSteps.length} earlier ${hiddenSteps.length === 1 ? "step" : "steps"}`}
-                    className="relative flex min-h-8 w-full min-w-0 items-center gap-1.5 rounded-lg text-left text-[13px] text-tertiary outline-none transition-colors duration-[var(--dur-fast)] after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-[''] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    {hiddenCategories.map((category) => {
-                      const CatIcon = WORK_CATEGORY_ICON[category];
-                      return <CatIcon key={category} aria-hidden className="size-3.5 shrink-0" strokeWidth={1.8} />;
-                    })}
-                    <span className="tabular-nums">+{hiddenSteps.length} earlier</span>
-                  </button>
-                ) : live && uiState.showAll && visibleSteps.length > WORK_VISIBLE_TAIL ? (
+                {live && more ? more : live && uiState.showAll && visibleSteps.length > WORK_VISIBLE_TAIL ? (
                   <button
                     type="button"
                     data-testid="work-less"
@@ -1238,7 +1251,7 @@ export const WorkFold = memo(function WorkFold({
                 ) : null}
 
                 {drawnSteps.map((step, idx) =>
-                  renderStep(step, hiddenSteps.length + idx, visibleSteps.length, true),
+                  renderStep(step, hidden + idx, visibleSteps.length, true),
                 )}
               </div>
             </ToolCardsSuppressed.Provider>

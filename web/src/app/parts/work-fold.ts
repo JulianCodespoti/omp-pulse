@@ -582,6 +582,8 @@ export interface StretchUiState {
   userOpen: boolean | null;
   /** Whether the user expanded earlier hidden steps beyond WORK_VISIBLE_TAIL. */
   showAll: boolean;
+  /** The first step the reader opened. Older pages add steps before it. */
+  firstShown?: string;
   /** Individual step keys currently expanded inline. */
   openSteps: Set<string>;
   /** Last observed `live` flag so `true -> false` resets an untouched/live override to collapse cleanly. */
@@ -601,8 +603,15 @@ export function stretchKeyOf(messages: readonly UiMessage[], explicitKey?: strin
   return first ? (first.responseKey ?? slotOf(first)) : "";
 }
 
-export function readStretchState(key: string, live: boolean): StretchUiState {
-  let state = stretchStates.get(key);
+/** Live work grows at the end. Once finished, its beginning can change as earlier pages arrive. */
+export function readStretchState(start: string, live: boolean, end: string | undefined): StretchUiState {
+  const key = end ?? start;
+  let state = stretchStates.get(start);
+  if (end && state) {
+    // Carry an inspection across the live-to-saved change, keeping just one entry per stretch.
+    stretchStates.delete(start);
+    stretchStates.set(end, state);
+  } else if (end) state = stretchStates.get(end);
   if (!state) {
     state = {
       userOpen: null,
