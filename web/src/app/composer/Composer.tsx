@@ -1195,8 +1195,9 @@ export function Composer({
     const beforeSave: BeforeSave = (sessionPath, commandId) => {
       if (currentDraftGeneration() !== draftGeneration) throw new Error("The draft was cleared before it could be sent.");
       const intent = { sessionPath, commandId };
-      markSaving(payloadText, intent);
+      const recoveries = markSaving(payloadText, intent);
       submitted = intent;
+      return recoveries;
     };
     let saved = false;
     const commit = () => {

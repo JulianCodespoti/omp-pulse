@@ -547,8 +547,7 @@ async fn run_rpc(state: Arc<AppState>, body: Value) -> Response {
             if acknowledge {
                 let id = params.get("recoveryId").and_then(Value::as_str);
                 let id = id.unwrap_or("");
-                queue_recovery::acknowledge(&state_dir, &asked, id)?;
-                queue_recovery::acknowledge(&state_dir, &working, id)
+                queue_recovery::acknowledge(&state_dir, &asked, &working, id)
             } else {
                 queue_recovery::replay(&state_dir, &asked, &working)
             }

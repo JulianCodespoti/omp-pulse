@@ -65,6 +65,8 @@ export interface QueuedPrompt extends SendPosition {
   error?: string;
   /** Durable reservation: editing must finish before any dispatcher can claim it. */
   editToken?: string;
+  /** Withdrawals the composer had already saved before handing this draft over. */
+  recoveryIds?: readonly string[];
   /** Mid-turn send mode chosen at send time; replays carry it unchanged. */
   delivery?: PromptDelivery;
 }
@@ -351,6 +353,7 @@ function parseFallback(raw: string | null, namespace: string, strict = false): S
           editToken: typeof record.editToken === "string" ? record.editToken : undefined,
           error: typeof record.error === "string" ? record.error : undefined,
           delivery: isPromptDelivery(record.delivery) ? record.delivery : undefined,
+          recoveryIds: journalIds(record.recoveryIds),
           namespace,
           storageKey: commandKey(namespace, id),
         },
@@ -1006,8 +1009,29 @@ if (typeof window !== "undefined") {
   void ensureHydrated().catch(() => undefined);
 }
 
-/** Let a draft name the command it is handing over before either store can commit. */
-export type BeforeSave = (sessionPath: string, commandId: string) => void;
+/** Pair the draft and its command before either outbox can commit. */
+export type BeforeSave = (sessionPath: string, commandId: string) => void | readonly string[];
+
+const journalId = /^[0-9a-f]{32}$/i;
+function journalIds(ids: unknown): string[] | undefined {
+  if (!Array.isArray(ids)) return;
+  // The owner keeps the last 64 per chat. Local edit reservations and
+  // document IDs are also in a draft's recoveries but never go on the wire.
+  const kept = ids.filter(id => typeof id === "string" && journalId.test(id)).slice(-64);
+  return kept.length ? kept : undefined;
+}
+
+/** A reply to get_queue_recovery can cross a send. Check the durable
+ * command, not the visible queue: its row may already have settled. */
+export async function submittedRecovery(path: string, namespace: string, id: string): Promise<boolean> {
+  if (!journalId.test(id)) return false;
+  const owns = (entry: QueuedPrompt) => entry.sessionPath === path && entry.recoveryIds?.includes(id);
+  // Read in import order so migration cannot hide a send between stores.
+  const read = async () => (await readAllRecords(namespace)).some(owns);
+  if (!usesNativeOutbox()) return exclusive(namespace, read);
+  return await read() || namespace === activeNamespace &&
+    (await nativeOutboxRequest<QueuedPrompt[]>("list", namespace)).some(owns);
+}
 
 export function enqueue(input: EnqueueInput, beforeSave?: BeforeSave): Promise<QueuedPrompt> {
   return storeCommand(input, "saved", beforeSave);
@@ -1024,8 +1048,8 @@ async function storeCommand(input: EnqueueInput, state: "saved" | "uncertain", b
     if (state === "saved") await assertNoPendingEdit(input.sessionPath, namespace);
     const images = input.images ?? [];
     const commandId = input.commandId ?? nativeSaveAttempt(namespace, input.sessionPath, sha256Hex(JSON.stringify([input.text, images])));
-    beforeSave?.(input.sessionPath, commandId);
-    const command = { ...input, commandId, images, state };
+    const recoveryIds = journalIds(beforeSave?.(input.sessionPath, commandId));
+    const command = { ...input, commandId, images, state, recoveryIds };
     // A save can commit while its acknowledgement is stuck behind a busy
     // Android main thread. Treating that as a failed send restored the text
     // to the composer even though the message had been saved and delivered,
@@ -1102,7 +1126,8 @@ async function storeCommand(input: EnqueueInput, state: "saved" | "uncertain", b
       } as StoredCommand,
       namespace,
     );
-    beforeSave?.(input.sessionPath, commandId);
+    const recoveryIds = journalIds(beforeSave?.(input.sessionPath, commandId));
+    if (recoveryIds) record.recoveryIds = recoveryIds;
     const saved = await putRecord(record, namespace, true);
     const next = retained.filter(
       (candidate) => candidate.commandId !== commandId,
@@ -1224,7 +1249,8 @@ export function sameQueuedIntent(a: QueuedPrompt, b: QueuedPrompt): boolean {
   return a.intentToken === b.intentToken && a.commandId === b.commandId && a.sessionPath === b.sessionPath &&
     a.createdAt === b.createdAt && a.text === b.text &&
     a.imageCount === b.imageCount && a.imageBytes === b.imageBytes &&
-    a.droppedImages === b.droppedImages;
+    a.droppedImages === b.droppedImages &&
+    (a.recoveryIds === b.recoveryIds || JSON.stringify(a.recoveryIds) === JSON.stringify(b.recoveryIds));
 }
 
 function sameReceiptEvidence(a: QueuedPrompt, b: QueuedPrompt): boolean {

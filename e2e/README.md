@@ -289,6 +289,7 @@ failures.
 | `verify-reading-position.mjs` | browser | generated chats replayed with real touches while pictures load, folds open, history arrives and replies stream: no painted frame moves the text being read, and nothing moves under a finger. Needs no daemon | no |
 | `verify-reading-position-fractions.mjs`, `verify-reading-position-120hz.mjs` | browser | the same on a phone whose text stands between whole pixels and that drops frames, and on one that draws 120 times a second | no |
 | `verify-recording.mjs` | browser | the opt-in recording: off until asked, both sides arrive, no message text in it, the report reads it, off and delete work | no |
+| `verify-recovery-order.mjs` | browser | lose the acknowledgement for two withdrawn messages, send the edit and reopen on either phone without getting the old draft back | scripted |
 | `verify-reliability-transitions.mjs` | browser | cross-layer reliability transitions | scripted |
 | `verify-resync-turn.mjs` | browser | a turn whose end frames were dropped still ends on screen | scripted |
 | `verify-send-clock.mjs` | browser | a clock correction with the first request held: both phones see the four sends in the right chats and in order | scripted |

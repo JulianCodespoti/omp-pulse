@@ -175,8 +175,8 @@ export function removeDraft(
  * the copy has a draft of its own.
  */
 export function carryDraft(from: string, to: string, namespace = getDraftNamespace()): void {
-  const { text } = readTextDraft(from, namespace);
-  if (text && !readTextDraft(to, namespace).text && writeDraft(to, text, namespace)) removeDraft(from, namespace, text);
+  const { text, recoveries } = readTextDraft(from, namespace);
+  if (text && !readTextDraft(to, namespace).text && writeDraft(to, text, namespace, recoveries)) removeDraft(from, namespace, text);
 }
 /**
  * Text a refused send must put back. The payload stays first and anything
@@ -547,6 +547,7 @@ export function useDraft(sessionPath: string | null) {
     if (!writeDraft(sessionPath, saved.text, namespace, saved.recoveries, saved.references, saved.removedImages, intent))
       throw new Error("Could not save the draft. Free up space and try again.");
     if (state.path === sessionPath) setSaving(intent);
+    if (sessionPath === intent.sessionPath) return saved.recoveries;
   }, [flush, namespace, sessionPath]);
 
   const releaseSave = useCallback((intent: DraftSend) => {

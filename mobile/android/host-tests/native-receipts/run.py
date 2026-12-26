@@ -129,6 +129,11 @@ def migration_proof(source: str, output: Path) -> int:
     binding = '{"version":1,"requestedSessionPath":"/raw/alias +?#/α.jsonl","canonicalSessionPath":"/real/α.jsonl"}'
     with db: db.execute('UPDATE commands SET receipt_binding=?,receipt_revision=7 WHERE command_id=?', (binding,'id-2'))
     db.close(); db = sqlite3.connect(upgraded_path)
+    check('old commands have no recovery to acknowledge', not db.execute('SELECT 1 FROM commands WHERE recovery_ids IS NOT NULL').fetchone())
+    ids = json.dumps(['1' * 32, '2' * 32])
+    with db: db.execute('UPDATE commands SET recovery_ids=? WHERE command_id=?', (ids,'id-0'))
+    db.close(); db = sqlite3.connect(upgraded_path)
+    check('recovered draft IDs survive a subsequent reopen', db.execute('SELECT recovery_ids FROM commands WHERE command_id=?',('id-0',)).fetchone() == (ids,))
     check('bound evidence and local revision survive subsequent reopen', db.execute('SELECT receipt_binding,receipt_revision FROM commands WHERE command_id=?',('id-2',)).fetchone() == (binding,7))
     try:
         db.execute('INSERT INTO tombstones VALUES(?,?,?,?)',('cred-fixture','https://fixture.invalid','deleted-forever',99))

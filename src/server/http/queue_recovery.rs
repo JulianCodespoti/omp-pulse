@@ -224,14 +224,42 @@ pub(super) fn replay(state_dir: &FsPath, asked: &str, working: &str) -> Result<V
     Ok(json!({"recoveries": []}))
 }
 
-pub(super) fn acknowledge(state_dir: &FsPath, session: &str, id: &str) -> Result<Value, String> {
-    if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+fn valid_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Check the whole list before admission. Never acknowledge half a request.
+pub(super) fn prompt_ids(body: &Value) -> Option<Vec<String>> {
+    let Some(value) = body.get("recoveryIds") else {
+        return Some(Vec::new());
+    };
+    let ids = value.as_array()?;
+    if ids.len() > MAX_RECORDS_PER_SESSION {
+        return None;
+    }
+    ids.iter()
+        .map(|id| id.as_str().filter(|s| valid_id(s)).map(str::to_owned))
+        .collect()
+}
+
+pub(super) fn acknowledge(
+    state_dir: &FsPath,
+    asked: &str,
+    working: &str,
+    id: &str,
+) -> Result<Value, String> {
+    if !valid_id(id) {
         return Err("invalid recovery ID".into());
     }
-    match std::fs::remove_file(directory(state_dir, session).join(format!("{id}.json"))) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("cannot acknowledge withdrawn draft: {e}")),
+    for session in [asked, working] {
+        match std::fs::remove_file(directory(state_dir, session).join(format!("{id}.json"))) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot acknowledge withdrawn draft: {e}")),
+        }
+        if asked == working {
+            break;
+        }
     }
     Ok(json!({"acknowledged": true}))
 }
@@ -302,15 +330,15 @@ mod tests {
             replay(&root, "session-b", "session-b").unwrap()["recoveries"],
             json!([])
         );
-        acknowledge(&root, "session-b", id).unwrap();
+        acknowledge(&root, "session-b", "session-b", id).unwrap();
         assert_eq!(
             replay(&root, "session-a", "session-a").unwrap(),
             first,
             "ack is session scoped"
         );
-        assert!(acknowledge(&root, "session-a", "../other").is_err());
-        acknowledge(&root, "session-a", id).unwrap();
-        acknowledge(&root, "session-a", id).unwrap();
+        assert!(acknowledge(&root, "session-a", "session-a", "../other").is_err());
+        acknowledge(&root, "session-a", "session-a", id).unwrap();
+        acknowledge(&root, "session-a", "session-a", id).unwrap();
         assert_eq!(
             replay(&root, "session-a", "session-a").unwrap()["recoveries"],
             json!([])
@@ -375,6 +403,23 @@ mod tests {
     }
 
     #[test]
+    fn only_bounded_sets_of_journal_ids_can_accompany_a_prompt() {
+        let id = "a".repeat(32);
+        let ids = vec![id.clone(); MAX_RECORDS_PER_SESSION];
+        assert_eq!(prompt_ids(&json!({})), Some(Vec::new()));
+        assert_eq!(prompt_ids(&json!({"recoveryIds": ids})), Some(ids));
+        let too_many = vec![id.clone(); MAX_RECORDS_PER_SESSION + 1];
+        for bad in [
+            json!(too_many),
+            json!(id),
+            json!([id, false]),
+            json!([id, "../other"]),
+        ] {
+            assert!(prompt_ids(&json!({"recoveryIds": bad})).is_none());
+        }
+    }
+
+    #[test]
     fn a_draft_goes_along_with_its_chat() {
         let root = root();
         let removed = json!({"removed":true,"text":"hello"});
@@ -392,7 +437,7 @@ mod tests {
             json!([])
         );
         let id = saved["recoveryId"].as_str().unwrap();
-        acknowledge(&root, "new", id).unwrap();
+        acknowledge(&root, "old", "new", id).unwrap();
         assert_eq!(
             replay(&root, "new", "new").unwrap()["recoveries"],
             json!([])

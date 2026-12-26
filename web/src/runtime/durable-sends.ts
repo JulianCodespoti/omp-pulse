@@ -238,6 +238,7 @@ export class DurableSends {
             commandId: entry.commandId,
             sessionPath: entry.sessionPath,
             text: entry.text,
+            recoveryIds: entry.recoveryIds,
             ...(images.length > 0 ? { images } : {}),
             ...(entry.delivery ? { delivery: entry.delivery } : {}),
           }),

@@ -782,6 +782,7 @@ for (const native of [false,true]) for (const reload of [false,true])
     await c.click('Send');
     assert.equal(c.f.sends.length,1);
     assert.equal(c.f.sends[0][0],'Revised [Image #1]');
+    assert.deepEqual(plain(c.f.queue.getSnapshot(c.namespace)[0].recoveryIds),[record.id]);
     assert.equal(c.input().value,'');
     assert.equal(c.photos().length,0);
     const next=reload?await fixture(t,{native,missAck:true,records:c.db.rows(),storage:c.exportStorage(),

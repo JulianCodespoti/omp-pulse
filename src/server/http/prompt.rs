@@ -215,6 +215,9 @@ pub(super) async fn prompt(
     let Ok(session) = session_str(&path) else {
         return err("invalid session path");
     };
+    let Some(recovery_ids) = queue_recovery::prompt_ids(&body) else {
+        return err_status(StatusCode::BAD_REQUEST, "invalid recovery IDs");
+    };
     let fingerprint = CommandLedger::fingerprint(&session, text, &images);
     let witness = CommandLedger::transcript_witness(&session, text, images.len());
     // Before the ledger knows of it: what it knows of and nobody is sending was
@@ -228,8 +231,33 @@ pub(super) async fn prompt(
         let sess = session.clone();
         let fp = fingerprint;
         let wit = witness;
+        let journals = if recovery_ids.is_empty() {
+            None
+        } else {
+            let chat = Chat::look(&state.children, &session).await;
+            Some((
+                state.cfg.state_dir.clone(),
+                state.children.working_file(&chat),
+            ))
+        };
         match crate::task::spawn_blocking(move || {
-            commands.submit_dispatching_witnessed(&cmd_id, &sess, &fp, Some(&wit))
+            let result = commands.submit_dispatching_witnessed(&cmd_id, &sess, &fp, Some(&wit));
+            // The phone saved this draft before it edited and sent it. If
+            // the earlier acknowledgement was lost, another phone could
+            // otherwise get the old words after the edit was already sent.
+            // A replay cannot add more acknowledgements to an existing ID.
+            if matches!(
+                result,
+                Ok(crate::authority::command_ledger::Submission::New(_))
+            ) && let Some((dir, working)) = journals
+            {
+                for id in recovery_ids {
+                    if let Err(error) = queue_recovery::acknowledge(&dir, &sess, &working, &id) {
+                        tracing::warn!(%error, "could not acknowledge a submitted draft");
+                    }
+                }
+            }
+            result
         })
         .await
         {

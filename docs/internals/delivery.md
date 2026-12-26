@@ -208,7 +208,9 @@ Old unbound exact-path receipts remain compatible only while no witness has been
 retained; present malformed or null bindings and downgrade or retarget attempts fail
 closed. The additive SQLite v2 schema persists `receipt_binding` and a local
 `receipt_revision` beside the existing command; v3 adds the nullable mid-turn
-`delivery` mode. Browser-import null means absent legacy proof; other malformed
+`delivery` mode. Version 4 reserves a saved message while it is edited. Version 5
+keeps its `recovery_ids` so the Android sender can acknowledge a withdrawn draft
+without a running WebView. Browser-import null means absent legacy proof; other malformed
 imported values remain invalid. Receipt application rereads exact scope, ID, raw
 path, payload and revision in one transaction, preserving removed rows, terminal
 state and newer local evidence. Server wall-clock timestamps are validated as numeric
@@ -318,8 +320,16 @@ per session (oldest dropped first) and never logs message text.
 `get_queue_recovery` reads one full record at a time without starting an idle child.
 The browser restores that record into the captured session and credential-scoped
 draft using its `recoveryId`, then calls `acknowledge_queue_recovery` only after
-text and photo persistence completes; acknowledging twice is harmless. Duplicate
-replay does not duplicate content. An explicit Remove action may acknowledge a
+text and photo persistence completes; acknowledging twice is harmless.
+
+If the link drops before that acknowledgement, Send used to clear the draft's
+only record of the withdrawal. Both outboxes now keep the journal IDs with the
+edited message. A late replay checks the outbox before putting old text or
+photos in the next draft. When the daemon admits a new prompt it acknowledges
+those IDs in that chat, including the file it has moved to. Repeating a command
+cannot acknowledge a different draft. The IDs never go to the model.
+
+An explicit Remove action may acknowledge a
 deliberate discard. Reconnect replays unacknowledged records; recovery never sends
 a prompt.
 
