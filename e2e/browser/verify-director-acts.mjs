@@ -26,6 +26,7 @@ const check = (name, ok, detail = "") => {
   if (!ok) failures++;
 };
 
+// omp lists the models of every account that it finds, so no other one may have this name.
 const JOB = "Read the list of printers, find the one that is out of paper and say in one line which it is";
 const TONER = "Count the boxes of toner that are left in the cupboard and write down what has to be ordered before Friday";
 const SCAN = "Find out which of the scanners still work.";
@@ -33,7 +34,7 @@ const SLOW = "Look closely at the one in the hall.";
 const WEB = join(SCRATCH, "printer-list");
 /** What is said to Director, and the calls that a model makes for it. `id` is the chat that it started. */
 const ACTS = {
-  "Start the printer job on Astra": () => [["pulse_start_chat", { cwd: WEB, initialMessage: JOB, model: "astra", thinking: "high" }]],
+  "Start the printer job on Quartz": () => [["pulse_start_chat", { cwd: WEB, initialMessage: JOB, model: "quartz", thinking: "high" }]],
   "Start the printer job once more": () => [["pulse_start_chat", { cwd: WEB, initialMessage: `${JOB}.` }]],
   "Tell it to go on": (id) => [["pulse_send_message", { sessionPath: id, message: "Go on." }]],
   "Put it on the small one": (id) => [["pulse_set_chat", { sessionPath: id, model: "director fixture", name: "Paper" }]],
@@ -42,7 +43,7 @@ const ACTS = {
   "Let new chats think a little": () => [["pulse_settings", { key: "defaultThinkingLevel", value: "Low", quote: "new chats think a little" }]],
   "At most three agents please": () => [["pulse_settings", { key: "pulse.agentsAtOnce", value: "3", quote: "At most three agents" }]],
   "How is the weather": () => [["pulse_settings", { key: "pulse.agentsAtOnce", value: "9", quote: "nine agents" }]],
-  "Show me a job for the scanners first": () => [["pulse_start_chat", { cwd: join(SCRATCH, "scanners"), model: "astra", thinking: "low" }]],
+  "Show me a job for the scanners first": () => [["pulse_start_chat", { cwd: join(SCRATCH, "scanners"), model: "quartz", thinking: "low" }]],
   "Now write it": () => [["pulse_draft_message", { sessionPath: /path: (\S+)/.exec(gave.get("Show me a job for the scanners first"))[1], message: SCAN }]],
   "Tell it to look closely": (id) => [["pulse_send_message", { sessionPath: id, message: SLOW }]],
   "Now start the toner job": () => [["pulse_start_chat", { cwd: join(SCRATCH, "toner"), initialMessage: TONER }]],
@@ -113,7 +114,7 @@ try {
         baseUrl: `http://127.0.0.1:${provider.address().port}/v1`, auth: "none", api: "openai-completions",
         models: [
           { id: "director", name: "Director fixture", reasoning: false, input: ["text"] },
-          { id: "astra-1", name: "Astra 1", reasoning: true, input: ["text"] },
+          { id: "quartz-1", name: "Quartz 1", reasoning: true, input: ["text"] },
         ],
       },
     },
@@ -132,13 +133,13 @@ try {
   };
   const cards = (tool) => page.$$eval(`[data-testid="dot-action-card"][data-tool="${tool}"]`, (all) => all.map((card) => card.textContent));
 
-  const started = await say("Start the printer job on Astra");
-  check("a chat starts on the model and the thinking level that it is told", /It runs on pulsefixture\/astra-1, thinking high\./.test(started), started);
+  const started = await say("Start the printer job on Quartz");
+  check("a chat starts on the model and the thinking level that it is told", /It runs on pulsefixture\/quartz-1, thinking high\./.test(started), started);
   check("and its first message is known to have arrived", /Its first message: It arrived/.test(started), started);
   await until("the chat to be answered", () => answered.some(({ asked }) => text(asked).includes(JOB)));
-  check("its first turn was on that model", answered.find(({ asked }) => text(asked).includes(JOB)).model === "astra-1");
+  check("its first turn was on that model", answered.find(({ asked }) => text(asked).includes(JOB)).model === "quartz-1");
   const [card] = await cards("pulse_start_chat");
-  check("the line on screen says what it runs on", /Started chat in printer-list · astra-1, thinking high/.test(card), card);
+  check("the line on screen says what it runs on", /Started chat in printer-list · quartz-1, thinking high/.test(card), card);
   check("the note says what is left on the computer", /Room on [^:]+: \d+ of at most \d+ agents at work, and (\d+ more can start|NO MORE CAN START)[^.]*\. [\d.]+ GB of [\d.]+ GB memory free/.test(note), note.slice(0, 600));
 
   const twice = await say("Start the printer job once more");
@@ -146,13 +147,13 @@ try {
   check("and the line on screen says so", /Not started in printer-list/.test((await cards("pulse_start_chat")).at(-1)));
   const chats = (await api("sessions?limit=20")).sessions.filter((chat) => chat.cwd === WEB);
   check("there is still one chat of it", chats.length === 1, String(chats.length));
-  check("the note says what that chat runs on", /\(printer-list\) · id [0-9a-f]{8} · astra-1, thinking high/.test(note), note);
+  check("the note says what that chat runs on", /\(printer-list\) · id [0-9a-f]{8} · quartz-1, thinking high/.test(note), note);
 
   const told = await say("Tell it to go on");
   check("a message is told as arrived when its agent has it", /It arrived: the agent has it/.test(told), told);
 
   const changed = await say("Put it on the small one");
-  check("an open chat is put on another model", /It ran on pulsefixture\/astra-1, thinking high\. Now it runs on pulsefixture\/director/.test(changed), changed);
+  check("an open chat is put on another model", /It ran on pulsefixture\/quartz-1, thinking high\. Now it runs on pulsefixture\/director/.test(changed), changed);
   check("and gets its name", (await api("sessions?limit=20")).sessions.find((chat) => chat.path === chats[0].path)?.title === "Paper");
 
   const found = await say("Which setting is the text size");
@@ -178,11 +179,11 @@ try {
   check("what protects them stays theirs to change", /so only they change it: omp settings › .*Tool Approval/i.test(guarded), guarded);
 
   const empty = await say("Show me a job for the scanners first");
-  check("a chat waits on its model for a message that they are to see first", /It is empty, and begins on pulsefixture\/astra-1, thinking low\./.test(empty), empty);
+  check("a chat waits on its model for a message that they are to see first", /It is empty, and begins on pulsefixture\/quartz-1, thinking low\./.test(empty), empty);
   await say("Now write it");
   await page.locator('[data-testid="director-draft-send"]').click();
   await until("the draft to begin the chat", () => answered.some(({ asked }) => text(asked).includes(SCAN)));
-  check("and begins on it when they send that", answered.find(({ asked }) => text(asked).includes(SCAN)).model === "astra-1");
+  check("and begins on it when they send that", answered.find(({ asked }) => text(asked).includes(SCAN)).model === "quartz-1");
 
   // One agent may run, and it is at work.
   await api("director/settings", { action: "set", key: "pulse.agentsAtOnce", value: 1 });
