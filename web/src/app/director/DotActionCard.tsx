@@ -44,7 +44,12 @@ interface ActionMeta {
   sessionPath: string | null;
   preview: string;
   delivery: string | null;
+  /** What the chat runs on. In a line of its own: behind the name of the chat a phone cut it off. */
+  runsOn?: string;
 }
+
+/** What Director was told that a chat runs on, without whose model it is. */
+const toldRunsOn = (said: RegExp, output: string): string | undefined => said.exec(output)?.[1]?.replace(/^[^/\s]+\//, "");
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
@@ -147,7 +152,8 @@ function describeDirectorTool(part: UiToolPart): ActionMeta {
         targetTitle: title || "project",
         sessionPath,
         preview: asString(args.initialMessage),
-        delivery: [/NOT THERE YET/.test(output) ? WAITS : "", /^It (?:runs|is empty, and begins) on (?:[^/\s]+\/)?(.+?)\.(?:$| Show)/m.exec(output)?.[1] ?? asString(args.model), args.worktree ? "worktree" : ""].filter(Boolean).join(" · ") || null,
+        delivery: [/NOT THERE YET/.test(output) ? WAITS : "", args.worktree ? "worktree" : ""].filter(Boolean).join(" · ") || null,
+        runsOn: toldRunsOn(/^It (?:runs|is empty, and begins) on (.+?)\.(?:$| Show)/m, output) ?? asString(args.model),
       };
     case "pulse_set_chat":
       return {
@@ -157,8 +163,9 @@ function describeDirectorTool(part: UiToolPart): ActionMeta {
         targetTitle: title || "chat",
         sessionPath,
         // What its agent says that it runs on now, not what it was asked for.
-        preview: /Now it runs on (.+)\.$/m.exec(output)?.[1] ?? [args.model, args.thinking, args.speed, args.name].map(asString).filter(Boolean).join(", "),
+        preview: "",
         delivery: null,
+        runsOn: toldRunsOn(/Now it runs on (.+)\.$/m, output) ?? [args.model, args.thinking, args.speed, args.name].map(asString).filter(Boolean).join(", "),
       };
     case "pulse_settings": {
       const changes = asString(args.key) !== "";
@@ -328,7 +335,9 @@ function ActivityCard({ part, live }: { part: UiToolPart; live: boolean }): JSX.
           </button>
         ) : null}
       </div>
-      {preview ? <p className="line-clamp-2 break-words pb-1.5 pl-[22px] text-[13px] leading-5 text-tertiary">{preview}</p> : null}
+      {meta.runsOn && !failed ? <p className="mb-1.5 truncate pl-[22px] text-[13px] leading-5 text-tertiary">{meta.runsOn}</p> : null}
+      {/* A margin: in a padding below, the tops of the line that is cut off showed. */}
+      {preview ? <p className="mb-1.5 line-clamp-2 break-words pl-[22px] text-[13px] leading-5 text-tertiary">{preview}</p> : null}
       {expanded && hasDetails ? (
         <div
           data-testid="dot-action-output"
