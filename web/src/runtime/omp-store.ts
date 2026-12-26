@@ -54,6 +54,13 @@ export function sameSessionBinding(a: OmpSessionAuthority | null, b: OmpSessionA
     && a.owner.roomId === b.owner.roomId;
 }
 
+/** The registry can release a retired source after a scan. Its turn is file-inferred,
+ * but the advanced binding is authoritative: the old writer has been fenced out. */
+export function releasedByScan(previous: OmpSessionAuthority | null, current: OmpSessionAuthority): boolean {
+  return current.owner.kind === "none" && current.turn === "idle" && current.connection === "connected" && previous !== null
+    && (previous.daemonInstanceId !== current.daemonInstanceId || current.bindingEpoch > previous.bindingEpoch);
+}
+
 /** Missing peek fields must not erase the last model during offline/idle viewing. */
 export function parseSessionModel(source: unknown): Partial<SessionModel> {
   if (!source || typeof source !== "object") return {};
@@ -794,13 +801,7 @@ export function createOmpStore(): OmpStoreApi {
         daemonIngressSequence = Math.max(daemonIngressSequence, ingressSequence);
         if (path === state.sessionPath && authority.owner.kind !== "ambiguous") {
           const confirmed = authority.confidence === "confirmed";
-          // The registry also releases a retired source after an owner scan:
-          // its turn is file-inferred, but the advanced binding is authoritative.
-          const scannedRelease = authority.owner.kind === "none" && authority.turn === "idle"
-            && authority.connection === "connected" && sessionModelAuthority !== null
-            && (sessionModelAuthority.daemonInstanceId !== authority.daemonInstanceId
-              || authority.bindingEpoch > sessionModelAuthority.bindingEpoch);
-          const released = authority.owner.kind === "none" && (confirmed || scannedRelease);
+          const released = authority.owner.kind === "none" && (confirmed || releasedByScan(sessionModelAuthority, authority));
           const replaced = confirmed && sessionModelAuthority !== null && !sameSessionBinding(sessionModelAuthority, authority);
           if (released || replaced) {
             const provenanceBefore = sessionModelProvenance;

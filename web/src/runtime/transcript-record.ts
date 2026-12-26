@@ -108,6 +108,8 @@ export type TranscriptChange =
   | { type: "window"; max: number; keep: "newest" | "oldest"; spare?: string };
 
 type Copy = UiMessage & {
+  /** Drained by an idle frame or a new owner. Nobody said how it ended. */
+  readonly unfinished?: boolean;
   /** The child that was writing this reply is no longer the writer. */
   readonly childEnded?: boolean;
   /** A line heard beyond a hole cannot replace its local copy until we read that far. */
@@ -206,10 +208,8 @@ function reduce(held: TranscriptRecord, change: TranscriptChange): TranscriptRec
       return next.asked ? { ...next, asked: false } : next;
     }
     case "child-ended":
-      // omp never saves some errors. Their only copy is not a partial reply.
-      return held.unsaved.length === 0 ? held : {
-        ...held, unsaved: held.unsaved.map((row) => row.role === "assistant" && !row.stopReason && !row.errorMessage
-          ? { ...row, childEnded: true } : row),
+      return !held.unsaved.some(row => row.unfinished) ? held : {
+        ...held, unsaved: held.unsaved.map(row => row.unfinished ? { ...row, childEnded: true } : row),
       };
     // A tool at work is work on something already asked, though the turn's own start was never heard.
     case "call": return takeCall(held.asked ? held : { ...held, asked: true }, change.part);
@@ -569,7 +569,12 @@ function finishLive(held: TranscriptRecord): TranscriptRecord {
   const { live } = held;
   if (!live) return held;
   const said = live.text || live.parts.length > 0 || live.errorMessage;
-  return { ...held, live: null, unsaved: said ? [...held.unsaved, live] : held.unsaved };
+  // Even message_start carries stopReason: "stop". An idle frame draining
+  // the stream is not message_end. Keep that distinction until its line
+  // arrives, without losing an error that omp never writes to the file.
+  const copy = live.errorMessage || live.stopReason === "error" || live.stopReason === "aborted"
+    ? live : { ...live, unfinished: true };
+  return { ...held, live: null, unsaved: said ? [...held.unsaved, copy] : held.unsaved };
 }
 
 function takeMessage(held: TranscriptRecord, { text, startKey, at, clockShift = 0, toldAt, ...sends }: Extract<TranscriptChange, { type: "taken" }>): TranscriptRecord {
@@ -774,14 +779,15 @@ function present(before: TranscriptRecord, held: TranscriptRecord): TranscriptRe
   // The normal stream updates only the live bubble, not the list on every token.
   if (!liveInRows && !before.liveInRows && held.lines === before.lines && held.unsaved === before.unsaved
     && held.waiting === before.waiting && held.behind === before.behind) return held;
-  // A job can report while a reply is streaming, so its note alone cannot
-  // settle that reply. Once the child is gone, a later note in the file and
-  // no saved copy leave nothing to show below it. Either can arrive first.
+  // A job can report, or a shell command finish, while a reply is streaming,
+  // so that line alone cannot settle the reply. Once the child is gone, a
+  // later one in the file and no saved copy leave nothing to show below it.
+  // Either can arrive first.
   if (held.unsaved.some((row) => row.childEnded)) {
-    const note = saved.findLast((row) => row.customType && row.createdAt)?.createdAt;
-    if (note) {
+    const later = saved.findLast((row) => (row.customType || row.execution) && row.createdAt)?.createdAt;
+    if (later) {
       const unsaved = held.unsaved.filter((row) => !row.childEnded || row.startedAt === undefined
-        || row.startedAt + (row.duration ?? 0) >= note.getTime());
+        || row.startedAt + (row.duration ?? 0) >= later.getTime());
       if (unsaved.length !== held.unsaved.length) held = { ...held, unsaved };
     }
   }
