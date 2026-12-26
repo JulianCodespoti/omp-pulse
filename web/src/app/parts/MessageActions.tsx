@@ -133,6 +133,10 @@ export type MessageBindings = {
   style: React.CSSProperties;
 };
 
+// Both the press and the click belong to the control. Checking only the
+// press left the message menu open behind a link in a sent message.
+const MESSAGE_CONTROL = 'button, a, [role="button"], input, textarea, select, summary';
+
 // Message text is ALWAYS selectable. It used to be `none` unless this exact
 // message had been put into a special "selectable" mode through the action
 // sheet — a six-step detour (long-press, wait, sheet, tap "Select text", press
@@ -272,12 +276,7 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
       const bindings: MessageBindings = {
         onPointerDown: (e: React.PointerEvent) => {
           const target = e.target as HTMLElement | null;
-          if (
-            target?.closest?.(
-              'button, a, [role="button"], input, textarea, select',
-            )
-          )
-            return;
+          if (target?.closest?.(MESSAGE_CONTROL)) return;
           if (e.button !== 0) return;
           // A press that lands on actual TEXT belongs to the platform: long
           // press is how you select, and stealing it made copying a phrase out
@@ -306,7 +305,7 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
             longPress.consumeFired();
             return;
           }
-          if (message.role !== "user") return;
+          if (message.role !== "user" || (e.target as Element).closest(MESSAGE_CONTROL)) return;
           // Message style → Bubbles: a tap on a bubble shows its info, as in a
           // messenger; the actions sheet stays on long-press.
           if ((e.target as Element).closest("[data-bubble-tap]")) return;

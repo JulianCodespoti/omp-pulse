@@ -227,6 +227,12 @@ Android only, no computer needed: a 64-bit phone with Android 7 or newer and abo
 
 The [phone mode guide](docs/user/phone-mode.md) covers the rest, including letting the agent use your phone.
 
+### Updating Pulse
+
+If you used the script and started `omp-pulse serve`, wait for your agents to finish. Press **Ctrl+C** in that terminal, repeat both **Install Pulse** lines for your system and run `omp-pulse serve` again. For a background service, follow the [service update steps](docs/user/getting-started.md#updating-pulse).
+
+Your browser can still show the old app. At the same address, open the menu at the top left of a new chat. Choose **Settings**, then **Version** under **About**. If it says **Update available**, tap **Update**. After the page reloads, check **Version** says **Up to date**. You don't need a new pairing code.
+
 ---
 
 ## How it works

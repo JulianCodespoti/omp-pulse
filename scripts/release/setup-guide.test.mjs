@@ -51,3 +51,17 @@ test("a Windows update stops the foreground daemon before replacing its executab
   const guide = guideText("docs/user/getting-started.md");
   assert.match(guide, /windows\.md#updating\)[\s\S]*?run the installer again/i, "Windows must stop Pulse before installing");
 });
+
+// A paired 0.4.1 browser served its cached app even after a restart and a
+// reload. A blank chat need not show a banner. Settings can still update it.
+for (const file of ["README.md", "docs/user/getting-started.md"]) {
+  test(`${file}: finish the update in a paired browser without waiting for a banner`, () => {
+    const steps = guideText(file).split("### Updating Pulse")[1]?.split("\n##")[0] ?? "";
+    assert.match(steps, /\*\*Settings\*\*[\s\S]*?\*\*Version\*\*[\s\S]*?\*\*Update\*\*/, "no route to Update from the chat menu");
+    assert.match(steps, /\*\*Up to date\*\*/, "no way to tell if the app caught up");
+  });
+}
+
+test("the Windows update continues in the same paired browser", () => {
+  assert.match(update, /\(getting-started\.md#updating-pulse\)/, "stops at the computer version");
+});

@@ -74,13 +74,15 @@ const MARKDOWN = [
   "- second bullet",
 ].join("\n");
 
+const report = new URL("/api/version", BASE);
+report.hostname = "report.localhost";
 const entries = [
   { type: "session", id: "019ff400-0000-7000-0000-0000000000c1", cwd: "/tmp/verify-markdown", title: "Markdown regression fixture" },
   {
     id: "e-u-01",
     type: "message",
     timestamp: ts("2026-08-20T12:10:02.000Z"),
-    message: { id: "m-u-01", role: "user", content: [{ type: "text", text: "MARKDOWN FIXTURE REQUEST" }] },
+    message: { id: "m-u-01", role: "user", content: [{ type: "text", text: `Read [this report](${report.href}).\n\nGive me a summary.` }] },
   },
   {
     id: "e-a-01",
@@ -179,6 +181,24 @@ try {
   );
   check("syntax highlighting is applied after the lazy layer loads", (r.highlightedTokens ?? 0) > 0, `styled spans=${r.highlightedTokens}`);
   check("no mdast `node` attribute leaks into the DOM", (r.nodeAttrLeak ?? 0) === 0, `elements with node=: ${r.nodeAttrLeak}`);
+  // This URL leaves the chat but reaches only the throwaway daemon. Tapping
+  // the link used to open the message menu behind the new page as well.
+  const user = '.is-user [data-testid="reply-text"]';
+  const destination = browser.waitForTarget((target) => target.url() === report.href);
+  await page.tap(`${user} a`);
+  const reportTab = await (await destination).page();
+  await reportTab.close();
+  await page.bringToFront();
+  await atRest(page);
+  const menu = '[data-testid="message-menu"]';
+  check("returning from the link shows the conversation, not a menu", !(await page.$(menu)));
+  if (await page.$(menu)) {
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(menu, { hidden: true });
+  }
+  await page.tap(`${user} p:last-child`);
+  await page.waitForSelector(`${menu} [role="menuitem"]`, { visible: true });
+  check("tapping the words still opens the actions", await page.$eval(menu, (box) => box.innerText.includes("Copy text")));
   check("no page errors", pageErrors.length === 0, pageErrors.slice(0, 2).join("; ") || "none");
   check("no console errors", consoleErrors.length === 0, consoleErrors.slice(0, 2).join("; ") || "none");
 
