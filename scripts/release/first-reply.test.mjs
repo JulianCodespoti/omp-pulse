@@ -7,6 +7,13 @@ import { readFileSync } from "node:fs";
 const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
 const desktop = readme.split("### On your computer")[1].split("### On your phone")[0];
 const blocks = [...desktop.matchAll(/```(sh|powershell)\n([\s\S]*?)```/g)];
+// The full Ubuntu runner has OpenMP already. A stock install can run
+// omp and Pulse yet fail before llama-server even opens the model.
+test("the local Linux model instructions include the CPU runtime before startup", () => {
+  const guide = desktop.split("<summary>No provider account?")[1].split("./llama-server -m")[0];
+  assert.match(guide, /apt-get install [^`\n]*\blibgomp1\b/, "no libgomp.so.1 for llama-server");
+});
+
 for (const [shell, installer] of [
   ["sh", "curl -fsSL https://omp.sh/install | sh"],
   ["powershell", "irm https://omp.sh/install.ps1 | iex"],
