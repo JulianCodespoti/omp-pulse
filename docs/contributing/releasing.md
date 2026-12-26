@@ -31,10 +31,12 @@ scripts/release/release.sh --publish       # attach it, then publish
 
 `--draft` and `--publish` refuse unless HEAD is the tag and the tree is clean:
 the APK must carry the web client and the daemon that the workflow released.
-`--publish` also refuses while `SHA256SUMS` lacks any daemon archive or the APK,
-because a public release missing one is an installer 404. To rebuild the
-archives of an existing tag, run the workflow by hand (Actions → Release → Run
-workflow) with the tag.
+`--publish` also requires every desktop archive, both APK names and the proot
+and talloc sources. The README downloads `omp-pulse.apk`. Its bytes must match
+the versioned APK, even if both files have valid checksums.
+
+To rebuild the archives of an existing tag, run the Release workflow by hand
+under Actions and choose the tag.
 
 The public APK is built with `OMP_PULSE_SERVER_URL` unset, so its first run
 offers "Run on this phone" or "Connect a laptop" instead of baking one
