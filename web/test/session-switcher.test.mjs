@@ -411,6 +411,25 @@ test('chats of another computer stand among these by their time, and an older on
  assert.deepEqual(recent.slice(2, 5), ['Conversation 2', 'desk: Conversation 2.5', 'Conversation 3']);
  assert.equal(recent.includes('desk: Conversation 13.5'), false, 'chats that are loaded next would stand above it');
 });
+test('a cold swipe has one page across computers plus pinned, open and busy chats', async t => {
+ const own = Array.from({length:50}, (_,i) => session(i));
+ own[47].sessionState = { ...authority, turn: 'running' };
+ const away = Array.from({length:50}, (_,i) => session(i + 0.5, {path:`/desk/${i}`}));
+ const app = appWith(away, {awaiting:['/desk/49'], shared:{pins:JSON.stringify({[new URL(DESK).origin]:['/desk/48']})}});
+ const f = await fixture(t, [], own[49].path, {app, active:false, manual:true, storage:{'omp-pins':JSON.stringify([own[48].path])}});
+ await f.act(async () => f.store.getState().setSessions(own));
+ assert.equal(f.requests.length, 0);
+ const first = own.slice(0,6).flatMap((s,i) => [s.path, away[i].path]);
+ assert.equal(f.rows().length, 17);
+ assert.deepEqual(f.sections(), [
+  ['Needs you', ['/desk/49']], ['Working', [own[47].path]], ['Pinned', [own[48].path, '/desk/48']],
+  ['Recent', [...first,own[49].path]],
+ ]);
+ await f.act(async () => f.setActive(true));
+ assert.equal(f.rows().length, 100);
+ await f.act(async () => f.requests[0].reject(new Error('Synthetic offline')));
+ assert.equal(f.rows().length, 100);
+});
 test('a path means a chat of this computer: the same one elsewhere is neither the open chat nor pinned', async t => {
  const f = await fixture(t, [session(0), session(1)], '/synthetic/s0.jsonl', { app: appWith([session(0, { title: 'Same path' }), session(1, { title: 'Same path too' })]), storage: { 'omp-pins': '["/synthetic/s1.jsonl"]' } });
  const there = f.rows().filter(row => row.dataset.computer);

@@ -37,6 +37,10 @@ try {
   await page.waitForSelector('.chat-scroll li', { visible: true });
   await page.waitForFunction(selector => document.querySelectorAll(`${selector} [data-testid="switcher-project"]`).length === 2, {}, list);
   await atRest(page);
+  // The first swipe reveals the mounted drawer before React knows it
+  // is open. It needs a screen of chats, not the whole cached list.
+  const countRows = () => page.$$eval(`${list} [data-testid="session-row"]`, rows => rows.length);
+  const closed = await countRows();
   // Hold each page separately: the second can arrive just a frame after
   // the first and put the missing shortcut straight back.
   let first, older;
@@ -52,6 +56,14 @@ try {
   const y = await page.$eval('.chat-scroll li', li => Math.round(li.getBoundingClientRect().top + li.clientHeight / 2));
   const swipe = await page.touchscreen.touchStart(72, y);
   for (const x of [104, 180, 256, 320]) await swipe.move(x, y);
+  const held = await countRows();
+  const visible = await page.$eval(`${list} [data-testid="session-row"]`, row => new Promise(resolve => {
+    const observer = new IntersectionObserver(([frame]) => {
+      observer.disconnect();
+      resolve(frame.isIntersecting);
+    });
+    observer.observe(row);
+  }));
   await swipe.end();
   await page.waitForSelector(`${list}[data-open]`);
   await atRest(page);
@@ -63,6 +75,11 @@ try {
     observer.observe(button);
   }));
   const rows = count => page.waitForFunction((selector, n) => document.querySelectorAll(`${selector} [data-testid="session-row"]`).length === n, {}, list, count);
+  // A slow or offline open still offers the whole cache.
+  await rows(files.length);
+  console.log("Chat buttons while closed, under the finger, open:", closed, held, await countRows());
+  assert.ok(visible, "the first chat is already there during the drag");
+  assert.deepEqual([closed, held], [12, 12], "no second page to build before the first swipe");
   const before = await place();
   await (await until("the first drawer page", () => first)).continue();
   await rows(12);
