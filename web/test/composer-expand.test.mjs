@@ -63,3 +63,15 @@ test('sending collapses an expanded composer',async t=>{
   assert.equal(f.q('composer-input').style.maxHeight,'');
   assert.equal(f.q('composer-expand'),null);
 });
+
+test('leaving the chat without another editor releases the space it took', async t => {
+  const dom = createDomFixture(code);
+  t.after(() => dom.close());
+  const { fixture: f, document } = dom.window;
+  const clearance = () => document.documentElement.style.getPropertyValue('--composer-height');
+  let root;
+  await f.act(async () => { root = f.mount(); });
+  assert.notEqual(clearance(), '');
+  await f.act(async () => root.unmount());
+  assert.equal(clearance(), '');
+});
