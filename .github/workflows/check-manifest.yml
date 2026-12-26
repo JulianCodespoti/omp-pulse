@@ -16,6 +16,11 @@ jobs:
         with:
           ref: ${{ env.SOURCE }}
           persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: changes
+          persist-credentials: false
+          sparse-checkout: .github/check-manifest
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -30,23 +35,32 @@ jobs:
           printf 'shell substitution: %q\n' "$(jq -r '.[].target' scripts/release/targets.json)"
           sha256sum -- scripts/release/targets.json | cat -v
           type -a jq awk sha256sum sort
-          # Inspect the manifest from this test fixture, not any release.
-          node <<'JS'
-          const fs = require('node:fs');
-          const file = 'scripts/release/homebrew.test.mjs';
-          const s = fs.readFileSync(file,'utf8');
-          fs.writeFileSync(file,s.replace('const published = existsSync', `if (status && !refuse) {
-            for (const line of out.split('\\n')) if (/^  [a-f0-9]{64} /.test(line)) console.log('fixture', JSON.stringify(line.slice(66)));
-            console.log('reason', JSON.stringify(stderr).slice(0,800));
-            }
-            const published = existsSync`));
-          JS
-      - name: Run only the offline publisher tests with their fake gh and synthetic files
+      - name: Check the target list and binary sums using only fixture bytes and a local fake gh
         shell: bash
         run: |
           set -euo pipefail
-          log="$RUNNER_TEMP/brew.tap"
-          rc=0
-          node --test --test-reporter=tap scripts/release/homebrew.test.mjs > "$log" 2>&1 || rc=$?
-          cat -v "$log" | grep -E '^(not ok |ok |# (reason|fixture|pass|fail|skipped)|  error:|  actual:|  expected:|    [^ ])' | grep -vEi 'token|secret|cookie|authorization' | cut -c1-180
-          exit "$rc"
+          test "$(git -C changes rev-parse HEAD)" = "$GITHUB_SHA"
+          for stage in test fix; do
+            for item in lines marker; do
+              git -C changes show "HEAD:.github/check-manifest/$item-$stage.patch" | git apply --cached --unidiff-zero -
+            done
+            for file in scripts/release/{homebrew.test.mjs,package.test.mjs,package.sh,publish-assets.sh}; do
+              git -c core.autocrlf=true cat-file --filters ":$file" > "$file"
+            done
+            git ls-files --eol scripts/release/{homebrew.test.mjs,package.test.mjs,package.sh,publish-assets.sh}
+            args=()
+            if [[ $stage == test ]]; then args=(--test-name-pattern='binary-mode checksum|carriage returns from Windows'); fi
+            log="$RUNNER_TEMP/brew-$stage.tap"
+            echo "Stage: $stage"
+            rc=0
+            node --test --test-reporter=tap "${args[@]}" scripts/release/{homebrew,package}.test.mjs > "$log" 2>&1 || rc=$?
+            cat -v "$log" | grep -E '^(not ok |ok |# (pass|fail|skipped)|  error:|  actual:|  expected:|    (package:|refusing|[[:alpha:]]|  omp-|  [a-f0-9]{64} ))' | grep -vEi 'token|secret|cookie|authorization' | cut -c1-180
+            if [[ $stage == test ]]; then
+              test "$rc" = 1
+              grep -q '^not ok .*binary-mode checksum' "$log"
+              grep -q '^not ok .*carriage returns from Windows' "$log"
+            else
+              test "$rc" = 0
+              grep -q '^# pass 12' "$log"
+            fi
+          done

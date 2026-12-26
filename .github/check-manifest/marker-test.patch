@@ -1,0 +1,24 @@
+diff --git a/scripts/release/homebrew.test.mjs b/scripts/release/homebrew.test.mjs
+index 54f73a5a..d24ee701 100644
+--- a/scripts/release/homebrew.test.mjs
++++ b/scripts/release/homebrew.test.mjs
+@@ -24 +24 @@ assert.equal(sources.length, 2);
+-function release(t, v, mode, { omit, alias = "apk", refuse } = {}) {
++function release(t, v, mode, { omit, alias = "apk", refuse, binary } = {}) {
+@@ -47,0 +48,6 @@ esac
++  const env = { PATH: `${work}:${process.env.PATH}`, HOME: work, GH_HOST: "localhost" };
++  if (binary) {
++    // Git for Windows defaults to the binary marker even without -b.
++    env.BASH_ENV = join(work, "binary.sh");
++    writeFileSync(env.BASH_ENV, 'sha256sum() { command sha256sum -b "$@"; }\n');
++  }
+@@ -49 +55 @@ esac
+-    cwd: root, encoding: "utf8", env: { PATH: `${work}:${process.env.PATH}`, HOME: work, GH_HOST: "localhost" },
++    cwd: root, encoding: "utf8", env,
+@@ -101,0 +108,6 @@ test("an upload can still leave the other half of a draft for later", (t) => {
++
++test("a binary-mode checksum still names the README download without a leading star", (t) => {
++  const { out } = release(t, version, "", { binary: true });
++  const hash = createHash("sha256").update("apk").digest("hex");
++  assert.ok(out.split(/\r?\n/).includes(`  ${hash}  omp-pulse.apk`), out);
++});

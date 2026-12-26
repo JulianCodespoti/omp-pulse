@@ -1,0 +1,16 @@
+diff --git a/scripts/release/package.sh b/scripts/release/package.sh
+index de5daa67..bf589f04 100755
+--- a/scripts/release/package.sh
++++ b/scripts/release/package.sh
+@@ -27 +27,2 @@ version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+-targets="$(jq -r '.[].target' scripts/release/targets.json)"
++# Windows jq writes CRLF. A stray CR changes the archive name in Git Bash.
++targets="$(jq -r '.[].target' scripts/release/targets.json | tr -d '\r')"
+diff --git a/scripts/release/publish-assets.sh b/scripts/release/publish-assets.sh
+index 944b7a09..bd1216b7 100755
+--- a/scripts/release/publish-assets.sh
++++ b/scripts/release/publish-assets.sh
+@@ -78 +78,2 @@ sed 's/^/  /' "$work/SHA256SUMS"
+-targets="$(jq -r '.[].target' scripts/release/targets.json)"
++# Windows jq writes CRLF. A stray CR changes the archive name in Git Bash.
++targets="$(jq -r '.[].target' scripts/release/targets.json | tr -d '\r')"
