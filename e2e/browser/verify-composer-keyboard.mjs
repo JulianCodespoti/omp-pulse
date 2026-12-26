@@ -22,7 +22,7 @@ writeFileSync(path, [
   { type: 'message', id: 'a', timestamp, message: { role: 'user', content: 'Hello' } },
 ].map(row => JSON.stringify(row)).join('\n') + '\n');
 
-const phone = { width: 390, height: 844, isMobile: true, hasTouch: true };
+const phone = { width: 411, height: 840, deviceScaleFactor: 2.625, isMobile: true, hasTouch: true };
 const tabs = '[data-testid="main-tab-bar"]';
 const chat = '[data-testid="composer-input"]';
 const home = '[data-testid="new-session-input"]';
@@ -43,7 +43,8 @@ try {
     assert.equal(await page.evaluate(() => innerHeight), height);
   }
 
-  async function edit(selector) {
+  const afterBack = [];
+  async function edit(selector, screen) {
     await page.waitForSelector(tabs, { visible: true });
     await page.waitForSelector(selector, { visible: true });
     await atRest(page);
@@ -68,14 +69,35 @@ try {
     const margin = phone.height - (await field.evaluate(node => node.getBoundingClientRect().bottom));
     // The row of buttons, with the model, stands under it.
     assert.ok(margin >= 0 && margin < 80, `unexpected space below the input: ${margin}`);
-    for (const height of [730, 602, 484, 516, 484]) {
+    for (const height of [730, 602, 484, 516, 484, 444]) {
       await resize(height);
       await assertPosition(height - margin);
     }
     // System Back can dismiss the keyboard without blurring the textarea.
+    // Looking only once the tabs are back misses the first full-height
+    // paint. The phone used to draw the editor there, then lift it 55px.
+    await field.evaluate((node, height) => {
+      const positions = window.fullHeight = [];
+      const watch = () => {
+        const observer = new IntersectionObserver(([frame]) => {
+          observer.disconnect();
+          if (frame.rootBounds.height === height && frame.isIntersecting) {
+            positions.push(Math.round(frame.boundingClientRect.bottom));
+          }
+        });
+        observer.observe(node);
+        window.keyboardFrame = requestAnimationFrame(watch);
+      };
+      watch();
+    }, phone.height);
     await resize(phone.height);
     await page.waitForSelector(tabs, { visible: true });
     assert.ok(await field.evaluate(node => document.activeElement === node), 'Back should preserve the caret');
+    await page.waitForFunction(() => window.fullHeight.length >= 3);
+    afterBack.push({ screen, bottoms: await page.evaluate(() => {
+      cancelAnimationFrame(window.keyboardFrame);
+      return window.fullHeight;
+    }) });
     await page.tap(selector);
     await page.waitForSelector(tabs, { hidden: true });
     // Model Safari panning as the keyboard opens. A pinch is not a keyboard.
@@ -107,19 +129,24 @@ try {
     }, gap, scale);
   }
 
-  await edit(chat);
+  await edit(chat, 'Chat');
   await showSessionsList(page);
   await page.tap('[data-testid="switcher-new-chat"]');
   await page.waitForSelector('[data-testid="session-switcher"]', { hidden: true });
-  await edit(home);
+  await edit(home, 'New chat');
   let lookups = 0;
   page.on('request', request => {
     if (request.method() === 'GET' && new URL(request.url()).pathname === '/api/director/session') lookups++;
   });
   await page.tap('[data-testid="tab-director"]');
   await page.waitForSelector('[data-testid="director-header"]');
-  await edit(chat);
+  await edit(chat, 'Director');
   assert.equal(lookups, 1, 'typing in Director must not trigger a loop of requests');
+  for (const { screen, bottoms } of afterBack) {
+    console.log(`${screen} at full height after Back, editor bottom (px): ${bottoms.join(', ')}`);
+  }
+  assert.deepEqual(afterBack.filter(({ bottoms }) => Math.max(...bottoms) - Math.min(...bottoms) > 1)
+    .map(({ screen }) => screen), [], 'no screen paints the editor where the tabs belong');
 
   // The native shell delivers a warm notification without a page reload.
   await page.evaluate(path => {

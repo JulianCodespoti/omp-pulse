@@ -23,7 +23,7 @@ window.fixture = {
   rows: (rows) => act(async () => { store.getState().setSessions(rows); }),
   show: (currentPath) => act(async () => {
     mounted ??= createRoot(document.getElementById('root'));
-    mounted.render(h(WatchCard, { controller, currentPath, onOpen: (path) => opened.push(path), aboveTabs: true }));
+    mounted.render(h(WatchCard, { controller, currentPath, onOpen: (path) => opened.push(path) }));
   }),
   act, unmount: () => act(async () => mounted.unmount()),
 };
