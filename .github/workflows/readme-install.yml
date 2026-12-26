@@ -19,7 +19,10 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-24.04, method: sh }
+          - { os: macos-15, method: sh }
           - { os: windows-latest, method: powershell }
+          - { os: windows-latest, method: pwsh }
+          - { os: macos-15, method: brew }
           - { os: ubuntu-24.04, method: brew }
     steps:
       - uses: actions/checkout@v7
@@ -32,7 +35,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GUIDE/README.md" -o README.md
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GUIDE/README.md" -o README.md
           echo '16b3d5270cb0021dcb0e2fb705da4ed4aa0925c183d67b9c468807e1153ff1fc  README.md' > "$RUNNER_TEMP/guide.sum"
           if command -v sha256sum >/dev/null; then sha256sum -c "$RUNNER_TEMP/guide.sum"; else shasum -a 256 -c "$RUNNER_TEMP/guide.sum"; fi
           if [[ $RUNNER_OS == Linux && $INSTALL_METHOD == brew ]]; then
@@ -67,23 +70,3 @@ jobs:
           INSTALL_FROM_GUIDE: 'yes'
           HOMEBREW_NO_AUTO_UPDATE: '1'
         run: node web/hosted-install.mjs
-  shell:
-    name: Standalone Windows PowerShell install
-    runs-on: windows-latest
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: 2d34944489def8ce0c91a568405b1ca5ea2de0d6
-          persist-credentials: false
-      - shell: powershell
-        run: |
-          $ProgressPreference = 'SilentlyContinue'
-          $PSVersionTable.PSVersion.ToString()
-          if (Get-Command omp-pulse -ErrorAction SilentlyContinue) { throw 'not clean' }
-          $guide = Get-Content README.md
-          $start = ($guide | Select-String -Pattern '^ +irm .*/main/install.ps1 ').LineNumber
-          if (!$start) { throw 'missing install steps' }
-          $guide[$start-1] | Invoke-Expression
-          $guide[$start] | Invoke-Expression
-          omp-pulse --version

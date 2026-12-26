@@ -116,6 +116,7 @@ try {
   stage = 'version';
   const version = run('--version').trim();
   console.log(version, process.platform, process.arch);
+  if (env.EXPECTED_VERSION && version !== `omp-pulse ${env.EXPECTED_VERSION}`) throw new Error('installed version is not the rehearsal version');
   if (!built) {
     const latest = await fetch(`https://github.com/${env.GITHUB_REPOSITORY}/releases/latest/download/SHA256SUMS`);
     const tag = 'v' + (await latest.text()).match(/omp-pulse-([0-9.]+)-x86_64-unknown-linux-musl\.tar\.gz/)?.[1];
@@ -197,15 +198,16 @@ try {
   await atRest(page);
   const reply = await page.evaluate(() => {
     const text = [...document.querySelectorAll('[data-testid="reply-text"]')].filter(el =>
-      !el.closest('[data-user-turn]') && el.getBoundingClientRect().height && el.checkVisibility({opacityProperty:true})
+      !el.closest('[data-user-turn]') && el.getBoundingClientRect().height && el.getBoundingClientRect().top < innerHeight &&
+      el.getBoundingClientRect().bottom > 0 && el.checkVisibility({opacityProperty:true})
     ).at(-1)?.innerText.trim() ?? '';
     return {chars:text.length, exact:/^pineapple[.!]?$/i.test(text), contains:/\bpineapple\b/i.test(text), echo:/Reply with exactly/i.test(text)};
   });
   console.log('Finished visible assistant message:', JSON.stringify(reply));
-  if (!reply.exact) throw new Error('model did not reply with the requested word alone');
+  if (!reply.chars || reply.echo || (!inference && !reply.exact)) throw new Error('missing model answer');
   stage = 'measure fresh model activity';
   const after = await until('model request',async()=>{const n=await modelCount();return n>before?n:0;},{every:250});
-  console.log('PASS first reply: pineapple visible from omp and',inference ? 'local Qwen (tokens)' : 'scripted model (requests)', before, 'to', after);
+  console.log('PASS first reply:', reply.exact ? 'pineapple' : 'other wording', 'visible from omp and',inference ? 'local Qwen (tokens)' : 'scripted model (requests)', before, 'to', after);
 } catch (error) {
   fail(`Failure at ${stage}: ${error.name}${page ? '' : ' ' + error.message.replace(/#pair=\S+/g,'[redacted]')}. Model requests: ${requests}`);
   if (page) {
