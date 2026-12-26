@@ -36,19 +36,20 @@ more detail, including how to inspect the script first:
 omp-pulse setup
 ```
 
-Setup connects Pulse to omp, then asks before it does two more things:
+If setup offers to start Pulse in the background and set up HTTPS, accept.
+With these versions, `--yes` skips the question. `--no-service` and
+`--no-tailscale` skip the corresponding steps.
 
-- starts Pulse in the background, now and each time you log in;
-- gives Pulse a private https address on your Tailscale network, like
-  `https://<machine>.<tailnet>.ts.net/`.
+**Through v0.4.1, setup only configures Pulse.** If setup prints
+`omp-pulse is configured` or says Pulse isn't running, start it now:
 
-It finishes by printing a QR code for your phone. If something is in the way
-(Tailscale isn't signed in, or https is turned off for your network), setup says
-what to do. Run it again afterwards: it only does what is still missing.
+```sh
+omp-pulse serve
+```
 
-Use `--yes` to skip the question, and `--no-service` or `--no-tailscale` to
-leave either one out. To run Pulse in a terminal window instead of the
-background, use `omp-pulse serve`.
+Leave that terminal open. To try Pulse on this computer, open the full link
+printed by setup in a browser and choose **Connect**. A link to `127.0.0.1`
+works only on this computer. Keep it private. Use a fresh code for your phone.
 
 On Linux, a background service can stop when you log out. If yours will, setup
 says so and gives the command that keeps Pulse running.
@@ -70,11 +71,25 @@ Tunnel and plain home Wi-Fi.
 
 ## 4. Pair your phone
 
+Use an unused HTTPS code from setup. If you have only a local link, sign in
+to the same Tailscale network on both devices. In another terminal, check
+`tailscale serve status`. If nothing uses `/`, run both commands below. If
+Pulse is already served there, run just the second. If another app uses it,
+[choose a separate address](networking.md#tier-1-tailscale-recommended).
+
+```sh
+tailscale serve --bg --set-path / http://127.0.0.1:7681
+omp-pulse pair
+```
+
+Follow Tailscale's instructions to enable HTTPS if asked. Check the link from
+`pair` starts with `https://` before scanning it.
+
 - **Android app:** install the [Android app](https://github.com/JulianCodespoti/omp-pulse/releases/latest/download/omp-pulse.apk), tap **Connect a computer** and scan the QR code. It carries your computer's address, so there is nothing to type.
 - **iPhone:** scan the QR code with the camera and open the link in Safari, but don't connect yet. Tap **Share**, then **Add to Home Screen**. Open Pulse from your Home Screen and scan the code there. Notifications only work from the Home Screen, which keeps its own pairing.
 - **Another phone's browser:** scan the QR code, open the link and tap **Connect**.
 
-Pulse then offers to turn on notifications.
+If offered, turn on notifications. You can also do this in Settings.
 
 Each code works once and expires after five minutes; run `omp-pulse pair` for a
 fresh one. The code pairs your phone as an **admin**. Every paired device

@@ -40,10 +40,16 @@ omp-pulse.exe setup
 ```
 
 That creates the owner credential, writes a config file and installs the desktop
-extension. Setup then asks once before it starts Pulse in the background and, if
-Tailscale is signed in, gives it a private HTTPS address. It ends with a QR code
-for your phone, or with what is missing before a phone can connect. The default
-bind is `127.0.0.1`, which only this machine can reach directly.
+extension. If setup offers to start Pulse in the background, accept. If it
+only says `omp-pulse is configured` (through v0.4.1), or Task Scheduler cannot
+start it, run this and leave the window open:
+
+```powershell
+omp-pulse.exe serve
+```
+
+Open the complete link from setup in a browser on this computer. A link to
+`127.0.0.1` won't work on your phone.
 
 Configuration and state both live in `%APPDATA%\omp-pulse\` (`config.toml`,
 the owner credential `token`, which you should treat like a password, and the
@@ -71,11 +77,14 @@ the trade-offs; the commands are the same on Windows. In short:
 ### Tailscale (recommended)
 
 Install Tailscale on the Windows machine and on the phone, sign in on both, and
-run setup. It keeps the daemon on its default `127.0.0.1` bind and uses
-`tailscale serve` for HTTPS:
+use an unused HTTPS code from setup. If setup printed only a local link, open
+a second PowerShell window with Pulse on PATH. Check `tailscale serve status`
+first. If nothing uses `/`, run both commands. If Pulse already uses it,
+run only the second. Don't replace another service.
 
 ```powershell
-omp-pulse.exe setup
+tailscale serve --bg --set-path / http://127.0.0.1:7681
+omp-pulse.exe pair
 ```
 
 Binding the daemon to the tailnet address instead (`--bind` with
@@ -112,7 +121,7 @@ screen and notifications will not arrive.
 
 ## 4. Pair the phone
 
-Scan the QR code setup printed. On an iPhone, add Pulse to the Home Screen first
+Scan the QR code for the HTTPS address. On an iPhone, add Pulse to the Home Screen first
 and scan from there. For a new code, run:
 
 ```powershell

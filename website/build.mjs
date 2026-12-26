@@ -785,14 +785,14 @@ function buildLandingPage() {
             <div class="install-box">
               ${renderCommandRow("setup-start-cmd", "omp-pulse setup")}
             </div>
-            <p class="step-note">Setup connects Pulse to omp, starts it in the background and gives it a private address through Tailscale. It asks first.</p>
+            <p class="step-note">If setup offers to start Pulse, accept. If it only says <code>omp-pulse is configured</code>, run <code>omp-pulse serve</code> and keep the terminal open. Open the link from setup on this computer and select Connect.</p>
           </div>
         </li>
         <li class="setup-step">
           <span class="step-num" aria-hidden="true">3</span>
           <div class="step-body">
             <h3>Pair your phone.</h3>
-            <p class="step-note">Scan the QR code setup prints, then turn on notifications when Pulse offers. Each code works once and expires after five minutes.</p>
+            <p class="step-note">Scan only an HTTPS code. If setup gave you a link to <code>127.0.0.1</code>, <a href="docs/getting-started.html#4-pair-your-phone">set up Tailscale</a> first. Each code works once and expires after five minutes.</p>
             <div class="install-box">
               ${renderCommandRow("setup-pair-cmd", "omp-pulse pair")}
             </div>
@@ -802,7 +802,7 @@ function buildLandingPage() {
       </ol>
 
       <div class="setup-asides">
-        <div class="callout-note">${rich("**Away from home?** Sign in to Tailscale on both devices before setup, and Pulse gets a private, secure address that works anywhere. [Networking guide](docs/networking.html)")}</div>
+        <div class="callout-note">${rich("**Away from home?** Use Tailscale on both devices for a private HTTPS address. [Networking guide](docs/networking.html)")}</div>
         <div class="callout-note">${rich("**Phone only?** Skip all of this: install the Android app and tap **Run on this phone**.")}</div>
       </div>
 
