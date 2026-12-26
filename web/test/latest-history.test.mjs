@@ -201,6 +201,30 @@ for (const oldEnd of [100, 2300, 2320, 10_000]) {
   });
 }
 
+test("a resync overtaking the gap read invalidates the old socket bundle", async (t) => {
+  globalThis.document = { visibilityState: "visible" };
+  t.after(() => { delete globalThis.document; });
+  const f = fixture({ cap: 400 });
+  f.last = 229;
+  f.perPage = 200;
+  const tail = f.span(210, 229);
+  assert.equal(f.controller.pages.takeTail(tail), false);
+  const gate = f.gate = deferred();
+  const opening = f.controller.recovery.closeGap(tail);
+  // What the resync stands for may include a rewrite. No part of that
+  // earlier bundle is a safe place to resume the next read from.
+  f.last = 230;
+  f.controller.recovery.skipCooldown();
+  f.store.getState().apply({ type: "adrift" });
+  await f.controller.recovery.catchUp("resync");
+  assert.equal(f.reads.length, 1);
+  f.gate = null;
+  gate.resolve();
+  await opening;
+  assert.equal(f.reads[1]?.id, "u9", "resume after the last joined row, not the discarded bundle");
+  assert.deepEqual(ids(f.store), rows(8, 230));
+});
+
 test("a socket bundle overtaken by the HTTP opening cannot rewind the phone while the next read is deferred", async (t) => {
   globalThis.document = { visibilityState: "hidden" };
   t.after(() => { delete globalThis.document; });
