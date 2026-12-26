@@ -276,6 +276,7 @@ export function CommandResultSheet({
       open={open}
       onOpenChange={onOpenChange}
       title={title}
+      keepRowsOnExit
       testId="command-result-sheet"
     >
       {content}
