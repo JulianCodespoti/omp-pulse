@@ -462,6 +462,8 @@ async fn set_agents(state: &Arc<AppState>, limit: Option<usize>) -> Result<(), S
     if by_environment {
         return Err("OMP_PULSE_MAX_CHILDREN sets the number of agents on this computer.".into());
     }
+    // What suits the computer is no choice of theirs, and may be another number tomorrow.
+    let limit = limit.filter(|limit| *limit != by_default);
     let file = state.cfg.paths.config_file.clone();
     let saved = off_runtime(move || {
         let text = match std::fs::read_to_string(&file) {

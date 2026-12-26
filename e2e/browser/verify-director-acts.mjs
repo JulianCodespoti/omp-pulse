@@ -170,8 +170,8 @@ try {
   const three = await say("At most three agents please");
   const limit = async () => (await api("status")).child_stats.cap;
   check("the limit of agents counts at once", /Agents at once: \d+ → 3/.test(three) && await limit() === 3, `${three} ${await limit()}`);
-  const kept = readFileSync(join(SCRATCH, "config", "omp-pulse", "config.toml"), "utf8");
-  check("and after a restart", /^max_children = 3$/m.test(kept), kept.slice(0, 300));
+  const kept = () => /^max_children = .*$/m.exec(readFileSync(join(SCRATCH, "config", "omp-pulse", "config.toml"), "utf8"))?.[0];
+  check("and after a restart", kept() === "max_children = 3", kept());
 
   const unasked = await say("How is the weather");
   check("nothing changes without the words that ask for it", /Only they decide on settings/.test(unasked) && await limit() === 3, `${unasked} ${await limit()}`);
@@ -185,7 +185,14 @@ try {
   await until("the draft to begin the chat", () => answered.some(({ asked }) => text(asked).includes(SCAN)));
   check("and begins on it when they send that", answered.find(({ asked }) => text(asked).includes(SCAN)).model === "quartz-1");
 
-  // One agent may run, and it is at work.
+  // Told to put it back, Director gives the number that it was.
+  const { about } = (await api("director/settings", { action: "find", words: "agents" })).settings.find(({ key }) => key === "pulse.agentsAtOnce");
+  const own = Number(/(\d+) is what suits this computer/.exec(about)[1]);
+  await api("director/settings", { action: "set", key: "pulse.agentsAtOnce", value: own });
+  check("the computer's own number is no choice of theirs", await limit() === own && kept() === undefined, `${own} ${await limit()} ${kept()}`);
+
+  // One agent may run, and it is at work. The one with the scanners would have the place until its turn is over.
+  await until("every agent to be done", async () => (await api("status")).busyChildren.length === 0);
   await api("director/settings", { action: "set", key: "pulse.agentsAtOnce", value: 1 });
   check("a message that starts a long turn has arrived as well", /It arrived/.test(await say("Tell it to look closely")));
   const refused = await say("Now start the toner job");
