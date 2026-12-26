@@ -166,8 +166,17 @@ function ClampedTextPart({
           cropped && (userClamp ? "max-h-[8lh]" : "max-h-[9.6em]"),
           collapsed && (userClamp || preview) && "[mask-image:linear-gradient(to_bottom,black_calc(100%-24px),transparent)]",
         )}
-        // Keyboard navigation must reveal links/chips below the visual crop.
-        onFocusCapture={() => { if (collapsed) setExpanded(true); }}
+        // Tapping a visible link gives it focus too. Unfolding on that tap
+        // moved it more than a screen. Tab still reveals a control below
+        // the crop, even if the browser already scrolled the clipped box.
+        onFocusCapture={({ currentTarget: body, target }) => {
+          if (!collapsed) return;
+          const edge = body.getBoundingClientRect().bottom;
+          const control = target.getBoundingClientRect();
+          if (body.scrollTop > 0 || control.top >= edge || (target.matches(":focus-visible") && control.bottom > edge - 24)) {
+            setExpanded(true);
+          }
+        }}
       >
         <MagicKeywordProvider text={drawn} keywords={keywords ?? null}>
           <MessageResponse
