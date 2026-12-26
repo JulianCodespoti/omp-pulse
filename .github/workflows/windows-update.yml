@@ -9,6 +9,10 @@ jobs:
   upgrade:
     runs-on: windows-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        path: [README, foregroundFromCheckout, scheduler]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -17,6 +21,7 @@ jobs:
       - name: Follow the public Windows instructions on a disposable VM
         shell: powershell
         env:
+          HOW: ${{ matrix.path }}
           VM_KIND: ${{ runner.environment }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -36,15 +41,33 @@ jobs:
           if ($from -ne 'omp-pulse 0.4.1') { throw 'wrong initial version' }
           omp-pulse setup *>$null
           if ($LASTEXITCODE) { throw 'setup' }
-          omp-pulse service install *>$null
-          if ($LASTEXITCODE) { throw 'service install' }
-          $old = Get-Process -Name omp-pulse -ErrorAction Stop
-          if (@($old).Count -ne 1) { throw 'expected one service' }
-          $app = 'http://127.0.0.1:7681/app/'
-          (Invoke-WebRequest $app -UseBasicParsing).StatusCode
-          Write-Output "PASS $from as a scheduled task"
           $section = ((Get-Content docs/user/windows.md -Raw) -split '### Updating')[1] -split '## 6\.'
           $block = ($section[0] -split '```')[1] -split '\r?\n'
+          $app = 'http://127.0.0.1:7681/app/'
+          if ($env:HOW -eq 'scheduler') {
+            cmd /c 'omp-pulse.exe service install >NUL 2>&1'
+            $registered = $LASTEXITCODE
+            $task = Get-ScheduledTask -TaskName OmpPulse
+            $info = Get-ScheduledTaskInfo -TaskName OmpPulse
+            $action = $task.Actions[0]
+            Write-Output "Task $($task.State) result=$($info.LastTaskResult) matchesProgram=$($action.Execute.Trim('"') -eq (Get-Command omp-pulse.exe).Source) startsWithServe=$($action.Arguments -match '^serve ')"
+            if ($registered) { throw 'public service install' }
+            $old = Get-Process -Name omp-pulse -ErrorAction Stop
+          } else {
+            if ($env:HOW -eq 'README') { Set-Location $env:RUNNER_TEMP }
+            $old = Start-Process omp-pulse.exe serve -PassThru -NoNewWindow -RedirectStandardOutput "$env:RUNNER_TEMP\out.log" -RedirectStandardError "$env:RUNNER_TEMP\err.log"
+            $end = [DateTime]::UtcNow.AddSeconds(25)
+            do {
+              try { $up = (Invoke-WebRequest $app -UseBasicParsing -TimeoutSec 1).StatusCode -eq 200 } catch { $up = $false }
+            } until ($up -or $old.HasExited -or [DateTime]::UtcNow -gt $end)
+          }
+          if (@($old).Count -ne 1) { throw 'expected one program' }
+          (Invoke-WebRequest $app -UseBasicParsing).StatusCode
+          Write-Output "PASS $from before upgrade using $env:HOW"
+          if ($env:HOW -eq 'README') {
+            Stop-Process -Id $old.Id
+            if (-not $old.WaitForExit(10000)) { throw 'foreground daemon still running' }
+          }
           foreach ($cmd in $block[1..($block.Length-1)]) {
             if (-not $cmd.Trim()) { continue }
             if ($cmd -match 'install\.ps1') { Write-Output "Service process still running before install: $(-not $old.HasExited)" }
