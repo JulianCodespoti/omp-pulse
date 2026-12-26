@@ -486,6 +486,38 @@ test('on Android sending a message or opening its chat asks the sender once', as
   assert.equal(wakes(), 2, 'with nothing to send the sender is left alone');
 });
 
+for (const when of ['opening', 'list overtaken', 'wake', 'other chat', 'closed'])
+  test('Android outbox opens after ' + when, async (t) => {
+    const f = fixture(t, { native: true });
+    f.w.nativeRows = [row('running'), { ...row('received', 'c2'), sessionPath: '/synthetic/b' }];
+    const { c } = f.controller();
+    delete c.sends.reconcileReceipts; delete c.sends.flushQueue;
+    const wakes = () => Array.from(f.w.nativeCalls.filter(call => call.op === 'wake'), call => Array.from(call.commandIds));
+    assert.equal(f.lists(), 1, 'reading from Android');
+    if (when === 'wake') void c.sends.reconcileReceipts();
+    else {
+      void c.sends.reconcileReceipts(c.chat.path);
+      void c.sends.flushQueue();
+      c.sends.reconcileOpened(c.chat.path);
+    }
+    if (when === 'closed' || when === 'other chat') c.closeSession();
+    if (when === 'other chat') {
+      c.chat.path = '/synthetic/b';
+      c.sends.reset();
+      c.sends.reconcileOpened(c.chat.path);
+    }
+    if (when === 'list overtaken') {
+      // A push after the socket opened supersedes the list the app asked for at boot.
+      f.push();
+      f.reply(f.w.nativeReplies[0]);
+      await nextTask();
+    }
+    assert.deepEqual(wakes(), []);
+    await f.settle();
+    const expected = when === 'closed' ? [] : when === 'other chat' ? [['c2']] : when === 'wake' ? [['c1', 'c2']] : [['c1']];
+    assert.deepEqual(wakes(), expected, 'one request for the relevant sends, without starting a timer');
+  });
+
 test('an old APK keeps 1 s pending / 5 s idle polling until capability is confirmed', async (t) => {
   const f = fixture(t, { native: true });
   f.w.changeEvents = undefined;
