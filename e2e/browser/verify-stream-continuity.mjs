@@ -155,7 +155,6 @@ try {
   const gaps = (await takePainted(first)).filter(f => f.shown).map(f => f.distance);
   console.log("End of the reply relative to the editor (px):", gaps.join(", "));
   assert.ok(gaps.length && gaps.every(px => Math.abs(px) <= 2), "the reply stays against the editor as the turn ends");
-  await first.$eval(input, el => el.blur());
   await first.waitForFunction(() => !document.querySelector('[data-testid="composer-stop"]'));
   await first.waitForFunction(() => [...document.querySelectorAll('.chat-scroll [data-entry-id]')]
     .some(el => el.textContent.includes("Jade: the file check is complete.")));
