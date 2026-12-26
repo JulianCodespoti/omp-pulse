@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 env:
-  SOURCE: f07f64ada485fdbad01b23ee28a29a7b87fc531d
+  SOURCE: 58d11a10b04d0a2ec75f379f30680a6c82b651b4
 
 jobs:
   web:
@@ -14,6 +14,7 @@ jobs:
     timeout-minutes: 20
     outputs:
       targets: ${{ steps.targets.outputs.targets }}
+      entry: ${{ steps.bundle.outputs.entry }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -70,6 +71,13 @@ jobs:
           npm ci --prefix web --no-audit --no-fund
           export VITE_RELEASE_ID=$(scripts/release/release-id.sh client)
           cd web && npx vite build --base=./ --outDir ../public/app --emptyOutDir --sourcemap false
+      - id: bundle
+        name: Identify the browser bundle, not just the daemon version
+        run: |
+          set -euo pipefail
+          entry=$(grep -Eo 'assets/index-[a-zA-Z0-9_-]+[.]js' public/app/index.html)
+          test -s "public/app/$entry"
+          echo "entry=$entry" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
           name: web-client
@@ -103,6 +111,36 @@ jobs:
         with:
           name: web-client
           path: public/app
+      - name: Give the version files the same line endings as a tagged checkout
+        if: runner.os == 'Windows'
+        run: |
+          set -euo pipefail
+          for f in Cargo.toml Cargo.lock web/package.json web/package-lock.json; do
+            oid=$(git hash-object -w --no-filters "$f")
+            git cat-file --filters --path="$f" "$oid" > "$f"
+            test "$(git hash-object --path="$f" "$f")" = "$oid"
+          done
+          git ls-files --eol Cargo.toml Cargo.lock web/package.json web/package-lock.json
+      - uses: actions/setup-node@v7
+        if: runner.os == 'Windows'
+        with:
+          node-version: 22
+      - name: Check Windows instructions and offline fixtures for both PowerShells and Git Bash
+        if: runner.os == 'Windows'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          git ls-files --eol scripts/release/{package,publish-assets}.sh install.ps1
+          node --test --test-reporter=tap \
+            --test-name-pattern='(powershell|pwsh): latest|Windows installer|desktop quick start offers|desktop security warnings' \
+            scripts/release/{first-reply,release-tooling}.test.mjs extensions/test/windows-installer.test.mjs > install.tap || { grep '^ *not ok' install.tap; exit 1; }
+          # These publisher fixtures supply a fake gh, a temporary HOME and synthetic archives.
+          node --test --test-reporter=tap scripts/release/{homebrew,package}.test.mjs > package.tap || { grep '^ *not ok' package.tap; exit 1; }
+          for log in install.tap package.tap; do
+            grep -E '^ *(ok |# (pass|fail|skipped))' "$log"
+            grep -q '^# skipped 0' "$log"
+            grep -q '^# pass 12' "$log"
+          done
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -275,7 +313,7 @@ jobs:
           if-no-files-found: error
   rehearsal:
     name: ${{ matrix.upgrade && 'Upgrade' || 'Fresh' }} / ${{ matrix.os }} / ${{ matrix.method }}
-    needs: packaging
+    needs: [web, packaging]
     strategy:
       fail-fast: false
       matrix:
@@ -386,6 +424,7 @@ jobs:
         shell: bash
         env:
           VM_KIND: ${{ runner.environment }}
+          EXPECTED_ENTRY: ${{ needs.web.outputs.entry }}
           CHECK_UPDATE: ${{ matrix.upgrade && 'yes' || 'no' }}
           INSTALL_FROM_GUIDE: 'yes'
         run: |
@@ -396,6 +435,7 @@ jobs:
           from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
           from functools import partial
           import os, pathlib, re, subprocess, threading
+          assert re.fullmatch(r'assets/index-[a-zA-Z0-9_-]+[.]js', os.environ['EXPECTED_ENTRY'])
           releases = pathlib.Path('archives')
           files = (releases/'SHA256SUMS').read_text()
           versions = set(re.findall(r'omp-pulse-([0-9.]+)-', files))

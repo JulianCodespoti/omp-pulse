@@ -6,8 +6,8 @@ on:
 permissions:
   contents: read
 env:
-  SOURCE: f07f64ada485fdbad01b23ee28a29a7b87fc531d
-  README_BLOB: 5da73e3d6cc386bfacfea41ee520197be077ef09
+  SOURCE: 58d11a10b04d0a2ec75f379f30680a6c82b651b4
+  README_BLOB: b99734802b74b4ba31bf43b3322dc892169d487a
 jobs:
   public:
     name: Public / ${{ matrix.os }} / ${{ matrix.method }} / local

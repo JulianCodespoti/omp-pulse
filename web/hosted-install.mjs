@@ -257,7 +257,18 @@ try {
   await page.waitForSelector(input,{visible:true});
   await atRest(page);
   console.log('Paired. Message field:',await page.$eval(input,t => t.placeholder));
+  // A new daemon can still be answering an old cached app. Let the original
+  // worker take control, then use Pulse's own Update button if it pins the page.
+  const entry = env.EXPECTED_ENTRY;
+  const loaded = () => page.evaluate(name => [...document.scripts].some(script =>
+    script.src === new URL(name, location.href).href), entry);
   if (update) {
+    if (entry) {
+      stage = 'original app cache';
+      await page.waitForFunction(() => navigator.serviceWorker.controller?.state === 'activated', {timeout:90000});
+      if (await loaded()) throw new Error('expected the old client first');
+      console.log('PASS original browser controlled by the public release');
+    }
     await page.goto('about:blank');
     await replaceForeground();
     stage = 'pairing after replacement';
@@ -265,6 +276,20 @@ try {
     await page.waitForSelector(input,{visible:true});
     await atRest(page);
     console.log('PASS still paired after reload without a code');
+  }
+  if (entry) {
+    if (update && !(await loaded())) {
+      stage = 'Update on the cached client';
+      const button = await page.waitForFunction(() => [...document.querySelectorAll('button')]
+        .find(b => b.textContent.trim() === 'Update' && b.getBoundingClientRect().height), {timeout:60000});
+      await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded', timeout:60000}), button.asElement().click()]);
+      console.log('PASS accepted Update on the cached client');
+      await page.waitForSelector(input,{visible:true});
+      await atRest(page);
+    }
+    stage = 'matching browser bundle before the first message';
+    if (!(await loaded())) throw new Error('different browser bundle');
+    console.log('PASS paired browser loaded',entry);
   }
   stage = 'choose project';
   const chip = '[data-testid="new-session-project"]';
