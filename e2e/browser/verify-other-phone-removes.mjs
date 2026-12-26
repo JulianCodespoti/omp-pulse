@@ -57,7 +57,7 @@ async function withdraw(page, edit = false) {
 async function exercise(owner, sessionPath) {
   finish = Promise.withResolvers();
   const posts = [];
-  const pages = await Promise.all(browsers.map(async browser => {
+  const phone = async browser => {
     const page = await browser.newPage();
     await page.setViewport({ width: 393, height: 880, isMobile: true, hasTouch: true });
     page.on("request", r => {
@@ -67,7 +67,8 @@ async function exercise(owner, sessionPath) {
     await page.waitForSelector(input);
     await atRest(page);
     return page;
-  }));
+  };
+  const pages = await Promise.all(browsers.map(phone));
   const [a, b] = pages;
   const both = fn => Promise.all(pages.map(fn));
   const held = count => both(p => p.waitForFunction((s, n) => document.querySelectorAll(s).length === n, {}, chip, count));
@@ -100,9 +101,7 @@ async function exercise(owner, sessionPath) {
   await a.close();
   await withdraw(b, true);
   await b.waitForFunction((s, text) => document.querySelector(s)?.value === text, {}, input, twin);
-  pages[0] = await browsers[0].newPage();
-  await pages[0].setViewport({ width: 393, height: 880, isMobile: true, hasTouch: true });
-  await pages[0].goto(`${base}/app/#s=${encodeURIComponent(sessionPath)}`, { waitUntil: "domcontentloaded" });
+  pages[0] = await phone(browsers[0]);
   await record("reopened", 1);
   assert.equal(await pages[0].$eval(input, el => el.value), "");
   finish.resolve();

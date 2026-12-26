@@ -954,3 +954,28 @@ test("an older copy of the same words past a hole cannot retire a later send", (
   controller.pages.takeTail({ entries: [{ ...entry(48), timestamp: at + 16_000 }, { ...entry(49), timestamp: at + 17_000 }], nextBefore: 480, endOffset: 500 }, true);
   assert.deepEqual(store.getState().messages.map((message) => message.id), ["u48", "u49", "local:a"]);
 });
+
+for (const live of [true, false])
+  test(`a withdrawal on the other phone takes just that local echo out of a ${live ? 'live queue' : 'queue read on return'}`, async () => {
+    const { store, controller } = fixture();
+    controller.events.noteLocalActivity = () => {};
+    for (const id of ['mine', 'another']) store.getState().apply({ type: 'sent', message: sent(id, 'Again'), waits: true });
+    const snapshot = { steering: [], followUp: [], withdrawnCommandIds: ['another'] };
+    store.getState().setQueuedMessages({ steering: [], followUp: [], liveSteered: 0 });
+    if (live) controller.frames.handleFrame({ type: 'event', event: { type: 'queue_update', ...snapshot } }, 1, path);
+    else {
+      controller.owner.peekSessionState = async () => ({ queuedMessages: snapshot });
+      await controller.owner.seedQueuedMessages(1, path);
+    }
+    assert.deepEqual(store.getState().transcript.waiting.map(m => m.id), ['local:mine']);
+  });
+
+test('Edit on the other phone’s identical message does not take back mine', async () => {
+  const { store, controller } = fixture();
+  store.getState().apply({ type: 'sent', message: sent('mine', 'Again'), waits: true });
+  store.getState().setQueuedMessages({ steering: [], followUp: ['Again', 'Again'], followUpIds: ['first', 'second'], liveSteered: 0 });
+  controller.sends.getSavedPrompts = () => [];
+  controller.execRpc = async () => ({ data: { removed: true, commandId: 'theirs', text: 'Again' } });
+  await controller.removeQueuedMessage('followUp', 'Again', 'first');
+  assert.deepEqual(store.getState().transcript.waiting.map(m => m.id), ['local:mine']);
+});
