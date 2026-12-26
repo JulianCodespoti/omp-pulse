@@ -1,0 +1,56 @@
+name: Can a user replace the Windows release after following the guide?
+on:
+  push:
+    branches: [test/readme-first-reply]
+    paths: [.github/workflows/windows-update.yml]
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 6d82fa67b2f2a4b6960cfa2e12aea95be6ddec3a
+          persist-credentials: false
+      - name: Follow the public Windows instructions on a disposable VM
+        shell: powershell
+        env:
+          VM_KIND: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          if ($env:VM_KIND -ne 'github-hosted') { throw 'requires a disposable VM' }
+          if ((Get-Command omp-pulse,omp -ErrorAction SilentlyContinue) -or (Get-ScheduledTask -TaskName OmpPulse -ErrorAction SilentlyContinue)) { throw 'not clean' }
+          $readme = Get-Content README.md
+          foreach ($installer in @('^irm https://omp.sh/install.ps1 ', '^ +irm .*/main/install.ps1 ')) {
+            $line = @($readme | Select-String -Pattern $installer)
+            if ($line.Count -ne 1) { throw 'missing README command' }
+            $line[0].Line | Invoke-Expression
+            $readme[$line[0].LineNumber] | Invoke-Expression
+          }
+          omp --version
+          $from = omp-pulse --version
+          if ($from -ne 'omp-pulse 0.4.1') { throw 'wrong initial version' }
+          omp-pulse setup *>$null
+          if ($LASTEXITCODE) { throw 'setup' }
+          omp-pulse service install *>$null
+          if ($LASTEXITCODE) { throw 'service install' }
+          $old = Get-Process -Name omp-pulse -ErrorAction Stop
+          if (@($old).Count -ne 1) { throw 'expected one service' }
+          $app = 'http://127.0.0.1:7681/app/'
+          (Invoke-WebRequest $app -UseBasicParsing).StatusCode
+          Write-Output "PASS $from as a scheduled task"
+          $section = ((Get-Content docs/user/windows.md -Raw) -split '### Updating')[1] -split '## 6\.'
+          $block = ($section[0] -split '```')[1] -split '\r?\n'
+          foreach ($cmd in $block[1..($block.Length-1)]) {
+            if (-not $cmd.Trim()) { continue }
+            if ($cmd -match 'install\.ps1') { Write-Output "Service process still running before install: $(-not $old.HasExited)" }
+            Write-Output "Guide: $cmd"
+            $cmd | Invoke-Expression
+            if ($LASTEXITCODE) { throw "Guide command failed: $cmd" }
+          }
+          if (-not $old.HasExited) { throw 'old program still running' }
+          if ((Invoke-WebRequest $app -UseBasicParsing).StatusCode -ne 200) { throw 'no app' }
+          Write-Output 'PASS replaced and restarted'
