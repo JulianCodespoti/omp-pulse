@@ -89,6 +89,8 @@ export type TranscriptChange =
   | { type: "reply-end"; reply: UiMessage }
   /** The turn is over, with or without word of how its last reply ended. */
   | { type: "idle" }
+  /** The child that supplied the pending replies is no longer the writer. */
+  | { type: "child-ended" }
   | { type: "call"; part: ToolPart }
   | { type: "results"; results: readonly UiToolResult[] }
   /** `waits`: a turn was already running, so the reply after this one is not its answer. */
@@ -112,7 +114,7 @@ export interface TranscriptRecord {
   readonly heard: number;
   readonly adrift: boolean;
   readonly behind: boolean;
-  readonly unsaved: readonly UiMessage[];
+  readonly unsaved: readonly (UiMessage & { readonly childEnded?: boolean })[];
   readonly waiting: readonly UiMessage[];
   readonly live: UiMessage | null;
   /** The running turn answers something already: what waits here is not what the next reply is about. */
@@ -193,6 +195,10 @@ function reduce(held: TranscriptRecord, change: TranscriptChange): TranscriptRec
       const next = finishLive(held);
       return next.asked ? { ...next, asked: false } : next;
     }
+    case "child-ended":
+      return held.unsaved.length === 0 ? held : {
+        ...held, unsaved: held.unsaved.map((row) => row.role === "assistant" ? { ...row, childEnded: true } : row),
+      };
     // A tool at work is work on something already asked, though the turn's own start was never heard.
     case "call": return takeCall(held.asked ? held : { ...held, asked: true }, change.part);
     case "results": return settleCalls(held, change.results);
@@ -697,6 +703,17 @@ function present(before: TranscriptRecord, held: TranscriptRecord): TranscriptRe
     if (gap >= 0) below = Math.max(below, 1);
     saved = unchanged(before.saved, rows);
   } else if (held.unsaved === before.unsaved && held.waiting === before.waiting && held.behind === before.behind) return held;
+  // A job can report while a reply is streaming, so its note alone cannot
+  // settle that reply. Once the child is gone, a later note in the file and
+  // no saved copy leave nothing to show below it. Either can arrive first.
+  if (held.unsaved.some((row) => row.childEnded)) {
+    const note = saved.findLast((row) => row.customType && row.createdAt)?.createdAt;
+    if (note) {
+      const unsaved = held.unsaved.filter((row) => !row.childEnded || row.startedAt === undefined
+        || row.startedAt + (row.duration ?? 0) >= note.getTime());
+      if (unsaved.length !== held.unsaved.length) held = { ...held, unsaved };
+    }
+  }
   // Newer rows cannot stand right under a window that stops short of them. What omp has not taken is not among them.
   const own = below > 0 || held.behind ? held.waiting : [...held.unsaved, ...held.waiting];
   return { ...held, leaf, abandoned, left, saved, below, gap, messages: unchanged(before.messages, own.length > 0 ? [...saved, ...own] : saved) };
