@@ -267,3 +267,39 @@ for (const shell of ["sh", "pwsh", "powershell"]) {
     await assert.rejects(run(pin), (error) => /SHA256 mismatch/.test(error.stderr));
   });
 }
+
+// A pipe reports sh's status, not curl's. On HTTP 503 an empty sh exits 0,
+// and on a cut connection sh can already have run part of the download.
+for (const [guide, url] of [
+  ["README.md", "omp.sh/install"],
+  ["README.md", "/main/install.sh"],
+  ["docs/user/getting-started.md", "/main/install.sh"],
+]) {
+  test(`${guide}: failed downloads of ${url} do not run a partial script or report success`, async (t) => {
+    if (process.platform === "win32") return t.skip("POSIX sh");
+    const text = readFileSync(new URL(`../../${guide}`, import.meta.url), "utf8");
+    const block = [...text.matchAll(/```sh\n([\s\S]*?)```/g)].find(([, body]) => body.includes(url))[1];
+    const home = mkdtempSync(join(tmpdir(), "pulse-http-"));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    let requests = 0;
+    const server = createServer((req, res) => {
+      if (req.url === "/missing") return res.writeHead(404).end();
+      if (req.url === "/cut") return res.writeHead(200, { "content-length": 200, connection: "close" }).end("echo PARTIAL\n");
+      if (req.url === "/refuse") return res.end("exit 9\n");
+      if (++requests === 1) return res.writeHead(503, { "retry-after": 0 }).end();
+      res.end("echo 'complete $script'\n");
+    });
+    const origin = `http://127.0.0.1:${await listen(server)}`;
+    t.after(() => close(server));
+    const run = (path) => {
+      const local = block.replace(/https:\/\/[\w./-]+/, origin + path);
+      assert.ok(!local.includes("https://") && local.includes(origin), "loopback only");
+      return execFileAsync("sh", ["-c", local], { cwd: home, env: { HOME: home, PATH: "/usr/bin:/bin" } });
+    };
+    await assert.rejects(run("/missing"), (e) => e.code === 22, "HTTP error reported success");
+    await assert.rejects(run("/cut"), (e) => e.code === 18 && !e.stdout, "ran an incomplete script");
+    await assert.rejects(run("/refuse"), (e) => e.code === 9, "PATH hid an installer error");
+    assert.equal((await run("/retry")).stdout, "complete $script\n");
+    assert.equal(requests, 2);
+  });
+}
