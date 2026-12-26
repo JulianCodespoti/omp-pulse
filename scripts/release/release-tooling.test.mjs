@@ -179,7 +179,7 @@ test("a fork's README, Cargo.toml and website name the same site after set-repo.
 });
 
 for (const guide of ["README.md", "docs/user/getting-started.md"]) {
-  const text = readFileSync(new URL(`../../${guide}`, import.meta.url), "utf8");
+  const text = readFileSync(new URL(`../../${guide}`, import.meta.url), "utf8").replaceAll("\r\n", "\n");
   test(`${guide}: PowerShell adds the per-user install directory before setup`, () => {
     const afterInstall = text.split("/main/install.ps1 | iex")[1].split("```")[0];
     assert.match(afterInstall, /\$env:Path\s*=\s*"\$env:LOCALAPPDATA\\Programs\\omp-pulse;\$env:Path"/i);
@@ -311,7 +311,7 @@ for (const [guide, url] of [
   ["README.md", "/main/install.sh"],
   ["docs/user/getting-started.md", "/main/install.sh"],
 ]) {
-  const text = readFileSync(new URL(`../../${guide}`, import.meta.url), "utf8");
+  const text = readFileSync(new URL(`../../${guide}`, import.meta.url), "utf8").replaceAll("\r\n", "\n");
   const block = [...text.matchAll(/```sh\n([\s\S]*?)```/g)].find(([, body]) => body.includes(url))[1];
   // A terminal can be running fish, where a leading (...) is a command
   // substitution. The landing page copies the Pulse block on a single line.

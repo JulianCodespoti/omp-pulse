@@ -2,6 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
+// Windows checks out CRLF, including between the installer and its PATH line.
+function guideText(file) {
+  return readFileSync(new URL(`../../${file}`, import.meta.url), "utf8").replaceAll("\r\n", "\n");
+}
+
 // The scripts on main download the *published* binary. Through 0.4.1 setup
 // prints a link with no listener behind it. A URL on 127.0.0.1 can never be
 // scanned from the phone, even after that listener starts.
@@ -9,7 +14,7 @@ for (const [file, start, end] of [
   ["README.md", "### On your computer", "### On your phone"],
   ["docs/user/getting-started.md", "## 3. Set it up", "## 5. Start a conversation"],
 ]) {
-  const text = readFileSync(new URL(`../../${file}`, import.meta.url), "utf8").split(start)[1].split(end)[0];
+  const text = guideText(file).split(start)[1].split(end)[0];
   const commands = [...text.matchAll(/```(?:sh|powershell)\n([\s\S]*?)```/g)]
     .flatMap(([, block]) => block.trim().split("\n").map((line) => line.trim()));
   test(`${file}: a local browser can connect when setup only writes configuration`, () => {
@@ -29,12 +34,12 @@ for (const [file, start, end] of [
 
 // The README's PowerShell pipeline saves no install.ps1. With 0.4.1 it
 // leaves a foreground daemon, not a scheduled task that uninstall can stop.
-const windows = readFileSync(new URL("../../docs/user/windows.md", import.meta.url), "utf8");
+const windows = guideText("docs/user/windows.md");
 const update = windows.split("### Updating")[1].split("## 6.")[0];
 
 test("a Windows update works outside a checkout after installing from the README", () => {
   assert.doesNotMatch(update, /-File\s+install\.ps1/i, "the README does not save install.ps1");
-  const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
+  const readme = guideText("README.md");
   const block = readme.match(/irm https:\/\/[^\n]+\/main\/install\.ps1 \| iex\n\s+\$env:Path = .+/)[0];
   assert.ok(windows.split("## 2. First run")[0].includes(block.replace(/\n +/, "\n")));
   assert.match(update, /\(#1-install\)/);
@@ -43,6 +48,6 @@ test("a Windows update works outside a checkout after installing from the README
 test("a Windows update stops the foreground daemon before replacing its executable", () => {
   assert.match(update, /serve`[\s\S]*Ctrl\+C[\s\S]*\(#1-install\)/i, "service uninstall cannot stop omp-pulse serve");
   assert.match(update, /service uninstall[\s\S]*\(#1-install\)[\s\S]*service install/);
-  const guide = readFileSync(new URL("../../docs/user/getting-started.md", import.meta.url), "utf8");
+  const guide = guideText("docs/user/getting-started.md");
   assert.match(guide, /windows\.md#updating\)[\s\S]*?run the installer again/i, "Windows must stop Pulse before installing");
 });
