@@ -69,11 +69,11 @@ function run(...args) {
   }
   return result.stdout;
 }
-function installPulse() {
+function installPulse(updating=false) {
   const method = env.INSTALL_METHOD;
   let result;
   if (process.platform === 'win32') {
-    result = spawnSync(method,['-NoProfile','-NonInteractive','-File','web/hosted-install.ps1','omp-pulse'],{encoding:'utf8',timeout:600000});
+    result = spawnSync(method,['-NoProfile','-NonInteractive','-File','web/hosted-install.ps1',updating ? 'update' : 'omp-pulse'],{encoding:'utf8',timeout:600000});
   } else {
     const lines = readme.split('\n');
     const brew = method === 'brew';
@@ -83,7 +83,7 @@ function installPulse() {
     const script = commands+'\nomp-pulse --version\necho "INSTALLED_DIR:$(dirname "$(command -v omp-pulse)")"';
     const apple = process.platform === 'darwin';
     const args = [...(apple ? ['-f'] : []),'-e','-o','pipefail','-c',script];
-    result = spawnSync(apple ? 'zsh' : 'bash',args,{encoding:'utf8',timeout:360000});
+    result = spawnSync(apple ? 'zsh' : 'bash',args,{encoding:'utf8',timeout:360000,cwd:updating?cwd:undefined});
   }
   const dir = result.stdout?.match(/^INSTALLED_DIR:(.+)$/m)?.[1].trim();
   if (result.status!==0 || !dir) {
@@ -95,7 +95,7 @@ function installPulse() {
     throw new Error(`public installer ${method} failed, exit ${result.status} ${reason.join(' ')}`);
   }
   env.PATH = dir + (process.platform==='win32'?';':':') + env.PATH;
-  console.log('PASS README install in original shell:', method);
+  console.log(updating ? 'PASS guide update outside checkout:' : 'PASS README install in original shell:', method);
   return dir;
 }
 // The release rehearsal needs a real terminal for both stdin and stdout.
@@ -131,7 +131,41 @@ function interactiveSetup(dir) {
     });
   });
 }
+const update = env.CHECK_UPDATE === 'yes';
 let daemon, browser, page;
+function terminalServer(dir) {
+  const pty = createRequire(import.meta.url)(join(env.RUNNER_TEMP,'tty','node_modules','node-pty'));
+  const exe = join(dir,process.platform === 'win32' ? 'omp-pulse.exe' : 'omp-pulse');
+  const child = pty.spawn(exe,['serve'],{cwd,cols:180,rows:60});
+  child.onData(()=>{});
+  let ended = false;
+  child.onExit(()=>{ended=true;});
+  return {kill:()=>{if (!ended) child.kill();}, async interrupt() {
+    child.write('\x03');
+    await until('Ctrl+C to stop the running copy', async()=>ended && !(await serving()), {timeout:25000,every:125});
+  }};
+}
+async function replaceForeground() {
+  const guide = readFileSync(process.platform === 'win32' ? 'docs/user/windows.md' : 'docs/user/getting-started.md','utf8');
+  if (!guide.includes('Ctrl+C') || !/omp-pulse(?:\.exe)? serve/.test(guide)) throw new Error('no instructions to stop foreground Pulse');
+  const from = run('--version').trim();
+  if (from !== 'omp-pulse 0.4.1') throw new Error('expected the public foreground release');
+  stage = 'Ctrl+C';
+  await daemon.interrupt();
+  console.log('PASS Ctrl+C stopped the old process and released the listener');
+  if (env.UPDATE_URL) env.OMP_PULSE_BASE_URL = env.UPDATE_URL;
+  stage = 'reinstall';
+  const dir = installPulse(true);
+  const version = run('--version').trim();
+  if (version !== (env.UPDATE_VERSION ? `omp-pulse ${env.UPDATE_VERSION}` : from)) throw new Error('wrong replacement version');
+  stage = 'restart';
+  daemon = terminalServer(dir);
+  await until('replacement listener',serving,{every:100});
+  const response = await fetch(address+'/app/release-id');
+  const id = (await response.text()).trim();
+  if (!response.ok || !/^[a-f0-9-]{20,50}$|^r2-[a-f0-9-]{20,50}$/.test(id)) throw new Error('replacement has no client');
+  console.log('PASS replacement running:',version,id);
+}
 let stage = 'provider';
 async function startHost() {
   mkdirSync(cwd);
@@ -174,7 +208,7 @@ async function startHost() {
     if (built || !/^ +omp-pulse serve$/m.test(readme)) throw new Error('no listener after README setup');
     stage = 'serve';
     console.log('Continuing with README foreground serve');
-    daemon = spawn('omp-pulse', ['serve'], {cwd, stdio: 'ignore'});
+    daemon = update ? terminalServer(dir) : spawn('omp-pulse', ['serve'], {cwd, stdio: 'ignore'});
     await until('serve', serving, {every: 100});
   }
   if (built && dir) {
@@ -220,6 +254,15 @@ try {
   await page.waitForSelector(input,{visible:true});
   await atRest(page);
   console.log('Paired. Message field:',await page.$eval(input,t => t.placeholder));
+  if (update) {
+    await page.goto('about:blank');
+    await replaceForeground();
+    stage = 'pairing after replacement';
+    await page.goto(address+'/app/', {waitUntil:'domcontentloaded'});
+    await page.waitForSelector(input,{visible:true});
+    await atRest(page);
+    console.log('PASS still paired after reload without a code');
+  }
   stage = 'choose project';
   const chip = '[data-testid="new-session-project"]';
   await page.click(chip);

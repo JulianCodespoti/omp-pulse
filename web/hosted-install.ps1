@@ -1,4 +1,4 @@
-param([ValidateSet('omp','omp-pulse')][string]$Program)
+param([ValidateSet('omp','omp-pulse','update')][string]$Program)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 # Only error categories from the disposable install, never response bodies.
@@ -15,14 +15,21 @@ trap {
   exit 1
 }
 $PSVersionTable.PSVersion.ToString()
-if (Get-Command omp-pulse -ErrorAction SilentlyContinue) { throw 'Pulse already installed' }
-if ($Program -eq 'omp') {
+if ($Program -ne 'update' -and (Get-Command omp-pulse -ErrorAction SilentlyContinue)) { throw 'Pulse already installed' }
+$guideLines = Get-Content README.md
+if ($Program -eq 'update') {
+  $Program = 'omp-pulse'
+  $step = 'reinstall'
+  $guideLines = Get-Content docs/user/windows.md
+  $pattern = '^irm .*/main/install.ps1 '
+  Set-Location $env:RUNNER_TEMP
+  if (Test-Path 'install.ps1') { throw 'not an empty install folder' }
+} elseif ($Program -eq 'omp') {
   if ((Get-Command omp -ErrorAction SilentlyContinue) -or (Test-Path "$HOME\.omp")) { throw 'not clean' }
   $pattern = '^irm https://omp.sh/install.ps1 '
 } else {
   $pattern = '^ +irm .*/main/install.ps1 '
 }
-$guideLines = Get-Content README.md
 $foundLine = @($guideLines | Select-String -Pattern $pattern)
 if ($foundLine.Count -ne 1) { throw 'missing README command' }
 $nextCommand = $guideLines[$foundLine[0].LineNumber]

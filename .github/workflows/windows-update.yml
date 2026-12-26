@@ -1,4 +1,4 @@
-name: Can a user replace the Windows release after following the guide?
+name: Keep the original pairing after replacing a foreground install
 on:
   push:
     branches: [test/readme-first-reply]
@@ -6,75 +6,66 @@ on:
 permissions:
   contents: read
 jobs:
-  upgrade:
-    runs-on: windows-latest
-    timeout-minutes: 10
+  update:
+    name: Replace / ${{ matrix.os }} / ${{ matrix.method }} / local
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 42
+    env:
+      INSTALL_METHOD: ${{ matrix.method }}
+      GUIDE: 53be2266beb6112273026d1db052f7b8a52e8366
+      MODEL: local
     strategy:
       fail-fast: false
       matrix:
-        path: [README, foregroundFromCheckout, scheduler]
+        include:
+          - { os: ubuntu-24.04, method: sh }
+          - { os: macos-15, method: sh }
+          - { os: windows-latest, method: powershell }
+          - { os: windows-latest, method: pwsh }
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 6d82fa67b2f2a4b6960cfa2e12aea95be6ddec3a
           persist-credentials: false
-      - name: Follow the public Windows instructions on a disposable VM
-        shell: powershell
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Get the merged README, leave its URLs unchanged
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GUIDE/README.md" -o README.md
+          echo 'e14e42b7471f1eb0b9bd0b83b3afb5118dcbd6feac794ec9972ebd00c9e91d45  README.md' > "$RUNNER_TEMP/guide.sum"
+          if command -v sha256sum >/dev/null; then sha256sum -c "$RUNNER_TEMP/guide.sum"; else shasum -a 256 -c "$RUNNER_TEMP/guide.sum"; fi
+      - name: Open a terminal for Ctrl+C
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://registry.npmjs.org/node-pty/-/node-pty-1.1.0.tgz -o tty.tgz
+          node -e "if (require('node:crypto').createHash('sha256').update(require('node:fs').readFileSync('tty.tgz')).digest('hex') !== 'c7517f19083ddcb05f276904680eb2b11a6b5ecab778b8e4e5685a6d645b3f60') process.exit(1)"
+          mkdir tty
+          (cd tty && npm install --no-audit --no-fund --no-save ../tty.tgz)
+          if [[ $RUNNER_OS == macOS ]]; then chmod +x tty/node_modules/node-pty/prebuilds/darwin-*/spawn-helper; fi
+      - name: Clean machine, upstream omp
+        if: runner.os != 'Windows'
+        shell: bash
         env:
-          HOW: ${{ matrix.path }}
           VM_KIND: ${{ runner.environment }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $ProgressPreference = 'SilentlyContinue'
-          if ($env:VM_KIND -ne 'github-hosted') { throw 'requires a disposable VM' }
-          if ((Get-Command omp-pulse,omp -ErrorAction SilentlyContinue) -or (Get-ScheduledTask -TaskName OmpPulse -ErrorAction SilentlyContinue)) { throw 'not clean' }
-          $readme = Get-Content README.md
-          foreach ($installer in @('^irm https://omp.sh/install.ps1 ', '^ +irm .*/main/install.ps1 ')) {
-            $line = @($readme | Select-String -Pattern $installer)
-            if ($line.Count -ne 1) { throw 'missing README command' }
-            $nextCommand = $readme[$line[0].LineNumber]
-            $line[0].Line | Invoke-Expression
-            $nextCommand | Invoke-Expression
-          }
-          omp --version
-          $from = omp-pulse --version
-          if ($from -ne 'omp-pulse 0.4.1') { throw 'wrong initial version' }
-          omp-pulse setup *>$null
-          if ($LASTEXITCODE) { throw 'setup' }
-          $section = ((Get-Content docs/user/windows.md -Raw) -split '### Updating')[1] -split '## 6\.'
-          $block = ($section[0] -split '```')[1] -split '\r?\n'
-          $app = 'http://127.0.0.1:7681/app/'
-          if ($env:HOW -eq 'scheduler') {
-            cmd /c 'omp-pulse.exe service install >NUL 2>&1'
-            $registered = $LASTEXITCODE
-            $task = Get-ScheduledTask -TaskName OmpPulse
-            $info = Get-ScheduledTaskInfo -TaskName OmpPulse
-            $action = $task.Actions[0]
-            Write-Output "Task $($task.State) result=$($info.LastTaskResult) matchesProgram=$($action.Execute.Trim('"') -eq (Get-Command omp-pulse.exe).Source) startsWithServe=$($action.Arguments -match '^serve ')"
-            if ($registered) { throw 'public service install' }
-            $old = Get-Process -Name omp-pulse -ErrorAction Stop
-          } else {
-            if ($env:HOW -eq 'README') { Set-Location $env:RUNNER_TEMP }
-            $old = Start-Process omp-pulse.exe serve -PassThru -NoNewWindow -RedirectStandardOutput "$env:RUNNER_TEMP\out.log" -RedirectStandardError "$env:RUNNER_TEMP\err.log"
-            $end = [DateTime]::UtcNow.AddSeconds(25)
-            do {
-              try { $up = (Invoke-WebRequest $app -UseBasicParsing -TimeoutSec 1).StatusCode -eq 200 } catch { $up = $false }
-            } until ($up -or $old.HasExited -or [DateTime]::UtcNow -gt $end)
-          }
-          if (@($old).Count -ne 1) { throw 'expected one program' }
-          (Invoke-WebRequest $app -UseBasicParsing).StatusCode
-          Write-Output "PASS $from before upgrade using $env:HOW"
-          if ($env:HOW -eq 'README') {
-            Stop-Process -Id $old.Id
-            if (-not $old.WaitForExit(10000)) { throw 'foreground daemon still running' }
-          }
-          foreach ($cmd in $block[1..($block.Length-1)]) {
-            if (-not $cmd.Trim()) { continue }
-            if ($cmd -match 'install\.ps1') { Write-Output "Service process still running before install: $(-not $old.HasExited)" }
-            Write-Output "Guide: $cmd"
-            $cmd | Invoke-Expression
-            if ($LASTEXITCODE) { throw "Guide command failed: $cmd" }
-          }
-          if (-not $old.HasExited) { throw 'old program still running' }
-          if ((Invoke-WebRequest $app -UseBasicParsing).StatusCode -ne 200) { throw 'no app' }
-          Write-Output 'PASS replaced and restarted'
+          if [[ $RUNNER_OS == macOS ]]; then zsh -f web/hosted-install.sh; else bash web/hosted-install.sh; fi
+      - name: Clean machine, upstream omp in PowerShell
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: ${{ matrix.method }} -NoProfile -NonInteractive -File web/hosted-install.ps1 omp
+      - name: Browser driver and the README local model
+        shell: bash
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund --prefix web
+          bash web/model-download.sh
+      - name: Pair, Ctrl+C, reinstall, reconnect with no code and get a reply
+        env:
+          VM_KIND: ${{ runner.environment }}
+          INSTALL_FROM_GUIDE: 'yes'
+          CHECK_UPDATE: 'yes'
+        shell: bash
+        run: node web/hosted-install.mjs
