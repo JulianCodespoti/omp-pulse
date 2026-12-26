@@ -18,7 +18,9 @@ function painted(page, selector = '[data-testid="usage-summary"], [data-testid="
         target.textContent, { top: boundingClientRect.top, visible: intersectionRect.height },
       ])));
     });
-    for (const el of document.querySelectorAll(selector)) observer.observe(el);
+    const rows = document.querySelectorAll(selector);
+    if (!rows.length) resolve({});
+    for (const el of rows) observer.observe(el);
   }), selector);
 }
 
@@ -86,9 +88,10 @@ await run(async () => {
       await page.waitForSelector(`[data-testid="usage-${part}-error"]`);
       tops.push(await heading());
     }
-    const retry = '[data-testid="usage-limits-error"] button';
+    const retry = '[data-testid="usage-limits-error"] [data-slot="notice"] button';
     const visible = await painted(page, `${retry}, [data-testid="usage-details-error"]`);
-    check("both failures fit, with Retry in reach", Object.keys(visible).length === 2 && Object.values(visible).every((box) => box.visible > 0));
+    check("both failures fit, with Retry in reach", Object.keys(visible).length === 2 && visible.Retry?.visible > 0 && Object.values(visible).every((box) => box.visible > 0),
+      `visible heights ${Object.values(visible).map((box) => Math.round(box.visible)).join(", ")} px`);
     await page.tap(retry);
     const again = await until("another plan request", () => requests.shift());
     await page.waitForSelector('[data-testid="usage-limits-loading"]');
