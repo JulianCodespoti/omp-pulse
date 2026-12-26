@@ -18,14 +18,17 @@ const code = await bundleDomFixture(`
   }};
 `);
 
-async function fixture(t,state,extra={},reason) {
-  const dom=createDomFixture(code),w=dom.window,{act,calls}=w.fixture;
+// Building the window on a busy runner can take longer than the remaining
+// grace period. Date the send on the same clock that wakes the component.
+async function fixture(t,state,{age=0,...extra}={},reason) {
+  const dom=createDomFixture(code,{standstill:true}),w=dom.window,{act,calls}=w.fixture;
+  const now=w.Date.now();
   const entry={id:'fixture-command',commandId:'fixture-command',sessionPath:'/synthetic/session',text:'Review',
-    state,imageCount:0,imageBytes:0,droppedImages:false,createdAt:Date.now(),updatedAt:Date.now(),...extra};
+    state,imageCount:0,imageBytes:0,droppedImages:false,createdAt:now-age,updatedAt:now,...extra};
   let mounted;await act(async()=>{mounted=w.fixture.mount(entry,reason);});
   t.after(async()=>{try{await act(async()=>mounted.unmount());assert.deepEqual(dom.blocked,[]);}finally{dom.close();}});
   const button=label=>w.document.querySelector(`button[aria-label="${label}"]`);
-  return {w,calls,button,text:()=>w.document.body.textContent,
+  return {w,calls,button,pass:ms=>act(()=>dom.clock.pass(ms)),text:()=>w.document.body.textContent,
     status:()=>w.document.querySelector('[data-testid="send-status"]'),
     labels:()=>Array.from(w.document.querySelectorAll('button'),b=>b.getAttribute('aria-label')),
     render:change=>act(async()=>mounted.render({...entry,...change})),
@@ -94,7 +97,7 @@ test('a prompt the agent received never reads as Failed, whatever ended its turn
 
 test('terminal failure retires prior delivery actions without dispatch',async t=>{
   for(const state of ['saved','uncertain']){
-    const f=await fixture(t,state,{createdAt:Date.now()-7000});
+    const f=await fixture(t,state,{age:7000});
     const oldButton=f.w.document.querySelector('button:not([aria-label="Remove"])');assert.ok(oldButton,state);
     await f.render({state:'failed',error:'Synthetic terminal failure'});
     assert.equal(f.w.document.querySelector('button:not([aria-label="Discard"]):not([aria-label="Edit"])') === null, true);
@@ -115,30 +118,35 @@ test('fresh saved messages say Sending and only offer Remove',async t=>{
 });
 
 test('slow saved messages offer Try again with the same command callback',async t=>{
-  const f=await fixture(t,'saved',{createdAt:Date.now()-7000});
+  const f=await fixture(t,'saved',{age:7000});
   assert.equal(f.status().getAttribute('data-slow'),'true');assert.ok(f.text().startsWith('Not sent'));
   assert.deepEqual(f.labels(),['Try again','Remove']);await f.click('Try again');
   assert.equal(f.calls.retry[0],'fixture-command');
 });
 
 test('a saved message turns slow on its own once the grace period passes',async t=>{
-  const f=await fixture(t,'saved',{createdAt:Date.now()-5_999});
+  const f=await fixture(t,'saved');
+  await f.pass(5_999);
   assert.equal(f.text(),'Sending…');
   assert.deepEqual(f.labels(),['Remove']);
-  await f.w.fixture.act(()=>new Promise(r=>setTimeout(r,250)));
+  await f.pass(1);
   assert.equal(f.status().getAttribute('data-slow'),'true');
   assert.deepEqual(f.labels(),['Try again','Remove']);assert.equal(f.calls.retry.length,0);
 });
 
 test('a send in flight still says Sending at 5999 ms and never offers Try again',async t=>{
-  const f=await fixture(t,'dispatching',{createdAt:Date.now()-5_999});
+  const f=await fixture(t,'dispatching');
+  await f.pass(5_999);
   assert.equal(f.text(),'Sending…');
+  assert.deepEqual(f.labels(),[]);
+  await f.pass(1);
+  assert.equal(f.text(),'Trying again…');
   assert.deepEqual(f.labels(),[]);
 });
 
 // Each automatic re-dispatch bumps updatedAt; the age must not restart with it.
 test('an old message never goes back to Sending…, however recently it was re-dispatched',async t=>{
-  const old={createdAt:Date.now()-7000,updatedAt:Date.now()};
+  const old={age:7000};
   const saved=await fixture(t,'saved',old);
   assert.equal(saved.status().getAttribute('data-slow'),'true');assert.ok(saved.text().startsWith('Not sent'));
   const dispatching=await fixture(t,'dispatching',old);
@@ -150,9 +158,9 @@ test('an old message never goes back to Sending…, however recently it was re-d
 test('with the link down an unsent message says it is waiting for the connection',async t=>{
   for(const [state,extra,labels] of [
     ['saved',{},['Remove']],
-    ['saved',{createdAt:Date.now()-7000},['Try again','Remove']],
+    ['saved',{age:7000},['Try again','Remove']],
     ['dispatching',{},[]],
-    ['dispatching',{createdAt:Date.now()-7000},[]],
+    ['dispatching',{age:7000},[]],
   ]){
     const f=await fixture(t,state,extra);
     await f.w.fixture.act(async()=>f.w.fixture.linkDown());
