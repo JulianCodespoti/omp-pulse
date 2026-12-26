@@ -671,21 +671,25 @@ function ModelSheet({
     <div className="space-y-1.5">
       {levels.length > 0 ? (
         <>
+          {/* Keep the rail at the bottom. A note below it used to move
+              every tap target by half its height when Auto answered. */}
+          {selected?.thinking?.requiresEffort ? (
+            <p className="text-note text-tertiary">This model always thinks. Off is its least.</p>
+          ) : null}
           <EffortGaugeSlider
             testId="model-thinking"
             optionTestId="model-thinking-option"
             choices={levels}
             value={thinkingLevel && levels.includes(thinkingLevel) ? thinkingLevel : ""}
             disabled={disabled}
-            headerTrailing={trailingFooter}
+            headerTrailing={thinkingLevel === "auto" && effectiveThinkingLevel ? (
+              <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-2">
+                <span data-testid="model-auto-effort" className="text-note text-tertiary">Now {thinkingButtonLabel(effectiveThinkingLevel).toLowerCase()}</span>
+                {trailingFooter}
+              </div>
+            ) : trailingFooter}
             onSelect={onSelectLevel}
           />
-          {thinkingLevel === "auto" ? (
-            effectiveThinkingLevel ? <p data-testid="model-auto-effort" className="text-note text-tertiary">Now {thinkingButtonLabel(effectiveThinkingLevel).toLowerCase()}</p> : null
-          ) : null}
-          {selected?.thinking?.requiresEffort ? (
-            <p className="text-note text-tertiary">This model always thinks. Off is its least.</p>
-          ) : null}
         </>
       ) : (
         <div className="flex min-h-8 items-center justify-between gap-3">
