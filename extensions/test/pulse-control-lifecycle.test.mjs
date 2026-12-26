@@ -1040,7 +1040,8 @@ test('a discarded message leaves no draft to replay when the phone loses the rep
   const removed = await take(first, true);
   assert.equal(removed.removed, true);
   assert.deepEqual(await f.recoveries(), []);
-  assert.equal(await take(first, true).then(data => data.removed), false);
+  assert.deepEqual(removed, { removed: true });
+  assert.equal((await take(first, true)).removed, false);
   assert.equal((await take(second, false)).removed, true);
   assert.deepEqual((await f.recoveries()).map(entry => entry.itemId), [second]);
 });
@@ -1157,7 +1158,7 @@ test('the owner dials the published endpoint and its hello names itself and its 
   assert.equal(hello.pid, process.pid);
   assert.equal(hello.sessionPath, f.path);
   assert.equal(hello.agentId, 'main');
-  for (const capability of ['prompt', 'abort', 'abort_and_restore_queue', 'remove_queued_message', 'rename', 'close_if_idle']) {
+  for (const capability of ['prompt', 'abort', 'abort_and_restore_queue', 'remove_queued_message', 'discard_queued_message', 'rename', 'close_if_idle']) {
     assert.ok(hello.capabilities.includes(capability), capability);
   }
   // A request for another conversation is refused by the owner itself.

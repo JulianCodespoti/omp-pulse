@@ -754,8 +754,7 @@ pub(super) async fn abort(
         queue_recovery::capture(
             state.cfg.state_dir.clone(),
             session.clone(),
-            "queue",
-            None,
+            queue_recovery::Withdrawal::Stop,
             async move { children.abort(&chat, true).await },
         )
         .await
