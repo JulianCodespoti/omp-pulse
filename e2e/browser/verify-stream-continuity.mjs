@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { launchBrowser } from "../lib/env.mjs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { chooseInChatMenu } from "../lib/chat-nav.mjs";
+import { recordPainted, takePainted } from "../lib/painted.mjs";
 
 const { OMP_PULSE_TEST_BASE: base, OMP_PULSE_TEST_TOKEN: token, OMP_PULSE_TEST_TMP: tmp,
   OMP_PULSE_TEST_SESSIONS: sessions, PI_CODING_AGENT_DIR: agentDir } = process.env;
@@ -17,7 +18,8 @@ assert(token && tmp && sessions === join(tmp, "data/omp/sessions") && agentDir =
 const model = { provider: "pulsefixture", id: "resume-test" };
 const prefix = "Amber checks are running. I will compare the build report with the expected result.";
 const suffix = " I found a file to check.";
-const answer = "Jade: the file check is complete.";
+const answer = "Jade: the file check is complete. "
+  + Array.from({ length: 25 }, (_, i) => `The retry limit for task ${i + 1} was respected.`).join(" ");
 const resume = Promise.withResolvers();
 const read = Promise.withResolvers();
 const finish = Promise.withResolvers();
@@ -133,6 +135,20 @@ try {
   await find(first, prefix + suffix);
   read.resolve();
   const final = await find(first, answer);
+
+  // The other phone is following with the editor focused. At the end of
+  // the turn Steer / Queue goes and the reply's Copy button takes its place.
+  // Count the frames in between too: one of them used the old editor height.
+  await second.bringToFront();
+  await find(second, answer);
+  const input = '[data-testid="composer-input"]';
+  const modes = '[data-testid="send-mode"]';
+  await second.tap(input);
+  await second.waitForSelector(modes, { visible: true });
+  await second.$eval('.chat-scroll', chat => { chat.scrollTop = chat.scrollHeight; });
+  await recordPainted(second);
+  await second.waitForFunction(() => window.__painted.length >= 4 && window.__painted.slice(-4).every(f => Math.abs(f.distance) <= 1));
+  await takePainted(second);
   finish.resolve();
   await Promise.all([prompt, settled.promise]);
   await first.waitForFunction(() => !document.querySelector('[data-testid="composer-stop"]'));
@@ -144,7 +160,6 @@ try {
   }, before, final);
   assert.ok(intact, "a live reply was duplicated or replaced on commit");
   const ghost = '[data-testid="composer-reply-ghost"]';
-  const input = '[data-testid="composer-input"]';
   await first.waitForSelector(ghost, { visible: true });
   assert.equal(await first.$eval(`${ghost} span`, node => node.textContent), suggestion);
   const placement = await first.evaluate((sel, field) => {
