@@ -226,6 +226,8 @@ const dictationTargets = new Map<string, InsertVoice>();
 /** `upload`: a PDF on its way to the computer; without it, a photo being decoded. */
 type PendingFile = { id: number; name: string; upload?: AbortController };
 
+let heightOwner: ResizeObserver | null = null;
+
 function setComposerHeight(height: number): void {
   document.documentElement.style.setProperty("--composer-height", `${Math.ceil(height)}px`);
 }
@@ -1563,10 +1565,18 @@ export function Composer({
     const el = composerRef.current;
     if (!el || agent) return;
     const ro = new ResizeObserver(([entry]) => setComposerHeight(entry?.borderBoxSize[0]?.blockSize ?? el.offsetHeight));
+    heightOwner = ro;
     ro.observe(el, { box: "border-box" });
     return () => {
       ro.disconnect();
-      document.documentElement.style.removeProperty("--composer-height");
+      // Switching chats can replace the editor in this same commit. Clearing
+      // its height in between made Chromium lay out the incoming transcript
+      // at 7rem, then again at the very same height we just threw away.
+      queueMicrotask(() => {
+        if (heightOwner !== ro) return;
+        heightOwner = null;
+        document.documentElement.style.removeProperty("--composer-height");
+      });
     };
   }, [agent]);
 
