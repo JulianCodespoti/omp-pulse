@@ -260,59 +260,6 @@ try {
   }
   await cover.close();
 
-  // The reader is looking through older chats. A reply at the
-  // bottom of the list goes to the top, entirely outside the screen.
-  const older = Array.from({ length: 36 }, (_, i) => chatOn(desk, `Print job ${i}`, 100 + i));
-  await listed("the full list", found => found.length === 5 + older.length);
-  const job = i => `${LIST} [data-session-path=${JSON.stringify(older[i])}]`;
-  const answer = i => appendFileSync(older[i], `${JSON.stringify({
-    type: "message", id: "a0000003", parentId: "a0000002", timestamp: new Date().toISOString(),
-    message: { role: "assistant", content: [{ type: "text", text: "Printed." }], stopReason: "stop" },
-  })}\n`);
-  const place = i => page.$eval(job(i), row => new Promise(resolve => {
-    const observer = new IntersectionObserver(([frame]) => {
-      observer.disconnect();
-      resolve(frame.isIntersecting ? Math.round(frame.boundingClientRect.top) : null);
-    });
-    observer.observe(row);
-  }));
-  for (const [index, away] of [[35, false], [34, true]]) {
-    await page.$eval(job(16), row => row.scrollIntoView({ block: "center", behavior: "instant" }));
-    await atRest(page);
-    const before = await place(16);
-    const outside = away ? await browser.newPage() : null;
-    if (outside) await until("the list to be hidden", () => page.evaluate(() => document.hidden));
-    answer(index);
-    if (outside) {
-      await until("the new reply on desk", async () => JSON.parse(await ask(desk, "/api/sessions?limit=50")).sessions[0]?.path === older[index]);
-      await app();
-      await page.bringToFront();
-      await outside.close();
-    }
-    await listed("the completed job at the top", found => found[0]?.title === `Print job ${index}`);
-    const after = await place(16);
-    check(`off-screen activity keeps the reader's place ${away ? "on return" : "in Chats"}`,
-      before !== null && after !== null && Math.abs(after - before) <= 1, `Print job 16 at ${before} then ${after} px`);
-  }
-  // Chromium can also pick the promoted chat itself as the scroll
-  // anchor. If that chat was in view, don't follow it to the top.
-  await page.$eval(job(16), row => row.scrollIntoView({ block: "center", behavior: "instant" }));
-  await atRest(page);
-  const neighbour = await place(17);
-  answer(16);
-  await listed("the middle job is now first", found => found[0]?.title === "Print job 16");
-  const stayed = await place(17);
-  check("a reply in view does not take the reader back to the top",
-    neighbour !== null && stayed !== null && Math.abs(stayed - neighbour) <= 1, `Print job 17 at ${neighbour} then ${stayed} px`);
-
-  const trigger = `${LIST} [data-testid='switcher-computer']`;
-  await page.$eval(trigger, button => { button.closest("nav").parentElement.scrollTop = 0; });
-  const header = () => page.$eval(trigger, button => Math.round(button.getBoundingClientRect().top));
-  const top = await header();
-  answer(33);
-  await listed("the newest reply at the top", found => found[0]?.title === "Print job 33");
-  check("at the top the reader still sees the newest chats", await header() === top && await page.$eval(job(33), row => row.getBoundingClientRect().bottom < innerHeight));
-
   await page.tap(`${LIST} [data-testid='switcher-computer']`);
   const choice = await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="run-on-switcher-option"]')]
     .find((button) => button.textContent.includes("desk")));
@@ -384,6 +331,66 @@ try {
   check("the tap opens the pressed chat", target[1] === desk.url && target[2] === driver, target[2] === registry ? "Registry clean-up" : target[2] === driver ? "Port the printer driver" : "another chat");
   now = await listed("refresh after lift", (found) => found[0]?.title === "Registry clean-up");
   check("the new reply leads the list after the finger lifts", now[1]?.title === "Port the printer driver", order(now));
+
+  // That tap has this page on its way to desk. Read on from a fresh one.
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForSelector('[data-testid="chat-message"]');
+  await atRest(page);
+  await showSessionsList(page);
+  await atRest(page);
+
+  // The reader is looking through older chats. A reply at the
+  // bottom of the list goes to the top, entirely outside the screen.
+  const older = Array.from({ length: 36 }, (_, i) => chatOn(desk, `Print job ${i}`, 100 + i));
+  await listed("the full list", found => found.length === 5 + older.length);
+  const job = i => `${LIST} [data-session-path=${JSON.stringify(older[i])}]`;
+  const answer = i => appendFileSync(older[i], `${JSON.stringify({
+    type: "message", id: "a0000003", parentId: "a0000002", timestamp: new Date().toISOString(),
+    message: { role: "assistant", content: [{ type: "text", text: "Printed." }], stopReason: "stop" },
+  })}\n`);
+  const place = i => page.$eval(job(i), row => new Promise(resolve => {
+    const observer = new IntersectionObserver(([frame]) => {
+      observer.disconnect();
+      resolve(frame.isIntersecting ? Math.round(frame.boundingClientRect.top) : null);
+    });
+    observer.observe(row);
+  }));
+  for (const [index, away] of [[35, false], [34, true]]) {
+    await page.$eval(job(16), row => row.scrollIntoView({ block: "center", behavior: "instant" }));
+    await atRest(page);
+    const before = await place(16);
+    const outside = away ? await browser.newPage() : null;
+    if (outside) await until("the list to be hidden", () => page.evaluate(() => document.hidden));
+    answer(index);
+    if (outside) {
+      await until("the new reply on desk", async () => JSON.parse(await ask(desk, "/api/sessions?limit=50")).sessions[0]?.path === older[index]);
+      await app();
+      await page.bringToFront();
+      await outside.close();
+    }
+    await listed("the completed job at the top", found => found[0]?.title === `Print job ${index}`);
+    const after = await place(16);
+    check(`off-screen activity keeps the reader's place ${away ? "on return" : "in Chats"}`,
+      before !== null && after !== null && Math.abs(after - before) <= 1, `Print job 16 at ${before} then ${after} px`);
+  }
+  // Chromium can also pick the promoted chat itself as the scroll
+  // anchor. If that chat was in view, don't follow it to the top.
+  await page.$eval(job(16), row => row.scrollIntoView({ block: "center", behavior: "instant" }));
+  await atRest(page);
+  const neighbour = await place(17);
+  answer(16);
+  await listed("the middle job is now first", found => found[0]?.title === "Print job 16");
+  const stayed = await place(17);
+  check("a reply in view does not take the reader back to the top",
+    neighbour !== null && stayed !== null && Math.abs(stayed - neighbour) <= 1, `Print job 17 at ${neighbour} then ${stayed} px`);
+
+  const trigger = `${LIST} [data-testid='switcher-computer']`;
+  await page.$eval(trigger, button => { button.closest("nav").parentElement.scrollTop = 0; });
+  const header = () => page.$eval(trigger, button => Math.round(button.getBoundingClientRect().top));
+  const top = await header();
+  answer(33);
+  await listed("the newest reply at the top", found => found[0]?.title === "Print job 33");
+  check("at the top the reader still sees the newest chats", await header() === top && await page.$eval(job(33), row => row.getBoundingClientRect().bottom < innerHeight));
 
   check("no page errors", pageErrors.length === 0, pageErrors.join(" | "));
 } catch (error) {
