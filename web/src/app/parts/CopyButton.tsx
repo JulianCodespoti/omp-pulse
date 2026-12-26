@@ -11,12 +11,14 @@ import { CopyFeedbackIcon } from "./CopyFeedbackIcon";
 
 export function CopyButton({
   text,
+  testId,
   label = "Copy",
   className,
   size = "icon",
   showLabel = false,
 }: {
   text: string;
+  testId?: string;
   label?: string;
   className?: string;
   /** `icon-sm` inside a 32px toolbar; both keep a 44px hit area. */
@@ -63,6 +65,7 @@ export function CopyButton({
 
   return (
     <Button
+      data-testid={testId}
       aria-label={copying ? "Copying" : copied ? "Copied" : label}
       aria-busy={copying}
       disabled={copying}
