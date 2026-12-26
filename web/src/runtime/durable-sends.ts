@@ -27,6 +27,7 @@ import {
   pending,
   pendingAll,
   queuedCount,
+  queueOpening,
   rememberShown,
   sameQueuedIntent,
   subscribeQueue,
@@ -122,6 +123,7 @@ export class DurableSends {
   private outcomeTicks = 0;
   /** The opening of a chat whose messages have been asked after. */
   private askedGeneration = -1;
+  private openingCheck?: { path?: string; cancel: () => void };
   private maintainingPendingSends = false;
 
   constructor(options: DurableSendsOptions) {
@@ -140,6 +142,8 @@ export class DurableSends {
   /** Another chat is opened: what omp was hearing there is not said to an end here. */
   reset(): void {
     this.hearing = null;
+    this.openingCheck?.cancel();
+    this.openingCheck = undefined;
     this.stopWatchingRows?.();
     this.stopWatchingRows = undefined;
     const path = this.chat.path;
@@ -235,9 +239,32 @@ export class DurableSends {
     }
   }
 
+  // The socket and the history page can both beat the outbox. Wait for
+  // its first full snapshot, not a particular read: Android can replace
+  // one already in flight. A foreground check covers every chat.
+  private checkWhenOpen(path?: string): void {
+    if (this.openingCheck) {
+      if (!path) this.openingCheck.path = undefined;
+      return;
+    }
+    const current = captureQueueScope(this.namespace);
+    const cancel = subscribeQueue(() => {
+      if (queueOpening(this.namespace)) return;
+      const request = this.openingCheck;
+      this.openingCheck = undefined;
+      cancel();
+      if (request && current() && this.getReceiptScope()) void this.reconcileReceipts(request.path);
+    });
+    this.openingCheck = { path, cancel };
+  }
+
   /** Ask the computer how unfinished sends stand; `unsureAt`, a tick: those it may not have, as far as they are due. */
   async reconcileReceipts(sessionPath?: string, unsureAt?: number): Promise<void> {
     const onlyUnsure = unsureAt !== undefined;
+    if (queueOpening(this.namespace)) {
+      if (!onlyUnsure && this.getReceiptScope()) this.checkWhenOpen(sessionPath);
+      return;
+    }
     const isDue = ({ state, updatedAt }: QueuedPrompt) => {
       const age = Date.now() - updatedAt;
       return (state === "saved" || state === "dispatching" || state === "uncertain" && age < UNCONFIRMED_ASK_MS)
