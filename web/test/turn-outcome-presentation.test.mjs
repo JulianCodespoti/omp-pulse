@@ -216,6 +216,11 @@ test('provider errors without errorMessage, nested error fields, exhausted retry
   const failedReceipt = entry('e2', 'Fix it', 'completed', { receipt: { code: 'agent_failed', error: 'Quota exceeded' }, createdAt: 2 });
   const bound = f.bindUserRowStatus([user('u1', 'Fix it')], [failedReceipt], '/s', false);
   assert.equal(bound.get('u1')?.errored?.commandId, 'e2');
+  for (const browser of [true, false]) {
+    const queued = { withdrawnCommandIds: ['e3'], steering: [], followUp: [], liveSteered: 0 };
+    const again = entry('e3', 'Fix it', 'received', { createdAt: 3 });
+    assert.equal(f.bindUserRowStatus([user('u1', 'Fix it')], [failedReceipt, again], '/s', browser, queued).get('u1')?.errored?.commandId, 'e2');
+  }
   const retried = f.bindUserRowStatus([user('u2', 'Fix it')], [failedReceipt, entry('e3', 'Fix it', 'completed', { createdAt: 3 })], '/s', false);
   assert.equal(retried.size, 0, 'the failure belongs to the row Try again replaced, not to the retry that worked');
   const suppressed = f.bindUserRowStatus([user('u1', 'Fix it'), assistant('a1', 'Quota exceeded')], [failedReceipt], '/s', false);

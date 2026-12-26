@@ -210,3 +210,32 @@ test('native follow-up withdrawal cannot remove a steering row that shares its o
   assert.deepEqual(f.queues.steering,[message]);
   assert.deepEqual(f.queues.followUp,[message]);
 });
+
+test('the queue only reports successful withdrawals, with the identity of the selected prompt', async () => {
+  const {owner, queues, access} = fixture();
+  const first = user('same', 'photo A'), second = user('same', 'photo B');
+  queues.followUp = [first, second];
+  access.queued('A', [first]);
+  access.queued('B', [companion('image-attachment'), second]);
+  const changes = [];
+  let notify;
+  owner.agent.onQueueChange = listener => { notify = listener; return () => {}; };
+  owner.agent.peekDeliveringMessages = () => [];
+  access.observeDeliveries(owner, snapshot => changes.push(snapshot), () => true);
+  const [a, b] = access.snapshot(owner).followUpIds;
+  owner.withdrawQueuedMessage = () => false;
+  assert.equal(access.take(owner, 'followUp', a), undefined);
+  assert.equal(access.snapshot(owner).withdrawnCommandIds, undefined);
+  owner.withdrawQueuedMessage = selected => {
+    queues.followUp = queues.followUp.filter(item => item !== selected);
+    notify();
+    return true;
+  };
+  assert.equal(access.take(owner, 'followUp', b).commandId, 'B');
+  await Promise.resolve();
+  assert.deepEqual(changes.map(snapshot => snapshot.withdrawnCommandIds), [['B']]);
+  assert.deepEqual(changes[0].followUpIds, [a]);
+  queues.followUp = []; // taken into the reply, not withdrawn
+  notify();
+  assert.deepEqual(access.snapshot(owner).withdrawnCommandIds, ['B']);
+});

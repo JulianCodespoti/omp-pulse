@@ -615,6 +615,8 @@ export type QueuedMessages = {
   readonly liveSteered: number | null;
   readonly steeringIds?: readonly string[];
   readonly followUpIds?: readonly string[];
+  /** Sends explicitly taken back, not ones missing because omp started them. */
+  readonly withdrawnCommandIds?: readonly string[];
 };
 /** Until omp's queue has been read. An empty queue it told of is another object: that one says a message is not in it. */
 export const NO_QUEUED_MESSAGES: QueuedMessages = { steering: [], followUp: [], liveSteered: 0 };
@@ -624,6 +626,7 @@ function sameQueue(a: QueuedMessages, b: QueuedMessages): boolean {
       && left.length === right.length && left.every((id, index) => id === right[index]));
   return (
     a.liveSteered === b.liveSteered &&
+    sameItems(a.withdrawnCommandIds, b.withdrawnCommandIds) &&
     sameItems(a.steeringIds, b.steeringIds) && sameItems(a.followUpIds, b.followUpIds) &&
     sameItems(a.steering, b.steering) && sameItems(a.followUp, b.followUp)
   );
@@ -632,7 +635,7 @@ function sameQueue(a: QueuedMessages, b: QueuedMessages): boolean {
 /** Normalize omp's queue metadata from a `queue_update` frame or `get_state` data. */
 export function parseQueuedMessages(source: unknown): QueuedMessages | null {
   if (typeof source !== "object" || source === null) return null;
-  const raw = source as { queuedMessages?: unknown; steering?: unknown; followUp?: unknown; liveSteered?: unknown; steeringIds?: unknown; followUpIds?: unknown };
+  const raw = source as { queuedMessages?: unknown; steering?: unknown; followUp?: unknown; liveSteered?: unknown; steeringIds?: unknown; followUpIds?: unknown; withdrawnCommandIds?: unknown };
   const lists =
     typeof raw.queuedMessages === "object" && raw.queuedMessages !== null
       ? (raw.queuedMessages as Omit<typeof raw, "queuedMessages">)
@@ -667,10 +670,12 @@ export function parseQueuedMessages(source: unknown): QueuedMessages | null {
   };
   const steeringIds = identities(lists.steeringIds, steering.length);
   const followUpIds = identities(lists.followUpIds, followUp.length);
+  const withdrawnCommandIds = strings(lists.withdrawnCommandIds);
   return {
     steering, followUp, liveSteered,
     ...(steeringIds ? { steeringIds } : {}),
     ...(followUpIds ? { followUpIds } : {}),
+    ...(withdrawnCommandIds?.length ? { withdrawnCommandIds } : {}),
   };
 }
 
@@ -1046,8 +1051,16 @@ export function createOmpStore(): OmpStoreApi {
     setQueuedMessages: (queuedMessages, heardAt) =>
       set((state) => {
         const queueHeardAt = Math.max(state.queueHeardAt, heardAt ?? 0);
-        if ((state.queuedMessages === NO_QUEUED_MESSAGES) !== (queuedMessages === NO_QUEUED_MESSAGES) || !sameQueue(state.queuedMessages, queuedMessages))
-          return { queuedMessages, queueHeardAt };
+        if ((state.queuedMessages === NO_QUEUED_MESSAGES) !== (queuedMessages === NO_QUEUED_MESSAGES) || !sameQueue(state.queuedMessages, queuedMessages)) {
+          // An echo left waiting can claim the next identical prompt, even
+          // when the phone doing the editing was a different one.
+          let { transcript } = state;
+          const withdrawn = queuedMessages.withdrawnCommandIds;
+          if (withdrawn) for (const { id } of transcript.waiting) {
+            if (withdrawn.includes(id.slice(6))) transcript = applyChange(transcript, { type: "withdrawn", id });
+          }
+          return transcript === state.transcript ? { queuedMessages, queueHeardAt } : { queuedMessages, queueHeardAt, ...shownOf(transcript) };
+        }
         return queueHeardAt === state.queueHeardAt ? state : { queueHeardAt };
       }),
     noteNeverArrived: (commandId) =>

@@ -59,6 +59,8 @@ pub(crate) const AGENT_ABORTED: &str = "agent_aborted";
 pub(crate) const AGENT_FAILED: &str = "agent_failed";
 pub(crate) const AGENT_REFUSED: &str = "agent_refused";
 pub(crate) const AGENT_INTERRUPTED: &str = "agent_interrupted";
+/// omp accepted the prompt, then somebody took it back before it could run.
+pub(crate) const QUEUE_WITHDRAWN: &str = "queued_message_removed";
 
 /// The code for a received prompt's turn that ended with `error`.
 pub(crate) fn turn_error_code(error: &str) -> &'static str {
@@ -696,6 +698,7 @@ impl CommandLedger {
             .values()
             .filter(|r| match r.receipt.state {
                 ReceiptState::Failed => false,
+                ReceiptState::Completed => r.receipt.code.as_deref() != Some(QUEUE_WITHDRAWN),
                 ReceiptState::Accepted => {
                     r.receipt.code.as_deref() != Some(crate::omp::child::AGENTS_BUSY)
                 }

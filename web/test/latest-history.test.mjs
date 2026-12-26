@@ -1012,3 +1012,28 @@ for (const [name, daemon, epoch, gone] of [["a scan", "one", 2, true], ["the old
     }], { from: 100, to: 110, isNews: true });
     assert.deepEqual(store.getState().transcript.unsaved.map(row => row.text), gone ? [] : ["Half a"]);
   });
+
+for (const live of [true, false])
+  test(`a withdrawal on the other phone takes just that local echo out of a ${live ? 'live queue' : 'queue read on return'}`, async () => {
+    const { store, controller } = fixture();
+    controller.events.noteLocalActivity = () => {};
+    for (const id of ['mine', 'another']) store.getState().apply({ type: 'sent', message: sent(id, 'Again'), waits: true });
+    const snapshot = { steering: [], followUp: [], withdrawnCommandIds: ['another'] };
+    store.getState().setQueuedMessages({ steering: [], followUp: [], liveSteered: 0 });
+    if (live) controller.frames.handleFrame({ type: 'event', event: { type: 'queue_update', ...snapshot } }, 1, path);
+    else {
+      controller.owner.peekSessionState = async () => ({ queuedMessages: snapshot });
+      await controller.owner.seedQueuedMessages(1, path);
+    }
+    assert.deepEqual(store.getState().transcript.waiting.map(m => m.id), ['local:mine']);
+  });
+
+test('Edit on the other phone’s identical message does not take back mine', async () => {
+  const { store, controller } = fixture();
+  store.getState().apply({ type: 'sent', message: sent('mine', 'Again'), waits: true });
+  store.getState().setQueuedMessages({ steering: [], followUp: ['Again', 'Again'], followUpIds: ['first', 'second'], liveSteered: 0 });
+  controller.sends.getSavedPrompts = () => [];
+  controller.execRpc = async () => ({ data: { removed: true, commandId: 'theirs', text: 'Again' } });
+  await controller.removeQueuedMessage('followUp', 'Again', 'first');
+  assert.deepEqual(store.getState().transcript.waiting.map(m => m.id), ['local:mine']);
+});

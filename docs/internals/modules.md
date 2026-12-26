@@ -10,12 +10,12 @@ Last verified: 2026-12-26
 |---|---|---|
 | `authority.rs` | 12 | Who may write each session and what it is doing: ownership detection (one writer per session file), the canonical owner, turn and activity state, turns cut off by a restart, and durable delivery recei |
 | `authority/activity.rs` | 688 | Live per-session activity: what each agent is doing RIGHT NOW. |
-| `authority/command_ledger.rs` | 1372 | Durable command receipts and request-ID deduplication. |
+| `authority/command_ledger.rs` | 1375 | Durable command receipts and request-ID deduplication. |
 | `authority/guard.rs` | 809 | Foreign-owner guard for session files. |
 | `authority/interrupted.rs` | 602 | Turns the daemon's own agents never finished. |
 | `authority/lease.rs` | 146 | omp's own ownership lease, the fourth layer of [`super::guard`]. |
 | `authority/owner.rs` | 331 | Session ownership sidecar. |
-| `authority/receipt_proof.rs` | 542 | Settle `uncertain` command receipts from the session transcript. |
+| `authority/receipt_proof.rs` | 550 | Settle `uncertain` command receipts from the session transcript. |
 | `authority/session_state.rs` | 1866 | Canonical session owner, turn, approval and activity state with revisioned projections. |
 | `bin/omp-pulse/director.rs` | 85 | `omp-pulse director`: which other computers' chats this computer's Director looks after. |
 | `bin/omp-pulse/main.rs` | 1881 | Daemon wiring for omp-pulse: CLI dispatch, module construction, the single event serializer (router task), supervision, serving, and graceful shutdown. |
@@ -41,7 +41,7 @@ Last verified: 2026-12-26
 | `omp/ansi.rs` | 163 | Terminal escape stripping for text omp prints for a terminal. |
 | `omp/ask_words.rs` | 223 | A question in plain words, for where the phone cannot draw it: a notification, and Director, which reads and answers on someone's behalf. |
 | `omp/autotitle.rs` | 299 | Titles for conversations the daemon's own RPC children run. |
-| `omp/child.rs` | 1982 | ChildManager — lazy-spawned `omp --mode rpc-ui` child processes. |
+| `omp/child.rs` | 1993 | ChildManager — lazy-spawned `omp --mode rpc-ui` child processes. |
 | `omp/child/admission.rs` | 374 | Pool admission: reserving a slot under the cap, retiring the least recently used child for room, and trimming the pool back to the cap. |
 | `omp/child/agents.rs` | 412 | Bounded agent conversation discovery for one native child binding. |
 | `omp/child/busy.rs` | 484 | Versioned CPU-work signal for the phone wake lock: every OMP child (including boots and one-shot scopes), native maintenance and active ASR. |
@@ -51,11 +51,11 @@ Last verified: 2026-12-26
 | `omp/child/extension.rs` | 423 | The helper extension every phone-driven omp child loads with `-e`. |
 | `omp/child/follow.rs` | 442 | Keeping each child registered under the file omp really writes, and each call on the file it is meant for. |
 | `omp/child/fresh.rs` | 423 | New chats: named here, shown at once, and opened by an agent when somebody writes in them. |
-| `omp/child/gate.rs` | 1036 | Per-child admission state: the prompt lifecycle, the phase gate that linearises RPCs against retirement, and the RAII leases and waiters around it. |
-| `omp/child/gate/carried.rs` | 116 | What a child's gate tells the next daemon (src/swap.rs), and when it can. |
+| `omp/child/gate.rs` | 1113 | Per-child admission state: the prompt lifecycle, the phase gate that linearises RPCs against retirement, and the RAII leases and waiters around it. |
+| `omp/child/gate/carried.rs` | 120 | What a child's gate tells the next daemon (src/swap.rs), and when it can. |
 | `omp/child/gate/properties.rs` | 540 | The gate against a model of omp, over random histories. |
 | `omp/child/handover.rs` | 464 | Handing running agents to the program that replaces this one, and taking them from the program before it (src/swap.rs). |
-| `omp/child/monitor.rs` | 2651 | Read child stdout and bounded stderr diagnostics, relay RPC events and keep phone dialogs in sync with their omp requests. |
+| `omp/child/monitor.rs` | 2655 | Read child stdout and bounded stderr diagnostics, relay RPC events and keep phone dialogs in sync with their omp requests. |
 | `omp/child/plan_transition.rs` | 287 | Private extension handshake around native fresh-plan session creation. |
 | `omp/child/process.rs` | 127 | The process behind a registered child: one this daemon started, or one it was handed by the daemon it replaced. |
 | `omp/child/reap.rs` | 896 | Maintenance: the ticker that reaps idle, unwatched or oversized children and recycles them under memory pressure, and the policy that decides which. |
@@ -140,11 +140,11 @@ Last verified: 2026-12-26
 | `server/http/plugins.rs` | 189 | Plugin endpoints for paired devices: the catalogue, a plugin's client script, the on/off decision, option values, the latest reading of a declared host source and the run of a declared host action. |
 | `server/http/preview.rs` | 547 | Authenticated page previews: a localhost dev server or an HTML file on this computer, shown on the phone under a short-lived capability path. |
 | `server/http/preview/folder.rs` | 381 | Folder grants: an HTML file on this computer, opened as a page on the phone. |
-| `server/http/prompt.rs` | 644 | The send path: opening and pre-warming sessions, then admitting a prompt and dispatching it to the writer that owns the session. |
+| `server/http/prompt.rs` | 645 | The send path: opening and pre-warming sessions, then admitting a prompt and dispatching it to the writer that owns the session. |
 | `server/http/prompt/sending.rs` | 171 | Messages on their way to an agent, for an update of the daemon (src/swap.rs): it waits for those that are being handed over, and the next daemon sends the ones that wait for a free agent. |
 | `server/http/providers.rs` | 864 | Model-provider management for paired devices: list providers and sign in through `omp login`. |
 | `server/http/queue_recovery.rs` | 402 | Durable withdrawn drafts, replayed until the phone explicitly acknowledges them. |
-| `server/http/receipts.rs` | 777 | Command receipts: the receipt endpoints, prompt admission responses and the watcher that settles a prompt's receipt from its child's events. |
+| `server/http/receipts.rs` | 787 | Command receipts: the receipt endpoints, prompt admission responses and the watcher that settles a prompt's receipt from its child's events. |
 | `server/http/rpc.rs` | 1634 | Phone-callable omp RPCs: command/ownership gates, live settings and run controls, and file/managed-child branch and fork. |
 | `server/http/saved_image.rs` | 215 | `GET`/`POST /api/saved-image`: durable copies of remote images a conversation embeds. |
 | `server/http/search.rs` | 874 | `/api/search`: bounded, byte-addressable full-text search over session files. |
@@ -214,7 +214,7 @@ Last verified: 2026-12-26
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1553 | Shared types for the omp-pulse daemon. |
 
-Totals: 205 module files, 116037 lines (test-only files excluded).
+Totals: 205 module files, 116155 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

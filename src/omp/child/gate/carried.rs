@@ -13,6 +13,7 @@ pub(in crate::omp::child) struct CarriedGate {
     maintenance_pending: bool,
     maintenance_generation: u64,
     unanswered: Vec<CarriedRpc>,
+    held: HashMap<String, Option<String>>,
     unknown_write: Option<u64>,
     lost_binding: Option<LostBinding>,
     asked_to_write: bool,
@@ -40,6 +41,7 @@ impl ChildGate {
             stream_generation: self.stream_generation,
             maintenance_pending: self.maintenance_pending,
             maintenance_generation: self.maintenance_generation,
+            held: self.held.clone(),
             unanswered: self
                 .pending
                 .iter()
@@ -75,6 +77,7 @@ impl ChildGate {
                 maintenance_generation: rpc.maintenance_generation,
                 maintenance_after_commands: rpc.maintenance_after_commands,
                 call: rpc.call,
+                queued: Vec::new(),
                 // Its caller had given up on it already.
                 tx: oneshot::channel().0,
             };
@@ -89,6 +92,7 @@ impl ChildGate {
             maintenance_generation: gate.maintenance_generation,
             maintenance_probe_running: false,
             pending: pending.collect(),
+            held: gate.held,
             raw_writes: 0,
             unknown_write: gate.unknown_write,
             lost_binding: gate.lost_binding,
