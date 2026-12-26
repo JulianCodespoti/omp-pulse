@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 env:
-  SOURCE: 4484dd77ed83782f283e67c88510cd7ea145cfd8
+  SOURCE: f07f64ada485fdbad01b23ee28a29a7b87fc531d
 
 jobs:
   web:
