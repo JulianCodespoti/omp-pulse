@@ -33,8 +33,9 @@ await run(async () => {
   await page.keyboard.sendCharacter("/btw Count from 1 to 66, one number per line.");
   await atRest(page);
   await page.tap('[data-testid="composer-send-btn"]');
-  await page.waitForFunction((thread) => document.querySelector(`${thread} p ~ div p`)?.textContent.startsWith("1"), {}, thread);
-  await atRest(page);
+  // Wait for the panel, not atRest: every incoming word is fading in.
+  await page.waitForFunction((sheet, thread) => document.querySelector(`${thread} p ~ div p`)?.textContent.includes("12")
+    && !document.querySelector(sheet).getAnimations().some((a) => a.playState === "running"), {}, sheet, thread);
   const reading = await painted(page);
   check("the answer started and is still coming", reading.length === 3 && !(await page.$(copy)));
   await page.waitForSelector(copy, { visible: true });
