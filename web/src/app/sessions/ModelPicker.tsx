@@ -548,7 +548,13 @@ function ModelSheet({
               </span>
             }
             subtitle={subtitle}
-            trailing={checked ? <CheckIcon data-testid="model-current-check" aria-hidden className="size-5 shrink-0 text-primary-text" /> : null}
+            // A late check mark used to take a line from the model's roles,
+            // pushing the next button 18px down under the user's finger.
+            trailing={
+              <span aria-hidden className="size-5">
+                {checked && <CheckIcon data-testid="model-current-check" className="size-full text-primary-text" />}
+              </span>
+            }
           />
           <IconAction
             Icon={InfoIcon}
