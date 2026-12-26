@@ -231,15 +231,22 @@ In desktop mode, the daemon starts omp processes for phone-created conversations
 
 ## Build from Source
 
-Requires **Rust 1.95+** and **Node.js** matching `engines` in [`web/package.json`](web/package.json) (`22.22+`, `24.15+`, or `26+`). Build the embedded web client before compiling the Rust binary:
+You need Git, **Rust 1.95+** with Cargo and a C compiler, and **Node.js** with npm (22.22.2 or later in the 22 series, 24.15+ in the 24 series, or 26+). On Windows use the MSVC toolchain and install the Visual Studio Build Tools with Desktop development with C++.
+
+Run these lines in order in a terminal or PowerShell. Stop if any command fails. If PowerShell blocks npm scripts, use `npm.cmd` and `npx.cmd` instead. Build the web client in the checkout first: Cargo embeds it in the binary.
 
 ```sh
 git clone https://github.com/JulianCodespoti/omp-pulse.git omp-pulse
 cd omp-pulse
-(cd web && npm ci && npx vite build --base=./ --outDir ../public/app --emptyOutDir --sourcemap false)
-cargo build --release
-# binary: target/release/omp-pulse
+cd web
+npm ci
+npx vite build --base=./ --outDir ../public/app --emptyOutDir --sourcemap false
+cd ..
+cargo install --path . --locked
+omp-pulse --version
 ```
+
+Cargo installs into its bin folder, normally `.cargo/bin` under your home folder. If the last command isn't found, add that folder to PATH. Follow [On your computer](#on-your-computer) to set up omp, skip the Pulse download and continue with `omp-pulse setup`.
 
 To build the static product & documentation website locally into `website/dist/`:
 
