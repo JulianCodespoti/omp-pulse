@@ -16,7 +16,7 @@ Last verified: 2026-12-26
 | `authority/lease.rs` | 146 | omp's own ownership lease, the fourth layer of [`super::guard`]. |
 | `authority/owner.rs` | 331 | Session ownership sidecar. |
 | `authority/receipt_proof.rs` | 474 | Settle `uncertain` command receipts from the session transcript. |
-| `authority/session_state.rs` | 1849 | Canonical session owner, turn, approval and activity state with revisioned projections. |
+| `authority/session_state.rs` | 1866 | Canonical session owner, turn, approval and activity state with revisioned projections. |
 | `bin/omp-pulse/main.rs` | 1840 | Daemon wiring for omp-pulse: CLI dispatch, module construction, the single event serializer (router task), supervision, serving, and graceful shutdown. |
 | `bin/omp-pulse/native_publish.rs` | 450 | Private, synchronous publication protocol for the Android archive importer. |
 | `bin/omp-pulse/plugin.rs` | 310 | `omp-pulse plugin <verb>`: manage plugin folders from the terminal. |
@@ -200,7 +200,7 @@ Last verified: 2026-12-26
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1491 | Shared types for the omp-pulse daemon. |
 
-Totals: 191 module files, 109438 lines (test-only files excluded).
+Totals: 191 module files, 109455 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive
