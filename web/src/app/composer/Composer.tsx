@@ -1660,10 +1660,6 @@ export function Composer({
           />
         ) : null}
 
-        {controller ? (
-          <QueuedMessagesBar controller={controller} pending={pendingSends} onChooseModel={onOpenModelPicker} />
-        ) : null}
-
         <input
           accept="image/*"
           multiple
@@ -1689,36 +1685,41 @@ export function Composer({
           type="file"
         />
 
-        {sendBlockedReason ? (
-          <p data-testid="composer-send-blocked" className="mb-1.5 flex items-start gap-1.5 px-2 text-meta text-muted-foreground">
-            <InfoIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-            <span>{sendBlockedReason}</span>
-          </p>
-        ) : null}
-        {controlsAbove ? (
-          <div className="mb-1 flex min-h-11 items-center justify-between gap-2">
-            {showSendModes ? (
-              <Segmented
-                aria-label="When to send"
-                testId="send-mode"
-                options={SEND_MODE_OPTIONS}
-                value={sendMode}
-                onChange={(mode) => onSendModeChange?.(mode)}
-                className="h-8 w-40 max-w-full [&>button]:px-2"
-              />
-            ) : null}
-            {stopVisible && !stopInSlot ? (
-              <Button
-                {...stopProps}
-                variant="ghost"
-                className="ml-auto min-h-11 shrink-0 gap-2 rounded-full px-3 text-meta font-medium"
-              >
-                {stopping ? <Spinner size={14} label={null} /> : <SquareIcon aria-hidden className="size-3 fill-current" />}
-                {stopping ? "Stopping" : "Stop"}
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
+        <div className="flex flex-wrap gap-x-2">
+          {controller ? (
+            <QueuedMessagesBar controller={controller} pending={pendingSends} onChooseModel={onOpenModelPicker} />
+          ) : null}
+          {sendBlockedReason ? (
+            <p data-testid="composer-send-blocked" className="mb-1.5 flex w-full items-start gap-1.5 px-2 text-meta text-muted-foreground">
+              <InfoIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+              <span>{sendBlockedReason}</span>
+            </p>
+          ) : null}
+          {controlsAbove ? (
+            <div className="mb-1 flex min-h-11 flex-auto items-center justify-between gap-2">
+              {showSendModes ? (
+                <Segmented
+                  aria-label="When to send"
+                  testId="send-mode"
+                  options={SEND_MODE_OPTIONS}
+                  value={sendMode}
+                  onChange={(mode) => onSendModeChange?.(mode)}
+                  className="h-8 w-40 max-w-full [&>button]:px-2"
+                />
+              ) : null}
+              {stopVisible && !stopInSlot ? (
+                <Button
+                  {...stopProps}
+                  variant="ghost"
+                  className="ml-auto min-h-11 shrink-0 gap-2 rounded-full px-3 text-meta font-medium"
+                >
+                  {stopping ? <Spinner size={14} label={null} /> : <SquareIcon aria-hidden className="size-3 fill-current" />}
+                  {stopping ? "Stopping" : "Stop"}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
         {agent ? (
           <div className="flex min-w-0 items-center justify-between px-1">
             <ReadOnlyModelChip model={agent.model} level={agent.level} />
