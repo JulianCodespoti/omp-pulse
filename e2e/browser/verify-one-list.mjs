@@ -201,6 +201,11 @@ try {
   check("the first chat frame is clear of the old computer menu", !leftover.visible, JSON.stringify(leftover));
   await atRest(page);
   await there.close();
+  await showSessionsList(page);
+  await atRest(page);
+  await page.tap(`${LIST} [data-testid='switcher-computer']`);
+  await page.waitForSelector(`${menu}[data-open]`);
+  check("the menu can switch again", !(await page.$eval(menu, (el) => el.textContent.includes("Switching"))));
 
   check("no page errors", pageErrors.length === 0, pageErrors.join(" | "));
 } catch (error) {
