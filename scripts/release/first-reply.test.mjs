@@ -18,6 +18,21 @@ for (const [shell, installer] of [
   });
 }
 
+// None of the minimal Linux images has curl. Installing curl alone on
+// Alpine still leaves omp without the openssl command to verify its download.
+for (const [installer, packages] of [
+  ["apt-get install", ["ca-certificates", "curl", "openssl"]],
+  ["apk add", ["ca-certificates", "curl", "openssl", "libstdc++", "libgcc"]],
+]) {
+  test(`the first Linux download includes prerequisites for ${installer}`, () => {
+    const before = desktop.split("curl -fsSL https://omp.sh/install")[0];
+    const line = before.split("\n").find((s) => s.includes(installer));
+    assert.ok(line, `missing ${installer} before the first curl`);
+    const args = line.split(installer)[1].split("`")[0].trim().split(/\s+/);
+    for (const pkg of packages) assert.ok(args.includes(pkg), `${installer} is missing ${pkg}`);
+  });
+}
+
 test("check the model independently before starting Pulse", () => {
   const before = desktop.split("omp-pulse setup")[0];
   assert.match(before, /omp setup[\s\S]*provider[\s\S]*default model/i);
