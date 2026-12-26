@@ -17,9 +17,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, method: brew, source: Candidate }
-          - { os: macos-15, method: brew, source: Candidate }
-          - { os: macos-15, method: sh, model: local }
+          - { os: ubuntu-24.04, method: sh, model: local, source: Candidate }
+          - { os: macos-15, method: sh, model: local, source: Candidate }
+          - { os: windows-latest, method: powershell, model: local, source: Candidate }
     steps:
       - uses: actions/checkout@v7
         with:

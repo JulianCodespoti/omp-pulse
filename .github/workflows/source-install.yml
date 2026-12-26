@@ -7,26 +7,57 @@ permissions:
   contents: read
 jobs:
   source:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15, windows-latest]
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: e9c6c782c7e41587052964a9312779e66d43faa0
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
-      - name: Follow the website's source install on main
+      - name: Read the new source instructions, then build and install public main
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
-          npm ci --prefix web --no-audit --no-fund --ignore-scripts
-          node website/build.mjs
-          line=$(sed -n 's/.*data-cmd="\(cargo install --git [^"]*\)">From source.*/\1/p' website/dist/index.html)
-          test "$line" = "cargo install --git https://github.com/$GITHUB_REPOSITORY --locked"
+          test ! -e "$HOME/.omp"
+          source_block=$(sed -n '/^## Build from Source$/,$p' README.md | sed -n '/^git clone /,/^omp-pulse --version$/p')
+          test -n "$source_block"
           cd "$RUNNER_TEMP"
-          echo "$line"
-          $line
-          omp-pulse --version
+          echo "$source_block" | bash -eo pipefail
+          git -C omp-pulse rev-parse HEAD
+          curl -fsSL https://omp.sh/install | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Read the new source instructions in Windows PowerShell
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path "$HOME\.omp") { throw 'not clean' }
+          $lines = Get-Content README.md
+          $start = ($lines | Select-String -Pattern '^git clone ').LineNumber
+          $end = ($lines | Select-String -Pattern '^omp-pulse --version$').LineNumber
+          if (!$start -or !$end) { throw 'missing commands' }
+          Set-Location $env:RUNNER_TEMP
+          foreach ($line in $lines[($start-1)..($end-1)]) {
+            Invoke-Expression $line
+            if ($LASTEXITCODE) { throw "failed: $line" }
+          }
+          git -C omp-pulse rev-parse HEAD
+          irm https://omp.sh/install.ps1 | iex
+          "$env:LOCALAPPDATA\omp" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "$env:USERPROFILE\.cargo\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Browser driver only
+        run: npm ci --prefix web --no-audit --no-fund --ignore-scripts
+      - name: Test the embedded client, pairing and first message
+        env:
+          VM_KIND: ${{ runner.environment }}
+          BUILT_MAIN: 'yes'
+        run: node web/hosted-install.mjs
