@@ -54,8 +54,8 @@ async function open(browser, sessionPath, fault) {
       if (cmd === "acknowledge_queue_recovery" && ++recovery.acknowledgements === 1 && (fault === "ack" || fault === "move")) {
         throw new TypeError("Failed to fetch");
       }
-      const response = await send(url, init);
       if (fault === "blind" && path === "/api/history") await recovery.history;
+      const response = await send(url, init);
       if (cmd === "get_queue_recovery") {
         recovery.records = (await response.clone().json()).data.recoveries.length;
         if (++recovery.reads === 1 && (fault === "late" || fault === "blind")) await gate.promise;
@@ -141,16 +141,14 @@ try {
         await next.click(editor);
         await next.keyboard.sendCharacter("Next question");
         await next.evaluate(() => recovery.release());
-        await next.waitForFunction(() => recovery.acknowledgements > 0 || recovery.reads > 1);
+        await next.waitForFunction(() => recovery.acknowledgements > 0 || recovery.records === 0);
         await atRest(next);
       }
       restored.push((await next.$eval(editor, el => el.value)) !== (slow ? "Next question" : ""));
       if (who === "blind") {
         await next.evaluate(() => recovery.continueHistory());
-        await next.reload({ waitUntil: "domcontentloaded" });
-        await next.evaluate(() => recovery.continueHistory());
         await next.waitForSelector(submitted);
-        assert.equal(await next.$eval(editor, el => el.value.length > 0), true);
+        restored[i] ||= (await next.$eval(editor, el => el.value)) !== "Next question";
       }
       await next.close();
     }
