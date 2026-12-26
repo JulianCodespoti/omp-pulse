@@ -267,7 +267,7 @@ pub(super) async fn history(
         },
         None => None,
     };
-    let limit = backward_limit(q.limit.as_deref());
+    let limit = backward_limit(q.limit.as_deref(), q.fill);
     // `endOffset` comes from the read itself, never a later stat: see
     // `BackwardRead::end_offset`.
     let Some((read, configuration)) = off_runtime(move || {
@@ -278,7 +278,7 @@ pub(super) async fn history(
             }
             _ => Some(before),
         };
-        let read = to.map(|before| jsonl::read_backward(&path, before, limit));
+        let read = to.map(|before| limit.read(&path, before));
         (read, configuration)
     })
     .await
