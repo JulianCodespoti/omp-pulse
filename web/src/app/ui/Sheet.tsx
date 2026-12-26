@@ -81,6 +81,8 @@ export type BottomSheetProps = {
    * Cancel + confirm). Scrim tap, swipe, Escape and Back still close it.
    */
   hideClose?: boolean;
+  /** A result or catalogue whose rows are discarded at close. Editors and confirmations must release their state immediately. */
+  keepRowsOnExit?: boolean;
 };
 
 // Drag constants
@@ -106,16 +108,23 @@ export function BottomSheet(props: BottomSheetProps) {
 // popup animate and restore focus, but leave what it last showed in place
 // until its portal unmounts. A reopen takes new contents straight away.
 const SheetContents = React.memo(function SheetContents({ children }: {
-  closing: boolean;
+  hold: boolean;
   children: React.ReactNode;
 }) {
   return children;
-}, (_, next) => next.closing);
+}, (_, next) => next.hold);
 
-function SheetPanel({ closing, children, ...popup }: React.ComponentPropsWithRef<typeof DialogPrimitive.Popup> & { closing: boolean }) {
+// Inert stops user input, but not a stale control's click() or requestSubmit().
+// Stop those before they reach a callback captured while this visit was open.
+function blockAction(event: React.SyntheticEvent) {
+  event.preventDefault();
+  event.stopPropagation();
+}
+
+function SheetPanel({ hold, children, ...popup }: React.ComponentPropsWithRef<typeof DialogPrimitive.Popup> & { hold: boolean }) {
   return (
-    <DialogPrimitive.Popup {...popup} inert={closing}>
-      <SheetContents closing={closing}>{children}</SheetContents>
+    <DialogPrimitive.Popup {...popup}>
+      <SheetContents hold={hold}>{children}</SheetContents>
     </DialogPrimitive.Popup>
   );
 }
@@ -133,6 +142,7 @@ function SheetVisit({
   testId,
   returnFocus,
   hideClose = false,
+  keepRowsOnExit = false,
 }: BottomSheetProps) {
   const active = React.useContext(ScreenActivityContext);
   const open = requestedOpen && active;
@@ -629,15 +639,16 @@ function SheetVisit({
           ref={backdropRef}
         />
         <SheetPanel
-          closing={!requestedOpen}
+          hold={!requestedOpen && keepRowsOnExit}
+          inert={!open}
           data-testid={testId}
           data-sheet-panel
           onClickCapture={(event) => {
-            if (performance.now() < suppressClickUntilRef.current) {
-              event.preventDefault();
-              event.stopPropagation();
-            }
+            if (!open || performance.now() < suppressClickUntilRef.current) blockAction(event);
           }}
+          onSubmitCapture={open ? undefined : blockAction}
+          onChangeCapture={open ? undefined : blockAction}
+          onKeyDownCapture={open ? undefined : blockAction}
           // The panel itself takes initial focus on a tap: screen readers enter
           // the dialog at its top, and no control wears a focus ring nobody
           // asked for. A keyboard open lands on the close button (when the
