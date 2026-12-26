@@ -60,11 +60,11 @@ try {
   assert.equal(posts.length, 0, "saved locally, not yet sent");
 
   const again = await open(phone, "new=1");
-  await again.waitForSelector(input); await atRest(again);
+  await again.waitForSelector(`${input}:enabled`); await atRest(again);
   const offered = await again.$eval(input, field => field.value) === prompt && !!await again.$(send);
   if (offered) await again.$eval(send, button => button.click());
   await until("the first reply", () => saved(file).some(row => row.message.role === "assistant"), { timeout: 30_000 });
-  if (offered) await until("the retry", () => posts.length >= 2 || !again.url().includes("#new=1"));
+  if (offered) await until("the retry", () => posts.length >= 2);
   const files = new Set([file, ...posts.map(post => post.sessionPath)]);
   for (const path of files) await until("reply", () => saved(path).some(row => row.message.role === "assistant"));
   const outcome = { offered, posts: posts.length, commands: new Set(posts.map(post => post.commandId)).size,

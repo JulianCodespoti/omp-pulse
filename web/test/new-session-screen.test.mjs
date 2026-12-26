@@ -240,9 +240,11 @@ async function screen(t, { microphone = false, saved = null, token = 'synthetic-
   const commands=${JSON.stringify(saved?.commands ?? [])};
   window.offline=${!!saved?.offline};
   window.outcome=${JSON.stringify(saved?.outcome ?? null)};
+  // A readonly transaction in the memory store holds a copy. Inject into
+  // the store itself too so a later read of the photo bytes can find them.
   window.idb.control.beforeGet=(name,key,rows)=>{
-   if(name==='draft-attachments-v3')for(const row of photos.splice(0))rows.set(row.storageKey,row);
-   if(!window.OmpOutbox&&name==='commands-v3')for(const row of commands.splice(0))rows.set(row.storageKey,row);
+   const seed=name==='draft-attachments-v3'?photos:!window.OmpOutbox&&name==='commands-v3'?commands:[];
+   for(const row of seed.splice(0)){window.idb.inject(row,name);rows.set(row.storageKey,row)}
   };
   ${saved?.native ? `window.OmpOutbox={postMessage(raw){
    const {id,op,commandId,command}=JSON.parse(raw);
@@ -630,7 +632,7 @@ test('first save acknowledgement lost: a photo alone is owned by the outbox', as
 
 test('first save acknowledgement lost: a newer photo belongs to the editor', async t => {
  const saved = await lostSaveAck(t, { photo: true });
- saved.photos[0].images[0].data = 'bmV3';
+ Object.assign(saved.photos[0].images[0], { data: 'bmV3', previewUrl: 'data:image/png;base64,bmV3' });
  const restored = await screen(t, { saved });
  assert.equal(restored.q('[data-testid="new-session-input"]').value, '');
  assert.equal(restored.q('[data-testid="attachment-strip"] img')?.getAttribute('src'), 'data:image/png;base64,bmV3');
