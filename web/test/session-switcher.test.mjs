@@ -162,7 +162,8 @@ test('a shorter first page keeps older projects, not stale ones or their rows', 
  assert.deepEqual(projects(), ['/shop']);
  await f.act(async () => f.store.getState().setSessions([...current, other]));
  await f.visibility('hidden'); await f.visibility('visible');
- await f.reply(f.requests.length - 1, {sessions:current,nextCursor:null});
+ const request = f.requests.findLastIndex(r => r.params.get('limit') === '12' && !r.init.signal.aborted);
+ await f.reply(request, {sessions:current,nextCursor:null});
  assert.deepEqual(projects(), ['/shop'], 'a complete page needs nothing from the old listing');
 });
 test('a project row scopes the drawer to that folder, and All projects opens the list', async t => {

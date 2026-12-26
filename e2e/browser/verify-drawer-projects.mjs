@@ -67,6 +67,8 @@ try {
   await (await until("the first drawer page", () => first)).continue();
   await rows(12);
   const during = await place();
+  // In a short viewport the end of the list is not in sight yet.
+  await page.$eval(`${list} [data-testid="session-load-more"]`, button => button.click());
   await (await until("the next drawer page", () => older)).continue();
   await rows(14);
   const after = await place();
