@@ -74,20 +74,31 @@ function run(...args) {
   }
   return result.stdout;
 }
-let daemon, browser, page;
-let stage = 'version';
-try {
-  const version = run('--version').trim();
-  console.log(version, process.platform, process.arch);
-  if (!built) {
-    const latest = await fetch(`https://github.com/${env.GITHUB_REPOSITORY}/releases/latest/download/SHA256SUMS`);
-    const tag = 'v' + (await latest.text()).match(/omp-pulse-([0-9.]+)-x86_64-unknown-linux-musl\.tar\.gz/)?.[1];
-    if (version !== `omp-pulse ${tag?.slice(1)}`) {
-      if (env.INSTALL_METHOD !== 'brew') fail(`Expected latest (${tag}), installed ${version}`);
-      else console.log(`Homebrew installed ${version}; latest ${tag}`);
-    }
+function installPulse() {
+  const method = env.INSTALL_METHOD;
+  let result;
+  if (process.platform === 'win32') {
+    result = spawnSync(method,['-NoProfile','-NonInteractive','-File','web/hosted-install.ps1','omp-pulse'],{encoding:'utf8',timeout:600000});
+  } else {
+    const lines = readme.split('\n');
+    const brew = method === 'brew';
+    const start = lines.findIndex(l => brew ? /^ +brew install .*\/tap\/omp-pulse$/.test(l) : /^ +curl .*\/main\/install.sh \| sh$/.test(l));
+    if (start < 0) throw new Error('missing install command');
+    const commands = lines.slice(start,start+(brew?1:2)).join('\n');
+    const script = commands+'\nomp-pulse --version\necho "INSTALLED_DIR:$(dirname "$(command -v omp-pulse)")"';
+    result = spawnSync('bash',['-eo','pipefail','-c',script],{encoding:'utf8',timeout:360000});
   }
-  stage = 'provider';
+  const dir = result.stdout?.match(/^INSTALLED_DIR:(.+)$/m)?.[1].trim();
+  if (result.status!==0 || !dir) {
+    const reason = ['403','404','429','timeout','checksum','not found','refused'].filter(hint=>result.stderr?.includes(hint));
+    throw new Error(`public installer ${method} failed, exit ${result.status} ${reason.join(' ')}`);
+  }
+  env.PATH = dir + (process.platform==='win32'?';':':') + env.PATH;
+  console.log('PASS README install in original shell:', method);
+}
+let daemon, browser, page;
+let stage = 'provider';
+try {
   await prepareProvider();
   stage = 'omp preflight';
   if (!readme.includes('omp --no-session -p "Reply with exactly: ready"')) throw new Error('README has no independent provider check');
@@ -98,6 +109,19 @@ try {
   if (!/\bready\b/i.test(stripVTControlCharacters(preflight.stdout))) throw new Error('model did not return ready');
   console.log('PASS CLI preflight: ready. Provider count:', await modelCount());
   requests = 0;
+  stage = 'Pulse installer';
+  if (env.INSTALL_FROM_GUIDE === 'yes') installPulse();
+  stage = 'version';
+  const version = run('--version').trim();
+  console.log(version, process.platform, process.arch);
+  if (!built) {
+    const latest = await fetch(`https://github.com/${env.GITHUB_REPOSITORY}/releases/latest/download/SHA256SUMS`);
+    const tag = 'v' + (await latest.text()).match(/omp-pulse-([0-9.]+)-x86_64-unknown-linux-musl\.tar\.gz/)?.[1];
+    if (version !== `omp-pulse ${tag?.slice(1)}`) {
+      if (env.INSTALL_METHOD !== 'brew') fail(`Expected latest (${tag}), installed ${version}`);
+      else console.log(`Homebrew installed ${version}; latest ${tag}`);
+    }
+  }
   stage = 'setup';
   const setup = built ? run('setup', '--yes') : run('setup');
   console.log('setup printed loopback link:', setup.includes(address), 'tells user to run serve:',setup.includes('omp-pulse serve'));

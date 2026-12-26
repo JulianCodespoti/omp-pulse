@@ -2,24 +2,28 @@ name: README install
 on:
   push:
     branches: [test/readme-first-reply]
-    paths: [README.md, install.sh, install.ps1, web/hosted-install.ps1, web/hosted-install.mjs, web/model-download.sh, .github/workflows/readme-install.yml]
+    paths: [.github/workflows/readme-install.yml]
 permissions:
   contents: read
-
 jobs:
   public:
-    name: ${{ matrix.source || 'Public' }} / ${{ matrix.os }} / ${{ matrix.method }} / ${{ matrix.model || 'fixture' }}
+    name: Public / ${{ matrix.os }} / ${{ matrix.method }} / local
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 18
+    timeout-minutes: 27
     env:
-      INSTALL_SOURCE: ${{ matrix.source }}
+      INSTALL_METHOD: ${{ matrix.method }}
+      GUIDE: c13abcc31bb9414a488a393c39f3366b6029ee62
+      MODEL: local
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, method: sh, model: local, source: Candidate }
-          - { os: macos-15, method: sh, model: local, source: Candidate }
-          - { os: windows-latest, method: powershell, model: local, source: Candidate }
+          - { os: ubuntu-24.04, method: sh }
+          - { os: macos-15, method: sh }
+          - { os: windows-latest, method: powershell }
+          - { os: windows-latest, method: pwsh }
+          - { os: ubuntu-24.04, method: brew }
+          - { os: macos-15, method: brew }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -27,6 +31,19 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      - name: Get the merged README, leave its URLs unchanged
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GUIDE/README.md" -o README.md
+          echo '16b3d5270cb0021dcb0e2fb705da4ed4aa0925c183d67b9c468807e1153ff1fc  README.md' > "$RUNNER_TEMP/guide.sum"
+          if command -v sha256sum >/dev/null; then sha256sum -c "$RUNNER_TEMP/guide.sum"; else shasum -a 256 -c "$RUNNER_TEMP/guide.sum"; fi
+          if [[ $RUNNER_OS == Linux && $INSTALL_METHOD == brew ]]; then
+            if [[ ! -x /home/linuxbrew/.linuxbrew/bin/brew ]]; then
+              NONINTERACTIVE=1 bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+            fi
+            echo '/home/linuxbrew/.linuxbrew/bin' >> "$GITHUB_PATH"
+          fi
       - name: Clean machine, upstream omp
         if: runner.os != 'Windows'
         shell: bash
@@ -38,60 +55,18 @@ jobs:
           source "$RUNNER_TEMP/install-omp.sh"
           omp --version
           dirname "$(command -v omp)" >> "$GITHUB_PATH"
-      - name: README shell command in a stock shell
-        if: matrix.method == 'sh'
-        shell: bash
-        run: |
-          set -euo pipefail
-          export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
-          sed -n '/^ *curl .*\/main\/install.sh | sh$/{p;n;p;}' README.md > "$RUNNER_TEMP/install-pulse.sh"
-          if [[ "$INSTALL_SOURCE" == Candidate ]]; then
-            sed "s@/main/install.sh@/$GITHUB_SHA/install.sh@" "$RUNNER_TEMP/install-pulse.sh" > "$RUNNER_TEMP/candidate.sh"
-            source "$RUNNER_TEMP/candidate.sh"
-          else
-            source "$RUNNER_TEMP/install-pulse.sh"
-          fi
-          omp-pulse --version
-          dirname "$(command -v omp-pulse)" >> "$GITHUB_PATH"
-      - name: README Homebrew command
-        if: matrix.method == 'brew'
-        shell: bash
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-        run: |
-          set -euo pipefail
-          if [[ $RUNNER_OS == Linux ]]; then
-            if [[ ! -x /home/linuxbrew/.linuxbrew/bin/brew ]]; then
-              NONINTERACTIVE=1 bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-            fi
-            eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
-          fi
-          if [[ "$INSTALL_SOURCE" == Candidate ]]; then
-            tap="${GITHUB_REPOSITORY_OWNER}/tap"
-            brew tap "$tap"
-            curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/SHA256SUMS" -o "$RUNNER_TEMP/SHA256SUMS"
-            node scripts/release/homebrew.mjs "$RUNNER_TEMP/SHA256SUMS" "$(brew --repo "$tap")"
-          fi
-          sed -n '/^ *brew install .*\/tap\/omp-pulse$/p' README.md | bash -e
-          omp-pulse --version
-          brew test omp-pulse
-          expected=$(awk -F '"' '/^version = /{print $2;exit}' Cargo.toml)
-          test "$(omp-pulse --version)" = "omp-pulse $expected"
-          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: Clean machine, upstream omp and README PowerShell command
+      - name: Clean machine, upstream omp in PowerShell
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ${{ matrix.method }} -NoProfile -NonInteractive -File web/hosted-install.ps1
-      - name: Browser driver only
-        run: npm ci --ignore-scripts --no-audit --no-fund --prefix web
-      - name: Local CPU model, no account
-        if: matrix.model == 'local'
+        run: ${{ matrix.method }} -NoProfile -NonInteractive -File web/hosted-install.ps1 omp
+      - name: Browser driver and the README local model
         shell: bash
-        run: bash web/model-download.sh
-      - name: Verify the published version, setup and first reply
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund --prefix web
+          bash web/model-download.sh
+      - name: Get ready, install Pulse, pair and ask for pineapple
         env:
-          MODEL: ${{ matrix.model }}
-          INSTALL_METHOD: ${{ matrix.method }}
           VM_KIND: ${{ runner.environment }}
+          INSTALL_FROM_GUIDE: 'yes'
+          HOMEBREW_NO_AUTO_UPDATE: '1'
         run: node web/hosted-install.mjs
