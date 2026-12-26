@@ -109,6 +109,14 @@ chat(2, LONG, [
   reply("e1", say("Refactored.")),
 ]);
 
+const PAGED = "Paged fixture Aster";
+chat(4, PAGED, [
+  user("first", "What is next?"), reply("plan", "Check the reports."),
+  user("begin", "List the files."),
+  ...Array.from({ length: 16 }, (_, i) => run(`dir${i}`, `ls src/${i}`, { output: `report-${i}.js` })).flat(),
+  reply("report", `${say("Listed the files.")}\n\n${say("Found the reports.")}`),
+]);
+
 const LIVE = "Live fixture Gentian";
 const live = chat(3, LIVE, [user("u1", "hi"), reply("e1", say("Hello."))]);
 writeFileSync(join(live.cwd, "sum.test.mjs"), 'import test from "node:test"; test("adds", () => {});\n');
@@ -126,9 +134,11 @@ try {
 
   // The answers about files wait here until the measurement wants them.
   let holding = false;
+  let paging = false, earlier;
   const held = new Map(), asked = [];
   await page.setRequestInterception(true);
   page.on("request", (request) => {
+    if (paging && /\/api\/history.*[?&]before=/.test(request.url())) { earlier = request; return; }
     if (request.url().endsWith("/api/changed-files") && request.method() === "POST") {
       const { sessionPath, reply: id } = JSON.parse(request.postData());
       asked.push(`${sessionPath}#${id}`);
@@ -234,6 +244,41 @@ try {
   // A reply asks once it has been near for DWELL_MS, 250 ms (under-reply.ts).
   await wait(600);
   check("the folder is looked through once for each reply", asked.slice(before).every((one) => !one.startsWith(made.path)), asked.join(" "));
+
+  // Only the last few calls fit on the first page. Open a result, then
+  // let the phone find the beginning of the same run above it.
+  paging = true;
+  await openChat(PAGED);
+  const title = '.chat-scroll:not(.opacity-0) [data-testid="turn-work-title"]';
+  await page.waitForSelector(title, { visible: true });
+  await page.evaluate(() => { document.querySelector('.chat-scroll').scrollTop = 1; });
+  await until("a request for the start of the run", () => earlier);
+  await atRest(page);
+  await page.tap(title);
+  const step = '[data-testid="tool-row"]';
+  await page.waitForSelector(step, { visible: true });
+  await atRest(page);
+  await page.tap(step);
+  const result = '[data-testid="work-step-detail"]';
+  await page.waitForSelector(result, { visible: true });
+  await atRest(page);
+  const seen = await page.$eval(result, el => el.textContent);
+  const line = '[data-entry-id="report"] p';
+  const top = () => page.$eval(line, el => Math.round(el.getBoundingClientRect().top));
+  const start = await top();
+  paging = false;
+  await earlier.continue();
+  await page.waitForSelector('[data-entry-id="begin"]');
+  await atRest(page);
+  const end = await top();
+  const kept = await page.evaluate((selector, text) => document.querySelector(selector)?.textContent === text, result, seen);
+  check("the open result stays open when the rest of its run arrives", kept, `first line of the reply ${start} to ${end} px`);
+  check("the reply below it stays in place", Math.abs(end - start) <= 1, `${start} to ${end} px`);
+  if (kept) {
+    await page.tap('[data-testid="work-more"]');
+    await page.waitForFunction(() => document.querySelector('[data-testid="work-steps"]')?.textContent.includes('src/0'));
+    check("the earlier commands are available without closing the result", await page.$eval(result, el => el.textContent) === seen);
+  }
 
   // ── a real turn, whose end the reader watches ─────────────────────────────
   await openChat(LIVE);

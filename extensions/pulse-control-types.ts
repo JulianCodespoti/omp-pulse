@@ -287,6 +287,8 @@ export interface BridgeState {
   dialling: boolean;
   reconnectTimer: Timer | undefined;
   reconnectAttempt: number;
+  /** Which daemon last accepted a socket. An update can keep the pid and reuse the port. */
+  linkedDaemon?: string;
   /** A refusal is shown once; the daemon repeats it on every dial. */
   refusalShown: boolean;
   /** The conversation this owner is bound to, which every hello names. */

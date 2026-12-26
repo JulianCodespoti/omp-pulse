@@ -361,7 +361,7 @@ async fn handle_sessions_ws(
     loop {
         tokio::select! {
             () = &mut left => {
-                say_back_soon(&mut sink).await;
+                say_back_soon(&mut sink, &mut stream).await;
                 break;
             }
             _ = heartbeat.tick() => {
@@ -692,7 +692,7 @@ async fn handle_ws(
     life.why = loop {
         tokio::select! {
             () = &mut left => {
-                say_back_soon(&mut sink).await;
+                say_back_soon(&mut sink, &mut stream).await;
                 break "swap";
             }
             _ = heartbeat.tick() => {
@@ -844,17 +844,30 @@ async fn handle_ws(
     detach_viewer(&state, client_id, &session);
 }
 
-/// Close the socket with "service restart", on which a phone dials again at
-/// once: by then the next daemon answers (src/swap.rs).
-async fn say_back_soon<S>(sink: &mut S)
-where
-    S: futures_util::Sink<Message> + Unpin,
-{
+/// A phone dials again on 1012. Dropping TCP just after sending it can reset
+/// the connection under the browser's answer, so it sees 1006 instead. Read
+/// through any frames already on their way to the answer, within the same
+/// deadline as the send: a sleeping phone must not hold up an update.
+async fn say_back_soon(
+    sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    stream: &mut futures_util::stream::SplitStream<WebSocket>,
+) {
     let close = Message::Close(Some(axum::extract::ws::CloseFrame {
         code: axum::extract::ws::close_code::RESTART,
         reason: "updating".into(),
     }));
-    send_bounded(sink, close, Duration::from_millis(200)).await;
+    let budget = Duration::from_millis(200);
+    let end = tokio::time::Instant::now() + budget;
+    if send_bounded(sink, close, budget).await {
+        let _ = tokio::time::timeout_at(end, async {
+            while let Some(Ok(frame)) = stream.next().await {
+                if matches!(frame, Message::Close(_)) {
+                    break;
+                }
+            }
+        })
+        .await;
+    }
 }
 
 fn heartbeat_frame() -> axum::extract::ws::Utf8Bytes {

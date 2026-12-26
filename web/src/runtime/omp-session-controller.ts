@@ -371,6 +371,7 @@ export class OmpSessionController {
     reportChatSocket("none");
     this.live.reset();
     this.chat.path = null;
+    this.sends.reset();
     track("close");
     setTelemetryChat(null);
     this.socket.reset();

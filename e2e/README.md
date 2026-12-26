@@ -211,6 +211,7 @@ failures.
 | `pulse-smoke.py` | daemon | REST + WebSocket smoke: API, lazy spawn, watcher, RPC, file writes; skips and names live-child checks without omp | no |
 | `verify-answer-loop.mjs` | daemon | every rejection branch of `POST /api/panes/answer` | no |
 | `verify-restart-receipt.mjs` | daemon | after two power cuts, one saved message cannot confirm identical sends from both phones | no |
+| `verify-swap-sockets.mjs` | daemon | a chat list read crosses a restart notice on each socket, new connections reach the next daemon and a sleeping phone cannot hold it up | no |
 | `verify-issue-regressions.py` | daemon | provider-free HTTP smoke: project-scoped search, no HOME fallback and 404 downloads, resume targets, Git conflicts, withdrawn-queue journal replay and acknowledgement | no |
 | `verify-session-discovery.mjs` | daemon | real filesystem events reach the listing WebSocket with no polling | no |
 | `verify-catching-up.mjs` | daemon | a phone that was put away or stopped reading is brought up to date once over its socket, and ordered to fetch the chat again only where frames were lost | no |
@@ -235,6 +236,7 @@ failures.
 | `verify-swap.mjs` | browser | the same change with two chats at work and open, one Pulse runs and one in a terminal, and a message half typed: no frame without the reply, neither shown as stopped, no notice about the connection | scripted |
 | `verify-client-update.mjs` | browser | a web client published while the daemon runs: the open page keeps its chunks, hears of the new one and takes it; new pages get it; another daemon's does not count | no |
 | `verify-commands.mjs` | browser | slash commands keep their laptop shapes on the phone | no |
+| `verify-expanded-twice.mjs` | browser | a template answered before its receipt stays out of the transcript below its answer, on both phones | scripted |
 | `verify-compact.mjs` | browser | `/compact` opens the style sheet; confirming Auto compacts the conversation or shows omp's reason why it cannot | scripted |
 | `verify-composer-busy-enter.mjs` | browser | Enter steers a busy turn. Stop keeps the draft without sending it (no daemon traffic). | no |
 | `verify-composer-input.mjs` | browser | every repeated key reaches the composer, p95 from key to next frame is below 50 ms under 4x CPU throttling, and so is the page's own processor time for a key on such a phone | no |
@@ -243,6 +245,8 @@ failures.
 | `verify-composer.mjs` | browser | drafts survive quick session switches, and two related composer faults | no |
 | `verify-conversation-images.mjs` | browser | project-relative PNGs in Markdown and HTML render from the session workspace; code examples stay literal and importing a remote image requires an approved host | no |
 | `verify-sandbox-images.mjs` | browser | a phone-sized chat paints the sandbox mockup's actual pixels; both labelled image links open the matching full-size picture | no |
+| `verify-crash-shell.mjs` | browser | kill the test writer mid-reply, run a command with its replacement and compare a watching phone with a new reader (Linux) | scripted |
+| `verify-dispatch-twin.mjs` | browser | closing the app before a prompt reaches the daemon keeps its status separate from the same words sent on a second phone | no |
 | `verify-uncertain-twin.mjs` | browser | after omp dies, another phone sending the same words cannot hide an unconfirmed send, and Check does not resend it | no |
 | `verify-double-send.mjs` | browser | a double tap sends once | no |
 | `verify-draft-race.mjs` | browser | Send inside the autosave window delivers one prompt to the HTTP boundary and leaves no stale draft | no |

@@ -7,7 +7,7 @@ import { restoreWithdrawnDraft } from "../app/composer/withdrawn-draft";
 import { showToast } from "../app/Notices";
 import { UNCERTAIN_SEND_TOAST } from "../app/send-copy";
 import type { CommandReceipt, ReceiptResponse } from "./api-types";
-import { isPendingIntent, madeBetween } from "./browser-pending-presentation";
+import { isPendingIntent, madeBetween, shownPrompts } from "./browser-pending-presentation";
 import { retainedReceiptBinding, validateBoundReceiptResponse } from "./command-receipt";
 import { errorMessage, type DaemonRequests } from "./daemon-requests";
 import { acknowledgeNativeSave, usesNativeOutbox } from "./native-outbox";
@@ -27,7 +27,9 @@ import {
   pending,
   pendingAll,
   queuedCount,
+  rememberShown,
   sameQueuedIntent,
+  subscribeQueue,
   wakeNativeSender,
   type QueuedPrompt,
 } from "./offline-queue";
@@ -115,6 +117,7 @@ export class DurableSends {
   private readonly queueRecoveryInFlight = new Set<string>();
   /** The user message omp has begun to take, until its end is heard too. */
   private hearing: string | null = null;
+  private stopWatchingRows?: () => void;
   private reconcilingReceipts = false;
   private outcomeTicks = 0;
   /** The opening of a chat whose messages have been asked after. */
@@ -137,6 +140,23 @@ export class DurableSends {
   /** Another chat is opened: what omp was hearing there is not said to an end here. */
   reset(): void {
     this.hearing = null;
+    this.stopWatchingRows?.();
+    this.stopWatchingRows = undefined;
+    const path = this.chat.path;
+    if (!path) return;
+    // Either the saved page or the receipt can get here first. Do not wait
+    // for a render or for the chat to close: the phone can be killed too.
+    const record = () => {
+      const { sessionPath, transcript: { saved, waiting } } = this.store.getState();
+      if (!saved.length || sessionPath !== path || !this.getReceiptScope()) return;
+      const entries = this.getSavedPrompts().filter(entry => entry.sessionPath === path);
+      rememberShown(this.namespace, shownPrompts(saved, entries, waiting, this.state.clockShift));
+    };
+    const rows = this.store.subscribe((now, before) => {
+      if (now.transcript.saved !== before.transcript.saved) record();
+    });
+    const queue = subscribeQueue(record);
+    this.stopWatchingRows = () => { rows(); queue(); };
   }
 
   syncQueuedCount(): void {
@@ -252,7 +272,9 @@ export class DurableSends {
           if (!isCurrent()) break;
           const response = await this.getReceipt(entry);
           if (response) await applyReceipt(entry, response, namespace, isCurrent);
-          else if (entry.state === "uncertain" && isCurrent()) this.store.getState().noteNeverArrived(entry.commandId);
+          // After the app dies a dispatch keeps its lease. During that
+          // minute another phone's identical prompt is not our receipt.
+          else if (isPendingIntent(entry) && isCurrent()) this.store.getState().noteNeverArrived(entry.commandId);
         } catch {
           // Keep the existing state. An unavailable reconciliation route is not
           // evidence that the command failed or should be replayed.

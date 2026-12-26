@@ -19,8 +19,11 @@ and systemd or launchd sees the same process.
    (`omp-pulse can-take-over`). A broken one is refused here.
 2. The daemon waits for calls in transit: an RPC without its answer, a message being
    sent, a command a person started, dictation, an install. Not for turns.
-3. Sockets close with code 1012, on which the app redials at once and shows nothing
-   (`DAEMON_SWAP` in `web/src/runtime/link-state.ts`).
+3. New connections queue for the next build. Sockets close with code 1012, on which
+   the app redials at once (`DAEMON_SWAP` in `web/src/runtime/link-state.ts`). The
+   daemon still answers requests on existing connections while it waits for the
+   phones to answer the close. That takes at most 200 ms of the 400 ms allowed to
+   finish requests, even if a phone has gone to sleep.
 4. The agents are handed over (`src/omp/child/handover.rs`). Listening to each
    stops between two reads, and what was read of an unfinished line goes along.
 5. What the daemon knows goes into a file without a name, and the new program gets
@@ -69,6 +72,7 @@ failure: the change waits for that too, and tries again.
   agents' pipes.
 
 Tests: `src/omp/child/handover/tests.rs` and `src/swap/tests.rs`,
+`e2e/daemon/verify-swap-sockets.mjs` (a read during the closing handshake),
 `e2e/omp/verify-swap.mjs` (three working agents, two updates, a build that does not
 work) and `e2e/browser/verify-swap.mjs` (what a reader sees, frame by frame, of a
 chat Pulse runs and of one in a terminal, both at work).
