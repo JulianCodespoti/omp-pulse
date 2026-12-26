@@ -269,7 +269,8 @@ export function DirectorScope({
           leaveFor(known.home, DIRECTOR_LINK, { from, quote }, quote !== undefined);
           return;
         }
-        closePanels();
+        // App closes Chats itself: it needs to know the drawer is open
+        // to wait for its exit before replacing the conversation.
         if (source) setPendingContext({ origin, source });
         onEnterDirector?.(sessionPathRef.current);
       };

@@ -226,7 +226,7 @@ export function App() {
   );
   const controllerRef = useRef(controller);
   controllerRef.current = controller;
-  const pendingSwitch = useRef<{ controller: OmpSessionController; path: string; entryId?: string } | null>(null);
+  const pendingSwitch = useRef<{ controller: OmpSessionController; path: string | null; entryId?: string } | null>(null);
   const startedCommand = useRef<{ controller: OmpSessionController; path: string; selection: CommandSelection } | null>(null);
   const takeStartedCommand = useCallback((path: string) => {
     const pending = startedCommand.current;
@@ -1115,22 +1115,32 @@ export function App() {
   // Let the old chat come back into focus with the closing glass. Replacing
   // its DOM mid-spring stalls the animation on long chats. The drawer (not a
   // guessed timeout) owns this hand-off, even when motion is disabled.
-  const selectFromDrawer = useCallback((path: string, entryId?: string) => {
+  const selectFromDrawer = useCallback((path: string | null, entryId?: string) => {
     if (!isSwitcherOpen()) return;
     repairRestore.current = null;
     pendingSwitch.current = { controller, path, entryId };
     closePanels();
   }, [controller]);
+  // A saved Director can redraw the entire transcript on the tap. Give
+  // it the same hand-off as any other row, even on a first visit when
+  // it has no file yet. The tab and Discuss have no drawer to wait for.
+  const selectDirector = useCallback((path: string | null) => {
+    if (path) directorSessionPath.current = path;
+    if (isSwitcherOpen()) selectFromDrawer(directorSessionPath.current);
+    else handleEnterDirector(directorSessionPath.current);
+  }, [handleEnterDirector, selectFromDrawer]);
   const finishSwitch = useCallback(() => {
     const intent = pendingSwitch.current;
     pendingSwitch.current = null;
     if (!intent || isSwitcherOpen() || intent.controller !== controllerRef.current) return;
-    if (screenRef.current !== "chat" || intent.entryId) {
+    if (intent.path === null || (!intent.entryId && isDirectorSessionPath(intent.path))) {
+      handleEnterDirector(intent.path);
+    } else if (screenRef.current !== "chat" || intent.entryId) {
       handleOpen(intent.path, intent.entryId, undefined, true);
     } else {
       handleSwitch(intent.path);
     }
-  }, [handleOpen, handleSwitch]);
+  }, [handleEnterDirector, handleOpen, handleSwitch]);
 
   // The delete flow leaves the open conversation before deleting it and calls
   // reopen on Undo (nav/open-conversation.ts), so it needs no props from here.
@@ -1392,10 +1402,7 @@ export function App() {
         key={pairingGeneration}
         activeSessionPath={openPath}
         directorActive={inDirector}
-        onEnterDirector={(path) => {
-          if (path) directorSessionPath.current = path;
-          handleEnterDirector(path ?? directorSessionPath.current);
-        }}
+        onEnterDirector={selectDirector}
         onOpenChat={(path) => handleOpen(path)}
         onCall={callDirector}
         onSend={(path, text) => controller.sendPrompt(text, [], path)}
@@ -1454,10 +1461,7 @@ export function App() {
       key={pairingGeneration}
       activeSessionPath={null}
       directorActive={false}
-      onEnterDirector={(path) => {
-        if (path) directorSessionPath.current = path;
-        handleEnterDirector(path ?? directorSessionPath.current);
-      }}
+      onEnterDirector={selectDirector}
       onOpenChat={(path) => handleOpen(path)}
       onCall={callDirector}
       onSend={(path, text) => controller.sendPrompt(text, [], path)}

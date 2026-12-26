@@ -43,7 +43,7 @@ const DIR = "-tmp-verify-switch-landing";
 // `minute` offsets a session's message times: the list and the switcher
 // rank by the newest message (activeAt), so two sessions with identical
 // timestamps tie and their order is arbitrary.
-const mkSession = (file, sid, title, turns, minute = 0) => {
+const mkSession = (file, sid, title, turns, minute = 0, folder = DIR) => {
   const entries = [
     // Version 3 with a parent chain: omp rewrites an older file on first open
     // and gives every entry a new id, and the ids are what this suite follows.
@@ -81,7 +81,7 @@ const mkSession = (file, sid, title, turns, minute = 0) => {
     });
   }
   for (let i = 1; i < entries.length; i++) entries[i].parentId = i > 1 ? entries[i - 1].id : null;
-  writeFileSync(`${SESSIONS}/${DIR}/${file}`, entries.map((e) => JSON.stringify(e)).join("\n") + "\n");
+  writeFileSync(`${SESSIONS}/${folder}/${file}`, entries.map((e) => JSON.stringify(e)).join("\n") + "\n");
 };
 
 mkdirSync(`${SESSIONS}/${DIR}`, { recursive: true });
@@ -358,8 +358,60 @@ try {
   );
 
   check("chat does not change while the drawer is animating", !await page.evaluate(() => window.switchDuringExit));
+  // Director used to rebuild the whole conversation on the tap, before
+  // even the first frame of the exit. Check what actually paints behind
+  // the moving glass, not how many milliseconds this machine takes.
+  const fromChats = async (which, arrived) => {
+    await showSessionsList(page);
+    await atRest(page);
+    await cdp.send("Animation.setPlaybackRate", { playbackRate: 0.2 });
+    await page.$eval(panel, drawer => {
+      const chat = document.querySelector(".chat-scroll");
+      const paints = window.behindChats = [];
+      const watch = () => {
+        if (drawer.hidden || !drawer.isConnected) return;
+        if (!drawer.hasAttribute("data-open") && drawer.getAnimations().some(a => a.playState === "running")) {
+          const observer = new IntersectionObserver(([glass, previous]) => {
+            observer.disconnect();
+            if (glass.isIntersecting) paints.push(previous.isIntersecting);
+          });
+          observer.observe(drawer);
+          observer.observe(chat);
+        }
+        requestAnimationFrame(watch);
+      };
+      requestAnimationFrame(watch);
+    });
+    await page.tap(`${panel} [data-testid="switcher-director"]`);
+    await page.waitForSelector(panel, { hidden: true });
+    await cdp.send("Animation.setPlaybackRate", { playbackRate: 1 });
+    await arrived();
+    await atRest(page);
+    const paints = await page.evaluate(() => window.behindChats);
+    check(`the old chat stays behind Chats until the drawer closes (${which})`,
+      paints.length > 0 && paints.every(Boolean), `${paints.filter(Boolean).length} of ${paints.length} frames`);
+    await page.tap('[data-testid="tab-chats"]');
+    await waitForChat("Landing Alpha");
+    await atRest(page);
+  };
+  await fromChats("first visit", () => page.waitForSelector('[data-testid="director-empty"]', { visible: true }));
+
+  const directorId = "019ff400-0000-7000-0000-0000000000e5";
+  mkdirSync(`${SESSIONS}/.pulse-director`, { recursive: true });
+  mkSession(`2026-08-20T12-13-00-000Z_${directorId}.jsonl`, directorId, "Landing Director", 19, 3, ".pulse-director");
+  await page.tap('[data-testid="tab-director"]');
+  await waitForChat("Landing Director");
+  await atRest(page);
+  await page.tap('[data-testid="tab-chats"]');
+  await waitForChat("Landing Alpha");
+  await atRest(page);
+  await fromChats("saved Director", () => waitForChat("Landing Director"));
   await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
   check("a reduced-motion close still honours the selection", await switchViaSwitcher("Landing Beta"));
+  await showSessionsList(page);
+  await page.tap(`${panel} [data-testid="switcher-director"]`);
+  await waitForChat("Landing Director");
+  check("a reduced-motion close opens Director too", await atBottom());
   check("no page errors during switches", pageErrors.length === 0, pageErrors.slice(0, 3).join(" | "));
   await browser.close();
 } finally {
