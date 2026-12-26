@@ -486,10 +486,15 @@ test('on Android sending a message or opening its chat asks the sender once', as
   assert.equal(wakes(), 2, 'with nothing to send the sender is left alone');
 });
 
-for (const when of ['opening', 'list overtaken', 'import', 'wake', 'wake during opening', 'other chat', 'closed'])
+for (const when of ['opening', 'list overtaken', 'import', 'wake', 'wake during opening', 'other chat', 'closed', 'saved', 'both', 'empty'])
   test('Android outbox opens after ' + when, async (t) => {
     const f = fixture(t, { native: true });
     f.w.nativeRows = [row('running'), { ...row('received', 'c2'), sessionPath: '/synthetic/b' }];
+    // The first listing also wakes the sender for work it has yet to
+    // post. That and asking about the first send cost one wake together.
+    if (when === 'saved') f.w.nativeRows = [row('saved')];
+    if (when === 'both') f.w.nativeRows.push(row('saved', 'c3'));
+    if (when === 'empty') f.w.nativeRows = [];
     const { c } = f.controller();
     delete c.sends.reconcileReceipts; delete c.sends.flushQueue;
     const wakes = () => Array.from(f.w.nativeCalls.filter(call => call.op === 'wake'), call => Array.from(call.commandIds));
@@ -525,7 +530,8 @@ for (const when of ['opening', 'list overtaken', 'import', 'wake', 'wake during 
     }
     assert.deepEqual(wakes(), []);
     await f.settle();
-    const expected = when === 'closed' ? [] : when === 'other chat' ? [['c2']] : when.startsWith('wake') ? [['c1', 'c2']] : [['c1']];
+    const expected = when === 'closed' || when === 'empty' ? [] : when === 'saved' ? [[]]
+      : when === 'other chat' ? [['c2']] : when.startsWith('wake') ? [['c1', 'c2']] : [['c1']];
     assert.deepEqual(wakes(), expected, 'one request for the relevant sends, without starting a timer');
   });
 
