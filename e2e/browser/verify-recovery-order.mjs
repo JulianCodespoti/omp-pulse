@@ -31,6 +31,19 @@ async function open(browser, sessionPath, fault) {
     const send = window.fetch;
     const gate = Promise.withResolvers();
     window.recovery = { records: null, acknowledgements: 0, reads: 0, release: gate.resolve };
+    // The journal answer can get through before this phone has a single
+    // page. Drop the socket bundle and hold its HTTP replacement separately.
+    if (fault === "blind") {
+      const history = Promise.withResolvers();
+      recovery.continueHistory = history.resolve;
+      recovery.history = history.promise;
+      window.WebSocket = class extends WebSocket {
+        constructor(...args) {
+          super(...args);
+          if (new URL(this.url).pathname === "/ws") this.addEventListener("message", event => event.stopImmediatePropagation());
+        }
+      };
+    }
     window.fetch = async (url, init) => {
       const path = new URL(url, location.href).pathname;
       if (fault === "move" && path === "/api/prompt") {
@@ -42,16 +55,17 @@ async function open(browser, sessionPath, fault) {
         throw new TypeError("Failed to fetch");
       }
       const response = await send(url, init);
+      if (fault === "blind" && path === "/api/history") await recovery.history;
       if (cmd === "get_queue_recovery") {
         recovery.records = (await response.clone().json()).data.recoveries.length;
-        if (++recovery.reads === 1 && fault === "late") await gate.promise;
+        if (++recovery.reads === 1 && (fault === "late" || fault === "blind")) await gate.promise;
       }
       return response;
     };
   }, fault);
   await openPairedPage(page, `${base}/app/#s=${encodeURIComponent(sessionPath)}`, token, { waitUntil: "domcontentloaded" });
   await page.waitForSelector(editor);
-  if (fault === "late") await page.waitForFunction(() => recovery.records === 1);
+  if (fault === "late" || fault === "blind") await page.waitForFunction(() => recovery.records === 1);
   else await page.waitForFunction(() => recovery.records === 0 || recovery.acknowledgements > 0);
   await atRest(page);
   return page;
@@ -83,7 +97,7 @@ async function followCopy(phone, sessionPath) {
 try {
   browsers.push(await launchBrowser(), await launchBrowser());
   const restored = [];
-  for (const [i, who] of ["sender", "other", "late", "move"].entries()) {
+  for (const [i, who] of ["sender", "other", "late", "move", "blind"].entries()) {
     const sessionPath = chatOn({ sessions, scratch }, `Reconnect ${who}`, i + 2);
     const original = messages(sessionPath);
     // Same on-disk journal as after a lost Stop response. The live child
@@ -93,7 +107,7 @@ try {
     const id = randomBytes(16).toString("hex");
     writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id, kind: "queue", sessionPath,
       data: { recoveryId: id, steering: [], followUp: text.split("\n\n").map(text => ({ text, images: [] })) } }));
-    const slow = who === "late" && await open(browsers[1], sessionPath, "late");
+    const slow = (who === "late" || who === "blind") && await open(browsers[1], sessionPath, who);
     const phone = await open(browsers[0], sessionPath, who === "move" ? "move" : "ack");
     assert.equal(await phone.$eval(editor, el => el.value), text);
     await phone.click(editor);
@@ -120,7 +134,9 @@ try {
       await phone.waitForFunction(s => document.querySelector(s)?.value === "", {}, editor);
       await phone.close();
       const next = slow || await open(browsers[i], sessionPath);
-      await next.waitForSelector(`.chat-scroll [data-entry-id="${sent(file)[0].id}"]`);
+      const submitted = `.chat-scroll [data-entry-id="${sent(file)[0].id}"]`;
+      if (who !== "blind") await next.waitForSelector(submitted);
+      else assert.equal(await next.$('.chat-scroll [data-entry-id]'), null);
       if (slow) {
         await next.click(editor);
         await next.keyboard.sendCharacter("Next question");
@@ -129,14 +145,21 @@ try {
         await atRest(next);
       }
       restored.push((await next.$eval(editor, el => el.value)) !== (slow ? "Next question" : ""));
+      if (who === "blind") {
+        await next.evaluate(() => recovery.continueHistory());
+        await next.reload({ waitUntil: "domcontentloaded" });
+        await next.evaluate(() => recovery.continueHistory());
+        await next.waitForSelector(submitted);
+        assert.equal(await next.$eval(editor, el => el.value.length > 0), true);
+      }
       await next.close();
     }
     console.log(who, { sent: sent(file).length, restored: restored.at(-1) });
     assert.equal(sent(file).length, who === "move" ? 2 : 1);
   }
   assert.deepEqual(errors, []);
-  assert.equal(posts.length, 4);
-  assert.deepEqual(restored, [false, false, false, false], "the previous version of a sent message is not a new draft");
+  assert.equal(posts.length, 5);
+  assert.deepEqual(restored, [false, false, false, false, false], "the previous version of a sent message is not a new draft");
 } finally {
   await Promise.all(browsers.map(browser => browser.close()));
 }

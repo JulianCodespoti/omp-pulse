@@ -936,3 +936,43 @@ for (const after of ['sent','still waiting','replaced','read failed','reopened',
     assert.equal(c.f.sends.length,0);
   });
 }
+
+for (const after of ['gone','same','new','offline','left','crossed again']) {
+  test(`another phone sends while this one still has no history: ${after}`,async t=>{
+    const c=await fixture(t,{text:'Next'});
+    const old={id:'1'.repeat(32),sessionPath:'/a',data:{removed:true,text:'Before',images:[PHOTO]}};
+    const replacement={id:'2'.repeat(32),sessionPath:'/a',data:{removed:true,text:'Later'}};
+    const {controller,requests}=c.f;
+    let replay;await c.act(()=>{replay=controller.sends.recoverWithdrawnQueue('/a')});
+    // The response with the old photo took longer than another phone's
+    // entire edit. This phone has not heard about the new prompt yet.
+    await c.act(()=>requests[0].resolve({ok:true,data:{recoveries:[old]}}));
+    assert.deepEqual([c.input().value,c.photos().length],['Next',0],'do not insert the old draft yet');
+    assert.equal(requests[1]?.body.command,'get_queue_recovery');
+    assert.equal(requests[1].body.params.knownRecoveryId,old.id);
+    const confirm=(index,records)=>c.act(()=>requests[index].resolve({ok:true,data:{recoveries:records}}));
+    if(after==='left')await c.act(()=>c.f.switch('/b'));
+    if(after==='crossed again')await c.act(()=>c.f.save([{id:'sent',role:'user',text:'Revised',parts:[{kind:'text',text:'Revised'}],createdAt:new c.w.Date(1)}]));
+    if(after==='offline')await c.act(()=>requests[1].reject(Error('away')));
+    else if(after==='gone')await confirm(1,[]);
+    else if(after==='new')await confirm(1,[replacement]);
+    else await confirm(1,[{id:old.id,sessionPath:'/a'}]);
+    if(after==='new'||after==='crossed again') {
+      assert.equal(requests[2].body.command,'get_queue_recovery');
+      assert.equal(requests[2].body.params.knownRecoveryId,after==='new'?replacement.id:old.id);
+      await confirm(2,after==='new'?[{id:replacement.id,sessionPath:'/a'}]:[]);
+    }
+    if(after==='same'||after==='new') {
+      const ack=requests.at(-1);
+      assert.equal(ack.body.command,'acknowledge_queue_recovery');
+      assert.equal(ack.body.params.recoveryId,after==='same'?old.id:replacement.id);
+      await c.act(()=>ack.resolve({ok:true}));
+    } else assert.equal(requests.some(r=>r.body.command==='acknowledge_queue_recovery'),false);
+    await replay;
+    if(after==='left')await c.act(()=>c.f.switch('/a'));
+    await c.remount();
+    const want=after==='same'?['Before\n\nNext',1]:after==='new'?['Later\n\nNext',0]:['Next',0];
+    assert.deepEqual([c.input().value,c.photos().length],want);
+    assert.equal(c.f.sends.length,0);
+  });
+}
