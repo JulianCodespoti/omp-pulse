@@ -954,3 +954,61 @@ test("an older copy of the same words past a hole cannot retire a later send", (
   controller.pages.takeTail({ entries: [{ ...entry(48), timestamp: at + 16_000 }, { ...entry(49), timestamp: at + 17_000 }], nextBefore: 480, endOffset: 500 }, true);
   assert.deepEqual(store.getState().messages.map((message) => message.id), ["u48", "u49", "local:a"]);
 });
+
+// Real omp sends stopReason: "stop" even at message_start. Only message_end
+// means that a complete reply was heard, not every commit on an idle frame.
+for (const role of ["bashExecution", "pythonExecution"]) for (const first of ["file", "owner"])
+  test(`a replacement's ${role} settles the old stream when the ${first} arrives first`, () => {
+    const { store, controller } = fixture({ cap: 60 });
+    const now = 1_770_000_000_000;
+    const owner = (revision, pid, turn = "running") => controller.state.reconcileSessionState(path, { sessionState: {
+      daemonInstanceId: "one", revision, bindingEpoch: pid, observedAt: now + revision, owner: { kind: "child", pid },
+      turn, confidence: "confirmed", connection: "connected", activity: null, capabilities: { read: true, send: true, queue: true },
+    } });
+    const reply = (text, offset, phase, stopReason = "stop") => controller.live.setStreamingMessage({
+      role: "assistant", content: [{ type: "text", text }], timestamp: now + offset, stopReason,
+    }, phase);
+    const run = (id, offset, from) => controller.pages.takePage([{
+      type: "message", id, parentId: from === 100 ? "u9" : "older", timestamp: new Date(now + offset).toISOString(),
+      message: { role, command: "pwd", code: "print(9)", output: id, timestamp: now + offset },
+    }], { from, to: from + 10, isNews: true });
+    assert.ok(owner(1, 5));
+    run("older", 10, 100);
+    reply("Earlier error", 20, "ends", "error");
+    reply("Final answer", 30, "ends");
+    reply("Half a", 40, "begins");
+    const local = () => store.getState().transcript.unsaved.map(row => row.text);
+    if (first === "file") {
+      run("newer", 50, 110);
+      assert.equal(store.getState().streamingMessage.text, "Half a", "a background command is not a death");
+      assert.ok(owner(2, 5, "idle"));
+      assert.deepEqual(local(), ["Earlier error", "Final answer", "Half a"], "a loose idle frame does not lose the reply");
+    }
+    assert.ok(owner(3, 6, first === "file" ? "running" : "idle"));
+    if (first === "owner") {
+      assert.deepEqual(local(), ["Earlier error", "Final answer", "Half a"], "a command from before the stream settles nothing");
+      run("newer", 50, 110);
+    }
+    assert.equal(store.getState().streamingMessage, null);
+    assert.deepEqual(local(), ["Earlier error", "Final answer"]);
+    assert.deepEqual(ids(store).filter(Boolean), ["u8", "u9", "older", "newer"]);
+  });
+
+// /api/sessions or the listing socket can be first after SIGKILL. The
+// owner scan infers idle, but the binding epoch only changes on retirement.
+for (const [name, daemon, epoch, gone] of [["a scan", "one", 2, true], ["the old binding", "one", 1, false], ["a daemon change", "two", 2, false]])
+  test(`a saved command after ${name} with no writer ${gone ? "settles" : "keeps"} an unfinished reply`, () => {
+    const { store, controller } = fixture({ cap: 60 });
+    const state = (revision, daemonInstanceId, bindingEpoch, owner) => controller.state.reconcileSessionState(path, { sessionState: {
+      daemonInstanceId, revision, bindingEpoch, observedAt: revision, owner, turn: revision === 1 ? "running" : "idle",
+      confidence: owner.kind === "none" ? "inferred" : "confirmed", connection: "connected", activity: null, capabilities: { read: true },
+    } });
+    assert.ok(state(1, "one", 1, { kind: "child", pid: 5 }));
+    controller.live.setStreamingMessage({ role: "assistant", timestamp: 1_770_000_000_000, content: [{ type: "text", text: "Half a" }], stopReason: "stop" }, "begins");
+    assert.ok(state(2, daemon, epoch, { kind: "none" }));
+    assert.ok(state(3, daemon, epoch + 1, { kind: "child", pid: gone ? 6 : 5 }));
+    controller.pages.takePage([{
+      type: "message", id: "shell", parentId: "u9", message: { role: "bashExecution", timestamp: 1_770_000_000_500, command: "pwd" },
+    }], { from: 100, to: 110, isNews: true });
+    assert.deepEqual(store.getState().transcript.unsaved.map(row => row.text), gone ? [] : ["Half a"]);
+  });

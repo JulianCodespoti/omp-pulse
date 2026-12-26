@@ -7,14 +7,7 @@
 // taken out and the rest still means something, because each one acts on
 // whatever is there.
 //
-// Known open cases, by what the reader sees (`away`: the second argument of
-// `schedule` is true):
-//
-// - away 860405: a slash command waiting in a chat that is open at the
-//   computer is not shown while the chat catches up on a lot and the reader is
-//   further up.
-//
-// And one that no schedule here can bring about, known from the code alone:
+// Known to be open, from the code alone, as no schedule here can bring it about:
 //
 // - The computer's clock is set back. For as long as it was set back by, a new
 //   reply shows only once it is finished, not while it is written.
@@ -437,6 +430,10 @@ class Replay {
         continue;
       }
       const index = at.get(row.uid);
+      // Judge the beginning by the same rows as the gaps. An empty failure
+      // before omp retries can be the only thing on screen, with no row due.
+      if (previous === null && state.historyCursor === null && index !== 0)
+        this.#fail("top", `history says it is complete ${where} but starts at ${row.uid}`);
       if (previous !== null && index > previous + 1)
         this.#fail("hole", `${truth.slice(previous + 1, index).map((other) => other.uid).join(" ")} missing ${where} from ${list(rows)}`);
       previous = index;
@@ -446,9 +443,6 @@ class Replay {
       if (state.evictedBottom > 0) this.#fail("short", `the newest ${state.evictedBottom} rows were dropped while following ${where}`);
       if ((previous ?? -1) < due - 1) this.#fail("behind", `${truth.slice((previous ?? -1) + 1, due).map((row) => row.uid).join(" ")} never arrived ${where}: ${list(rows)}`);
     }
-    const first = rows.find(({ row }) => row && !row.unsent)?.row;
-    if (state.historyCursor === null && first && at.get(first.uid) !== 0)
-      this.#fail("top", `history says it is complete ${where} but starts at ${first.uid}`);
     this.#contents(rows, where);
     // The daemon's word, not omp's: it can lose a turn's start itself, and the phone cannot know better.
     if (state.agentWorking !== runs) this.#fail("working", `the chat says working=${state.agentWorking} ${where}`);
