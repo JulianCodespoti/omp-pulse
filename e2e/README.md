@@ -252,6 +252,7 @@ failures.
 | `verify-edit-message.mjs` | browser | Edit from a repeated prompt or a timeline sibling. Checks the real branch prefix, intercepted delivery, photos, cancellation and the original draft. | no |
 | `verify-quote-reply.mjs` | browser | selects a reply, opens a recorded multi-file change and checks the exact follow-up at the delivery boundary | no |
 | `verify-director.mjs` | browser | open Director from a chat and verify its private session, chat search and tool results through real omp, what it learns, and a job it repeats | own |
+| `verify-director-model.mjs` | browser | press a recent model while Director refreshes the list and check that the model under the finger stays put and is selected | own |
 | `verify-features.mjs` | browser | the client's core surfaces (collapsed work groups, reasoning disclosure, command labels and output sheets, projects, slash palette, long-press sheet, image prompts, day separators, no overflow, settings), each its own named check; fails on any page error or `console.error` | no |
 | `verify-history-autoload.mjs` | browser | earlier history loads by itself on scroll-up | no |
 | `verify-history-tool-tail.mjs` | browser | the socket and HTTP show the latest prompt when ten tools finish together and the next history read fails | no |
