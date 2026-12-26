@@ -60,6 +60,8 @@ export interface ResourceDevice {
 }
 
 export interface BootstrapPayload {
+  /** Which computers' chats Director looks after, or where it lives (app/director/computers.ts). */
+  computers?: unknown;
   ok: true;
   releaseId: string;
   protocolVersion: number;
@@ -508,7 +510,7 @@ export function invalidateResourceScopes(
 
 /**
  * Single-RTT hydration via `GET /api/bootstrap`. Seeds L1 RAM + L2 IndexedDB
- * for version, device role, devices, models, recent models, omp config/agents/
+ * for version, device role, where Director lives, devices, models, recent models, omp config/agents/
  * skills/plugins, and providers without blocking on any cold server CLI.
  */
 export function hydrateFromBootstrap(
@@ -538,6 +540,9 @@ export function hydrateFromBootstrap(
     }
     if (payload.device) {
       seedResource(token, resourceKeys.device(), payload.device, { persist: true, startedAt });
+    }
+    if (payload.computers) {
+      seedResource(token, resourceKeys.directorComputers(), payload.computers, { persist: true, startedAt });
     }
     if (Array.isArray(payload.devices)) {
       seedResource(token, resourceKeys.devices(), payload.devices, { persist: true, startedAt });

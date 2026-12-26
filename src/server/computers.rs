@@ -366,9 +366,14 @@ impl Computer {
         }
     }
 
-    fn add_to(&self, others: &mut Others, now: u64) {
+    fn add_to(&self, others: &mut Others, now: u64, late: bool) {
         let read = lock(&self.read);
-        let reach = Self::reach(&read);
+        // One that has just gone to sleep refuses nothing, it is only silent: what is
+        // known of it is from before, and must not be told as how it is now.
+        let reach = match (Self::reach(&read), read.at) {
+            (Reach::Now, Some(at)) if late => Reach::Since(at),
+            (reach, _) => reach,
+        };
         let mut asleep = read.asleep.clone();
         // What nobody can see is not silence.
         if let Reach::Since(at) = reach {
@@ -437,18 +442,23 @@ impl Computers {
             let wait = if computer.answers() { WAIT } else { WAIT_AWAY };
             let read = crate::task::spawn(Arc::clone(computer).bring_up_to_date(asked));
             // Not ended when it takes longer: the next question has it.
-            async move { tokio::time::timeout(wait, read).await }
+            async move { tokio::time::timeout(wait, read).await.is_err() }
         });
-        futures_util::future::join_all(reads).await;
-        self.known()
+        let late = futures_util::future::join_all(reads).await;
+        Self::told(all.iter().zip(late))
     }
 
     /// The same without asking anybody.
     pub fn known(&self) -> Others {
+        Self::told(self.all().iter().map(|computer| (computer, false)))
+    }
+
+    /// `late`: it was asked just now, and has yet to answer.
+    fn told<'a>(all: impl Iterator<Item = (&'a Arc<Computer>, bool)>) -> Others {
         let mut others = Others::default();
         let now = now_ms();
-        for computer in self.all() {
-            computer.add_to(&mut others, now);
+        for (computer, late) in all {
+            computer.add_to(&mut others, now, late);
         }
         others
     }
@@ -906,6 +916,10 @@ mod tests {
             "what nobody sees is not silence"
         );
         let computer = &computers.all()[0];
+        // Windows tries a closed port for two seconds, longer than anybody waits for it.
+        while computer.answers() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         let began = Instant::now();
         assert!(
             computer

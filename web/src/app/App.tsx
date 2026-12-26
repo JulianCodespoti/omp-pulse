@@ -47,7 +47,7 @@ import { consumeListLink, consumeNewChatLink, readDeepLink, readListLink, readNe
 import { DirectorScope, type DirectorScopeProps } from "./director/DirectorScope";
 import { nativeCallPlugin } from "../platform/native-call";
 import { voiceCall } from "../runtime/voice-call";
-import { DIRECTOR_LINK, directorHome, goToChat } from "./director/computers";
+import { DIRECTOR_LINK, goToChat, readDirectorComputers } from "./director/computers";
 import { ensureDirectorSession, isDirectorSessionPath } from "./director/director-state";
 import { DictationScope } from "./composer/DictationScope";
 import { CallReturnBar } from "./call/CallReturnBar";
@@ -1069,7 +1069,7 @@ export function App() {
     if (callingDirector.current) return;
     callingDirector.current = true;
     try {
-      const home = await directorHome();
+      const { home } = await readDirectorComputers();
       if (home) {
         changeMachine(() => goToChat(home, DIRECTOR_LINK, { call: true }, true), (refusal) => showToast(refusal, "error"));
         return;

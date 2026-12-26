@@ -89,7 +89,7 @@ Last verified: 2026-12-26
 | `server/asr.rs` | 892 | Speech-to-text for the phone's dictation button. |
 | `server/assets.rs` | 432 | The web client and the Android app, as the daemon serves them. |
 | `server/assets/published.rs` | 186 | Web clients and the Android app published beside the daemon, on disk. |
-| `server/computers.rs` | 959 | The other computers whose chats Director sees and acts on, and, on such a computer, where Director lives. |
+| `server/computers.rs` | 973 | The other computers whose chats Director sees and acts on, and, on such a computer, where Director lives. |
 | `server/delta.rs` | 1415 | Prefix-delta encoding for the assistant message stream. |
 | `server/device_auth.rs` | 699 | Independent device credentials and one-time enrollment codes. |
 | `server/director_brief.rs` | 1477 | How the person's chats stand, in as few words as answer "check on them". |
@@ -103,9 +103,9 @@ Last verified: 2026-12-26
 | `server/http.rs` | 943 | Axum HTTP router: REST API (wire-identical to omp-remote/server.ts), static UI serving, and the /ws endpoint. |
 | `server/http/attachment.rs` | 210 | Documents attached to a message: saved with the conversation's own files so the agent can open them with `local://`, as omp's prompt channel carries only text and images. |
 | `server/http/auth.rs` | 663 | Bearer-token authentication and per-route roles, plus the device pairing, listing and revocation endpoints. |
-| `server/http/bootstrap.rs` | 607 | Single-request client bootstrap, conditional ETag responses, background admin cache warmup, external config watching and WebSocket cache-invalidation pushes over the `__sessions__` channel. |
+| `server/http/bootstrap.rs` | 609 | Single-request client bootstrap, conditional ETag responses, background admin cache warmup, external config watching and WebSocket cache-invalidation pushes over the `__sessions__` channel. |
 | `server/http/call.rs` | 81 | Voice calls: the phone's WebRTC offer goes to omp here, and the phone keeps the call open by renewing it (`omp/child/call.rs`). |
-| `server/http/computers.rs` | 209 | Which other computers Director looks after, and the way to their chats (`src/server/computers.rs`). |
+| `server/http/computers.rs` | 219 | Which other computers Director looks after, and the way to their chats (`src/server/computers.rs`). |
 | `server/http/control.rs` | 1154 | Session control endpoints: shell, slash commands, compaction, deletion, abort and creation. |
 | `server/http/desktop.rs` | 126 | Desktop handoff endpoints: opening a conversation in a laptop terminal tab or closing an idle desktop owner through its link. |
 | `server/http/dialog.rs` | 357 | Pending dialogs: which sessions wait for an answer, and answering one from the phone. |
@@ -210,7 +210,7 @@ Last verified: 2026-12-26
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1509 | Shared types for the omp-pulse daemon. |
 
-Totals: 201 module files, 114287 lines (test-only files excluded).
+Totals: 201 module files, 114313 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

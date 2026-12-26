@@ -532,7 +532,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     // each step, right under a thumb choosing one. Rank Working by the start
     // of the turn (the clock on the row), not by who last wrote a line.
     const started = (session: OmpSessionSummary) => session.now?.turnStartedAt ?? activeTime(session);
-    working.sort((a, b) => started(b) - started(a) || rowKey(a, elsewhere.get(a)).localeCompare(rowKey(b, elsewhere.get(b))));
+    working.sort((a, b) => started(b) - started(a) || chatKey(a, elsewhere.get(a)).localeCompare(chatKey(b, elsewhere.get(b))));
     return [
       { label: "Needs you", sessions: needs },
       { label: "Working", sessions: working },

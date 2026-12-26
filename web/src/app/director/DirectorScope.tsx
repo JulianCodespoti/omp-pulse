@@ -26,7 +26,7 @@ import { getDraftNamespace, recoverDraft } from "../composer/use-draft";
 import { showErrorToast, showToast } from "../Notices";
 import { useKnownComputers } from "../nav/other-chats";
 import { useMachineSwitch } from "../use-machine-switch";
-import { askElsewhere, chatElsewhere, DIRECTOR_LINK, goToChat, savedAddress, useDirectorComputers } from "./computers";
+import { askElsewhere, chatElsewhere, DIRECTOR_LINK, goToChat, readDirectorComputers, savedAddress, useDirectorComputers, type DirectorComputers } from "./computers";
 
 export type Origin = { path: string; id?: string; title: string; visit: object };
 
@@ -230,8 +230,7 @@ export function DirectorScope({
     setPendingContext((current) => sent && current !== sent ? current : null);
   }, []);
 
-  const { data: computers } = useDirectorComputers();
-  const home = computers?.home;
+  const { data: computers } = useDirectorComputers(directorActive);
   const known = useKnownComputers();
   const changeMachine = useMachineSwitch();
 
@@ -263,17 +262,22 @@ export function DirectorScope({
   const open = useCallback(
     (source?: Source) => {
       const origin = destination.current?.origin ?? null;
-      if (home) {
-        const from = inChat ? { url: window.location.origin, name: computers?.here ?? "", path: inChat } : undefined;
-        const quote = source && { origin: origin && { path: origin.path, id: origin.id, title: origin.title }, source };
-        leaveFor(home, DIRECTOR_LINK, { from, quote }, quote !== undefined);
-        return;
-      }
-      closePanels();
-      if (source) setPendingContext({ origin, source });
-      onEnterDirector?.(sessionPathRef.current);
+      const go = (known?: DirectorComputers) => {
+        if (known?.home) {
+          const from = inChat ? { url: window.location.origin, name: known.here, path: inChat } : undefined;
+          const quote = source && { origin: origin && { path: origin.path, id: origin.id, title: origin.title }, source };
+          leaveFor(known.home, DIRECTOR_LINK, { from, quote }, quote !== undefined);
+          return;
+        }
+        closePanels();
+        if (source) setPendingContext({ origin, source });
+        onEnterDirector?.(sessionPathRef.current);
+      };
+      if (computers) go(computers);
+      // Without an answer it is the Director of this computer, whose page says what is wrong.
+      else void readDirectorComputers().then(go, () => go());
     },
-    [onEnterDirector, home, computers, inChat, leaveFor],
+    [onEnterDirector, computers, inChat, leaveFor],
   );
 
   // What was taken along from another computer's page.

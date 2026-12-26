@@ -25,7 +25,8 @@ export interface DirectorComputers {
   computers: DirectorComputer[];
 }
 
-export function useDirectorComputers(active = true): UseCachedResourceResult<DirectorComputers> {
+/** The app reads this as it starts (`hydrateFromBootstrap`). `active`: Director is on screen, so it is kept up to date. */
+export function useDirectorComputers(active: boolean): UseCachedResourceResult<DirectorComputers> {
   return useDirectorResource<DirectorComputers>(resourceKeys.directorComputers(), "/api/computers", active);
 }
 
@@ -40,7 +41,7 @@ export function chatElsewhere(path: string): { computer: string; path: string } 
 
 /** What the computer of a chat is called, when that is another one. */
 export function useComputerOf(path: string | null | undefined): string | undefined {
-  const { data } = useDirectorComputers();
+  const { data } = useDirectorComputers(true);
   const chat = path ? chatElsewhere(path) : null;
   return chat ? data?.computers.find((computer) => computer.id === chat.computer)?.name : undefined;
 }
@@ -59,9 +60,9 @@ export async function askElsewhere(path: string, what: "prompt" | "prewarm", bod
   return answer.receipt?.state === "failed" ? answer.receipt.error || "It was not sent." : null;
 }
 
-/** Where Director is, asked for now: whoever goes there cannot wait for the app to look again. */
-export async function directorHome(): Promise<DirectorComputers["home"]> {
-  return (await new DaemonApi(readPairingToken() ?? "").fetchJson<DirectorComputers>("/api/computers")).home;
+/** For somebody who goes to Director before the app has read where that is. */
+export function readDirectorComputers(): Promise<DirectorComputers> {
+  return new DaemonApi(readPairingToken() ?? "").fetchJson<DirectorComputers>("/api/computers");
 }
 
 const hostOf = (url: string): string => {

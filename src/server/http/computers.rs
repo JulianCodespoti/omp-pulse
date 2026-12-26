@@ -36,12 +36,16 @@ pub(super) fn own_name(state: &Arc<AppState>) -> String {
 /// `GET /api/computers`: the ones whose chats Director sees here, without their
 /// credentials, or where Director lives if that is another one.
 pub(super) async fn list(State(state): State<Arc<AppState>>) -> Response {
-    ok(json!({
+    ok(seen(&state).await)
+}
+
+pub(super) async fn seen(state: &Arc<AppState>) -> Value {
+    json!({
         "ok": true,
-        "here": own_name(&state),
-        "home": home(&state).await.map(|home| json!({ "name": home.name, "url": home.url })),
+        "here": own_name(state),
+        "home": home(state).await.map(|home| json!({ "name": home.name, "url": home.url })),
         "computers": state.computers.view(),
-    }))
+    })
 }
 
 /// `POST /api/computers {link}`: pair with the computer that the link is of.

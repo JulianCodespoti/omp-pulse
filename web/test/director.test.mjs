@@ -398,7 +398,7 @@ test('a chat on another computer is opened there, and a message for it goes thro
     : reach ? { body: { ok: true, receipt: { state, error: 'No agent is free' } } } : { status: 502, body: { ok: false, error: 'desk is out of reach.' } });
   const opened = [];
   let view;
-  await act(async () => { view = f.mount({ onOpenChat: (p) => opened.push(p) }); });
+  await act(async () => { view = f.mount({ directorActive: true, onOpenChat: (p) => opened.push(p) }); });
   await act(async () => w.director.edit(path, 'Use the new spooler'));
   await act(async () => new Promise((done) => setTimeout(done, 20)));
   assert.deepEqual(app.went, [['https://desk.example.ts.net/app/', there]]);

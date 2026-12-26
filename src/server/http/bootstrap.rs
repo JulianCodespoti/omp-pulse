@@ -144,7 +144,8 @@ fn parse_cached_object(payload: Option<CachedPayload>) -> Option<Value> {
 /// `GET /api/bootstrap` — single-RTT initial hydration for the web client.
 ///
 /// Strictly enforces role boundaries:
-/// - `Read`: `releaseId`, `protocolVersion`, `device`
+/// - `Read`: `releaseId`, `protocolVersion`, `device`, and `computers` (where Director
+///   lives, which a tap on its tab cannot wait for)
 /// - `Control`: adds `recentModels`, plus any already-warm `models`, `ompConfig`,
 ///   `ompAgents`, `ompSkills`, `ompPlugins`
 /// - `Admin`: adds `devices`, plus already-warm `providers`
@@ -169,6 +170,7 @@ pub(super) async fn bootstrap(
         json!(assets::MIN_CLIENT_PROTOCOL_VERSION),
     );
     body.insert("device".into(), device);
+    body.insert("computers".into(), super::computers::seen(&state).await);
 
     let mut missing_admin = false;
     let mut missing_providers = false;
