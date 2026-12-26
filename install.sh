@@ -5,7 +5,8 @@
 # the release's SHA256SUMS file, and installs it to ~/.local/bin.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/JulianCodespoti/omp-pulse/main/install.sh | sh
+#   (installer=$(curl -fsSL --retry 2 https://raw.githubusercontent.com/JulianCodespoti/omp-pulse/main/install.sh) && sh -c "$installer") &&
+#   export PATH="$HOME/.local/bin:$PATH"
 #   OMP_PULSE_VERSION=0.1.0 sh install.sh          # pin a version
 #   OMP_PULSE_INSTALL_DIR="$HOME/bin" sh install.sh # override the install dir
 #   OMP_PULSE_BASE_URL=http://localhost:8000 sh install.sh  # mirror or local test

@@ -15,7 +15,7 @@ test("the local Linux model instructions include the CPU runtime before startup"
 });
 
 for (const [shell, installer] of [
-  ["sh", "curl -fsSL https://omp.sh/install | sh"],
+  ["sh", "curl -fsSL --retry 2 https://omp.sh/install"],
   ["powershell", "irm https://omp.sh/install.ps1 | iex"],
 ]) {
   test(`a fresh ${shell} has an omp install before the Pulse installer`, () => {
@@ -32,7 +32,7 @@ for (const [installer, packages] of [
   ["apk add", ["ca-certificates", "curl", "openssl", "libstdc++", "libgcc"]],
 ]) {
   test(`the first Linux download includes prerequisites for ${installer}`, () => {
-    const before = desktop.split("curl -fsSL https://omp.sh/install")[0];
+    const before = desktop.split("https://omp.sh/install")[0];
     const line = before.split("\n").find((s) => s.includes(installer));
     assert.ok(line, `missing ${installer} before the first curl`);
     const args = line.split(installer)[1].split("`")[0].trim().split(/\s+/);

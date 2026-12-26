@@ -180,7 +180,7 @@ test("a fork's README, Cargo.toml and website name the same site after set-repo.
 
 for (const guide of ["README.md", "docs/user/getting-started.md"]) {
   const text = readFileSync(new URL(`../../${guide}`, import.meta.url), "utf8");
-  test(`${guide}: setup finds Pulse in the same shell after the piped install`, (t) => {
+  test(`${guide}: setup finds Pulse in the same shell after the download`, (t) => {
     if (process.platform === "win32") return t.skip("POSIX sh");
     const home = mkdtempSync(join(tmpdir(), "pulse O'Brien "));
     t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -188,8 +188,8 @@ for (const guide of ["README.md", "docs/user/getting-started.md"]) {
     mkdirSync(bin, { recursive: true });
     const installed = join(bin, "omp-pulse");
     writeFileSync(installed, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    const afterInstall = text.split("/main/install.sh | sh")[1].split("```")[0];
-    const result = spawnSync("sh", ["-ec", `${afterInstall}\ncommand -v omp-pulse`], {
+    const block = [...text.matchAll(/```sh\n([\s\S]*?)```/g)].find(([, body]) => body.includes("/main/install.sh"))[1];
+    const result = spawnSync("sh", ["-ec", `curl() { echo 'exit 0'; }\n${block}\ncommand -v omp-pulse`], {
       env: { HOME: home, PATH: "/usr/bin:/bin" }, encoding: "utf8",
     });
     assert.equal(result.stdout.trim(), installed, "the next command cannot find the installed binary");

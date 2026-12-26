@@ -15,7 +15,7 @@ skip this guide and read [Phone mode](phone-mode.md).
 On Mac and Linux:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/JulianCodespoti/omp-pulse/main/install.sh | sh
+(installer=$(curl -fsSL --retry 2 https://raw.githubusercontent.com/JulianCodespoti/omp-pulse/main/install.sh) && sh -c "$installer") &&
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
@@ -25,6 +25,8 @@ On Windows (PowerShell):
 irm https://raw.githubusercontent.com/JulianCodespoti/omp-pulse/main/install.ps1 | iex
 $env:Path = "$env:LOCALAPPDATA\Programs\omp-pulse;$env:Path"
 ```
+
+If a download stops with a server error such as `503`, wait a moment and repeat the block that failed. Stop if a signature or checksum doesn't match.
 
 Keep this terminal open for setup. If a new terminal cannot find `omp-pulse`,
 repeat the PATH line for your system.
