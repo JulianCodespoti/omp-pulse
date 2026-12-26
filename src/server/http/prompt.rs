@@ -220,7 +220,7 @@ pub(super) async fn prompt(
     // Before the ledger knows of it: what it knows of and nobody is sending was
     // cut off.
     let sending = Sending::new([raw, &session, command_id, text], images, delivery).begin();
-    // Single atomic persist (directly into `Dispatching`) offloaded from the
+    // Single atomic persist (including any wait in line) offloaded from the
     // 2-thread tokio worker pool so double-fsync never stalls HTTP/WS frames.
     let submitted = {
         let commands = Arc::clone(&state.commands);
@@ -498,11 +498,6 @@ pub(super) async fn dispatch_child_prompt(
     let result = loop {
         if wake.is_none() || children.can_admit(session) {
             sending.is_held(false);
-            if wake.is_some()
-                && let Err(e) = ledger.update(command_id, ReceiptState::Dispatching, None, None)
-            {
-                break Err(DispatchError::Unsent(e));
-            }
             let into = |file: &str| ledger.written_in(command_id, file);
             match children
                 .prompt(
@@ -519,13 +514,7 @@ pub(super) async fn dispatch_child_prompt(
                     if crate::omp::child::agents_busy_message(&e).is_some() => {}
                 other => break other,
             }
-            let waiting = crate::omp::child::agents_busy_waiting_sentence(children.cap());
-            if let Err(e) = ledger.update(
-                command_id,
-                ReceiptState::Accepted,
-                Some(crate::omp::child::AGENTS_BUSY),
-                Some(&waiting),
-            ) {
+            if let Err(e) = sending.record_wait(ledger, children.cap()) {
                 break Err(DispatchError::Unsent(e));
             }
             sending.is_held(true);

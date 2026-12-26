@@ -223,6 +223,7 @@ failures.
 | `verify-tern-handoff.mjs` | omp | "Open on laptop" with Tern: a conversation moves into a tab of a private Tern session (re-runs itself under a second harness whose `OMP_BIN` is `tern-omp-wrapper.sh`), is bridged back, and an idle one closes; the user's own Tern session is untouched | no |
 | `verify-private-surfaces.py` | omp | every undocumented omp surface Pulse uses, each proved by its effect in a real desktop omp and a real worker; a failure names the surface, what Pulse loses and the omp version | own |
 | `verify-laptop-handoff.mjs` | omp | "Open on laptop" moves a conversation into a herdr tab, starting herdr when safe; busy refusals | yes |
+| `verify-restart-held-receipt.mjs` | omp | stop the daemon with two sends waiting for an agent: both are known not to have gone and neither is repeated | scripted |
 | `verify-notify-e2e.mjs` | omp | a finished turn reaches a subscribed phone | scripted |
 | `verify-swap.mjs` | omp | the daemon changes to another build while three agents work: same processes, whole reply, open question answered, waiting messages sent, everything told once; a build that does not work changes nothing | scripted |
 | `verify-stop.mjs` | omp | Stop interrupts a turn promptly | scripted |

@@ -10,7 +10,7 @@ Last verified: 2026-12-27
 |---|---|---|
 | `authority.rs` | 12 | Who may write each session and what it is doing: ownership detection (one writer per session file), the canonical owner, turn and activity state, turns cut off by a restart, and durable delivery recei |
 | `authority/activity.rs` | 688 | Live per-session activity: what each agent is doing RIGHT NOW. |
-| `authority/command_ledger.rs` | 1379 | Durable command receipts and request-ID deduplication. |
+| `authority/command_ledger.rs` | 1463 | Durable command receipts and request-ID deduplication. |
 | `authority/guard.rs` | 809 | Foreign-owner guard for session files. |
 | `authority/interrupted.rs` | 602 | Turns the daemon's own agents never finished. |
 | `authority/lease.rs` | 146 | omp's own ownership lease, the fourth layer of [`super::guard`]. |
@@ -140,8 +140,8 @@ Last verified: 2026-12-27
 | `server/http/plugins.rs` | 189 | Plugin endpoints for paired devices: the catalogue, a plugin's client script, the on/off decision, option values, the latest reading of a declared host source and the run of a declared host action. |
 | `server/http/preview.rs` | 547 | Authenticated page previews: a localhost dev server or an HTML file on this computer, shown on the phone under a short-lived capability path. |
 | `server/http/preview/folder.rs` | 381 | Folder grants: an HTML file on this computer, opened as a page on the phone. |
-| `server/http/prompt.rs` | 645 | The send path: opening and pre-warming sessions, then admitting a prompt and dispatching it to the writer that owns the session. |
-| `server/http/prompt/sending.rs` | 171 | Messages on their way to an agent, for an update of the daemon (src/swap.rs): it waits for those that are being handed over, and the next daemon sends the ones that wait for a free agent. |
+| `server/http/prompt.rs` | 634 | The send path: opening and pre-warming sessions, then admitting a prompt and dispatching it to the writer that owns the session. |
+| `server/http/prompt/sending.rs` | 183 | Messages on their way to an agent, for an update of the daemon (src/swap.rs): it waits for those that are being handed over, and the next daemon sends the ones that wait for a free agent. |
 | `server/http/providers.rs` | 864 | Model-provider management for paired devices: list providers and sign in through `omp login`. |
 | `server/http/queue_recovery.rs` | 402 | Durable withdrawn drafts, replayed until the phone explicitly acknowledges them. |
 | `server/http/receipts.rs` | 809 | Command receipts: the receipt endpoints, prompt admission responses and the watcher that settles a prompt's receipt from its child's events. |
@@ -214,7 +214,7 @@ Last verified: 2026-12-27
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1553 | Shared types for the omp-pulse daemon. |
 
-Totals: 205 module files, 116242 lines (test-only files excluded).
+Totals: 205 module files, 116327 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

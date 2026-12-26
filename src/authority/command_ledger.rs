@@ -145,6 +145,13 @@ pub struct CommandReceipt {
     pub error: Option<String>,
 }
 
+impl CommandReceipt {
+    fn waiting_for_agent(&self) -> bool {
+        matches!(self.state, ReceiptState::Accepted)
+            && self.code.as_deref() == Some(crate::omp::child::AGENTS_BUSY)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredReceipt {
     receipt: CommandReceipt,
@@ -308,9 +315,7 @@ impl CommandLedger {
             // Held for a free agent (`accepted` + `agents_busy`, see
             // http.rs `dispatch_child_prompt`): it provably never reached an
             // agent, so the outcome is certain, not ambiguous.
-            if matches!(item.receipt.state, ReceiptState::Accepted)
-                && item.receipt.code.as_deref() == Some(crate::omp::child::AGENTS_BUSY)
-            {
+            if item.receipt.waiting_for_agent() {
                 item.receipt.state = ReceiptState::Failed;
                 item.receipt.error = Some(HELD_SEND_RESTARTED.into());
                 changed = true;
@@ -449,9 +454,9 @@ impl CommandLedger {
         )
     }
 
-    /// Admit a new command directly in `Dispatching` so `/api/prompt` pays ONE
-    /// atomic fsync instead of two back-to-back writes (`Accepted` then
-    /// `Dispatching`) with no await between them.
+    /// The first send goes directly into `Dispatching` so `/api/prompt` pays
+    /// one atomic fsync instead of writing `Accepted` then `Dispatching`
+    /// back to back. Another send can still be waiting for that one.
     pub fn submit_dispatching_witnessed(
         &self,
         command_id: &str,
@@ -492,14 +497,28 @@ impl CommandLedger {
             }
             return Ok(Submission::Existing(existing.receipt));
         }
+        // Even if the first send hasn't discovered the full pool yet, a
+        // second phone can already be in line. Keep that fact on disk. A
+        // restart used to leave every send behind the first unconfirmed,
+        // even though none could have reached an agent.
+        let waiting = matches!(initial_state, ReceiptState::Dispatching)
+            && inner.receipts.values().any(|r| {
+                r.receipt.session_path == session_path
+                    && (r.receipt.waiting_for_agent()
+                        || matches!(r.receipt.state, ReceiptState::Dispatching))
+            });
         let now = now_ms();
         let receipt = CommandReceipt {
             command_id: command_id.into(),
             session_path: session_path.into(),
-            state: initial_state,
+            state: if waiting {
+                ReceiptState::Accepted
+            } else {
+                initial_state
+            },
             created_at: now,
             updated_at: now,
-            code: None,
+            code: waiting.then(|| crate::omp::child::AGENTS_BUSY.to_owned()),
             error: None,
         };
         if inner.receipts.len() >= MAX_RECEIPTS {
@@ -605,6 +624,12 @@ impl CommandLedger {
     /// Record the session file a prompt is about to be written to. Should its
     /// answer get lost, that file is the only proof that it arrived.
     pub fn written_in(&self, command_id: &str, file: &str) -> Result<(), String> {
+        // Both child and terminal call this before handing over the prompt.
+        // Only this send leaves the line. A change of file alone is not a
+        // handoff, and a failed write must keep the agent from getting it.
+        if self.get(command_id)?.is_some_and(|r| r.waiting_for_agent()) {
+            self.update(command_id, ReceiptState::Dispatching, None, None)?;
+        }
         self.put_in(file, |stored| stored.receipt.command_id == command_id)
     }
 
@@ -701,9 +726,7 @@ impl CommandLedger {
             .filter(|r| match r.receipt.state {
                 ReceiptState::Failed => false,
                 ReceiptState::Completed => r.receipt.code.as_deref() != Some(QUEUE_WITHDRAWN),
-                ReceiptState::Accepted => {
-                    r.receipt.code.as_deref() != Some(crate::omp::child::AGENTS_BUSY)
-                }
+                ReceiptState::Accepted => !r.receipt.waiting_for_agent(),
                 _ => true,
             })
             .map(|r| ProofRow {
