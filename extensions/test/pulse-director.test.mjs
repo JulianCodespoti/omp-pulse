@@ -153,7 +153,8 @@ test('parallel Director tools share only identical pending listings', async t =>
   assert.equal(calls.filter(c => c.url.endsWith('/api/sessions?limit=50')).length, 1);
   const before = calls.length;
   await run('pulse_list_chats', {limit:50});
-  assert.equal(calls.length, before + 2, 'later reads must see fresh state');
+  const later = calls.slice(before).map(({ path }) => path);
+  assert.deepEqual(later.filter((path) => path !== '/api/computers').sort(), ['/api/awaiting', '/api/sessions?limit=50'], 'later reads must see fresh state');
 });
 
 test('only approved in-scope rules reach policy, with outcomes in the fresh note instead', async t => {
@@ -229,6 +230,60 @@ test('a chat is found by what the note calls it, and by a title from long ago', 
   await assert.rejects(run('Garden turret'), /no chat "Garden turret"/);
   assert.ok(calls.slice(before).some(({ path }) => path.includes('q=Garden%20turret')));
   await assert.rejects(run('/s/.pulse-director/own.jsonl'), /own conversation/);
+});
+
+test('a chat on another computer is read and written to there, by the name that it has here', async t => {
+  const { state, tools, calls } = fixture(t);
+  const run = (name, params) => tools.get(name).execute('id', params, new AbortController().signal);
+  const there = String.raw`C:\Users\Sam Lee\.omp\2026-12-24_01a2a0f5-d56b-75e6-bcd5-4ae047dc5aef.jsonl`;
+  const here = '/s/2026-12-24_01a2a0f5-0000-75e6-bcd5-4ae011111111.jsonl';
+  const path = `pulse://desk/${there}`;
+  state.answers['/api/computers'] = { ok: true, here: 'laptop', computers: [{ id: 'desk', name: 'Desk' }] };
+  state.answers['/api/sessions'] = { sessions: [{ path: here, title: 'Retries', activeAt: 2 }] };
+  state.answers['/api/computers/desk/sessions'] = { sessions: [{ path: there, title: 'Printer', cwd: String.raw`C:\print`, activeAt: 3 }] };
+  state.answers['/api/computers/desk/awaiting'] = { sessions: [there] };
+
+  const listed = await run('pulse_list_chats', {});
+  assert.match(listed.content[0].text, /^- Printer \(print, on Desk\) · id 47dc5aef · waits for an answer/);
+  assert.match(listed.content[0].text, /\n- Retries · id 11111111 · stopped/);
+
+  state.answers['/api/computers/desk/prompt'] = { ok: true, receipt: { state: 'accepted' } };
+  const last = () => calls.at(-1);
+  const sent = await run('pulse_send_message', { sessionPath: '47dc5aef', message: 'Go on' });
+  assert.equal(sent.content[0].text.split('\n').at(-1), `path: ${path}`);
+  assert.equal(last().path, '/api/computers/desk/prompt');
+  assert.equal(last().body.sessionPath, there);
+  await run('pulse_stop_chat', { sessionPath: 'Printer' });
+  assert.deepEqual([last().path, last().body], ['/api/computers/desk/abort', { sessionPath: there }]);
+  await run('pulse_stop_chat', { sessionPath: 'Retries' });
+  assert.deepEqual([last().path, last().body], ['/api/abort', { sessionPath: here }]);
+
+  // The note is written here for all of them; the rest of a chat is where it is.
+  state.answers['/api/computers/desk/director/story'] = { total: 1, until: 1, turns: [{ request: 'Fix the spooler', reply: 'Done', toolCalls: 0, toolErrors: 0 }] };
+  const read = await run('pulse_read_chat', { sessionPath: path });
+  assert.match(read.content[0].text, /Fix the spooler/);
+  assert.ok(calls.some((call) => call.path === `/api/director/brief?${new URLSearchParams({ session: path })}&way=true`));
+  state.answers['/api/computers/desk/file'] = { ok: true, content: 'port = 9100' };
+  assert.match((await run('pulse_check_changes', { sessionPath: path, file: 'spool.toml' })).content[0].text, /spool\.toml:\nport = 9100$/);
+
+  state.answers['/api/computers/desk/new'] = { ok: true, sessionPath: there, cwd: String.raw`C:\print` };
+  const started = await run('pulse_start_chat', { cwd: String.raw`C:\print`, computer: 'desk', initialMessage: 'Look at it' });
+  assert.equal(started.content[0].text, `Started a new chat in print (on Desk).\nSent its first message: Look at it\npath: ${path}`);
+  assert.equal(last().path, '/api/computers/desk/prompt');
+  await assert.rejects(run('pulse_start_chat', { cwd: '/x', computer: 'attic' }), /no computer "attic", only laptop, Desk/);
+});
+
+test('a list without the chats of a computer that is off says so', async t => {
+  const { state, tools } = fixture(t);
+  const run = (name, params) => tools.get(name).execute('id', params, new AbortController().signal);
+  state.answers['/api/computers'] = { computers: [{ id: 'desk', name: 'Desk' }] };
+  const { fetch } = globalThis;
+  globalThis.fetch = async (url, init) => String(url).includes('/api/computers/desk/')
+    ? Response.json({ ok: false, error: 'Desk is out of reach.' }, { status: 502 }) : fetch(url, init);
+  t.after(() => { globalThis.fetch = fetch; });
+  assert.match((await run('pulse_list_chats', {})).content[0].text, /No matching chats found\.\n\nDesk does not answer/);
+  await assert.rejects(run('pulse_stop_chat', { sessionPath: 'Printer' }), /no chat "Printer"[^]*Desk does not answer/);
+  await assert.rejects(run('pulse_send_message', { sessionPath: 'pulse://desk//s/a.jsonl', message: 'Go' }), /out of reach/);
 });
 
 test('Director drafts without sending, and reports what the daemon made of a rule', async t => {

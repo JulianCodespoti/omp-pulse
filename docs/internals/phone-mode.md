@@ -165,7 +165,7 @@ All state lives in the app's private storage under `files/phone/`:
 
 Then `LocalPulseService` starts `omp-pulse serve`, and the shell pairs with the local
 daemon using the `phone` entry in `TokenStore`. On the phone the daemon's child pool
-defaults to 3 children rather than 6 (see
+defaults to 3 children rather than 6 to 16 (see
 [session-state.md](session-state.md#the-child-pool)).
 
 **Stop phone mode** uses the same bridge's `setMode("unset")` path: persist the

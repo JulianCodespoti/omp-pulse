@@ -6,7 +6,6 @@
 //! most looks end there; it can open the rest itself.
 
 use super::{Job, Watch};
-use crate::authority::activity;
 use crate::server::director_brief::{Chat, Depth, Moment, SILENT_MS, clip, tell};
 use crate::sessions::jsonl::Story;
 use regex::Regex;
@@ -37,7 +36,7 @@ pub fn look(
     job: &Job,
     chats: &[Chat],
     force: bool,
-    now: u64,
+    moment: Moment,
     story: impl FnMut(&str, &mut dyn FnMut(&Story)),
 ) -> Look {
     match &job.watch {
@@ -51,7 +50,7 @@ pub fn look(
             seen: BTreeMap::new(),
             news: Some(String::new()),
         },
-        Watch::Chats(named) => look_at_chats(job, named, chats, force, now, story),
+        Watch::Chats(named) => look_at_chats(job, named, chats, force, moment, story),
         Watch::Files(paths) => compare(job, paths, force, |path| files(path, job.looked)),
         Watch::Pages(pages) => compare(job, pages, force, page),
     }
@@ -84,9 +83,14 @@ fn look_at_chats(
     named: &[String],
     chats: &[Chat],
     force: bool,
-    now: u64,
+    moment: Moment,
     mut story: impl FnMut(&str, &mut dyn FnMut(&Story)),
 ) -> Look {
+    let now = moment.now;
+    let moment = Moment {
+        told: job.looked,
+        ..moment
+    };
     let before = now.saturating_sub(u64::from(job.schedule.spacing()) * MINUTE);
     let since = job.looked.unwrap_or(before);
     let mut seen = BTreeMap::new();
@@ -100,7 +104,7 @@ fn look_at_chats(
         if !wanted {
             continue;
         }
-        let mark = mark(chat, now);
+        let mark = mark(chat, &moment);
         if force || job.seen.get(&chat.path) != Some(&mark) {
             changed.push(chat);
         } else {
@@ -114,11 +118,6 @@ fn look_at_chats(
     changed.sort_by_key(|chat| {
         std::cmp::Reverse((chat.awaiting || chat.cut_off, chat.running, chat.active_at))
     });
-    let moment = Moment {
-        now,
-        told: job.looked,
-        asleep: activity::asleep(),
-    };
     let mut news = Vec::new();
     for chat in changed.iter().take(CHATS_TOLD) {
         story(&chat.path, &mut |story| {
@@ -141,8 +140,8 @@ fn look_at_chats(
     }
 }
 
-fn mark(chat: &Chat, now: u64) -> String {
-    let silent = chat.running && now.saturating_sub(chat.active_at) > SILENT_MS;
+fn mark(chat: &Chat, moment: &Moment) -> String {
+    let silent = chat.running && moment.silence(chat, chat.active_at) > SILENT_MS;
     let flags = [
         (chat.awaiting || !chat.approval.is_empty(), "?"),
         (chat.cut_off, "!"),
@@ -290,6 +289,13 @@ mod tests {
 
     const NOW: u64 = 1_798_000_000_000;
 
+    fn at(now: u64) -> Moment {
+        Moment {
+            now,
+            ..Moment::default()
+        }
+    }
+
     fn job(watch: Watch) -> Job {
         let wish = Wish {
             title: Some("Check".into()),
@@ -314,7 +320,13 @@ mod tests {
     }
 
     fn see(job: &mut Job, chats: &[Chat], now: u64) -> Option<String> {
-        let look = look(job, chats, false, now, |_, read| read(&Story::default()));
+        let look = look(
+            job,
+            chats,
+            false,
+            at(now),
+            |_, read| read(&Story::default()),
+        );
         job.seen = look.seen;
         job.looked = Some(now);
         look.news
@@ -358,8 +370,8 @@ mod tests {
     fn no_chats_is_nothing_to_look_at_even_when_asked() {
         let job = job(Watch::Chats(Vec::new()));
         let old = [chat("old", 300)];
-        assert!(look(&job, &old, true, NOW, |_, _| {}).news.is_none());
-        assert!(look(&job, &[], true, NOW, |_, _| {}).news.is_none());
+        assert!(look(&job, &old, true, at(NOW), |_, _| {}).news.is_none());
+        assert!(look(&job, &[], true, at(NOW), |_, _| {}).news.is_none());
     }
 
     #[test]

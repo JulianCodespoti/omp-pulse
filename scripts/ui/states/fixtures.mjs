@@ -93,6 +93,9 @@ function write(sessionsRoot, slug, title, cwd, entries, ageMinutes) {
 const directorAt = (id) => (sessionsRoot) => `${sessionsRoot}/.pulse-director/2026-09-01T00-00-00-000Z_${id}.jsonl`;
 export const directorFile = directorAt("019ff500-0000-7000-0000-000000118793");
 export const directorJobsFile = directorAt("019ff500-0000-7000-0000-000000118798");
+export const directorOpenFile = directorAt("019ff500-0000-7000-0000-000000118803");
+export const directorWaitingFile = directorAt("019ff500-0000-7000-0000-000000118806");
+export const directorSettledFile = directorAt("019ff500-0000-7000-0000-000000118808");
 
 const user = (text, mins = 2) => ({ type: "message", timestamp: at(mins), message: { role: "user", content: [{ type: "text", text }] } });
 const assistant = (content, extra = {}, mins = 1) => ({ type: "message", timestamp: at(mins), message: { role: "assistant", content, ...extra } });
@@ -309,6 +312,55 @@ function seedDirector(sessionsRoot) {
   if (jobs !== directorJobsFile(sessionsRoot)) throw new Error(`Director's fixture with jobs is at ${jobs}`);
 }
 
+/** The chats that Director's look is photographed with (recipes.mjs `lookRoom`). */
+export const LOOK = { retries: "/here/0.jsonl", billing: "/here/4.jsonl", printer: "pulse://desk/C:/there/1.jsonl" };
+
+/** Three conversations: a job's report, drafts that wait, and drafts that went or were replaced. */
+function seedDirectorLook(sessionsRoot) {
+  const tool = (id, name, args, output) => [
+    assistant([{ type: "toolCall", id, name, arguments: args }], { stopReason: "toolUse" }),
+    { type: "message", timestamp: at(0), message: { role: "toolResult", toolCallId: id, toolName: name, isError: false, content: [{ type: "text", text: output }] } },
+  ];
+  const draft = (id, path, title, message) => tool(`look-${id}`, "pulse_draft_message", { sessionPath: path, chatTitle: title, message },
+    `Shown to the user as draft ${id} for "${title}". Not sent.\npath: ${path}`);
+  const said = (text) => assistant([{ type: "text", text }], { stopReason: "stop" });
+  const place = (title, expected, entries) => {
+    const file = write(sessionsRoot, ".pulse-director", title, `${SANDBOX}/empty`, entries, 1);
+    if (file !== expected(sessionsRoot)) throw new Error(`${title} is at ${file}`);
+  };
+  clock = CLOCK - 40 * 60_000;
+  place("Director look open", directorOpenFile, [
+    user("Keep an eye on my chats", 0),
+    said("I’ll look every 30 minutes."),
+    { type: "custom_message", timestamp: at(30), customType: "pulse-job-report", display: true,
+      content: "Your job \"Check my chats\" (j1) found something.",
+      details: { job: "j1", title: "Check my chats", at: CLOCK, report: { chats: [{
+        path: LOOK.billing, title: "Move billing to the new API", why: "Two callers still use the old one.",
+        message: "Move the last two callers as well, then remove the old client.", draft: "d31", rules: [],
+      }] } } },
+  ]);
+  clock = CLOCK - 12 * 60_000;
+  place("Director look waiting", directorWaitingFile, [
+    user("What do I tell the retries chat?", 0),
+    ...draft("d11", LOOK.retries, "Fix double retries", "Go ahead and fix it, then ship it to test. No customer should ever be charged twice."),
+    said("It’s waiting for your go-ahead."),
+    user("And the printer one?", 3),
+    ...draft("d12", LOOK.printer, "Port the printer driver", "Use the new spooler and drop the old one."),
+    said("It can’t choose between the two."),
+  ]);
+  clock = CLOCK - 9 * 60_000;
+  place("Director look, went off", directorSettledFile, [
+    user("What do I tell the retries chat?", 0),
+    ...draft("d21", LOOK.retries, "Fix double retries", "Please proceed with the implementation. Before doing so, run the full test suite, summarise the results in a table and wait for my confirmation."),
+    said("It’s waiting for your go-ahead."),
+    user("Way too much. It knows how to test, just tell it to go", 1),
+    ...draft("d22", LOOK.retries, "Fix double retries", "Go ahead and fix it, then ship it to test. No customer should ever be charged twice."),
+    said("Shorter now."),
+    user("Good. Anything else?", 2),
+    said("No, that was the last one."),
+  ]);
+}
+
 async function listing(base, token) {
   const r = await fetch(`${base}/api/sessions`, { headers: { Authorization: `Bearer ${token}` } });
   if (!r.ok) throw new Error(`GET /api/sessions → ${r.status}`);
@@ -320,6 +372,7 @@ export async function seedFixtures({ base, token, sessionsRoot }) {
   execFileSync(process.execPath, [resolve(ROOT, "e2e/lib/ux-fixture.mjs"), sessionsRoot], { stdio: "ignore" });
   seedExtras(sessionsRoot);
   seedDirector(sessionsRoot);
+  seedDirectorLook(sessionsRoot);
   const expected = ["Fix double retries", "Capture: empty conversation", "Capture: part variants", "Capture: very long reply", "Capture: image reply", "Capture: pictures of the work", "Capture: workspace image embed", "Capture: recorded changes", "Capture: source example", "Capture: files made", "Capture: checks", "scratch"];
   for (let i = 0; i < 100; i++) {
     const rows = await listing(base, token);

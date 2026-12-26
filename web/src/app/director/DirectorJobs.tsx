@@ -32,6 +32,7 @@ import { IconAction } from "../ui/IconAction";
 import { Row, RowGroup } from "../ui/Row";
 import { BottomSheet, SectionLabel } from "../ui/Sheet";
 import { Page } from "./DirectorPage";
+import { useComputerOf } from "./computers";
 import { useDirector } from "./DirectorScope";
 import type { UiToolPart } from "./DotActionCard";
 import { Draft } from "./DraftCard";
@@ -217,6 +218,11 @@ export function JobCard({ part, live }: { part: UiToolPart; live: boolean }): JS
   );
 }
 
+function ComputerOf({ path }: { path: string }): JSX.Element | null {
+  const name = useComputerOf(path);
+  return name ? <span className="shrink-0 font-normal text-tertiary">· {name}</span> : null;
+}
+
 /**
  * What a run found, in the conversation: which chat, why, and the message to
  * send it. `children` is what it says that is not about one chat.
@@ -225,7 +231,7 @@ export function JobReportCard({ report, children }: { report: JobReport; childre
   const director = useDirector();
   return (
     <section data-testid="director-job-report" aria-label={report.title} className="my-1 flex min-w-0 flex-col gap-3">
-      <JobName id={report.job} className="flex min-h-8 items-center gap-2 self-start text-meta text-tertiary">
+      <JobName id={report.job} className="-mb-1.5 flex min-h-6 items-center gap-2 self-start text-meta text-tertiary">
         <RepeatIcon aria-hidden className="size-3.5 shrink-0 text-primary-text" strokeWidth={2} />
         <span className="min-w-0 truncate">{report.title}</span>
       </JobName>
@@ -240,10 +246,11 @@ export function JobReportCard({ report, children }: { report: JobReport; childre
             className="relative flex min-w-0 max-w-full items-center gap-1 self-start rounded-sm text-left text-body font-medium text-foreground outline-none after:absolute after:inset-x-0 after:inset-y-[calc((100%-44px)/2)] after:content-[''] active:opacity-70 focus-visible:ring-2 focus-visible:ring-ring"
           >
             <span className="min-w-0 truncate">{chat.title}</span>
+            <ComputerOf path={chat.path} />
             <ArrowUpRightIcon aria-hidden className="size-3.5 shrink-0 text-tertiary" />
           </button>
           <p className="mt-0.5 break-words text-body text-muted-foreground">{chat.why}</p>
-          {chat.message ? <Draft id={chat.draft} path={chat.path} text={chat.message} title={chat.title} rules={chat.rules} named={false} /> : null}
+          {chat.message ? <Draft id={chat.draft} path={chat.path} text={chat.message} title={chat.title} rules={chat.rules} reported /> : null}
         </div>
       ))}
     </section>

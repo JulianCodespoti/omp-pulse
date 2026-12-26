@@ -1,18 +1,15 @@
 /**
- * What is different about the chat when it is Director's: its session, the reply it is asked about, its two sheets, and how a
+ * What is different about the chat when it is Director's: its session, the reply it is asked about, its settings, and how a
  * message reaches it. For any other chat it only registers the composer as the place Director can hand a brief to.
  */
-import { useCallback, useEffect, useMemo, useState, type RefObject } from "react";
+import { useEffect, useMemo, useState, type RefObject } from "react";
 import { MessageSquareQuoteIcon, XIcon } from "lucide-react";
 
 import type { PromptDelivery } from "../../domain/send-mode";
-import { editPlacementProblem } from "../../domain/turn-redo";
 import type { ComposerDraftActions } from "../composer/Composer";
-import { DirectorFleetSheet } from "../director/DirectorFleetSheet";
 import { DirectorProfileSheet } from "../director/DirectorProfileSheet";
 import { useDirectorDestination, type DirectorPort } from "../director/DirectorScope";
-import type { DirectorFleetChat } from "../director/director-state";
-import { showErrorToast, showToast } from "../Notices";
+import { showErrorToast } from "../Notices";
 import { sessionTitle } from "../session-format";
 import { IconAction } from "../ui/IconAction";
 import type { OpenChat } from "./open-chat";
@@ -31,7 +28,7 @@ export function useDirectorRoom(
 ) {
   const directorVisit = useMemo(() => ({}), [sessionPath, openGeneration]);
   const [directorProfileOpen, setDirectorProfileOpen] = useState(false);
-  const [directorFleetOpen, setDirectorFleetOpen] = useState(false);
+  const [standingShown, setStandingShown] = useState(false);
   useEffect(() => {
     if (isDirector && !sessionPath && director?.sessionPath) {
       void controller.openSession(director.sessionPath);
@@ -47,15 +44,6 @@ export function useDirectorRoom(
       return editor.insertBrief(sessionPath, text);
     },
   } : null);
-  const handleDirectorMentionChat = useCallback(
-    (chat: DirectorFleetChat) => {
-      const targetKey = sessionPath ?? "__director__";
-      const snippet = `Regarding "${chat.title}" (${chat.path}): `;
-      const problem = editPlacementProblem(composerDraftActions.current, targetKey, snippet);
-      if (problem) showToast(problem, "error");
-    },
-    [sessionPath],
-  );
   /** Sends to Director, with the reply it is asked about in front of the text. Starts its session when there is none. */
   const sendToDirector = async (
     text: string,
@@ -124,30 +112,23 @@ export function useDirectorRoom(
       <IconAction Icon={XIcon} label="Remove quoted reply" data-testid="director-quoted-dismiss" onClick={() => director.clearPendingContext()} />
     </div>
   ) : null;
-  const sheets = isDirector ? (
-    <>
-      <DirectorProfileSheet
-        open={directorProfileOpen}
-        onOpenChange={setDirectorProfileOpen}
-        modelLabel={modelLabel}
-        onOpenModelPicker={() => {
-          if (!sessionPath && director) {
-            void director
-              .ensureSession()
-              .then((path) => controller.openSession(path))
-              .then(openModelPicker)
-              .catch((err) => showErrorToast(err));
-            return;
-          }
-          openModelPicker();
-        }}
-      />
-      <DirectorFleetSheet
-        open={directorFleetOpen}
-        onOpenChange={setDirectorFleetOpen}
-        onMentionChat={handleDirectorMentionChat}
-      />
-    </>
+  const sheet = isDirector ? (
+    <DirectorProfileSheet
+      open={directorProfileOpen}
+      onOpenChange={setDirectorProfileOpen}
+      modelLabel={modelLabel}
+      onOpenModelPicker={() => {
+        if (!sessionPath && director) {
+          void director
+            .ensureSession()
+            .then((path) => controller.openSession(path))
+            .then(openModelPicker)
+            .catch((err) => showErrorToast(err));
+          return;
+        }
+        openModelPicker();
+      }}
+    />
   ) : null;
-  return { sendToDirector, quote, sheets, setDirectorProfileOpen, setDirectorFleetOpen };
+  return { sendToDirector, quote, sheet, setDirectorProfileOpen, standingShown, setStandingShown };
 }

@@ -4,10 +4,12 @@ import { useEffect, useRef, useState, type JSX, type RefObject } from "react";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { haptic } from "@/platform/haptic";
-import { getDraftNamespace, recoverDraft } from "../composer/use-draft";
-import { showErrorToast, showToast } from "../Notices";
+import { clockTime } from "../clock-time";
+import { showErrorToast } from "../Notices";
 import { openWorkspace } from "../nav/panels";
 import { IconAction } from "../ui/IconAction";
+import { useComputerOf } from "./computers";
+import { DirectorMark } from "./DirectorMark";
 import { useDirector } from "./DirectorScope";
 import type { UiToolPart } from "./DotActionCard";
 import { refreshDirectorDrafts, useDirectorDrafts, useDirectorMemory, type DraftFate } from "./knowledge";
@@ -19,6 +21,15 @@ const FATE: Record<Exclude<DraftFate, "waiting">, { Icon: LucideIcon; label: str
   other: { Icon: XIcon, label: "You sent something else" },
   redrafted: { Icon: XIcon, label: "Replaced by a newer draft" },
   unused: { Icon: MinusIcon, label: "Not sent" },
+};
+
+/** The same above the draft itself, where the chat and the time can follow. */
+const SAYS: Record<Exclude<DraftFate, "waiting">, string> = {
+  sent: "Draft sent",
+  reworded: "Draft sent with changes",
+  other: "Draft not sent, you wrote something else",
+  redrafted: "Draft replaced by a newer one",
+  unused: "Draft not sent",
 };
 
 /** What came of a draft, as a mark. */
@@ -59,9 +70,10 @@ function useAgentReady(place: RefObject<Element | null>, path: string | undefine
 }
 
 /**
- * A message Director wrote for a chat. It is the reader's own message, not sent
- * yet, and drawn as one: the outline of their bubble, which fills in when it
- * goes. A correction needs no button: it is the next thing said to Director.
+ * A message Director wrote for a chat. It stands on Director's side and says what it is above the words, before it goes
+ * and after: drawn as the reader's own bubble, one that had been sent could not be told from what they wrote themselves.
+ * While it can go it is an outline with its Send; then only a quotation of Director is left. A correction needs no
+ * button: it is the next thing said to Director.
  */
 export function DraftCard({ part, live }: { part: UiToolPart; live: boolean }): JSX.Element {
   const args = (part.args ?? {}) as { message?: unknown; chatTitle?: unknown; rules?: unknown };
@@ -79,7 +91,7 @@ export function DraftCard({ part, live }: { part: UiToolPart; live: boolean }): 
 }
 
 /** The draft itself: `id` in the ledger, for the chat at `path`. */
-export function Draft({ id, path, text: written, title: called, rules, failed = false, pending = false, named = true }: {
+export function Draft({ id, path, text: written, title: called, rules, failed = false, pending = false, reported = false }: {
   id?: string;
   path?: string;
   text: string;
@@ -88,13 +100,16 @@ export function Draft({ id, path, text: written, title: called, rules, failed = 
   failed?: boolean;
   /** It is still being written. */
   pending?: boolean;
-  /** Say which chat it is for. */
-  named?: boolean;
+  /** In a job's report, which has named its chat. */
+  reported?: boolean;
 }): JSX.Element {
   const director = useDirector();
   const drafts = useDirectorDrafts();
   const memory = useDirectorMemory();
+  const computer = useComputerOf(path);
   const [state, setState] = useState<"idle" | "sending" | "sent">("idle");
+  /** When it went from here, until the ledger says. */
+  const [wentAt, setWentAt] = useState(0);
   // State is a render behind: two quick taps sent the message twice.
   const sending = useRef(false);
   const [whole, setWhole] = useState(false);
@@ -120,8 +135,8 @@ export function Draft({ id, path, text: written, title: called, rules, failed = 
     setState("sending");
     try {
       await director.send(path, text);
+      setWentAt(Date.now());
       setState("sent");
-      showToast(`Sent to ${title}`, "success", { label: "Open", onClick: () => director.openChat(path) });
       refreshDirectorDrafts();
     } catch (error) {
       sending.current = false;
@@ -133,97 +148,94 @@ export function Draft({ id, path, text: written, title: called, rules, failed = 
     if (!director || !path) return;
     haptic("light");
     try {
-      // Added after anything already typed there, never in its place.
-      recoverDraft(path, text, getDraftNamespace());
-      director.openChat(path);
+      director.edit(path, text);
     } catch (error) {
       showErrorToast(error);
     }
   };
 
   const gone = state === "sent" || fate === "sent" || fate === "reworded";
-  if (!failed && !gone && !open && fate !== "waiting") {
-    return (
-      <section data-testid="director-draft" data-fate={fate} aria-label={`Draft for ${title}. ${FATE[fate].label}`} className="my-1 flex min-w-0 justify-end">
-        <button
-          type="button"
-          aria-expanded={whole}
-          onClick={() => setWhole((is) => !is)}
-          className="-my-1.5 min-h-11 min-w-0 max-w-[85%] rounded-sm text-left text-[13px] leading-5 text-tertiary outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <span data-testid="director-draft-text" className={cn("block", whole ? "whitespace-pre-wrap break-words [overflow-wrap:anywhere]" : "truncate line-through")}>{text}</span>
-        </button>
-      </section>
-    );
-  }
+  const over = !failed && !gone && !open && fate !== "waiting";
+  const settled = gone || over;
+  const shown = state === "sent" && fate !== "reworded" ? "sent" : fate;
+  const at = gone ? clockTime(known?.outcome?.sentAt ?? wentAt) : "";
+  const says = failed ? "Couldn’t show the draft" : shown === "waiting" || !settled ? "Draft" : SAYS[shown];
+  // In a job's report its chat is named above it.
+  const named = !reported && !failed && (!settled || gone || shown === "unused");
   return (
     <section
       ref={place}
       data-testid="director-draft"
-      data-fate={state === "sent" ? "sent" : fate}
-      aria-label={`Draft for ${title}`}
-      className="my-3 ml-auto flex w-fit min-w-[min(100%,15rem)] max-w-[85%] flex-col gap-1.5"
+      data-fate={shown}
+      aria-label={`Director’s draft for ${title}`}
+      className={cn("flex w-fit max-w-[88%] flex-col gap-1.5", reported ? "mt-2" : "my-3")}
     >
-      <p
-        data-testid="director-draft-text"
+      <button
+        type="button"
+        data-testid="director-draft-open"
+        aria-label={`Open ${title}`}
+        disabled={!path || !director}
+        onClick={() => { haptic("light"); if (path) director?.openChat(path); }}
+        className="relative flex min-w-0 max-w-full items-start gap-2 self-start rounded-sm text-left text-note text-tertiary outline-none after:absolute after:inset-x-0 after:inset-y-[calc((100%-44px)/2)] after:content-[''] active:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <DirectorMark className={cn("mt-[5px] w-[18px]", ready ? "text-primary-text" : "text-tertiary")} />
+        <span role={settled || failed ? "status" : undefined} className={cn("min-w-0 break-words", failed && "text-danger")}>
+          {says}
+          {named ? <>{settled ? " to " : " for "}<span className="text-foreground">{title}</span></> : null}
+          {named && computer ? ` · ${computer}` : null}
+          {at ? <span className="whitespace-nowrap tabular-nums">{` · ${at}`}</span> : null}
+        </span>
+      </button>
+      <div
         className={cn(
-          "ml-auto min-w-0 max-w-full select-text whitespace-pre-wrap break-words rounded-[calc(1.25rem*var(--radius-scale,1))] rounded-br-md px-4 py-2.5 text-body text-foreground ring-1 ring-inset [overflow-wrap:anywhere]",
-          "transition-[background-color,box-shadow] duration-[var(--dur-slow)] ease-[var(--ease-smooth)] motion-reduce:transition-none",
-          gone ? "bg-user-bubble ring-transparent" : failed ? "ring-danger/40" : "ring-border-strong",
+          "min-w-0 transition-colors duration-[var(--dur-slow)] ease-[var(--ease-smooth)] motion-reduce:transition-none",
+          // The words keep their place when the outline goes.
+          settled ? "border-l-2 border-border-strong pl-3.5"
+            : cn("min-w-[min(100%,15rem)] rounded-[calc(1.125rem*var(--radius-scale,1))] rounded-tl-[calc(0.375rem*var(--radius-scale,1))] px-4 pb-2 pt-2.5 ring-1 ring-inset", failed ? "ring-danger/40" : "ring-border-strong"),
         )}
       >
-        {text}
-      </p>
-      {ready && fate === "other" ? (
-        <p data-testid="director-draft-since" className="pl-4 text-[13px] text-tertiary">You’ve written there since</p>
-      ) : null}
-      <footer className="flex min-h-8 min-w-0 items-center gap-3 pl-4 text-[13px] text-tertiary">
-        {failed ? (
-          <p role="status" className="min-w-0 flex-1 text-danger">Couldn’t show</p>
-        ) : named ? (
-          <button
-            type="button"
-            data-testid="director-draft-open"
-            aria-label={`Open ${title}`}
-            disabled={!path || !director}
-            onClick={() => { haptic("light"); if (path) director?.openChat(path); }}
-            className="-my-1.5 min-h-11 min-w-0 truncate rounded-sm outline-none active:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {title}
+        {settled ? (
+          <button type="button" aria-expanded={whole} onClick={() => setWhole((is) => !is)} className="relative block max-w-full rounded-sm text-left outline-none after:absolute after:inset-x-0 after:inset-y-[calc((100%-44px)/2)] after:content-[''] focus-visible:ring-2 focus-visible:ring-ring">
+            <span data-testid="director-draft-text" className={cn("block whitespace-pre-wrap break-words text-ui [overflow-wrap:anywhere]", gone ? "text-muted-foreground" : "text-tertiary", !whole && (gone ? "line-clamp-3" : "line-clamp-1"))}>{text}</span>
           </button>
+        ) : (
+          <p data-testid="director-draft-text" className="select-text whitespace-pre-wrap break-words text-body text-foreground [overflow-wrap:anywhere]">{text}</p>
+        )}
+        {ready || pending ? (
+          <footer className="mt-1 flex min-h-8 min-w-0 items-center gap-3 text-note text-tertiary">
+            {fate === "other" ? <p data-testid="director-draft-since" className="min-w-0">You’ve written there since</p> : null}
+            {pending ? <Spinner size={14} label={null} className="ml-auto" /> : (
+              <span className="-mr-1.5 ml-auto flex shrink-0 items-center gap-3">
+                {followed.length > 0 ? (
+                  <button
+                    type="button"
+                    data-testid="director-draft-rules"
+                    aria-label={`Follows ${followed.length} ${followed.length === 1 ? "rule" : "rules"}`}
+                    onClick={() => openWorkspace("rules")}
+                    className="relative flex min-h-8 min-w-8 shrink-0 items-center justify-center gap-1 rounded-sm tabular-nums outline-none after:absolute after:-inset-1.5 after:content-[''] active:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <BookmarkIcon aria-hidden className="size-3.5" strokeWidth={1.75} />
+                    {followed.length}
+                  </button>
+                ) : null}
+                <IconAction Icon={PencilLineIcon} label="Edit in chat" data-testid="director-draft-edit" onClick={edit} />
+                <button
+                  type="button"
+                  data-testid="director-draft-send"
+                  aria-label={`Send to ${title}`}
+                  title="Send"
+                  aria-busy={state === "sending"}
+                  disabled={state !== "idle"}
+                  onClick={() => void send()}
+                  className="pressable relative flex size-8 items-center justify-center rounded-full bg-primary text-primary-foreground outline-none after:absolute after:-inset-1.5 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {state === "sending" ? <Spinner size={14} label={null} /> : <ArrowUpIcon aria-hidden className="size-4" strokeWidth={2.25} />}
+                </button>
+              </span>
+            )}
+          </footer>
         ) : null}
-        {followed.length > 0 && !gone ? (
-          <button
-            type="button"
-            data-testid="director-draft-rules"
-            aria-label={`Follows ${followed.length} ${followed.length === 1 ? "rule" : "rules"}`}
-            onClick={() => openWorkspace("rules")}
-            className="relative flex min-h-8 min-w-8 shrink-0 items-center justify-center gap-1 rounded-sm tabular-nums outline-none after:absolute after:-inset-1.5 after:content-[''] active:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <BookmarkIcon aria-hidden className="size-3.5" strokeWidth={1.75} />
-            {followed.length}
-          </button>
-        ) : null}
-        {gone ? (
-          <span role="status" className="ml-auto flex"><FateMark fate={fate === "reworded" ? "reworded" : "sent"} /></span>
-        ) : ready ? (
-          <span className="ml-auto flex shrink-0 items-center gap-3">
-            <IconAction Icon={PencilLineIcon} label="Edit in chat" data-testid="director-draft-edit" onClick={edit} />
-            <button
-              type="button"
-              data-testid="director-draft-send"
-              aria-label={`Send to ${title}`}
-              title="Send"
-              aria-busy={state === "sending"}
-              disabled={state !== "idle"}
-              onClick={() => void send()}
-              className="pressable relative flex size-8 items-center justify-center rounded-full bg-primary text-primary-foreground outline-none after:absolute after:-inset-1.5 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {state === "sending" ? <Spinner size={14} label={null} /> : <ArrowUpIcon aria-hidden className="size-4" strokeWidth={2.25} />}
-            </button>
-          </span>
-        ) : pending ? <Spinner size={14} label={null} className="ml-auto" /> : null}
-      </footer>
+      </div>
     </section>
   );
 }

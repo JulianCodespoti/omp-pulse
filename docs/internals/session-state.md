@@ -160,7 +160,9 @@ the pending response ID. Nested id/type fields and all other params remain
 unchanged. This envelope invariant does not change Control-role requirements or
 ownership decisions.
 
-**Capacity.** The pool is capped (`max_children`: 3 on a phone, 6 elsewhere) and
+**Capacity.** The pool is capped (`max_children`: 3 on a phone, elsewhere what fits in
+a sixth of the memory, from 6 to 16). Director's own agent is beside it
+(`ChildManager::room`): it is asked when all the others are at work. The pool
 never stops a busy child to make room: busy is a live turn, background work omp
 reported after the turn (`prompt_result.sessionSettled:false` until
 `session_settled`), an open dialog or an RPC in flight. With every slot busy,

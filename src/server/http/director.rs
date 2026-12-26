@@ -1,5 +1,5 @@
 //! Persistent Director conversation endpoints: session lookup/bootstrap,
-//! reset, and compact fleet overview across all coding chats. What it learns
+//! reset, and how all coding chats stand. What it learns
 //! is in `director/knowledge.rs`, and what it repeats in `director/jobs.rs`.
 
 mod dream;
@@ -7,7 +7,7 @@ mod jobs;
 mod knowledge;
 mod review;
 pub use jobs::start as start_director_jobs;
-pub(super) use jobs::{change as change_job, list as get_jobs};
+pub(super) use jobs::{change as change_job, list as get_jobs, own as own_jobs};
 pub(super) use knowledge::{add_draft, change_memory, get_drafts, get_memory, story};
 
 use super::{AppState, err_status, off_runtime, ok, session_authority};
@@ -15,7 +15,8 @@ use crate::authority::{
     activity, interrupted,
     session_state::{Connection, Turn},
 };
-use crate::server::director_brief::{self as brief, Chat, Depth, Moment};
+use crate::server::computers::{self, Others};
+use crate::server::director_brief::{self as brief, Chat, Depth, Moment, Place};
 use crate::server::director_talk as talk;
 use crate::sessions::{index, jsonl};
 use crate::telemetry::now_ms;
@@ -25,18 +26,14 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::Response,
 };
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json, value::RawValue};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::Path,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-
-// Recent metadata page size, not a subscription or a count of all chats.
-// The index can also include live chats outside this page.
-const FLEET_LIMIT: usize = 25;
 
 /// The conversation made last. Until its first message the one before it can be
 /// the newest file, because that omp writes to it as it exits.
@@ -64,10 +61,19 @@ fn record_recent_director(session_path: &str) {
         Some((session_path.to_string(), Instant::now()));
 }
 
+/// Whether there can be such a chat, on this computer or on another one. That one says
+/// itself whether there is.
+fn is_known(state: &AppState, path: &str) -> bool {
+    if computers::elsewhere(path).is_some() {
+        return state.computers.of(path).is_some();
+    }
+    super::resolve_session_path(state, path).is_some()
+}
+
 fn awaiting_set(state: &AppState) -> HashSet<String> {
     let mut sessions: HashSet<String> = state.children.sessions_awaiting_ui().into_iter().collect();
     sessions.extend(crate::omp::desktop::sessions_awaiting_dialog());
-    // Director's own dialog (if any) is not a regular fleet item.
+    // Director's own dialog (if any) is not a chat of theirs.
     sessions.retain(|p| !jsonl::is_director_session(Path::new(p)));
     sessions
 }
@@ -91,19 +97,12 @@ fn in_a_repository(row: &Value) -> bool {
     !cwd.is_dir() || folders.any(|folder| folder.join(".git").exists())
 }
 
-struct FleetOverview {
-    total: usize,
-    running: usize,
-    awaiting: usize,
-    chats: Vec<Value>,
-}
-
 /// The listing of the most recent chats and of every one at work.
-async fn recent_chats(state: &Arc<AppState>, limit: usize) -> Option<Value> {
+async fn recent_chats(state: &Arc<AppState>) -> Option<Value> {
     let request = index::ListingRequest {
         q: String::new(),
         project: None,
-        limit,
+        limit: index::DEFAULT_PAGE_SIZE,
         cursor: None,
         pinned: Vec::new(),
         include_live: true,
@@ -114,12 +113,132 @@ async fn recent_chats(state: &Arc<AppState>, limit: usize) -> Option<Value> {
     }
 }
 
-/// The recent chats and every one at work, each with how it stands this moment:
-/// the listing is built ahead of time, and a turn can have ended since.
-async fn chats_now(state: &Arc<AppState>) -> Option<Vec<Chat>> {
-    let listing = recent_chats(state, index::DEFAULT_PAGE_SIZE).await?;
+/// The recent chats of this computer and every one at work, each with how it stands
+/// this moment: the listing is built ahead of time, and a turn can have ended since.
+async fn chats_here(state: &Arc<AppState>) -> Option<Vec<Chat>> {
+    let listing = recent_chats(state).await?;
     let state = Arc::clone(state);
     off_runtime(move || chats_of(&state, &listing)).await
+}
+
+/// The chats that Director knows, on this computer and on the others.
+struct Everywhere {
+    chats: Vec<Chat>,
+    others: Others,
+    here: Place,
+}
+
+impl Everywhere {
+    fn story(&self, path: &str, read: &mut dyn FnMut(&jsonl::Story)) {
+        if computers::elsewhere(path).is_none() {
+            jsonl::with_story(Path::new(path), read);
+        } else if let Some(story) = self.others.story(path) {
+            read(story);
+        }
+    }
+
+    fn moment(&self, told: Option<u64>) -> Moment {
+        Moment {
+            now: now_ms(),
+            told,
+            here: self.here.clone(),
+            others: self.others.places.clone(),
+        }
+    }
+}
+
+async fn chats_now(state: &Arc<AppState>) -> Option<Everywhere> {
+    let (chats, mut others) = tokio::join!(chats_here(state), state.computers.chats());
+    let mut chats = chats?;
+    chats.append(&mut others.chats);
+    let here = Place {
+        name: super::computers::own_name(state),
+        asleep: activity::asleep(),
+        ..Place::default()
+    };
+    Some(Everywhere {
+        chats,
+        others,
+        here,
+    })
+}
+
+/// How the chats of this computer stand, for the one that Director lives on. With
+/// the story of each recent one, unless the other has it as it is.
+#[derive(Serialize)]
+struct Row<'a> {
+    chat: &'a Chat,
+    mark: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    story: Option<Box<RawValue>>,
+}
+
+#[derive(Serialize)]
+struct Stand<'a> {
+    ok: bool,
+    asleep: Vec<(u64, u64)>,
+    chats: Vec<Row<'a>>,
+}
+
+#[derive(Deserialize)]
+struct StandRequest {
+    /// The marks of the stories that it has, by path.
+    #[serde(default)]
+    known: HashMap<String, String>,
+}
+
+/// `POST /api/director/stand`.
+pub(super) async fn stand(
+    State(state): State<Arc<AppState>>,
+    body: Option<Json<Value>>,
+) -> Response {
+    let request: StandRequest = match serde_json::from_value(super::body_value(body)) {
+        Ok(request) => request,
+        Err(error) => return err_status(StatusCode::BAD_REQUEST, &error.to_string()),
+    };
+    let unread = || {
+        err_status(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the chats could not be read",
+        )
+    };
+    let Some(mut chats) = chats_here(&state).await else {
+        return unread();
+    };
+    let written = off_runtime(move || {
+        chats.sort_by_key(|chat| std::cmp::Reverse((chat.live(), chat.active_at)));
+        let rows = chats.iter().enumerate().map(|(at, chat)| {
+            let path = Path::new(&chat.path);
+            // Before it is read: a line that comes meanwhile is news the next time.
+            let mark = file_mark(path);
+            let has = request.known.get(&chat.path) == Some(&mark);
+            let story = (at < computers::STORIES && !has)
+                .then(|| jsonl::with_story(path, serde_json::value::to_raw_value).ok())
+                .flatten();
+            Row { chat, mark, story }
+        });
+        serde_json::to_vec(&Stand {
+            ok: true,
+            asleep: activity::asleep(),
+            chats: rows.collect(),
+        })
+        .ok()
+    });
+    match written.await.flatten() {
+        Some(body) => super::computers::json_bytes(StatusCode::OK, body),
+        None => unread(),
+    }
+}
+
+/// The same for as long as nothing is written to a file.
+fn file_mark(path: &Path) -> String {
+    let about = std::fs::metadata(path).ok();
+    let changed = about.as_ref().and_then(|about| {
+        let since = about.modified().ok()?.duration_since(std::time::UNIX_EPOCH);
+        Some(since.ok()?.as_nanos())
+    });
+    let size = about.map_or(0, |about| about.len());
+    format!("{size}-{}", changed.unwrap_or(0))
 }
 
 fn chats_of(state: &Arc<AppState>, listing: &Value) -> Vec<Chat> {
@@ -141,6 +260,7 @@ fn chats_of(state: &Arc<AppState>, listing: &Value) -> Vec<Chat> {
         let approval = authority.pending_approval.as_ref();
         Chat {
             path: path.to_owned(),
+            computer: String::new(),
             title,
             project,
             repository: in_a_repository(row),
@@ -208,7 +328,7 @@ pub(super) async fn find(
     State(state): State<Arc<AppState>>,
     Query(query): Query<FindQuery>,
 ) -> Response {
-    let Some(chats) = chats_now(&state).await else {
+    let Some(all) = chats_now(&state).await else {
         return err_status(
             StatusCode::INTERNAL_SERVER_ERROR,
             "the chats could not be read",
@@ -217,46 +337,33 @@ pub(super) async fn find(
     let text = off_runtime(move || {
         let project = query.project.as_deref().map(project_basename);
         let project = project.as_deref().filter(|project| !project.is_empty());
-        let moment = Moment {
-            now: now_ms(),
-            ..Moment::default()
-        };
-        talk::find(&chats, &query.q, project, &moment, |path, read| {
-            jsonl::with_story(Path::new(path), read);
+        let moment = all.moment(None);
+        talk::find(&all.chats, &query.q, project, &moment, |path, read| {
+            all.story(path, read);
         })
     });
     ok(json!({ "ok": true, "text": text.await }))
 }
 
 async fn write_board(state: &Arc<AppState>, only: Option<(String, Depth)>) -> Option<String> {
-    let chats = chats_now(state).await?;
+    let all = chats_now(state).await?;
     let talk = current_director_session(state);
     off_runtime(move || {
-        let moment = Moment {
-            now: now_ms(),
-            told: told_at(talk.as_deref()),
-            asleep: activity::asleep(),
-        };
+        let moment = all.moment(told_at(talk.as_deref()));
         let Some((only, depth)) = only else {
-            return brief::board(&chats, &moment, |path, read| {
-                jsonl::with_story(Path::new(path), read);
-            });
+            return brief::board(&all.chats, &moment, |path, read| all.story(path, read));
         };
         // One that has rested for longer than the list goes back has no state.
-        let chat = chats.iter().find(|chat| chat.path == only);
-        chat.map_or_else(String::new, |chat| {
-            jsonl::with_story(Path::new(&only), |story| {
-                brief::tell(chat, story, &moment, depth)
-            })
-        })
+        let chat = all.chats.iter().find(|chat| chat.path == only);
+        let mut told = String::new();
+        if let Some(chat) = chat {
+            all.story(&only, &mut |story| {
+                told = brief::tell(chat, story, &moment, depth);
+            });
+        }
+        told
     })
     .await
-}
-
-async fn load_fleet(state: &Arc<AppState>, include_chats: bool) -> FleetOverview {
-    let awaiting = awaiting_set(state);
-    let listing = recent_chats(state, FLEET_LIMIT).await.unwrap_or_default();
-    summarize_fleet(&listing, &awaiting, include_chats)
 }
 
 /// The rows of a listing that are not Director's own, each with its path.
@@ -297,69 +404,6 @@ fn active_at(row: &Value) -> u64 {
         .unwrap_or(0.0) as u64
 }
 
-fn summarize_fleet(
-    parsed: &Value,
-    awaiting: &HashSet<String>,
-    include_chats: bool,
-) -> FleetOverview {
-    let mut total = 0;
-    let mut running_count = 0usize;
-    let mut chats = Vec::new();
-
-    for (path, row) in coding_chats(parsed) {
-        let is_running = is_running(row);
-        let is_awaiting = awaiting.contains(path);
-        if is_running {
-            running_count += 1;
-        }
-        total += 1;
-        if !include_chats {
-            continue;
-        }
-        let (title, project) = title_and_project(row);
-        let owner = row
-            .pointer("/sessionState/owner/kind")
-            .and_then(Value::as_str)
-            .unwrap_or_else(|| {
-                if row.get("ownerPid").and_then(Value::as_i64).is_some() {
-                    "desktop"
-                } else {
-                    "none"
-                }
-            });
-        let model = row
-            .get("model")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        let snippet = row
-            .get("snippet")
-            .and_then(|v| v.as_str().or_else(|| v.get("text").and_then(Value::as_str)))
-            .unwrap_or_default()
-            .to_string();
-
-        chats.push(json!({
-            "path": path,
-            "title": title,
-            "project": project,
-            "cwd": row.get("cwd").and_then(Value::as_str).unwrap_or_default(),
-            "running": is_running,
-            "awaiting": is_awaiting,
-            "owner": owner,
-            "model": model,
-            "activeAt": active_at(row),
-            "snippet": snippet,
-        }));
-    }
-
-    FleetOverview {
-        total,
-        running: running_count,
-        awaiting: awaiting.len(),
-        chats,
-    }
-}
-
 fn director_meta(state: &AppState, session_path: Option<&str>) -> (bool, String) {
     let Some(path) = session_path else {
         return (false, String::new());
@@ -372,7 +416,7 @@ fn director_meta(state: &AppState, session_path: Option<&str>) -> (bool, String)
 }
 
 /// `GET /api/director/session`: locate the persistent Director session (if one
-/// exists yet) and return live Director + fleet status.
+/// exists yet) and whether it is at work.
 pub(super) async fn get_session(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -380,7 +424,6 @@ pub(super) async fn get_session(
     let session_path = current_director_session(&state);
     let exists = session_path.is_some();
     let (running, model) = director_meta(&state, session_path.as_deref());
-    let fleet = load_fleet(&state, false).await;
     super::bootstrap::etag_json_response(
         &headers,
         &json!({
@@ -389,11 +432,6 @@ pub(super) async fn get_session(
             "exists": exists,
             "running": running,
             "model": model,
-            "fleet": {
-                "total": fleet.total,
-                "running": fleet.running,
-                "awaiting": fleet.awaiting,
-            },
         }),
     )
 }
@@ -442,50 +480,18 @@ fn begin_director(state: &AppState) -> String {
 
 async fn session_reply(state: &Arc<AppState>, session_path: &str, created: bool) -> Response {
     let (running, model) = director_meta(state, Some(session_path));
-    let fleet = load_fleet(state, false).await;
     ok(json!({
         "ok": true,
         "sessionPath": session_path,
         "created": created,
         "running": running,
         "model": model,
-        "fleet": {
-            "total": fleet.total,
-            "running": fleet.running,
-            "awaiting": fleet.awaiting,
-        },
-    }))
-}
-
-/// `GET /api/director/fleet`: compact overview of active, awaiting and recent
-/// coding chats for Director's live header status and Fleet drawer.
-pub(super) async fn fleet(State(state): State<Arc<AppState>>) -> Response {
-    let overview = load_fleet(&state, true).await;
-    ok(json!({
-        "ok": true,
-        "total": overview.total,
-        "running": overview.running,
-        "awaiting": overview.awaiting,
-        "chats": overview.chats,
     }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn summary_skips_chat_details_and_excludes_director() {
-        let listing = json!({"sessions": [
-            {"path":"/tmp/a.jsonl", "running":true}, {"path":"/tmp/b.jsonl"},
-            {"path":"/tmp/.pulse-director/self.jsonl", "running":true}
-        ]});
-        let awaiting = HashSet::from(["/tmp/b.jsonl".to_owned()]);
-        let header = summarize_fleet(&listing, &awaiting, false);
-        assert_eq!((header.total, header.running, header.awaiting), (2, 1, 1));
-        assert!(header.chats.is_empty());
-        assert_eq!(summarize_fleet(&listing, &awaiting, true).chats.len(), 2);
-    }
 
     #[test]
     fn director_sessions_are_isolated_from_regular_scan() {

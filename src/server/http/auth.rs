@@ -221,6 +221,16 @@ fn required_role(path: &str, method: &axum::http::Method) -> RequiredRole {
             RequiredRole::Control
         };
     }
+    // Which computers Director looks after decides who can act in whose chats. To go
+    // to one of them is to act there, reading included.
+    if path == "/api/computers" || path.starts_with("/api/computers/") {
+        let rest = path.trim_start_matches("/api/computers").trim_matches('/');
+        return match (rest.contains('/'), read_method) {
+            (true, _) => RequiredRole::Control,
+            (false, true) => RequiredRole::Read,
+            (false, false) => RequiredRole::Admin,
+        };
+    }
     // Revocation is checked against the principal in the handler so a device
     // can revoke itself while an administrator can revoke another device.
     if path == "/api/devices" || path.starts_with("/api/devices/") {
@@ -241,9 +251,6 @@ fn required_role(path: &str, method: &axum::http::Method) -> RequiredRole {
     // Reporting how a chat behaved on a device that may read it. The switch
     // and the deletion, on `/api/telemetry` itself, stay with Control.
     if path == "/api/telemetry/rows" {
-        return RequiredRole::Read;
-    }
-    if path == "/api/director/fleet" {
         return RequiredRole::Read;
     }
     if path == "/api/prompt"
@@ -457,8 +464,22 @@ mod tests {
             RequiredRole::Read
         ));
         assert!(matches!(
-            required_role("/api/director/fleet", &get),
+            required_role("/api/computers", &get),
             RequiredRole::Read
+        ));
+        for method in [&get, &post] {
+            assert!(matches!(
+                required_role("/api/computers/desk/history", method),
+                RequiredRole::Control
+            ));
+        }
+        assert!(matches!(
+            required_role("/api/computers", &post),
+            RequiredRole::Admin
+        ));
+        assert!(matches!(
+            required_role("/api/computers/desk", &axum::http::Method::DELETE),
+            RequiredRole::Admin
         ));
         let director = AuthContext::director();
         assert!(director.can_control());

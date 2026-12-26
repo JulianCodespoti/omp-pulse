@@ -9,7 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Director writes your next message for a chat and shows it as an unsent bubble: send it with one tap, open it in that chat to edit, or say what is wrong with it.
+- Director writes your next message for a chat and shows it as its own proposal, with **Draft** above it: send it with one tap, open it in that chat to edit, or say what is wrong with it. Afterwards the same place says what became of it: sent and when, sent with changes, replaced, or not sent.
+- Open Director and it starts with how your chats stand, on all your computers: who needs you, what is being worked on, and what finished since you last looked. Tap one to go there. It uses no model.
+- One Director for all your computers. `omp-pulse director add <link>` pairs another computer with the one Director lives on: Director then knows, searches, writes to and watches the chats of both, and the Director tab on either leads to it. Take it back at any time under **Settings → Devices** on the other computer. See [One Director for several computers](docs/user/configuration.md#one-director-for-several-computers).
 - Director remembers. Tell it to remember something and it holds in every later conversation. When you correct it, it may suggest a rule, which counts only once you agree. Swipe left in Director to see its rules, why each is there and how it changed, to edit or undo any of them, and to see how many of its drafts you sent as first written.
 - Director repeats jobs for you. Say "check my running chats every 30 minutes and tell me if any need steering", or name a time of day, a folder or a web page. Your phone rings only when there is something to tell, with the reason and what Director would say. A look at which nothing has changed asks no model and costs nothing. **Jobs** in Director lists them, with what each found and cost, and pauses or removes one with a tap.
 - Director knows how your chats stand before you ask. "Check on them" is answered from what each chat's own record says at that moment, instead of by opening them one by one: in about half the time, and for about a sixth of the cost. It says what is new since you last spoke, which chats need you, what they asked earlier that is still open, and which have gone quiet or failed.
@@ -43,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Pulse runs as many agents at once as the computer has memory for, from 6 to 16, instead of 6 everywhere. Director always gets one: a message to it no longer waits until another chat is done.
 - An agent's question opens with everything the agent wrote around it: why it asks, what you need to do, lists, tables, code, pictures, diagrams and links you can tap. It used to show the question and its answers only. All questions stand on one page with the recommended answers picked, and one button takes you to each and then sends them. It names the next question from the start, and never sends one you have not seen.
 - Tap a chat that waits for you, in the list or on the card over another chat, and its whole question opens there. It used to show a line and send you to the computer for the rest.
 - Notifications say why an agent asks. They offer the answers themselves only when they hold the whole question.

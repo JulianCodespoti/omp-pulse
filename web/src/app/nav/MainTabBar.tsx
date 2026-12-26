@@ -48,6 +48,7 @@ export function MainTabBar({
           className={tabClass(activeTab === "chats")}
           onClick={() => {
             haptic("light");
+            if (activeTab === "director" && director?.goBack()) return;
             onSelectChats();
           }}
         >

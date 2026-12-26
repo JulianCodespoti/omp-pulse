@@ -524,7 +524,7 @@ impl ChildManager {
             metrics::inc("catalogue_stale_hit");
             return Ok(known);
         }
-        let fetched = match self.try_reserve().await {
+        let fetched = match self.try_reserve(None).await {
             Some(reserved) => {
                 let (child, scope) = self.spawn_ephemeral(cwd, reserved)?;
                 let outcome = async {
@@ -581,7 +581,10 @@ impl ChildManager {
         if roles.is_empty() {
             return Ok(());
         }
-        let reserved = self.try_reserve().await.ok_or_else(|| self.busy_error())?;
+        let reserved = self
+            .try_reserve(None)
+            .await
+            .ok_or_else(|| self.busy_error())?;
         let (child, scope) = self.spawn_project_role_writer(cwd, reserved)?;
         let result = async {
             self.rpc_on(

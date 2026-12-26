@@ -892,18 +892,15 @@ impl ChildManager {
         if self.has_child(session_path) || self.has_spare() {
             return true;
         }
+        let room = self.room(Some(session_path));
+        if slots_free(self.occupied.load(Ordering::SeqCst), room) > 0 {
+            return true;
+        }
         let map = lock_poisoned(&self.children);
         let alive: Vec<&Arc<Child>> = map
             .values()
             .filter(|c| c.alive.load(Ordering::SeqCst))
             .collect();
-        if slots_free(
-            self.occupied.load(Ordering::SeqCst),
-            self.config.max_children,
-        ) > 0
-        {
-            return true;
-        }
         let now = now_ms();
         alive.iter().any(|c| !child_busy(c, now))
     }

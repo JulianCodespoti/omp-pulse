@@ -61,7 +61,7 @@ toml_edit = "0.25.13"
 tower-http = { version = "0.7.0", features = ["fs", "compression-gzip", "compression-deflate"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-ureq = { version = "3.4.0", default-features = false, features = ["rustls", "json"] }
+ureq = { version = "3.4.0", default-features = false, features = ["rustls", "json", "gzip"] }
 # When a job of Director's is due: 08:00 on the wall, also after the clock changes.
 jiff = "1.1.1"
 pulldown-cmark = { version = "0.13", default-features = false }

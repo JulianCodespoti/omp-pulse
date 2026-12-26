@@ -348,11 +348,8 @@ impl ChildManager {
         // failure we fall back to reserve+spawn (see retarget_idle).
         if spare.is_none()
             && !new
-            && self.live_count() <= self.config.max_children
-            && slots_free(
-                self.occupied.load(Ordering::SeqCst),
-                self.config.max_children,
-            ) == 0
+            && self.live_count() <= self.room(None)
+            && slots_free(self.occupied.load(Ordering::SeqCst), self.room(None)) == 0
             && let Some(ready) = self.retarget_idle(chat, session_path, &cwd).await?
         {
             return Ok(ready);
@@ -407,7 +404,7 @@ impl ChildManager {
                 // freshly booted, and the honest answer is to say so rather than add a
                 // 281 MiB process the operator did not budget for. /api/prompt holds
                 // a send that gets this answer until a slot frees.
-                let Some(reserved) = self.try_reserve().await else {
+                let Some(reserved) = self.try_reserve(Some(session_path)).await else {
                     return Err(self.busy_error());
                 };
                 (self.spawn(cwd, session_path.to_string(), reserved)?, false)

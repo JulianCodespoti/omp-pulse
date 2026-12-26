@@ -48,6 +48,8 @@ pub enum Command {
     Plugin(PluginArgs),
     /// Issue and print a short-lived one-use enrollment QR code
     Pair(PairArgs),
+    /// Show which computers' chats Director looks after, add one or remove one
+    Director(DirectorArgs),
     /// Run the self-test chain and report problems
     Doctor,
     /// Install, remove or check the background service
@@ -80,6 +82,27 @@ pub struct PairArgs {
     /// Optional human-readable device name.
     #[arg(long, value_name = "NAME")]
     pub name: Option<String>,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct DirectorArgs {
+    #[command(subcommand)]
+    pub command: Option<DirectorCommand>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DirectorCommand {
+    /// Have this computer's Director look after the chats of another one too.
+    /// `omp-pulse pair --role control` there prints the link
+    Add {
+        /// The pairing link of the other computer
+        link: String,
+    },
+    /// Let go of a computer, which has its own Director again
+    Remove {
+        /// The computer, as the list names it
+        computer: String,
+    },
 }
 
 #[derive(Debug, Default, clap::Args)]
@@ -511,6 +534,43 @@ pub fn daemon_status(daemon: &RuntimeInfo, owner_token: &str) -> Option<serde_js
         .call()
         .ok()?;
     response.into_body().read_json().ok()
+}
+
+/// Ask the running daemon for something as its owner.
+///
+/// # Errors
+///
+/// Why it did not do it, as it says itself.
+pub fn ask_daemon(
+    daemon: &RuntimeInfo,
+    owner_token: &str,
+    method: &str,
+    path: &str,
+    body: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let agent = agent(Duration::from_secs(60));
+    let request = ureq::http::Request::builder()
+        .method(method)
+        .uri(url(daemon, path))
+        .header("authorization", format!("Bearer {owner_token}"))
+        .header("content-type", "application/json")
+        .body(body.to_string())
+        .map_err(|error| error.to_string())?;
+    let request = agent
+        .configure_request(request)
+        .allow_non_standard_methods(true)
+        .build();
+    let response = agent
+        .run(request)
+        .map_err(|error| format!("Pulse didn't answer: {error}"))?;
+    let status = response.status();
+    let answer: serde_json::Value = response.into_body().read_json().unwrap_or_default();
+    if status.is_success() && answer["ok"] == true {
+        return Ok(answer);
+    }
+    let error = answer["error"].as_str().map(str::to_owned);
+    Err(error
+        .unwrap_or_else(|| format!("Pulse answered {status}. It may be older than this command.")))
 }
 
 fn agent(limit: Duration) -> ureq::Agent {

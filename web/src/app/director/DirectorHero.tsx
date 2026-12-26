@@ -1,27 +1,27 @@
-import type { JSX } from "react";
-import { ActivityIcon, BellDotIcon, MessageCircleQuestionIcon, NewspaperIcon, RepeatIcon, type LucideIcon } from "lucide-react";
+import type { JSX, ReactNode } from "react";
+import { MessageCircleQuestionIcon, RepeatIcon, type LucideIcon } from "lucide-react";
 
 import { haptic } from "@/platform/haptic";
 import { SuggestionPill } from "../chat/EmptyChatHero";
 import { DirectorMark } from "./DirectorMark";
 
 const DIRECTOR_SUGGESTIONS: readonly { text: string; Icon: LucideIcon }[] = [
-  { text: "What needs me?", Icon: BellDotIcon },
-  { text: "What's running?", Icon: ActivityIcon },
-  { text: "Catch me up", Icon: NewspaperIcon },
   { text: "What should I say next?", Icon: MessageCircleQuestionIcon },
   { text: "Check my chats every 30 min", Icon: RepeatIcon },
 ];
 
-/** A Director conversation before its first message: the mark, the name and a few starting points. */
-export function DirectorHero({ onPick }: { onPick: (text: string) => void }): JSX.Element {
+/**
+ * A Director conversation before its first message: its mark, how the chats stand (`children`) and what else
+ * it is for. What needs the reader and what is running are not questions to ask: they are answered above.
+ */
+export function DirectorHero({ onPick, children }: { onPick: (text: string) => void; children: ReactNode }): JSX.Element {
   return (
     <div
       data-testid="director-empty"
-      className="empty-chat-hero my-auto flex min-w-0 flex-col items-center gap-6 px-4 py-12 text-center"
+      className="empty-chat-hero my-auto flex min-w-0 flex-col items-center gap-8 py-8"
     >
-      <DirectorMark className="w-28 text-primary-text" />
-      <h2 className="text-large-title font-semibold tracking-[-0.02em] text-foreground">Director</h2>
+      <DirectorMark className="w-20 text-primary-text" />
+      {children}
       <div className="flex w-full flex-wrap justify-center gap-2" role="group" aria-label="Suggestions">
         {DIRECTOR_SUGGESTIONS.map(({ text, Icon }) => (
           <SuggestionPill

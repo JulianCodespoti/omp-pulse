@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Verify the persistent Director conversation end-to-end against real omp and
 // a loopback model provider: session isolation, tab navigation, extension
-// fleet tools, DotActionCard rendering and stable provider request prefixes;
+// chat tools, DotActionCard rendering and stable provider request prefixes;
 // then a rule it is told to remember, a draft sent to another chat, the
 // drawer with what it knows, and a job it repeats: a look that asks no model, a
 // run that reports, and one that has nothing to tell.
@@ -30,7 +30,7 @@ assert(
 );
 
 assert.equal((await fetch(`${base}/api/director/session`)).status, 401);
-assert.equal((await fetch(`${base}/api/director/fleet`)).status, 401);
+assert.equal((await fetch(`${base}/api/computers`)).status, 401);
 
 async function waitFor(condition) {
   const deadline = Date.now() + 20_000;
@@ -112,7 +112,7 @@ function script(payload) {
       : { content: 'I will only write when one needs you.' };
   }
   // How the chats stand is in the note: only the first question looks further.
-  if (done || !text(messages[asked] ?? { content: '' }).includes('What chats are open')) return { content: 'Checked your fleet: Checkout API is ready.' };
+  if (done || !text(messages[asked] ?? { content: '' }).includes('What chats are open')) return { content: 'Checked your chats: Checkout API is ready.' };
   return { tools: [
     call(0, 'pulse_list_chats', { limit: 10 }),
     call(1, 'pulse_search_chats', { query: 'retry' }),
@@ -201,7 +201,7 @@ try {
   await page.waitForSelector('[data-testid="dot-action-card"][data-tool="pulse_list_chats"]');
   await page.waitForSelector('[data-testid="dot-action-card"][data-tool="pulse_search_chats"]');
   await page.waitForSelector('[data-testid="dot-action-card"][data-tool="pulse_read_chat"]');
-  await page.waitForFunction(() => document.body.textContent?.includes('Checked your fleet: Checkout API is ready.'));
+  await page.waitForFunction(() => document.body.textContent?.includes('Checked your chats: Checkout API is ready.'));
 
   // Verify omp exposed every pulse_* tool directly as a native model function
   // (not hidden behind Python eval) and provided how the chats stand outside policy.
@@ -249,20 +249,13 @@ try {
   assert.match(toolText, /Retries look clean\./, 'pulse_read_chat must include assistant reply');
   assert.match(toolText, /they wrote: «Check retry logic»/, 'pulse_search_chats must say who wrote of it');
 
-  // Director fleet endpoint must extract snippet text cleanly from { role, text } objects.
-  const fleetRes = await fetch(`${base}/api/director/fleet`, { headers: { Authorization: `Bearer ${token}` } });
-  const fleetJson = await fleetRes.json();
-  assert.equal(fleetJson.ok, true);
-  assert.equal(fleetJson.chats.length, 1);
-  assert.equal(fleetJson.chats[0].snippet, 'Retries look clean.');
-
   // Change another chat between turns. The next question is asked with how it is
   // now, and with nothing of what was looked at for the first one.
   writeFileSync(session, JSON.stringify({ type: 'message', id: 'c', parentId: 'b', timestamp: new Date().toISOString(),
     message: { role: 'user', content: 'Reverify the receipts' } }) + '\n', { flag: 'a' });
   await waitFor(async () => {
-    const result = await fetch(`${base}/api/director/fleet`, { headers: { Authorization: `Bearer ${token}` } });
-    return result.ok && (await result.json()).chats.some(chat => chat.snippet === 'Reverify the receipts');
+    const result = await fetch(`${base}/api/sessions`, { headers: { Authorization: `Bearer ${token}` } });
+    return result.ok && (await result.json()).sessions.some(chat => chat.snippet?.text === 'Reverify the receipts');
   });
   // Ignore auxiliary model requests (for example, reply suggestions).
   const question = 'What has changed?';
@@ -275,7 +268,7 @@ try {
   const next = followUp().messages;
   assert.deepEqual(next.slice(0, policy.length), messages.slice(0, policy.length), 'the policy is cached as it is');
   const asks = JSON.stringify(next);
-  assert.match(asks, /What chats are open[^]*Checked your fleet[^]*What has changed/, 'what was said stays');
+  assert.match(asks, /What chats are open[^]*Checked your chats[^]*What has changed/, 'what was said stays');
   assert.match(asks, /They wrote[^«]*: «Reverify the receipts»/);
   assert.equal(asks.split('How their chats stand at').length - 1, 1, 'only the newest state is told');
   assert.ok(!next.some((m) => m.role === 'tool' || m.tool_calls), 'what was looked at is looked at again');

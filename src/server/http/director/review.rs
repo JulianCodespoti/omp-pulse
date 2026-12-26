@@ -312,7 +312,10 @@ pub(super) fn record(
             quote: Some(item.quote),
             ..Wording::default()
         };
-        if knowledge::suggest(dir, &source.path, |turn| source.matches(turn), proposal).is_ok() {
+        let path = source.path.to_string_lossy();
+        let turns = jsonl::read_story(&source.path);
+        let wrote = |turn: &jsonl::StoryTurn| source.matches(turn);
+        if knowledge::suggest(dir, &path, &turns, wrote, proposal).is_ok() {
             score.suggestions += 1;
         }
     }

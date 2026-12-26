@@ -63,6 +63,7 @@ import { usePaletteOpen, type CommandSelection } from "./commands/palette";
 import { Composer, type ComposerDraftActions } from "./composer/Composer";
 import { DirectorHeader } from "./director/DirectorHeader";
 import { DirectorHero } from "./director/DirectorHero";
+import { DirectorStanding } from "./director/DirectorStanding";
 import { useDirector } from "./director/DirectorScope";
 import { isDirectorSessionPath } from "./director/director-state";
 import { useLinkIndicator } from "./link-hooks";
@@ -198,8 +199,10 @@ export const ChatScreen = memo(function ChatScreen({
   const shellRef = useShellFocus(sessionPath);
   const run = useRunControls(chat, stop, timeline, queuedMessages, unreachable, hasExtensionDialog, compacting);
   const questions = useQuestions(chat);
+  const isDirector = Boolean(directorMode || isDirectorSessionPath(sessionPath));
   const compact = useCompactAction(chat, compaction, compacting, compactionEvidence, commands);
-  const dock = useAttentionDock(chat, questions, run, stop, compaction, extensionQuestion, readerAway, selectTarget, compact.open);
+  // Director says which chats need the reader itself, all of them and not the first.
+  const dock = useAttentionDock(chat, isDirector ? { ...questions, elsewhereAsk: null } : questions, run, stop, compaction, extensionQuestion, readerAway, selectTarget, compact.open);
 
   // The transcript edge shows exactly ONE state. The settled marker
   // (`data-edge="settled"` on the newest reply) derives from committed turns
@@ -216,7 +219,6 @@ export const ChatScreen = memo(function ChatScreen({
     showToast("Opening new branch");
     void controller.openSession(newPath);
   }, [controller]);
-  const isDirector = Boolean(directorMode || isDirectorSessionPath(sessionPath));
   const room = useDirectorRoom(
     chat, director, isDirector, targetSubagent !== null, composerDraftActions, figures.modelLabel, openModelPicker,
   );
@@ -294,8 +296,8 @@ export const ChatScreen = memo(function ChatScreen({
             store={store}
             controller={controller}
             activeStep={liveTurn?.currentStep ?? null}
+            standingShown={room.standingShown}
             onOpenProfile={() => room.setDirectorProfileOpen(true)}
-            onOpenFleet={() => room.setDirectorFleetOpen(true)}
           />
         ) : (
           <SessionHeader
@@ -385,7 +387,9 @@ export const ChatScreen = memo(function ChatScreen({
                           const problem = editPlacementProblem(composerDraftActions.current, targetKey, text);
                           if (problem) showToast(problem, "error");
                         }}
-                      />
+                      >
+                        <DirectorStanding controller={controller} onShown={room.setStandingShown} className="max-w-full has-[button]:w-full" />
+                      </DirectorHero>
                     ) : (
                       <EmptyChatHero
                         project={summary?.cwd ? projectLabel(summary) : null}
@@ -419,6 +423,9 @@ export const ChatScreen = memo(function ChatScreen({
                         onLoadLater={loadLater}
                       />
                       {tail}
+                      {isDirector && !isOpening ? (
+                        <DirectorStanding controller={controller} talking={liveEdge || tailEchoId !== null} onShown={room.setStandingShown} className="mt-6" />
+                      ) : null}
                     </>
                   )}
                   {/* After the rows, inside the transcript: the send scroll (chat/SendAnchor.tsx). */}
@@ -523,7 +530,7 @@ export const ChatScreen = memo(function ChatScreen({
         </SessionPager>
       </ChatOpening>
       {bottomBar}
-      {room.sheets}
+      {room.sheet}
       {fork.sheet}
       {plan.sheet}
       {viewer.sheet}

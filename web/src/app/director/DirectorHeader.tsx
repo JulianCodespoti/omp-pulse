@@ -1,17 +1,14 @@
-import { LayersIcon, MenuIcon } from "lucide-react";
+import { MenuIcon } from "lucide-react";
 import { useEffect, useId, useRef, type JSX } from "react";
 
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
 import { haptic } from "@/platform/haptic";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
 import { selectSessionTurn, type OmpStoreApi } from "../../runtime/omp-store";
 import { openSwitcher } from "../nav/panels";
 import { NeedsYouDot } from "../sessions/NeedsYouDot";
 import { useStoreValue } from "../store-hooks";
-import { useDirector } from "./DirectorScope";
 import { DirectorMark } from "./DirectorMark";
-import { fleetSubtitle } from "./director-state";
 
 export interface DirectorHeaderProps {
   sessionPath: string | null;
@@ -19,28 +16,27 @@ export interface DirectorHeaderProps {
   controller?: OmpSessionController;
   /** Optional current live step label when Director is working (e.g. "Checking chats…"). */
   activeStep?: string | null;
+  /** How the chats stand is on screen, so the menu need not say it as well. */
+  standingShown: boolean;
   onOpenProfile: () => void;
-  onOpenFleet: () => void;
 }
 
 /**
- * Director's header, after ChatGPT's: the menu, a floating pill that names
- * Director and says what it is doing, and its chats on the right.
+ * Director's header, after ChatGPT's: the menu, and a floating pill that names
+ * Director and, while it works, says what it is doing.
  */
 export function DirectorHeader({
   sessionPath,
   store,
   controller,
   activeStep,
+  standingShown,
   onOpenProfile,
-  onOpenFleet,
 }: DirectorHeaderProps): JSX.Element {
-  const director = useDirector();
   const working = useStoreValue(store, (s) =>
     sessionPath ? selectSessionTurn(s, sessionPath) === "running" : false,
   );
-  const fleet = director?.fleet ?? { total: 0, running: 0, awaiting: 0 };
-  const subtitle = fleetSubtitle(fleet, working, activeStep) || "Ready";
+  const doing = working ? activeStep?.trim() || "Thinking…" : null;
   const needsYouHint = useId();
   const topFadeRef = useRef<HTMLDivElement>(null);
 
@@ -59,8 +55,6 @@ export function DirectorHeader({
     return () => scroller.removeEventListener("scroll", update);
   }, [sessionPath]);
 
-  const fleetBadgeCount = fleet.awaiting > 0 ? fleet.awaiting : fleet.running;
-  const fleetBadgeTone = fleet.awaiting > 0 ? "warning" : fleet.running > 0 ? "running" : null;
   const headerButton =
     "pointer-events-auto relative size-[44px] shrink-0 rounded-full text-foreground transition-transform duration-[var(--dur-fast)] active:scale-[0.94] after:absolute after:inset-0 after:content-[''] motion-reduce:transition-none";
 
@@ -77,7 +71,7 @@ export function DirectorHeader({
       />
       <header
         data-testid="director-header"
-        className="relative flex h-16 items-center justify-between gap-2 pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))]"
+        className="relative grid h-16 grid-cols-[1fr_minmax(0,auto)_1fr] items-center gap-2 pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))]"
       >
         <Button
           aria-label="Open chats"
@@ -90,22 +84,22 @@ export function DirectorHeader({
           variant="ghost"
         >
           <MenuIcon className="size-[22px]" strokeWidth={1.9} aria-hidden />
-          {controller ? (
+          {controller && !standingShown ? (
             <NeedsYouDot controller={controller} currentPath={sessionPath} hintId={needsYouHint} />
           ) : null}
         </Button>
 
         {/* Centered floating frosted pill (ChatGPT DotsHeaderName: min-h 40dp, pill, 90% surface, soft elevation). */}
-        <div className="flex min-w-0 flex-1 justify-center">
+        <div className="flex min-w-0 justify-center">
           <button
             type="button"
             data-testid="director-header-pill"
-            aria-label={`Director, ${subtitle}. Open Director settings`}
+            aria-label={`Director${doing ? `, ${doing}` : ""}. Open Director settings`}
             onClick={() => {
               haptic("light");
               onOpenProfile();
             }}
-            className="pressable pointer-events-auto flex min-h-[42px] max-w-[16rem] items-center gap-2.5 rounded-full bg-surface-1/90 px-3.5 py-1.5 text-left backdrop-blur-md ring-1 ring-inset ring-border-subtle shadow-[0_10px_30px_-10px_oklch(0_0_0/0.45)] outline-none transition-transform duration-[var(--dur-fast)] active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
+            className="pressable pointer-events-auto flex min-h-11 max-w-[16rem] items-center gap-2.5 rounded-full bg-surface-1/90 px-3.5 py-1.5 text-left backdrop-blur-md ring-1 ring-inset ring-border-subtle shadow-[0_10px_30px_-10px_oklch(0_0_0/0.45)] outline-none transition-transform duration-[var(--dur-fast)] active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
           >
             <DirectorMark working={working} className="w-8 text-primary-text" />
             <span className="flex min-w-0 flex-col leading-tight">
@@ -115,50 +109,18 @@ export function DirectorHeader({
               >
                 Director
               </span>
-              <span
-                key={subtitle}
-                data-testid="director-header-subtitle"
-                className="step-crossfade truncate text-[0.75rem] leading-tight text-muted-foreground"
-              >
-                {subtitle}
-              </span>
+              {doing ? (
+                <span
+                  key={doing}
+                  data-testid="director-header-subtitle"
+                  className="step-crossfade truncate text-[0.75rem] leading-tight text-muted-foreground"
+                >
+                  {doing}
+                </span>
+              ) : null}
             </span>
           </button>
         </div>
-
-        <Button
-          aria-label={
-            fleet.awaiting > 0
-              ? `Active chats, ${fleet.awaiting} awaiting input`
-              : fleet.running > 0
-                ? `Active chats, ${fleet.running} running`
-                : "Active chats"
-          }
-          data-testid="director-fleet-button"
-          className={headerButton}
-          onClick={() => {
-            haptic("light");
-            onOpenFleet();
-          }}
-          size="icon"
-          type="button"
-          variant="ghost"
-        >
-          <LayersIcon className="size-5" strokeWidth={1.9} aria-hidden />
-          {fleetBadgeTone && fleetBadgeCount > 0 ? (
-            <span
-              aria-hidden
-              data-testid="director-fleet-badge"
-              data-tone={fleetBadgeTone}
-              className={cn(
-                "absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[0.6875rem] font-semibold leading-none tabular-nums ring-1 ring-background/85",
-                fleetBadgeTone === "warning" ? "bg-warning text-warning-foreground" : "bg-primary text-primary-foreground",
-              )}
-            >
-              {fleetBadgeCount}
-            </span>
-          ) : null}
-        </Button>
       </header>
     </div>
   );

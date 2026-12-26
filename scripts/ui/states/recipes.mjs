@@ -30,7 +30,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname } from "node:path";
 
-import { CAPTURE_SVG, CLOCK, directorFile, directorJobsFile, gradientPng } from "./fixtures.mjs";
+import { CAPTURE_SVG, CLOCK, directorFile, directorJobsFile, directorOpenFile, directorSettledFile, directorWaitingFile, gradientPng, LOOK } from "./fixtures.mjs";
 
 const MAIN = "Fix double retries";
 const PARTS = "Capture: part variants";
@@ -583,50 +583,6 @@ async function speak(ui, words) {
   await ui.page.waitForFunction(text => document.querySelector("[data-testid='composer-input'],[data-testid='new-session-input']")?.value.endsWith(text), {}, words);
 }
 
-const directorFleetStub = {
-  ok: true,
-  total: 3,
-  running: 1,
-  awaiting: 1,
-  chats: [
-    {
-      path: "/fixture/payments.jsonl",
-      title: "Fix checkout retry idempotency",
-      project: "payments-api",
-      cwd: "/home/dev/payments-api",
-      running: false,
-      awaiting: true,
-      owner: "child",
-      model: "claude-sonnet-4",
-      activeAt: Date.now() - 45_000,
-      snippet: "Should retries back off on 409 conflict too?",
-    },
-    {
-      path: "/fixture/web.jsonl",
-      title: "Refactor sidebar navigation",
-      project: "omp-pulse",
-      cwd: "/home/dev/omp-pulse",
-      running: true,
-      awaiting: false,
-      owner: "desktop",
-      model: "claude-opus-4",
-      activeAt: Date.now() - 15_000,
-      snippet: "Running unit tests for tab bar…",
-    },
-    {
-      path: "/fixture/docs.jsonl",
-      title: "Update deployment guide",
-      project: "omp-pulse",
-      cwd: "/home/dev/omp-pulse",
-      running: false,
-      awaiting: false,
-      owner: "none",
-      model: "claude-sonnet-4",
-      activeAt: Date.now() - 1_200_000,
-      snippet: "Updated the systemd instructions.",
-    },
-  ],
-};
 const MIN = 60_000;
 const directorRule = (seq, id, state, by, ago, kind, text, more = {}) => ({ seq, id, state, by, changed: CLOCK - ago * MIN, kind, text, ...more });
 const OLD_GOAL = directorRule(1, "r1", "active", "you", 60 * 24 * 9, "prompting", "Ask for the end state, not the steps.", { quote: "remember to just say what I want at the end" });
@@ -721,12 +677,93 @@ function directorSetup(env, title = MAIN) {
           exists: false,
           running: false,
           model: "",
-          fleet: { total: 3, running: 1, awaiting: 1 },
         },
       },
-      { method: "GET", path: "/api/director/fleet", body: directorFleetStub },
     ],
   };
+}
+/**
+ * Director with the chats of three computers: this one, the one the phone has known longest, goes
+ * without a name, desk-pc answers and attic is off. `busy`: something is going on in them.
+ * `answered`: the retries chat has been written to, and is at work.
+ */
+function lookRoom(env, { file = null, busy = true, answered = false, drafts = [], off = true } = {}) {
+  const at = (minutes) => CLOCK - minutes * MIN;
+  const quiet = (title, minutes) => ({ title, activeAt: at(minutes) });
+  const asks = (title, minutes, question) => ({ title, activeAt: at(minutes), pendingAsk: { question, options: ["Yes", "No"] }, status: "waiting" });
+  const works = (title, minutes, activity) => ({ title, status: "streaming", streaming: true, running: true, activeAt: at(0),
+    now: { state: "tool", tool: "bash", label: "npm test", since: at(1), turnStartedAt: at(minutes), tools: 14, ...activity } });
+  const said = (title, minutes, gist) => ({ title, activeAt: at(minutes), snippet: { role: "assistant", text: gist, gist } });
+  const place = (rows, from) => env.listing.slice(0, rows.length).map((row, i) => ({
+    ...row, sessionState: undefined, live: false, snippet: null, status: "idle", running: false, revision: "2", path: `${from}/${i}.jsonl`, ...rows[i] }));
+  const here = place(busy ? [
+    answered ? works("Fix double retries", 5, { step: "Applying the fix" }) : asks("Fix double retries", 9, "Should a 409 be retried too?"),
+    said("Speed up image uploads", 6, "Uploads are 3× faster. All tests pass."),
+    quiet("Weekly report script", 95),
+    quiet("Clean up old feature flags", 320),
+    { ...quiet("Move billing to the new API", 31), sessionState: env.listing.find((row) => row.title?.includes(MAIN)).sessionState },
+  ] : [quiet("Fix double retries", 9), quiet("Weekly report script", 95)], "/here");
+  const there = place(busy ? [
+    asks("Installer for the desktop app", 3, "Sign it with the test certificate?"),
+    works("Port the printer driver", 41, { todo: { text: "Comparing the two spoolers", at: 2, total: 5 } }),
+    quiet("Registry clean-up", 150),
+  ] : [quiet("Port the printer driver", 41)], "C:/there");
+  const url = (name) => `https://${name}.example-tailnet.ts.net/app/`;
+  const read = (rows) => rows.map((row) => [row.path, row.snippet ? "r:1" : "r:2"]);
+  const room = file ? directorRoom(env, [], file) : { ...directorSetup(env), hash: env.chatHash(MAIN) };
+  return {
+    ...room,
+    ompLocal: { ...PHONE({ mode: "laptop", computers: [...(off ? [url("attic")] : []), url("desk-pc"), env.appUrl] }), otherChats: [
+      { url: url("desk-pc"), state: "online", sessions: there, seen: Object.fromEntries(read(there)) },
+      ...(off ? [{ url: url("attic"), state: "offline", sessions: [] }] : []),
+    ] },
+    stubs: [
+      { method: "GET", path: "/api/awaiting", body: { ok: true, sessions: [] } },
+      { method: "GET", path: "/api/sessions", body: { sessions: here, projects: [] } },
+      { method: "GET", path: "/api/computers", body: { ok: true, here: "laptop", home: null, computers: [{ id: "desk", name: "desk-pc", url: url("desk-pc"), reach: "online" }] } },
+      ...directorKnows({ ...directorMemory, rules: [] }, { ok: true, score: { asked: 0, first: 0 }, drafts },
+        { ok: true, jobs: [directorJob("j1", "Check my chats", "Every 30 min")] }),
+      ...room.stubs,
+    ],
+    storage: Object.fromEntries(read(here).map(([path, seen]) => [`omp-seen:${path}`, seen])),
+  };
+}
+const lookDraft = (id, session, title, text, ago, more) => ({ id, at: CLOCK - ago * MIN, session, title, text, rules: [], outcome: { fate: "waiting" }, open: true, ...more });
+const WAITING = [
+  lookDraft("d12", LOOK.printer, "Port the printer driver", "Use the new spooler and drop the old one.", 5),
+  lookDraft("d11", LOOK.retries, "Fix double retries", "Go ahead and fix it, then ship it to test. No customer should ever be charged twice.", 11,
+    { outcome: { fate: "other", sent: "Is it only the web client?", sentAt: CLOCK - 7 * MIN } }),
+];
+const SETTLED = [
+  lookDraft("d22", LOOK.retries, "Fix double retries", "Go ahead and fix it, then ship it to test. No customer should ever be charged twice.", 6,
+    { outcome: { fate: "sent", sentAt: CLOCK - 5 * MIN }, open: false }),
+  lookDraft("d21", LOOK.retries, "Fix double retries", "Please proceed with the implementation. Before doing so, run the full test suite, summarise the results in a table and wait for my confirmation.", 8,
+    { outcome: { fate: "redrafted" }, open: false }),
+];
+/** Somebody is in the middle of talking to Director: it worked on an answer while this was on screen. */
+async function talked(ui) {
+  await ui.socket("chat");
+  // `ui.frames` takes the authority of a turn from the chat's row in the listing, where Director has none.
+  const { sessionState } = ui.env.listing.find((row) => row.title?.includes(MAIN));
+  const running = ui.env.runningState({ sessionState }, CLOCK, {});
+  const frame = (type, state) => ui.page.evaluate((detail) => window.dispatchEvent(new CustomEvent("capture:frames", { detail })),
+    JSON.stringify({ kind: "chat", frames: [{ ...ev({ type }), sessionState: state }] }));
+  await frame("agent_start", running);
+  await ui.quiet();
+  await frame("agent_end", { ...running, turn: "idle", revision: running.revision + 1, activity: null });
+  await ui.quiet();
+}
+/** The daemon accepts what is sent; its answer names the command, so no fixed one can stand for it. */
+async function acceptSends(ui) {
+  await ui.page.evaluate(() => {
+    const real = window.fetch;
+    window.fetch = (url, init) => {
+      if (!String(url).endsWith("/api/prompt")) return real(url, init);
+      const { commandId, sessionPath } = JSON.parse(init.body), at = Date.now();
+      return Promise.resolve(Response.json({ ok: true, receipt: { commandId, sessionPath, state: "forwarded", createdAt: at, updatedAt: at },
+        receiptBinding: { version: 1, requestedSessionPath: sessionPath, canonicalSessionPath: sessionPath } }));
+    };
+  });
 }
 async function openDirectorTab(ui) {
   await ui.chat();
@@ -1895,15 +1932,6 @@ export const RECIPES = [
     }
   },
   {
-    id: "director-fleet", group: "Director", title: "Director live fleet sheet across chats",
-    setup: env => directorSetup(env),
-    run: async ui => {
-      await openDirectorTab(ui);
-      await ui.click("[data-testid='director-fleet-button']");
-      await ui.el("[data-testid='director-fleet-row']");
-    }
-  },
-  {
     id: "director-drafted", group: "Director", title: "A corrected draft, ready to send, and what Director learned from it",
     setup: env => directorRoom(env),
     run: async ui => {
@@ -1926,6 +1954,45 @@ export const RECIPES = [
     id: "director-drafted-light", group: "Director", title: "Daylight Light theme: a draft and a suggestion",
     setup: env => ({ ...directorRoom(env), storage: { "omp-appearance": JSON.stringify({ background: "light" }) } }),
     run: async ui => { await ui.el("[data-testid='director-draft'][data-fate='waiting']"); }
+  },
+  {
+    id: "director-look-open", group: "Director", title: "Opened with things going on, on three computers, one of them off",
+    setup: env => lookRoom(env, { file: directorOpenFile, drafts: [lookDraft("d31", LOOK.billing, "Move billing to the new API", "Move the last two callers as well, then remove the old client.", 0)] }),
+    run: async ui => { await ui.el("[data-testid='director-job-report'] [data-testid='director-draft-send']"); await ui.chat(); }
+  },
+  {
+    id: "director-look-waiting", group: "Director", title: "Two drafts that wait, one of them for a chat that was written in since",
+    setup: env => lookRoom(env, { file: directorWaitingFile, answered: true, drafts: WAITING }),
+    run: async ui => { await ui.el("[data-testid='director-draft-since']"); await talked(ui); }
+  },
+  {
+    id: "director-look-settled", group: "Director", title: "A draft that was replaced and one that was sent, between the reader's own messages",
+    setup: env => lookRoom(env, { file: directorSettledFile, answered: true, drafts: SETTLED }),
+    run: async ui => { await ui.el("[data-testid='director-draft'][data-fate='sent']"); await talked(ui); }
+  },
+  {
+    id: "director-look-unsent", group: "Director", title: "A draft that was never sent and one that went out with changes, in daylight",
+    setup: env => {
+      const [second, first] = SETTLED;
+      const room = lookRoom(env, { file: directorSettledFile, answered: true, drafts: [{ ...second, outcome: { ...second.outcome, fate: "reworded" } }, { ...first, outcome: { fate: "unused" } }] });
+      return { ...room, storage: { ...room.storage, "omp-appearance": JSON.stringify({ background: "light" }) } };
+    },
+    run: async ui => { await ui.el("[data-testid='director-draft'][data-fate='reworded']"); await talked(ui); }
+  },
+  {
+    id: "director-look-just-sent", group: "Director", title: "Send was tapped: the draft says it went, and where to",
+    setup: env => lookRoom(env, { file: directorOpenFile, drafts: [lookDraft("d31", LOOK.billing, "Move billing to the new API", "Move the last two callers as well, then remove the old client.", 0)] }),
+    run: async ui => { await ui.chat(); await acceptSends(ui); await ui.click("[data-testid='director-draft-send']"); await ui.el("[data-testid='director-draft'][data-fate='sent']"); }
+  },
+  {
+    id: "director-look-empty", group: "Director", title: "Before the first message, with things going on",
+    setup: env => lookRoom(env),
+    run: async ui => { await openDirectorTab(ui); await ui.el("[data-testid='director-empty']"); }
+  },
+  {
+    id: "director-look-quiet", group: "Director", title: "Nothing needs the reader",
+    setup: env => lookRoom(env, { file: directorSettledFile, drafts: SETTLED, busy: false, off: false }),
+    run: async ui => { await ui.el("[data-testid='director-draft'][data-fate='sent']"); await ui.chat(); }
   },
   {
     id: "director-library", group: "Director", title: "Project knowledge, lookup mode and optional idle review",
