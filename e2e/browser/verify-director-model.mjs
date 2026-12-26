@@ -44,6 +44,9 @@ try {
           api: 'openai-completions',
           models: [
             { id: 'director', name: 'Director fixture', reasoning: false, input: ['text', 'image'] },
+            // All twelve are available, but fall beyond the 200-row limit
+            // unless the agent in this particular chat used them recently.
+            ...Array.from({ length: 230 }, (_, i) => ({ id: `aa${i}`, name: `Aardvark ${i}`, reasoning: false, input: ['text'] })),
             ...Array.from({ length: 12 }, (_, i) => ({ id: `alt${i}`, name: `Alternate ${i}`, reasoning: false, input: ['text'] })),
           ],
         },
@@ -122,13 +125,15 @@ try {
   await (await held).continue();
   await phone.waitForSelector('[data-testid=model-quick-roles]', { visible: true });
   await atRest(phone);
-  const after = await place();
+  // Lift even if the row is gone: Chromium can send the click to a
+  // different model that has taken its place.
+  const after = await phone.$(target) ? await place() : null;
   const picked = phone.waitForRequest(request => request.postData()?.includes('"set_model"'));
   await finger.end();
   const chosen = JSON.parse((await picked).postData()).params.modelId;
-  console.log(`Touch alt11 at ${Math.round(before.y)} px, now at ${Math.round(after.y)} px, selected ${chosen}`);
+  console.log(`Touch alt11 at ${Math.round(before.y)} px, now ${after ? `at ${Math.round(after.y)} px` : 'absent'}, selected ${chosen}`);
   assert.equal(chosen, 'alt11', 'a tap selects the model under the finger at touch down');
-  assert.ok(after.visible && Math.abs(before.y - after.y) <= 1, 'Recent stays put while Director loads');
+  assert.ok(after?.visible && Math.abs(before.y - after.y) <= 1, 'Recent stays put while Director loads');
   await phone.waitForSelector('[data-model="pulsefixture/alt11"][data-current]');
   await phone.close();
 } finally {

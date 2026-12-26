@@ -26,7 +26,7 @@ const code = await bundleDomFixture(`
   const calls={catalogue:0,selected:[],changed:[],draft:[],levels:[],native:[]};
   let state={};
   let native = false;
-  let gate;
+  let gate, page, available;
   DaemonApi.prototype.rpc=async(path,command,params)=>{
     if(command==='get_model_picker'){
       if(gate)await gate.promise;
@@ -37,10 +37,10 @@ const code = await bundleDomFixture(`
       ],recent:0,total:2};
       return {
         // omp sends picker metadata here, not the catalogue's release revisions.
-        rows:nativeCatalogue.map((model,index)=>({
+        rows:(page ?? nativeCatalogue).map((model,index)=>({
           provider:model.provider,id:model.id,name:model.name,current:state.model===model,
           ...(index===0?{roles:[{role:'smol',label:'Small',auto:true}],overContext:true}:{}),
-        })),recent:2,total:nativeCatalogue.length,
+        })),recent:page ? 0 : 2,total:available?.length ?? nativeCatalogue.length,
       };
     }
     if(command==='set_model'&&native){
@@ -50,7 +50,7 @@ const code = await bundleDomFixture(`
     }
     throw new Error('Unexpected fixture RPC: '+command);
   };
-  DaemonApi.prototype.getAvailableModels=async()=>{calls.catalogue++;return native?nativeCatalogue:models};
+  DaemonApi.prototype.getAvailableModels=async()=>{calls.catalogue++;return available ?? (native?nativeCatalogue:models)};
   DaemonApi.prototype.getState=async()=>state;
   DaemonApi.prototype.getRecentModels=async()=>['provider-a/claude-sonnet-20260101'];
   DaemonApi.prototype.setModel=async(...args)=>{calls.selected.push(args)};
@@ -86,7 +86,15 @@ const code = await bundleDomFixture(`
       if(lastAnswer)seedResource(token,resourceKeys.modelPicker(),{
         rows:nativeCatalogue.map((model,index)=>({model:{provider:model.provider,id:model.id,name:model.name},overContext:index===0,
           current:model===models[3],...(index===0?{roles:[{role:'smol',label:'Small',auto:true}]}:{})})),recent:2,total:nativeCatalogue.length});
-      window.fixture.answer=()=>gate.resolve();
+      window.fixture.answer=(partial)=>{
+        if(partial){
+          // Both Sonnet versions used to be Recent. Only the one from
+          // provider-b is still offered outside this chat's first page.
+          available=nativeCatalogue.filter(model=>model!==models[1]);
+          page=available.slice(1,3);
+        }
+        gate.resolve();
+      };
       const r=createRoot(document.getElementById('root'));
       r.render(createElement(ModelPicker,{open:true,onOpenChange(){},sessionPath:'/synthetic/session',
         sessionModelHint:{provider:'provider-a',model:'claude-sonnet-20260101'}}));return r;
@@ -258,6 +266,24 @@ for (const [name, lastAnswer] of [['the last answer', true], ['only the catalogu
     assert.deepEqual(layout(), painted);
   });
 }
+
+test('a short page keeps only Recent models still available in this project, never in search or roles', async t => {
+  const f = await fixture(t, 'mountWarm', true);
+  const first = 'provider-b/claude-sonnet-other', removed = 'provider-a/claude-sonnet-20260601';
+  const keys = () => f.rows().map(row => row.dataset.model);
+  const target = f.row(first);
+  assert.ok(target && f.row(removed));
+  await f.act(async () => f.w.fixture.answer(true));
+  assert.equal(keys().includes(removed), false);
+  assert.equal(f.row(first) === target, true, 'the model under the finger keeps its button');
+  assert.equal(keys().filter(key => key === first).length, 1);
+  assert.match(f.w.document.body.textContent, /3 of 5/);
+  await f.type('Alpha');
+  assert.equal(keys().includes(first), false, 'do not add to a filtered answer');
+  await f.act(async () => f.w.document.querySelector('[data-testid="model-quick-roles"]').click());
+  assert.deepEqual(f.rows().map(row => row.dataset.role), ['default', 'smol']);
+  assert.equal(f.calls.catalogue, 1);
+});
 
 test('a search typed before omp answers filters at once and survives the answer', async t => {
   const f = await fixture(t, 'mountWarm', true);
