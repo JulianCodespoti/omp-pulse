@@ -766,7 +766,7 @@ function buildLandingPage() {
           <span class="step-num" aria-hidden="true">1</span>
           <div class="step-body">
             <h3>Install Pulse on your computer.</h3>
-            <p class="step-note">Choose your installer below or <a href="${escapeHtml(BUILD_FROM_SOURCE)}">build from source</a>.</p>
+            <p class="step-note"><a href="${escapeHtml(REPO_URL)}#desktop-security-warnings">Mac and Windows security warnings</a> &middot; <a href="${escapeHtml(BUILD_FROM_SOURCE)}">Build from source</a></p>
             <div class="install-box" aria-label="Install OMP Pulse on your computer">
               <div class="install-tabs" role="tablist" aria-label="Install platform">
                 <button class="install-tab" type="button" role="tab" aria-selected="true" data-install-tab data-prompt="$" data-cmd="${escapeHtml(UNIX_INSTALL)}">Mac &amp; Linux</button>
@@ -850,8 +850,9 @@ function buildLandingPage() {
     <div class="container">
       <div class="section-header">
         <h2 class="section-title">Download OMP Pulse v${escapeHtml(VERSION)}</h2>
-        <p class="section-desc">
-          Free and open source under the MIT licence. The Android app is signed, and every download has a published checksum.
+        <p class="section-desc" id="desktop-security-warnings">
+          Free and open source under the MIT licence. The Android app is signed. Every download has a checksum.
+          <a href="${escapeHtml(REPO_URL)}#desktop-security-warnings">Why Mac or Windows might block a download</a>.
         </p>
       </div>
 

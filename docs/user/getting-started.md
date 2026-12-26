@@ -12,6 +12,9 @@ skip this guide and read [Phone mode](phone-mode.md).
 
 ## 2. Install Pulse
 
+Before copying a command, read about
+[Mac and Windows security warnings](../../README.md#desktop-security-warnings).
+
 On Mac and Linux:
 
 ```sh
