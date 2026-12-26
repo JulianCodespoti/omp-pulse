@@ -1181,6 +1181,67 @@ mod tests {
     }
 
     #[test]
+    fn a_send_behind_a_busy_chat_is_unsent_until_its_own_handoff() {
+        let dir = std::env::temp_dir().join(format!(
+            "omp-pulse-behind-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let ledger = CommandLedger::open(&dir).unwrap();
+        let submit = |id, path| {
+            ledger
+                .submit_dispatching_witnessed(id, path, id, None)
+                .unwrap()
+        };
+        submit("first", "/chat");
+        // The other phone can arrive even before the first finds the pool full.
+        submit("early", "/chat");
+        ledger
+            .update(
+                "first",
+                ReceiptState::Accepted,
+                Some(crate::omp::child::AGENTS_BUSY),
+                None,
+            )
+            .unwrap();
+        submit("later", "/chat");
+        submit("last", "/chat");
+        submit("independent", "/elsewhere");
+        let state = |id| ledger.get(id).unwrap().unwrap().state.as_str();
+        assert_eq!(state("independent"), "dispatching");
+        assert_eq!(
+            ["first", "early", "later", "last"].map(state),
+            ["accepted"; 4]
+        );
+        assert_eq!(ledger.proof_rows().len(), 1);
+        ledger.written_in("first", "/chat").unwrap();
+        ledger
+            .update("first", ReceiptState::Completed, None, None)
+            .unwrap();
+        ledger.written_in("early", "/chat").unwrap();
+        // Moving the file is not a handoff. Only the command actually on
+        // its way to that file can become uncertain if the daemon dies now.
+        ledger.follow("/chat", "/copy").unwrap();
+        ledger.written_in("later", "/copy").unwrap();
+        assert_eq!(
+            ["early", "later", "last"].map(state),
+            ["dispatching", "dispatching", "accepted"]
+        );
+        drop(ledger);
+        let reopened = CommandLedger::open(&dir).unwrap();
+        assert_eq!(
+            ["first", "early", "later", "last"].map(|id| reopened
+                .get(id)
+                .unwrap()
+                .unwrap()
+                .state
+                .as_str()),
+            ["completed", "uncertain", "uncertain", "failed"]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn restart_fails_a_send_held_for_a_free_agent_and_keeps_dedup() {
         let dir = std::env::temp_dir().join(format!(
             "omp-pulse-ledger-held-{}-{}",
