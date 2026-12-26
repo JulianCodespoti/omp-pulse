@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useSyncExternalStore } from "react";
 import { COMPOSER_INPUT_SELECTOR } from "../composer/blur-on-scroll";
 
 // Browser chrome can move by tens of pixels. Only a keyboard-sized reduction
@@ -11,12 +11,23 @@ type Editing = {
   phase: "focused" | "open" | "dismissed";
 };
 
+// The first full-height frame after Android Back must include the tabs.
+// A state update in App waited for a later task, redrawing the entire chat
+// and moving the editor up 55px. Only the bars and watch card need a render.
+const listeners = new Set<() => void>();
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+export function useTabsHidden(): boolean {
+  return useSyncExternalStore(subscribe, () => document.documentElement.hasAttribute("data-tabs-hidden"), () => false);
+}
+
 /** Mount once in App. Android already subtracts the keyboard from 100dvh;
  * only the part covering the layout viewport belongs in the shared --kb.
  * Focus hides the tabs even when that inset stays zero throughout typing. */
-export function useKeyboardInset(): { hideTabs: boolean } {
-  const [hideTabs, setHideTabs] = useState(false);
-
+export function useKeyboardInset(): void {
   useLayoutEffect(() => {
     const vv = window.visualViewport;
     const style = document.documentElement.style;
@@ -47,7 +58,8 @@ export function useKeyboardInset(): { hideTabs: boolean } {
       const hide = inset > 0 || (editing !== null && editing.phase !== "dismissed");
       if (hidden !== hide) {
         hidden = hide;
-        setHideTabs(hide);
+        document.documentElement.toggleAttribute("data-tabs-hidden", hide);
+        for (const notify of listeners) notify();
       }
     };
     const schedule = () => {
@@ -87,8 +99,7 @@ export function useKeyboardInset(): { hideTabs: boolean } {
       vv?.removeEventListener("resize", schedule);
       vv?.removeEventListener("scroll", schedule);
       style.removeProperty("--kb");
+      document.documentElement.removeAttribute("data-tabs-hidden");
     };
   }, []);
-
-  return { hideTabs };
 }

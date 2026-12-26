@@ -1246,7 +1246,18 @@ impl ChildManager {
             let Ready { child, session } = self
                 .running(chat)
                 .ok_or_else(|| "agent process not running".to_string())?;
+            let mut params = params;
             let name = if command == "remove_queued_message" {
+                // The phone names an item, never the receipt to retire. Ignore
+                // any association it supplied, including on an unknown item.
+                if let Some(args) = params.as_object_mut() {
+                    args.remove("commandId");
+                    if let Some(item) = args.get("itemId").and_then(Value::as_str)
+                        && let Some(Some(command)) = lock_poisoned(&child.gate).held.get(item)
+                    {
+                        args.insert("commandId".into(), json!(command));
+                    }
+                }
                 "pulse-queue-remove"
             } else {
                 "pulse-queue-promote"

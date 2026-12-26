@@ -1,7 +1,8 @@
 import type { UiMessage } from "../domain/messages";
 import { isRefusalText } from "../domain/turn-errors";
-import { isPendingIntent, needsOwnStatus } from "./browser-pending-presentation";
+import { isPendingIntent, needsOwnStatus, wasWithdrawn } from "./browser-pending-presentation";
 import type { QueuedPrompt } from "./offline-queue";
+import type { QueuedMessages } from "./omp-store";
 import { turnOutcome } from "./receipt-outcome";
 
 /** What one user row shows from the outbox. */
@@ -59,6 +60,7 @@ export function bindUserRowStatus(
   entries: readonly QueuedPrompt[],
   sessionPath: string | null,
   browser: boolean,
+  queued?: QueuedMessages,
 ): Map<string, UserRowStatus> {
   const result = new Map<string, UserRowStatus>();
   if (!sessionPath || entries.length === 0) return result;
@@ -102,7 +104,7 @@ export function bindUserRowStatus(
   const ranked = new Map<string, QueuedPrompt[]>();
   const rowless = new Map<string, QueuedPrompt[]>();
   for (const entry of entries) {
-    if (entry.sessionPath !== sessionPath) continue;
+    if (entry.sessionPath !== sessionPath || wasWithdrawn(entry, queued)) continue;
     // Browser pending intents render from their exact local projection.
     if (browser && isPendingIntent(entry)) continue;
     const echo = echoRows.get(entry.commandId);

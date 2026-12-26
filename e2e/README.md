@@ -276,6 +276,7 @@ failures.
 | `verify-plan-tree.mjs` | browser | plan mode, tree moves, labels and `!!` through the child extension | scripted |
 | `verify-plugin-slots.mjs` | browser | plugin slots and tap rules: review facts, options, row chips, conversation menus, composer actions, tool and message cards, host action refusals | no |
 | `verify-plugins.mjs` | browser | plugins: review and enable, drawer and page slots, sandbox isolation probes, runaway and changed plugins | no |
+| `verify-other-phone-removes.mjs` | browser | taking back a queued message retires the sender’s copy too, in a child and a terminal | scripted |
 | `verify-queue.mjs` | browser | queued follow-ups show as removable chips | scripted |
 | `verify-quiet-phone-idle.mjs` | browser | what a phone asks for while a chat is only open, in one the daemon runs and in one a desktop omp holds: at most one request in 22 s | scripted |
 | `verify-quiet-phone-busy.mjs` | browser | the same beside another chat at work: at most two | scripted |

@@ -141,6 +141,8 @@ pub(super) struct PendingRpc {
     pub(super) maintenance_generation: u64,
     pub(super) maintenance_after_commands: bool,
     call: Call,
+    // Up to two additions: two already means ambiguous.
+    queued: Vec<String>,
     pub(super) tx: oneshot::Sender<Result<Value, DispatchError>>,
 }
 
@@ -220,6 +222,9 @@ pub(super) struct ChildGate {
     pub(super) maintenance_generation: u64,
     pub(super) maintenance_probe_running: bool,
     pub(super) pending: HashMap<String, PendingRpc>,
+    /// Owner item id to the send that put it there, only while still held.
+    /// Keep unclaimed ids too: a promotion is not a new send.
+    pub(super) held: HashMap<String, Option<String>>,
     pub(super) raw_writes: usize,
     /// The token count when a dialog answer failed on its way into the pipe.
     unknown_write: Option<u64>,
@@ -390,10 +395,51 @@ impl ChildGate {
                 maintenance_generation: self.maintenance_generation,
                 maintenance_after_commands,
                 call: Call::Waiting,
+                queued: Vec::new(),
                 tx,
             },
         );
         Ok(token)
+    }
+
+    /// The child has no keyboard. PROMPT_ORDER serialises its phone prompts
+    /// through admission, and omp publishes the new held object before the
+    /// admitting response. Don't guess from the words, or from a removal:
+    /// a delivery and an explicit withdrawal both empty the queue.
+    pub(super) fn see_queue(&mut self, snapshot: &serde_json::Map<String, Value>, epoch: u64) {
+        let mut prompts = self.pending.iter_mut().filter(|(id, rpc)| {
+            id.starts_with("pulse-prompt:") && rpc.command == "prompt" && rpc.binding_epoch == epoch
+        });
+        let mut prompt = prompts.next().filter(|_| prompts.next().is_none());
+        let mut previous = std::mem::take(&mut self.held);
+        for id in ["steeringIds", "followUpIds"]
+            .into_iter()
+            .filter_map(|key| snapshot.get(key)?.as_array())
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|id| !id.is_empty() && !id.starts_with("taken-"))
+        {
+            let held = previous.remove(id);
+            if held.is_none()
+                && let Some((_, rpc)) = &mut prompt
+                && rpc.queued.len() < 2
+            {
+                rpc.queued.push(id.to_owned());
+            }
+            self.held.insert(id.to_owned(), held.flatten());
+        }
+    }
+
+    pub(super) fn confirm_queued(&mut self, id: &str, epoch: u64) {
+        if let Some(command) = id.strip_prefix("pulse-prompt:")
+            && let Some(rpc) = self.pending.get(id)
+            && rpc.binding_epoch == epoch
+            && !rpc.overdue()
+            && let [item] = rpc.queued.as_slice()
+            && let Some(held) = self.held.get_mut(item)
+        {
+            *held = Some(command.to_owned());
+        }
     }
 
     pub(super) fn complete_rpc(&mut self, id: &str) -> Option<PendingRpc> {
@@ -1001,6 +1047,37 @@ mod tests {
             gate.pending["state"].stream_generation,
             gate.stream_generation
         );
+    }
+
+    #[test]
+    fn only_one_new_held_item_at_admission_identifies_a_queued_prompt() {
+        let mut gate = ChildGate::default();
+        let queue = |held: &[&str], steering: &[&str]| {
+            serde_json::json!({"followUpIds": held, "steeringIds": steering})
+                .as_object()
+                .unwrap()
+                .clone()
+        };
+        gate.see_queue(&queue(&["one"], &[]), 1);
+        gate_admit(&mut gate, "pulse-prompt:mine", "prompt");
+        gate.see_queue(&queue(&["one", "two"], &["taken-0-first"]), 1);
+        assert!(gate.held["two"].is_none());
+        gate.confirm_queued("pulse-prompt:mine", 1);
+        gate.complete_rpc("pulse-prompt:mine").unwrap();
+        #[cfg(unix)] // Only Unix moves a live agent to the new daemon.
+        let mut gate = ChildGate::from_carried(gate.carry());
+        gate_admit(&mut gate, "pulse-prompt:other", "prompt");
+        gate.see_queue(&queue(&["one"], &["two"]), 1);
+        gate.confirm_queued("pulse-prompt:other", 1);
+        gate.complete_rpc("pulse-prompt:other").unwrap();
+        assert_eq!(gate.held["two"].as_deref(), Some("mine"));
+        assert!(gate.held["one"].is_none());
+        gate_admit(&mut gate, "pulse-prompt:unclear", "prompt");
+        gate.see_queue(&queue(&["three"], &[]), 1);
+        gate.see_queue(&queue(&["three", "four"], &[]), 1);
+        gate.confirm_queued("pulse-prompt:unclear", 1);
+        assert_eq!(gate.held.len(), 2);
+        assert!(gate.held.values().all(Option::is_none));
     }
 
     #[test]

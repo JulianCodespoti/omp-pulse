@@ -1,14 +1,29 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { buildSite, DOC_PAGES } from "./build.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..");
+const readme = readFileSync(join(ROOT, "README.md"), "utf8").replaceAll("\r\n", "\n");
+
+// A Windows drive letter becomes a URL scheme in a bare import. A # in a
+// Unix checkout exposes the same bug by turning the rest into a fragment.
+test("the site generator loads its web dependencies from a path containing #", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pulse-site-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const checkout = join(dir, "Project #1");
+  symlinkSync(ROOT, checkout, "junction");
+  // Keep the alias when Node resolves web/node_modules. Importing the builder
+  // alone exercises its dependencies without writing to the checkout's dist.
+  const url = pathToFileURL(join(checkout, "website", "build.mjs"));
+  execFileSync(process.execPath, ["--preserve-symlinks", "--input-type=module", "-e", "await import(process.argv[1])", url.href]);
+});
 
 test("website builds cleanly and all internal links, anchors, and media resolve", () => {
   const out = mkdtempSync(join(tmpdir(), "omp-pulse-site-test-"));
@@ -36,7 +51,6 @@ test("website builds cleanly and all internal links, anchors, and media resolve"
     const landing = pageHtml.get("index.html");
     assert.match(landing, new RegExp(repoSlug.replace("/", "\\/")));
     assert.match(landing, /Run on this phone/);
-    const readme = readFileSync(join(ROOT, "README.md"), "utf8");
     const unix = [...readme.matchAll(/```sh\n([\s\S]*?)```/g)].find(([, body]) => body.includes("/main/install.sh"))[1];
     const copy = unix.trim().replace(/\n\s*/g, " ").replaceAll("&", "&amp;").replaceAll('"', "&quot;");
     assert.ok(landing.includes(`data-cmd="${copy}"`), "copy the README's complete download and PATH command");
@@ -230,7 +244,6 @@ test("source installs use the README's web build before Cargo, including in Powe
     assert.ok(!page.includes("cargo install --git"), `${name} bypasses Vite and has no public/app to embed`);
     assert.ok(page.includes(`${repository}#build-from-source`), `${name} must point to the complete instructions`);
   }
-  const readme = readFileSync(join(ROOT, "README.md"), "utf8");
   const block = readme.split("## Build from Source")[1].split("```")[1];
   assert.doesNotMatch(block, /\(cd |&&/, "not valid in Windows PowerShell 5.1");
   assert.match(block, /cd web\nnpm ci\nnpx vite build .*--outDir \.\.\/public\/app .*\ncd \.\.\ncargo install --path \. --locked\nomp-pulse --version/);

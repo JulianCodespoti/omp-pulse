@@ -17,6 +17,7 @@ import { createInterface } from "node:readline";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { chooseInChatMenu, showSessionsList } from "../lib/chat-nav.mjs";
 import { launchBrowser, startWebApp } from "../lib/env.mjs";
+import { readSessionEntries } from "../lib/session-file.mjs";
 import { atRest, until } from "../lib/wait.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
@@ -55,8 +56,12 @@ const api = async (path, body) => {
   return reply;
 };
 const counter = async (name) => (await api("status")).metrics.counters[name] ?? 0;
-const entries = (file) => readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line));
-const answer = (file) => existsSync(file) ? entries(file).find(({ message }) => message?.role === "assistant")?.message : undefined;
+
+function answeredSession(file) {
+  const entries = readSessionEntries(file);
+  const answer = entries?.find(({ message }) => message?.role === "assistant")?.message;
+  if (answer) return { answer, entries };
+}
 
 /** The state of a chat that omp makes by itself, without Pulse. */
 async function madeByOmp(cwd) {
@@ -140,9 +145,9 @@ try {
   // 2. A chosen model is there before the first turn.
   const chosen = (await api("new", { cwd, start: { model: { provider: "pulsefixture", id: "claude-sonnet-4-5" }, thinkingLevel: "low" } })).sessionPath;
   await api("prompt", { commandId: crypto.randomUUID(), sessionPath: chosen, text: "Reply with exactly: chosen" });
-  const first = await until("its answer", () => answer(chosen));
+  const { answer: first, entries: initial } = await until("its answer", () => answeredSession(chosen));
   answeredAt.push(Date.now(), Date.now());
-  const level = entries(chosen).findLast((entry) => entry.type === "thinking_level_change")?.thinkingLevel;
+  const level = initial.findLast((entry) => entry.type === "thinking_level_change")?.thinkingLevel;
   check("the first turn runs on the model and the effort that were chosen", first.model === "claude-sonnet-4-5" && level === "low", `${first.model} ${level}`);
 
   // 3. On the phone, a few times: from the second one on the app has its parts loaded.
@@ -159,9 +164,9 @@ try {
     await until(`an agent to be ${awaited} for it`, async () => awaited === "ready" ? await counter("child_spare_ready") > ready : await counter("child_spare") > spares);
     const { at, shown, chat } = await send(said);
     times.push(shown);
-    await until("the answer", () => answer(chat));
+    const { entries } = await until("the answer", () => answeredSession(chat));
     answeredAt.push(Date.now());
-    had.push(Date.parse(entries(chat).find(({ message }) => message?.role === "user").timestamp) - at);
+    had.push(Date.parse(entries.find(({ message }) => message?.role === "user").timestamp) - at);
     await drawn(`${word}-back`);
     const [started, taken] = [await counter("child_spare") - spares, await counter("child_spare_used") - used];
     if (started !== 1 || taken !== 1) check("one agent starts while the message is written, and answers it", false, `${started} started, ${taken} taken`);
@@ -183,10 +188,10 @@ try {
   check("it is without a connection too", shown <= 2 * ON_SCREEN_MS, `${shown} ms`);
   check("and the computer has nothing of it yet", !existsSync(chat));
   await page.setOfflineMode(false);
-  await until("the message to arrive", () => answer(chat), { timeout: 30_000 });
-  answeredAt.push(Date.now());
   await drawn("reconnected");
-  check("the message goes out with the connection back, once", entries(chat).filter(({ message }) => message?.role === "user").length === 1);
+  const { entries: reconnected } = await until("the message to arrive", () => answeredSession(chat), { timeout: 30_000 });
+  answeredAt.push(Date.now());
+  check("the message goes out with the connection back, once", reconnected.filter(({ message }) => message?.role === "user").length === 1);
 
   // 5. Somebody writes, and thinks better of it.
   const folder = dirname(chat), chats = readdirSync(folder).filter((name) => name.endsWith(".jsonl")).length;
@@ -221,7 +226,7 @@ try {
   const listed = await page.waitForSelector(row, { timeout: 10_000 }).then((found) => found.evaluate((node) => node.textContent), () => "");
   check("a chat whose message waits is in the list, by its words", listed.includes(held), listed);
   await api("abort", { sessionPath: atWork[0] });
-  const reply = await until("an agent for it", () => answer(waiting.chat), { timeout: 40_000 });
+  const { answer: reply } = await until("an agent for it", () => answeredSession(waiting.chat), { timeout: 40_000 });
   check("and is answered once an agent is free", reply.content.some(({ text }) => text === "patience"), JSON.stringify(reply.content));
   check("no page errors", pageErrors.length === 0, pageErrors.join("; "));
 } catch (error) {

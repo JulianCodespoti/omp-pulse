@@ -8,9 +8,10 @@ const require = createRequire(resolve(root, 'web/package.json'));
 const code = await bundleDomFixture(`
   import { act, createElement as h } from ${JSON.stringify(require.resolve('react'))};
   import { createRoot } from ${JSON.stringify(require.resolve('react-dom/client'))};
-  import { useKeyboardInset } from ${JSON.stringify(resolve(root, 'web/src/app/hooks/use-keyboard-inset.ts'))};
+  import { useKeyboardInset, useTabsHidden } from ${JSON.stringify(resolve(root, 'web/src/app/hooks/use-keyboard-inset.ts'))};
   function Host() {
-    const { hideTabs } = useKeyboardInset();
+    useKeyboardInset();
+    const hideTabs = useTabsHidden();
     window.renders.push(hideTabs);
     return h('nav', { hidden: hideTabs });
   }

@@ -326,6 +326,10 @@ export class ChatEvents {
         const queued = parseQueuedMessages(event as JsonObject);
         if (queued) {
           this.owner.takeQueue(queued, toldAt);
+          const withdrawn = queued.withdrawnCommandIds;
+          if (withdrawn && getOutboxSnapshot().some(entry => entry.sessionPath === path && entry.state === "received" && withdrawn.includes(entry.commandId))) {
+            this.sends.askForOutcomes();
+          }
         }
         return;
       }

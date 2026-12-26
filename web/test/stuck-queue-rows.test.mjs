@@ -463,3 +463,15 @@ test('a command handed to a desktop goes once it has run, whatever it left in th
   assert.equal(shown(false, later, { ...without, isStale: true }), 'row-9,local:c1', 'what it left may be among what has not been read');
   assert.equal(shown(false, { ...later, createdAt: new Date(NOW - 1) }, without), 'row-9,local:c1', 'the chat has gained nothing since omp had it');
 });
+
+test('only the acknowledged send that was taken back leaves the bar, even after a crash', t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const pending = (entries, withdrawnCommandIds) => Array.from(dom.window.fixture.projectPendingIntents(
+    [], entries, path, 'scope', {}, { busy: true, queued: { steering: [], followUp: [], liveSteered: 0, withdrawnCommandIds } }).pending, e => e.commandId);
+  const same = (id, state, code) => entry(id, state, { text: 'Again', receipt: { state, code, createdAt: NOW, updatedAt: NOW } });
+  const got = [same('b', 'received'), same('a', 'received')];
+  assert.deepEqual(pending(got, []), ['a', 'b']);
+  assert.deepEqual(pending(got, ['b']), ['a']);
+  assert.deepEqual(pending([same('b', 'completed', 'queued_message_removed'), same('a', 'completed', 'agent_interrupted')]), ['a']);
+  for (const state of ['saved', 'uncertain', 'failed', 'dispatching']) assert.deepEqual(pending([same('b', state)], ['b']), ['b']);
+});

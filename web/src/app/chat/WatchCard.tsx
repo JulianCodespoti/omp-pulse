@@ -1,6 +1,7 @@
 import { XIcon } from "lucide-react";
 import { useEffect, useRef, useState, type CSSProperties, type JSX, type PointerEvent as ReactPointerEvent } from "react";
 
+import { useTabsHidden } from "@/app/hooks/use-keyboard-inset";
 import { MAIN_TAB_BAR_HEIGHT } from "@/app/nav/MainTabBar";
 import { useNow } from "@/app/parts/duration";
 import { replyPreview } from "@/app/reply-ready";
@@ -33,16 +34,14 @@ const PLACE: Record<Corner, string> = {
  * the news. It adds no connection of its own: everything on it arrives on the
  * sessions socket every open chat already holds.
  */
-export function WatchCard({ controller, currentPath, onOpen, aboveTabs }: {
+export function WatchCard({ controller, currentPath, onOpen }: {
   controller: OmpSessionController;
   currentPath: string | null;
   onOpen: (path: string) => void;
-  /** The tab bar is showing, so the composer stands on it. */
-  aboveTabs: boolean;
 }): JSX.Element | null {
   const watched = useWatchedChat();
   if (!watched || watched.path === currentPath) return null;
-  return <HiddenUnderPanels><Card key={watched.path} watched={watched} controller={controller} onOpen={onOpen} aboveTabs={aboveTabs} /></HiddenUnderPanels>;
+  return <HiddenUnderPanels><Card key={watched.path} watched={watched} controller={controller} onOpen={onOpen} /></HiddenUnderPanels>;
 }
 
 /** The watched chat's listing row, which the controller holds there however far down the list it is. */
@@ -70,7 +69,8 @@ function news(row: OmpSessionSummary, now: number): { tone: "warning" | "running
   return { tone: "success", text: `Done${when}` };
 }
 
-function Card({ watched, controller, onOpen, aboveTabs }: { watched: WatchedChat; controller: OmpSessionController; onOpen: (path: string) => void; aboveTabs: boolean }) {
+function Card({ watched, controller, onOpen }: { watched: WatchedChat; controller: OmpSessionController; onOpen: (path: string) => void }) {
+  const aboveTabs = !useTabsHidden();
   const row = useWatchedRow(controller, watched.path);
   const now = useNow(row !== null);
   const card = useRef<HTMLDivElement>(null);

@@ -21,6 +21,7 @@ type QueueSnapshot = {
   liveSteered: number;
   steeringIds: string[];
   followUpIds: string[];
+  withdrawnCommandIds?: readonly string[];
 };
 const userMessage = (message: Message): boolean => message.attribution !== "agent" &&
   (message.role === "user" || (message.role === "custom" && message.attribution === "user" && message.display !== false));
@@ -61,8 +62,27 @@ function queueAgent(owner: QueueOwner): QueueOwner["agent"] {
 /** One instance per extension owner. Weak keys cannot retain finished queues. */
 export class OwnerQueueAccess {
   private readonly ids = new WeakMap<object, string>();
+  // A chip disappearing can also mean omp started it. Only an explicit
+  // successful withdrawal can take the sender's copy out of the queue bar.
+  // Remember recent ones for phones that missed that frame (get_state).
+  private readonly sent = new WeakMap<object, string>();
+  private withdrawn: readonly string[] = [];
+  private taking = false;
   private sequence = 0;
   private readonly prefix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+
+  /** Navigation changes whose withdrawals we can report, not the identity
+   * of a held object that the owner kept. */
+  forgetWithdrawals(): void {
+    this.withdrawn = [];
+  }
+
+  /** The desktop admission callback names the raw object, even for a
+   * template and even when two phones sent the same words. */
+  queued(commandId: unknown, messages: readonly Message[]): void {
+    const prompts = messages.filter(userMessage);
+    if (typeof commandId === "string" && commandId && prompts.length === 1) this.sent.set(prompts[0], commandId);
+  }
 
   snapshot(owner: QueueOwner): QueueSnapshot | null {
     const agent = queueAgent(owner);
@@ -87,7 +107,14 @@ export class OwnerQueueAccess {
     const liveSteered = steering.length;
     append(agent.peekSteeringQueue(), steering, steeringIds);
     append(agent.peekFollowUpQueue(), followUp, followUpIds);
-    return { steering, followUp, liveSteered, steeringIds, followUpIds };
+    return { steering, followUp, liveSteered, steeringIds, followUpIds,
+      ...(this.withdrawn.length ? { withdrawnCommandIds: this.withdrawn } : {}) };
+  }
+
+  // Native withdrawal notifies synchronously, before it tells us it
+  // succeeded. Publish the new queue and the withdrawal together.
+  afterMutation(publish: () => void): void {
+    if (this.taking) queueMicrotask(publish); else publish();
   }
 
   /** The higher-level queue event de-duplicates by chip text, not edit authority. */
@@ -95,7 +122,7 @@ export class OwnerQueueAccess {
     const agent = queueAgent(owner);
     if (typeof agent?.onQueueChange !== "function" || typeof agent.peekDeliveringMessages !== "function") return undefined;
     let previous: QueueSnapshot | undefined;
-    return agent.onQueueChange(() => {
+    const changed = () => {
       if (!active()) {
         previous = undefined;
         return;
@@ -103,16 +130,17 @@ export class OwnerQueueAccess {
       const next = this.snapshot(owner);
       if (!next) return;
       const old = previous;
-      if (old && old.liveSteered === next.liveSteered &&
+      if (old && old.withdrawnCommandIds === next.withdrawnCommandIds && old.liveSteered === next.liveSteered &&
         old.steering.length === next.steering.length && old.followUp.length === next.followUp.length &&
         next.steering.every((text, index) => old.steering[index] === text && old.steeringIds[index] === next.steeringIds[index]) &&
         next.followUp.every((text, index) => old.followUp[index] === text && old.followUpIds[index] === next.followUpIds[index])) return;
       previous = next;
       publish(next);
-    });
+    };
+    return agent.onQueueChange(() => this.afterMutation(changed));
   }
 
-  take(owner: QueueOwner, queue: QueueName, itemId: string) {
+  take(owner: QueueOwner, queue: QueueName, itemId: string, admitted?: string) {
     const agent = queueAgent(owner);
     if (!agent) throw new Error("Exact queue actions are unavailable in this OMP version.");
     const messages = queue === "steering" ? agent.peekSteeringQueue() : agent.peekFollowUpQueue();
@@ -127,16 +155,24 @@ export class OwnerQueueAccess {
     const images = Array.isArray(selected.content) ? selected.content.filter(part => part?.type === "image" &&
       typeof part.data === "string" && typeof part.mimeType === "string") : [];
     const restored = { text: chip(selected), ...(images.length ? { images } : {}) };
-    if (typeof withdraw === "function") {
-      // New owners reconcile the queue-drain latch when withdrawing by identity.
-      return withdraw.call(owner, selected) ? restored : undefined;
+    const commandId = admitted ?? this.sent.get(selected);
+    this.taking = !!commandId;
+    try {
+      if (typeof withdraw === "function") {
+        // New owners reconcile the queue-drain latch when withdrawing by identity.
+        if (!withdraw.call(owner, selected)) return undefined;
+      } else {
+        let start = index;
+        while (start > 0 && hiddenCompanion(messages[start - 1])) start--;
+        // One synchronous native mutation: no text lookup, prompt reprocessing,
+        // intermediate queue state or companion from another duplicate is touched.
+        agent.replaceQueue(queue, [...messages.slice(0, start), ...messages.slice(index + 1)]);
+      }
+    } finally {
+      this.taking = false;
     }
-    let start = index;
-    while (start > 0 && hiddenCompanion(messages[start - 1])) start--;
-    // One synchronous native mutation: no text lookup, prompt reprocessing,
-    // intermediate queue state or companion from another duplicate is touched.
-    agent.replaceQueue(queue, [...messages.slice(0, start), ...messages.slice(index + 1)]);
-    return restored;
+    if (commandId && commandId.length <= 256) this.withdrawn = [...this.withdrawn.slice(-63), commandId];
+    return { ...restored, ...(commandId ? { commandId } : {}) };
   }
 
   promote(owner: QueueOwner, itemId: string): boolean {

@@ -7,7 +7,7 @@ import { restoreWithdrawnDraft } from "../app/composer/withdrawn-draft";
 import { showToast } from "../app/Notices";
 import { UNCERTAIN_SEND_TOAST } from "../app/send-copy";
 import type { CommandReceipt, ReceiptResponse } from "./api-types";
-import { isPendingIntent, madeBetween, shownPrompts } from "./browser-pending-presentation";
+import { isPendingIntent, madeBetween, shownPrompts, wasWithdrawn } from "./browser-pending-presentation";
 import { retainedReceiptBinding, validateBoundReceiptResponse } from "./command-receipt";
 import { errorMessage, type DaemonRequests } from "./daemon-requests";
 import { acknowledgeNativeSave, usesNativeOutbox } from "./native-outbox";
@@ -147,9 +147,9 @@ export class DurableSends {
     // Either the saved page or the receipt can get here first. Do not wait
     // for a render or for the chat to close: the phone can be killed too.
     const record = () => {
-      const { sessionPath, transcript: { saved, waiting } } = this.store.getState();
+      const { sessionPath, queuedMessages, transcript: { saved, waiting } } = this.store.getState();
       if (!saved.length || sessionPath !== path || !this.getReceiptScope()) return;
-      const entries = this.getSavedPrompts().filter(entry => entry.sessionPath === path);
+      const entries = this.getSavedPrompts().filter(entry => entry.sessionPath === path && !wasWithdrawn(entry, queuedMessages));
       rememberShown(this.namespace, shownPrompts(saved, entries, waiting, this.state.clockShift));
     };
     const rows = this.store.subscribe((now, before) => {
@@ -271,7 +271,13 @@ export class DurableSends {
         try {
           if (!isCurrent()) break;
           const response = await this.getReceipt(entry);
-          if (response) await applyReceipt(entry, response, namespace, isCurrent);
+          if (response) {
+            await applyReceipt(entry, response, namespace, isCurrent);
+            // We may have missed the withdrawal, and the whole agent, while offline.
+            if (response.receipt.code === "queued_message_removed" && this.chat.path === entry.sessionPath && isCurrent()) {
+              this.store.getState().apply({ type: "withdrawn", id: `local:${entry.commandId}` });
+            }
+          }
           // After the app dies a dispatch keeps its lease. During that
           // minute another phone's identical prompt is not our receipt.
           else if (isPendingIntent(entry) && isCurrent()) this.store.getState().noteNeverArrived(entry.commandId);

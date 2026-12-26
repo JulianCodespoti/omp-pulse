@@ -14,7 +14,20 @@ test("Alpine has a native CPU server and runs it from the model folder", () => {
   assert.match(before, /`model\.gguf`[^.]*folder[\s\S]*`llama-server`[^\n]*`\.\//);
 });
 
-const blocks = [...desktop.matchAll(/```(sh|powershell)\n([\s\S]*?)```/g)];
+function installerCommands(text, shell) {
+  const blocks = [...text.replaceAll("\r\n", "\n").matchAll(/```(sh|powershell)\n([\s\S]*?)```/g)];
+  return blocks.filter(([, lang]) => lang === shell).map(([, , body]) => body).join("\n");
+}
+
+// Git for Windows checks out CRLF by default. The same commands must be
+// visible there as on GitHub, where the copy button uses LF.
+test("a Windows checkout keeps both sets of installer commands", () => {
+  const lf = desktop.replaceAll("\r\n", "\n");
+  for (const shell of ["sh", "powershell"]) {
+    assert.equal(installerCommands(lf.replaceAll("\n", "\r\n"), shell), installerCommands(lf, shell));
+  }
+});
+
 // The full Ubuntu runner has OpenMP already. A stock install can run
 // omp and Pulse yet fail before llama-server even opens the model.
 test("the local Linux model instructions include the CPU runtime before startup", () => {
@@ -27,7 +40,7 @@ for (const [shell, installer] of [
   ["powershell", "irm https://omp.sh/install.ps1 | iex"],
 ]) {
   test(`a fresh ${shell} has an omp install before the Pulse installer`, () => {
-    const commands = blocks.filter(([, lang]) => lang === shell).map(([, , text]) => text).join("\n");
+    const commands = installerCommands(desktop, shell);
     const install = commands.indexOf(installer);
     assert.ok(install >= 0 && install < commands.indexOf("/main/install."), `missing prerequisite: ${installer}`);
   });

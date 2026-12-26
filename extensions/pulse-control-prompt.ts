@@ -246,6 +246,7 @@ export async function promptSession(
         ...(!custom && images.length ? { images } : {}),
         streamingBehavior: deliverAs === "followUp" ? "followUp" : "steer",
         ...admission,
+        onPromptQueued: (messages: Record<string, unknown>[]) => state.queueAccess.queued(params.commandId, messages),
       };
       return custom
         ? session.promptCustomMessage!(custom, { ...options, queueChipText: text })

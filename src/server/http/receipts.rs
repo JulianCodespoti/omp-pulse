@@ -271,6 +271,16 @@ pub(super) async fn watch_child_receipt(
                     continue;
                 }
                 let typ = event.get("type").and_then(Value::as_str).unwrap_or("");
+                // A follow-up leaves no transcript row when taken back. Its
+                // prompt_result can wait for an unrelated reply to finish,
+                // or never come if the child dies in the meantime.
+                if typ == "queue_update" && event["withdrawnCommandIds"].as_array()
+                    .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(&command_id)))
+                {
+                    let _ = ledger.update(&command_id, ReceiptState::Completed,
+                        Some(crate::authority::command_ledger::QUEUE_WITHDRAWN), None);
+                    return;
+                }
                 // `session_settled` carries no `commandId` and settles nothing
                 // here: a prompt's own `prompt_result` is its terminal frame.
                 if typ == "session_settled" { continue; }
