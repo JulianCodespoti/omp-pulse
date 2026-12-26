@@ -129,6 +129,34 @@ test('batch keeps daemon retirement, ingress fences and the active state sequent
  assert.equal(s.getState().sessionAuthorities['/active'].daemonInstanceId,'three');
 });
 
+for (const later of ['history','listing','passive','cold']) test(`overlapping ${later} cannot retire the daemon that answered first`,t=>{
+ const {store:s,controller:c}=fixture(t);
+ s.getState().beginSession('/active');c.chat.path='/active';
+ if(later!=='cold')c.state.reconcileSessionState('/active',row('/active',97,'running','old'));
+ // The two reads overlap. After the second replacement, get the answer from
+ // the current daemon first. Both request order and arrival order put the
+ // first replacement last. Its revision and clock are no help, either.
+ const first=c.state.nextStateIngressSequence(),second=c.state.nextStateIngressSequence();
+ const arrive=(route,daemon,sequence,rev,turn)=>{
+  const active=row('/active',rev,turn,daemon);
+  if(route==='history')c.state.reconcileSessionState('/active',active,sequence);
+  else c.listing.ingestSessionSummaries([row('/other',rev,turn,daemon),...(route==='passive'?[]:[active])],sequence);
+ };
+ arrive(later==='history'?'listing':'history','current',first,1,'running');
+ arrive(later,'middle',second,100,'idle');
+ const turns=()=>[s.getState().sessionAuthorities['/active'].daemonInstanceId,s.getState().agentWorking];
+ const before=turns();
+ c.state.reconcileSessionState('/active',row('/active',2,'idle','current'));
+ assert.deepEqual([before,turns()],[['current',true],['current',false]]);
+ // A listing can have retired the current daemon without changing the open chat.
+ c.state.reconcileSessionState('/other',row('/other',2,'running','current'));
+ assert.equal(s.getState().sessionAuthorities['/other'].daemonInstanceId,'current');
+ // An update after that still counts, and the old socket cannot undo it.
+ c.state.reconcileSessionState('/active',row('/active',1,'running','next'));
+ c.state.reconcileSessionState('/active',row('/active',98,'idle','current'));
+ assert.deepEqual(turns(),['next',true]);
+});
+
 test('what one daemon said of a chat stands until the next one speaks of that chat',t=>{
  // With two chats at work, an update of the daemon showed the open one as stopped for a frame:
  // the listing socket was back first, and the new daemon's first word there was on the other.

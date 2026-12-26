@@ -234,6 +234,7 @@ failures.
 | `verify-chrome.mjs` | browser | app chrome does not bury or crowd the transcript | no |
 | `verify-command-shapes.mjs` | browser | each slash command keeps its laptop shape: pickers open their tab, builtins print into a sheet, drills reveal their subcommands | scripted |
 | `verify-swap.mjs` | browser | the same change with two chats at work and open, one Pulse runs and one in a terminal, and a message half typed: no frame without the reply, neither shown as stopped, no notice about the connection | scripted |
+| `verify-still-working.mjs` | browser | history and the chat list cross two updates during a reply: both phones show the saved messages and drop Stop | scripted |
 | `verify-client-update.mjs` | browser | a web client published while the daemon runs: the open page keeps its chunks, hears of the new one and takes it; new pages get it; another daemon's does not count | no |
 | `verify-commands.mjs` | browser | slash commands keep their laptop shapes on the phone | no |
 | `verify-expanded-twice.mjs` | browser | a template answered before its receipt stays out of the transcript below its answer, on both phones | scripted |
