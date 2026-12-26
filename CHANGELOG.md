@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-27
+
 ### Added
 
 - Director writes your next message for a chat and shows it as its own proposal, with **Draft** above it: send it with one tap, open it in that chat to edit, or say what is wrong with it. Afterwards the same place says what became of it: sent and when, sent with changes, replaced, or not sent.
@@ -90,6 +92,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The README now explains how to install omp and get your first reply on the same computer. It links to a small local model you can try without an account.
+- The Linux, Mac and Windows installers read the version from the release checksums. A GitHub API error could stop an install before it reached the download.
+- On Windows, installing Pulse no longer changes how your PowerShell window handles later errors and HTTPS requests. Verification also works in Windows PowerShell started from PowerShell 7.
+- The quick start lists the packages a minimal Linux install needs and explains how to run the local model on Alpine.
+- On Windows, the release tools now recognise binary checksums and read target names from `jq` without adding a carriage return to each filename.
+- Website downloads stay on the published version while the next release is a draft. Links in a tab you left open still point to the version you saw there.
 - A message that Director wrote for a chat can still be sent after you have written something else there. Its Send button went away without a word.
 - You can write to Director again after it has rested. Once its agent had been idle for a quarter of an hour, its message box said "Sending isn't available for this chat right now", and stayed that way.
 - Tapping the recommended answer of a question to confirm it no longer clears it.
@@ -225,6 +233,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A turn on your computer that ends while Pulse is restarting is told once Pulse is back. So is one that ends just as you open its chat, or while the computer is too busy to keep up. omp has to be restarted once for the first of these.
 - A question you have read in the app no longer keeps the next one from reaching your phone.
 - Your phone is told about a reply in a terminal that finishes just as you leave the computer. A key pressed within the last minute used to be enough to keep it quiet. Now it stays quiet only if you use the computer after the reply, and the app lists the reply as unread either way.
+
+### Security
+
+The quick start links to both installer scripts and the desktop security warnings before the first Pulse command. The Windows example no longer suggests overriding your PowerShell policy.
+
+The Mac builds have no Apple Developer ID signature. The Windows executable has no Authenticode signature. A matching checksum verifies the download against the release manifest, not the publisher. If verification fails or your computer blocks Pulse, stop and leave security checks on.
 
 ## [0.4.1] - 2026-12-16
 
@@ -1517,7 +1531,8 @@ on the phone itself.
 - Aggressive OEM battery optimisation can still stop background delivery or
   the phone-mode daemon.
 
-[Unreleased]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.3.1...v0.4.1
 [0.3.1]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.2.1...v0.3.1
 [0.2.1]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.2.0...v0.2.1
