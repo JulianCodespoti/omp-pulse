@@ -198,6 +198,8 @@ pub(crate) struct ProofRow {
     /// Where the prompt can be found (see `StoredReceipt::written_in`).
     pub file: String,
     pub created_at: u64,
+    /// A completed command cannot own a later prompt. A transport acknowledgement can.
+    pub ended_at: Option<u64>,
     pub uncertain: bool,
     pub fingerprint: String,
     pub witness: Option<String>,
@@ -709,6 +711,8 @@ impl CommandLedger {
                 session_path: r.receipt.session_path.clone(),
                 file: r.file().to_owned(),
                 created_at: r.receipt.created_at,
+                ended_at: matches!(r.receipt.state, ReceiptState::Completed)
+                    .then_some(r.receipt.updated_at),
                 uncertain: matches!(r.receipt.state, ReceiptState::Uncertain),
                 fingerprint: r.fingerprint.clone(),
                 witness: r.witness.clone(),
