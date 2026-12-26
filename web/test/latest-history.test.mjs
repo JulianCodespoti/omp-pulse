@@ -767,3 +767,38 @@ test("a message that waited long for its turn stays when the newest page comes w
   controller.pages.takeTail(page, true);
   assert.deepEqual(store.getState().messages.map((message) => message.id), ["u48", "u49", "local:a"]);
 });
+
+for (const kind of ["skill", "user"]) {
+  test(`a late ${kind} event does not put a prompt seen past a hole beneath the newest page`, () => {
+    const { store, controller } = fixture({ cap: 60 });
+    controller.sends.getSavedPrompts = () => [];
+    const text = kind === "skill" ? "/skill:two it" : "Go on";
+    const skill = { customType: "skill-prompt", content: "A long skill", display: true, details: { name: "two", args: "it" } };
+    const live = kind === "skill" ? { role: "custom", ...skill, timestamp: 5_000 } : written(text).message;
+    const saved = kind === "skill" ? { type: "custom_message", id: "asked", timestamp: 5_000, ...skill } : written(text);
+    const shown = () => store.getState().messages.map((message) => message.id);
+    // Two identical messages taken in the same millisecond. Only one made it into the page we heard twice.
+    for (const id of ["a", "b"]) {
+      store.getState().apply({ type: "sent", message: sent(id, text), waits: true });
+      controller.sends.hearMessage(live, false, 20_000);
+    }
+    for (let i = 0; i < 2; i++) controller.pages.takePage([{ ...saved, parentId: "u19" }], { from: 200, to: 210, isNews: true });
+    assert.deepEqual(shown(), ["u8", "u9", "local:a", "local:b"], "the hole is still open");
+    const jump = (at) => controller.pages.takeTail({
+      entries: [{ ...entry(48), timestamp: at }, { ...entry(49), timestamp: at + 1 }], nextBefore: 480, endOffset: 500,
+    }, true);
+    jump(saved.timestamp + 1);
+    assert.deepEqual(shown(), ["u48", "u49", "local:b"], "only the one known to be further up has left the window");
+  });
+}
+
+test("an older copy of the same words past a hole cannot retire a later send", () => {
+  const { store, controller } = fixture({ cap: 60 });
+  controller.sends.getSavedPrompts = () => [];
+  store.getState().apply({ type: "sent", message: sent("a", "Go on"), waits: true });
+  controller.sends.hearMessage(written("Go on").message, false, 20_000);
+  const other = { ...written("Go on"), parentId: "u19", message: { ...written("Go on").message, timestamp: 4_999 } };
+  controller.pages.takePage([other], { from: 200, to: 210, isNews: true });
+  controller.pages.takeTail({ entries: [{ ...entry(48), timestamp: 16_000 }, { ...entry(49), timestamp: 17_000 }], nextBefore: 480, endOffset: 500 }, true);
+  assert.deepEqual(store.getState().messages.map((message) => message.id), ["u48", "u49", "local:a"]);
+});
