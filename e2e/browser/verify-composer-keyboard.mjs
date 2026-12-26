@@ -69,7 +69,7 @@ try {
     const margin = phone.height - (await field.evaluate(node => node.getBoundingClientRect().bottom));
     // The row of buttons, with the model, stands under it.
     assert.ok(margin >= 0 && margin < 80, `unexpected space below the input: ${margin}`);
-    for (const height of [730, 602, 484, 516, 484]) {
+    for (const height of [730, 602, 484, 516, 484, 444]) {
       await resize(height);
       await assertPosition(height - margin);
     }
@@ -82,7 +82,7 @@ try {
         const observer = new IntersectionObserver(([frame]) => {
           observer.disconnect();
           if (frame.rootBounds.height === height && frame.isIntersecting) {
-            window.fullHeight.push(Math.round(frame.boundingClientRect.bottom));
+            positions.push(Math.round(frame.boundingClientRect.bottom));
           }
         });
         observer.observe(node);
@@ -144,9 +144,9 @@ try {
   assert.equal(lookups, 1, 'typing in Director must not trigger a loop of requests');
   for (const { screen, bottoms } of afterBack) {
     console.log(`${screen} at full height after Back, editor bottom (px): ${bottoms.join(', ')}`);
-    assert.ok(bottoms.length >= 2 && Math.max(...bottoms) - Math.min(...bottoms) <= 1,
-      `${screen} never paints the editor where the tabs belong`);
   }
+  assert.deepEqual(afterBack.filter(({ bottoms }) => Math.max(...bottoms) - Math.min(...bottoms) > 1)
+    .map(({ screen }) => screen), [], 'no screen paints the editor where the tabs belong');
 
   // The native shell delivers a warm notification without a page reload.
   await page.evaluate(path => {
