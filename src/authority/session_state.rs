@@ -142,6 +142,21 @@ impl Default for Capabilities {
     }
 }
 
+impl Capabilities {
+    /// What a person can do with a chat that nobody runs: write to it and change its
+    /// settings, as the daemon starts an agent for either. There is nothing to stop,
+    /// answer or join. Confirmed as unable to send, Director's chat refused every word
+    /// after its agent had been idle for a quarter of an hour: the listing corrects
+    /// that for the chats it has, and Director's is not one of them.
+    fn unowned() -> Self {
+        Self {
+            send: true,
+            settings: true,
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionState {
@@ -699,7 +714,7 @@ impl SessionStateRegistry {
         state.pending_input = None;
         state.background_work = false;
         state.active_agents = 0;
-        state.capabilities = Capabilities::default();
+        state.capabilities = Capabilities::unowned();
         state.observed_at = now_ms();
         record.approval.end(state);
         state.revision = state.revision.saturating_add(1);
@@ -1783,6 +1798,8 @@ mod tests {
         assert_eq!(released.connection, Connection::Connected);
         assert!(released.activity.is_none());
         assert!(!released.capabilities.stop);
+        // The next message starts an agent, and no listing has to say so first.
+        assert!(released.capabilities.send && released.capabilities.settings);
         // The phone accepts it: newer revision, binding epoch moved forward.
         assert!(released.revision > before.revision);
         assert!(released.binding_epoch > before.binding_epoch);

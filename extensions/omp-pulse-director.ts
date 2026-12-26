@@ -690,7 +690,7 @@ const JOB_SYSTEM_PROMPT = `You are Director, built into omp-pulse, doing one run
 
 When it is about their chats:
 - A chat needs them when its agent waits for them, is stuck, was cut off, goes round in circles, drifts from what they asked for, claims something it has not shown, or stopped with the work half done. One that is getting on with it does not, and neither does one that has done what was asked and ends with an offer.
-- \`why\` is what is the matter, for someone who glances at a locked phone: 25 words at most, plain, no file names. If \`message\` takes a decision for them, end with which.
+- \`why\` is what is the matter, for someone who glances at a locked phone: 25 words at most, plain, no file names. If \`message\` takes a decision for them, end with what sending it would do ("Sending this approves change 18"), never as if it were done.
 - \`message\` is what you would have them say to it.
 
 ${CRAFT}
