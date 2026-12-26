@@ -226,6 +226,10 @@ const dictationTargets = new Map<string, InsertVoice>();
 /** `upload`: a PDF on its way to the computer; without it, a photo being decoded. */
 type PendingFile = { id: number; name: string; upload?: AbortController };
 
+function setComposerHeight(height: number): void {
+  document.documentElement.style.setProperty("--composer-height", `${Math.ceil(height)}px`);
+}
+
 export function Composer({
   draftActionsRef,
   sessionPath: sessionPathProp,
@@ -1510,6 +1514,7 @@ export function Composer({
   // With nothing to send, the running turn's Stop takes Send's place. A draft,
   // a dictation or a call needs that place, and Stop then waits above the card.
   const stopInSlot = stopVisible && !sendable && !dictating && !inCall;
+  const controlsAbove = showSendModes || (stopVisible && !stopInSlot);
   // The model has a place while a message is being written, so a chat at rest is not asked to look at it.
   // The field then takes a row of its own: beside the model, a phone leaves it a few words.
   const modelStore = !agent && !directorMode && onOpenModelPicker && !dictating && (focused || sendable)
@@ -1539,20 +1544,29 @@ export function Composer({
     return () => animation.cancel();
   }, [expanded]);
 
-  // The transcript and jump button clear the floating card's own height.
-  // Moving the whole card with the keyboard doesn't change that height;
+  // Steer / Queue can vanish with the reply's footer, then a suggestion
+  // can wrap. Waiting for ResizeObserver left the old padding in the first
+  // paint of each. Measure after the field's layout effect has added its
+  // inline hint, but before the transcript settles for this frame.
+  useLayoutEffect(() => {
+    if (agent) return;
+    queueMicrotask(() => {
+      const el = composerRef.current;
+      if (el) setComposerHeight(el.getBoundingClientRect().height);
+    });
+  }, [agent, controlsAbove, focused, reply]);
+
+  // Moving the whole card with the keyboard does not change its height;
   // reading its position on each viewport scroll forced a layout per frame.
+  // Other resizes, including typing, need no measurement on each render.
   useLayoutEffect(() => {
     const el = composerRef.current;
     if (!el || agent) return;
-    const style = document.documentElement.style;
-    const update = (height: number) => style.setProperty("--composer-height", `${Math.ceil(height)}px`);
-    update(el.getBoundingClientRect().height);
-    const ro = new ResizeObserver(([entry]) => update(entry?.borderBoxSize[0]?.blockSize ?? el.offsetHeight));
+    const ro = new ResizeObserver(([entry]) => setComposerHeight(entry?.borderBoxSize[0]?.blockSize ?? el.offsetHeight));
     ro.observe(el, { box: "border-box" });
     return () => {
       ro.disconnect();
-      style.removeProperty("--composer-height");
+      document.documentElement.style.removeProperty("--composer-height");
     };
   }, [agent]);
 
@@ -1681,7 +1695,7 @@ export function Composer({
             <span>{sendBlockedReason}</span>
           </p>
         ) : null}
-        {showSendModes || (stopVisible && !stopInSlot) ? (
+        {controlsAbove ? (
           <div className="mb-1 flex min-h-11 items-center justify-between gap-2">
             {showSendModes ? (
               <Segmented
