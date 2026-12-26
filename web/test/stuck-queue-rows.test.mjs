@@ -21,7 +21,7 @@ import {withLocalSendOwner} from ${source('domain/local-send-provenance.ts')};
 const path='/synthetic/stuck';
 const store=createOmpStore();store.setState({sessionPath:path});
 const controller={getStore:()=>store};
-window.fixture={act,projectPendingIntents,withLocalSendOwner,
+window.fixture={act,projectPendingIntents,withLocalSendOwner,store,
  mount(pending){const r=createRoot(document.getElementById('root'));
   const render=next=>r.render(h(QueuedMessagesBar,{controller,pending:next}));render(pending);return {render,unmount:()=>r.unmount()};}};
 `);
@@ -79,6 +79,22 @@ test('a bound but unconfirmed receipt cannot disappear behind an identical send 
   assert.deepEqual(ids([], { waiting, busy: true, queued: { steering: ['Continue'], followUp: [], liveSteered: 0 } }), ['lost']);
   const delivered = { ...lost, state: 'forwarded', receipt: { ...lost.receipt, state: 'forwarded' } };
   assert.deepEqual(ids([twin], {}, delivered), [], 'a receipt for that id does settle it');
+});
+
+for (const state of ['saved', 'dispatching']) test(`a ${state} send keeps its status when the other phone used the same words`, t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const local = entry('first', state, { text: 'Continue' });
+  const shown = { ...row('other', local.text, NOW + 200), slotKey: 'local:first' };
+  // Nothing saved has left the phone; for a POST in flight the GET can beat it.
+  const neverArrived = new Set(state === 'saved' ? [] : ['first']);
+  const ids = (messages, view = {}, intent = local) => Array.from(dom.window.fixture.projectPendingIntents(
+    messages, [intent], path, 'scope', {}, { ...view, neverArrived }).pending, e => e.commandId);
+  const queued = { steering: [], followUp: ['Continue'], liveSteered: 0 };
+  const waiting = [{ ...shown, id: 'local:first', sourceEntryId: undefined }];
+  assert.deepEqual({ savedRow: ids([shown]), queueChip: ids([], { waiting, busy: true, queued }) },
+    { savedRow: ['first'], queueChip: ['first'] });
+  const later = { ...local, state: 'received', receipt: { createdAt: NOW, updatedAt: NOW + 200 } };
+  assert.deepEqual(ids([shown], {}, later), [], 'a late answer for the right command wins');
 });
 
 test('a send the computer never had does not hide behind the same words in the queue', t => {
@@ -254,6 +270,19 @@ async function mountBar(t, entries) {
     click: element => f.act(async () => { element.click(); }),
   };
 }
+
+test('a retained send beside an identical queue chip shows the words once and keeps the status', async t => {
+  const bar = await mountBar(t, [entry('own', 'dispatching', { text: 'Continue', createdAt: Date.now() })]);
+  await bar.f.act(async () => bar.f.store.getState().setQueuedMessages({ steering: [], followUp: ['Continue'], liveSteered: 0 }));
+  const [local, other] = bar.rows();
+  assert.match(other.textContent, /Continue/);
+  assert.match(local.textContent, /Sending/);
+  const details = local.querySelector('details');
+  assert.equal(details?.open, false);
+  assert.match(details.textContent, /Continue/);
+  await bar.click(details.querySelector('summary'));
+  assert.equal(details.open, true);
+});
 
 test('a message the computer already has never says Sending…', async t => {
   const busy = { receipt: { code: 'agents_busy', error: 'Waiting for a free agent.' } };

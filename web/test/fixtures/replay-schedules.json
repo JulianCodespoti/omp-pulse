@@ -8,6 +8,8 @@
   {"code":"gone","seed":300107,"profile":{"provider":1,"owner":"child","window":200,"queue":16,"steady":false},"ops":[["omp",0.783203],["omp",0.192645],["omp",0.070391]]},
   {"code":"reload","seed":300439,"profile":{"provider":3,"owner":"bridge","window":200,"queue":6,"steady":true},"ops":[["past",0.446953,29],["past",0.860457,0],["open"],["flow"],["move",0.945696,0],["omp",0.877478]]},
   {"code":"lost-send","seed":300162,"profile":{"provider":3,"owner":"bridge","window":200,"queue":64,"steady":false},"ops":[["open"],["send",0.911673,0.046379]]},
+  {"code":"lost-send","seed":7085,"profile":{"provider":2,"owner":"child","window":200,"queue":16,"steady":true},"ops":[["open"],["wait",2000],["send",0.155812,0.242976],["omp",0.304936],["omp",0.079349],["http",0.181278,1],["omp",0.758046],["kill"],["omp",0.092693],["open"],["drop"],["omp",0.608676],["omp",0.621164],["omp",0.82491],["omp",0.605975],["wait",1600],["wait",900],["omp",0.160772]]},
+  {"code":"lost-send","seed":10792,"profile":{"provider":1,"owner":"child","window":100,"queue":64,"steady":true},"ops":[["open"],["command",0.719786,0.640523],["send",0.309963,0.824965],["http",0.015219,1],["omp",0.567159],["flow"],["http",0.183637,1],["kill"],["http",0.890488,2]]},
   {"code":"hole","seed":300015,"profile":{"provider":0,"owner":"child","window":200,"queue":16,"steady":true},"ops":[["past",0.481825,0]]},
   {"code":"behind","seed":300535,"profile":{"provider":3,"owner":"child","window":100,"queue":16,"steady":true},"ops":[["past",0.566703,0]]},
   {"code":"empty","seed":500159,"profile":{"provider":3,"owner":"bridge","window":200,"queue":16,"steady":false},"ops":[["past",0.492037,7],["past",0.190823,0],["move",0.265801,1]]},
