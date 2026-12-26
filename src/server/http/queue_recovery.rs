@@ -214,7 +214,12 @@ pub(super) fn follow(state_dir: &FsPath, from: &str, to: &str) -> Result<(), Str
 
 /// The drafts withdrawn from the chat a phone knows as `asked`, whose agent
 /// may write `working` by now.
-pub(super) fn replay(state_dir: &FsPath, asked: &str, working: &str) -> Result<Value, String> {
+pub(super) fn replay(
+    state_dir: &FsPath,
+    asked: &str,
+    working: &str,
+    known_id: Option<&str>,
+) -> Result<Value, String> {
     let known = |session: &str| match records(&directory(state_dir, session)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         found => found.map_err(|e| format!("cannot read withdrawn drafts: {e}")),
@@ -239,6 +244,15 @@ pub(super) fn replay(state_dir: &FsPath, asked: &str, working: &str) -> Result<V
         if session != asked {
             remember_path(&mut record, session);
             record["sessionPath"] = json!(asked);
+        }
+        // A second phone may have used the withdrawal since the read.
+        // Confirm the identity and current paths without making the phone
+        // download the same photos twice. A different draft still needs them.
+        if let Some(id) = known_id
+            && record["id"] == id
+            && let Some(fields) = record.as_object_mut()
+        {
+            fields.remove("data");
         }
         return Ok(Value::Object(serde_json::Map::from_iter([
             ("recoveries".into(), Value::Array(vec![record])),
@@ -321,7 +335,7 @@ mod tests {
         // observe its file with a bounded yield loop, never elapsed-time sleeps.
         let recovery = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
-                let value = replay(&root, "session", "session").unwrap();
+                let value = replay(&root, "session", "session", None).unwrap();
                 if !value["recoveries"].as_array().unwrap().is_empty() {
                     break value;
                 }
@@ -343,20 +357,23 @@ mod tests {
         let original = json!({"steering":[{"text":"look [Photo 1]","images":[{"data":"photo-bytes","mimeType":"image/png"}]}],"followUp":[{"text":"","images":[{"data":"second","mimeType":"image/jpeg"}]}]});
         let stored = retain(&root, "session-a", "queue", None, original.clone()).unwrap();
         let id = stored["recoveryId"].as_str().unwrap();
-        let first = replay(&root, "session-a", "session-a").unwrap();
+        let first = replay(&root, "session-a", "session-a", None).unwrap();
         assert_eq!(first["recoveries"][0]["data"], stored);
+        let check = replay(&root, "session-a", "session-a", Some(id)).unwrap();
+        assert_eq!(check["recoveries"][0]["id"], id);
+        assert!(check["recoveries"][0].get("data").is_none());
         assert_eq!(
-            replay(&root, "session-a", "session-a").unwrap(),
+            replay(&root, "session-a", "session-a", None).unwrap(),
             first,
             "reads never consume recovery"
         );
         assert_eq!(
-            replay(&root, "session-b", "session-b").unwrap()["recoveries"],
+            replay(&root, "session-b", "session-b", None).unwrap()["recoveries"],
             json!([])
         );
         acknowledge(&root, "session-b", "session-b", id).unwrap();
         assert_eq!(
-            replay(&root, "session-a", "session-a").unwrap(),
+            replay(&root, "session-a", "session-a", None).unwrap(),
             first,
             "ack is session scoped"
         );
@@ -364,13 +381,13 @@ mod tests {
         acknowledge(&root, "session-a", "session-a", id).unwrap();
         acknowledge(&root, "session-a", "session-a", id).unwrap();
         assert_eq!(
-            replay(&root, "session-a", "session-a").unwrap()["recoveries"],
+            replay(&root, "session-a", "session-a", None).unwrap()["recoveries"],
             json!([])
         );
         let message = json!({"removed":true,"text":"","images":[{"data":"only-photo","mimeType":"image/webp"}]});
         let saved = retain(&root, "session-a", "message", Some("item-7"), message).unwrap();
         assert_eq!(
-            replay(&root, "session-a", "session-a").unwrap()["recoveries"][0]["data"],
+            replay(&root, "session-a", "session-a", Some(id)).unwrap()["recoveries"][0]["data"],
             saved
         );
         std::fs::remove_dir_all(root).unwrap();
@@ -421,7 +438,7 @@ mod tests {
             .unwrap()
             .set_modified(std::time::UNIX_EPOCH)
             .unwrap();
-        let replayed = replay(&root, "s", "s").unwrap();
+        let replayed = replay(&root, "s", "s", None).unwrap();
         assert_eq!(replayed["recoveries"].as_array().unwrap().len(), 1);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -452,8 +469,8 @@ mod tests {
         }
         follow(&root, "old", "middle").unwrap();
         follow(&root, "middle", "new").unwrap();
-        let here = replay(&root, "new", "new").unwrap();
-        let stale = replay(&root, "old", "new").unwrap();
+        let here = replay(&root, "new", "new", None).unwrap();
+        let stale = replay(&root, "old", "new", None).unwrap();
         assert_eq!(
             here["recoveries"][0]["previousPaths"],
             json!(["old", "middle"])
@@ -464,7 +481,7 @@ mod tests {
         );
         let id = here["recoveries"][0]["id"].as_str().unwrap();
         acknowledge(&root, "old", "new", id).unwrap();
-        let other = replay(&root, "unrelated", "unrelated").unwrap();
+        let other = replay(&root, "unrelated", "unrelated", None).unwrap();
         assert_eq!(other["recoveries"][0]["id"], id);
         assert!(other["recoveries"][0].get("previousPaths").is_none());
         std::fs::remove_dir_all(root).unwrap();
@@ -477,20 +494,20 @@ mod tests {
         let saved = retain(&root, "old", "message", Some("item-1"), removed).unwrap();
         // Withdrawn from an agent that has moved on, and asked for by a phone
         // that has not.
-        let asked = replay(&root, "phone", "old").unwrap();
+        let asked = replay(&root, "phone", "old", None).unwrap();
         assert_eq!(asked["recoveries"][0]["sessionPath"], "phone");
         assert_eq!(asked["recoveries"][0]["data"], saved);
         follow(&root, "old", "new").unwrap();
-        let there = replay(&root, "new", "new").unwrap();
+        let there = replay(&root, "new", "new", None).unwrap();
         assert_eq!(there["recoveries"][0]["sessionPath"], "new");
         assert_eq!(
-            replay(&root, "old", "old").unwrap()["recoveries"],
+            replay(&root, "old", "old", None).unwrap()["recoveries"],
             json!([])
         );
         let id = saved["recoveryId"].as_str().unwrap();
         acknowledge(&root, "old", "new", id).unwrap();
         assert_eq!(
-            replay(&root, "new", "new").unwrap()["recoveries"],
+            replay(&root, "new", "new", None).unwrap()["recoveries"],
             json!([])
         );
         std::fs::remove_dir_all(root).unwrap();

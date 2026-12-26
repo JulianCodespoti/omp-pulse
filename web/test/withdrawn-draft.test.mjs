@@ -141,20 +141,30 @@ test('withdrawn contract keeps whitespace, photo-only entries and only actual lo
   assert.equal(parsed.truncated,false);
 });
 
+async function offer(c,index,record) {
+  const {requests}=c.f;
+  await c.act(()=>requests[index].resolve({ok:true,data:{recoveries:[record],hasMore:false}}));
+  const check=requests[index+1];
+  assert.equal(check.body.command,'get_queue_recovery');
+  assert.equal(check.body.params.knownRecoveryId,record.id);
+  const {data,...header}=record;
+  await c.act(()=>check.resolve({ok:true,data:{recoveries:[header],hasMore:false}}));
+}
+
 test('owner recovery is acknowledged after durable photos and duplicate replay does not duplicate a draft',async t=>{
   const c=await fixture(t,{text:'Saved'});
   const record={id:'1'.repeat(32),kind:'message',sessionPath:'/a',itemId:'item-1',data:{removed:true,text:'Withdrawn [Image 1]',images:[PHOTO]}};
   let replay;await c.act(()=>{replay=c.f.controller.sends.recoverWithdrawnQueue('/a')});
   assert.equal(c.f.requests[0].body.command,'get_queue_recovery');
-  await c.act(()=>c.f.requests[0].resolve({ok:true,data:{recoveries:[record],hasMore:false}}));
+  await offer(c,0,record);
   assert.equal(c.input().value,'Withdrawn [Image 1]\n\nSaved');
   assert.equal((await c.savedImages())[0].data,PHOTO.data);
-  assert.equal(c.f.requests[1].body.command,'acknowledge_queue_recovery');
-  assert.equal(c.f.requests[1].body.params.recoveryId,record.id);
-  await c.act(async()=>{c.f.requests[1].reject(Error('Lost acknowledgement'));await replay});
+  assert.equal(c.f.requests[2].body.command,'acknowledge_queue_recovery');
+  assert.equal(c.f.requests[2].body.params.recoveryId,record.id);
+  await c.act(async()=>{c.f.requests[2].reject(Error('Lost acknowledgement'));await replay});
   await c.act(()=>{replay=c.f.controller.sends.recoverWithdrawnQueue('/a')});
-  await c.act(()=>c.f.requests[2].resolve({ok:true,data:{recoveries:[record],hasMore:false}}));
-  await c.act(async()=>{c.f.requests[3].resolve({ok:true,data:{acknowledged:true}});await replay});
+  await offer(c,3,record);
+  await c.act(async()=>{c.f.requests[5].resolve({ok:true,data:{acknowledged:true}});await replay});
   await c.remount();
   assert.equal(c.input().value,'Withdrawn [Image 1]\n\nSaved');
   assert.deepEqual(Array.from(await c.savedImages(),image=>image.data),[PHOTO.data]);
@@ -166,14 +176,15 @@ test('failed photo persistence keeps the owner recovery unacknowledged until a s
   const record={id:'2'.repeat(32),kind:'message',sessionPath:'/a',itemId:'item-2',data:{removed:true,text:'Keep [Image 1]',images:[PHOTO]}};
   c.db.control.beforeTransaction=(name,mode)=>{if(name==='draft-attachments-v3'&&mode==='readwrite')throw Error('Storage unavailable')};
   let replay;await c.act(()=>{replay=c.f.controller.sends.recoverWithdrawnQueue('/a')});
-  await c.act(async()=>{c.f.requests[0].resolve({ok:true,data:{recoveries:[record],hasMore:false}});await replay});
+  await offer(c,0,record);
+  await replay;
   assert.equal(c.f.requests.some(request=>request.body.command==='acknowledge_queue_recovery'),false);
   c.db.control.beforeTransaction=undefined;
   await c.act(()=>{replay=c.f.controller.sends.recoverWithdrawnQueue('/a')});
-  await c.act(()=>c.f.requests[1].resolve({ok:true,data:{recoveries:[record],hasMore:false}}));
+  await offer(c,2,record);
   assert.equal((await c.savedImages())[0].data,PHOTO.data);
-  assert.equal(c.f.requests[2].body.command,'acknowledge_queue_recovery');
-  await c.act(async()=>{c.f.requests[2].resolve({ok:true,data:{acknowledged:true}});await replay});
+  assert.equal(c.f.requests[4].body.command,'acknowledge_queue_recovery');
+  await c.act(async()=>{c.f.requests[4].resolve({ok:true,data:{acknowledged:true}});await replay});
   assert.equal(c.input().value,'Keep [Image 1]');
   assert.equal(c.f.sends.length,0);
 });
@@ -770,8 +781,8 @@ for (const native of [false,true]) for (const reload of [false,true])
       const index=requests.length;
       let replay;
       await view.act(()=>{replay=controller.sends.recoverWithdrawnQueue('/a')});
-      await view.act(()=>requests[index].resolve({data:{recoveries:[data],hasMore:false}}));
-      const ack=requests[index+1];
+      await offer(view,index,data);
+      const ack=requests[index+2];
       assert.equal(ack.body.command,'acknowledge_queue_recovery');
       assert.equal(ack.body.params.recoveryId,data.id);
       await view.act(async()=>{if(drop)ack.reject(new Error('Gone offline'));else ack.resolve({ok:true});await replay});
@@ -865,10 +876,10 @@ for (const native of [false,true]) test(`an edited Stop already saved in the out
     let task;
     await c.act(()=>{task=controller.sends.recoverWithdrawnQueue('/b')});
     const record={id,sessionPath:'/b',previousPaths:paths,data:{removed:true,text:old.messages[0].text,images:[PHOTO]}};
-    await c.act(()=>requests[start].resolve({data:{recoveries:[record],hasMore:false}}));
-    assert.equal(requests[start+1]?.body.command,'acknowledge_queue_recovery');
-    assert.equal(requests[start+1]?.body.sessionPath,'/b');
-    await c.act(async()=>{requests[start+1].resolve({ok:true});await task});
+    await offer(c,start,record);
+    assert.equal(requests[start+2]?.body.command,'acknowledge_queue_recovery');
+    assert.equal(requests[start+2]?.body.sessionPath,'/b');
+    await c.act(async()=>{requests[start+2].resolve({ok:true});await task});
   }
   await replay(['/a']);
   assert.deepEqual([c.input().value,c.photos().length],['Next',0]);
@@ -924,9 +935,14 @@ for (const after of ['sent','still waiting','replaced','read failed','reopened',
         else requests[1].resolve({ok:true,data:{recoveries:current?[current]:[]}});
       });
       if(current) {
-        assert.equal(requests[2]?.body.command,'acknowledge_queue_recovery');
-        assert.equal(requests[2].body.params.recoveryId,current.id);
-        await c.act(()=>requests[2].resolve({ok:true}));
+        if(current.id!==old.id) {
+          assert.equal(requests[2].body.params.knownRecoveryId,current.id);
+          await c.act(()=>requests[2].resolve({ok:true,data:{recoveries:[current]}}));
+        }
+        const ack=requests.at(-1);
+        assert.equal(ack.body.command,'acknowledge_queue_recovery');
+        assert.equal(ack.body.params.recoveryId,current.id);
+        await c.act(()=>ack.resolve({ok:true}));
       } else assert.equal(requests.length,2);
     }
     await replay;

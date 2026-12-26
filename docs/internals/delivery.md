@@ -318,6 +318,10 @@ owner-issued `itemId` the phone selected, so a repeated withdrawal of one item i
 one record, never keyed by text. The journal holds at most 64 unacknowledged records
 per session (oldest dropped first) and never logs message text.
 `get_queue_recovery` reads one full record at a time without starting an idle child.
+Another phone may have sent an edit by the time the photos arrive. The browser
+asks again with `knownRecoveryId`. If the same draft is still there, only its
+header comes back. An empty answer leaves the editor alone. A different draft
+gets its own check. An empty journal costs just the first read.
 The browser restores that record into the captured session and credential-scoped
 draft using its `recoveryId`, then calls `acknowledge_queue_recovery` only after
 text and photo persistence completes; acknowledging twice is harmless.

@@ -43,7 +43,7 @@ import { deliveryFailed, turnOutcome } from "./receipt-outcome";
 import type { ServerVersion } from "./server-version";
 import type { StateIngress } from "./state-ingress";
 import { isSentHere, type WaitingSends } from "./transcript-record";
-import { parseWithdrawnQueue } from "./withdrawn-queue";
+import { parseWithdrawnQueue, type WithdrawnQueue } from "./withdrawn-queue";
 
 /**
  * The one-second ticker asks how sent messages stand: at first every second for
@@ -576,34 +576,43 @@ export class DurableSends {
     this.queueRecoveryInFlight.add(key);
     const lastPrompt = () => this.store.getState().transcript.lines.findLast(line =>
       (line.row ?? line.shed)?.role === "user")?.id;
+    let offered: { id: string; withdrawn: WithdrawnQueue } | undefined;
     try {
       while (!this.chat.disposed && this.chat.path === path && this.namespace === namespace) {
         const { generation } = this.chat;
         const before = lastPrompt();
+        const params = { knownRecoveryId: offered?.id };
         const reply = await this.http.request<JsonObject>("/api/rpc", {
-          method: "POST", body: JSON.stringify({ sessionPath: path, command: "get_queue_recovery", params: {} }),
+          method: "POST", body: JSON.stringify({ sessionPath: path, command: "get_queue_recovery", params }),
         });
-        if (!this.chat.isCurrent(generation, path)) continue;
+        if (!this.chat.isCurrent(generation, path)) {
+          offered = undefined;
+          continue;
+        }
+        if (this.namespace !== namespace || getOfflineQueueNamespace() !== namespace) return;
         const data = reply.data as JsonObject | undefined;
         if (!Array.isArray(data?.recoveries) || !data.recoveries.length) return;
-        // The other phone can edit and send a recovery while this answer
-        // is on its way. Ask for what is still there before adding text or
-        // photos to the next question. A streaming reply alone does not count.
-        if (lastPrompt() !== before) continue;
-        for (const record of data.recoveries) {
-          if (this.namespace !== namespace || getOfflineQueueNamespace() !== namespace) return;
-          if (!isJsonObject(record) || record.sessionPath !== path || typeof record.id !== "string") throw new Error("Invalid queued-content recovery record");
+        const record = data.recoveries[0];
+        if (!isJsonObject(record) || record.sessionPath !== path || typeof record.id !== "string") throw new Error("Invalid queued-content recovery record");
+        // Another phone can edit and send the draft while its photos are
+        // coming down, even before this one has a single row of history.
+        // Confirm the same ID before inserting anything in the next question.
+        if (offered?.id !== record.id) {
           const withdrawn = parseWithdrawnQueue(record.data);
           if (!withdrawn || withdrawn.recoveryPending) throw new Error("Queued content is not ready to recover");
-          // The draft can move with the agent while the outbox is still
-          // addressing the original. Only the owner knows which files it came from.
-          const previousPaths = Array.isArray(record.previousPaths)
-            ? record.previousPaths.filter((file): file is string => typeof file === "string") : undefined;
-          const notice = await restoreWithdrawnDraft(path, withdrawn, namespace, record.id, { previousPaths });
-          await this.acknowledgeQueueRecovery(path, record.id, namespace);
-          if (notice && this.chat.path === path && this.namespace === namespace) showToast(notice);
+          offered = { id: record.id, withdrawn };
+          continue;
         }
-        if (data.hasMore !== true) return;
+        if (lastPrompt() !== before) continue;
+        // The draft can move with the agent while the outbox is still
+        // addressing the original. Only the owner knows which files it came from.
+        const previousPaths = Array.isArray(record.previousPaths)
+          ? record.previousPaths.filter((file): file is string => typeof file === "string") : undefined;
+        const notice = await restoreWithdrawnDraft(path, offered.withdrawn, namespace, record.id, { previousPaths });
+        await this.acknowledgeQueueRecovery(path, record.id, namespace);
+        if (notice && this.chat.path === path && this.namespace === namespace) showToast(notice);
+        if (data.hasMore !== true && data.recoveries.length === 1) return;
+        offered = undefined;
       }
     } catch (error) {
       // A read-only device cannot withdraw anything, and /api/rpc refuses it (403).
