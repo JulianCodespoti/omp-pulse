@@ -61,7 +61,7 @@ subprocess.run(['java','com.sun.tools.javac.Main','-Xlint:all','-Werror','-d',st
 result=subprocess.run(['java','-cp',str(BUILD),'com.omppulse.app.RecoveryTest'],capture_output=True,text=True,check=True,timeout=15)
 (REPORT/'results.txt').write_text(result.stdout);print(result.stdout,end='')
 # Source-bound integration ordering checks supplement fake scheduling/ownership tests.
-insert=outbox[outbox.index('    private static InsertResult insert('):outbox.index('    private static JSONObject findExisting(')]
+insert=outbox[outbox.index('    private static InsertResult insert('):outbox.index('    private static void assertSamePayload(')]
 assert insert.index('OWNERSHIP.lock()')<insert.index('persistAttachments(')<insert.index('db.beginTransaction()')<insert.index('db.endTransaction()')<insert.index('deleteFiles(stagedFiles)')<insert.index('OWNERSHIP.unlock()')
 factory=outbox[outbox.index('    private static Helper database('):outbox.index('    private static final class RejectedDeliveryException')]
 assert factory.index('result = helper;\n            }\n        }')<factory.index('NativeAttachmentRecovery.schedule')

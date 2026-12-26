@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { probeScript, resetScript } from "../../scripts/android/stale-client-reset.mjs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { recordCopies } from "../lib/coverage.mjs";
 import { launchBrowser } from "../lib/env.mjs";
@@ -200,6 +201,39 @@ try {
   check("the advertised release took over", (await phone.content()).includes(entry));
   const rechecked = await phone.evaluate(() => sessionStorage.getItem("rechecked") || "no");
   check("a ready release takes no further trip to sw.js", rechecked === "no", `rechecked: ${rechecked}`);
+  await phone.close();
+
+  // The first visit to a paired computer after an APK upgrade. Use both
+  // scripts from the shell and a real worker, without the update gate above.
+  const app = await (await browser.createBrowserContext()).newPage();
+  await app.setViewport({ width: 411, height: 840, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
+  await app.evaluateOnNewDocument(probeScript());
+  await openPairedPage(app, `${BASE}/app/`, TOKEN, { waitUntil: "load" });
+  const editor = '[data-testid="new-session-input"]';
+  const visit = async () => {
+    await app.waitForFunction(() => navigator.serviceWorker.controller?.state === "activated");
+    await app.reload({ waitUntil: "load" });
+    await app.waitForSelector(editor, { visible: true });
+    await atRest(app);
+    if (!await app.evaluate(() => window.__ompHadController)) throw new Error("visit was not controlled at document start");
+    return app.evaluate(() => performance.timeOrigin);
+  };
+  const finish = async (start) => {
+    await app.evaluate(resetScript());
+    await app.waitForFunction((start) => performance.timeOrigin !== start || window.__ompReset === "done", {}, start);
+    await app.waitForSelector(editor, { visible: true });
+    return app.evaluate((start) => performance.timeOrigin !== start, start);
+  };
+  const current = await visit();
+  await app.tap(editor);
+  const restarted = await finish(current);
+  const focused = await app.$eval(editor, (el) => el === document.activeElement);
+  check("Android keeps a current client on screen after an APK upgrade", !restarted && focused,
+    `reloaded: ${restarted}, editor focused: ${focused}`);
+  const stale = await visit();
+  publish(carried.daemonId, first);
+  if (!await until(async () => (await version()).releaseId === first)) throw new Error("first client not restored");
+  check("an older cached pairing page still gets the client's replacement", await finish(stale) && !(await app.content()).includes(entry));
 } finally {
   await browser.close();
 }

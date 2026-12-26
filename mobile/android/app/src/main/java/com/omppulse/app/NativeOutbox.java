@@ -273,13 +273,15 @@ public final class NativeOutbox {
         routeSavedCommand(context, namespace(token), currentOrigin, result, reconcileOnly);
     }
 
+    // Commands are inserted once, then updated in place. rowid keeps the
+    // same order here and in drain when the clock jumps or two taps tie.
     static JSONArray list(Context context, String namespace, String origin, String session) throws Exception {
         JSONArray result = new JSONArray();
         String where = "namespace=? AND origin=?" + (session == null ? "" : " AND session_path=?");
         String[] args = session == null
                 ? new String[]{namespace, origin} : new String[]{namespace, origin, session};
         try (Cursor rows = database(context).getReadableDatabase().query(
-                "commands", null, where, args, null, null, "created_at ASC")) {
+                "commands", new String[]{"*", "rowid AS send_order"}, where, args, null, null, "rowid ASC")) {
             while (rows.moveToNext()) result.put(prompt(context, rows));
         }
         return result;
@@ -287,7 +289,7 @@ public final class NativeOutbox {
 
     static JSONObject get(Context context, String namespace, String origin, String commandId) throws Exception {
         try (Cursor row = database(context).getReadableDatabase().query(
-                "commands", null, "namespace=? AND origin=? AND command_id=?",
+                "commands", new String[]{"*", "rowid AS send_order"}, "namespace=? AND origin=? AND command_id=?",
                 new String[]{namespace, origin, commandId}, null, null, null)) {
             return row.moveToFirst() ? prompt(context, row) : null;
         }
@@ -700,7 +702,7 @@ public final class NativeOutbox {
                 && command.optJSONObject("receipt") == null
                 && (command.opt("receiptBinding") == null || command.opt("receiptBinding") == JSONObject.NULL);
         if (newSend) assertNoPendingSessionEdit(db, namespace, origin, sessionPath);
-        JSONObject existing = findExisting(context, namespace, origin, commandId);
+        JSONObject existing = get(context, namespace, origin, commandId);
         if (existing != null) {
             assertSamePayload(db, namespace, origin, commandId, payloadHash);
             if (editToken != null && !editToken.equals(existing.optString("editToken", null)))
@@ -718,7 +720,7 @@ public final class NativeOutbox {
                 try {
                     checkDeadline(deadline);
                     if (newSend) assertNoPendingSessionEdit(db, namespace, origin, sessionPath);
-                    JSONObject raced = findExisting(context, namespace, origin, commandId);
+                    JSONObject raced = get(context, namespace, origin, commandId);
                     if (raced != null) {
                         assertSamePayload(db, namespace, origin, commandId, payloadHash);
                         if (editToken != null && !editToken.equals(raced.optString("editToken", null)))
@@ -812,15 +814,6 @@ public final class NativeOutbox {
         }
     }
 
-    private static JSONObject findExisting(Context context, String namespace, String origin,
-                                           String commandId) throws Exception {
-        try (Cursor row = database(context).getReadableDatabase().query(
-                "commands", null, "namespace=? AND origin=? AND command_id=?",
-                new String[]{namespace, origin, commandId}, null, null, null)) {
-            return row.moveToFirst() ? prompt(context, row) : null;
-        }
-    }
-
     private static void assertSamePayload(SQLiteDatabase db, String namespace, String origin,
                                           String commandId, byte[] fingerprint) {
         try (Cursor row = db.query("commands", new String[]{"payload_hash"},
@@ -857,6 +850,7 @@ public final class NativeOutbox {
                 .put("imageCount", imageCount)
                 .put("imageBytes", imageBytes)
                 .put("droppedImages", false)
+                .put("sendOrder", row.getLong(row.getColumnIndexOrThrow("send_order")))
                 .put("createdAt", row.getLong(row.getColumnIndexOrThrow("created_at")))
                 .put("updatedAt", row.getLong(row.getColumnIndexOrThrow("updated_at")))
                 .put("state", row.getString(row.getColumnIndexOrThrow("state")));
@@ -1130,7 +1124,7 @@ public final class NativeOutbox {
         List<String> reconcileIds = new ArrayList<>();
         try (Cursor rows = database(context).getReadableDatabase().query(
                 "commands", new String[]{"command_id", "state"}, "namespace=? AND origin=? AND edit_token IS NULL",
-                new String[]{namespace, origin}, null, null, "created_at ASC")) {
+                new String[]{namespace, origin}, null, null, "rowid ASC")) {
             while (rows.moveToNext()) {
                 ("saved".equals(rows.getString(1)) ? commandIds : reconcileIds).add(rows.getString(0));
             }
