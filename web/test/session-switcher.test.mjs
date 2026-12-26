@@ -145,6 +145,27 @@ test('switcher-search-toggle opens inline search inside the drawer without mutat
  await f.act(async () => f.byId('switcher-search-toggle').click());
  assert.equal(f.w.document.activeElement, f.byId('session-search')); assert.equal(listingSnapshot(f.store), before);
 });
+test('a shorter first page keeps older projects, not stale ones or their rows', async t => {
+ const f = await fixture(t, [], null, {manual:true});
+ const current = Array.from({length:12}, (_,i) => session(i, {cwd:'/shop'}));
+ const other = session(12,{cwd:'/manuals'});
+ const projects = () => [...f.w.document.querySelectorAll('[data-testid="switcher-project"]')].map(row => row.dataset.cwd);
+ await f.act(async () => f.store.getState().setSessions([...current, other]));
+ assert.deepEqual(projects(), ['/shop','/manuals']);
+ await f.reply(0, {sessions:current,nextCursor:'older'});
+ assert.equal(f.rows().length, 12);
+ assert.deepEqual(projects(), ['/shop','/manuals']);
+ // A missing chat newer than the last on the page really has gone.
+ await f.act(async () => f.store.getState().setSessions([session(-1,{cwd:'/deleted'}), ...current]));
+ assert.deepEqual(projects(), ['/shop']);
+ await f.act(async () => f.store.getState().setSessionPage([other], null, 'search'));
+ assert.deepEqual(projects(), ['/shop']);
+ await f.act(async () => f.store.getState().setSessions([...current, other]));
+ await f.visibility('hidden'); await f.visibility('visible');
+ const request = f.requests.findLastIndex(r => r.params.get('limit') === '12' && !r.init.signal.aborted);
+ await f.reply(request, {sessions:current,nextCursor:null});
+ assert.deepEqual(projects(), ['/shop'], 'a complete page needs nothing from the old listing');
+});
 test('a project row scopes the drawer to that folder, and All projects opens the list', async t => {
  const f = await fixture(t, [session(0), session(1)]);
  const row = f.w.document.querySelectorAll('[data-testid="switcher-project"]')[0];

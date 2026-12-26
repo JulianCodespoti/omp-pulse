@@ -27,10 +27,15 @@ const hasOlder = (pages: DrawerPages): boolean => pages.nextCursor !== pages.fir
  */
 export function refreshPages(previous: DrawerPages | null, scopeKey: string, page: DrawerPage, pinned: string | null): DrawerPages {
   if (previous?.scopeKey !== scopeKey || !hasOlder(previous) || page.nextCursor === null) return { scopeKey, first: page, ...page };
-  const listed = new Set(page.sessions.map((session) => session.path));
-  const oldest = page.sessions.reduce((at, session) => session.path === pinned ? at : Math.min(at, activeTime(session)), Infinity);
-  const older = previous.sessions.filter((session) => !listed.has(session.path) && activeTime(session) <= oldest);
-  return { scopeKey, first: page, sessions: [...page.sessions, ...older], nextCursor: previous.nextCursor };
+  return { scopeKey, first: page, sessions: withKnownOlder(page.sessions, previous.sessions, pinned), nextCursor: previous.nextCursor };
+}
+
+/** An omitted chat within the page has gone; one below its end is still known. */
+export function withKnownOlder(page: OmpSessionSummary[], known: readonly OmpSessionSummary[], pinned: string | null): OmpSessionSummary[] {
+  const listed = new Set(page.map((session) => session.path));
+  const oldest = page.reduce((at, session) => session.path === pinned ? at : Math.min(at, activeTime(session)), Infinity);
+  const older = known.filter((session) => !listed.has(session.path) && activeTime(session) <= oldest);
+  return [...page, ...older];
 }
 
 /**
