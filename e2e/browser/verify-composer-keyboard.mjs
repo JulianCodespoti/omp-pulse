@@ -70,7 +70,19 @@ try {
       await page.tap(expand);
       await page.waitForSelector(`${expand}[aria-expanded="${open}"]`);
       await atRest(page);
-      assert.ok((await measure()).end, 'the button leaves the caret in the editor');
+      const resized = await measure();
+      assert.ok(resized.end && resized.below < resized.line, 'the button keeps the caret in view');
+    }
+    // Reading the start of a longer draft with the caret still at the
+    // other end is not a request to go back to the end.
+    await page.keyboard.sendCharacter('\nAnother line.'.repeat(16));
+    await field.evaluate(node => { node.scrollTop = 0; });
+    await atRest(page);
+    for (const open of [true, false]) {
+      await page.tap(expand);
+      await page.waitForSelector(`${expand}[aria-expanded="${open}"]`);
+      await atRest(page);
+      assert.equal(await field.evaluate(node => node.scrollTop), 0, 'reading the start survives a resize');
     }
     await field.evaluate(node => node.select());
     await page.keyboard.sendCharacter('Draft');
