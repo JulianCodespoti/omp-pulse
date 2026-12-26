@@ -53,8 +53,8 @@ import { DictationScope } from "./composer/DictationScope";
 import { CallReturnBar } from "./call/CallReturnBar";
 import { CallScope } from "./call/CallScope";
 import { startCall } from "./call/start-call";
-import { MainTabBar } from "./nav/MainTabBar";
-import { useKeyboardInset } from "./hooks/use-keyboard-inset";
+import { MainTabBar, type MainTabBarProps } from "./nav/MainTabBar";
+import { useKeyboardInset, useTabsHidden } from "./hooks/use-keyboard-inset";
 import { Notices, showToast } from "./Notices";
 import { humanizeDaemonError } from "./ui/OwnedBySession";
 import { updateClientNow, warnBeforeUnload } from "./update-client";
@@ -118,6 +118,11 @@ const importWorkspacePages = () => Promise.all([import("./tools/AgentsTab"), imp
 const GlobalPalette = lazy(() =>
   import("./commands/GlobalPalette").then((module) => ({ default: module.GlobalPalette })),
 );
+
+function BottomBars({ call, ...tabs }: Omit<MainTabBarProps, "hidden"> & { call: ReactNode }) {
+  const hidden = useTabsHidden();
+  return <>{hidden ? null : call}<MainTabBar {...tabs} hidden={hidden} /></>;
+}
 
 // Opacity only: a transform here would become the containing block for the
 // screens' `fixed` headers and composer. Used only where a view transition
@@ -240,7 +245,7 @@ export function App() {
   const [leftChatByBack, setLeftChatByBack] = useState(false);
   const backOpening = useRef(false);
   const paletteOpen = usePaletteOpen();
-  const { hideTabs } = useKeyboardInset();
+  useKeyboardInset();
   const directorSessionPath = useRef<string | null>(null);
 
   // The native shell keeps its own durable credential for background delivery,
@@ -1094,19 +1099,16 @@ export function App() {
   }, [callDirector, nativeReady]);
 
   // Stable: a new element here redraws the whole chat (memo) on every App
-  // render, such as each step of the drawer or the keyboard opening.
+  // render, such as each step of the drawer opening.
   const callElsewhere = screen === "chat" ? openPath : null;
   const mainTabBar = useMemo(() => (
-    <>
-      {hideTabs ? null : <CallReturnBar store={store} openPath={callElsewhere} onReturn={handleSwitch} />}
-      <MainTabBar
-        activeTab={inDirector ? "director" : "chats"}
-        hidden={hideTabs}
-        onSelectChats={handleSelectChatsTab}
-        onSelectDirector={() => handleEnterDirector(directorSessionPath.current)}
-      />
-    </>
-  ), [store, callElsewhere, handleSwitch, inDirector, hideTabs, handleSelectChatsTab, handleEnterDirector]);
+    <BottomBars
+      call={<CallReturnBar store={store} openPath={callElsewhere} onReturn={handleSwitch} />}
+      activeTab={inDirector ? "director" : "chats"}
+      onSelectChats={handleSelectChatsTab}
+      onSelectDirector={() => handleEnterDirector(directorSessionPath.current)}
+    />
+  ), [store, callElsewhere, handleSwitch, inDirector, handleSelectChatsTab, handleEnterDirector]);
 
   const warmAgent = useCallback((path: string) => void controller.prewarm(path), [controller]);
 
@@ -1425,7 +1427,7 @@ export function App() {
               running push/pop already moves the whole screen; fading it too
               would dissolve the page as it slides. */}
           <ScreenActivityContext.Provider value={!covered}>
-            <div key="chat" ref={chatSurfaceRef} data-screen="chat" data-tabs-hidden={hideTabs || undefined} className={entrance} inert={chatInert}>
+            <div key="chat" ref={chatSurfaceRef} data-screen="chat" className={entrance} inert={chatInert}>
               <NativeUpgradeBoundary key={`${pairingGeneration}:${openPath}`} token={token} sessionPath={openPath} onBack={handleBack}>
                 <ChatScreen
                   controller={controller}
@@ -1439,7 +1441,7 @@ export function App() {
           </ScreenActivityContext.Provider>
         </ScreenBoundary>
         <ScreenActivityContext.Provider value={!covered}>
-          <WatchCard controller={controller} currentPath={openPath} onOpen={handleSwitch} aboveTabs={!hideTabs} />
+          <WatchCard controller={controller} currentPath={openPath} onOpen={handleSwitch} />
         </ScreenActivityContext.Provider>
         {switcher}
         {layers}
@@ -1467,7 +1469,6 @@ export function App() {
           key="home"
           ref={homeSurfaceRef}
           data-screen="home"
-          data-tabs-hidden={hideTabs || undefined}
           className={cn("flex h-[calc(100dvh-var(--kb,0px))] flex-col overflow-hidden", entrance)}
           inert={homeInert}
         >
