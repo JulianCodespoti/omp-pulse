@@ -32,6 +32,11 @@ export function useKeyboardInset(): void {
     const vv = window.visualViewport;
     const style = document.documentElement.style;
     let editing: Editing | null = null;
+    // Model borrows focus, then gives it back after its exit animation.
+    // Keep the measured keyboard for that editor only. Treating those
+    // two focus changes as separate edits bounced the draft by a tab bar
+    // in both directions before Android had even resized the viewport.
+    const suspended = new WeakMap<Element, Editing>();
     let frame = 0;
     let inset = 0;
     let hidden = false;
@@ -44,7 +49,12 @@ export function useKeyboardInset(): void {
       const zoomed = vv && Math.abs(vv.scale - 1) > 0.01;
       const gap = vv && !zoomed ? window.innerHeight - vv.height - vv.offsetTop : 0;
       const next = gap > 1 ? Math.round(gap) : 0;
-      if (!document.activeElement?.matches(COMPOSER_INPUT_SELECTOR)) editing = null;
+      const active = document.activeElement;
+      if (!active?.matches(COMPOSER_INPUT_SELECTOR)) {
+        const closingKeyboard = editing?.phase === "open" && editing.width === window.innerWidth
+          && active?.closest("[data-sheet-panel]");
+        if (!closingKeyboard) editing = null;
+      }
       if (editing && !zoomed) {
         if (editing.width !== window.innerWidth) editing = begin();
         const lost = editing.height - window.innerHeight + next;
@@ -74,8 +84,17 @@ export function useKeyboardInset(): void {
       schedule();
     };
     const focus = () => {
-      if (!document.activeElement?.matches(COMPOSER_INPUT_SELECTOR)) return;
-      editing = begin();
+      const field = document.activeElement;
+      if (!field?.matches(COMPOSER_INPUT_SELECTOR)) return;
+      editing = suspended.get(field) ?? begin();
+      suspended.delete(field);
+      schedule();
+    };
+    const blur = (event: FocusEvent) => {
+      if (editing && event.target instanceof Element && event.target.matches(COMPOSER_INPUT_SELECTOR)
+        && event.relatedTarget instanceof Element && event.relatedTarget.closest("[data-sheet-panel]")) {
+        suspended.set(event.target, editing);
+      }
       schedule();
     };
     // Tapping the still-focused field after Android Back sends no focusin.
@@ -85,7 +104,7 @@ export function useKeyboardInset(): void {
     if (document.activeElement?.matches(COMPOSER_INPUT_SELECTOR)) editing = begin();
     measure();
     document.addEventListener("focusin", focus);
-    document.addEventListener("focusout", schedule);
+    document.addEventListener("focusout", blur);
     document.addEventListener("click", reopen, true);
     window.addEventListener("resize", resize);
     vv?.addEventListener("resize", schedule);
@@ -93,7 +112,7 @@ export function useKeyboardInset(): void {
     return () => {
       cancelAnimationFrame(frame);
       document.removeEventListener("focusin", focus);
-      document.removeEventListener("focusout", schedule);
+      document.removeEventListener("focusout", blur);
       document.removeEventListener("click", reopen, true);
       window.removeEventListener("resize", resize);
       vv?.removeEventListener("resize", schedule);
