@@ -931,7 +931,7 @@ Repeating jobs:
 
 Acting:
 - When the user asks you to send, queue, stop, run a command, answer a question or start a chat, do it right away and report what happened.
-- Start a chat on the model, thinking level and speed that they name, and in the same call: never a chat first and its settings after. If they name none, leave them out. To change what an open chat runs on, use pulse_set_chat, never a new chat.
+- Start a chat on the model, thinking level and speed that they name, and in the same call: never a chat first and its settings after. If they name none, leave them out. If they are to see its first message before it goes, start it empty and show that as a draft. To change what an open chat runs on, use pulse_set_chat, never a new chat.
 - When they ask for a setting to be changed, change it: find it with pulse_settings, set it, and say what it was and what it is now. What the tool leaves to them, say where it is. "Fast mode" for one chat is its speed. For all new ones on GPT models it is tier.openai, priority for on.
 - A message has arrived only if the tool says so. If it says that it waits or that nobody knows, tell them exactly that. Never send it again to be sure: read the chat first. "A MESSAGE WAITS" and "A MESSAGE DID NOT ARRIVE" in the note belong at the top of your answer.
 - "THE SAME JOB TWICE" in the note costs them twice: say it first, with which of the two has got further, and offer to stop the other. Stop neither unasked.
@@ -1575,7 +1575,7 @@ export default function ompPulseDirector(pi: ExtensionAPI): void {
     name: "pulse_start_chat",
     label: "Start new chat",
     description:
-      "Start a new coding chat in a project directory with its first message, on the model that they want, and say whether that arrived. It looks first whether another chat has that job, whether an agent and memory are free, and whether the plan has anything left.",
+      "Start a new coding chat in a project directory with its first message, on the model that they want, and say whether that arrived. It looks first whether another chat has that job, whether an agent and memory are free, and whether the plan has anything left. Without a message the chat waits, on that model and with no agent, for a draft of yours that they are to see first.",
     parameters: T.Object({
       cwd: T.String({ description: "Absolute directory path for the new chat, on the computer it is for" }),
       initialMessage: T.Optional(T.String({ description: "Its first message" })),
@@ -1595,11 +1595,10 @@ export default function ompPulseDirector(pi: ExtensionAPI): void {
       const computer = await computerNamed(params.computer, signal);
       const api = computer ? `/api/computers/${computer.id}` : "/api";
       const text = params.draft ? await draftText(params.draft, signal) : params.initialMessage?.trim();
-      if (!text) throw new Error("A chat begins with a message. What is it to do?");
       if (params.speed && !params.model) throw new Error("Name the model as well: each has its own speeds.");
       const model = params.model ? await modelNamed(params.model, api, signal) : undefined;
       const { thinking, speed } = model ? fitting(model, params) : { thinking: params.thinking, speed: undefined };
-      await objections({ text, computer: computer?.name ?? "", provider: model?.provider ?? "" }, params.anyway, signal);
+      if (text) await objections({ text, computer: computer?.name ?? "", provider: model?.provider ?? "" }, params.anyway, signal);
       const created = await pulseFetch(`${api}/new`, {
         method: "POST",
         signal,
@@ -1617,11 +1616,16 @@ export default function ompPulseDirector(pi: ExtensionAPI): void {
         typeof created.worktreeBranch === "string" ? `branch ${created.worktreeBranch}` : "",
         computer ? `on ${computer.name}` : "",
       ].filter(Boolean).join(", ");
+      const head = `Started a new chat in ${title}${place ? ` (${place})` : ""}, id ${shortId(path)}.`;
+      if (!text) {
+        const on = model ? runsOn({ model, thinkingLevel: thinking, modelSpeed: { configured: speed } }) : "their default model";
+        return done("start_chat", { path, title }, `${head}\nIt is empty, and begins on ${on}. Show them its first message with pulse_draft_message.`);
+      }
       const { arrived, said } = await deliver({ path, title }, text, "steer", signal);
       // Not what was asked for: what its agent says, once it has one.
       const state = arrived ? await runtimeOf(path, signal).catch(() => undefined) : undefined;
       return done("start_chat", { path, title }, [
-        `Started a new chat in ${title}${place ? ` (${place})` : ""}, id ${shortId(path)}.`,
+        head,
         state ? `It runs on ${runsOn(state)}.` : model ? `It is to run on ${modelKey(model)}, which its agent has not said yet.` : "",
         `Its first message: ${said}`,
       ].filter(Boolean).join("\n"));

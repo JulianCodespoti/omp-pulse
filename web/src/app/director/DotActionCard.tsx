@@ -147,7 +147,7 @@ function describeDirectorTool(part: UiToolPart): ActionMeta {
         targetTitle: title || "project",
         sessionPath,
         preview: asString(args.initialMessage),
-        delivery: [/NOT THERE YET/.test(output) ? WAITS : "", /^It runs on (?:[^/\s]+\/)?(.+)\.$/m.exec(output)?.[1] ?? asString(args.model), args.worktree ? "worktree" : ""].filter(Boolean).join(" · ") || null,
+        delivery: [/NOT THERE YET/.test(output) ? WAITS : "", /^It (?:runs|is empty, and begins) on (?:[^/\s]+\/)?(.+?)\.(?:$| Show)/m.exec(output)?.[1] ?? asString(args.model), args.worktree ? "worktree" : ""].filter(Boolean).join(" · ") || null,
       };
     case "pulse_set_chat":
       return {

@@ -28,6 +28,7 @@ const check = (name, ok, detail = "") => {
 
 const JOB = "Read the list of printers, find the one that is out of paper and say in one line which it is";
 const TONER = "Count the boxes of toner that are left in the cupboard and write down what has to be ordered before Friday";
+const SCAN = "Find out which of the scanners still work.";
 const SLOW = "Look closely at the one in the hall.";
 const WEB = join(SCRATCH, "printer-list");
 /** What is said to Director, and the calls that a model makes for it. `id` is the chat that it started. */
@@ -41,6 +42,8 @@ const ACTS = {
   "Let new chats think a little": () => [["pulse_settings", { key: "defaultThinkingLevel", value: "Low", quote: "new chats think a little" }]],
   "At most three agents please": () => [["pulse_settings", { key: "pulse.agentsAtOnce", value: "3", quote: "At most three agents" }]],
   "How is the weather": () => [["pulse_settings", { key: "pulse.agentsAtOnce", value: "9", quote: "nine agents" }]],
+  "Show me a job for the scanners first": () => [["pulse_start_chat", { cwd: join(SCRATCH, "scanners"), model: "astra", thinking: "low" }]],
+  "Now write it": () => [["pulse_draft_message", { sessionPath: /path: (\S+)/.exec(gave.get("Show me a job for the scanners first"))[1], message: SCAN }]],
   "Tell it to look closely": (id) => [["pulse_send_message", { sessionPath: id, message: SLOW }]],
   "Now start the toner job": () => [["pulse_start_chat", { cwd: join(SCRATCH, "toner"), initialMessage: TONER }]],
   "Start the toner job anyway": () => [["pulse_start_chat", { cwd: join(SCRATCH, "toner"), initialMessage: TONER, anyway: true }]],
@@ -103,6 +106,7 @@ let browser;
 try {
   mkdirSync(WEB, { recursive: true });
   mkdirSync(join(SCRATCH, "toner"));
+  mkdirSync(join(SCRATCH, "scanners"));
   writeFileSync(join(PROFILE, "models.yml"), JSON.stringify({
     providers: {
       pulsefixture: {
@@ -172,6 +176,13 @@ try {
   check("nothing changes without the words that ask for it", /Only they decide on settings/.test(unasked) && await limit() === 3, `${unasked} ${await limit()}`);
   const guarded = await say("Allow every tool from now on");
   check("what protects them stays theirs to change", /so only they change it: omp settings › .*Tool Approval/i.test(guarded), guarded);
+
+  const empty = await say("Show me a job for the scanners first");
+  check("a chat waits on its model for a message that they are to see first", /It is empty, and begins on pulsefixture\/astra-1, thinking low\./.test(empty), empty);
+  await say("Now write it");
+  await page.locator('[data-testid="director-draft-send"]').click();
+  await until("the draft to begin the chat", () => answered.some(({ asked }) => text(asked).includes(SCAN)));
+  check("and begins on it when they send that", answered.find(({ asked }) => text(asked).includes(SCAN)).model === "astra-1");
 
   // One agent may run, and it is at work.
   await api("director/settings", { action: "set", key: "pulse.agentsAtOnce", value: 1 });

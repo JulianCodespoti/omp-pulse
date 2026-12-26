@@ -326,12 +326,17 @@ test('a chat starts on the model that they name, and what its agent says it runs
   await assert.rejects(start({ model: 'nova' }), /no model "nova"\. They used last: anthropic\/claude-opus-5-6/);
   await assert.rejects(start({ model: 'opus', thinking: 'low' }), /has no thinking level "low", only off, auto, high/);
   await assert.rejects(start({ model: 'opus', speed: 'fast' }), /has no speed "fast"/);
-  await assert.rejects(start({ initialMessage: '' }), /What is it to do/);
   // What they said yes to is sent as they saw it.
   state.drafts = [{ id: 'd3', title: 'Web', text: 'Build the list' }];
   assert.equal(made(), before, 'nothing starts before all of it is right');
   await start({ initialMessage: undefined, draft: 'd3' });
   assert.equal(calls.findLast(({ path }) => path === '/api/prompt').body.text, 'Build the list');
+  // Or it waits for a draft that they are to see, and is on their model by then.
+  calls.length = 0;
+  const empty = await start({ initialMessage: undefined, model: 'astra', speed: 'fast' });
+  assert.match(empty.content[0].text, /It is empty, and begins on openai-codex\/gpt-6\.3-astra, fast\. Show them its first message[^]*path: \/s\/new\.jsonl$/);
+  assert.equal(began().speed, 'fast');
+  assert.ok(!calls.some(({ path }) => path === '/api/prompt' || path === '/api/rpc' || path === '/api/director/before'), 'no agent for an empty chat');
 });
 
 test('an open chat is changed without a new one, and says what it runs on after', async t => {
