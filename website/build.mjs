@@ -37,6 +37,8 @@ const SOCIAL_CARD = "assets/media/social-card.png";
 const RAW_MAIN = `https://raw.githubusercontent.com/${REPO_SLUG}/main`;
 const RELEASES_LATEST = `${REPO_URL}/releases/latest`;
 const APK_DIRECT = `${RELEASES_LATEST}/download/omp-pulse.apk`;
+const UNIX_INSTALL = `curl -fsSL ${RAW_MAIN}/install.sh | sh && export PATH="$HOME/.local/bin:$PATH"`;
+const WIN_INSTALL = String.raw`irm ${RAW_MAIN}/install.ps1 | iex; $env:Path = "$env:LOCALAPPDATA\Programs\omp-pulse;$env:Path"`;
 const BREW_INSTALL = `brew install ${REPO_OWNER.toLowerCase()}/tap/${REPO_NAME}`;
 const OBTAINIUM_ADD_URL = `https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/${encodeURIComponent(
   JSON.stringify({ id: "com.omppulse.app", url: REPO_URL, author: REPO_OWNER, name: "OMP Pulse" }),
@@ -429,8 +431,6 @@ function renderCommandRow(id, command, prompt = "$") {
 }
 
 function buildLandingPage() {
-  const unixInstall = `curl -fsSL ${RAW_MAIN}/install.sh | sh`;
-  const winInstall = `irm ${RAW_MAIN}/install.ps1 | iex`;
   const cargoInstall = `cargo install --git ${REPO_URL} --locked`;
   const asset = (name) => `${RELEASES_LATEST}/download/omp-pulse-${VERSION}-${name}`;
   const OMP_URL = "https://github.com/can1357/oh-my-pi";
@@ -763,14 +763,14 @@ function buildLandingPage() {
             <h3>Install Pulse on your computer.</h3>
             <div class="install-box" aria-label="Install OMP Pulse on your computer">
               <div class="install-tabs" role="tablist" aria-label="Install platform">
-                <button class="install-tab" type="button" role="tab" aria-selected="true" data-install-tab data-prompt="$" data-cmd="${escapeHtml(unixInstall)}">Mac &amp; Linux</button>
+                <button class="install-tab" type="button" role="tab" aria-selected="true" data-install-tab data-prompt="$" data-cmd="${escapeHtml(UNIX_INSTALL)}">Mac &amp; Linux</button>
                 <button class="install-tab" type="button" role="tab" aria-selected="false" data-install-tab data-prompt="$" data-cmd="${escapeHtml(BREW_INSTALL)}">Homebrew</button>
-                <button class="install-tab" type="button" role="tab" aria-selected="false" data-install-tab data-prompt="PS>" data-cmd="${escapeHtml(winInstall)}">Windows</button>
+                <button class="install-tab" type="button" role="tab" aria-selected="false" data-install-tab data-prompt="PS>" data-cmd="${escapeHtml(WIN_INSTALL)}">Windows</button>
                 <button class="install-tab" type="button" role="tab" aria-selected="false" data-install-tab data-prompt="$" data-cmd="${escapeHtml(cargoInstall)}">From source</button>
               </div>
               <div class="install-cmd-row">
                 <div class="install-cmd">
-                  <span class="prompt-sigil" data-install-prompt>$</span><code id="setup-install-cmd" data-install-cmd>${escapeHtml(unixInstall)}</code>
+                  <span class="prompt-sigil" data-install-prompt>$</span><code id="setup-install-cmd" data-install-cmd>${escapeHtml(UNIX_INSTALL)}</code>
                 </div>
                 <button class="copy-btn" type="button" data-copy-target="#setup-install-cmd">Copy</button>
               </div>
@@ -1179,9 +1179,9 @@ function buildLlmsTxt() {
 
 ## Install
 
-- macOS / Linux: \`curl -fsSL ${RAW_MAIN}/install.sh | sh\`
+- macOS / Linux: \`${UNIX_INSTALL}\`
 - Homebrew (macOS / Linux): \`${BREW_INSTALL}\`
-- Windows (PowerShell): \`irm ${RAW_MAIN}/install.ps1 | iex\`
+- Windows (PowerShell): \`${WIN_INSTALL}\`
 - From source: \`cargo install --git ${REPO_URL} --locked\`
 
 ## Documentation

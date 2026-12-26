@@ -121,8 +121,12 @@ install -m 0755 "$tmp/omp-pulse" "$dest/omp-pulse"
 echo "installed $dest/omp-pulse"
 if ! printf '%s\n' "$PATH" | tr ':' '\n' | grep -Fxq -- "$dest"; then
   echo
-  echo "note: $dest is not on your PATH. Add it, for example:"
-  echo "  echo 'export PATH=\"$dest:\$PATH\"' >> ~/.profile"
+  printf 'note: %s is not on your PATH. Run this first:\n' "$dest"
+  # A piped installer cannot change its parent shell. Quote the actual path,
+  # including any shell metacharacters in a custom install directory.
+  quoted=$(printf '%s' "$dest" | sed 's/[\\"$`]/\\&/g')
+  printf "  export PATH=\"%s:\$PATH\"\n" "$quoted"
+  echo "For future terminals, add the same line to your shell's startup file."
 fi
 echo
 echo "next step: run  omp-pulse setup"

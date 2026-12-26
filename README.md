@@ -79,6 +79,7 @@ You need [omp](https://github.com/can1357/oh-my-pi) working first. The [Getting 
 
    ```sh
    curl -fsSL https://raw.githubusercontent.com/JulianCodespoti/omp-pulse/main/install.sh | sh
+   export PATH="$HOME/.local/bin:$PATH"
    ```
 
    Homebrew (Mac or Linux):
@@ -91,7 +92,10 @@ You need [omp](https://github.com/can1357/oh-my-pi) working first. The [Getting 
 
    ```powershell
    irm https://raw.githubusercontent.com/JulianCodespoti/omp-pulse/main/install.ps1 | iex
+   $env:Path = "$env:LOCALAPPDATA\Programs\omp-pulse;$env:Path"
    ```
+
+   Keep this terminal open. The PATH line lasts for this session. In a new terminal, repeat just that line if `omp-pulse` is not found.
 
 2. **Set it up.** Sign in to [Tailscale](https://tailscale.com) on your computer and phone first, so Pulse gets a private HTTPS address and notifications work. Then:
 
