@@ -95,14 +95,17 @@ export type TranscriptChange =
   | { type: "sent"; message: UiMessage; waits: boolean }
   /**
    * omp took a message, the user's own when `text` is given; the next reply answers it. `at`: when it was made, which for one
-   * that waited in omp's queue is long before; `toldAt`: when omp told of it. Both on the phone's clock.
+   * that waited in omp's queue is long before, on the computer's clock. `toldAt`: when omp told of it, on the phone's.
    */
-  | ({ type: "taken"; text: string | null; startKey?: string; at?: number; toldAt?: number } & WaitingSends)
+  | ({ type: "taken"; text: string | null; startKey?: string; at?: number; clockShift?: number; toldAt?: number } & WaitingSends)
   /** Sent messages that came back: one per text, or by id. */
   | { type: "withdrawn"; texts?: readonly string[]; id?: string }
   | { type: "retry"; attempt: number }
   /** Let go of rows at one end, but never past `spare`, the entry on screen that is nearest to it. */
   | { type: "window"; max: number; keep: "newest" | "oldest"; spare?: string };
+
+/** A line heard beyond a hole cannot replace its local copy until we read that far. */
+type Copy = UiMessage & { readonly acrossGap?: { id: string; at: number } };
 
 export interface TranscriptRecord {
   readonly lines: readonly TranscriptLine[];
@@ -112,7 +115,7 @@ export interface TranscriptRecord {
   readonly heard: number;
   readonly adrift: boolean;
   readonly behind: boolean;
-  readonly unsaved: readonly UiMessage[];
+  readonly unsaved: readonly Copy[];
   readonly waiting: readonly UiMessage[];
   readonly live: UiMessage | null;
   /** The running turn answers something already: what waits here is not what the next reply is about. */
@@ -247,18 +250,18 @@ function isSame(sent: UiMessage, text: string, at = Infinity): boolean {
  * command: a prompt template stands for more. One it got later is not it.
  */
 function sentAs(
-  rows: readonly (UiMessage | null)[], text: string, at: number | undefined, madeAt: number | undefined, { unconfirmed, words, made }: WaitingSends,
+  rows: readonly (Copy | null)[], text: string, at: number | undefined, madeAt: number | undefined, { unconfirmed, words, made }: WaitingSends,
 ): number {
   const span = (row: UiMessage) => madeAt === undefined ? undefined : made?.get(row.id);
   const exact = rows.findLastIndex((row) => {
-    const during = row && span(row);
+    const during = row && !row.acrossGap && span(row);
     return !!during && during[0] <= madeAt! && madeAt! <= during[1] && (isSame(row, text, at) || row.text.startsWith("/") && !words?.has(text.trim()));
   });
   if (exact >= 0) return exact;
   let doubtful = -1;
   for (let index = 0; index < rows.length; index++) {
     const row = rows[index];
-    if (!row || !isSentHere(row) || !isSame(row, text, at) || madeAt! < (span(row)?.[0] ?? -Infinity)) continue;
+    if (!row || row.acrossGap || !isSentHere(row) || !isSame(row, text, at) || madeAt! < (span(row)?.[0] ?? -Infinity)) continue;
     if (!unconfirmed?.has(row.id)) return index;
     if (doubtful < 0) doubtful = index;
   }
@@ -279,15 +282,38 @@ interface Joined {
   readonly isCurrent: boolean;
 }
 
+/**
+ * On a busy desktop the news that omp took a prompt can queue behind hundreds
+ * of later writes. Keep its actual place if we see the line across a hole,
+ * or jumping past it puts the prompt back below the newest reply. Remember
+ * only the id and write time, once per taken message, never the page.
+ */
+function seenAcrossGap(copies: readonly Copy[], lines: readonly TranscriptLine[]): readonly Copy[] {
+  if (!copies.some(isSentHere)) return copies;
+  let next = copies;
+  for (const { id, row } of lines) {
+    if (!id || !row?.createdAt) continue;
+    const text = typedText(row);
+    if (text === null || next.some((copy) => copy.acrossGap?.id === id)) continue;
+    const at = row.createdAt.getTime();
+    // A skill has no startKey. Its request and timestamp, not its expanded text, identify it.
+    const index = next.findIndex((copy) => isSentHere(copy) && !copy.acrossGap && (sameReply(copy, row)
+      || row.customType === "skill-prompt" && copy.startedAt === at && copy.text === text));
+    if (index >= 0) next = next.with(index, { ...next[index]!, acrossGap: { id, at } });
+  }
+  return next;
+}
+
 function takePage(held: TranscriptRecord, { page, alone, clockShift = 0, ...sends }: Extract<TranscriptChange, { type: "page" }>): TranscriptRecord {
   const heard = page.isNews ? Math.max(held.heard, page.to) : held.heard;
   // Rows from a copy that does not know where they stand end at 0, as an empty record does: any page read takes over from
   // them. Not lines the file has just gained: before its first page, they showed an empty chat.
   const joined = alone || (held.to === 0 && !page.isNews) ? hold(held, page) : join(held, page);
   if (!joined) {
+    const unsaved = seenAcrossGap(held.unsaved, page.lines);
     // The newest lines of the file as it is now touch none of these. It goes on past these then, and where they end says nothing.
-    if (!page.isNews && page.after === undefined && page.before === undefined) return { ...held, heard: Math.max(heard, page.to), adrift: true };
-    return heard === held.heard ? held : { ...held, heard };
+    if (!page.isNews && page.after === undefined && page.before === undefined) return { ...held, unsaved, heard: Math.max(heard, page.to), adrift: true };
+    return heard === held.heard && unsaved === held.unsaved ? held : { ...held, unsaved, heard };
   }
   const next = settleCalls(settleCopies({
     ...held, lines: joined.lines, from: joined.from, to: joined.to, heard, adrift: held.adrift && !joined.isCurrent,
@@ -411,7 +437,7 @@ function settleCopies(
   const { live } = held, ends = held.unsaved.length;
   if (!live && ends === 0 && held.waiting.length === 0) return held;
   /** In the order omp writes them; each leaves once its line is held. */
-  const copies: (UiMessage | null)[] = [...held.unsaved, ...held.waiting, live];
+  const copies: (Copy | null)[] = [...held.unsaved, ...held.waiting, live];
   const claimed = new Map<number, UiMessage>();
   /** On omp's clock: when the newest saved reply began, and when the newest message was taken. */
   let replied = -Infinity, taken = -Infinity;
@@ -434,7 +460,7 @@ function settleCopies(
         if (first && isSame(first, first.text, savedAt)) asked = true;
       }
       // One sent here can be further up as well: read back to, or left behind by a tree move and never shown.
-      at = copies.findIndex((copy) => copy !== null && sameReply(copy, row));
+      at = copies.findIndex((copy) => copy !== null && (copy.acrossGap ? copy.acrossGap.id === row.sourceEntryId : sameReply(copy, row)));
       const madeAt = row.startedAt ?? row.createdAt?.getTime();
       if (at < 0) at = sentAs(copies, typed, savedAt, madeAt && madeAt + clockShift, sends);
     }
@@ -443,13 +469,17 @@ function settleCopies(
     copies[at] = null;
   }
   const start = cut ? held.lines.find((line) => line.row?.createdAt)?.row?.createdAt : undefined;
-  const isPast = (copy: UiMessage): boolean => copy.role === "assistant"
-    ? copy.startedAt !== undefined && (copy.startedAt < replied || copy.startedAt + (copy === live ? 0 : copy.duration ?? 0) < taken)
-    : start !== undefined && copy.takenAt !== undefined && copy.takenAt + CLOCK_SLACK_MS < start.getTime() + clockShift;
+  const isPast = (copy: Copy): boolean => {
+    if (copy.role === "assistant") return copy.startedAt !== undefined
+      && (copy.startedAt < replied || copy.startedAt + (copy === live ? 0 : copy.duration ?? 0) < taken);
+    if (!start) return false;
+    if (copy.acrossGap) return copy.acrossGap.at < start.getTime();
+    return copy.takenAt !== undefined && copy.takenAt + CLOCK_SLACK_MS < start.getTime() + clockShift;
+  };
   const past = copies.map((copy) => copy !== null && isPast(copy));
   // omp saves a message before the reply to it: one it took is in the file by then, in other words or further up.
   answered = Math.max(answered, Math.min(ends, copies.findLastIndex((copy, index) => copy?.role === "assistant" && past[index])));
-  const unsaved: UiMessage[] = [], waiting: UiMessage[] = [];
+  const unsaved: Copy[] = [], waiting: UiMessage[] = [];
   copies.slice(0, -1).forEach((copy, index) => {
     if (!copy) return;
     if (index >= ends) waiting.push(copy);
@@ -524,19 +554,20 @@ function finishLive(held: TranscriptRecord): TranscriptRecord {
   return { ...held, live: null, unsaved: said ? [...held.unsaved, live] : held.unsaved };
 }
 
-function takeMessage(held: TranscriptRecord, { text, startKey, at, toldAt, ...sends }: Extract<TranscriptChange, { type: "taken" }>): TranscriptRecord {
+function takeMessage(held: TranscriptRecord, { text, startKey, at, clockShift = 0, toldAt, ...sends }: Extract<TranscriptChange, { type: "taken" }>): TranscriptRecord {
   // Other messages (a background job reporting) can come while a reply is written.
   if (text === null) return held.asked ? held : { ...held, asked: true };
   // Its line can overtake the news of it. Heard again, it would claim the next message waiting with the same words.
   if (startKey && held.lines.some(({ row, shed }) => (row ?? shed)?.startKey === startKey)) return held;
   // omp takes the user's only once the reply before it is done.
   const next = finishLive(held);
-  const mine = sentAs(next.waiting, text, at, at, sends);
+  const made = at === undefined ? undefined : at + clockShift;
+  const mine = sentAs(next.waiting, text, made, made, sends);
   if (mine < 0) return next.asked ? next : { ...next, asked: true };
   const row = next.waiting[mine]!;
   return {
     ...next, asked: true, waiting: next.waiting.toSpliced(mine, 1),
-    unsaved: [...next.unsaved, { ...row, ...(startKey ? { startKey } : {}), ...(toldAt !== undefined ? { takenAt: toldAt } : {}) }],
+    unsaved: [...next.unsaved, { ...row, startedAt: at, ...(startKey ? { startKey } : {}), ...(toldAt !== undefined ? { takenAt: toldAt } : {}) }],
   };
 }
 
