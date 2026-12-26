@@ -821,3 +821,26 @@ for(const source of ['IDB', 'Android', 'refused']) test(`a second outbox edit st
   assert.deepEqual(plain(next.recoveryIds),[old]);
   assert.equal(next.imageCount,1);
 });
+
+test('an edit cannot drop the outbox copy if the draft cannot take its recovery IDs',async t=>{
+  const c=await fixture(t);
+  const id='c'.repeat(32), old=content(['Original'],[PHOTO]);
+  await c.act(()=>c.f.restore('/a',old,c.namespace,id));
+  c.f.nativeSave=true;
+  await c.type('Revised');await c.click('Send');
+  const [entry]=c.f.queue.getSnapshot(c.namespace);
+  const save=c.w.Storage.prototype.setItem;
+  c.w.Storage.prototype.setItem=function(key,value){
+    if(key.startsWith('omp-draft:')&&value.includes(id))throw Error('Quota exceeded');
+    return save.call(this,key,value);
+  };
+  try {await c.click('Edit')} finally {c.w.Storage.prototype.setItem=save}
+  assert.ok((await c.f.queue.getQueued(entry.id,c.namespace)).editToken);
+  await c.remount();await c.click('Edit');
+  assert.equal(await c.f.queue.getQueued(entry.id,c.namespace),null);
+  await c.act(()=>c.f.restore('/a',old,c.namespace,id));
+  assert.deepEqual([c.input().value,c.photos().length],['Revised',1]);
+  await c.act(()=>c.f.switch('/b'));
+  await c.act(()=>c.f.restore('/b',old,c.namespace,id));
+  assert.deepEqual([c.input().value,c.photos().length],['Original',1]);
+});

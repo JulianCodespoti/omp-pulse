@@ -5,7 +5,6 @@ import {
   registerDraftAttachmentFlusher,
   sameDraftAttachments,
   saveDraftAttachments,
-  submittedRecovery,
   type DraftAttachment,
 } from "./offline-queue";
 import { recoverImageReferences, type DraftImageReference } from "../domain/image-references";
@@ -148,6 +147,7 @@ export class AttachmentDraft {
   async restoreContent(
     messages: readonly WithdrawnMessage[], saveText: (text: string, recoveryId: string, references: readonly DraftImageReference[]) => void,
     recoveryId: string = makeCommandId(), removedImageIds: readonly string[] = [],
+    wasSent?: (id: string) => Promise<boolean>,
   ): Promise<boolean> {
     if (this.disposed) throw new Error("The draft is no longer available.");
     const generation = this.generation;
@@ -163,7 +163,7 @@ export class AttachmentDraft {
         // Send clears both the draft and its recovery IDs. A delayed reply
         // must not put its old text or photos into the next question.
         if (this.lease && !this.lease.committed) await this.lease.enqueued;
-        const sent = this.path && await submittedRecovery(this.path, this.namespace, recoveryId);
+        const sent = await wasSent?.(recoveryId);
         if (generation !== this.generation) throw new Error("Draft recovery was cancelled.");
         if (sent) return false;
         const images: DraftAttachment[] = [];

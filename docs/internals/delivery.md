@@ -324,8 +324,9 @@ text and photo persistence completes; acknowledging twice is harmless.
 
 If the link drops before that acknowledgement, Send used to clear the draft's
 only record of the withdrawal. Both outboxes now keep the journal IDs with the
-edited message. A late replay checks the outbox before putting old text or
-photos in the next draft. When the daemon admits a new prompt it acknowledges
+edited message. Editing that send again puts the IDs back in the draft before
+removing the outbox row. A late replay checks both places before putting old
+text or photos in the next draft. When the daemon admits a new prompt it acknowledges
 those IDs in that chat, including the file it has moved to. Repeating a command
 cannot acknowledge a different draft. The IDs never go to the model.
 
