@@ -1,5 +1,18 @@
 import type { UiMessage } from "./messages";
 
+export interface SendPosition {
+  createdAt: number;
+  /** Insertion order on this device, not an identity or a timestamp. */
+  sendOrder?: number;
+}
+
+/** A phone clock can step backwards as it reconnects. Only older outboxes
+ * have no insertion order: keep those sends ahead of the new ones. */
+export function bySendOrder(a: SendPosition, b: SendPosition): number {
+  if (a.sendOrder === undefined && b.sendOrder === undefined) return a.createdAt - b.createdAt;
+  return (a.sendOrder ?? 0) - (b.sendOrder ?? 0);
+}
+
 /** Immutable local intent only: this is neither a receipt nor canonical identity. */
 interface LocalIntent {
   commandId: string;

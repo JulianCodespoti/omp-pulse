@@ -1,5 +1,5 @@
 import { slotOf, typedText, type UiMessage } from "../domain/messages";
-import { ownsLocalSend } from "../domain/local-send-provenance";
+import { bySendOrder, ownsLocalSend } from "../domain/local-send-provenance";
 import type { QueuedPrompt } from "./offline-queue";
 import { NO_QUEUED_MESSAGES, type QueuedMessages } from "./omp-store";
 import { turnOutcome } from "./receipt-outcome";
@@ -83,7 +83,7 @@ function canonicalIntents(
     if (bucket) bucket.push(message); else rows.set(key, [message]);
   }
   const isOpen = (id: string) => !taken.has(id) && !matched.has(id) && !lost.has(id);
-  const newestFirst = [...entries].sort((a, b) => b.createdAt - a.createdAt);
+  const newestFirst = [...entries].sort((a, b) => bySendOrder(b, a));
   for (const entry of newestFirst) {
     const id = `local:${entry.commandId}`;
     if (!isOpen(id) || notTaken.has(id) || entry.state === "saved" || entry.state === "dispatching"
@@ -390,6 +390,6 @@ export function projectPendingIntents(
   const pending = scoped.filter(entry => inBar.has(entry.commandId) || intents.has(entry.commandId) && !owned.has(entry.commandId)
     && !canonical.has(`local:${entry.commandId}`) && !heldIds.has(entry.commandId) && !consumed.has(entry.commandId))
     .map((entry): PendingSend => turnOutcome(entry) === "interrupted" && isFurtherUp(entry) ? { ...entry, beforeWindow: true } : entry)
-    .sort((a, b) => a.createdAt - b.createdAt || a.commandId.localeCompare(b.commandId));
+    .sort((a, b) => bySendOrder(a, b) || a.commandId.localeCompare(b.commandId));
   return { messages: filtered ?? messages, pending, localEntries };
 }

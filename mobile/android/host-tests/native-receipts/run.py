@@ -135,6 +135,20 @@ def migration_proof(source: str, output: Path) -> int:
         unique = False
     except sqlite3.IntegrityError: unique = True
     check('tombstone uniqueness remains enforced', unique)
+    # A phone corrects its clock while the first send waits for the link.
+    # Exercise the actual ORDER BY for the queue and the sender: the Java
+    # SQLite stub iterates in insertion order whatever the query says.
+    with db:
+        for identifier, created in [('z', 5000), ('m', 1000), ('a', 1000)]:
+            send = {**data, 'namespace': 'reconnect', 'origin': 'https://example.invalid', 'state': 'saved',
+                    'command_id': identifier, 'created_at': created, 'updated_at': created, 'receipt': None, 'may_post': 1}
+            db.execute('INSERT INTO commands(' + ','.join(send) + ') VALUES(' + ','.join('?' for _ in send) + ')', tuple(send.values()))
+    db.close(); db = sqlite3.connect(upgraded_path)
+    for method in ['    private static void drain(Context context, String endpoint,', '    static JSONArray list(']:
+        order, = re.findall(r', null, null, "([^"]+)"\)\)', block(source, method))
+        ids = [row[0] for row in db.execute('SELECT command_id FROM commands WHERE namespace=? AND origin=? ORDER BY ' + order,
+                                           ('reconnect', 'https://example.invalid'))]
+        check(f'{method.strip()} retains send order after clock correction: {ids}', ids == ['z', 'm', 'a'])
     db.close(); fresh_db.close()
     (output / 'migration-source.json').write_text(json.dumps({'baseline':baseline, 'fresh_create_sql':fresh,'upgrade_sql':alters},indent=2)+'\n')
     return checks
@@ -164,7 +178,6 @@ ANCHORS = [
     '    static void clear(',
     '    private static void assertNoPendingSessionEdit(',
     '    private static InsertResult insert(',
-    '    private static JSONObject findExisting(',
     '    private static void assertSamePayload(',
     '    private static JSONObject prompt(',
     '    private static String delivery(',

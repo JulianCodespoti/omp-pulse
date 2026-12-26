@@ -180,6 +180,19 @@ test('status binds to the echo by command id and to transcript rows newest-first
   assert.deepEqual(summary(f.bindUserRowStatus([user('u2', 'Scan this'), assistant('a', 'Refusal (cyber): no')], [refused], '/s', false)), {});
 });
 
+test('send order binds a refusal to the right copy after the phone clock steps back', async t => {
+  const { f } = await fixture(t);
+  const messages = [user('first', 'Continue'), user('second', 'Continue')];
+  const entries = [
+    entry('z', 'Continue', 'completed', { createdAt: 3000, sendOrder: 1, receipt: { code: 'agent_refused' } }),
+    entry('a', 'Continue', 'completed', { createdAt: 1000, sendOrder: 2 }),
+  ];
+  for (const browser of [true, false]) {
+    const statuses = f.bindUserRowStatus(messages, entries, '/s', browser);
+    assert.deepEqual(Array.from(statuses, ([id, value]) => [id, value.refused?.commandId]), [['first', 'z']]);
+  }
+});
+
 test('model setup replaces turn retry with model choice, without resending the failed prompt',async t=>{
  const f=await fixture(t,{message:assistant('needs-model','agent process exited: No default model selected'),retry:true});
  assert.equal(f.get('[data-testid="retry-turn"]')===null,true);
