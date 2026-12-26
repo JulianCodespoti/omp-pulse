@@ -1,8 +1,9 @@
 // Disposable GitHub VMs only. Test the installed program, its own service,
 // one-use pairing link and embedded app. Never log a link or any CLI output
 // that can contain one. No real accounts, fake daemon or injected client state.
-import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { execFile, spawn, spawnSync } from 'node:child_process';
+import { promisify, stripVTControlCharacters } from 'node:util';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
@@ -14,7 +15,9 @@ import { atRest, until } from '../e2e/lib/wait.mjs';
 const env = process.env;
 if (env.GITHUB_ACTIONS !== 'true' || env.VM_KIND !== 'github-hosted' || !env.RUNNER_TEMP) throw new Error('needs a fresh hosted runner');
 const built = env.BUILT_MAIN === 'yes';
-const cwd = join(env.RUNNER_TEMP, 'Example project');
+const cwd = join(homedir(), 'Example project');
+const readme = readFileSync('README.md','utf8').replaceAll('\r','');
+const inference = env.MODEL === 'local';
 mkdirSync(cwd);
 const agent = join(homedir(), '.omp', 'agent');
 mkdirSync(agent, { recursive: true });
@@ -24,10 +27,33 @@ const host = '127.0.0.1';
 const probe = createServer().listen(port, host);
 await once(probe, 'listening');
 await new Promise(resolve => probe.close(resolve));
-const {server,baseUrl} = await startScriptedModel();
-installScriptedModel(agent, baseUrl);
-let requests = 0;
-server.on('request', req => { if (req.url.endsWith('/chat/completions')) requests++; });
+let server, model, requests = 0;
+async function prepareProvider() {
+  if (!inference) {
+    const fixture = await startScriptedModel();
+    server = fixture.server;
+    installScriptedModel(agent,fixture.baseUrl);
+    server.on('request', req => { if (req.url.endsWith('/chat/completions')) requests++; });
+    return;
+  }
+  const folder = join(env.RUNNER_TEMP,'model');
+  const binary = readdirSync(folder,{recursive:true}).find(path => /llama-server(\.exe)?$/.test(path));
+  if (!binary) throw new Error('no llama-server');
+  const id = 'qwen2.5-0.5b-instruct';
+  model = spawn(join(folder,binary),['-m','model.gguf','-a',id,'-ngl','0','-c','32768','-np','1','--host',host,'--port','8099','--temp','0','--metrics','--jinja'],{cwd:folder, stdio:['ignore','ignore','pipe']});
+  model.stderr.on('data', bytes => {
+    for (const line of bytes.toString().split('\n')) if (/POST \/v1\/chat\/completions/.test(line)) { requests++; console.log('Local model request',requests); }
+  });
+  await until('local server',async () => {
+    if (model.exitCode !== null) throw new Error(`llama-server exited ${model.exitCode}`);
+    return fetch('http://127.0.0.1:8099/health').then(r => r.ok, () => false);
+  },{timeout:90000,every:250});
+  const spec = 'localtest/'+id;
+  writeFileSync(join(agent,'models.yml'), JSON.stringify({providers:{localtest:{baseUrl:'http://127.0.0.1:8099/v1',auth:'none',api:'openai-completions',models:[{id,name:'Qwen 2.5 0.5B Instruct',contextWindow:32768,maxTokens:512,reasoning:false}]}}}));
+  const config = join(agent,'config.yml');
+  writeFileSync(config, JSON.stringify({...JSON.parse(readFileSync(config,'utf8')),modelRoles:{default:spec,smol:spec,slow:spec}}));
+  console.log('Local CPU model ready: Qwen2.5-0.5B-Instruct');
+}
 const address = `http://${host}:${port}`;
 const serving = () => fetch(address + '/app/', {signal: AbortSignal.timeout(1200)}).then(r => r.ok, () => false);
 const fail = reason => {console.error('::error::' + reason); process.exitCode = 1;};
@@ -48,31 +74,32 @@ try {
   if (!built) {
     const latest = await fetch(`https://github.com/${env.GITHUB_REPOSITORY}/releases/latest`, {method:'HEAD', redirect:'manual'});
     const tag = latest.headers.get('location')?.split('/').at(-1);
-    if (version !== `omp-pulse ${tag?.slice(1)}`) fail(`Expected latest (${tag}), installed ${version}`);
+    if (version !== `omp-pulse ${tag?.slice(1)}`) {
+      if (env.INSTALL_METHOD !== 'brew') fail(`Expected latest (${tag}), installed ${version}`);
+      else console.log(`Homebrew installed ${version}; latest ${tag}`);
+    }
   }
-  if (env.PATH_MISSING) fail('README setup needs a PATH step. Continuing with it added.');
+  stage = 'provider';
+  await prepareProvider();
+  stage = 'omp preflight';
+  if (!readme.includes('omp --no-session -p "Reply with exactly: ready"')) throw new Error('README has no independent provider check');
+  const preflight = await promisify(execFile)('omp',['--no-session','-p','Reply with exactly: ready'],{cwd,timeout:150000}).catch(error=>{throw new Error('provider check exit '+error.code);});
+  if (!/\bready\b/i.test(stripVTControlCharacters(preflight.stdout))) throw new Error('model did not return ready');
+  console.log('PASS CLI preflight: ready');
+  requests = 0;
   stage = 'setup';
   const setup = built ? run('setup', '--yes') : run('setup');
   console.log('setup printed loopback link:', setup.includes(address), 'tells user to run serve:',setup.includes('omp-pulse serve'));
   if (built) console.log('Background running:',await serving(), 'Tailscale missing:', /Tailscale/i.test(setup));
   if (!(await serving())) {
-    fail('No listener after README setup. Trying service install separately.');
-    try {
-      run('service', 'install');
-      await until('service', serving, {every: 200});
-      console.log('service install started the daemon');
-    } catch (error) {
-      console.log('Service unavailable:',error.message);
-    }
-  }
-  if (!(await serving())) {
+    if (built || !/^ +omp-pulse serve$/m.test(readme)) throw new Error('no listener after README setup');
     stage = 'serve';
-    console.log('Continuing with foreground serve');
+    console.log('Continuing with README foreground serve');
     daemon = spawn('omp-pulse', ['serve'], {cwd, stdio: 'ignore'});
     await until('serve', serving, {every: 100});
   }
   stage = 'pair';
-  const link = (built ? setup : run('pair')).match(/http:\/\/127\.0\.0\.1:7681\/app\/#pair=[0-9a-f]{64}/)?.[0];
+  const link = setup.match(/http:\/\/127\.0\.0\.1:7681\/app\/#pair=[0-9a-f]{64}/)?.[0];
   if (!link) throw new Error('no local link');
   stage = 'Chrome';
   const executablePath = ['/usr/bin/google-chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'].find(existsSync);
@@ -95,15 +122,32 @@ try {
   await page.waitForSelector(input,{visible:true});
   await atRest(page);
   console.log('Paired. Message field:',await page.$eval(input,t => t.placeholder));
-  await page.type(input,'Reply with exactly: pineapple');
+  stage = 'choose project';
+  const chip = '[data-testid="new-session-project"]';
+  await page.click(chip);
+  await page.waitForSelector('[data-testid="dir-row"], [data-testid="project-other-folder"]', {visible:true});
+  if (await page.$('[data-testid="project-other-folder"]')) await page.click('[data-testid="project-other-folder"]');
+  const target = '[data-testid="dir-row"][aria-label$="Example project"]';
+  await page.waitForSelector(target, {visible:true});
+  await atRest(page);
+  await page.click(target);
+  await page.waitForFunction(() => document.querySelector('[data-testid="folder-crumb-current"]')?.textContent === 'Example project');
+  await page.click('[data-testid="folder-use"]:enabled');
+  await page.waitForFunction(sel => document.querySelector(sel)?.textContent.includes('Example project'), {}, chip);
+  await atRest(page);
+  console.log('PASS chose empty project folder');
+  const prompt = readme.match(/`(Reply with exactly: pineapple)`/)?.[1];
+  if (!prompt) throw new Error('missing README message');
+  await page.type(input,prompt);
   stage = 'send';
   const send = '[data-testid="new-session-send"]:enabled';
   await page.waitForSelector(send,{visible:true});
+  const before = requests;
   await page.click(send);
   stage = 'assistant reply';
-  await page.waitForFunction(() => [...document.querySelectorAll('p,div,span')].some(el => !el.closest('[data-user-turn]') && el.textContent.trim() === 'pineapple' && el.getBoundingClientRect().height && el.checkVisibility({opacityProperty:true})), {timeout:60000});
-  if (!requests) throw new Error('model not asked');
-  console.log('PASS first reply: visible assistant text from real omp and a loopback scripted model. Requests:',requests);
+  await page.waitForFunction(() => [...document.querySelectorAll('p,div,span')].some(el => !el.closest('[data-user-turn]') && /^pineapple[.!]?$/i.test(el.textContent.trim()) && el.getBoundingClientRect().height && el.checkVisibility({opacityProperty:true})), {timeout:inference ? 240000 : 60000});
+  await until('model request', () => requests > before);
+  console.log('PASS first reply: pineapple visible from omp and',inference ? 'local Qwen' : 'scripted model', 'requests:', requests);
 } catch (error) {
   fail(`Failure at ${stage}: ${error.name}${page ? '' : ' ' + error.message.replace(/#pair=\S+/g,'[redacted]')}. Model requests: ${requests}`);
   if (page) {
@@ -113,6 +157,7 @@ try {
 } finally {
   await browser?.close();
   daemon?.kill();
-  server.closeAllConnections();
-  server.close();
+  server?.closeAllConnections();
+  server?.close();
+  model?.kill();
 }

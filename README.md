@@ -73,12 +73,37 @@ The same app either way. There is no Pulse account and no Pulse server in the mi
 
 ### On your computer
 
-You need [omp](https://github.com/can1357/oh-my-pi) working first. The [Getting started guide](docs/user/getting-started.md) has every step in detail.
+Pulse uses [omp](https://github.com/can1357/oh-my-pi) on your computer. You'll need a model you can use through a provider account, API key or local server. Your provider may charge for prompts. If omp already answers you, skip to **Install Pulse**.
+
+**Get omp working first.** Use a regular terminal on Linux or Mac (Intel or Arm), or 64-bit PowerShell on x64 Windows. Run just the block for your system.
+
+Linux or Mac:
+
+```sh
+curl -fsSL https://omp.sh/install | sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://omp.sh/install.ps1 | iex
+$env:Path = "$env:LOCALAPPDATA\omp;$env:Path"
+```
+
+Run `omp setup`. Pick your provider, sign in or enter its API key there, then choose a default model you have access to. If you're running a local model, start its server first and choose that model. Check you can get an answer before installing Pulse:
+
+```sh
+omp --no-session -p "Reply with exactly: ready"
+```
+
+If you don't get `ready`, run `omp` and use `/login` or `/model` to check your sign-in and model. Exit omp and repeat the check. Never paste a key into a chat.
 
 1. **Install Pulse.** Linux or Mac:
 
    ```sh
    curl -fsSL https://raw.githubusercontent.com/JulianCodespoti/omp-pulse/main/install.sh | sh
+   export PATH="$HOME/.local/bin:$PATH"
    ```
 
    Homebrew (Mac or Linux):
@@ -91,19 +116,41 @@ You need [omp](https://github.com/can1357/oh-my-pi) working first. The [Getting 
 
    ```powershell
    irm https://raw.githubusercontent.com/JulianCodespoti/omp-pulse/main/install.ps1 | iex
+   $env:Path = "$env:LOCALAPPDATA\Programs\omp-pulse;$env:Path"
    ```
 
-2. **Set it up.** Sign in to [Tailscale](https://tailscale.com) on your computer and phone first, so Pulse gets a private HTTPS address and notifications work. Then:
+   Keep this terminal open. The PATH line lasts for this session. In a new terminal, repeat just that line if `omp-pulse` is not found.
+
+2. **Start Pulse.** You can try it in a browser on this computer without a phone or Tailscale.
 
    ```sh
    omp-pulse setup
    ```
 
-   Setup starts Pulse in the background, gives it the address and prints a QR code. It asks before it does the first two.
+   If setup offers to start Pulse in the background, accept. **If you see `omp-pulse is configured` (v0.4.1 and earlier) or setup says Pulse isn't running**, run this in the same terminal and leave it open:
 
-3. **Scan the QR code.** On Android, install the [app](https://github.com/JulianCodespoti/omp-pulse/releases/latest/download/omp-pulse.apk), tap **Connect a computer** and scan. On iPhone, open the code in Safari, add Pulse to your Home Screen, then scan again from there. Tap **Turn on notifications** when Pulse offers.
+   ```sh
+   omp-pulse serve
+   ```
+
+   Open the full link from setup (including `#pair=...`) in your browser and select **Connect**. A link starting with `http://127.0.0.1` works only on this computer. Keep the link and QR code private: each grants admin access, works once and expires in five minutes. For a new one, run `omp-pulse pair` in a second terminal with Pulse on PATH.
+
+3. **Pair a phone (optional).** Install [Tailscale](https://tailscale.com/download) on both devices and sign in to the same network. If setup already gave you an unused `https://` link, scan that code. Otherwise, open a second terminal with Pulse on PATH.
+
+   Check `tailscale serve status`. On a Mac without `tailscale` on PATH, use `/Applications/Tailscale.app/Contents/MacOS/Tailscale` in its place. If nothing uses `/`, run both commands below and follow any prompt to enable HTTPS. If Pulse already uses it, run only the second. Don't replace another service.
+
+   ```sh
+   tailscale serve --bg --set-path / http://127.0.0.1:7681
+   omp-pulse pair
+   ```
+
+   Check the new link starts with `https://` before scanning. On Android, install the [app](https://github.com/JulianCodespoti/omp-pulse/releases/latest/download/omp-pulse.apk), tap **Connect a computer** and scan. On iPhone, scan with the camera, open in Safari and **don't connect yet**. Tap **Share**, then **Add to Home Screen**. Open Pulse from there and scan again. Turn on notifications if you want them.
 
 This pairs your phone as an admin; to pair another device with less access, see [pairing roles](docs/user/configuration.md#pairing-roles).
+
+**Get your first reply.** On the new chat screen, tap the folder above the message box. Choose an empty folder under your home directory (create one on the computer first), then tap **Use this folder**. In **Describe a task**, type `Reply with exactly: pineapple` and tap the up arrow beside it. Look for `pineapple` in the reply below your message.
+
+If nothing comes back, run `omp-pulse doctor` on the computer. Check that it found omp and repeat the `ready` test there. Keep the computer awake and Pulse running while you use it.
 
 ### On your phone
 

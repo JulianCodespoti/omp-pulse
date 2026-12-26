@@ -2,13 +2,13 @@ name: README install
 on:
   push:
     branches: [test/readme-first-reply]
-    paths: [README.md, install.sh, install.ps1, web/hosted-install.ps1]
+    paths: [README.md, install.sh, install.ps1, web/hosted-install.ps1, .github/workflows/readme-install.yml]
 permissions:
   contents: read
 
 jobs:
   public:
-    name: Public / ${{ matrix.os }} / ${{ matrix.method }}
+    name: Public / ${{ matrix.os }} / ${{ matrix.method }} / ${{ matrix.model || 'fixture' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -21,6 +21,9 @@ jobs:
           - { os: windows-latest, method: pwsh }
           - { os: macos-15, method: brew }
           - { os: ubuntu-24.04, method: brew }
+          - { os: ubuntu-24.04, method: sh, model: local }
+          - { os: macos-15, method: sh, model: local }
+          - { os: windows-latest, method: pwsh, model: local }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -35,18 +38,20 @@ jobs:
           set -euo pipefail
           ! command -v omp && ! command -v omp-pulse || exit 1
           test ! -e "$HOME/.omp"
-          curl -fsSL https://omp.sh/install | sh
-          "$HOME/.local/bin/omp" --version
+          sed -n '/^curl .*omp.sh\/install | sh$/{p;n;p;}' README.md > "$RUNNER_TEMP/install-omp.sh"
+          source "$RUNNER_TEMP/install-omp.sh"
+          omp --version
+          dirname "$(command -v omp)" >> "$GITHUB_PATH"
       - name: README shell command in a stock shell
         if: matrix.method == 'sh'
         shell: bash
         run: |
           set -euo pipefail
           export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
-          sed -n '/^ *curl .*\/main\/install.sh | sh$/p' README.md | bash -eo pipefail
-          "$HOME/.local/bin/omp-pulse" --version
-          if ! command -v omp-pulse; then echo '::error::omp-pulse not on PATH after install'; echo PATH_MISSING=yes >> "$GITHUB_ENV"; fi
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          sed -n '/^ *curl .*\/main\/install.sh | sh$/{p;n;p;}' README.md > "$RUNNER_TEMP/install-pulse.sh"
+          source "$RUNNER_TEMP/install-pulse.sh"
+          omp-pulse --version
+          dirname "$(command -v omp-pulse)" >> "$GITHUB_PATH"
       - name: README Homebrew command
         if: matrix.method == 'brew'
         shell: bash
@@ -70,7 +75,13 @@ jobs:
         run: ${{ matrix.method }} -NoProfile -NonInteractive -File web/hosted-install.ps1
       - name: Browser driver only
         run: npm ci --ignore-scripts --no-audit --no-fund --prefix web
+      - name: Local CPU model, no account
+        if: matrix.model == 'local'
+        shell: bash
+        run: bash web/model-download.sh
       - name: Verify the published version, setup and first reply
         env:
+          MODEL: ${{ matrix.model }}
+          INSTALL_METHOD: ${{ matrix.method }}
           VM_KIND: ${{ runner.environment }}
         run: node web/hosted-install.mjs
