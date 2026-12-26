@@ -299,18 +299,30 @@ try {
         await atRest(page);
         console.log('PASS Settings / Version:',status);
       };
-      if (!(await loaded())) {
+      // Page navigation alone is not success. Follow the Version row again
+      // if the first reload still shows the old app. Never clear a pairing.
+      const state = async label => {
+        const result = await page.evaluate(async () => {
+          const registration = await navigator.serviceWorker.getRegistration();
+          return {controlled:!!navigator.serviceWorker.controller, installing:registration?.installing?.state,
+            waiting:registration?.waiting?.state, active:registration?.active?.state};
+        });
+        console.log(label, (await loaded()) ? 'new entry' : 'old entry', JSON.stringify(result));
+      };
+      for (let click=1; click<=2 && !(await loaded()); click++) {
         await openSettings('Update available');
         stage = 'Update on the Version page';
         await page.locator(versionRow).click();
         const button = await page.waitForFunction(() => [...document.querySelectorAll('button')]
           .find(b => b.textContent.trim() === 'Update' && b.getBoundingClientRect().height && !b.closest('[data-testid="app-banner"]')));
         await atRest(page);
+        await state('Before tap '+click+':');
         stage = 'reload after pressing Update';
         await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded', timeout:90000}), button.asElement().click()]);
-        console.log('PASS accepted Update on the cached client');
         await page.waitForSelector(input,{visible:true});
         await atRest(page);
+        await state('After tap '+click+':');
+        if (await loaded()) console.log('PASS accepted Update on the cached client');
       }
       if (!(await loaded())) throw new Error('still showing the cached client');
       await openSettings('Up to date');
