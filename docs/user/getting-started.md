@@ -59,9 +59,11 @@ works only on this computer. Keep it private. Use a fresh code for your phone.
 On Linux, a background service can stop when you log out. If yours will, setup
 says so and gives the command that keeps Pulse running.
 
-To update Pulse later, run the installer again, then `omp-pulse service install`
-and `omp-pulse service restart`. Your phones stay paired. Windows needs
-[one more step](windows.md#updating).
+To update on Windows, [stop Pulse first](windows.md#updating). On Mac and
+Linux, wait until no agent is working. If you started `omp-pulse serve`, press
+**Ctrl+C**, run the installer again and restart `omp-pulse serve`. For a
+background service, run the installer again, then `omp-pulse service install`
+and `omp-pulse service restart`. Your phones stay paired.
 
 Reopen any omp sessions that were already open, so they load the Pulse
 extension.
