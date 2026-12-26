@@ -1030,6 +1030,21 @@ test('lost withdrawal response keeps recoverable photos across bridge reconnect 
   assert.deepEqual(f.sent, [], 'recovery never automatically submits input');
 });
 
+test('a discarded message leaves no draft to replay when the phone loses the reply', async (t) => {
+  const f = await fixture(t);
+  await f.emit('agent_start');
+  const photo = { type: 'image', data: 'first-photo', mimeType: 'image/png' };
+  f.queues.followUp.push({ text: 'same words', images: [photo] }, { text: 'same words' });
+  const { followUpIds: [first, second] } = (await (await f.request('get_state')).json()).data.queuedMessages;
+  const take = async (itemId, discard) => (await (await f.request('remove_queued_message', { itemId, queue: 'followUp', discard })).json()).data;
+  const removed = await take(first, true);
+  assert.equal(removed.removed, true);
+  assert.deepEqual(await f.recoveries(), []);
+  assert.equal(await take(first, true).then(data => data.removed), false);
+  assert.equal((await take(second, false)).removed, true);
+  assert.deepEqual((await f.recoveries()).map(entry => entry.itemId), [second]);
+});
+
 test('one owner-issued item is one journal record however often its withdrawal is replayed', async (t) => {
   const f = await fixture(t);
   await f.emit('agent_start');
