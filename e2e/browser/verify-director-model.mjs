@@ -107,9 +107,23 @@ try {
     if (!catalogue(request)) void request.continue();
   });
   const held = phone.waitForRequest(catalogue);
+  // Count work done on the tap, not milliseconds on the machine running
+  // the test. Even the cached picker built 200 rows before it could open.
+  await phone.evaluate(() => {
+    const watch = new MutationObserver(() => {
+      const rows = document.querySelectorAll('[data-testid=model-item]');
+      if (!rows.length) return;
+      window.firstPage = rows.length;
+      watch.disconnect();
+    });
+    watch.observe(document.body, { childList: true, subtree: true });
+  });
   await tap('director-model-row');
   const target = '[data-testid=model-group-recent] [data-model="pulsefixture/alt11"]';
   await phone.waitForSelector(target, { visible: true });
+  await phone.waitForFunction(() => document.querySelectorAll('[data-testid=model-item]').length === 200);
+  const first = await phone.evaluate(() => window.firstPage);
+  console.log(`Choices built on the tap: ${first}, before the catalogue refresh: 200`);
   await atRest(phone);
   const place = () => phone.$eval('[data-model="pulsefixture/alt11"]', row => new Promise(resolve => {
     const watch = new IntersectionObserver(([frame]) => {
@@ -135,6 +149,7 @@ try {
   assert.equal(chosen, 'alt11', 'a tap selects the model under the finger at touch down');
   assert.ok(after?.visible && Math.abs(before.y - after.y) <= 1, 'Recent stays put while Director loads');
   await phone.waitForSelector('[data-model="pulsefixture/alt11"][data-current]');
+  assert.ok(first > 0 && first <= 20, "show a screen of choices before building the rest");
   await phone.close();
 } finally {
   await browser?.close();
