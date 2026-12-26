@@ -57,12 +57,14 @@ export function TranscriptContent({ sessionPath, className, scrollClassName, ...
   useBlurComposerOnScroll(useTranscriptViewport().scrollRef);
   // --composer-height is the floating composer's own height (Composer writes it on <html>). Constant: the Down button now
   // appears only far from the end, where nothing needs the extra room, and a padding that toggled with it shifted the layout.
+  // Only the padding needs the changing height. Stop it at the rows or
+  // Chromium restyles every word and tool button for each new draft line.
   // `relative`: SendAnchor's end marker is positioned against the transcript content.
   return (
     <SessionResources sessionPath={sessionPath}>
       <ConversationContent
         {...props}
-        className={cn(className, "relative pb-[calc(var(--composer-height,7rem)+1rem)]")}
+        className={cn(className, "relative pb-[calc(var(--composer-height,7rem)+1rem)] *:[--composer-height:initial]")}
         scrollClassName={cn(
           scrollClassName,
           !revealed && CURTAINED,
