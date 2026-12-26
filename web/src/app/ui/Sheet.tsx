@@ -648,7 +648,11 @@ function SheetVisit({
           }}
           onSubmitCapture={open ? undefined : blockAction}
           onChangeCapture={open ? undefined : blockAction}
-          onKeyDownCapture={open ? undefined : blockAction}
+          // Escape belongs to the open dialog's document listener. The key can still be addressed to the
+          // previous panel when the timeline swaps its actions for a summary choice in a single commit.
+          onKeyDownCapture={(event) => {
+            if (!open && event.key !== "Escape") blockAction(event);
+          }}
           // The panel itself takes initial focus on a tap: screen readers enter
           // the dialog at its top, and no control wears a focus ring nobody
           // asked for. A keyboard open lands on the close button (when the
