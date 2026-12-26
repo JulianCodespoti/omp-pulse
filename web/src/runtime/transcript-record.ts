@@ -58,6 +58,8 @@ export interface TranscriptPage {
   readonly to: number;
   /** The page was asked for as what follows, or what precedes, this line. */
   readonly after?: string;
+  /** A forward read stopped short of the end of the file. */
+  readonly more?: boolean;
   /** Null only for a backward read at a line with no id (e.g. a title). */
   readonly before?: string | null;
   /** The daemon sent it as the file grew: the file reaches this far now. A page can be from before a rewrite made it shorter. */
@@ -336,8 +338,10 @@ function takePage(held: TranscriptRecord, { page, alone, clockShift = 0, ...send
   }
   const next = settleCalls(settleCopies({
     ...held, lines: joined.lines, from: joined.from, to: joined.to, heard, adrift: held.adrift && !joined.isCurrent,
-    // A page from further up says nothing of what follows the run.
-    behind: held.behind && !alone && (!joined.isCurrent || joined.to < heard),
+    // Publish the gap with its rows. Clearing it even briefly put live
+    // replies under a partial page and let a resync skip the rest. A page
+    // overtaken by another read says nothing about what still follows.
+    behind: !joined.isCurrent ? held.behind : page.more === true || (!alone && held.behind && joined.to < heard),
   }, joined, clockShift, sends, alone === true && page.from !== null), resultsFor(joined.lines));
   // What is written below rows the reader has left behind waits there with them.
   const gap = next.lines.findIndex((line) => line.shed);

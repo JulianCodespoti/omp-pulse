@@ -127,6 +127,46 @@ test("lines the file gains before its first page is read are not the chat", () =
   assert.equal(f.store.getState().transcript.heard, 100, "the chat knows that the file goes on");
 });
 
+for (const how of ["later", "resync"]) {
+  test(`a partial ${how} page must not say the last message has arrived, even briefly`, async t => {
+    globalThis.document = { visibilityState: "visible" };
+    t.after(() => { delete globalThis.document; });
+    const f = fixture({ cap: 60, last: 49 });
+    f.controller.owner.seedQueuedMessages = async () => {};
+    // The reader has reached the bottom of the first page, not of the chat.
+    // A resync means the old byte offset no longer tells us how much follows.
+    f.store.getState().apply({ type: "adrift" });
+    const ends = [];
+    const stop = f.store.subscribe(state => {
+      if (state.evictedBottom === 0) ends.push(state.transcript.lines.at(-1)?.id);
+    });
+    if (how === "later") await f.controller.loadLater();
+    else await f.controller.recovery.catchUp("resync");
+    stop();
+    const last = how === "later" ? 11 : 19;
+    assert.deepEqual(ids(f.store), rows(8, last), "no jump over unread messages");
+    assert.deepEqual(ends, [], "not even one notification can put the live reply below a gap");
+    assert.equal(f.store.getState().evictedBottomAfter, 10 * (last + 1));
+    assert.equal(await f.controller.loadLater(), true);
+    assert.deepEqual(ids(f.store), rows(8, last + 2));
+    assert.equal(await f.controller.jumpToLatest(), true, "an explicit jump still reaches the end");
+    assert.deepEqual(ids(f.store), rows(48, 49));
+    assert.equal(f.store.getState().evictedBottom, 0);
+  });
+}
+
+test("an overtaken page saying more cannot reopen a gap the other read has filled", async () => {
+  const f = fixture({ cap: 60, last: 19 });
+  const gate = f.gate = deferred();
+  const late = f.controller.loadLater();
+  f.controller.pages.takeTail(f.span(8, 19));
+  assert.equal(f.store.getState().evictedBottom, 0);
+  gate.resolve();
+  await late;
+  assert.deepEqual(ids(f.store), rows(8, 19));
+  assert.equal(f.store.getState().evictedBottom, 0);
+});
+
 test("an older page does not make the chat forget that newer rows follow", async () => {
   const f = fixture({ atBottom: false });
   f.store.getState().apply({ type: "behind" });
@@ -171,6 +211,73 @@ for (const starts of [false, true])
     assert.deepEqual(ids(f.store), starts ? rows(8, 19) : rows(48, 49));
     assert.equal(f.store.getState().evictedBottom > 0, starts);
     assert.equal(f.reads.length, 6, "and none of them twice");
+  });
+
+test("a failed latest read cannot put a partial page in place of the reply on screen", async t => {
+  const retries = [];
+  globalThis.document = { visibilityState: "visible" };
+  globalThis.window = { setTimeout: fn => retries.push(fn), clearTimeout() {} };
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  const f = fixture({ cap: 60 });
+  const { recovery, pages, owner } = f.controller;
+  owner.seedQueuedMessages = async () => {};
+  f.last = 49;
+  f.store.getState().apply({ type: "reply-end", reply: { id: "live:reply", role: "assistant", text: "Last reply", parts: [], startedAt: 3000 } });
+  f.answer = ({ after }, page) => {
+    if (after !== undefined) return page;
+    // Pull down while the tail is in flight, with only the live row on screen.
+    pages.viewportMetrics = () => ({ awaitsNewest: false, onScreen: () => ({ atEnd: true }) });
+    throw new Error("lost tail");
+  };
+  assert.equal(await recovery.catchUpWithResult("ws-open"), false);
+  assert.deepEqual(f.store.getState().messages.map(row => row.text), ["u8", "u9", "Last reply"]);
+  assert.equal(recovery.resyncPending, true);
+  assert.equal(retries.length, 1);
+  recovery.skipCooldown();
+  retries[0]();
+  await new Promise(setImmediate);
+  assert.equal(f.reads.length, 12, "five pages and the tail, twice");
+  assert.equal(retries.length, 1, "a broken tail cannot cause an endless retry");
+  assert.equal(recovery.resyncPending, true);
+  assert.match(f.store.getState().error, /lost tail/);
+  f.answer = undefined;
+  await recovery.reloadHistory();
+  assert.equal(recovery.resyncPending, false);
+  assert.deepEqual(f.store.getState().transcript.saved.map(row => row.sourceEntryId), rows(48, 49));
+});
+
+for (const cap of [4, 60])
+  test(`a reply being read has a place above the newest page (window ${cap})`, async t => {
+    globalThis.document = { visibilityState: "visible" };
+    t.after(() => { delete globalThis.document; });
+    const f = fixture({ cap });
+    const { recovery, pages, owner, live } = f.controller;
+    owner.seedQueuedMessages = async () => {};
+    f.last = 49;
+    const message = n => ({ role: "assistant", api: "test", model: "one", provider: "test", timestamp: 1_700_000_000_000 + n, content: [{ type: "text", text: `Reply ${n}` }] });
+    live.commitStreamingMessage(message(45));
+    pages.viewportMetrics = () => ({ scrollHeight: 10_000, clientHeight: 500, awaitsNewest: false, onScreen: () => ({ atEnd: true }) });
+    f.answer = ({ before, id }, page) => {
+      if (before !== undefined) assert.equal(id, `u${before / 10}`, "find the page by id even if the file changed length");
+      return { ...page, entries: page.entries.map(row => ({ ...row, message: message(Number(row.id.slice(1))) })) };
+    };
+    const hasReply = () => f.store.getState().messages.some(row => row.text === "Reply 45");
+    assert.ok(hasReply());
+    let missed = false;
+    const stop = f.store.subscribe(() => { if (!hasReply()) missed = true; });
+    await recovery.catchUp("resync");
+    stop();
+    assert.equal(missed, false, "keep the row through the whole read");
+    if (cap === 4) {
+      assert.deepEqual(ids(f.store), rows(44, 45));
+      assert.equal(f.store.getState().evictedBottomAfter, 460);
+      assert.equal(await f.controller.loadLater(), true);
+      assert.deepEqual(ids(f.store), rows(44, 47));
+      assert.equal(await f.controller.loadLater(), true);
+      assert.deepEqual(ids(f.store), rows(46, 49));
+    } else assert.deepEqual(ids(f.store), rows(44, 49), "join through the newest reply once");
+    assert.equal(f.store.getState().evictedBottom, 0);
+    assert.equal(f.store.getState().endOffset, 500);
   });
 
 for (const oldEnd of [100, 2300, 2320, 10_000]) {
