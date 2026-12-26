@@ -31,6 +31,7 @@ test("the next read sees the whole answer after a short read in the middle of a 
 
 test("a file being rewritten can be empty before it has its first line", (t) => {
   const file = session(t, "");
+  assert.equal(readSessionEntries(file + ".missing"), undefined);
   assert.deepEqual(readSessionEntries(file), []);
   appendFileSync(file, JSON.stringify(user) + "\n");
   assert.deepEqual(readSessionEntries(file), [user]);
