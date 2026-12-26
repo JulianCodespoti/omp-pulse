@@ -235,7 +235,7 @@ for (const shell of ["sh", "pwsh", "powershell"]) {
     writeFileSync(join(dir, script), source);
     const args = windows ? ["-NoProfile", "-NonInteractive", "-File", script] : [script];
     const dest = join(dir, "bin");
-    const run = (env = {}) => execFileAsync(shell, args, {
+    const run = (env = {}, argv = args) => execFileAsync(shell, argv, {
       cwd: dir,
       env: {
         ...process.env, OMP_PULSE_VERSION: "", OMP_PULSE_BASE_URL: "", OMP_PULSE_INSTALL_DIR: dest,
@@ -271,6 +271,36 @@ for (const shell of ["sh", "pwsh", "powershell"]) {
     }
     manifest = line.replace(hash, "0".repeat(64));
     await assert.rejects(run(pin), (error) => /SHA256 mismatch/.test(error.stderr));
+    if (!windows) return;
+
+    // -File has its own scope. The README pipes text to iex in the same
+    // window the person will go on using, even if the download was bad.
+    const paste = String.raw`
+$ErrorActionPreference = 'Continue'
+$Tmp = $Base = $Zip = 'caller'
+$priorProtocol = [Net.ServicePointManager]::SecurityProtocol
+$refused = $false
+try { Get-Content -Raw -LiteralPath ./install.ps1 | iex }
+catch {
+    if ($_.Exception.Message -notlike 'SHA256 mismatch:*') { throw }
+    $refused = $true
+}
+if ($refused -ne ($env:BAD_ARCHIVE -eq 'yes')) { throw 'wrong checksum outcome' }
+if ($ErrorActionPreference -ne 'Continue') { throw "installer left ErrorActionPreference at $ErrorActionPreference" }
+if ($Tmp -ne 'caller' -or $Base -ne 'caller' -or $Zip -ne 'caller') { throw 'installer overwrote caller variables' }
+if ([Net.ServicePointManager]::SecurityProtocol -ne $priorProtocol) { throw 'installer changed TLS for subsequent requests' }
+`;
+    for (const bad of [false, true]) {
+      await t.test(`iex preserves the calling shell after ${bad ? "checksum failure" : "success"}`, async () => {
+        manifest = bad ? line.replace(hash, "0".repeat(64)) : line;
+        const home = join(dir, bad ? "refused" : "installed");
+        await run({ ...pin, LOCALAPPDATA: home, BAD_ARCHIVE: bad ? "yes" : "no" },
+          ["-NoProfile", "-NonInteractive", "-Command", paste]);
+        const file = join(home, "Programs", "omp-pulse", exe);
+        if (bad) assert.throws(() => statSync(file), { code: "ENOENT" });
+        else assert.equal(readFileSync(file, "utf8"), "fixture");
+      });
+    }
   });
 }
 

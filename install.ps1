@@ -7,11 +7,11 @@
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File install.ps1
 #   $env:OMP_PULSE_VERSION = "0.1.0"; .\install.ps1   # pin a version
-$ErrorActionPreference = "Stop"
 
-# TLS 1.2: PowerShell 5.1 on older Windows defaults to TLS 1.0, which GitHub
-# rejects. Must be set before any web call.
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+# The README pipes this whole file to iex in the user's window. Run it in
+# a child scope so Stop and the installer variables don't outlive the paste.
+& {
+$ErrorActionPreference = "Stop"
 
 # --- detect architecture ------------------------------------------------------
 $Arch = $env:PROCESSOR_ARCHITECTURE
@@ -27,8 +27,13 @@ $Base = if ($env:OMP_PULSE_BASE_URL) { $env:OMP_PULSE_BASE_URL } elseif ($Pin) {
 $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\omp-pulse"
 $Tmp = Join-Path $env:TEMP ("omp-pulse-install-" + [Guid]::NewGuid().ToString("N"))
 
+# SecurityProtocol is process-wide, so the child scope alone can't restore it.
+$PreviousProtocol = [Net.ServicePointManager]::SecurityProtocol
 New-Item -ItemType Directory -Force -Path $Tmp | Out-Null
 try {
+    # Older Windows PowerShell defaults to TLS 1.0, which GitHub rejects.
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
     # Read SHA256SUMS FIRST: it is the release's manifest, and an older release
     # may not carry this platform.
     # Saved to a file because release assets are served as
@@ -83,6 +88,7 @@ try {
     Copy-Item -Path (Join-Path $Tmp "omp-pulse.exe") -Destination $InstallDir -Force
 }
 finally {
+    [Net.ServicePointManager]::SecurityProtocol = $PreviousProtocol
     Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue
 }
 
@@ -98,3 +104,4 @@ if (-not $OnPath) {
 }
 Write-Host ""
 Write-Host "next step: run  omp-pulse setup"
+}
