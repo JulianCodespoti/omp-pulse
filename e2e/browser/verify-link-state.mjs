@@ -15,7 +15,7 @@ const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
 const SESSIONS = process.env.OMP_PULSE_TEST_SESSIONS;
 
-if (!BASE || !TOKEN || !SESSIONS) {
+if (!BASE || !TOKEN || !SESSIONS || !process.env.OMP_PULSE_TEST_TMP) {
   console.error("run through e2e/with-test-daemon.sh");
   console.error("  e2e/with-test-daemon.sh node e2e/browser/verify-link-state.mjs");
   process.exit(2);
@@ -31,18 +31,19 @@ const check = (name, ok, detail = "") => {
   if (!ok) failures++;
 };
 
-const CWD = "/tmp/verify-link-state";
+const CWD = process.env.OMP_PULSE_TEST_TMP;
 const dir = `${SESSIONS}/${CWD.replaceAll("/", "-")}`;
 mkdirSync(dir, { recursive: true });
 mkdirSync(CWD, { recursive: true });
 const stamp = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
-for (const [i, title] of ["Link Alpha", "Link Beta"].entries()) {
-  const sid = `019ff500-0000-7000-0000-00000000000${i + 1}`;
+const chats = Array.from({ length: 12 }, (_, i) => `Link ${i + 1}`);
+for (const [i, title] of chats.entries()) {
+  const sid = `019ff500-0000-7000-0000-0000000000${String(i + 1).padStart(2, "0")}`;
   const entries = [
     { type: "session", id: sid, cwd: CWD, title },
     { id: `${sid}-u`, type: "message", timestamp: stamp, message: { id: `${sid}-mu`, role: "user", content: [{ type: "text", text: "hi" }] } },
   ];
-  writeFileSync(`${dir}/2026-08-20T12-1${i}-00-000Z_${sid}.jsonl`, entries.map((e) => JSON.stringify(e)).join("\n") + "\n");
+  writeFileSync(`${dir}/2026-08-20T12-${10 + i}-00-000Z_${sid}.jsonl`, entries.map((e) => JSON.stringify(e)).join("\n") + "\n");
 }
 const when = new Date(Date.now() - 2 * 60 * 1000);
 utimesSync(dir, when, when);
@@ -88,7 +89,7 @@ try {
   await page.waitForSelector("[data-testid='new-session-menu']", { timeout: 20000 });
   await (await page.$("[data-testid='new-session-menu']")).click();
   await page.waitForSelector("[data-testid='session-switcher']", { timeout: 10000 });
-  check("the drawer lists the chats while connected", await until(() => document.querySelectorAll("[data-testid='session-switcher'] [data-testid='session-row']").length >= 2, 15000));
+  check("the drawer lists the chats while connected", await until(() => document.querySelectorAll("[data-testid='session-switcher'] [data-testid='session-row']").length === 12, 15000));
   check("no connection banner while the link is live", (await page.$("[data-testid='link-banner']")) === null);
   const before = await rows();
   // Keep measuring the first chat, not the drawer or scrollTop: those
@@ -108,7 +109,7 @@ try {
   const state = await page.$eval("[data-testid='switcher-computer']", (n) => n.getAttribute("data-state")).catch(() => "");
   // cutLink() takes the browser's network away, so the one indicator reads "offline" (unreachable plus no network).
   check("the computer row says the link is down, as the one indicator reads it", state === "unreachable" || state === "offline", state);
-  check("the chats it already had stay on screen", (await rows()) === before && before >= 2, `rows=${await rows()}/${before}`);
+  check("the chats it already had stay on screen", (await rows()) === before && before === chats.length, `rows=${await rows()}/${before}`);
   check("no skeleton replaces them", (await page.$("[aria-label='Loading chats']")) === null);
   positions.push(await place());
   const retry = '[data-testid="session-switcher"] [data-testid="link-banner"] button';
@@ -130,6 +131,25 @@ try {
   positions.push(await place());
   check("the same chat stays put through connection loss, Retry and recovery",
     positions.every(y => Math.abs(y - positions[0]) <= 1), `top in px: ${positions.join(", ")}`);
+
+  // The other end: the reader scrolls to the last row while offline.
+  // Dropping the warning must not clamp the list and put it under Settings.
+  await cutLink();
+  await page.waitForSelector(retry, { visible: true });
+  const last = (await page.$$("[data-testid='session-switcher'] [data-testid='session-row']")).at(-1);
+  await last.evaluate(el => {
+    const list = el.closest('[data-testid="switcher-sessions"]').parentElement;
+    list.scrollTop = list.scrollHeight;
+  });
+  const bottom = await place(last);
+  check("the last chat is clear of the buttons", await last.evaluate(button => {
+    const box = button.getBoundingClientRect();
+    return box.bottom <= document.querySelector('[data-testid="sidebar-actions"]').getBoundingClientRect().top;
+  }));
+  await page.setOfflineMode(false);
+  await page.waitForSelector(retry, { hidden: true });
+  const back = await place(last);
+  check("the same chat stays put at the end of the list", Math.abs(bottom - back) <= 1, `last row at ${bottom} then ${back} px`);
 
   // The chat is where the old "Reconnecting to your computer…" spinner sat for
   // as long as the computer was away, saying nothing.
