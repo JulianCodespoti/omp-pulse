@@ -278,14 +278,48 @@ try {
     console.log('PASS still paired after reload without a code');
   }
   if (entry) {
-    if (update && !(await loaded())) {
-      stage = 'Update on the cached client';
-      const button = await page.waitForFunction(() => [...document.querySelectorAll('button')]
-        .find(b => b.textContent.trim() === 'Update' && b.getBoundingClientRect().height), {timeout:60000});
-      await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded', timeout:60000}), button.asElement().click()]);
-      console.log('PASS accepted Update on the cached client');
+    if (update) {
+      // With no chats yet, 0.4.1 can have a waiting worker but no Update
+      // banner. Use the Version row, then check it from the replacement app.
+      const versionRow = '[data-testid="settings-about"]';
+      const openSettings = async status => {
+        stage = 'Settings / Version: ' + status;
+        for (const id of ['new-session-menu','switcher-settings']) {
+          const selector = `[data-testid="${id}"]`;
+          await page.waitForSelector(selector,{visible:true});
+          await atRest(page);
+          await page.locator(selector).click();
+        }
+        await page.waitForFunction((selector,expected) => {
+          const row = document.querySelector(selector);
+          return row?.getBoundingClientRect().height && row.textContent.includes('Version') && row.textContent.includes(expected);
+        }, {}, versionRow, status);
+        await atRest(page);
+        await page.$eval(versionRow, row => row.scrollIntoView({block:'center'}));
+        await atRest(page);
+        console.log('PASS Settings / Version:',status);
+      };
+      if (!(await loaded())) {
+        await openSettings('Update available');
+        stage = 'Update on the Version page';
+        await page.locator(versionRow).click();
+        const button = await page.waitForFunction(() => [...document.querySelectorAll('button')]
+          .find(b => b.textContent.trim() === 'Update' && b.getBoundingClientRect().height && !b.closest('[data-testid="app-banner"]')));
+        await atRest(page);
+        stage = 'reload after pressing Update';
+        await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded', timeout:90000}), button.asElement().click()]);
+        console.log('PASS accepted Update on the cached client');
+        await page.waitForSelector(input,{visible:true});
+        await atRest(page);
+      }
+      if (!(await loaded())) throw new Error('still showing the cached client');
+      await openSettings('Up to date');
+      stage = 'reopen the same address, still paired';
+      await page.goto(address+'/app/', {waitUntil:'domcontentloaded'});
       await page.waitForSelector(input,{visible:true});
       await atRest(page);
+      await page.waitForFunction(() => navigator.serviceWorker.controller?.state === 'activated');
+      console.log('PASS paired after reopening with an active worker');
     }
     stage = 'matching browser bundle before the first message';
     if (!(await loaded())) throw new Error('different browser bundle');

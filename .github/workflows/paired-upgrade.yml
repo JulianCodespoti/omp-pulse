@@ -1,0 +1,176 @@
+name: Upgrade a paired browser using the verified rehearsal archives
+on:
+  push:
+    branches: [test/readme-first-reply]
+    paths: [.github/workflows/paired-upgrade.yml]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: 58d11a10b04d0a2ec75f379f30680a6c82b651b4
+jobs:
+  upgrade:
+    name: Upgrade / ${{ matrix.os }} / ${{ matrix.method }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, method: sh }
+          - { os: macos-15, method: sh }
+          - { os: windows-latest, method: powershell }
+          - { os: windows-latest, method: pwsh }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      INSTALL_METHOD: ${{ matrix.method }}
+      MODEL: local
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: driver
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /web/hosted-install.*
+            /web/model-download.sh
+            /web/base-install.sh
+      - name: Use the README as published and only the browser driver from this branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(git -C driver rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "${OMP_PULSE_VERSION:-}${OMP_PULSE_INSTALL_DIR:-}${OMP_PULSE_BASE_URL:-}${INSTALL_SOURCE:-}"
+          # Bypass Git for Windows' CRLF conversion, as on GitHub's copy button.
+          for name in README.md docs/user/windows.md docs/user/getting-started.md; do
+            git show "HEAD:$name" > "$name"
+          done
+          for name in web/hosted-install.{mjs,sh,ps1} web/model-download.sh web/base-install.sh; do
+            test ! -e "$name"
+            git -C driver show "HEAD:$name" > "$name"
+          done
+          git hash-object --no-filters README.md
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v8
+        with:
+          name: rehearsal-archives
+          path: archives
+          run-id: 51966352336
+          github-token: ${{ github.token }}
+      - name: Check the original manifest and all five archives before installing
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd archives
+          node <<'JS'
+          const hash = require('node:crypto').createHash;
+          const fs = require('node:fs');
+          const digest = file => hash('sha256').update(fs.readFileSync(file)).digest('hex');
+          const manifest = digest('SHA256SUMS');
+          if (manifest !== '248d07732033c45d89cc2f592b7e04fef145689741e8740e6ac3a0fc06ba6184') throw Error('not the original manifest');
+          for (const line of fs.readFileSync('SHA256SUMS','utf8').trim().split('\n')) {
+            const [expected,name] = line.split('  ');
+            if (digest(name) !== expected) throw Error('different build');
+          }
+          console.log('PASS matching archives from 51966352336:',manifest);
+          JS
+      - name: Open a terminal for Ctrl+C
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://registry.npmjs.org/node-pty/-/node-pty-1.1.0.tgz -o tty.tgz
+          node -e "if (require('node:crypto').createHash('sha256').update(require('node:fs').readFileSync('tty.tgz')).digest('hex') !== 'c7517f19083ddcb05f276904680eb2b11a6b5ecab778b8e4e5685a6d645b3f60') process.exit(1)"
+          mkdir tty
+          (cd tty && npm install --no-audit --no-fund --no-save ../tty.tgz)
+          if [[ $RUNNER_OS == macOS ]]; then chmod +x tty/node_modules/node-pty/prebuilds/darwin-*/spawn-helper; fi
+      - name: Get the merged guide, local model and browser driver
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --prefix web --ignore-scripts --no-audit --no-fund
+          bash web/model-download.sh
+      - name: Install upstream omp
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          VM_KIND: ${{ runner.environment }}
+        run: |
+          if [[ $RUNNER_OS == macOS ]]; then zsh -f web/hosted-install.sh; else bash web/hosted-install.sh; fi
+      - name: Install upstream omp in PowerShell
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: ${{ matrix.method }} -NoProfile -NonInteractive -File web/hosted-install.ps1 omp
+      - name: Use public scripts with a private loopback mirror of this build, no tag
+        shell: bash
+        env:
+          VM_KIND: ${{ runner.environment }}
+          EXPECTED_ENTRY: assets/index-UX6X7Yz9.js
+          CHECK_UPDATE: 'yes'
+          INSTALL_FROM_GUIDE: 'yes'
+        run: |
+          set -euo pipefail
+          interpreter=python3
+          if [[ $RUNNER_OS == Windows ]]; then interpreter=python; fi
+          "$interpreter" - <<'PY'
+          from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+          from functools import partial
+          import os, pathlib, re, subprocess, threading
+          assert re.fullmatch(r'assets/index-[a-zA-Z0-9_-]+[.]js', os.environ['EXPECTED_ENTRY'])
+          releases = pathlib.Path('archives')
+          files = (releases/'SHA256SUMS').read_text()
+          versions = set(re.findall(r'omp-pulse-([0-9.]+)-', files))
+          assert len(versions) == 1
+          version, = versions
+          with ThreadingHTTPServer(('127.0.0.1',0), partial(SimpleHTTPRequestHandler,directory=str(releases))) as http:
+              url = f'http://127.0.0.1:{http.server_port}'
+              assert version == '0.5.0'
+              os.environ.update(UPDATE_URL=url, UPDATE_VERSION=version)
+              threading.Thread(target=http.serve_forever, daemon=True).start()
+              try:
+                  subprocess.run(['node','web/hosted-install.mjs'],check=True)
+              finally:
+                  http.shutdown()
+          PY
+      - name: Check Mac publisher and policy without changing security settings
+        if: runner.os == 'macOS' && matrix.method == 'sh'
+        shell: zsh -ef {0}
+        run: |
+          exe="$HOME/.local/bin/omp-pulse"
+          shasum -a 256 "$exe" | cut -d" " -f1
+          if xattr -p com.apple.quarantine "$exe" >/dev/null 2>&1; then
+            echo 'Quarantine attribute present'
+          else
+            echo 'No quarantine attribute found'
+          fi
+          if details=$(codesign -dv --verbose=4 "$exe" 2>&1); then
+            printf '%s\n' "$details" | grep -E '^(Signature=|CodeDirectory )' || true
+            if [[ $details == *'Authority=Developer ID'* ]]; then echo 'Developer ID present'; else echo 'No Developer ID found'; fi
+          else
+            echo 'No readable code signature'
+          fi
+          if codesign --verify --strict "$exe"; then echo 'Code signature verifies'; else echo 'Signature did not verify'; fi
+          spctl --status || true
+          if review=$(spctl --assess --type execute --verbose "$exe" 2>&1); then
+            echo 'System policy assessment: accepted'
+          else
+            echo "System policy assessment exit: $?"
+          fi
+          printf '%s\n' "$review" | grep -E 'rejected|accepted|^source=|not supported|not enabled' || true
+          echo 'No Finder or Safari interaction'
+      - name: Check Windows publisher and zone marker only
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $exe = "$env:LOCALAPPDATA\Programs\omp-pulse\omp-pulse.exe"
+          Write-Host 'EXE SHA256:' (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash
+          Write-Host 'Authenticode:' (Get-AuthenticodeSignature -LiteralPath $exe).Status
+          $streams = @((Get-Item -LiteralPath $exe -Stream *).Stream)
+          Write-Host 'Zone identifier present:' ($streams -contains 'Zone.Identifier')
+          Write-Host 'No Explorer or SmartScreen interaction'
