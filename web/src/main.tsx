@@ -12,6 +12,8 @@ import { applyAppearance, followSharedAppearance, followSystemFontScale } from "
 import { startTelemetry } from "./platform/telemetry";
 import { getOmpLocal, readLocalState } from "./platform/local-mode";
 import { installPressFeedback } from "./platform/press-feedback";
+import { isCurrentClient } from "./platform/service-worker";
+import { LOADED_RELEASE_ID } from "./runtime/server-version";
 import "./styles.css";
 
 // Shown only while no mode is chosen (first run, or after Stop phone mode), so it stays out of the chunk every launch parses.
@@ -61,3 +63,11 @@ createRoot(root).render(
     </LucideProvider>
   </StrictMode>,
 );
+
+// ShellPage asks only on the first visit after an APK upgrade. A page
+// that never reached startup must still get Android's stale-client reset.
+if ("__ompHadController" in window && window.__ompHadController === true) {
+  Object.assign(window, {
+    __ompCurrentClient: (registration: ServiceWorkerRegistration) => isCurrentClient(registration, LOADED_RELEASE_ID),
+  });
+}

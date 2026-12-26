@@ -218,6 +218,34 @@ function askWorker(worker: ServiceWorker, type: "inbox-capability" | "client-rel
   });
 }
 
+/**
+ * An APK can change while its computer still serves this exact client.
+ * Keep it only if the running JS, active worker and live release agree.
+ * A worker whose shell Android evicted can also load from the network,
+ * but needs reinstalling before the next offline launch.
+ */
+export async function isCurrentClient(registration: ServiceWorkerRegistration, loaded: string): Promise<boolean> {
+  const worker = registration.active;
+  if (!worker || worker !== navigator.serviceWorker.controller || !/^[a-f0-9]{20}$/.test(loaded)) return false;
+  try {
+    // release-id is public and, unlike navigation, never served from the
+    // worker's cache. Don't hold a pending deep link for a network timeout.
+    const [info, served] = await Promise.all([
+      askWorker(worker, "client-release"),
+      fetch(new URL("release-id", registration.scope), {
+        cache: "no-store", credentials: "omit", redirect: "error", signal: AbortSignal.timeout(1500),
+      }).then((res) => res.ok ? res.text() : ""),
+    ]);
+    if (served.trim() !== loaded || info?.releaseId !== loaded || typeof info.cacheName !== "string") return false;
+    // installRelease writes the shell last as its commit marker.
+    const shell = await caches.match(registration.scope, { cacheName: info.cacheName });
+    return shell?.ok === true && worker === navigator.serviceWorker.controller && worker.state === "activated"
+      && !registration.waiting && !registration.installing;
+  } catch {
+    return false;
+  }
+}
+
 export function onOpenMessage(handler: OpenHandler): () => void {
   openHandlers.add(handler);
   // Drain a tap that arrived before App finished registering its listener.
