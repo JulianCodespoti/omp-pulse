@@ -20,7 +20,7 @@ await run(async () => {
   await page.evaluate(async () => { await navigator.serviceWorker.register("./sw.js?next", { scope: "./" }); });
   await page.waitForFunction(async () => (await navigator.serviceWorker.ready).waiting);
   await chat.prompt("Count from 1 to 500, one number per line.");
-  await page.waitForFunction(() => document.querySelector('[data-testid="reply-text"]')?.textContent.length > 10);
+  await page.waitForFunction(() => document.querySelector('.is-assistant [data-testid="reply-text"]')?.textContent.length > 10);
 
   const dialogs = [];
   let onCall = true;
@@ -43,5 +43,5 @@ await run(async () => {
     `dialogs: ${dialogs.join(", ") || "none"}`);
   await page.waitForSelector(input);
   check("the update activated the waiting worker", await page.evaluate(() => navigator.serviceWorker.controller?.scriptURL.endsWith("?next")));
-  check("the draft survived the reload", await page.$eval(input, (editor) => editor.value === "keep my draft"));
+  check("the draft survived the reload", await page.waitForFunction((selector) => document.querySelector(selector)?.value === "keep my draft", { timeout: 5000 }, input).catch(() => false));
 });
