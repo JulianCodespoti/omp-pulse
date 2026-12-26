@@ -40,6 +40,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
           if (Test-Path "$HOME\.omp") { throw 'not clean' }
           $lines = Get-Content README.md
           $start = ($lines | Select-String -Pattern '^git clone ').LineNumber
@@ -50,7 +51,9 @@ jobs:
             Invoke-Expression $line
             if ($LASTEXITCODE) { throw "failed: $line" }
           }
-          git -C omp-pulse rev-parse HEAD
+          # Unlike the Unix pipe, Invoke-Expression ran cd in this shell.
+          git rev-parse HEAD
+          if ($LASTEXITCODE) { throw 'could not identify installed commit' }
           irm https://omp.sh/install.ps1 | iex
           "$env:LOCALAPPDATA\omp" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           "$env:USERPROFILE\.cargo\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
