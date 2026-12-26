@@ -213,6 +213,39 @@ for (const starts of [false, true])
     assert.equal(f.reads.length, 6, "and none of them twice");
   });
 
+test("a failed latest read cannot put a partial page in place of the reply on screen", async t => {
+  const retries = [];
+  globalThis.document = { visibilityState: "visible" };
+  globalThis.window = { setTimeout: fn => retries.push(fn), clearTimeout() {} };
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  const f = fixture({ cap: 60 });
+  const { recovery, pages, owner } = f.controller;
+  owner.seedQueuedMessages = async () => {};
+  f.last = 49;
+  f.store.getState().apply({ type: "reply-end", reply: { id: "live:reply", role: "assistant", text: "Last reply", parts: [], startedAt: 3000 } });
+  f.answer = ({ after }, page) => {
+    if (after !== undefined) return page;
+    // Pull down while the tail is in flight, with only the live row on screen.
+    pages.viewportMetrics = () => ({ awaitsNewest: false, onScreen: () => ({ atEnd: true }) });
+    throw new Error("lost tail");
+  };
+  assert.equal(await recovery.catchUpWithResult("ws-open"), false);
+  assert.deepEqual(f.store.getState().messages.map(row => row.text), ["u8", "u9", "Last reply"]);
+  assert.equal(recovery.resyncPending, true);
+  assert.equal(retries.length, 1);
+  recovery.skipCooldown();
+  retries[0]();
+  await new Promise(setImmediate);
+  assert.equal(f.reads.length, 12, "five pages and the tail, twice");
+  assert.equal(retries.length, 1, "a broken tail cannot cause an endless retry");
+  assert.equal(recovery.resyncPending, true);
+  assert.match(f.store.getState().error, /lost tail/);
+  f.answer = undefined;
+  await recovery.reloadHistory();
+  assert.equal(recovery.resyncPending, false);
+  assert.deepEqual(f.store.getState().transcript.saved.map(row => row.sourceEntryId), rows(48, 49));
+});
+
 for (const oldEnd of [100, 2300, 2320, 10_000]) {
   test(`reopening past a gap after a rewrite: a phone at byte ${oldEnd} sees the same latest turns as a cold one`, async (t) => {
     globalThis.document = { visibilityState: "visible" };
