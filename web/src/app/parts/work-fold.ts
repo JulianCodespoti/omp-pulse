@@ -584,6 +584,9 @@ export interface StretchUiState {
   showAll: boolean;
   /** The first step the reader opened. Older pages add steps before it. */
   firstShown?: string;
+  /** The gallery has its own disclosure, independent of the step list. */
+  firstPhoto?: string;
+  photosOpen?: boolean;
   /** Individual step keys currently expanded inline. */
   openSteps: Set<string>;
   /** Last observed `live` flag so `true -> false` resets an untouched/live override to collapse cleanly. */

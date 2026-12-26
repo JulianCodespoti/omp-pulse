@@ -392,6 +392,49 @@ try {
   await listed("the newest reply at the top", found => found[0]?.title === "Print job 33");
   check("at the top the reader still sees the newest chats", await header() === top && await page.$eval(job(33), row => row.getBoundingClientRect().bottom < innerHeight));
 
+  // Director's short list and the drawer read the same Android snapshot.
+  // Count the live clocks that actually cross the bridge, not elapsed time:
+  // a slow machine can miss a tick. Neither timers nor the bridge are delayed.
+  await page.evaluate(() => {
+    const every = window.setInterval, clear = window.clearInterval;
+    const read = window.OmpLocal.otherChats;
+    let ticking;
+    const clocks = new Set();
+    window.polls = { clocks, calls: 0 };
+    window.setInterval = (fn, ms, ...args) => {
+      if (typeof fn !== "function") return every(fn, ms, ...args);
+      const id = every((...params) => {
+        ticking = id;
+        try { return fn.apply(window, params); } finally { ticking = undefined; }
+      }, ms, ...args);
+      return id;
+    };
+    window.clearInterval = (id) => { clocks.delete(id); clear(id); };
+    window.OmpLocal.otherChats = (known) => {
+      if (ticking !== undefined) {
+        clocks.add(ticking);
+        window.polls.calls++;
+      }
+      return read(known);
+    };
+  });
+  await page.tap(`${LIST} [data-testid='switcher-director']`);
+  await page.waitForSelector("[data-testid='director-header']");
+  await atRest(page);
+  await showSessionsList(page);
+  await listed("desk in Chats over Director", found => found.some(row => row.title === "Print job 33"));
+  const back = await browser.newPage();
+  await until("the two lists to be hidden", () => page.evaluate(() => document.hidden));
+  await page.evaluate(() => { window.polls.calls = 0; });
+  await page.bringToFront();
+  await back.close();
+  await page.waitForFunction(() => window.polls.calls >= 3);
+  const clocks = await page.evaluate(() => window.polls.clocks.size);
+  check("Chats over Director waits on Android once per tick", clocks === 1, `${clocks} clocks reading otherChats`);
+  answer(32);
+  await listed("desk still refreshes on return", found => found[0]?.title === "Print job 32");
+  check("the reply on desk is visible", true);
+
   check("no page errors", pageErrors.length === 0, pageErrors.join(" | "));
 } catch (error) {
   check("the suite runs to its end", false, `${String(error).slice(0, 300)} ${JSON.stringify(await rows().catch(() => null))}`);

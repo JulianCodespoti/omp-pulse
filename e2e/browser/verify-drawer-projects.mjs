@@ -1,0 +1,80 @@
+#!/usr/bin/env node
+// The chat already knows two recent projects when Chats slides in. Its
+// shorter first page can hold only one of them. It isn't a project deletion.
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { openPairedPage } from "../lib/browser-pairing.mjs";
+import { launchBrowser, startWebApp } from "../lib/env.mjs";
+import { currentFormat } from "../lib/session-file.mjs";
+import { atRest, until } from "../lib/wait.mjs";
+
+const { OMP_PULSE_TEST_BASE: base, OMP_PULSE_TEST_TOKEN: token, OMP_PULSE_TEST_TMP: tmp, OMP_PULSE_TEST_SESSIONS: sessions } = process.env;
+if (!base || !token || !tmp || sessions !== join(tmp, "data", "omp", "sessions") || new URL(base).port === "7682") {
+  throw new Error("Run through e2e/run.sh against a throwaway daemon");
+}
+const files = Array.from({ length: 14 }, (_, i) => {
+  const cwd = join(sessions, i < 12 ? "shop" : "manuals");
+  mkdirSync(cwd, { recursive: true });
+  const id = `019ff500-0000-7000-0000-${String(i + 1).padStart(12, "0")}`;
+  const timestamp = new Date(Date.now() - (i + 1) * 60_000).toISOString();
+  const file = join(cwd, `2026-09-01T00-00-00-000Z_${id}.jsonl`);
+  const entries = currentFormat([
+    { type: "session", id, cwd, timestamp, title: `Receipt ${i}` },
+    { type: "message", id: "a0000001", timestamp, message: { role: "user", content: "Check the total" } },
+    { type: "message", id: "a0000002", timestamp, message: { role: "assistant", content: [{ type: "text", text: "- Total checked.\n- Discount applied." }], stopReason: "stop" } },
+  ]);
+  writeFileSync(file, entries.map(row => JSON.stringify(row)).join("\n") + "\n");
+  return file;
+});
+const app = await startWebApp({ base });
+const browser = await launchBrowser();
+try {
+  const page = await browser.newPage();
+  await page.setViewport({ width: 411, height: 840, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
+  await openPairedPage(page, `${app.url}#s=${encodeURIComponent(files[0])}`, token, { waitUntil: "domcontentloaded" });
+  const list = '[data-testid="session-switcher"]';
+  await page.waitForSelector('.chat-scroll li', { visible: true });
+  await page.waitForFunction(selector => document.querySelectorAll(`${selector} [data-testid="switcher-project"]`).length === 2, {}, list);
+  await atRest(page);
+  // Hold each page separately: the second can arrive just a frame after
+  // the first and put the missing shortcut straight back.
+  let first, older;
+  await page.setRequestInterception(true);
+  page.on("request", request => {
+    const url = new URL(request.url());
+    if (url.pathname === "/api/sessions") {
+      if (!older && url.searchParams.has("cursor")) { older = request; return; }
+      if (!first && url.searchParams.get("limit") === "12") { first = request; return; }
+    }
+    void request.continue();
+  });
+  const y = await page.$eval('.chat-scroll li', li => Math.round(li.getBoundingClientRect().top + li.clientHeight / 2));
+  const swipe = await page.touchscreen.touchStart(72, y);
+  for (const x of [104, 180, 256, 320]) await swipe.move(x, y);
+  await swipe.end();
+  await page.waitForSelector(`${list}[data-open]`);
+  await atRest(page);
+  const place = () => page.$eval(`${list} [data-testid="switcher-projects"]`, button => new Promise(resolve => {
+    const observer = new IntersectionObserver(([frame]) => {
+      observer.disconnect();
+      resolve(frame.isIntersecting ? Math.round(frame.boundingClientRect.top) : null);
+    });
+    observer.observe(button);
+  }));
+  const rows = count => page.waitForFunction((selector, n) => document.querySelectorAll(`${selector} [data-testid="session-row"]`).length === n, {}, list, count);
+  const before = await place();
+  await (await until("the first drawer page", () => first)).continue();
+  await rows(12);
+  const during = await place();
+  // In a short viewport the end of the list is not in sight yet.
+  await page.$eval(`${list} [data-testid="session-load-more"]`, button => button.click());
+  await (await until("the next drawer page", () => older)).continue();
+  await rows(14);
+  const after = await place();
+  console.log("All projects during the first swipe, first page, next page (px):", before, during, after);
+  assert.ok(before !== null && before === during && during === after, "the two recent projects keep their places");
+} finally {
+  await browser.close();
+  app.stop();
+}

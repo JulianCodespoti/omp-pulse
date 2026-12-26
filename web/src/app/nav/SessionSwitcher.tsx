@@ -36,7 +36,7 @@ import {
   subscribeLocalState,
 } from "../session-format";
 import { resolveAnswerSession } from "../sessions/answer-session";
-import { appendPage, firstPageOnly, refreshPages, type DrawerPages } from "../sessions/drawer-pages";
+import { appendPage, firstPageOnly, refreshPages, withKnownOlder, type DrawerPages } from "../sessions/drawer-pages";
 import { useDeletedPaths } from "../sessions/pending-delete";
 import { sessionSearchPresentation } from "../sessions/search-presentation";
 import { TranscriptSearch } from "../sessions/transcript-search";
@@ -533,11 +533,22 @@ export const SessionSwitcher = memo(function SessionSwitcher({
   const paired = useOtherComputers(active, visible);
   useKeptSeen(cachedUnscopedSessions);
 
+  // On the first swipe the drawer has the main list, then just twelve
+  // chats. A second project outside that page disappeared, moving every
+  // row up a place until somebody scrolled far enough to load it again.
+  const liveProjects = useMemo(() => {
+    if (project !== null || searchOpen) return [];
+    const known = nextCursor && cachedUnscopedSessions.length
+      ? withKnownOlder(listed, cachedUnscopedSessions, currentPath)
+      : listed;
+    return recentProjects(deleted.size ? known.filter((session) => !deleted.has(session.path)) : known, 2);
+  }, [project, searchOpen, nextCursor, cachedUnscopedSessions, listed, currentPath, deleted]);
+
   // Chromium clicks the row under the finger at lift. A reply on another
   // computer moved its chat up a row during a tap and opened it instead.
   // Hold only the list being drawn, not the refresh or the action's data.
   const live = {
-    sessions: liveSessions, awaiting: liveAwaiting, pinnedSet: livePins,
+    sessions: liveSessions, projects: liveProjects, awaiting: liveAwaiting, pinnedSet: livePins,
     others: useListedAlone() ? NO_COMPUTERS : paired,
     hasMoreLoaded: listed.length > RECENT_LIMIT, hasOlder: nextCursor !== null,
   };
@@ -562,7 +573,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
       window.removeEventListener("pointercancel", lift, true);
     };
   }, [press, request]);
-  const { sessions, awaiting, pinnedSet, others, hasMoreLoaded, hasOlder } = press?.request === request ? press.rows : live;
+  const { sessions, projects, awaiting, pinnedSet, others, hasMoreLoaded, hasOlder } = press?.request === request ? press.rows : live;
   const elsewhere = useOtherChats(others);
 
   const trimmedQuery = searchOpen ? query.trim() : "";
@@ -657,10 +668,6 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     failed: Boolean(error) || messageSearchFailed,
   });
 
-  const projects = useMemo(
-    () => (!searching && project === null ? recentProjects(sessions, 2) : []),
-    [searching, project, sessions],
-  );
   const [pinnedOpen, setPinnedOpen] = useState(false);
   const [actionTarget, setActionTarget] = useState<RowActionsTarget | null>(null);
   const [answerSession, setAnswerSession] = useState<OmpSessionSummary | null>(null);
