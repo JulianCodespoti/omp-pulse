@@ -1,0 +1,56 @@
+name: README provider setup, stop before login
+on:
+  push:
+    branches: [test/readme-first-reply]
+    paths: [.github/workflows/provider-preflight.yml]
+permissions:
+  contents: read
+jobs:
+  onboarding:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, method: sh }
+          - { os: macos-15, method: sh }
+          - { os: windows-latest, method: powershell }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Open a terminal for the interactive setup prompt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://registry.npmjs.org/node-pty/-/node-pty-1.1.0.tgz -o tty.tgz
+          node -e "if (require('node:crypto').createHash('sha256').update(require('node:fs').readFileSync('tty.tgz')).digest('hex') !== 'c7517f19083ddcb05f276904680eb2b11a6b5ecab778b8e4e5685a6d645b3f60') process.exit(1)"
+          mkdir tty
+          (cd tty && npm install --no-audit --no-fund --no-save ../tty.tgz)
+          if [[ $RUNNER_OS == macOS ]]; then chmod +x tty/node_modules/node-pty/prebuilds/darwin-*/spawn-helper; fi
+      - name: Use the upstream command documented on main
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --retry 3 -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/6d82fa67b2f2a4b6960cfa2e12aea95be6ddec3a/README.md" -o README.md
+          node -e "if (require('node:crypto').createHash('sha256').update(require('node:fs').readFileSync('README.md')).digest('hex') !== '16b3d5270cb0021dcb0e2fb705da4ed4aa0925c183d67b9c468807e1153ff1fc') process.exit(1)"
+      - name: Clean machine, upstream omp
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          VM_KIND: ${{ runner.environment }}
+        run: |
+          if [[ $RUNNER_OS == macOS ]]; then zsh -f web/hosted-install.sh; else bash web/hosted-install.sh; fi
+      - name: Clean machine, upstream omp in PowerShell
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: ${{ matrix.method }} -NoProfile -NonInteractive -File web/hosted-install.ps1 omp
+      - name: Observe the provider chooser and Escape key, no login
+        env:
+          VM_KIND: ${{ runner.environment }}
+        run: node web/hosted-onboarding.mjs
