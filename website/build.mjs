@@ -34,6 +34,7 @@ const [REPO_OWNER, REPO_NAME] = REPO_SLUG.split("/");
 const SITE_URL = `https://${REPO_OWNER.toLowerCase()}.github.io/${REPO_NAME}/`;
 const SOCIAL_CARD = "assets/media/social-card.png";
 
+const BUILD_FROM_SOURCE = `${REPO_URL}#build-from-source`;
 const RAW_MAIN = `https://raw.githubusercontent.com/${REPO_SLUG}/main`;
 const RELEASES_LATEST = `${REPO_URL}/releases/latest`;
 const APK_DIRECT = `${RELEASES_LATEST}/download/omp-pulse.apk`;
@@ -431,7 +432,6 @@ function renderCommandRow(id, command, prompt = "$") {
 }
 
 function buildLandingPage() {
-  const cargoInstall = `cargo install --git ${REPO_URL} --locked`;
   const asset = (name) => `${RELEASES_LATEST}/download/omp-pulse-${VERSION}-${name}`;
   const OMP_URL = "https://github.com/can1357/oh-my-pi";
 
@@ -761,12 +761,12 @@ function buildLandingPage() {
           <span class="step-num" aria-hidden="true">1</span>
           <div class="step-body">
             <h3>Install Pulse on your computer.</h3>
+            <p class="step-note">Choose your installer below or <a href="${escapeHtml(BUILD_FROM_SOURCE)}">build from source</a>.</p>
             <div class="install-box" aria-label="Install OMP Pulse on your computer">
               <div class="install-tabs" role="tablist" aria-label="Install platform">
                 <button class="install-tab" type="button" role="tab" aria-selected="true" data-install-tab data-prompt="$" data-cmd="${escapeHtml(UNIX_INSTALL)}">Mac &amp; Linux</button>
                 <button class="install-tab" type="button" role="tab" aria-selected="false" data-install-tab data-prompt="$" data-cmd="${escapeHtml(BREW_INSTALL)}">Homebrew</button>
                 <button class="install-tab" type="button" role="tab" aria-selected="false" data-install-tab data-prompt="PS>" data-cmd="${escapeHtml(WIN_INSTALL)}">Windows</button>
-                <button class="install-tab" type="button" role="tab" aria-selected="false" data-install-tab data-prompt="$" data-cmd="${escapeHtml(cargoInstall)}">From source</button>
               </div>
               <div class="install-cmd-row">
                 <div class="install-cmd">
@@ -1182,7 +1182,7 @@ function buildLlmsTxt() {
 - macOS / Linux: \`${UNIX_INSTALL}\`
 - Homebrew (macOS / Linux): \`${BREW_INSTALL}\`
 - Windows (PowerShell): \`${WIN_INSTALL}\`
-- From source: \`cargo install --git ${REPO_URL} --locked\`
+- [Build from source](${BUILD_FROM_SOURCE})
 
 ## Documentation
 
