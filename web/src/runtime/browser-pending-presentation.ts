@@ -114,19 +114,24 @@ function isMade({ startedAt, createdAt }: UiMessage, span: Span | undefined): bo
   return span !== undefined && at !== undefined && span[0] <= at && at <= span[1];
 }
 
-/** When the first and the last saved row, and the last row of any kind, were written, on the phone's clock. */
-function windowSpan(messages: readonly UiMessage[], clockShift: number): { first: number; lastSaved: number; last: number } {
+/** Row times on the phone's clock. A reply start and a receipt already
+ * share the computer's clock, so keep those times as they are. */
+function windowSpan(messages: readonly UiMessage[], clockShift: number) {
   let first = Infinity, lastSaved = -Infinity, last = -Infinity;
+  let openingReply = -Infinity, latestReply = -Infinity;
   for (const message of messages) {
     if (!message.createdAt || isEcho(message)) continue;
     const at = message.createdAt.getTime() + clockShift;
+    const reply = message.role === "assistant" ? message.startedAt ?? -Infinity : -Infinity;
     if (message.sourceEntryId) {
+      if (first === Infinity) openingReply = reply;
       first = Math.min(first, at);
       lastSaved = Math.max(lastSaved, at);
     }
+    latestReply = Math.max(latestReply, reply);
     last = Math.max(last, at);
   }
-  return { first, lastSaved, last };
+  return { first, lastSaved, last, openingReply, latestReply };
 }
 
 /**
@@ -232,8 +237,11 @@ export function projectPendingIntents(
   // A send can take a while to get there: what counts is when the computer had it, and what omp told of its queue since.
   const reachedAt = ({ createdAt, receipt }: QueuedPrompt) => receipt ? receipt.createdAt + clockShift : createdAt;
   const isQueueKnown = (entry: QueuedPrompt) => queued !== undefined && queued !== NO_QUEUED_MESSAGES && queueHeardAt > reachedAt(entry);
-  const isFurtherUp = (entry: QueuedPrompt) => hasEarlier && first !== Infinity && reachedAt(entry) + CLOCK_SLACK_MS < first;
   const hasReached = ({ state }: QueuedPrompt) => state === "received" || state === "running" || state === "completed" || state === "forwarded";
+  // Reading up to the answer, but not yet to the prompt a fraction of a
+  // second before it, used to bring its bubble back below the entire chat.
+  const isFurtherUp = (entry: QueuedPrompt) => hasEarlier && first !== Infinity && (reachedAt(entry) + CLOCK_SLACK_MS < first
+    || entry.receipt !== undefined && hasReached(entry) && !turnOutcome(entry) && entry.receipt.updatedAt < span.openingReply);
   const passed = (entry: QueuedPrompt) => {
     const { state } = entry;
     if (movedOn) return hasReached(entry) || turnOutcome(entry) !== null;
@@ -281,8 +289,13 @@ export function projectPendingIntents(
     const isDone = (waits && state === "completed" || isCommand(entry) && state === "forwarded" && isQueueKnown(entry))
       && !isStale && (entry.receipt ? reachedAt(entry) : sentAt) < lastSaved;
     if (passed(entry) || isDone || hasLater && isCommand(entry) && state === "forwarded") consumed.add(commandId);
-    // Nor does anybody say of another one that it still waits, so with nothing running it is not said to.
-    else if (waits && (busy || sentAt < last && state !== "forwarded") && !turnOutcome(entry)) inBar.add(commandId);
+    else if (waits && !turnOutcome(entry)) {
+      // Lost frames may include omp taking the prompt. The end of a quick
+      // reply then put the prompt below its own answer for up to a second.
+      // Keep it in the bar until the file or the queue places it.
+      const overtaken = entry.receipt && hasReached(entry) && entry.receipt.createdAt < span.latestReply;
+      if (busy || overtaken || sentAt < last && state !== "forwarded") inBar.add(commandId);
+    }
   }
   const intents = new Map(scoped.filter(entry => isPendingIntent(entry)
     || entry.state === "accepted" || entry.state === "received" || entry.state === "running"
