@@ -173,13 +173,13 @@ for (const starts of [false, true])
     assert.equal(f.reads.length, 6, "and none of them twice");
   });
 
-for (const oldEnd of [100, 2300, 10_000]) {
+for (const oldEnd of [100, 2300, 2320, 10_000]) {
   test(`reopening past a gap after a rewrite: a phone at byte ${oldEnd} sees the same latest turns as a cold one`, async (t) => {
     globalThis.document = { visibilityState: "visible" };
     t.after(() => { delete globalThis.document; });
     const f = fixture({ cap: 400 });
     // The warm copy ends at u9. While away, omp prunes old output and writes 220 entries.
-    f.controller.pages.takeTail({ ...f.span(8, 9), endOffset: oldEnd }, true);
+    f.controller.pages.takeTail({ ...f.span(8, 9), nextBefore: oldEnd - 20, endOffset: oldEnd }, true);
     f.last = 229;
     const newest = f.span(210, 229);
     assert.equal(f.controller.pages.takeTail(newest), false, "the opening page and the cached rows have no common id");
