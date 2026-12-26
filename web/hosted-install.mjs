@@ -12,7 +12,7 @@ import { installScriptedModel, startScriptedModel } from '../e2e/lib/scripted-mo
 import { atRest, until } from '../e2e/lib/wait.mjs';
 
 const env = process.env;
-if (env.GITHUB_ACTIONS !== 'true' || env.RUNNER_ENVIRONMENT !== 'github-hosted' || !env.RUNNER_TEMP) throw new Error('needs a fresh hosted runner');
+if (env.GITHUB_ACTIONS !== 'true' || env.VM_KIND !== 'github-hosted' || !env.RUNNER_TEMP) throw new Error('needs a fresh hosted runner');
 const cwd = join(env.RUNNER_TEMP, 'Example project');
 mkdirSync(cwd);
 const agent = join(homedir(), '.omp', 'agent');
