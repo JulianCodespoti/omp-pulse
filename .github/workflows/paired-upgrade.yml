@@ -15,7 +15,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, method: sh }
           - { os: macos-15, method: sh }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25

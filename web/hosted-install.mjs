@@ -272,6 +272,32 @@ try {
     await page.goto('about:blank');
     await replaceForeground();
     stage = 'pairing after replacement';
+    if (entry) {
+      // Observe the browser's own registration and checks. Don't make a
+      // request for sw.js, trigger an update or change the returned promise.
+      page.on('console', message => {
+        if (/^worker (register|check|found|ready) (start|none|installing|installed|failed) [0-9]+$/.test(message.text())) console.log(message.text());
+      });
+      await page.evaluateOnNewDocument(() => {
+        const report = (where, value) => console.log('worker '+where+' '+value+' '+Math.round(performance.now()));
+        for (const [owner,key,label] of [[ServiceWorkerContainer.prototype,'register','register'],[ServiceWorkerRegistration.prototype,'update','check']]) {
+          const original = owner[key];
+          owner[key] = function(...args) {
+            report(label,'start');
+            const promise = Reflect.apply(original,this,args);
+            promise.then(reg => {
+              report(label,reg.installing?.state || reg.waiting?.state || 'none');
+              if (key === 'register') reg.addEventListener('updatefound', () => {
+                const current = reg.installing;
+                report('found',current?.state || 'none');
+                current?.addEventListener('statechange', () => { if (current.state === 'installed') report('ready','installed'); });
+              });
+            }, () => report(label,'failed'));
+            return promise;
+          };
+        }
+      });
+    }
     await page.goto(address+'/app/', {waitUntil:'domcontentloaded'});
     await page.waitForSelector(input,{visible:true});
     await atRest(page);
@@ -316,6 +342,11 @@ try {
         const button = await page.waitForFunction(() => [...document.querySelectorAll('button')]
           .find(b => b.textContent.trim() === 'Update' && b.getBoundingClientRect().height && !b.closest('[data-testid="app-banner"]')));
         await atRest(page);
+        if (click === 2) {
+          stage = 'let Pulse finish downloading before a second tap';
+          await page.waitForFunction(async () => (await navigator.serviceWorker.getRegistration())?.waiting?.state === 'installed', {timeout:90000});
+          console.log('PASS left Version open for the background download');
+        }
         await state('Before tap '+click+':');
         stage = 'reload after pressing Update';
         await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded', timeout:90000}), button.asElement().click()]);
