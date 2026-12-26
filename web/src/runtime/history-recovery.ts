@@ -194,9 +194,9 @@ export class HistoryRecovery {
   async closeGap(newest: OmpHistoryPage): Promise<void> {
     const { generation, path } = this.chat;
     const isClosed = await this.catchUpWithResult("gap", newest);
-    if (isClosed || !path || !this.chat.isCurrent(generation, path) || this.catchUpInFlight) return;
-    // A skipped or failed read cannot tell a shorter file from a late socket
-    // bundle overtaken by the HTTP opening. Never rewind on that evidence.
+    if (isClosed !== false || !path || !this.chat.isCurrent(generation, path) || this.catchUpInFlight) return;
+    // After a failed read we can still show a reconnect's newer tail. A
+    // deferred read has not tried yet and must resume from the held id.
     const { heard, to } = this.store.getState().transcript;
     if (heard <= to || (newest.endOffset ?? 0) <= to) return;
     if (!this.pages.staysWithNewest()) return this.store.getState().apply({ type: "behind" });
@@ -208,10 +208,11 @@ export class HistoryRecovery {
     this.pages.persistCurrentTail(path);
   }
 
-  async catchUpWithResult(reason: string, gapTail?: OmpHistoryPage): Promise<boolean> {
+  /** True for a completed read, false if it fell short, null if no read started. */
+  async catchUpWithResult(reason: string, gapTail?: OmpHistoryPage): Promise<boolean | null> {
     const maxPages = gapTail ? 1 : CATCH_UP_PAGES;
     const sessionPath = this.chat.path;
-    if (!sessionPath) return false;
+    if (!sessionPath) return null;
     const owes = reason === "resync" ? "resync" : reason === "poll" || reason === "gap" ? "poll" : null;
     if (owes) {
       this.resyncPending = true;
@@ -219,14 +220,14 @@ export class HistoryRecovery {
     }
     if (document.visibilityState === "hidden") {
       track("sync", { why: reason, skipped: "hidden" });
-      return false;
+      return null;
     }
     if (this.catchUpInFlight) {
       // The running fetch may predate what this frame reports: run once more
       // when it lands. A resync outranks a poll.
       if (owes && this.catchUpOwed !== "resync") this.catchUpOwed = owes;
       track("sync", { why: reason, skipped: "one running" });
-      return false;
+      return null;
     }
     const opening = this.opening.openingHistory;
     if (opening && opening.generation === this.chat.generation && !opening.pageApplied) {
@@ -239,7 +240,7 @@ export class HistoryRecovery {
         this.opening.startInitialHistoryFallback(opening);
         this.socket.reviveSocket(false, true);
       }
-      return false;
+      return null;
     }
     const now = Date.now();
     const cooldown = CATCH_UP_COOLDOWN_MS - (now - this.lastCatchUpAt);
@@ -254,7 +255,7 @@ export class HistoryRecovery {
         this.catchUpTimer = timer;
       }
       track("sync", { why: reason, skipped: "too soon", retry: owes !== null });
-      return false;
+      return null;
     }
     // Cancel scheduling, not the recovery debt. Only a successful page can
     // settle it, and a hint arriving during this read belongs to a newer version.
