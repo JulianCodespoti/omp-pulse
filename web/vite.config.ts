@@ -213,6 +213,7 @@ export default defineConfig({
           const assets = Object.keys(bundle).filter((name) => name.startsWith("assets/") && !name.endsWith(".map")).sort();
           const worker = readFileSync(new URL("./public/sw.js", import.meta.url), "utf8")
             .replaceAll("__OMP_PULSE_SHELL_HASH__", shellHash)
+            .replace('"__OMP_PULSE_CLIENT_RELEASE__"', () => JSON.stringify(releaseId))
             .replace("/*__OMP_PULSE_RELEASE_ASSETS__*/ []", JSON.stringify(assets));
           writeFileSync(join(output.dir, "sw.js"), worker);
         },

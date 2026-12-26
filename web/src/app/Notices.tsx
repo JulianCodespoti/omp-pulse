@@ -108,10 +108,13 @@ function removeToast(id: number): void {
  * A persistent message that stays until dismissed or acted on (an update is
  * ready, the computer needs updating). One at a time; the newest replaces.
  */
-export function showBanner(message: string, tone: Tone = "info", action?: RecoveryAction): void {
-  bannerEntry = { message, tone, action: action ?? (tone === "error" ? errorRecoveryAction(message) : undefined) };
-  noteShown("banner", message, tone, bannerEntry.action);
+export function showBanner(message: string, tone: Tone = "info", action?: RecoveryAction): () => void {
+  const entry = { message, tone, action: action ?? (tone === "error" ? errorRecoveryAction(message) : undefined) };
+  bannerEntry = entry;
+  noteShown("banner", message, tone, entry.action);
   emit();
+  // Finishing an update must not take down a newer notice.
+  return () => { if (bannerEntry === entry) clearBanner(); };
 }
 
 export function clearBanner(): void {

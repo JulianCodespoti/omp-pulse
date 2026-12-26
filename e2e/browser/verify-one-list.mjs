@@ -35,7 +35,7 @@ const second = await startSecondDaemon();
 const studio = computer("studio", { base: BASE, token: TOKEN, sessions: SESSIONS, scratch: SCRATCH }), desk = computer("desk", second);
 const all = [studio, desk];
 chatOn(studio, "Fix the checkout", 40);
-chatOn(studio, "Weekly report", 5);
+const weekly = chatOn(studio, "Weekly report", 5);
 chatOn(desk, "Registry clean-up", 90);
 const driver = chatOn(desk, "Port the printer driver", 20);
 
@@ -153,6 +153,60 @@ try {
   now = await listed("only studio's", (found) => found.length === 2);
   const note = await page.$eval("[data-testid='switcher-missing-note']", (node) => node.textContent);
   check("a computer that is off takes its chats with it, and the list says so", note === "desk is offline" && now.every((row) => row.label === null), note);
+
+  // A computer's page is kept behind the new one. It stops drawing as
+  // soon as the switch succeeds, so a menu exit scheduled then can play
+  // over the chat we come back for, rather than over the list we left.
+  desk.state = "online";
+  await listed("desk back online", (found) => found.length === 4);
+  await tapRow("Weekly report");
+  await page.waitForSelector('[data-testid="chat-message"]');
+  await atRest(page);
+  await showSessionsList(page);
+  await atRest(page);
+  await page.tap(`${LIST} [data-testid='switcher-computer']`);
+  const choice = await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="run-on-switcher-option"]')]
+    .find((button) => button.textContent.includes("desk")));
+  await atRest(page);
+  await choice.tap();
+  await until("the app to show desk", async () => (await app()).find(([call, url]) => call === "openListOn" && url === desk.url));
+  const menu = '[data-testid="run-on-switcher-sheet"]';
+  check("the menu stays until the switch", await page.$eval(menu, (el) => el.textContent.includes("Switching")));
+  const there = await browser.newPage();
+  await there.setViewport(page.viewport());
+  await there.goto(desk.url, { waitUntil: "domcontentloaded" });
+  await there.waitForSelector('[data-testid="new-session-screen"], [data-testid="chat-message"]');
+  await showSessionsList(there);
+  await atRest(there);
+  await until("studio hidden and the choice made", () => page.evaluate((selector) =>
+    document.hidden && !document.querySelector(`${selector}[data-open]`), menu));
+  // ShellPage.applyDeepLink sends the route before exposing the page.
+  // The shell asks for the first drawn frame from settled() onwards.
+  await page.evaluate((selector, path) => {
+    window.OmpLocal.settled = () => {
+      const popup = document.querySelector(selector);
+      if (!popup) { window.leftOver = { visible: 0 }; return; }
+      const observer = new IntersectionObserver(([{ intersectionRect }]) => {
+        observer.disconnect();
+        const opacity = popup.checkVisibility({ opacityProperty: true }) ? Number(getComputedStyle(popup).opacity) : 0;
+        window.leftOver = { visible: opacity ? Math.round(intersectionRect.height) : 0, opacity };
+      });
+      observer.observe(popup);
+    };
+    history.replaceState(null, "", `#s=${encodeURIComponent(path)}`);
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  }, menu, weekly);
+  await page.bringToFront();
+  const leftover = await until("studio to show the chat", () => page.evaluate(() => window.leftOver));
+  check("the first chat frame is clear of the old computer menu", !leftover.visible, JSON.stringify(leftover));
+  await atRest(page);
+  await there.close();
+  await showSessionsList(page);
+  await atRest(page);
+  await page.tap(`${LIST} [data-testid='switcher-computer']`);
+  await page.waitForSelector(`${menu}[data-open]`);
+  check("the menu can switch again", !(await page.$eval(menu, (el) => el.textContent.includes("Switching"))));
+
   check("no page errors", pageErrors.length === 0, pageErrors.join(" | "));
 } catch (error) {
   check("the suite runs to its end", false, `${String(error).slice(0, 300)} ${JSON.stringify(await rows().catch(() => null))}`);
