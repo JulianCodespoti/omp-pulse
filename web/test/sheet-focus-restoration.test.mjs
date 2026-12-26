@@ -51,6 +51,16 @@ test('a sheet whose exit animation never ends gives focus back when that should 
  await f.act(null,20);
  assert.ok(f.get('[role="dialog"]'));assert.equal(f.w.document.activeElement === f.opener, true);
 });
+test('a closing sheet cannot answer even a programmatic click while still on screen',async t=>{
+ const f=await fixture(t);
+ f.w.Element.prototype.getAnimations=()=>[{playState:'running',finished:new Promise(()=>{})}];
+ const close=f.get('[data-testid="sheet-close"]');
+ await f.act(()=>f.f.close());
+ assert.ok(close.isConnected,'the exit is still being drawn');
+ const before=f.f.calls.sheet;
+ await f.act(()=>close.click());
+ assert.equal(f.f.calls.sheet,before,'the stale button must not call the parent');
+});
 test('pending close timer is cancelled on rapid reopen',async t=>{
  const f=await fixture(t);await f.act(()=>f.f.close());await f.act(()=>f.f.reopen());f.resetCalls();await f.settle();
  assert.equal(f.calls(),0);assert.ok(f.get('[role="dialog"]').contains(f.w.document.activeElement));
