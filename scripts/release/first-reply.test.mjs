@@ -32,3 +32,15 @@ test("the instructions continue after pairing to a recognisable reply in a chose
   assert.ok(after.slice(probe.index + probe[0].length).includes(`\`${probe[1]}\``), "no expected response");
   assert.match(after, /omp-pulse doctor/);
 });
+
+// llama.cpp's b13718 release includes only Apple silicon on macOS. A link
+// to its releases page looked right but left Intel Mac users with no server.
+test("the no-account route links a CPU server for each desktop architecture", () => {
+  const local = desktop.split("<summary>No provider account?")[1].split("</details>")[0];
+  const downloads = [...local.matchAll(/https:\/\/github\.com\/ggml-org\/llama\.cpp\/releases\/download\/(b\d+)\/llama-\1-bin-([\w.-]+)\)/g)];
+  for (const asset of ["macos-x64.tar.gz", "macos-arm64.tar.gz", "ubuntu-x64.tar.gz", "ubuntu-arm64.tar.gz", "win-cpu-x64.zip"]) {
+    const match = downloads.find(([, , suffix]) => suffix === asset);
+    assert.ok(match, `no CPU download for ${asset}`);
+    if (asset === "macos-x64.tar.gz") assert.notEqual(match[1], "b13718", "no Intel Mac build in b13718");
+  }
+});
