@@ -175,7 +175,8 @@ impl Unfinished {
                         tracing::warn!(%error, "a message that waited for an agent is not sent");
                         continue;
                     }
-                    prompt_route(Arc::clone(&state), sending).await;
+                    let chat = Chat::act(&state.children, &sending.session).await;
+                    prompt_route(Arc::clone(&state), sending, chat).await;
                 }
             });
         }

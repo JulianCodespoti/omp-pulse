@@ -220,16 +220,21 @@ pub(super) async fn prompt(
     // Before the ledger knows of it: what it knows of and nobody is sending was
     // cut off.
     let sending = Sending::new([raw, &session, command_id, text], images, delivery).begin();
+    // The phone may name the original file or the copy. Find their common
+    // destination before writing the receipt, but keep it bound to the name
+    // the phone sent. Only new commands can reach writer selection below.
+    let chat = Chat::act(&state.children, &session).await;
     // Single atomic persist (including any wait in line) offloaded from the
     // 2-thread tokio worker pool so double-fsync never stalls HTTP/WS frames.
     let submitted = {
         let commands = Arc::clone(&state.commands);
         let cmd_id = command_id.to_owned();
         let sess = session.clone();
+        let destination = chat.file().to_owned();
         let fp = fingerprint;
         let wit = witness;
         match crate::task::spawn_blocking(move || {
-            commands.submit_dispatching_witnessed(&cmd_id, &sess, &fp, Some(&wit))
+            commands.submit_dispatching_witnessed(&cmd_id, &sess, &destination, &fp, Some(&wit))
         })
         .await
         {
@@ -240,7 +245,7 @@ pub(super) async fn prompt(
     if let Some(response) = prompt_admission_response(submitted, raw, &session) {
         return response;
     }
-    // Everything past `dispatching` runs in a task the request does not own.
+    // Everything past admission runs in a task the request does not own.
     // Routing awaits (stored-link attach, adoption, closing our child, the
     // desktop bridge RPC) and hyper drops a handler future when its client
     // goes away — the Android client gives up after 20 s, a backgrounded
@@ -248,21 +253,18 @@ pub(super) async fn prompt(
     // until the next daemon restart, and every outbox retry of the same
     // commandId replayed that receipt: a send pending forever. A JoinHandle
     // dropped with the request leaves the task running to its final receipt.
-    let route = crate::task::spawn(prompt_route(Arc::clone(&state), sending));
+    let route = crate::task::spawn(prompt_route(Arc::clone(&state), sending, chat));
     match route.await {
         Ok(response) => response,
         Err(e) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     }
 }
 
-/// Route and dispatch an admitted prompt whose receipt is `dispatching`, and
-/// answer with its receipt. Spawned by [`prompt`]; see the comment there.
-async fn prompt_route(state: Arc<AppState>, sending: Arc<Sending>) -> Response {
+/// Dispatch an admitted prompt and answer with its receipt. Spawned by
+/// [`prompt`] or resumed by the new daemon after an update.
+async fn prompt_route(state: Arc<AppState>, sending: Arc<Sending>, chat: Chat) -> Response {
     let (raw, session) = (sending.named.as_str(), sending.session.as_str());
     let command_id = sending.command_id.as_str();
-    // The receipt stays bound to the chat the phone sent it for. Everything else
-    // is about the file its conversation goes on in, whoever has that one.
-    let chat = Chat::act(&state.children, session).await;
     match write_path(&state, chat.file()).await {
         WritePath::Refused(reason) => {
             let receipt = state.commands.update(
@@ -293,7 +295,7 @@ async fn prompt_route(state: Arc<AppState>, sending: Arc<Sending>) -> Response {
     // request does not own. A slow link or a cold child (session switch, model
     // negotiation) used to hold this response past the Android client's 20 s
     // read deadline, so a prompt omp had already accepted looked unsent on the
-    // phone. The ledger already records `dispatching`; whichever way the task
+    // phone. The ledger already records the send; whichever way the task
     // ends it writes the final receipt, and the client's receipt reconciliation
     // picks it up. A fast child still answers inline with the final receipt.
     let source_states = Arc::clone(&state.session_states);
