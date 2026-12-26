@@ -151,8 +151,12 @@ export class HistoryRecovery {
     track("history", { read: "branch" });
     const modelBefore = this.store.getState().sessionModel;
     try {
-      const page = await this.pages.fetchHistory(sessionPath, { limit: HISTORY_PAGE });
+      let page = await this.pages.fetchHistory(sessionPath, { limit: HISTORY_PAGE });
       if (!this.chat.isCurrent(gen, sessionPath)) return false;
+      if (keepsPlace && !this.pages.awaitsNewest() && this.pages.staysWithNewest()) {
+        page = await this.pages.pageAtStreamedReply(page);
+        if (!this.chat.isCurrent(gen, sessionPath)) return false;
+      }
       this.owner.leaveBranch(modelBefore);
       const markers = timelineMarkers(0);
       clearTimelineMarkers();
@@ -163,7 +167,10 @@ export class HistoryRecovery {
       addMarkers(this.store, markers.filter(({ entryId }) => entryId !== undefined && held.has(entryId) && !abandoned.has(entryId)));
       this.store.getState().setError(null);
       this.store.getState().setStaleHistory(null);
-      if (isNewest && resyncVersion === this.resyncVersion) this.resyncPending = false;
+      if (isNewest && resyncVersion === this.resyncVersion) {
+        this.resyncPending = false;
+        this.resyncRetryUsed = false;
+      }
       this.socket.recordSuccess();
       this.pages.persistCurrentTail(sessionPath);
       void this.owner.seedQueuedMessages(gen, sessionPath, false);
@@ -200,7 +207,7 @@ export class HistoryRecovery {
     const { heard, to } = this.store.getState().transcript;
     if (heard <= to || (newest.endOffset ?? 0) <= to) return;
     if (!this.pages.staysWithNewest()) return this.store.getState().apply({ type: "behind" });
-    this.useGapTail(path, newest);
+    if (this.pages.awaitsNewest()) this.useGapTail(path, newest);
   }
 
   private useGapTail(path: string, page: OmpHistoryPage): void {
@@ -307,17 +314,27 @@ export class HistoryRecovery {
       }
       // Too far to read it all. A reader at the end wants the end; one who is
       // elsewhere keeps his rows, and reads on from them when he gets there.
-      if (more && this.pages.awaitsNewest()) {
+      // Decide before taking the page: its bottom is not the end of the chat.
+      if (more && this.pages.staysWithNewest()) {
         // Compare the tail with the end of the page the daemon read after
         // our last id, not the old offset from before it pruned tool output.
         // If even this page overtook the tail, ask again for the current one.
-        if (gapTail && (gapTail.endOffset ?? 0) >= reached && this.store.getState().transcript.lines.at(-1) === newest) {
+        if (gapTail && this.pages.awaitsNewest() && (gapTail.endOffset ?? 0) >= reached && this.store.getState().transcript.lines.at(-1) === newest) {
           this.useGapTail(sessionPath, gapTail);
           note.result = "reloaded";
           return true;
         }
         if (await reread(true)) return true;
         if (!this.chat.isCurrent(gen, sessionPath)) return false;
+        // A reader who moved to a saved row can read on from the partial
+        // page. At the live end it would hide the very reply being read,
+        // and report success despite the failed request for the tail.
+        if (this.pages.staysWithNewest()) {
+          this.resyncPending = true;
+          this.retryResync(gen, sessionPath);
+          note.result = "failed";
+          return false;
+        }
       }
       takeSurfaces(page);
       // Set the pending/complete branch contract before inspecting page receipts.
@@ -326,17 +343,9 @@ export class HistoryRecovery {
       // The page snapshot was reconciled by `fetchHistory` at request time; do
       // not reapply a delayed response as fresh evidence here.
       if (!newest) this.pages.takeTail(page);
-      else if (!this.pages.takePage(entries, { from, to: reached, after: newest.id }, { configured })) {
+      else if (!this.pages.takePage(entries, { from, to: reached, after: newest.id, more }, { configured })) {
         note.result = "reloaded";
         return false;
-      }
-      if (more) {
-        if (this.pages.staysWithNewest()) {
-          if (gapTail && (gapTail.endOffset ?? 0) > reached) return false;
-          if (await reread(true)) return true;
-          if (!this.chat.isCurrent(gen, sessionPath)) return false;
-        }
-        this.store.getState().apply({ type: "behind" });
       }
       this.store.getState().setError(null);
       this.store.getState().setStaleHistory(null);
@@ -357,24 +366,7 @@ export class HistoryRecovery {
       this.store
         .getState()
         .setError(errorMessage(error, "Couldn’t refresh this chat"));
-      // A healthy OPEN socket may keep heartbeating forever after this failed
-      // read. Retry actual missing-history recovery once, not generic requests.
-      // The same timer is canceled on hide/close/dispose, leaving truthful debt
-      // for an explicit restore, fresh daemon hint or manual retry after exhaustion.
-      // The page can hide while fetchHistory is awaited; TS retains the earlier
-      // visibility narrowing across that await, so re-read the full state type.
-      if (recovering && this.resyncPending && !this.resyncRetryUsed &&
-        !this.store.getState().authRejected && (document.visibilityState as DocumentVisibilityState) !== "hidden" &&
-        this.catchUpTimer === null) {
-        this.resyncRetryUsed = true;
-        const timer = window.setTimeout(() => {
-          if (this.catchUpTimer !== timer) return;
-          this.catchUpTimer = null;
-          if (!this.chat.isCurrent(gen, sessionPath)) return;
-          void this.catchUpWithResult("resync");
-        }, CATCH_UP_COOLDOWN_MS);
-        this.catchUpTimer = timer;
-      }
+      if (recovering && this.resyncPending) this.retryResync(gen, sessionPath);
       return false;
     } finally {
       note.ms = Math.round(performance.now() - began);
@@ -386,6 +378,22 @@ export class HistoryRecovery {
         if (owed) void this.catchUpWithResult(owed);
       }
     }
+  }
+
+  // A healthy OPEN socket may keep heartbeating forever after this failed
+  // read. Retry actual missing-history recovery once, not generic requests.
+  // The same timer is canceled on hide/close/dispose, leaving truthful debt
+  // for an explicit restore, fresh daemon hint or manual retry after exhaustion.
+  private retryResync(gen: number, sessionPath: string): void {
+    if (this.resyncRetryUsed || this.store.getState().authRejected || document.visibilityState === "hidden" || this.catchUpTimer !== null) return;
+    this.resyncRetryUsed = true;
+    const timer = window.setTimeout(() => {
+      if (this.catchUpTimer !== timer) return;
+      this.catchUpTimer = null;
+      if (!this.chat.isCurrent(gen, sessionPath)) return;
+      void this.catchUpWithResult("resync");
+    }, CATCH_UP_COOLDOWN_MS);
+    this.catchUpTimer = timer;
   }
 
   private cancelOwedCatchUp(): void {
