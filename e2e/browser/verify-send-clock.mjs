@@ -18,7 +18,7 @@ const titles = ["Across the bay", "At the station"], replies = ["We got there.",
 const chats = titles.map((name, i) => chatOn({ sessions, scratch }, name, 2 + i, replies[i]));
 const prompts = ["ORANGE81", "BLUE65", "PINK53", "GREEN69"].map(word => `Reply with exactly: ${word}`);
 const posts = [], errors = [], ids = new Set();
-const input = '[data-testid="composer-input"]', rows = '.chat-scroll [data-testid="chat-message"][data-entry-id]';
+const input = '[data-testid="composer-input"]', rows = '.chat-scroll [data-testid="chat-message"], [data-testid="queued-message"], [data-testid="queued-earlier-summary"], [data-testid="queued-delivered-summary"]';
 function saved(file) {
   return readFileSync(file, "utf8").split("\n").slice(0, -1).map(line => JSON.parse(line))
     .filter(row => row.type === "message" && ["user", "assistant"].includes(row.message.role));
@@ -60,19 +60,26 @@ async function send(page, i) {
 }
 async function compare(page, i) {
   await page.bringToFront();
-  const actual = () => page.$$eval(rows, elements => elements.map(el => el.dataset.entryId));
+  const actual = () => page.$$eval(rows, elements => elements.map(el => el.dataset.entryId ?? el.dataset.testid));
   const expected = saved(chats[i]).map(row => row.id);
-  await until("all saved messages in file order", async () => JSON.stringify(await actual()) === JSON.stringify(expected));
+  await until("all saved messages in file order, no echo or waiting chip", async () => JSON.stringify(await actual()) === JSON.stringify(expected)).catch(() => {});
   await atRest(page);
   assert.deepEqual(await actual(), expected);
 }
 try {
   for (const sessionPath of chats) {
-    const response = await fetch(`${base}/api/rpc`, {
-      method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ sessionPath, command: "get_state", params: {} }),
-    });
-    const { model } = (await response.json()).data;
+    const rpc = async (command, params = {}) => {
+      const response = await fetch(`${base}/api/rpc`, {
+        method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionPath, command, params }),
+      });
+      assert(response.ok, `${command}: ${response.status}`);
+      const result = await response.json();
+      assert(result.ok, command);
+      return result.data;
+    };
+    await rpc("set_model", { provider: "pulsefixture", modelId: "scripted" });
+    const { model } = await rpc("get_state");
     assert.equal(`${model.provider}/${model.id}`, "pulsefixture/scripted");
   }
   const observer = await phone(), sender = await phone();
