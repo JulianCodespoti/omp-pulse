@@ -81,6 +81,22 @@ test('a bound but unconfirmed receipt cannot disappear behind an identical send 
   assert.deepEqual(ids([twin], {}, delivered), [], 'a receipt for that id does settle it');
 });
 
+for (const state of ['saved', 'dispatching']) test(`a ${state} send keeps its status when the other phone used the same words`, t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const local = entry('first', state, { text: 'Continue' });
+  const shown = { ...row('other', local.text, NOW + 200), slotKey: 'local:first' };
+  // Nothing saved has left the phone; for a POST in flight the GET can beat it.
+  const neverArrived = new Set(state === 'saved' ? [] : ['first']);
+  const ids = (messages, view = {}, intent = local) => Array.from(dom.window.fixture.projectPendingIntents(
+    messages, [intent], path, 'scope', {}, { ...view, neverArrived }).pending, e => e.commandId);
+  const queued = { steering: [], followUp: ['Continue'], liveSteered: 0 };
+  const waiting = [{ ...shown, id: 'local:first', sourceEntryId: undefined }];
+  assert.deepEqual({ savedRow: ids([shown]), queueChip: ids([], { waiting, busy: true, queued }) },
+    { savedRow: ['first'], queueChip: ['first'] });
+  const later = { ...local, state: 'received', receipt: { createdAt: NOW, updatedAt: NOW + 200 } };
+  assert.deepEqual(ids([shown], {}, later), [], 'a late answer for the right command wins');
+});
+
 test('a send the computer never had does not hide behind the same words in the queue', t => {
   const dom = createDomFixture(code); t.after(() => dom.close());
   const lost = entry('lost', 'uncertain', { text: 'continue' });
