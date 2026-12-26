@@ -77,7 +77,7 @@ try {
     // Looking only once the tabs are back misses the first full-height
     // paint. The phone used to draw the editor there, then lift it 55px.
     await field.evaluate((node, height) => {
-      window.fullHeight = [];
+      const positions = window.fullHeight = [];
       const watch = () => {
         const observer = new IntersectionObserver(([frame]) => {
           observer.disconnect();
