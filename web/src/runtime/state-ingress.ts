@@ -4,16 +4,6 @@ import { NO_QUEUED_MESSAGES, releasedByScan, sameSessionBinding, selectSessionAu
 import type { OwnerState } from "./owner-state";
 import { invalidatePromptConfig } from "./prompt-config";
 
-/**
- * Monotonic ingress ordering, for old daemons without revisioned authority and
- * for telling a restarted daemon from a late frame of the one it replaced.
- * Shared by every controller, as the store that compares it is: counting from
- * zero again after pairing again, a new controller's first thousands of frames
- * read as older than the last daemon's, so chats opened late and never showed
- * that they were working.
- */
-let stateIngressSequence = 0;
-
 export interface StateIngressOptions {
   store: OmpStoreApi;
   chat: OpenChat;
@@ -60,7 +50,7 @@ export class StateIngress {
   }
 
   nextStateIngressSequence(): number {
-    return ++stateIngressSequence;
+    return this.store.getState().nextStateIngressSequence();
   }
 
   /**

@@ -330,6 +330,7 @@ export interface OmpSessionActions {
   setSessionProjects(projects: OmpProjectSummary[]): void;
   setSessionScope(scope: string): void;
   setSessionPage(sessions: OmpSessionSummary[], nextCursor: string | null, scope: string): void;
+  nextStateIngressSequence(): number;
   reconcileSessionState(path: string, evidence: Record<string, unknown>, ingressSequence: number): boolean;
   reconcileSessionStates(entries: Iterable<SessionStateEvidence>, ingressSequence: number): boolean[];
   appendSessionPage(sessions: OmpSessionSummary[], nextCursor: string | null, scope: string): void;
@@ -738,6 +739,15 @@ const EMPTY_SESSION: SessionScopedState = {
 };
 
 export function createOmpStore(): OmpStoreApi {
+  /**
+   * Monotonic ingress ordering, for old daemons without revisioned authority and
+   * for telling a restarted daemon from a late frame of the one it replaced.
+   * Shared by every controller, as the store that compares it is: counting from
+   * zero again after pairing again, a new controller's first thousands of frames
+   * read as older than the last daemon's, so chats opened late and never showed
+   * that they were working.
+   */
+  let nextIngressSequence = 1;
   let daemonInstanceId: string | null = null;
   let daemonIngressSequence = 0;
   const retiredDaemonIds = new Set<string>();
@@ -797,11 +807,15 @@ export function createOmpStore(): OmpStoreApi {
           if (authority.revision <= previous.revision || authority.bindingEpoch < previous.bindingEpoch) continue;
         } else {
           if (retiredDaemonIds.has(authority.daemonInstanceId)) continue;
-          if (daemonInstanceId !== null && daemonInstanceId !== authority.daemonInstanceId) {
+          if (daemonInstanceId !== authority.daemonInstanceId) {
             if (ingressSequence < daemonIngressSequence) continue;
-            retiredDaemonIds.add(daemonInstanceId);
+            if (daemonInstanceId !== null) retiredDaemonIds.add(daemonInstanceId);
+            daemonInstanceId = authority.daemonInstanceId;
+            // Only a read begun after we heard this daemon can retire it.
+            // Across two updates a later request, answered by the middle
+            // daemon, arrived last and silenced the current one for good.
+            daemonIngressSequence = nextIngressSequence;
           }
-          daemonInstanceId = authority.daemonInstanceId;
         }
         daemonIngressSequence = Math.max(daemonIngressSequence, ingressSequence);
         if (path === state.sessionPath && authority.owner.kind !== "ambiguous") {
@@ -900,6 +914,7 @@ export function createOmpStore(): OmpStoreApi {
       sessionsLoadingMore: false,
     }),
     setSessionPage: (sessions, nextCursor, scope) => set((state) => ({ sessions: sessions.map((row) => showSessionRow(row, state)), sessionsUpdatedAt: Date.now(), sessionsNextCursor: nextCursor, sessionsScope: scope, sessionsLoadingMore: false })),
+    nextStateIngressSequence: () => nextIngressSequence++,
     reconcileSessionState: (path, evidence, ingressSequence) => {
       let accepted = false;
       set((state) => {
