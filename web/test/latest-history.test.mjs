@@ -173,6 +173,81 @@ for (const starts of [false, true])
     assert.equal(f.reads.length, 6, "and none of them twice");
   });
 
+for (const oldEnd of [100, 2300, 2320, 10_000]) {
+  test(`reopening past a gap after a rewrite: a phone at byte ${oldEnd} sees the same latest turns as a cold one`, async (t) => {
+    globalThis.document = { visibilityState: "visible" };
+    t.after(() => { delete globalThis.document; });
+    const f = fixture({ cap: 400 });
+    // The warm copy ends at u9. While away, omp prunes old output and writes 220 entries.
+    f.controller.pages.takeTail({ ...f.span(8, 9), nextBefore: oldEnd - 20, endOffset: oldEnd }, true);
+    f.last = 229;
+    const newest = f.span(210, 229);
+    assert.equal(f.controller.pages.takeTail(newest), false, "the opening page and the cached rows have no common id");
+    f.answer = ({ after, id }, page) => {
+      // The daemon locates u9 by id in the rewritten file, then fills one forward page.
+      if (after === oldEnd && id === "u9") return { ...f.span(10, 209), from: 100, more: true };
+      return page;
+    };
+    await f.controller.recovery.closeGap(newest);
+    assert.equal(f.reads[0].id, "u9");
+    assert.equal(ids(f.store).at(-1), "u229", "the file got shorter, not older");
+    assert.deepEqual(ids(f.store), rows(210, 229));
+    assert.equal(f.store.getState().endOffset, 2300);
+    f.grow(1);
+    f.perPage = 200;
+    await f.controller.loadEarlier();
+    await f.controller.loadEarlier();
+    assert.deepEqual(ids(f.store), rows(0, 230), "read back across the gap and keep the next live row once");
+  });
+}
+
+test("a resync overtaking the gap read invalidates the old socket bundle", async (t) => {
+  globalThis.document = { visibilityState: "visible" };
+  t.after(() => { delete globalThis.document; });
+  const f = fixture({ cap: 400 });
+  f.last = 229;
+  f.perPage = 200;
+  const tail = f.span(210, 229);
+  assert.equal(f.controller.pages.takeTail(tail), false);
+  const gate = f.gate = deferred();
+  const opening = f.controller.recovery.closeGap(tail);
+  // What the resync stands for may include a rewrite. No part of that
+  // earlier bundle is a safe place to resume the next read from.
+  f.last = 230;
+  f.controller.recovery.skipCooldown();
+  f.store.getState().apply({ type: "adrift" });
+  await f.controller.recovery.catchUp("resync");
+  assert.equal(f.reads.length, 1);
+  f.gate = null;
+  gate.resolve();
+  await opening;
+  assert.equal(f.reads[1]?.id, "u9", "resume after the last joined row, not the discarded bundle");
+  assert.deepEqual(ids(f.store), rows(8, 230));
+});
+
+test("a socket bundle overtaken by the HTTP opening cannot rewind the phone while the next read is deferred", async (t) => {
+  globalThis.document = { visibilityState: "hidden" };
+  t.after(() => { delete globalThis.document; });
+  const f = fixture({ held: [210, 229], last: 229, cap: 400 });
+  const late = f.span(90, 109);
+  assert.equal(f.controller.pages.takeTail(late), false);
+  await f.controller.recovery.closeGap(late);
+  assert.equal(f.reads.length, 0);
+  assert.deepEqual(ids(f.store), rows(210, 229), "an unjoined page is not necessarily newer");
+  globalThis.document.visibilityState = "visible";
+  await f.controller.recovery.catchUp("resync");
+  assert.equal(f.reads[0].id, "u229");
+  assert.deepEqual(ids(f.store), rows(210, 229));
+});
+
+test("a backward read can still precede a title without an id, but a live frame cannot", async () => {
+  const f = fixture({ cap: 10 });
+  f.controller.pages.takeTail({ entries: [{ type: "title", title: "Example" }, { ...entry(9), parentId: "u7" }], nextBefore: 80, endOffset: 100 }, true);
+  assert.equal(f.controller.pages.takePage([entry(15)], { from: 70, to: 80, isNews: true }), false);
+  await f.controller.loadEarlier();
+  assert.deepEqual(ids(f.store), ["u6", "u7", "u9"]);
+});
+
 test("a page that starts where the chat ends, but shares no line with it, is not what follows", () => {
   const f = fixture();
   assert.equal(f.controller.pages.takeTail({ entries: [entry(20), entry(21)], nextBefore: 100, endOffset: 120 }), false);
