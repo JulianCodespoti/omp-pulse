@@ -7,6 +7,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { launchBrowser, startWebApp } from '../lib/env.mjs';
 import { openPairedPage } from '../lib/browser-pairing.mjs';
+import { atRest } from '../lib/wait.mjs';
 
 const { OMP_PULSE_TEST_BASE: base, OMP_PULSE_TEST_TOKEN: token, OMP_PULSE_TEST_SESSIONS: sessions } = process.env;
 if (!base || !token || !sessions || base.includes('7682')) throw new Error('Run through e2e/with-test-daemon.sh');
@@ -113,9 +114,13 @@ try {
     await page.setOfflineMode(false);
     await page.waitForSelector(hint, { hidden: true, timeout: 25000 });
   };
+  const selectQuestion = async () => {
+    await atRest(page);
+    await page.$eval(field, el => { el.focus(); el.select(); });
+  };
   // A normal replacement with a link change just before typing.
   await edit(1);
-  await page.$eval(field, el => el.select());
+  await selectQuestion();
   await changeLink();
   await page.keyboard.type('Cancelled edit');
   assert.equal(await page.$eval(field, el => el.value), 'Cancelled edit');
@@ -139,24 +144,19 @@ try {
     if (index === 'sibling') await editSibling();
     else await edit(index);
     const revision = `!literal revision ${index}`;
-    // The same change while fill is about to type the replacement.
-    const type = page.keyboard.type.bind(page.keyboard);
-    let changed = false;
-    page.keyboard.type = async (text, options) => {
-      if (!attempt && !changed) {
-        changed = true;
-        const before = await page.$eval(field, el => el.value);
-        await changeLink();
-        console.log('before first key', { before, after: await page.$eval(field, el => el.value) });
-      }
-      return type(text, options);
-    };
-    await page.locator(field).fill(revision);
-    page.keyboard.type = type;
-    if (!attempt) assert(changed);
-    const request = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/api/prompt'));
-    await page.click('[data-testid=edit-message-send]');
-    await request;
+    // Locator.fill clears value without an input event before it types.
+    // A reconnect in between put the old question back in this controlled
+    // field, so CI sent the question and its replacement together.
+    await selectQuestion();
+    await page.keyboard.press('Backspace');
+    if (!attempt) await changeLink();
+    assert.equal(await page.$eval(field, el => el.value), '');
+    await page.keyboard.type(revision);
+    assert.equal(await page.$eval(field, el => el.value), revision);
+    await Promise.all([
+      page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/api/prompt')),
+      page.locator('[data-testid=edit-message-send]:enabled').click(),
+    ]);
     assert.equal(prompts.length, attempt + 1);
     assert.equal(branches.length, attempt + 1);
     assert.deepEqual(branches[attempt], [source, index === 'sibling' ? 'sibling' : `entry-${index * 2}`]);
