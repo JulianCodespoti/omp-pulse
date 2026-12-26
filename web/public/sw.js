@@ -470,6 +470,12 @@ self.addEventListener("message", (event) => {
       self.skipWaiting();
       return;
     }
+    // The page may have missed several deploys. It can use this download
+    // without a second network check only if it is the one being offered.
+    if (data && data.type === "client-release" && event.ports && event.ports[0]) {
+      event.ports[0].postMessage({ releaseId: "__OMP_PULSE_CLIENT_RELEASE__" });
+      return;
+    }
     if (data && typeof data.type === "string" && data.type === "ping") {
       event.source.postMessage({ type: "pong" });
       return;
