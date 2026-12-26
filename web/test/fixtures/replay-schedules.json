@@ -1,6 +1,7 @@
 [
   {"code":"order","seed":300338,"profile":{"provider":2,"owner":"bridge","window":200,"queue":64,"steady":false},"ops":[["omp",0.085977]]},
   {"code":"twice","seed":300502,"profile":{"provider":1,"owner":"bridge","window":100,"queue":64,"steady":true},"ops":[["open"],["omp",0.890571],["finish",0.677587],["wire",4]]},
+  {"code":"twice","seed":3179,"profile":{"provider":2,"owner":"bridge","window":200,"queue":6,"steady":true},"ops":[["open"],["wait",2000],["command",0.11493,0.621582],["wire",6],["http",0.293656,1],["http",0.824789,0],["watch"],["wire",6],["command",0.16307,0.724136]]},
   {"code":"call-twice","seed":300154,"profile":{"provider":1,"owner":"child","window":200,"queue":16,"steady":false},"ops":[["open"],["omp",0.004647],["omp",0.68598],["omp",0.832647],["omp",0.512116],["omp",0.29796],["flow"],["mute"],["omp",0.718514]]},
   {"code":"gone","seed":300107,"profile":{"provider":1,"owner":"child","window":200,"queue":16,"steady":false},"ops":[["omp",0.783203],["omp",0.192645],["omp",0.070391]]},
   {"code":"reload","seed":300439,"profile":{"provider":3,"owner":"bridge","window":200,"queue":6,"steady":true},"ops":[["past",0.446953,29],["past",0.860457,0],["open"],["flow"],["move",0.945696,0],["omp",0.877478]]},
