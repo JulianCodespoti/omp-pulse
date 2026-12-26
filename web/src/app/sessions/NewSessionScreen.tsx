@@ -28,6 +28,8 @@ import { leadsWithCommand, routeComposerText, slashCommandName } from "../../dom
 import type { BrowseResult } from "../../runtime/api-types";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
 import { DaemonApi, startSession, StartSessionError } from "../../runtime/rpc-client";
+import { getImages, getQueued, sameDraftAttachments } from "../../runtime/offline-queue";
+import { acknowledgeNativeSave, NativeOutboxError } from "../../runtime/native-outbox";
 import { newChatName, type NewChatStart } from "../../runtime/new-chat-name";
 import { startVisibleInterval } from "../../runtime/visible-interval";
 import { getAttachmentDraft } from "../../runtime/attachment-draft";
@@ -444,7 +446,7 @@ export function NewSessionScreen({
   const draftState = useSyncExternalStore(draft.subscribe, draft.getSnapshot);
   const [attachments] = useState(() => getAttachmentDraft(draft.namespace, NEW_SESSION_DRAFT_PATH));
   const attachmentState = useSyncExternalStore(attachments.subscribe, attachments.getSnapshot);
-  const { project: chosenProject, choice, text, createdSessionPath, transferredSessionPath } = draftState.value;
+  const { project: chosenProject, choice, text, createdSessionPath, savingCommandId, transferredSessionPath } = draftState.value;
   const setChosenProject = (project: string) => draft.update({ project });
   const setChoice = (choice: DraftModelChoice) => draft.update({ choice });
   const setText = (text: string) => draft.update({ text });
@@ -454,6 +456,7 @@ export function NewSessionScreen({
   textRef.current = text;
   // What was typed on the page of another computer before this one was chosen.
   useEffect(() => {
+    if (savingCommandId || transferredSessionPath) return;
     const take = () => {
       const typed = readShared("new-chat");
       if (!typed || document.visibilityState === "hidden") return;
@@ -462,12 +465,12 @@ export function NewSessionScreen({
     };
     take();
     return onReturn(take);
-  }, [draft]);
+  }, [draft, savingCommandId, transferredSessionPath]);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const images = attachmentState.images;
   const [readingFiles, setReadingFiles] = useState(false);
   const intakePending = attachmentState.loading || attachmentState.pending > 0 || readingFiles;
-  const sending = attachmentState.sending;
+  const sending = attachmentState.sending || !!savingCommandId;
   const attachError = attachmentState.error;
   const [error, setError] = useState<unknown>(null);
   const [projectOpen, setProjectOpen] = useState(false);
@@ -499,6 +502,41 @@ export function NewSessionScreen({
   // always did).
   const project = chosenProject ?? projects[0]?.cwd ?? home;
   const device = useDeviceContext(draft.namespace, project, text, sending || transferredSessionPath !== null);
+  // This is the only interval in which the outbox and Home can both own
+  // the first message. Never guess from the words: another chat or a later
+  // tap can say exactly the same thing. A terminal row may have expired.
+  const [checkFailed, setCheckFailed] = useState(false);
+  useEffect(() => {
+    if (!savingCommandId || !createdSessionPath || !project || checkFailed || attachmentState.sending || !attachmentState.restored) return;
+    const { revision } = draft.getSnapshot().value;
+    const intent = { commandId: savingCommandId, sessionPath: createdSessionPath };
+    let left = false;
+    const check = async () => {
+      const kept = await getQueued(savingCommandId, draft.namespace);
+      const saved = kept?.sessionPath === createdSessionPath || await api.getReceipt(intent);
+      const photos = saved && images.length ? await getImages(savingCommandId, draft.namespace) : [];
+      if (left || draft.getSnapshot().value.revision !== revision) return;
+      if (!saved) {
+        draft.rememberCreated(revision, createdSessionPath, project);
+        return;
+      }
+      device.clear();
+      if (documents.length) setDocuments([]);
+      // Another window may have replaced the tray without changing the text.
+      if (!sameDraftAttachments(photos, images)) {
+        if (!draft.clearConsumed(revision)) return setCheckFailed(true);
+      } else {
+        const lease = attachments.beginSend(() => draft.clearConsumed(revision));
+        if (!lease) return setCheckFailed(true);
+        draft.markTransferred(revision, createdSessionPath);
+        if (!await lease.commit()) return;
+      }
+      acknowledgeNativeSave(intent, draft.namespace);
+    };
+    void check().catch(() => { if (!left) setCheckFailed(true); });
+    return () => { left = true; };
+  }, [api, attachments, attachmentState.restored, attachmentState.sending, checkFailed, createdSessionPath, device.clear, documents.length, draft, images, project, savingCommandId]);
+
   const needHome = project === null;
   useEffect(() => {
     if (project !== null && draft.getSnapshot().value.project === null) draft.update({ project });
@@ -588,7 +626,7 @@ export function NewSessionScreen({
   // Default model: the one the last new session used, else omp's most
   // recently used. Without either the computer's default applies.
   useEffect(() => {
-    if (choiceTouched.current || pending.current || catalogue.models.length === 0) return;
+    if (choiceTouched.current || pending.current || sending || catalogue.models.length === 0) return;
     const stored = readLastSessionChoice(draft.namespace);
     const find = (key: string) => catalogue.models.find((model) => modelKey(model) === key);
     const model = (stored ? find(stored.key) : undefined) ?? catalogue.recent.map(find).find((match) => match !== undefined);
@@ -596,7 +634,7 @@ export function NewSessionScreen({
     const level = levelAfterModelSwitch(model, stored?.key === modelKey(model) ? stored.thinkingLevel : undefined);
     setChoice({ model, thinkingLevel: level });
     choiceTouched.current = true;
-  }, [catalogue]);
+  }, [catalogue, sending]);
 
   const [worktree, setWorktree] = useState(false);
   const [voiceReview, setVoiceReview] = useState<string | null>(null);
@@ -667,6 +705,7 @@ export function NewSessionScreen({
     const current = ++generation.current;
     const isCurrent = () => current === generation.current && mounted.current && draft.namespace === getDraftNamespace();
     const submitted = draft.getSnapshot().value;
+    if (submitted.savingCommandId) return;
     if (submitted.transferredSessionPath) {
       pending.current = true;
       try {
@@ -723,6 +762,7 @@ export function NewSessionScreen({
         cwd: project,
         worktree: worktree || undefined,
         sessionPath: submitted.createdSessionPath ?? undefined,
+        beforeSave: (path, id) => draft.rememberSaving(submitted.revision, path, id),
         start,
         prompt: empty || selection ? "" : withDeviceContext(message, device.snapshot),
         documents: empty ? [] : documents,
@@ -737,6 +777,7 @@ export function NewSessionScreen({
     } catch (e: unknown) {
       lease.fail("");
       if (e instanceof StartSessionError) {
+        if (e.cause instanceof NativeOutboxError && e.cause.code === "unconfirmed" && draft.getSnapshot().value.savingCommandId) return;
         // The recovery target must survive Back/reload too, even when the
         // asynchronous failure belongs to an unmounted screen.
         draft.rememberCreated(submitted.revision, e.sessionPath, project);
@@ -922,7 +963,7 @@ export function NewSessionScreen({
           <VoiceRecovery path={NEW_SESSION_DRAFT_PATH} namespace={draft.namespace} reason={voiceReview} onDismiss={() => setVoiceReview(null)}
             onInsert={words => setText(restoredDraftText(words, draft.getSnapshot().value.text))} />
         ) : null}
-        {needsConversation || refusal || error || attachError || draftState.error || transferredSessionPath || dictationNotice ? (
+        {needsConversation || refusal || error || attachError || draftState.error || checkFailed || transferredSessionPath || dictationNotice ? (
           // Opaque page fill behind the tinted notices: the hint may sit under them.
           <div className="absolute inset-x-3 bottom-full z-raised space-y-2 bg-background pb-2">
             {needsConversation ? <Notice tone="warning">Open a chat to ask /next.</Notice> : null}
@@ -936,6 +977,11 @@ export function NewSessionScreen({
                 onDismiss={() => setError(null)}
               >
                 {humanizeDaemonError(error)}
+              </Notice>
+            ) : null}
+            {checkFailed ? (
+              <Notice tone="warning" testId="new-session-check-error" action={{ label: "Retry", onClick: () => setCheckFailed(false) }}>
+                Could not check whether your message was saved. Retry checks without sending it again.
               </Notice>
             ) : null}
             {draftState.error ? (
