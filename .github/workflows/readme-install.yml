@@ -1,4 +1,4 @@
-name: Windows checksum and extraction
+name: No-account path in minimal Linux images
 on:
   push:
     branches: [test/readme-first-reply]
@@ -6,9 +6,14 @@ on:
 permissions:
   contents: read
 jobs:
-  check:
-    runs-on: windows-latest
-    timeout-minutes: 10
+  clean:
+    name: Linux base / ${{ matrix.image }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:24.04', 'debian:trixie-slim', 'alpine:3.24']
     steps:
       - uses: actions/checkout@v7
         with:
@@ -16,58 +21,10 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - name: Which commands resolve in Windows PowerShell started from PowerShell 7 via Node?
-        shell: pwsh
-        run: |
-          @'
-          const {spawnSync} = require('node:child_process');
-          const check = `
-            $PSVersionTable.PSVersion.ToString()
-            foreach ($name in @('Invoke-WebRequest','Add-Type','Get-FileHash','Expand-Archive','Compress-Archive','Copy-Item')) {
-              $found = Get-Command $name -ErrorAction SilentlyContinue
-              Write-Output "$name available $([bool]$found) $($found.CommandType)"
-            }
-          `;
-          process.exit(spawnSync('powershell',['-NoProfile','-NonInteractive','-Command',check],{stdio:'inherit'}).status ?? 1);
-          '@ | node
-      - name: Check real script against a loopback fixture in both shells
-        shell: cmd
-        run: |
-          node --test --test-reporter=tap --test-name-pattern="(powershell|pwsh): latest|Windows installer parses" scripts/release/release-tooling.test.mjs extensions/test/windows-installer.test.mjs
-      - name: Exercise the script's public download in the affected environment
-        if: always()
-        shell: pwsh
-        run: |
-          if (Get-Command omp-pulse -ErrorAction SilentlyContinue) { throw 'not clean' }
-          node -e "process.exit(require('node:child_process').spawnSync('powershell',['-NoProfile','-NonInteractive','-File','install.ps1'],{stdio:'inherit'}).status ?? 1)"
-          if ($LASTEXITCODE) { throw 'script failed' }
-          & "$env:LOCALAPPDATA\Programs\omp-pulse\omp-pulse.exe" --version
-  reply:
-    name: Windows PowerShell 5.1 via PowerShell 7, running the candidate script
-    runs-on: windows-latest
-    timeout-minutes: 28
-    env:
-      MODEL: local
-      INSTALL_METHOD: powershell
-      INSTALL_SOURCE: Candidate
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-      - name: Get omp before the CLI check
-        shell: pwsh
-        run: powershell -NoProfile -NonInteractive -File web/hosted-install.ps1 omp
-      - name: Browser driver and the README local model
-        shell: bash
-        run: |
-          npm ci --ignore-scripts --no-audit --no-fund --prefix web
-          bash web/model-download.sh
-      - name: Get ready, install the public archive with the candidate, pair, send and read the answer
-        shell: pwsh
+      - name: Browser driver only on host
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix web
+      - name: Test the public downloads and a real model in the base image
         env:
+          IMAGE: ${{ matrix.image }}
           VM_KIND: ${{ runner.environment }}
-          INSTALL_FROM_GUIDE: 'yes'
-        run: node web/hosted-install.mjs
+        run: bash web/base-install.sh

@@ -18,15 +18,9 @@ const built = env.BUILT_MAIN === 'yes';
 const cwd = join(homedir(), 'Example project');
 const readme = readFileSync('README.md','utf8').replaceAll('\r','');
 const inference = env.MODEL === 'local';
-mkdirSync(cwd);
 const agent = join(homedir(), '.omp', 'agent');
-mkdirSync(agent, { recursive: true });
-if (!inference) writeFileSync(join(agent, 'config.yml'), JSON.stringify({startup: {setupWizard: false, checkUpdate: false}, marketplace: {autoUpdate: 'off'}}), {flag: 'wx'});
 const port = 7681;
 const host = '127.0.0.1';
-const probe = createServer().listen(port, host);
-await once(probe, 'listening');
-await new Promise(resolve => probe.close(resolve));
 let server, model, requests = 0;
 async function prepareProvider() {
   if (!inference) {
@@ -102,7 +96,13 @@ function installPulse() {
 }
 let daemon, browser, page;
 let stage = 'provider';
-try {
+async function startHost() {
+  mkdirSync(cwd);
+  mkdirSync(agent, { recursive: true });
+  if (!inference) writeFileSync(join(agent, 'config.yml'), JSON.stringify({startup: {setupWizard: false, checkUpdate: false}, marketplace: {autoUpdate: 'off'}}), {flag: 'wx'});
+  const probe = createServer().listen(port, host);
+  await once(probe, 'listening');
+  await new Promise(resolve => probe.close(resolve));
   await prepareProvider();
   stage = 'omp preflight';
   if (!readme.includes('omp --no-session -p "Reply with exactly: ready"')) throw new Error('README has no independent provider check');
@@ -140,6 +140,17 @@ try {
     daemon = spawn('omp-pulse', ['serve'], {cwd, stdio: 'ignore'});
     await until('serve', serving, {every: 100});
   }
+  return setup;
+}
+function containerSetup() {
+  // The minimal image has no Node or browser. Read its private setup
+  // output directly through Docker on this disposable VM, never a log.
+  const run = spawnSync('docker',['exec','--user','demo','pulse-demo','cat','/home/demo/setup.log'],{encoding:'utf8'});
+  if (run.status !== 0) throw new Error('no setup output in the container');
+  return run.stdout;
+}
+try {
+  const setup = env.LINUX_BASE === 'yes' ? containerSetup() : await startHost();
   stage = 'pair';
   const link = setup.match(/http:\/\/127\.0\.0\.1:7681\/app\/#pair=[0-9a-f]{64}/)?.[0];
   if (!link) throw new Error('no local link');
