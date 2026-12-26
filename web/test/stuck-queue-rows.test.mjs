@@ -215,6 +215,29 @@ test('a message handed to a desktop waits in the bar while a turn runs', t => {
   assert.equal(pending(false), 0);
 });
 
+for (const state of ['received', 'forwarded'])
+  test(`a quick reply cannot push a waiting prompt below its answer: ${state}`, t => {
+    const dom = createDomFixture(code); t.after(() => dom.close());
+    const { projectPendingIntents, withLocalSendOwner } = dom.window.fixture, controller = {};
+    // The phone is five minutes ahead. The computer saw the send and started
+    // the reply 620 ms later. The gap cost us word of it taking the prompt.
+    const clockShift = 300_000, at = NOW - clockShift;
+    const sent = entry('c1', state, { receipt: { createdAt: at + 10, updatedAt: at + 10 } });
+    const echo = withLocalSendOwner({ ...row('c1', sent.text, NOW), id: 'local:c1', sourceEntryId: undefined }, sent, 'scope', controller, () => true);
+    const answer = { ...row('reply', 'Done', at + 630), startedAt: at + 630, role: 'assistant' };
+    const shown = (rows, view = {}, waiting = [echo]) => {
+      const { messages, pending } = projectPendingIntents([...rows, ...waiting], [sent], path, 'scope', controller,
+        { waiting, clockShift, hasEarlier: false, isIdle: true, ...view });
+      return [...messages.map(message => message.id), ...pending.map(item => `bar:${item.commandId}`)].join(',');
+    };
+    assert.equal(shown([answer]), 'row-reply,bar:c1', 'keep a place for it until the file catches up');
+    assert.equal(shown([{ ...answer, sourceEntryId: undefined }]), 'row-reply,bar:c1', 'the stream finished before the file arrived');
+    assert.equal(shown([{ ...answer, startedAt: at - 5 }]), 'row-reply,local:c1', 'the previous reply started before this send');
+    assert.equal(shown([answer], { hasEarlier: true, isIdle: false }), 'row-reply,bar:c1', 'the queue may still hold it');
+    assert.equal(shown([answer], { hasEarlier: true }), 'row-reply', 'reading up to just below this send cannot revive its bubble');
+    assert.equal(shown([row('mine', sent.text, at + 10), answer], {}, []), 'row-mine,row-reply');
+  });
+
 async function mountBar(t, entries) {
   const dom = createDomFixture(code), w = dom.window, f = w.fixture;
   w.Element.prototype.getAnimations = () => [];

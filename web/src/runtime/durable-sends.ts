@@ -543,7 +543,7 @@ export class DurableSends {
     this.hearing = ended ? null : heard;
     if (known) return;
     this.store.getState().apply({
-      type: "taken", text, startKey: row?.startKey, at: typeof message.timestamp === "number" ? message.timestamp + this.state.clockShift : undefined, toldAt,
+      type: "taken", text, startKey: row?.startKey, at: typeof message.timestamp === "number" ? message.timestamp : undefined, clockShift: this.state.clockShift, toldAt,
       ...(message.attribution === "agent" ? {} : this.waitingSends()),
     });
     if (text === null) return;
