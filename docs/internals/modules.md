@@ -18,7 +18,7 @@ Last verified: 2026-12-26
 | `authority/receipt_proof.rs` | 542 | Settle `uncertain` command receipts from the session transcript. |
 | `authority/session_state.rs` | 1866 | Canonical session owner, turn, approval and activity state with revisioned projections. |
 | `bin/omp-pulse/director.rs` | 85 | `omp-pulse director`: which other computers' chats this computer's Director looks after. |
-| `bin/omp-pulse/main.rs` | 1845 | Daemon wiring for omp-pulse: CLI dispatch, module construction, the single event serializer (router task), supervision, serving, and graceful shutdown. |
+| `bin/omp-pulse/main.rs` | 1881 | Daemon wiring for omp-pulse: CLI dispatch, module construction, the single event serializer (router task), supervision, serving, and graceful shutdown. |
 | `bin/omp-pulse/native_publish.rs` | 450 | Private, synchronous publication protocol for the Android archive importer. |
 | `bin/omp-pulse/plugin.rs` | 310 | `omp-pulse plugin <verb>`: manage plugin folders from the terminal. |
 | `bin/omp-pulse/setup.rs` | 621 | `omp-pulse setup`, `pair` and `service`: the commands that get Pulse running on this computer and a phone connected to it. |
@@ -144,7 +144,7 @@ Last verified: 2026-12-26
 | `server/http/rpc.rs` | 1634 | Phone-callable omp RPCs: command/ownership gates, live settings and run controls, and file/managed-child branch and fork. |
 | `server/http/saved_image.rs` | 215 | `GET`/`POST /api/saved-image`: durable copies of remote images a conversation embeds. |
 | `server/http/search.rs` | 874 | `/api/search`: bounded, byte-addressable full-text search over session files. |
-| `server/http/socket.rs` | 1084 | The WebSocket endpoints: the per-session `/ws` stream and the sessions-list socket. |
+| `server/http/socket.rs` | 1097 | The WebSocket endpoints: the per-session `/ws` stream and the sessions-list socket. |
 | `server/http/status.rs` | 313 | Daemon status endpoints: version, health, model usage, status, the busy long-poll and diagnostics. |
 | `server/http/telemetry.rs` | 249 | `/api/telemetry`: the recording's switch, the rows a phone uploads, and the middleware that records every API request. |
 | `server/library.rs` | 613 | Local, versioned working knowledge for omp and Director. |
@@ -210,7 +210,7 @@ Last verified: 2026-12-26
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1509 | Shared types for the omp-pulse daemon. |
 
-Totals: 201 module files, 114398 lines (test-only files excluded).
+Totals: 201 module files, 114447 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

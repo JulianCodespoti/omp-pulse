@@ -755,8 +755,12 @@ async fn cmd_serve(
             .map_err(|e| format!("cannot keep the port: {e}"))?;
         let ending = Arc::new(tokio::sync::Notify::new());
         let ended = Arc::clone(&ending).notified_owned();
+        let accepting = UntilUpdate {
+            listener,
+            hub: Arc::clone(&hub),
+        };
         let serve = axum::serve(
-            axum::serve::ListenerExt::tap_io(listener, nodelay),
+            axum::serve::ListenerExt::tap_io(accepting, nodelay),
             app.clone(),
         )
         .with_graceful_shutdown(ended)
@@ -776,9 +780,14 @@ async fn cmd_serve(
             () = state.swap.quiet(&state) => {}
         }
         hub.leave(true);
-        ending.notify_waiters();
-        // Requests that go on for longer are cut off, and made again.
-        let over = async { tokio::join!(&mut serve, hub.deserted()) };
+        // A phone can still be sending the listing read or RPC that crossed
+        // our restart notice. Keep its existing HTTP connections until it has
+        // answered, then drain requests within the original overall budget.
+        let over = async {
+            let _ = tokio::time::timeout(FINISH_REQUESTS / 2, hub.deserted()).await;
+            ending.notify_waiters();
+            tokio::join!(&mut serve, hub.deserted())
+        };
         let _ = tokio::time::timeout(FINISH_REQUESTS, over).await;
         asr.shutdown().await;
         let stopping = || stop.clone().now_or_never().is_some();
@@ -807,6 +816,33 @@ async fn cmd_serve(
     info!("omp-pulse stopped");
     omp_pulse::telemetry::flush();
     Ok(())
+}
+
+/// Axum can accept another connection even as graceful shutdown starts.
+/// Once a phone is told to redial its new socket must queue for the next
+/// daemon, never reach this one just as it drops its connections.
+#[cfg(unix)]
+struct UntilUpdate {
+    listener: tokio::net::TcpListener,
+    hub: Arc<WsHub>,
+}
+
+#[cfg(unix)]
+impl axum::serve::Listener for UntilUpdate {
+    type Io = tokio::net::TcpStream;
+    type Addr = std::net::SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        tokio::select! {
+            biased;
+            () = self.hub.left() => std::future::pending().await,
+            next = axum::serve::Listener::accept(&mut self.listener) => next,
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.listener.local_addr()
+    }
 }
 
 /// How long requests may take to finish once the program is about to change.
