@@ -760,3 +760,37 @@ test('a refused chat save restores only the draft, not a second command',async t
   await c.remount();await c.click('Send');
   assert.equal(c.db.rows().length,1);assert.equal(c.db.rows()[0].text,'Check!');assert.equal(c.input().value,'');
 });
+
+for (const native of [false,true]) for (const reload of [false,true])
+  test(`restoring an already sent edit after a lost queue acknowledgement (${native?'Android':'IDB'}, reload=${reload})`,async t=>{
+    const c=await fixture(t,{native});
+    const record={id:'d'.repeat(32),sessionPath:'/a',data:{removed:true,text:'Words [Image #1]',images:[PHOTO]}};
+    async function restore(view, data, drop=false){
+      const {requests,controller}=view.f;
+      const index=requests.length;
+      let replay;
+      await view.act(()=>{replay=controller.sends.recoverWithdrawnQueue('/a')});
+      await view.act(()=>requests[index].resolve({data:{recoveries:[data],hasMore:false}}));
+      const ack=requests[index+1];
+      assert.equal(ack.body.command,'acknowledge_queue_recovery');
+      assert.equal(ack.body.params.recoveryId,data.id);
+      await view.act(async()=>{if(drop)ack.reject(new Error('Gone offline'));else ack.resolve({ok:true});await replay});
+    }
+    await restore(c,record,true);
+    c.f.nativeSave=true;
+    await c.type('Revised [Image #1]');
+    await c.click('Send');
+    assert.equal(c.f.sends.length,1);
+    assert.equal(c.f.sends[0][0],'Revised [Image #1]');
+    assert.equal(c.input().value,'');
+    assert.equal(c.photos().length,0);
+    const next=reload?await fixture(t,{native,missAck:true,records:c.db.rows(),storage:c.exportStorage(),
+      drafts:c.db.rows('draft-attachments-v3'),nativeEntries:plain([...c.nativeRows])}):c;
+    await next.type('Next question');
+    // A read overtook the outbox, or its answer overtook the POST's reply.
+    await restore(next,record);
+    assert.deepEqual([next.input().value,next.photos().length],['Next question',0]);
+    await restore(next,{...record,id:'e'.repeat(32)});
+    assert.deepEqual([next.input().value,next.photos().length],['Words [Image #1]\n\nNext question',1]);
+    assert.equal(next.f.sends.length,reload?0:1);
+  });
