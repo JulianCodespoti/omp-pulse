@@ -440,6 +440,39 @@ try {
   check("changing between empty editors keeps one height throughout layout",
     heights.length === 1 && heights[0] !== "fallback", heights.join(", "));
   check("no page errors during switches", pageErrors.length === 0, pageErrors.slice(0, 3).join(" | "));
+
+  // Back pops the entry for a chat but keeps that chat behind the drawer.
+  // Its replacement must not borrow the entry that belongs to home: New
+  // chat would then go back to the page before Pulse, not to the editor.
+  const tab = await browser.newPage();
+  await tab.setViewport({ width: 411, height: 840, deviceScaleFactor: 2.625, isMobile: true, hasTouch: true });
+  await tab.goto("data:text/html,<title>Previous page</title>");
+  await openPairedPage(tab, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
+  const pick = async name => {
+    const row = await tab.waitForFunction(title => Array.from(document.querySelectorAll(
+      '[data-testid="session-switcher"][data-open] [data-testid="session-row"]',
+    )).find(el => el.textContent.includes(title)), {}, name);
+    await atRest(tab);
+    await row.asElement().tap();
+    await tab.waitForFunction(title => document.querySelector(".chat-scroll")?.textContent.includes(title), {}, name);
+    await atRest(tab);
+  };
+  await showSessionsList(tab);
+  await pick("Landing Beta");
+  await tab.goBack();
+  await pick("Landing Alpha");
+  await tab.tap('[data-testid="session-actions"]');
+  const item = '[data-testid="session-actions-sheet"][data-open] [data-testid="session-new-chat"]';
+  await tab.waitForSelector(item, { visible: true });
+  await atRest(tab);
+  await tab.tap(item);
+  // Home can appear briefly before the browser leaves the site. Wait for
+  // both the address and the document to agree on where we landed.
+  await tab.waitForFunction(() => location.protocol === "data:" || (!location.hash &&
+    document.querySelector('[data-screen="home"] [data-testid="new-session-input"]')?.checkVisibility()));
+  const landed = await tab.evaluate(() => location.protocol === "data:" ? "previous site" : "new editor");
+  check("Back, another chat and New chat stay in Pulse", landed === "new editor", landed);
+  await tab.close();
   await browser.close();
 } finally {
   webApp.stop();

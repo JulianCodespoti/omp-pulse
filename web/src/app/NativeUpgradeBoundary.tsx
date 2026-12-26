@@ -13,6 +13,7 @@ import {
   saveDraftAttachments,
   type QueuedImage,
 } from "../runtime/offline-queue";
+import { useDelayedLoading } from "../runtime/resource-cache";
 import { recoverDraft } from "./composer/use-draft";
 import { isDirectorSessionPath } from "./director/director-state";
 
@@ -67,10 +68,11 @@ function recover(scope: Scope): Promise<string | undefined> {
 }
 
 /** Only installed native-UI upgrades pass through this; the PWA is unchanged. */
-export function NativeUpgradeBoundary({ token, sessionPath, children, onBack }: {
+export function NativeUpgradeBoundary({ token, sessionPath, children, loading, onBack }: {
   token: string;
   sessionPath: string | null;
   children: ReactNode;
+  loading: ReactNode;
   onBack: () => void;
 }) {
   // Director sessions never existed in the legacy native shell, and an empty
@@ -95,7 +97,12 @@ export function NativeUpgradeBoundary({ token, sessionPath, children, onBack }: 
     });
     return () => { active = false; };
   }, [token, sessionPath, attempt, skipUpgrade]);
+  // Even a clean install checks each chat across the Android bridge. Keep
+  // the chat frame through a quick check, rather than flashing an import
+  // screen for an empty answer. The editor must still wait for any draft.
+  const showProgress = useDelayedLoading(!ready && !error, 120);
   if (!ready) {
+    if (!error && !showProgress) return loading;
     return (
       <main className="flex min-h-dvh flex-col gap-6 bg-background px-4 pb-[max(2rem,env(safe-area-inset-bottom))] pt-[max(1rem,env(safe-area-inset-top))]">
         <Button variant="ghost" size="icon" aria-label="Back to chats" className="-ml-2" onClick={onBack}>
