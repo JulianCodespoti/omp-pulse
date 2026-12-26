@@ -1314,11 +1314,14 @@ class ViewportEngine {
   private steady(records: readonly MutationRecord[]): void {
     const el = this.scrollRef.current;
     const { content, anchor, spot, below } = this;
-    if (!ANCHORS || !el || !content || !anchor?.node.isConnected) return;
+    if (!ANCHORS || !el || !content) return;
+    // A job marker can outlive every message of a saved page. Chromium still holds on to it even when `refind` has
+    // nothing to offer. Without its old position, `listenTo` took that scroll for a swipe away from the newest reply.
+    if (spot && !spot.node.isConnected && below?.node.isConnected) this.spot = below;
+    if (!anchor?.node.isConnected) return;
     const landed = new Set<Node>();
     for (const { target, addedNodes } of records) if (target === content) for (const node of addedNodes) landed.add(node);
     if (landed.size > 0) drawLanded(rowOf(anchor.node, content), landed, content, this.drawn, 2 * this.height);
-    if (spot && !spot.node.isConnected && below?.node.isConnected) this.spot = below;
   }
 
   private detach(): void {
