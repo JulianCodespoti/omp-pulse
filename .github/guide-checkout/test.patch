@@ -1,8 +1,8 @@
 diff --git a/scripts/release/first-reply.test.mjs b/scripts/release/first-reply.test.mjs
-index 7bd9ed60..e5635990 100644
+index 616d8b61..c02290fb 100644
 --- a/scripts/release/first-reply.test.mjs
 +++ b/scripts/release/first-reply.test.mjs
-@@ -9 +9,14 @@ const desktop = readme.split("### On your computer")[1].split("### On your phone
+@@ -17 +17,14 @@ test("Alpine has a native CPU server and runs it from the model folder", () => {
 -const blocks = [...desktop.matchAll(/```(sh|powershell)\n([\s\S]*?)```/g)];
 +function installerCommands(text, shell) {
 +  const blocks = [...text.matchAll(/```(sh|powershell)\n([\s\S]*?)```/g)];
@@ -18,6 +18,6 @@ index 7bd9ed60..e5635990 100644
 +  }
 +});
 +
-@@ -22 +35 @@ for (const [shell, installer] of [
+@@ -30 +43 @@ for (const [shell, installer] of [
 -    const commands = blocks.filter(([, lang]) => lang === shell).map(([, , text]) => text).join("\n");
 +    const commands = installerCommands(desktop, shell);

@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 env:
-  SOURCE: 1164ad4469210ee5bf173054949b602fdc523f11
+  SOURCE: 4484dd77ed83782f283e67c88510cd7ea145cfd8
 jobs:
   crlf:
     runs-on: windows-latest
@@ -89,3 +89,7 @@ jobs:
           done
           sha256sum -c "$RUNNER_TEMP/before.sum"
           echo 'PASS setup, installer and source checks with the original Windows markdown'
+      - name: Exercise checksum refusal and both PowerShell callers from the Windows checkout
+        shell: cmd
+        run: |
+          node --test --test-reporter=tap --test-name-pattern="(powershell|pwsh): latest|Windows installer parses" scripts/release/release-tooling.test.mjs extensions/test/windows-installer.test.mjs
