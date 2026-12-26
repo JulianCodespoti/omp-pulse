@@ -90,7 +90,9 @@ function installPulse() {
   }
   const dir = result.stdout?.match(/^INSTALLED_DIR:(.+)$/m)?.[1].trim();
   if (result.status!==0 || !dir) {
-    const reason = ['403','404','429','timeout','checksum','not found','refused'].filter(hint=>result.stderr?.includes(hint));
+    const code = result.stdout?.match(/^FAIL PS [.A-Za-z0-9_-]+ [A-Za-z0-9_]+ line [0-9]+/m);
+    if (code) console.error(code[0]);
+    const reason = ['403','404','429','timeout','checksum','not found','refused','permission','policy','blocked','cannot be loaded','SSL','running scripts','not recognized','download','console','not valid','Get-Command','Unable to connect','already installed'].filter(hint=>result.stderr?.includes(hint));
     throw new Error(`public installer ${method} failed, exit ${result.status} ${reason.join(' ')}`);
   }
   env.PATH = dir + (process.platform==='win32'?';':':') + env.PATH;
@@ -140,7 +142,7 @@ try {
   const firefox = process.platform === 'linux' && process.arch === 'arm64';
   const executablePath = firefox ? '/usr/bin/firefox' : ['/usr/bin/google-chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'].find(existsSync);
   if (!executablePath) throw new Error('missing browser');
-  browser = await puppeteer.launch({executablePath,headless:true,browser:firefox ? 'firefox' : 'chrome'});
+  browser = await puppeteer.launch({executablePath,headless:true,protocolTimeout:450000,browser:firefox ? 'firefox' : 'chrome'});
   console.log('Fresh browser:', await browser.version());
   page = await browser.newPage();
   await page.setViewport({width:390,height:844,deviceScaleFactor:1,isMobile:!firefox,hasTouch:!firefox});
@@ -190,7 +192,17 @@ try {
   const before = await modelCount();
   await page.click(send);
   stage = 'assistant reply';
-  await page.waitForFunction(() => [...document.querySelectorAll('p,div,span')].some(el => !el.closest('[data-user-turn]') && /^pineapple[.!]?$/i.test(el.textContent.trim()) && el.getBoundingClientRect().height && el.checkVisibility({opacityProperty:true})), {timeout:inference ? 360000 : 60000});
+  // Require a completed, visible assistant message. Never print model text.
+  await page.waitForSelector('[data-testid="turn-footer"][data-state="done"]',{visible:true,timeout:inference ? 360000 : 60000});
+  await atRest(page);
+  const reply = await page.evaluate(() => {
+    const text = [...document.querySelectorAll('[data-testid="reply-text"]')].filter(el =>
+      !el.closest('[data-user-turn]') && el.getBoundingClientRect().height && el.checkVisibility({opacityProperty:true})
+    ).at(-1)?.innerText.trim() ?? '';
+    return {chars:text.length, exact:/^pineapple[.!]?$/i.test(text), contains:/\bpineapple\b/i.test(text), echo:/Reply with exactly/i.test(text)};
+  });
+  console.log('Finished visible assistant message:', JSON.stringify(reply));
+  if (!reply.exact) throw new Error('model did not reply with the requested word alone');
   stage = 'measure fresh model activity';
   const after = await until('model request',async()=>{const n=await modelCount();return n>before?n:0;},{every:250});
   console.log('PASS first reply: pineapple visible from omp and',inference ? 'local Qwen (tokens)' : 'scripted model (requests)', before, 'to', after);

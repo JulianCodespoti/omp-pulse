@@ -1,6 +1,13 @@
 param([ValidateSet('omp','omp-pulse')][string]$Program)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+# Only error categories from the disposable install, never response bodies.
+trap {
+  $code = ($_.FullyQualifiedErrorId -split ',')[0]
+  if ($code -notmatch '^[.a-zA-Z0-9_-]+$') { $code = 'other' }
+  Write-Output "FAIL PS $code $($_.Exception.GetType().Name) line $($_.InvocationInfo.ScriptLineNumber)"
+  exit 1
+}
 $PSVersionTable.PSVersion.ToString()
 if (Get-Command omp-pulse -ErrorAction SilentlyContinue) { throw 'Pulse already installed' }
 if ($Program -eq 'omp') {

@@ -16,7 +16,11 @@ esac
 check() {
   if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi
 }
-archive=$(grep -oE 'https://github.com/ggml-org/llama.cpp/releases/download/b[0-9]+/llama-b[0-9]+-bin-[^)]+' "$guide" | grep -F -- "-bin-$suffix")
+if grep -qF 'https://github.com/ggml-org/llama.cpp/releases/tag/b13718' "$guide"; then
+  archive="https://github.com/ggml-org/llama.cpp/releases/download/b13718/llama-b13718-bin-$suffix"
+else
+  archive=$(grep -oE 'https://github.com/ggml-org/llama.cpp/releases/download/b[0-9]+/llama-b[0-9]+-bin-[^)]+' "$guide" | grep -F -- "-bin-$suffix")
+fi
 echo "CPU server from guide: ${archive##*/}"
 curl -fsSL --retry 2 "$archive" -o server
 printf '%s  server\n' "$sum" | check
