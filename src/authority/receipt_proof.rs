@@ -288,6 +288,30 @@ mod tests {
     }
 
     #[test]
+    fn a_known_unsent_attempt_never_takes_the_row_of_its_retry() {
+        let dir =
+            std::env::temp_dir().join(format!("omp-pulse-proof-unsent-{}", std::process::id()));
+        let ledger = CommandLedger::open(&dir).unwrap();
+        let file = "copy";
+        for id in ["unsent", "retry"] {
+            ledger
+                .submit(id, file, &CommandLedger::fingerprint(file, "Continue", &[]))
+                .unwrap();
+        }
+        ledger
+            .update("unsent", ReceiptState::Failed, Some("child_unsent"), None)
+            .unwrap();
+        uncertain(&ledger, "retry");
+        let rows = ledger.proof_rows();
+        let mut rows: Vec<_> = rows.iter().collect();
+        rows.sort_by_key(|r| r.uncertain);
+        let entry = user_entry(line("Continue", 0, created(&ledger, "retry")).as_bytes()).unwrap();
+        let found = matches(&rows, &[entry]);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(found, ["retry"]);
+    }
+
+    #[test]
     fn delivered_prompts_settle_and_undelivered_ones_stay_uncertain() {
         let dir = std::env::temp_dir().join(format!("omp-pulse-proof-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
