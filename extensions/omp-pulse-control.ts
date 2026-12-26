@@ -1,5 +1,5 @@
 // omp-pulse managed extension
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { type LinkEndpoint, readEndpoint, registerLibrary } from "./pulse-library.ts";
 import type {
   ExtensionAPI,
@@ -441,7 +441,18 @@ async function openLink(state: BridgeState): Promise<void> {
     return;
   }
   state.socket = socket;
-  socket.onopen = () => sayHello(state, socket);
+  // Each build publishes a fresh link credential. Count short connections
+  // to that daemon only: consecutive updates used to run the delay past
+  // the three seconds the daemon holds a terminal's turn and questions.
+  const daemon = createHash("sha256").update(endpoint.token).digest("hex");
+  socket.onopen = () => {
+    if (state.socket !== socket) return;
+    if (state.linkedDaemon !== daemon) {
+      state.linkedDaemon = daemon;
+      state.reconnectAttempt = 0;
+    }
+    sayHello(state, socket);
+  };
   socket.onmessage = (event) => {
     if (state.socket !== socket || typeof event.data !== "string") return;
     // A raw handler that rejects would surface as an unhandled rejection in
