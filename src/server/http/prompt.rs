@@ -220,43 +220,52 @@ pub(super) async fn prompt(
     // Before the ledger knows of it: what it knows of and nobody is sending was
     // cut off.
     let sending = Sending::new([raw, &session, command_id, text], images, delivery).begin();
-    // Single atomic persist (directly into `Dispatching`) offloaded from the
-    // 2-thread tokio worker pool so double-fsync never stalls HTTP/WS frames.
-    let submitted = {
-        let commands = Arc::clone(&state.commands);
-        let cmd_id = command_id.to_owned();
-        let sess = session.clone();
-        let fp = fingerprint;
-        let wit = witness;
-        match crate::task::spawn_blocking(move || {
-            commands.submit_dispatching_witnessed(&cmd_id, &sess, &fp, Some(&wit))
-        })
-        .await
-        {
-            Ok(res) => res,
-            Err(e) => return err_status(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-        }
-    };
-    if let Some(response) = prompt_admission_response(submitted, raw, &session) {
-        return response;
-    }
-    // Everything past `dispatching` runs in a task the request does not own.
-    // Routing awaits (stored-link attach, adoption, closing our child, the
-    // desktop bridge RPC) and hyper drops a handler future when its client
-    // goes away — the Android client gives up after 20 s, a backgrounded
-    // WebView sooner. A dropped handler left the receipt at `dispatching`
-    // until the next daemon restart, and every outbox retry of the same
-    // commandId replayed that receipt: a send pending forever. A JoinHandle
-    // dropped with the request leaves the task running to its final receipt.
-    let route = crate::task::spawn(prompt_route(Arc::clone(&state), sending));
+    // A blocking write can finish even after hyper drops this handler. Start
+    // the independent task *before* that write: losing the link as it committed
+    // used to leave a dispatching receipt with nobody to send the message.
+    // Retrying the command ID could only return that same receipt.
+    let route = crate::task::spawn(admit_prompt(state, sending, fingerprint, witness));
     match route.await {
         Ok(response) => response,
         Err(e) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     }
 }
 
+async fn admit_prompt(
+    state: Arc<AppState>,
+    sending: Arc<Sending>,
+    fingerprint: String,
+    witness: String,
+) -> Response {
+    // Single atomic persist offloaded from the two tokio workers so the
+    // double fsync never stalls HTTP or socket frames.
+    let submitted = crate::task::spawn_blocking({
+        let commands = Arc::clone(&state.commands);
+        let item = Arc::clone(&sending);
+        move || {
+            commands.submit_dispatching_witnessed(
+                &item.command_id,
+                &item.session,
+                &fingerprint,
+                Some(&witness),
+            )
+        }
+    });
+    let submitted = match submitted.await {
+        Ok(result) => result,
+        Err(e) => return err_status(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+    if let Some(response) = prompt_admission_response(submitted, &sending.named, &sending.session) {
+        return response;
+    }
+    // Routing also outlives the request: stored-link attach, adoption,
+    // closing our child and the desktop RPC can all outlast the Android
+    // client's 20 s deadline or a WebView going into the background.
+    prompt_route(state, sending).await
+}
+
 /// Route and dispatch an admitted prompt whose receipt is `dispatching`, and
-/// answer with its receipt. Spawned by [`prompt`]; see the comment there.
+/// answer with its receipt. Called after a new submission or on live update.
 async fn prompt_route(state: Arc<AppState>, sending: Arc<Sending>) -> Response {
     let (raw, session) = (sending.named.as_str(), sending.session.as_str());
     let command_id = sending.command_id.as_str();
