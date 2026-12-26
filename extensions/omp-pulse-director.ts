@@ -328,7 +328,7 @@ function runsOn({ model, thinkingLevel, configuredThinkingLevel, modelSpeed }: R
   return [
     model ? modelKey(model) : "a model that it does not name",
     configuredThinkingLevel === "auto" ? "thinking auto" : thinkingLevel ? `thinking ${thinkingLevel}` : "",
-    speed && speed !== "default" ? speed : "",
+    speed && speed !== "default" ? (speed === "std" ? "standard speed" : speed) : "",
   ].filter(Boolean).join(", ");
 }
 
@@ -350,7 +350,7 @@ async function objections(wish: Record<string, unknown>, anyway: boolean | undef
     return { against: [] };
   });
   if (!Array.isArray(against) || against.length === 0) return;
-  throw new Error(`Nothing was sent. ${against.join(" ")} Tell them, or pass anyway if they have said that they want it all the same.`);
+  throw new Error(`Nothing was sent. ${against.join(" ")}\nTell them, or pass anyway if they have said that they want it all the same.`);
 }
 
 /** Sends a message and waits until its agent has it, or says why nobody can say so: "sent" is not "arrived". */

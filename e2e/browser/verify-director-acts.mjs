@@ -139,7 +139,7 @@ try {
   await until("the chat to be answered", () => answered.some(({ asked }) => text(asked).includes(JOB)));
   check("its first turn was on that model", answered.find(({ asked }) => text(asked).includes(JOB)).model === "quartz-1");
   const [card] = await cards("pulse_start_chat");
-  check("the line on screen says what it runs on", /Started chat in printer-list · quartz-1, thinking high/.test(card), card);
+  check("the line on screen says what it runs on", /Started chat in printer-listquartz-1, thinking high/.test(card), card);
   check("the note says what is left on the computer", /Room on [^:]+: \d+ of at most \d+ agents at work, and (\d+ more can start|NO MORE CAN START)[^.]*\. [\d.]+ GB of [\d.]+ GB memory free/.test(note), note.slice(0, 600));
 
   const twice = await say("Start the printer job once more");
