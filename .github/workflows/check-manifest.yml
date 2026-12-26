@@ -1,0 +1,38 @@
+name: Check the release manifest tests on a Windows checkout
+on:
+  push:
+    branches: [test/readme-first-reply]
+    paths: [.github/workflows/check-manifest.yml]
+permissions:
+  contents: read
+env:
+  SOURCE: 25b3db334b5fd7f70dceec33d9f94f3a422e8eb0
+jobs:
+  manifest:
+    runs-on: windows-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Inspect target names in Git Bash, without contacting a release
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          git ls-files --eol scripts/release/{targets.json,homebrew.test.mjs,publish-assets.sh}
+          jq --version
+          jq -r '.[].target' scripts/release/targets.json | cat -v
+      - name: Run only the offline publisher tests with their fake gh and synthetic files
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/brew.tap"
+          rc=0
+          node --test --test-reporter=tap scripts/release/homebrew.test.mjs > "$log" 2>&1 || rc=$?
+          cat -v "$log" | grep -E '^(not ok |ok |# (pass|fail|skipped)|  error:|  actual:|  expected:|    [^ ])' | grep -vEi 'token|secret|cookie|authorization' | cut -c1-180
+          exit "$rc"
