@@ -8,18 +8,20 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, posix, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..");
 const DIST = join(HERE, "dist");
 
-const require = createRequire(join(ROOT, "web/package.json"));
-const { unified } = await import(require.resolve("unified"));
-const { default: remarkParse } = await import(require.resolve("remark-parse"));
-const { default: remarkGfm } = await import(require.resolve("remark-gfm"));
-const { default: remarkRehype } = await import(require.resolve("remark-rehype"));
-const { toHtml } = await import(require.resolve("hast-util-to-html"));
+const webRequire = createRequire(join(ROOT, "web/package.json"));
+// A Windows drive letter is a URL scheme to import(), not a file path.
+const fromWeb = (name) => import(pathToFileURL(webRequire.resolve(name)).href);
+const { unified } = await fromWeb("unified");
+const { default: remarkParse } = await fromWeb("remark-parse");
+const { default: remarkGfm } = await fromWeb("remark-gfm");
+const { default: remarkRehype } = await fromWeb("remark-rehype");
+const { toHtml } = await fromWeb("hast-util-to-html");
 
 // ── Metadata from Cargo.toml (rewritten automatically by set-repo.sh) ──────
 
