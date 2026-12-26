@@ -10,12 +10,12 @@ Last verified: 2026-12-26
 |---|---|---|
 | `authority.rs` | 12 | Who may write each session and what it is doing: ownership detection (one writer per session file), the canonical owner, turn and activity state, turns cut off by a restart, and durable delivery recei |
 | `authority/activity.rs` | 688 | Live per-session activity: what each agent is doing RIGHT NOW. |
-| `authority/command_ledger.rs` | 1309 | Durable command receipts and request-ID deduplication. |
+| `authority/command_ledger.rs` | 1326 | Durable command receipts and request-ID deduplication. |
 | `authority/guard.rs` | 809 | Foreign-owner guard for session files. |
 | `authority/interrupted.rs` | 602 | Turns the daemon's own agents never finished. |
 | `authority/lease.rs` | 146 | omp's own ownership lease, the fourth layer of [`super::guard`]. |
 | `authority/owner.rs` | 331 | Session ownership sidecar. |
-| `authority/receipt_proof.rs` | 474 | Settle `uncertain` command receipts from the session transcript. |
+| `authority/receipt_proof.rs` | 542 | Settle `uncertain` command receipts from the session transcript. |
 | `authority/session_state.rs` | 1866 | Canonical session owner, turn, approval and activity state with revisioned projections. |
 | `bin/omp-pulse/director.rs` | 85 | `omp-pulse director`: which other computers' chats this computer's Director looks after. |
 | `bin/omp-pulse/main.rs` | 1845 | Daemon wiring for omp-pulse: CLI dispatch, module construction, the single event serializer (router task), supervision, serving, and graceful shutdown. |
@@ -210,7 +210,7 @@ Last verified: 2026-12-26
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1509 | Shared types for the omp-pulse daemon. |
 
-Totals: 201 module files, 114313 lines (test-only files excluded).
+Totals: 201 module files, 114398 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

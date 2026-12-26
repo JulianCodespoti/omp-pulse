@@ -181,3 +181,37 @@ test("SEO metadata, JSON-LD, sitemap.xml, robots.txt and llms.txt are valid and 
     rmSync(out, { recursive: true, force: true });
   }
 });
+
+test("cached download links keep working when GitHub moves latest", (t) => {
+  const out = mkdtempSync(join(tmpdir(), "omp-pulse-site-pins-"));
+  t.after(() => rmSync(out, { recursive: true, force: true }));
+  buildSite(out);
+  const html = readFileSync(join(out, "index.html"), "utf8");
+  const version = html.match(/Download OMP Pulse v([^<]+)/)[1];
+  const links = [...html.matchAll(/href="([^"]+\/omp-pulse-[^"]+\.(?:tar\.gz|zip))"/g)];
+  assert.equal(links.length, 5);
+  for (const [, url] of links) {
+    assert.ok(url.includes(`/releases/download/v${version}/omp-pulse-${version}-`), `moving download: ${url}`);
+  }
+  assert.ok(html.includes(`/releases/tag/v${version}"`), "checksums must belong to the same release");
+  assert.ok(html.includes(`/releases/download/v${version}/omp-pulse.apk"`));
+});
+
+test("Pages names the published version while the next one is still a draft", async (t) => {
+  const out = mkdtempSync(join(tmpdir(), "omp-pulse-site-published-"));
+  t.after(() => rmSync(out, { recursive: true, force: true }));
+  const previous = process.env.OMP_PULSE_SITE_VERSION;
+  try {
+    process.env.OMP_PULSE_SITE_VERSION = "0.3.1";
+    // Like Cargo.toml, the deployed version is read once per build process.
+    const site = await import("./build.mjs?published");
+    site.buildSite(out);
+    const html = readFileSync(join(out, "index.html"), "utf8");
+    assert.ok(html.includes("Download OMP Pulse v0.3.1<"), "the site offers the unreleased Cargo version");
+    assert.ok(html.includes("/releases/download/v0.3.1/omp-pulse-0.3.1-x86_64-pc-windows-msvc.zip"));
+    assert.ok(readFileSync(join(out, "llms.txt"), "utf8").includes("Current version: v0.3.1 "));
+  } finally {
+    if (previous === undefined) delete process.env.OMP_PULSE_SITE_VERSION;
+    else process.env.OMP_PULSE_SITE_VERSION = previous;
+  }
+});
