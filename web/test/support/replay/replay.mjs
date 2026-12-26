@@ -16,9 +16,6 @@
 // - away 860405: a slash command waiting in a chat that is open at the
 //   computer is not shown while the chat catches up on a lot and the reader is
 //   further up.
-// - 834424, 834671: an agent crashed before it had said a word, and somebody
-//   then ran a shell command at the computer. An empty "Thinking" row stays
-//   under that command until the next message or reply.
 //
 // And one that no schedule here can bring about, known from the code alone:
 //
