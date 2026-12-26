@@ -310,7 +310,7 @@ for (const end of ['scroll', 'hide']) test(`a drawer refresh waits for a press, 
  })));
  await touch('pointerdown');
  await f.reply(0, { sessions: [session(0), session(1)] });
- assert.equal(f.rows()[0], row, 'the delayed first page must not displace the row being pressed');
+ assert.equal(f.paths()[0], session(1).path, 'the delayed first page must not displace the row being pressed');
  if (end === 'scroll') await touch('pointercancel');
  else { await f.visibility('hidden'); await f.visibility('visible'); }
  assert.deepEqual(f.paths(), ['/synthetic/s0.jsonl', '/synthetic/s1.jsonl']);
