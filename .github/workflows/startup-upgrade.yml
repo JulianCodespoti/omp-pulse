@@ -1,0 +1,89 @@
+name: Check Update during registration in the web app
+on:
+  push:
+    branches: [test/readme-first-reply]
+    paths: [.github/workflows/startup-upgrade.yml]
+permissions:
+  contents: read
+env:
+  SOURCE: 6e949f0462111e97baff4b415abd2862925cb8a0
+jobs:
+  registration:
+    strategy:
+      fail-fast: false
+      matrix:
+        step: [test, fix]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      STAGE: ${{ matrix.step }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: changes
+          sparse-checkout: .github/worker-upgrade
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Run the same startup, deadline and retry cases
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(git -C changes rev-parse HEAD)" = "$GITHUB_SHA"
+          git apply --unidiff-zero changes/.github/worker-upgrade/test.patch
+          if [[ $STAGE == fix ]]; then git apply --unidiff-zero changes/.github/worker-upgrade/fix.patch; fi
+          scripts/test/packages.sh
+          log="$RUNNER_TEMP/check.tap"
+          result=0
+          node --test --test-reporter=tap web/test/service-worker-registration.test.mjs > "$log" 2>&1 || result=$?
+          grep -E '^(not ok |ok |# (pass|fail|skipped))' "$log" || :
+          if [[ $STAGE == test ]]; then
+            test "$result" = 1
+            grep -q 'the old worker still controls this page' "$log"
+            grep -q '^# fail 2' "$log"
+          else
+            test "$result" = 0
+            grep -q '^# pass 3' "$log"
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: browser
+          save-if: 'false'
+      - uses: ./.github/actions/built-daemon
+      - name: Get the pinned omp for the browser harness
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/omp/download.sh pinned "$RUNNER_TEMP/omp"
+          echo "$RUNNER_TEMP/omp" >> "$GITHUB_PATH"
+      - name: In Chrome, request an update before the browser returns its registration
+        env:
+          OMP_PULSE_CHROMIUM: /usr/bin/google-chrome
+        run: |
+          set -euo pipefail
+          sed -i 's/"--no-sandbox", //g' e2e/lib/env.mjs
+          held=e2e/browser/verify-registration.mjs
+          sed '/^const browser = await launchBrowser();/q' e2e/browser/verify-client-update.mjs > "$held"
+          cat changes/.github/worker-upgrade/held.mjs >> "$held"
+          suites=("$held")
+          if [[ $STAGE == fix ]]; then suites+=(e2e/browser/verify-client-update.mjs e2e/browser/verify-update-turn.mjs); fi
+          rc=0
+          log="$RUNNER_TEMP/browser.log"
+          e2e/run.sh --verbose --jobs 1 "${suites[@]}" > "$log" 2>&1 || rc=$?
+          grep -E '^(e2e: | +e2e/browser/verify-|ok +held: |FAIL +held: |ok +Update |ok +the draft|ok +the advertised |ok +a late answer|ok +a stalled |ok +the update activated|TimeoutError: |Error: (no second client|Failed to launch))' "$log" | cut -c1-140 || :
+          grep -q '^ok .*held: old page' "$log"
+          if [[ $STAGE == test ]]; then
+            test "$rc" = 1
+            grep -q '^FAIL .*held: no reload while registration is pending .*reloaded' "$log"
+            grep -q '^FAIL .*held: paired browser loads new app' "$log"
+          else
+            test "$rc" = 0
+            grep -q '^ok .*held: paired browser loads new app' "$log"
+            grep -q '^e2e: 3 passed, 0 failed' "$log"
+          fi
