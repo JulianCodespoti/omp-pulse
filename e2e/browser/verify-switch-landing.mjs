@@ -319,6 +319,35 @@ try {
   );
   check("the open chat is the one row marked current", JSON.stringify(currentTitles) === JSON.stringify(["Landing Alpha"]), JSON.stringify(currentTitles));
 
+  // Catch Chats on its way out. Slow the spring, not the finger: the
+  // second drag must take over before the first animation finishes.
+  const cdp = await page.createCDPSession();
+  const touch = (type, x) => cdp.send("Input.dispatchTouchEvent", {
+    type, touchPoints: x === undefined ? [] : [{ x, y: 510, id: 1 }],
+  });
+  const panel = '[data-testid="session-switcher"]';
+  await cdp.send("Animation.setPlaybackRate", { playbackRate: 0.1 });
+  await touch("touchStart", 354);
+  for (const x of [305, 260, 212, 171, 145, 127]) await touch("touchMove", x);
+  await touch("touchEnd");
+  await page.waitForFunction(selector => {
+    const el = document.querySelector(selector);
+    return !el.hasAttribute("data-open") && el.getAnimations().length && el.getBoundingClientRect().width;
+  }, { timeout: 5000 }, panel);
+  await touch("touchStart", 38);
+  for (const x of [88, 136, 185, 238, 288, 328, 364]) await touch("touchMove", x);
+  await cdp.send("Animation.setPlaybackRate", { playbackRate: 1 });
+  await atRest(page);
+  const caught = await page.$eval(panel, el => {
+    const box = el.getBoundingClientRect();
+    return { width: box.width, opacity: Number(getComputedStyle(el).opacity), rows: el.querySelectorAll('[data-testid="session-row"]').length };
+  });
+  check("reversing a closing swipe keeps Chats under the finger", caught.width > 0 && caught.opacity > 0.5 && caught.rows === 3, JSON.stringify(caught));
+  await touch("touchEnd");
+  await page.waitForSelector(`${panel}[data-open]`, { visible: true, timeout: 5000 });
+  await atRest(page);
+  check("letting go finishes opening the same list", JSON.stringify(await orderIn(panel)) === JSON.stringify(switcherOrder));
+
   // Back order: Android Back closes the panel first and leaves the chat open.
   await page.evaluate(() => window.__ompNativeBack?.("commit"));
   await until("the switcher to close", async () => !(await switcherOpen()), { timeout: 5000 }).catch(() => undefined);
