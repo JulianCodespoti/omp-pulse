@@ -1170,11 +1170,15 @@ export async function getImages(
 export async function getQueued(
   commandId: string,
   namespace?: string,
+  order?: "after-save",
 ): Promise<QueuedPrompt | null> {
   const scope = scopeOf(namespace);
   if (usesNativeOutbox()) return nativeOutboxRequest<QueuedPrompt | null>("get", scope, { commandId });
   await ensureHydrated(scope);
-  const record = await readRecord(commandId, scope);
+  // A storage event can tell another window that a draft is being
+  // submitted before the writer has even opened its IDB transaction.
+  const read = () => readRecord(commandId, scope);
+  const record = await (order === "after-save" ? exclusive(scope, read) : read());
   return record ? toPublic(record) : null;
 }
 

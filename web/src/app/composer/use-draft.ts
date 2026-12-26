@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { ReceiptIntent } from "../../runtime/api-types";
 import { clearBackgroundRecordings } from "../../runtime/dictation-retry";
 import { readPairingToken } from "../../platform/browser-storage";
-import { offlineQueueNamespaceForCredential } from "../../runtime/offline-queue";
+import { getImages, getQueued, offlineQueueNamespaceForCredential, sameDraftAttachments, type QueuedImage } from "../../runtime/offline-queue";
 import { clearTerminalHistory } from "../../runtime/terminal-history";
 import { submittedDraftCleanup } from "./draft-cleanup";
 import { editedImageReferences, updateDraftImageReferences, type DraftImageReference } from "../../domain/image-references";
@@ -62,7 +63,9 @@ function keyFor(
 ): string | null {
   return sessionPath ? `${DRAFT_PREFIX}${namespace}:${sessionPath}` : null;
 }
+type DraftSend = Pick<ReceiptIntent, "sessionPath" | "commandId">;
 type SavedTextDraft = {
+  saving?: DraftSend;
   format: "omp-recovered-draft-v1"; text: string; recoveries: string[];
   references: readonly DraftImageReference[]; removedImages: string[];
 };
@@ -79,6 +82,8 @@ function readTextDraft(sessionPath: string | null, namespace: string, tolerateUn
         && Array.isArray(value.recoveries) && value.recoveries.every(id => typeof id === "string"))
         return {
           format: value.format, text: value.text, recoveries: value.recoveries,
+          saving: typeof value.saving?.commandId === "string" && typeof value.saving.sessionPath === "string"
+            && (value.saving.sessionPath === sessionPath || sessionPath === "__director__") ? value.saving : undefined,
           references: Array.isArray(value.references) ? value.references.filter(reference =>
             reference && Number.isInteger(reference.start) && Number.isInteger(reference.end)
             && reference.start >= 0 && reference.end > reference.start && reference.end <= value.text!.length
@@ -108,6 +113,7 @@ function writeDraft(
   recoveries: readonly string[] = [],
   references?: readonly DraftImageReference[],
   removedImages: readonly string[] = [],
+  saving?: DraftSend,
 ): boolean {
   const key = keyFor(sessionPath, namespace);
   if (!key) return false;
@@ -116,9 +122,9 @@ function writeDraft(
     const ids = [...new Set([...saved.recoveries, ...recoveries])];
     const owned = references ?? editedImageReferences(saved.text, value, saved.references);
     const removed = [...new Set([...saved.removedImages, ...removedImages])];
-    if (value === "" && !ids.length && !removed.length) localStorage.removeItem(key);
-    else localStorage.setItem(key, ids.length || owned.length || removed.length
-      ? JSON.stringify({ format: "omp-recovered-draft-v1", text: value, recoveries: ids, references: owned, removedImages: removed } satisfies SavedTextDraft)
+    if (!saving && value === "" && !ids.length && !removed.length) localStorage.removeItem(key);
+    else localStorage.setItem(key, saving || ids.length || owned.length || removed.length
+      ? JSON.stringify({ format: "omp-recovered-draft-v1", text: value, recoveries: ids, references: owned, removedImages: removed, saving } satisfies SavedTextDraft)
       : value);
     return true;
   } catch {
@@ -256,6 +262,7 @@ export function useDraft(sessionPath: string | null) {
   const namespace = namespaceRef.current;
   const [initialDraft] = useState(() => readTextDraft(sessionPath, namespace, true));
   const [text, setTextState] = useState(initialDraft.text);
+  const [saving, setSaving] = useState(initialDraft.saving);
   const [storageError, setStorageError] = useState(false);
   // A requested path is not yet a committed editor lifetime. In particular,
   // feedback can arrive during the first attachment hydration/mount commit.
@@ -290,6 +297,7 @@ export function useDraft(sessionPath: string | null) {
     let saved: SavedTextDraft;
     try { saved = readTextDraft(state.path, namespace); }
     catch { return; } // A blocked read is not a deletion in another window.
+    if (!state.dirty) setSaving(saved.saving);
     const stored = saved.text;
     if (stored === state.observed) return;
     state.observed = stored;
@@ -385,6 +393,7 @@ export function useDraft(sessionPath: string | null) {
       references: saved.references,
       removedImages: saved.removedImages,
     };
+    setSaving(failed ? undefined : saved.saving);
     setStorageError(Boolean(failed));
     setTextState(value);
     setDraftPath(sessionPath);
@@ -418,6 +427,7 @@ export function useDraft(sessionPath: string | null) {
         foreign: null, recoveries: [], references: [], removedImages: [],
       };
       setTextState("");
+      setSaving(undefined);
       setStorageError(false);
     };
     window.addEventListener("app:drafts-cleared", clear);
@@ -446,6 +456,7 @@ export function useDraft(sessionPath: string | null) {
       state.references = editedImageReferences(state.value, value, state.references);
       state.value = value;
       state.dirty = true;
+      setSaving(undefined);
       setTextState(value);
       cancelTimer();
       timerRef.current = window.setTimeout(() => {
@@ -516,13 +527,52 @@ export function useDraft(sessionPath: string | null) {
         references: saved.references,
         removedImages: saved.removedImages,
       };
+      setSaving(saved.saving);
       setTextState(remaining);
       return remaining;
     },
     [cancelTimer, namespace],
   );
 
-  return { text, setText, clearDraft, draftPath, flush, restoreText, remapReferences, storageError };
+  // An outbox write can outlive its page. Name it on the draft before
+  // it commits. A later edit (even back to identical words) owns no id.
+  const markSaving = useCallback((expected: string, intent: DraftSend) => {
+    const state = stateRef.current;
+    if (!sessionPath || namespace !== getDraftNamespace() || (sessionPath !== "__director__" && sessionPath !== intent.sessionPath))
+      throw new Error("The chat changed before the message could be saved.");
+    if (state.path === sessionPath && state.value === expected && state.dirty) flush();
+    const saved = readTextDraft(sessionPath, namespace);
+    if (saved.saving) throw new Error("This draft is already being sent.");
+    if (saved.text !== expected || (state.path === sessionPath && state.value !== expected)) return;
+    if (!writeDraft(sessionPath, saved.text, namespace, saved.recoveries, saved.references, saved.removedImages, intent))
+      throw new Error("Could not save the draft. Free up space and try again.");
+    if (state.path === sessionPath) setSaving(intent);
+  }, [flush, namespace, sessionPath]);
+
+  const releaseSave = useCallback((intent: DraftSend) => {
+    const saved = readTextDraft(sessionPath, namespace);
+    if (saved.saving?.commandId === intent.commandId &&
+      !writeDraft(sessionPath, saved.text, namespace, saved.recoveries, saved.references, saved.removedImages))
+      throw new Error("Could not update the draft.");
+    syncFromStorage();
+  }, [namespace, sessionPath, syncFromStorage]);
+
+  const checkSave = useCallback(async (intent: DraftSend, images: readonly QueuedImage[], lookup: () => Promise<unknown>) => {
+    const entry = await getQueued(intent.commandId, namespace, "after-save");
+    if (namespace !== getDraftNamespace()) return null;
+    if (entry && (entry.commandId !== intent.commandId || entry.sessionPath !== intent.sessionPath))
+      throw new Error("The saved message belongs to another chat.");
+    // The outbox drops old terminal entries. A missing entry alone isn't
+    // evidence that we can offer Send again.
+    const saved = entry || await lookup();
+    const photos = saved && images.length ? await getImages(intent.commandId, namespace) : [];
+    if (readTextDraft(sessionPath, namespace).saving?.commandId !== intent.commandId) return "changed";
+    if (!saved) return "missing";
+    return sameDraftAttachments(photos, images) ? "all" : "text";
+  }, [namespace, sessionPath]);
+
+  return { text, setText, clearDraft, draftPath, flush, restoreText, remapReferences, storageError,
+    saving, markSaving, checkSave, releaseSave };
 }
 
 export { readDraft };

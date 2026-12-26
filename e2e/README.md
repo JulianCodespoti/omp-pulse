@@ -251,6 +251,7 @@ failures.
 | `verify-dispatch-twin.mjs` | browser | closing the app before a prompt reaches the daemon keeps its status separate from the same words sent on a second phone | no |
 | `verify-uncertain-twin.mjs` | browser | after omp dies, another phone sending the same words cannot hide an unconfirmed send, and Check does not resend it | no |
 | `verify-double-send.mjs` | browser | a double tap sends once | no |
+| `verify-chat-save-ack.mjs` | browser | close after saving in an existing chat, before the editor hears. Reopen through a different chat. Two phones see one send even inside autosave | scripted |
 | `verify-draft-race.mjs` | browser | Send inside the autosave window delivers one prompt to the HTTP boundary and leaves no stale draft | no |
 | `verify-edge-feel.mjs` | browser | visible opening frames stay pinned and delayed history never pulls back | no |
 | `verify-edge-feel-link.mjs` | browser | a link that has gone dead: waiting for it, and the one indicator that says so, remain clear | no |

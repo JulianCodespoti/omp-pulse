@@ -5,6 +5,7 @@ import { pluginPromptRefusal, routeComposerText } from "../../domain/composer-ro
 import { deliveryForSend, type PromptDelivery } from "../../domain/send-mode";
 import { pluginHost } from "../../runtime/plugin-host";
 import { startCall } from "../call/start-call";
+import type { BeforeSave } from "../../runtime/offline-queue";
 import type { OmpCommand } from "../commands/command-registry";
 import { openWorkspace } from "../nav/panels";
 import { showErrorToast, showToast } from "../Notices";
@@ -37,6 +38,7 @@ export function useComposerSend(
     onSaved: () => Promise<boolean> | void,
     delivery?: PromptDelivery,
     agentReference?: boolean,
+    beforeSave?: BeforeSave,
     fromPlugin = false,
   ): Promise<void> => {
     const route = routeComposerText(text, commands, images.length > 0, agentReference);
@@ -93,7 +95,7 @@ export function useComposerSend(
       const visit = captureVisit();
       if (!(await setPlanMode(true)).enabled) throw new Error("Plan mode didn’t turn on, so the task wasn’t sent.");
       if (!visit()) throw new Error("The chat changed before the plan was sent.");
-      await controller.sendPrompt(task, [], sessionPath, onSaved, delivery);
+      await controller.sendPrompt(task, [], sessionPath, onSaved, delivery, beforeSave);
       return;
     }
     if (route.kind === "native") {
@@ -127,7 +129,7 @@ export function useComposerSend(
       return;
     }
     if (sendToDirector) {
-      await sendToDirector(text, images, target, onSaved, delivery);
+      await sendToDirector(text, images, target, onSaved, delivery, beforeSave);
       return;
     }
     await controller.sendPrompt(
@@ -136,13 +138,14 @@ export function useComposerSend(
       target ?? sessionPath,
       onSaved,
       delivery,
+      beforeSave,
     );
   };
   const pluginSend = useRef({ send: sendFromComposer, delivery: undefined as PromptDelivery | undefined });
   pluginSend.current = { send: sendFromComposer, delivery: deliveryForSend(agentWorking, sendMode, canQueue) };
   useEffect(() => {
     if (!sessionPath) return;
-    return setOpenChatSender(sessionPath, (text) => pluginSend.current.send(text, [], sessionPath, async () => true, pluginSend.current.delivery, false, true));
+    return setOpenChatSender(sessionPath, (text) => pluginSend.current.send(text, [], sessionPath, async () => true, pluginSend.current.delivery, false, undefined, true));
   }, [sessionPath]);
   const pluginSessionJson = useMemo(() => (summary ? JSON.stringify(toPluginSession(summary)) : null), [summary]);
   useEffect(() => {
