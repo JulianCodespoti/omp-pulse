@@ -201,6 +201,14 @@ for (const oldEnd of [100, 2300, 2320, 10_000]) {
   });
 }
 
+test("a backward read can still precede a title without an id, but a live frame cannot", async () => {
+  const f = fixture({ cap: 10 });
+  f.controller.pages.takeTail({ entries: [{ type: "title", title: "Example" }, { ...entry(9), parentId: "u7" }], nextBefore: 80, endOffset: 100 }, true);
+  assert.equal(f.controller.pages.takePage([entry(15)], { from: 70, to: 80, isNews: true }), false);
+  await f.controller.loadEarlier();
+  assert.deepEqual(ids(f.store), ["u6", "u7", "u9"]);
+});
+
 test("a page that starts where the chat ends, but shares no line with it, is not what follows", () => {
   const f = fixture();
   assert.equal(f.controller.pages.takeTail({ entries: [entry(20), entry(21)], nextBefore: 100, endOffset: 120 }), false);

@@ -194,7 +194,11 @@ export class HistoryRecovery {
   async closeGap(newest: OmpHistoryPage): Promise<void> {
     const { generation, path } = this.chat;
     const isClosed = await this.catchUpWithResult("gap", 1);
-    if (isClosed || !path || !this.chat.isCurrent(generation, path) || this.catchUpInFlight || this.store.getState().transcript.heard <= this.store.getState().transcript.to) return;
+    if (isClosed || !path || !this.chat.isCurrent(generation, path) || this.catchUpInFlight) return;
+    // Until a read joins the two runs, `to` can still be from before omp pruned
+    // a long result. Even hundreds of new lines can end below that old offset.
+    const { adrift, heard, to } = this.store.getState().transcript;
+    if (!adrift && heard <= to) return;
     if (!this.pages.staysWithNewest()) return this.store.getState().apply({ type: "behind" });
     this.pages.takeTail(newest, true);
     this.pages.persistCurrentTail(path);

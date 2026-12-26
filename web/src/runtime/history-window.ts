@@ -318,7 +318,7 @@ export class HistoryWindow {
       if (!this.chat.isCurrent(gen, sessionPath)) return true;
       if (page.lost) return await this.seedTail();
       const before = this.store.getState().messages;
-      if (!this.takePage(page.entries ?? [], { from: normalizeOffset(page.nextBefore), to: cursor, before: oldest },
+      if (!this.takePage(page.entries ?? [], { from: normalizeOffset(page.nextBefore), to: cursor, before: oldest ?? null },
         { older: true, configured: page.sessionModel !== undefined })) return true;
       if (!cached) this.owner.adoptHistoryConfiguration(page);
       // A page is a fixed number of ENTRIES, and a tool-heavy conversation is
