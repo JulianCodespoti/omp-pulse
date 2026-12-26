@@ -7,6 +7,9 @@ set -eu
 # an opt-in, credentials or the developer's other omp settings.
 qa=()
 if [[ ${PI_AUTO_QA:-} == 0 ]]; then qa=(PI_AUTO_QA=0); fi
+# Its settings and plans are asked of omp itself, which takes no model.
+model=(--model=pulsefixture/director)
+case ${1:-} in config | usage) model=() ;; esac
 exec env -i \
   "${qa[@]}" \
   HOME="$HOME" \
@@ -17,4 +20,4 @@ exec env -i \
   OMP_PULSE_DIRECTOR_URL="${OMP_PULSE_DIRECTOR_URL:-}" \
   OMP_PULSE_DIRECTOR_TOKEN="${OMP_PULSE_DIRECTOR_TOKEN:-}" \
   OMP_PULSE_DIRECTOR_SESSION="${OMP_PULSE_DIRECTOR_SESSION:-}" \
-  omp --model=pulsefixture/director "$@"
+  omp "${model[@]}" "$@"

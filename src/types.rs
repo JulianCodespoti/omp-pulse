@@ -674,6 +674,39 @@ pub fn with_address(text: &str, host: Option<&str>, port: Option<u16>) -> Result
         .ok_or_else(|| "its host and port lines could not be found".to_string())
 }
 
+/// `text`, a config file, with that limit of agents, or with none of its own.
+pub fn with_agents(text: &str, limit: Option<usize>) -> Result<String, String> {
+    let out = match limit {
+        Some(limit) => with_key(text, "max_children", &limit.to_string()),
+        None => without_key(text, "max_children"),
+    };
+    let read: FileConfig = toml::from_str(&out).map_err(|e| e.to_string())?;
+    (read.max_children == limit)
+        .then_some(out)
+        .ok_or_else(|| "its max_children line could not be found".to_string())
+}
+
+/// How many agents a computer has when nobody has chosen a number, and whether the
+/// environment has: that one counts for more than the file.
+pub fn agents_by_default() -> (usize, bool) {
+    (
+        default_max_children(host_is_android(), host_memory()),
+        env_usize("OMP_PULSE_MAX_CHILDREN", "OMP_REMOTE_MAX_CHILDREN").is_some(),
+    )
+}
+
+/// Without the line that sets a top-level key.
+fn without_key(text: &str, key: &str) -> String {
+    let mut table = false;
+    let kept = text.split_inclusive('\n').filter(|line| {
+        let line = line.trim_start();
+        table |= line.starts_with('[');
+        let rest = line.strip_prefix(key).map(str::trim_start);
+        table || !rest.is_some_and(|rest| rest.starts_with('='))
+    });
+    kept.collect()
+}
+
 /// Replace the value of a top-level key. A missing key is added below the
 /// commented default that documents it, else at the top, before any table.
 fn with_key(text: &str, key: &str, value: &str) -> String {
@@ -1505,5 +1538,16 @@ mod tests {
         // Valid TOML, but not spelled the way the edit looks for it: a second
         // key would make a file that no longer loads.
         assert!(with_address("\"port\" = 7681\n", None, Some(9000)).is_err());
+        // The limit of agents goes the same way, and back to none.
+        let text = "port = 1\nmax_children = 3 # few\n[later]\nmax_children = 1\n";
+        assert_eq!(
+            with_agents(text, Some(9)).unwrap(),
+            "port = 1\nmax_children = 9 # few\n[later]\nmax_children = 1\n"
+        );
+        assert_eq!(
+            with_agents(text, None).unwrap(),
+            "port = 1\n[later]\nmax_children = 1\n"
+        );
+        assert!(with_agents("\"max_children\" = 3\n", None).is_err());
     }
 }

@@ -269,6 +269,7 @@ pub(crate) fn fixture_manager() -> ChildManager {
         saved_images: Default::default(),
     };
     ChildManager {
+        limit: AtomicUsize::new(config.max_children),
         config: Arc::new(config),
         tx: tokio::sync::broadcast::channel(8).0,
         children: Arc::new(Mutex::new(HashMap::new())),

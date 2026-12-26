@@ -428,6 +428,28 @@ test('a chat on another computer is opened there, and a message for it goes thro
   await act(async () => view.unmount());
 });
 
+test('what Director did stands in one line with how it came off, and "sent" is never said of what was not', async (t) => {
+  const { w, f, act } = await createEnv(t);
+  mockFetch(w, () => ({ body: { ok: true, here: 'laptop', home: null, computers: [] } }));
+  const line = async (name, args, output, state = 'ok') => {
+    let view;
+    await act(async () => { view = f.renderActionCard({ kind: 'tool', callId: 'c', name, state, args, output }); });
+    const said = w.document.querySelector('[data-testid="dot-action-card"]').textContent;
+    await act(async () => view.unmount());
+    return said;
+  };
+  const chat = { sessionPath: '/s/a.jsonl', chatTitle: 'Web' };
+  assert.equal(await line('pulse_send_message', { ...chat, draft: 'd3' }, 'To Web: It arrived: the agent has it.\npath: /s/a.jsonl'), 'Sent to Web');
+  assert.match(await line('pulse_send_message', { ...chat, message: 'Go' }, 'To Web: NOT THERE YET: every agent is at work.'), /Web · waits for an agent/);
+  assert.match(await line('pulse_send_message', { ...chat, message: 'Go' }, 'To Web: NOBODY KNOWS WHETHER IT ARRIVED: the link went.'), /may not have arrived/);
+  assert.match(await line('pulse_send_message', { ...chat, message: 'Go' }, 'Nothing was sent. «List» was asked the same.', 'error'), /^Not sent to Web.*Nothing was sent\. «List»/);
+  assert.match(await line('pulse_start_chat', { cwd: '/w/web', model: 'astra', worktree: true }, 'Started a new chat in web, id 1.\nIt runs on codex/gpt-6.3-astra, thinking xhigh, fast.\n'),
+    /^Started chat in web · gpt-6\.3-astra, thinking xhigh, fast · worktree/);
+  assert.match(await line('pulse_set_chat', { ...chat, model: 'opus' }, 'Web: It ran on a/b. Now it runs on anthropic/claude-opus-5-6, thinking high.\n'), /^Changed Web.*anthropic\/claude-opus-5-6, thinking high$/);
+  assert.equal(await line('pulse_settings', { key: 'app.textSize', value: 'large' }, 'Text size: default → large\nSettings › Appearance'), 'Text size: default → large');
+  assert.match(await line('pulse_settings', { key: 'x', value: '1' }, 'Only they decide on settings.', 'error'), /^Setting not changed.*Only they decide/);
+});
+
 test('captureReply excludes tool output, thinking, image addresses and pixels from another reply', async (t) => {
   const { w, f } = await createEnv(t);
   const box = w.document.createElement('div');

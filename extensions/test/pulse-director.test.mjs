@@ -11,13 +11,14 @@ const { default: installRun } = await import('../omp-pulse-director.ts?run');
 function fixture(t, installed = install) {
   const handlers = new Map(), calls = [], tools = new Map(), commands = new Map(), sent = [];
   let active = [];
-  const state = { board: 'How their chats stand', rules: [], drafts: [], offline: false, jobs: [], answers: {} };
+  const state = { board: 'How their chats stand', rules: [], drafts: [], offline: false, jobs: [], answers: {}, receipts: [] };
   t.mock.method(globalThis, 'fetch', async (url, { signal, body }) => {
     const path = url.replace('http://director.invalid', '');
     calls.push({ url, path, signal, body: body ? JSON.parse(body) : undefined });
     if (state.offline) throw new Error('private diagnostic');
     const answer = state.answers[path.split('?')[0]];
-    if (answer) return Response.json(answer);
+    if (answer) return Response.json(typeof answer === 'function' ? answer(JSON.parse(body ?? '{}')) : answer);
+    if (path.includes('/receipts/')) return Response.json({ receipt: state.receipts.shift() ?? { state: 'received' } });
     if (path === '/api/director/memory') return Response.json({ rules: state.rules });
     if (path === '/api/director/drafts') return Response.json({ drafts: state.drafts });
     if (path === '/api/director/jobs') return Response.json({ jobs: state.jobs });
@@ -251,8 +252,12 @@ test('a chat on another computer is read and written to there, by the name that 
   const last = () => calls.at(-1);
   const sent = await run('pulse_send_message', { sessionPath: '47dc5aef', message: 'Go on' });
   assert.equal(sent.content[0].text.split('\n').at(-1), `path: ${path}`);
-  assert.equal(last().path, '/api/computers/desk/prompt');
-  assert.equal(last().body.sessionPath, there);
+  assert.match(sent.content[0].text, /^To Printer: It arrived/);
+  // What speaks against it is asked here, where the chats of all of them are known.
+  assert.deepEqual(calls.findLast((call) => call.path === '/api/director/before').body, { text: 'Go on', sessionPath: path });
+  const prompt = calls.find((call) => call.path === '/api/computers/desk/prompt');
+  assert.equal(prompt.body.sessionPath, there);
+  assert.equal(last().path, `/api/computers/desk/receipts/${prompt.body.commandId}?${new URLSearchParams({ session: there })}`);
   await run('pulse_stop_chat', { sessionPath: 'Printer' });
   assert.deepEqual([last().path, last().body], ['/api/computers/desk/abort', { sessionPath: there }]);
   await run('pulse_stop_chat', { sessionPath: 'Retries' });
@@ -268,8 +273,9 @@ test('a chat on another computer is read and written to there, by the name that 
 
   state.answers['/api/computers/desk/new'] = { ok: true, sessionPath: there, cwd: String.raw`C:\print` };
   const started = await run('pulse_start_chat', { cwd: String.raw`C:\print`, computer: 'desk', initialMessage: 'Look at it' });
-  assert.equal(started.content[0].text, `Started a new chat in print (on Desk).\nSent its first message: Look at it\npath: ${path}`);
-  assert.equal(last().path, '/api/computers/desk/prompt');
+  assert.match(started.content[0].text, /^Started a new chat in print \(on Desk\), id 47dc5aef\./);
+  assert.match(started.content[0].text, /\nIts first message: It arrived[^]*\npath: pulse:\/\/desk\//);
+  assert.equal(calls.findLast((call) => call.path === '/api/director/before').body.computer, 'Desk');
   await assert.rejects(run('pulse_start_chat', { cwd: '/x', computer: 'attic' }), /no computer "attic", only laptop, Desk/);
 });
 
@@ -284,6 +290,120 @@ test('a list without the chats of a computer that is off says so', async t => {
   assert.match((await run('pulse_list_chats', {})).content[0].text, /No matching chats found\.\n\nDesk does not answer/);
   await assert.rejects(run('pulse_stop_chat', { sessionPath: 'Printer' }), /no chat "Printer"[^]*Desk does not answer/);
   await assert.rejects(run('pulse_send_message', { sessionPath: 'pulse://desk//s/a.jsonl', message: 'Go' }), /out of reach/);
+});
+
+const MODELS = [
+  { provider: 'openai-codex', id: 'gpt-6-astra', name: 'GPT-6 Astra', thinking: { efforts: ['low', 'high'] }, speedChoices: ['default', 'fast'] },
+  { provider: 'github-copilot', id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', thinking: { efforts: ['low', 'high'] } },
+  { provider: 'openai-codex', id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', thinking: { efforts: ['low', 'high', 'xhigh'] }, speedChoices: ['default', 'fast'] },
+  { provider: 'anthropic', id: 'claude-opus-5-6', name: 'Claude Opus 5.6', thinking: { efforts: ['high'] }, speedChoices: [] },
+];
+
+test('a chat starts on the model that they name, and what its agent says it runs on is told', async t => {
+  const { state, tools, calls } = fixture(t);
+  const start = (params) => tools.get('pulse_start_chat').execute('id', { cwd: '/w/web', initialMessage: 'Fix it', ...params }, new AbortController().signal);
+  const began = () => calls.findLast(({ path }) => path === '/api/new').body.start;
+  state.answers['/api/omp/models'] = { models: MODELS };
+  state.answers['/api/model-usage'] = { models: ['anthropic/claude-opus-5-6', 'openai-codex/gpt-6.3-astra', 'openai-codex/gpt-6-astra'] };
+  state.answers['/api/new'] = { sessionPath: '/s/new.jsonl', cwd: '/w/web' };
+  state.answers['/api/prompt'] = { ok: true, receipt: { state: 'received' } };
+  state.answers['/api/rpc'] = ({ command }) => ({ ok: true, data: command === 'get_state'
+    ? { model: MODELS[2], thinkingLevel: 'xhigh' } : { modelSpeed: { configured: 'fast' } } });
+
+  const { content: [{ text }] } = await start({ model: 'astra', thinking: 'xhigh', speed: 'fast' });
+  assert.deepEqual(began(), { model: { provider: 'openai-codex', id: 'gpt-6.3-astra' }, thinkingLevel: 'xhigh', speed: 'fast' });
+  assert.match(text, /\nIt runs on openai-codex\/gpt-6\.3-astra, thinking xhigh, fast\.\n/);
+  assert.equal(calls.findLast(({ path }) => path === '/api/director/before').body.provider, 'openai-codex');
+  await start({ model: 'Opus 5.6' });
+  assert.equal(began().model.id, 'claude-opus-5-6');
+  await start({ model: 'copilot astra' });
+  assert.equal(began().model.provider, 'github-copilot');
+  await start({});
+  assert.equal(began().model, undefined, 'their default');
+
+  const made = () => calls.filter(({ path }) => path === '/api/new').length;
+  const before = made();
+  await assert.rejects(start({ model: 'nova' }), /no model "nova"\. They used last: anthropic\/claude-opus-5-6/);
+  await assert.rejects(start({ model: 'opus', thinking: 'low' }), /has no thinking level "low", only off, auto, high/);
+  await assert.rejects(start({ model: 'opus', speed: 'fast' }), /has no speed "fast"/);
+  await assert.rejects(start({ initialMessage: '' }), /What is it to do/);
+  // What they said yes to is sent as they saw it.
+  state.drafts = [{ id: 'd3', title: 'Web', text: 'Build the list' }];
+  assert.equal(made(), before, 'nothing starts before all of it is right');
+  await start({ initialMessage: undefined, draft: 'd3' });
+  assert.equal(calls.findLast(({ path }) => path === '/api/prompt').body.text, 'Build the list');
+});
+
+test('an open chat is changed without a new one, and says what it runs on after', async t => {
+  const { state, tools, calls } = fixture(t);
+  const set = (params) => tools.get('pulse_set_chat').execute('id', { sessionPath: '/s/a.jsonl', ...params }, new AbortController().signal);
+  let now = { model: MODELS[3], thinkingLevel: 'high' }, speed = 'default';
+  state.answers['/api/omp/models'] = { models: MODELS };
+  state.answers['/api/rpc'] = ({ command, params }) => {
+    if (command === 'set_model') now = { ...now, model: MODELS.find((model) => model.id === params.modelId && model.provider === params.provider) };
+    if (command === 'set_thinking_level') now = { ...now, thinkingLevel: params.level };
+    if (command === 'set_model_speed') {
+      if (now.busy) return { ok: false, error: 'Stop the agent before changing its speed.' };
+      speed = params.speed;
+    }
+    return { ok: true, data: command === 'get_state' ? now : command === 'get_prompt_config' ? { modelSpeed: { configured: speed } } : {} };
+  };
+  const changed = await set({ model: 'openai-codex/gpt-6.3-astra', thinking: 'low', speed: 'fast', name: 'Lists' });
+  assert.match(changed.content[0].text,
+    /It ran on anthropic\/claude-opus-5-6, thinking high\. Now it runs on openai-codex\/gpt-6\.3-astra, thinking low, fast\.\npath: \/s\/a\.jsonl$/);
+  assert.ok(calls.some(({ body }) => body?.command === 'set_session_name' && body.params.name === 'Lists'));
+  assert.ok(!calls.some(({ path }) => path === '/api/new'));
+  // The model stays; only its speed is asked for, and the agent is in a turn.
+  now.busy = true;
+  await assert.rejects(set({ speed: 'normal' }), /speed was not changed: Stop the agent[^]*as before/);
+  await assert.rejects(set({}), /Say what to change/);
+});
+
+test('sent is not arrived, and what the daemon has against it keeps it here', async t => {
+  const { state, tools, calls } = fixture(t);
+  const send = (params) => tools.get('pulse_send_message').execute('id', { sessionPath: '/s/a.jsonl', message: 'Go on', ...params }, new AbortController().signal);
+  const said = async (first, ...then) => {
+    state.answers['/api/prompt'] = { ok: true, receipt: first };
+    state.receipts = then;
+    return (await send()).content[0].text;
+  };
+  assert.match(await said({ state: 'dispatching' }, { state: 'accepted' }, { state: 'running' }), /It arrived: the agent has it/);
+  assert.match(await said({ state: 'accepted' }, { state: 'accepted', code: 'agents_busy' }), /NOT THERE YET: every agent is at work/);
+  assert.match(await said({ state: 'dispatching' }, { state: 'uncertain', error: 'the link went' }), /NOBODY KNOWS WHETHER IT ARRIVED: the link went/);
+  await assert.rejects(said({ state: 'dispatching' }, { state: 'failed', error: 'no such chat' }), /Not sent to Chat: no such chat/);
+
+  const prompts = () => calls.filter(({ path }) => path === '/api/prompt').length;
+  const before = prompts();
+  state.answers['/api/director/before'] = { ok: true, against: ['«Web» (id 1234) was asked the same at 14:02, and is at work.'] };
+  await assert.rejects(send(), /Nothing was sent\. «Web»[^]*is at work\. Tell them/);
+  assert.equal(prompts(), before);
+  state.answers['/api/prompt'] = { ok: true, receipt: { state: 'received' } };
+  await send({ anyway: true });
+  assert.equal(prompts(), before + 1);
+});
+
+test('a setting is found by a word, and changed with the words that ask for it', async t => {
+  const { state, tools, calls } = fixture(t);
+  const run = (params) => tools.get('pulse_settings').execute('id', params, new AbortController().signal);
+  const tier = { key: 'tier.openai', label: 'OpenAI service tier', place: 'omp settings › providers', about: 'How fast', value: 'none', kind: 'enum', choices: ['none', 'priority'], closed: '' };
+  const guard = { ...tier, key: 'tools.approvalMode', label: 'Tool approval', closed: 'It decides what agents may do' };
+  state.answers['/api/director/settings'] = { ok: true, settings: [tier, guard], appOpen: false };
+  const { content: [{ text }] } = await run({ find: 'fast mode' });
+  assert.match(text, /- tier\.openai · OpenAI service tier = none\n  one of none, priority\./);
+  assert.match(text, /It decides what agents may do: only they change it/);
+  assert.match(text, /No Pulse app is open/);
+
+  state.answers['/api/director/settings'] = ({ value }) => ({ ok: true, before: 'none', setting: { ...tier, value } });
+  const changed = await run({ key: 'tier.openai', value: 'priority', quote: 'turn fast mode on' });
+  assert.match(changed.content[0].text, /^OpenAI service tier: none → priority\n[^]*chats that start from now on/);
+  assert.deepEqual(calls.at(-1).body, { action: 'set', key: 'tier.openai', value: 'priority', quote: 'turn fast mode on' });
+  state.answers['/api/omp/models'] = { models: MODELS };
+  await run({ key: 'modelRoles.default', value: 'opus:high', quote: 'opus' });
+  assert.equal(calls.at(-1).body.value, 'anthropic/claude-opus-5-6:high');
+  await run({ key: 'app.textSize', value: 'default', quote: 'back to normal' });
+  assert.equal(calls.at(-1).body.value, 'default', 'the daemon knows what that is');
+  state.answers['/api/director/settings'] = { ok: false, error: 'Only they decide on settings.' };
+  await assert.rejects(run({ key: 'tier.openai', value: 'none' }), /Only they decide on settings/);
 });
 
 test('Director drafts without sending, and reports what the daemon made of a rule', async t => {

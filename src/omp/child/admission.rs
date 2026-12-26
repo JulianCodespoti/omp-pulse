@@ -32,22 +32,34 @@ pub(super) fn try_reserve_slot(occupied: &AtomicUsize, cap: usize) -> bool {
     }
 }
 
+/// Director's own agent, which has a place beside the others. A run of a job has not.
+pub(super) fn is_directors_own(path: &str) -> bool {
+    let path = std::path::Path::new(path);
+    crate::sessions::jsonl::is_director_session(path) && !crate::sessions::jsonl::is_job_run(path)
+}
+
 impl ChildManager {
     /// How many agents there may be, with one for `session`. Director's own does not
     /// count: it is asked how things stand while every other agent is at work, and
     /// then waited behind them for as long as they took.
     pub(super) fn room(&self, session: Option<&str>) -> usize {
-        let is_director = |path: &str| {
-            let path = std::path::Path::new(path);
-            crate::sessions::jsonl::is_director_session(path)
-                && !crate::sessions::jsonl::is_job_run(path)
-        };
         let has_director = || {
             let children = lock_poisoned(&self.children);
-            children.keys().any(|path| is_director(path))
+            children.keys().any(|path| is_directors_own(path))
         };
-        let beside = session.is_some_and(is_director) || has_director();
-        self.config.max_children + usize::from(beside)
+        let beside = session.is_some_and(is_directors_own) || has_director();
+        self.cap() + usize::from(beside)
+    }
+
+    /// How many agents are at work beside Director's own, and how many there may be.
+    pub fn at_work(&self) -> (usize, usize) {
+        let now = now_ms();
+        let children = lock_poisoned(&self.children);
+        let busy = children.iter().filter(|(path, child)| {
+            let path = std::path::Path::new(path);
+            !crate::sessions::jsonl::is_director_session(path) && child_busy(child, now)
+        });
+        (busy.count(), self.cap())
     }
 
     /// A slot that nobody has to give up for it.
@@ -66,7 +78,7 @@ impl ChildManager {
             if self.handing_over.load(Ordering::SeqCst) || self.physical.pending_retirement() {
                 return None;
             }
-            self.retire_lru_candidate(true, false)?
+            self.retire_lru_candidate(true, false, false)?
         };
         self.finish_eviction(&path, &child);
         Some(child)
@@ -93,7 +105,7 @@ impl ChildManager {
             if self.physical.pending_retirement() {
                 None
             } else {
-                self.retire_lru_candidate(true, true)
+                self.retire_lru_candidate(true, true, session.is_some_and(is_directors_own))
             }
         };
         // Stop acceptance was marked under the owner lock before releasing
@@ -133,10 +145,15 @@ impl ChildManager {
     const MIN_CHILD_LIFETIME_MS: u64 = 5_000;
 
     /// Caller holds admission through selection and accepted stop marking.
+    ///
+    /// `directors_too`: only another conversation with Director can use its place. For
+    /// any other chat, stopping it freed nothing: one agent more than the limit ran,
+    /// and Director had to start again at the next question.
     fn retire_lru_candidate(
         &self,
         respect_lifetime: bool,
         watched_too: bool,
+        directors_too: bool,
     ) -> Option<(String, Arc<Child>)> {
         let viewers = self.viewers.get();
         // Selection is a hint; the final Arc/epoch/busy/lifetime checks remain
@@ -147,7 +164,7 @@ impl ChildManager {
             let pick = || -> Option<(String, Arc<Child>)> {
                 let mut oldest: Option<(String, Arc<Child>)> = None;
                 for (path, c) in map.iter() {
-                    if child_busy(c, now) {
+                    if child_busy(c, now) || (is_directors_own(path) && !directors_too) {
                         continue;
                     }
                     if respect_lifetime {
@@ -246,7 +263,7 @@ impl ChildManager {
                 if self.live_after_retirements() <= self.room(None) {
                     return;
                 }
-                self.retire_lru_candidate(respect_lifetime, true)
+                self.retire_lru_candidate(respect_lifetime, true, false)
             };
             let Some((path, child)) = victim else {
                 return;

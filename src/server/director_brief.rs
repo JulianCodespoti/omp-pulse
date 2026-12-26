@@ -11,7 +11,9 @@
 //! It is written anew for each message to Director, and for each run of a job.
 
 use super::director_jobs::local;
+use super::director_room::Room;
 use super::director_talk::Elsewhere;
+use super::director_twins::Twins;
 use crate::sessions::jsonl::{self, Said, Standing, Story, StoryTurn};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -75,12 +77,24 @@ pub struct Chat {
     pub approval: String,
     /// Its turn ended with the daemon or its agent, not by itself.
     pub cut_off: bool,
+    /// The newest message to it, if that did not get through.
+    pub unsent: Option<Unsent>,
     pub active_at: u64,
+}
+
+/// A message that is not with its agent, or of which nobody knows.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Unsent {
+    pub at: u64,
+    /// It goes out by itself when an agent is free.
+    pub waits: bool,
+    pub why: String,
 }
 
 impl Chat {
     /// The end of the session's id, which every tool takes for the path.
-    fn id(&self) -> &str {
+    pub fn id(&self) -> &str {
         let name = self.path.rsplit(['/', '\\']).next().unwrap_or(&self.path);
         let name = name.strip_suffix(".jsonl").unwrap_or(name);
         let start = name.len().saturating_sub(ID_CHARS);
@@ -121,6 +135,8 @@ pub struct Moment {
     /// The computer that this is written on, and the others whose chats are told.
     pub here: Place,
     pub others: Vec<Place>,
+    /// How much of their plans is used, where that is known.
+    pub plans: Option<String>,
 }
 
 /// A computer that chats are on.
@@ -130,6 +146,8 @@ pub struct Place {
     /// When it slept, and every agent with it.
     pub asleep: Vec<(u64, u64)>,
     pub reach: Reach,
+    /// An older Pulse does not say.
+    pub room: Option<Room>,
 }
 
 /// Whether what is told of a computer is so now.
@@ -154,7 +172,7 @@ impl Moment {
         at.is_some_and(|at| at > self.since())
     }
 
-    fn place(&self, computer: &str) -> &Place {
+    pub fn place(&self, computer: &str) -> &Place {
         let mut others = self.others.iter();
         let other = others.find(|place| !computer.is_empty() && place.name == computer);
         other.unwrap_or(&self.here)
@@ -270,13 +288,15 @@ pub fn board<'a>(
     );
     let mut size = 0;
     let mut said = vec![head];
-    let new = |chat: &Chat| moment.is_new(Some(chat.active_at));
+    said.extend(left(moment));
+    let new = |chat: &Chat| chat.unsent.is_some() || moment.is_new(Some(chat.active_at));
     let mut near: Vec<&Chat> = chats
         .iter()
         .filter(|chat| chat.live() || now.saturating_sub(chat.active_at) < RECENT_MS)
         .collect();
     near.sort_by_key(|chat| {
-        let needs = chat.awaiting || chat.cut_off || !chat.approval.is_empty();
+        let needs =
+            chat.awaiting || chat.cut_off || !chat.approval.is_empty() || chat.unsent.is_some();
         std::cmp::Reverse((needs, chat.live() || new(chat), chat.active_at))
     });
     near.truncate(TOLD);
@@ -292,6 +312,7 @@ pub fn board<'a>(
     near.retain(|chat| !copies.left_behind(chat));
     named.retain(|chat| !copies.left_behind(chat));
     let elsewhere = Elsewhere::new(&shown, &mut story);
+    let twins = Twins::new(near.iter().copied(), now, &mut story);
     let known = near.iter().position(|chat| !chat.live() && !new(chat));
     let known = known.or((!named.is_empty()).then_some(near.len()));
     // Every quiet chat ends with an offer, and most have been overtaken elsewhere.
@@ -314,6 +335,7 @@ pub fn board<'a>(
             let told = tell(chat, story, moment, depth);
             size += told.len();
             said.push(told);
+            said.extend(twins.told(chat, moment));
             said.extend(copies.told(chat, moment));
             said.extend(elsewhere.settled(chat, story, moment));
         });
@@ -329,10 +351,11 @@ pub fn board<'a>(
             let last = story.turns.last().map_or("", last_word);
             let last = ending(last, 300);
             said.push(format!(
-                "- {}{} · id {} · {}{}: «{}»",
+                "- {}{} · id {}{} · {}{}: «{}»",
                 chat.title,
                 chat.place(),
                 chat.id(),
+                runs_on(story),
                 moment.when(chat.active_at),
                 match story.standing {
                     Standing::Ended if last.contains('?') => ", with a question",
@@ -354,6 +377,30 @@ pub fn board<'a>(
         said.push(format!("{more} or more older chats: pulse_list_chats."));
     }
     said.join("\n")
+}
+
+/// What there is for one more agent, on each computer that answers, and how much of
+/// the plans that it would run on is used.
+fn left(moment: &Moment) -> Vec<String> {
+    let places = std::iter::once(&moment.here).chain(&moment.others);
+    let rooms = places.filter(|place| place.reach == Reach::Now);
+    let mut told: Vec<String> = rooms
+        .filter_map(|place| {
+            let name = match place.name.as_str() {
+                "" => "This computer",
+                name => name,
+            };
+            Some(format!("Room on {name}: {}.", place.room.as_ref()?.told()))
+        })
+        .collect();
+    let plans = moment.plans.as_ref();
+    told.extend(plans.map(|plans| format!("Used of their plans: {plans}.")));
+    told
+}
+
+fn runs_on(story: &Story) -> String {
+    let told = story.runs.told();
+    told.map_or_else(String::new, |told| format!(" · {told}"))
 }
 
 /// Chats that omp has copied: to edit an old message or branch off, it goes on in a
@@ -480,7 +527,9 @@ fn by_a_program(chat: &Chat, story: &Story) -> bool {
 
 /// One chat: how it stands, what they last asked and what it says.
 pub fn tell(chat: &Chat, story: &Story, moment: &Moment, depth: Depth) -> String {
-    let mut said = vec![chat.heading(), stands(chat, story, moment)];
+    let heading = format!("{}{}", chat.heading(), runs_on(story));
+    let mut said = vec![heading, stands(chat, story, moment)];
+    said.extend(unsent(chat, story, moment));
     if !chat.question.is_empty() {
         said.push(format!(
             "It asks: «{}»",
@@ -792,6 +841,25 @@ fn stands(chat: &Chat, story: &Story, moment: &Moment) -> String {
     line
 }
 
+/// Their newest message, if it has not reached the agent. Once a later one is in the
+/// chat it no longer matters.
+fn unsent(chat: &Chat, story: &Story, moment: &Moment) -> Option<String> {
+    let unsent = chat.unsent.as_ref()?;
+    let last = story.turns.last().and_then(|turn| time(turn.at));
+    if last.is_some_and(|last| last > unsent.at) {
+        return None;
+    }
+    let when = moment.when(unsent.at);
+    Some(if unsent.waits {
+        format!("A MESSAGE WAITS: the one sent at {when} goes out when an agent is free.")
+    } else {
+        format!(
+            "A MESSAGE DID NOT ARRIVE, or nobody knows whether it did: the one sent at {when}: «{}»",
+            clip(&unsent.why, 200)
+        )
+    })
+}
+
 /// What an agent has running beside its steps, the newest of it.
 fn jobs(story: &Story) -> String {
     let named = story.jobs.iter().rev().filter(|job| !job.what.is_empty());
@@ -1026,6 +1094,71 @@ mod tests {
     }
 
     #[test]
+    fn what_is_left_and_what_a_chat_runs_on_are_told_before_anything_is_started() {
+        let mut fast = story(Standing::Ended, 5, 4, "Done.");
+        fast.runs.model = "openai-codex/gpt-6.3-astra".into();
+        fast.runs.thinking = "xhigh".into();
+        let room = |busy| Room {
+            busy,
+            limit: 4,
+            memory: 32 << 30,
+            free: 16 << 30,
+            ..Room::default()
+        };
+        let place = |name: &str, busy| Place {
+            name: name.into(),
+            room: Some(room(busy)),
+            ..Place::default()
+        };
+        let moment = Moment {
+            here: place("laptop", 4),
+            others: vec![
+                place("desk", 1),
+                Place {
+                    reach: Reach::Since(ago(9)),
+                    ..place("attic", 0)
+                },
+            ],
+            plans: Some("Claude 39% of 5 Hour".into()),
+            ..moment(10)
+        };
+        let chats = [chat("Checkout", 5)];
+        let told = board(&chats, &moment, |_, read| read(&fast));
+        assert!(
+            told.contains("· id out-0000 · gpt-6.3-astra, thinking xhigh\n"),
+            "{told}"
+        );
+        assert!(
+            told.contains("Room on laptop: 4 of at most 4 agents at work, and NO MORE CAN START"),
+            "{told}"
+        );
+        assert!(told.contains("Room on desk: 1 of at most 4 agents at work, and 3 more can start"));
+        assert!(!told.contains("Room on attic"), "what it had may be gone");
+        assert!(told.contains("Used of their plans: Claude 39% of 5 Hour."));
+    }
+
+    #[test]
+    fn a_message_that_did_not_get_through_is_told_until_a_later_one_does() {
+        let unsent = |waits, minutes| Chat {
+            unsent: Some(Unsent {
+                at: ago(minutes),
+                waits,
+                why: "the link went".into(),
+            }),
+            ..chat("Checkout", 5)
+        };
+        let story = story(Standing::Ended, 5, 4, "Done.");
+        let told = |chat: &Chat| whole(chat, &story, &moment(10));
+        assert!(told(&unsent(true, 2)).contains("A MESSAGE WAITS: the one sent at"));
+        let lost = told(&unsent(false, 2));
+        assert!(
+            lost.contains("A MESSAGE DID NOT ARRIVE") && lost.contains("«the link went»"),
+            "{lost}"
+        );
+        assert!(!told(&unsent(false, 6)).contains("A MESSAGE"));
+    }
+
+    #[test]
     fn chats_of_several_computers_are_told_together_and_each_says_where_it_is() {
         let here = chat("Checkout", 5);
         let there = Chat {
@@ -1043,6 +1176,7 @@ mod tests {
                 name: "desk".into(),
                 asleep,
                 reach,
+                room: None,
             }],
             ..moment(200)
         };

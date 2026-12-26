@@ -2,21 +2,29 @@
 //! reset, and how all coding chats stand. What it learns
 //! is in `director/knowledge.rs`, and what it repeats in `director/jobs.rs`.
 
+mod ahead;
 mod dream;
 mod jobs;
 mod knowledge;
 mod review;
+mod settings;
+pub(super) use ahead::before;
 pub use jobs::start as start_director_jobs;
 pub(super) use jobs::{change as change_job, list as get_jobs, own as own_jobs};
 pub(super) use knowledge::{add_draft, change_memory, get_drafts, get_memory, story};
+pub(super) use settings::settings;
 
 use super::{AppState, err_status, off_runtime, ok, session_authority};
 use crate::authority::{
-    activity, interrupted,
+    activity,
+    command_ledger::ReceiptState,
+    interrupted,
     session_state::{Connection, Turn},
 };
+use crate::omp::child::AGENTS_BUSY;
 use crate::server::computers::{self, Others};
-use crate::server::director_brief::{self as brief, Chat, Depth, Moment, Place};
+use crate::server::director_brief::{self as brief, Chat, Depth, Moment, Place, Unsent};
+use crate::server::director_room::Room;
 use crate::server::director_talk as talk;
 use crate::sessions::{index, jsonl};
 use crate::telemetry::now_ms;
@@ -143,6 +151,7 @@ impl Everywhere {
             told,
             here: self.here.clone(),
             others: self.others.places.clone(),
+            plans: None,
         }
     }
 }
@@ -154,6 +163,7 @@ async fn chats_now(state: &Arc<AppState>) -> Option<Everywhere> {
     let here = Place {
         name: super::computers::own_name(state),
         asleep: activity::asleep(),
+        room: Some(Room::now(&state.children)),
         ..Place::default()
     };
     Some(Everywhere {
@@ -177,6 +187,7 @@ struct Row<'a> {
 struct Stand<'a> {
     ok: bool,
     asleep: Vec<(u64, u64)>,
+    room: Room,
     chats: Vec<Row<'a>>,
 }
 
@@ -220,6 +231,7 @@ pub(super) async fn stand(
         serde_json::to_vec(&Stand {
             ok: true,
             asleep: activity::asleep(),
+            room: Room::now(&state.children),
             chats: rows.collect(),
         })
         .ok()
@@ -241,8 +253,28 @@ fn file_mark(path: &Path) -> String {
     format!("{size}-{}", changed.unwrap_or(0))
 }
 
+/// An agent that has to start first takes a few seconds to say that it has a message.
+const ON_ITS_WAY_MS: u64 = 15_000;
+/// By then they have sent it again, or no longer care.
+const DAY_MS: u64 = 24 * 60 * 60_000;
+
 fn chats_of(state: &Arc<AppState>, listing: &Value) -> Vec<Chat> {
     let awaiting = awaiting_set(state);
+    let now = now_ms();
+    let undelivered = state.commands.undelivered().into_iter();
+    let undelivered = undelivered.filter_map(|(path, receipt)| {
+        let held = matches!(receipt.state, ReceiptState::Accepted);
+        let busy = receipt.code.as_deref() == Some(AGENTS_BUSY);
+        let age = now.saturating_sub(receipt.created_at);
+        let stuck = busy || (ON_ITS_WAY_MS..DAY_MS).contains(&age);
+        let unsent = Unsent {
+            at: receipt.created_at,
+            waits: held,
+            why: receipt.error.unwrap_or_default(),
+        };
+        stuck.then_some((path, unsent))
+    });
+    let mut undelivered: HashMap<String, Unsent> = undelivered.collect();
     let chats = coding_chats(listing).map(|(path, row)| {
         let (title, project) = title_and_project(row);
         let authority = session_authority(state, path);
@@ -273,6 +305,7 @@ fn chats_of(state: &Arc<AppState>, listing: &Value) -> Vec<Chat> {
             question,
             approval: approval.map_or_else(String::new, |approval| approval.tool_name.clone()),
             cut_off: interrupted::visible(path, &authority).is_some(),
+            unsent: undelivered.remove(path),
             active_at: active_at(row),
         }
     });
@@ -348,9 +381,11 @@ pub(super) async fn find(
 async fn write_board(state: &Arc<AppState>, only: Option<(String, Depth)>) -> Option<String> {
     let all = chats_now(state).await?;
     let talk = current_director_session(state);
+    let plans = ahead::plans(state);
     off_runtime(move || {
-        let moment = all.moment(told_at(talk.as_deref()));
+        let mut moment = all.moment(told_at(talk.as_deref()));
         let Some((only, depth)) = only else {
+            moment.plans = ahead::told(plans.as_deref());
             return brief::board(&all.chats, &moment, |path, read| all.story(path, read));
         };
         // One that has rested for longer than the list goes back has no state.

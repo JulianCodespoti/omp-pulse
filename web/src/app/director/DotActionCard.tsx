@@ -9,6 +9,8 @@ import {
   RepeatIcon,
   SearchIcon,
   SendIcon,
+  Settings2Icon,
+  SlidersHorizontalIcon,
   SquareIcon,
   TerminalIcon,
   TriangleAlertIcon,
@@ -68,6 +70,8 @@ function titleFromOutput(output: string): string {
   return /^Chat: (.+)$/m.exec(output)?.[1] ?? "";
 }
 
+const WAITS = "waits for an agent";
+
 function describeDirectorTool(part: UiToolPart): ActionMeta {
   const args = asRecord(part.args);
   const output = part.output ?? "";
@@ -92,7 +96,8 @@ function describeDirectorTool(part: UiToolPart): ActionMeta {
         targetTitle: title || "chat",
         sessionPath,
         preview: asString(args.message),
-        delivery,
+        // "Sent" is not "arrived": its agent has to say that it has it.
+        delivery: /NOT THERE YET/.test(output) ? WAITS : /NOBODY KNOWS/.test(output) ? "may not have arrived" : delivery,
       };
     case "pulse_read_chat":
       return {
@@ -142,8 +147,31 @@ function describeDirectorTool(part: UiToolPart): ActionMeta {
         targetTitle: title || "project",
         sessionPath,
         preview: asString(args.initialMessage),
-        delivery: args.worktree ? "worktree" : null,
+        delivery: [/NOT THERE YET/.test(output) ? WAITS : "", /^It runs on (?:[^/\s]+\/)?(.+)\.$/m.exec(output)?.[1] ?? asString(args.model), args.worktree ? "worktree" : ""].filter(Boolean).join(" · ") || null,
       };
+    case "pulse_set_chat":
+      return {
+        Icon: SlidersHorizontalIcon,
+        runningLabel: "Changing",
+        doneLabel: "Changed",
+        targetTitle: title || "chat",
+        sessionPath,
+        // What its agent says that it runs on now, not what it was asked for.
+        preview: /Now it runs on (.+)\.$/m.exec(output)?.[1] ?? [args.model, args.thinking, args.speed, args.name].map(asString).filter(Boolean).join(", "),
+        delivery: null,
+      };
+    case "pulse_settings": {
+      const changes = asString(args.key) !== "";
+      return {
+        Icon: Settings2Icon,
+        runningLabel: changes ? "Changing a setting" : "Settings",
+        doneLabel: changes ? output.split("\n", 1)[0] || "Settings" : "Settings",
+        targetTitle: "",
+        sessionPath: null,
+        preview: changes ? "" : asString(args.find) && `“${asString(args.find)}”`,
+        delivery: null,
+      };
+    }
     case "pulse_stop_chat":
       return {
         Icon: SquareIcon,
@@ -235,6 +263,17 @@ export const DotActionCard = memo(function DotActionCard({
   return <ActivityCard part={part} live={live} />;
 });
 
+/** What stands in the line when it did not come off: "Sent to" beside a warning sign was read as sent. */
+const NOT_DONE: Readonly<Record<string, string>> = {
+  pulse_send_message: "Not sent to",
+  pulse_start_chat: "Not started in",
+  pulse_set_chat: "Not changed:",
+  pulse_settings: "Setting not changed",
+  pulse_stop_chat: "Not stopped:",
+  pulse_answer_question: "Not answered:",
+  pulse_run_command: "Not run in",
+};
+
 const LOOKS: ReadonlySet<string> = new Set(["pulse_read_chat", "pulse_check_changes"]);
 
 function ActivityCard({ part, live }: { part: UiToolPart; live: boolean }): JSX.Element {
@@ -247,7 +286,9 @@ function ActivityCard({ part, live }: { part: UiToolPart; live: boolean }): JSX.
   const failed = part.state === "error";
   const Icon = failed ? TriangleAlertIcon : meta.Icon;
   const hasDetails = Boolean(part.output && part.output.trim());
-  const verb = running ? meta.runningLabel : meta.doneLabel;
+  const verb = running ? meta.runningLabel : failed ? NOT_DONE[part.name] ?? meta.doneLabel : meta.doneLabel;
+  // Why it was not done matters more than what was to be done.
+  const preview = (failed && NOT_DONE[part.name] && part.output?.trim().split("\n", 1)[0]) || meta.preview;
   // Looking changes nothing: the picture and what was looked at say it. What
   // Director did to a chat keeps its word.
   const quiet = LOOKS.has(part.name) && meta.targetTitle !== "";
@@ -287,7 +328,7 @@ function ActivityCard({ part, live }: { part: UiToolPart; live: boolean }): JSX.
           </button>
         ) : null}
       </div>
-      {meta.preview ? <p className="line-clamp-2 break-words pb-1.5 pl-[22px] text-[13px] leading-5 text-tertiary">{meta.preview}</p> : null}
+      {preview ? <p className="line-clamp-2 break-words pb-1.5 pl-[22px] text-[13px] leading-5 text-tertiary">{preview}</p> : null}
       {expanded && hasDetails ? (
         <div
           data-testid="dot-action-output"

@@ -794,6 +794,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/director/brief", get(director::board))
         .route("/director/stand", post(director::stand))
+        .route("/director/before", post(director::before))
+        .route("/director/settings", post(director::settings))
         .route("/director/home", post(computers::move_in))
         .route("/director/find", get(director::find))
         .route("/director/story", get(director::story))
