@@ -237,7 +237,7 @@ export class HistoryWindow {
    * copy. As for a Timeline jump, bound the search and hold at most a
    * window: what no longer fits can be read on the way down.
    */
-  async pageAtStreamedReply(tail: OmpHistoryPage): Promise<OmpHistoryPage> {
+  async pageAtStreamedReply(tail: OmpHistoryPage, signal?: AbortSignal): Promise<OmpHistoryPage> {
     const { path, generation } = this.chat;
     const { unsaved, live } = this.store.getState().transcript;
     const reply = unsaved.find(row => row.role === "assistant" && row.startKey) ?? live;
@@ -250,7 +250,7 @@ export class HistoryWindow {
       // with replies newer than this one, not on every ordinary live turn.
       const first = page.entries.find(entry => entry.message?.role === "assistant")?.message?.timestamp;
       if (typeof first !== "number" || first <= reply.startedAt) break;
-      const older = await this.fetchHistory(path, { before, id, limit: Math.min(HISTORY_MAX_PAGE, this.windowMessages) });
+      const older = await this.fetchHistory(path, { before, id, limit: Math.min(HISTORY_MAX_PAGE, this.windowMessages) }, signal);
       if (!this.chat.isCurrent(generation, path) || this.awaitsNewest() || !this.staysWithNewest() || older.lost || !older.entries.length) return tail;
       page = older.entries.length + page.entries.length <= this.windowMessages
         ? { ...page, entries: [...older.entries, ...page.entries], nextBefore: older.nextBefore }
@@ -532,6 +532,7 @@ export class HistoryWindow {
     path: string,
     // `id`: the entry the cursor stands at, so the daemon can tell when a rewrite of the file has moved it.
     cursor: { before?: number; after?: number; id?: string; limit?: number; feedback?: boolean },
+    recovery?: AbortSignal,
   ): Promise<OmpHistoryPage> {
     const params = new URLSearchParams({ session: path });
     if (cursor.feedback) params.set("feedback", "true");
@@ -543,7 +544,10 @@ export class HistoryWindow {
       params.set("limit", String(Math.min(cursor.limit ?? HISTORY_PAGE, HISTORY_MAX_PAGE)));
     }
     const ingressSequence = this.state.nextStateIngressSequence(), askedAt = Date.now();
-    const data = await this.http.request<HistoryResponse>(`/api/history?${params}`, { signal: this.historyAbort.signal });
+    const signal = recovery ? AbortSignal.any([this.historyAbort.signal, recovery]) : this.historyAbort.signal;
+    const data = await this.http.request<HistoryResponse>(`/api/history?${params}`, { signal });
+    // A cancelled body can still finish decoding. It must not change the clock or the owner.
+    signal.throwIfAborted();
     this.state.measureClock(data.at, askedAt);
     const page: OmpHistoryPage = {
       entries: Array.isArray(data.entries) ? data.entries : [],

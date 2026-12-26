@@ -241,6 +241,9 @@ export function CommandPalette({
       title={drill ? `/${drill.name}` : commandsOnly ? "Commands" : "Search"}
       // What the drilled command is for.
       description={drill ? displayDescription(drill.description) : undefined}
+      // Reset the query for next time without flashing every command
+      // and the recent chats over the last results as they slide away.
+      keepRowsOnExit
       testId="command-palette"
       leading={
         drill ? (

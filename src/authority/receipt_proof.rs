@@ -30,7 +30,10 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::authority::command_ledger::{CommandLedger, ProofRow};
+use crate::authority::command_ledger::{
+    ACCEPTED_OUTCOME_UNTRACKED, AGENT_INTERRUPTED, CommandLedger, CommandReceipt, ProofRow,
+    ReceiptState,
+};
 use crate::sessions::jsonl::resume::Fold;
 
 const CLOCK_SLACK_MS: u64 = 5_000;
@@ -69,6 +72,7 @@ pub async fn run(ledger: Arc<CommandLedger>) {
 }
 
 struct UserEntry {
+    id: Option<String>,
     at: u64,
     /// The message as one text, in each way omp may have joined its parts.
     texts: Vec<String>,
@@ -87,6 +91,55 @@ impl UserEntry {
                 })
         })
     }
+}
+
+/// The agent died while it had this prompt. The phone can have missed
+/// the whole page with the saved message on it. Tell it which row, without
+/// settling an outcome or making an uncertain command eligible for replay.
+pub(crate) fn written_prompt(ledger: &CommandLedger, receipt: &CommandReceipt) -> Option<Value> {
+    if !matches!(
+        (&receipt.state, receipt.code.as_deref()),
+        (ReceiptState::Completed, Some(AGENT_INTERRUPTED))
+            | (ReceiptState::Forwarded, Some(ACCEPTED_OUTCOME_UNTRACKED))
+    ) {
+        return None;
+    }
+    // Same bound as the user timeline. A torn record or a prompt further
+    // back leaves the send available for review, not a claim it never ran.
+    let path = &receipt.session_path;
+    let recent =
+        crate::sessions::jsonl::RecentLines::read(Path::new(path), 8 * 1024 * 1024).ok()?;
+    // As in reconcile, snapshot the commands last so a second phone cannot
+    // have written a row we can see without its command being considered.
+    let rows = ledger.proof_rows();
+    let sent = rows.iter().find(|row| {
+        row.command_id == receipt.command_id && row.file == *path && row.session_path == *path
+    })?;
+    let mut found = None;
+    for (_, line) in recent.newest_first() {
+        let Some(entry) = user_entry(line) else {
+            continue;
+        };
+        // Both timestamps are from the computer. No clock slack here: the
+        // next message in the queue can have exactly the same words.
+        if entry.at < sent.created_at || entry.at > receipt.updated_at || !entry.is(sent) {
+            continue;
+        }
+        if found.is_some()
+            || rows.iter().any(|other| {
+                other.command_id != sent.command_id
+                    && other.file == *path
+                    && other.created_at <= entry.at
+                    && other.ended_at.is_none_or(|end| entry.at <= end)
+                    && entry.is(other)
+            })
+        {
+            return None;
+        }
+        let id = entry.id?;
+        found = Some(serde_json::json!({"id":id, "at":entry.at}));
+    }
+    found
 }
 
 /// The user entries of each file with uncertain receipts, read once and then
@@ -227,6 +280,11 @@ fn user_entry(line: &[u8]) -> Option<UserEntry> {
         joined.push(texts.join("\n"));
     }
     Some(UserEntry {
+        id: v
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty() && v["type"] == "message")
+            .map(str::to_owned),
         at,
         texts: joined,
         images,
@@ -236,7 +294,6 @@ fn user_entry(line: &[u8]) -> Option<UserEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::authority::command_ledger::ReceiptState;
     use serde_json::json;
 
     fn line(text: &str, images: usize, at_ms: u64) -> String {
@@ -276,6 +333,7 @@ mod tests {
                 session_path: path.into(),
                 file: "copy".into(),
                 created_at: at,
+                ended_at: None,
                 uncertain,
                 fingerprint: CommandLedger::fingerprint(
                     path,

@@ -265,7 +265,7 @@ export class SimDaemon {
   #here;
   /** What is known of the original omp left for a copy. */
   #left = null;
-  /** The chat each prompt was sent to. */
+  /** The original prompt and destination, not whether omp saved it. */
   #sentTo = new Map();
   #cap;
   #owner;
@@ -647,13 +647,13 @@ export class SimDaemon {
     if (url.pathname === "/api/version")
       return { protocolVersion: 1, minClientProtocolVersion: 1, releaseId: "replay", capabilities: ["receipt-session-binding-v1"] };
     if (url.pathname === "/api/prompt") {
-      this.#sentTo.set(body.commandId, body.sessionPath);
+      this.#sentTo.set(body.commandId, { path: body.sessionPath, text: body.text });
       if (body.sessionPath !== this.#path) this.inbox.push({ type: "session_follow", from: body.sessionPath });
       if (body.delivery === "interrupt") this.#omp.abort();
       this.#omp.take({ text: body.text, command: body.commandId }, body.delivery);
       return this.#receipt(body.commandId);
     }
-    if (url.pathname.startsWith("/api/receipts/")) return this.#receipt(decodeURIComponent(url.pathname.slice("/api/receipts/".length)));
+    if (url.pathname.startsWith("/api/receipts/")) return this.#receipt(decodeURIComponent(url.pathname.slice("/api/receipts/".length)), url.searchParams);
     if (url.pathname === "/api/rpc" && body.command === "remove_queued_message") {
       const prompt = body.sessionPath === this.#path ? this.#omp.withdraw(body.params.itemId) : null;
       return { ok: true, data: { removed: prompt !== null, ...(prompt ? { text: prompt.text } : {}) } };
@@ -667,17 +667,42 @@ export class SimDaemon {
     }
     return {};
   }
-  #receipt(commandId) {
+  #receipt(commandId, query) {
     let progress = this.#omp.progress(commandId);
-    const sessionPath = this.#sentTo.get(commandId);
+    const sessionPath = this.#sentTo.get(commandId)?.path;
     // Of a prompt handed to a desktop nobody tells the daemon more than that (src/server/http/prompt.rs send_to_desktop).
     if (progress && this.#owner === "bridge") progress = { createdAt: progress.createdAt, updatedAt: progress.createdAt, state: "forwarded" };
     // The phone asks after a prompt whose answer it lost. "Never heard of it" is what makes it send again.
+    const written = progress && query?.get("written") === "true" && query.get("session") === sessionPath &&
+      this.#written(commandId, progress);
     return progress && {
       ok: true,
+      ...written && { written },
       receipt: { commandId, sessionPath, ...progress },
       receiptBinding: { version: 1, requestedSessionPath: sessionPath, canonicalSessionPath: sessionPath },
     };
+  }
+  // src/authority/receipt_proof.rs. Only the POST, receipt times and
+  // complete file lines are evidence, not the simulator's command-to-row map.
+  #written(commandId, progress) {
+    if (!["agent_interrupted", "agent_accepted_outcome_untracked"].includes(progress.code)) return;
+    const { path, text } = this.#sentTo.get(commandId), file = this.file(path);
+    if (!file) return;
+    let found;
+    for (const { entry, start } of file.lines) {
+      if (file.torn && entry === file.lines.at(-1).entry || file.lines.at(-1).end - start > 8 * 1024 * 1024) continue;
+      if (entry.message?.role !== "user" || entry.message.content.map(part => part.text).join("") !== text) continue;
+      const at = entry.message.timestamp;
+      if (at < progress.createdAt || at > progress.updatedAt) continue;
+      for (const [other, sent] of this.#sentTo) {
+        if (other === commandId || sent.path !== path || sent.text !== text) continue;
+        const r = this.#omp.progress(other);
+        if (r && r.createdAt <= at && (r.state !== "completed" || r.updatedAt >= at)) return;
+      }
+      if (found || !entry.id) return;
+      found = { id: entry.id, at };
+    }
+    return found;
   }
   #history(query) {
     const path = query.get("session"), omp = this.file(path);

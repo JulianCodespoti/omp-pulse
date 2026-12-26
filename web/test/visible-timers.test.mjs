@@ -245,6 +245,51 @@ test('a short hidden restore queues a read newer than an older in-flight catch-u
   assert.equal(reads, 2);
 });
 
+for (const late of ['page', 'failure', 'tail']) test(`a new network takes over a stalled read: late ${late}`, async (t) => {
+  const f = fixture(t), { c, store } = f.controller();
+  // Leave the actual fetchHistory in place. This transport can finish a body
+  // even after it was cancelled. Neither the page nor its owner is current.
+  delete c.pages.fetchHistory;
+  const old = Promise.withResolvers(), next = Promise.withResolvers(), signals = [], seen = [];
+  c.state.reconcileSessionState = (_, data) => seen.push(data.at);
+  c.pages.http = { request: async (_, { signal }) => {
+    if (!signals.length && late === 'tail') {
+      signals.push(signal);
+      return { ...page(), at: 1, lost: true };
+    }
+    signals.push(signal);
+    return signals.length === (late === 'tail' ? 2 : 1) ? old.promise : next.promise;
+  } };
+  const stale = c.recovery.catchUpWithResult('resync');
+  await nextTask();
+  const previous = signals.length;
+  const hidden = late === 'tail';
+  if (hidden) f.visibility('hidden');
+  f.w.dispatchEvent(new f.w.Event('omp-network-changed'));
+  if (hidden) {
+    assert.equal(signals.length, previous, 'do not read off screen');
+    f.visibility('visible');
+  }
+  assert.equal(signals.length, previous + 1, 'try on the new network before the old body finishes');
+  assert.equal(signals[previous - 1].aborted, true);
+  assert.equal(signals.at(-1).aborted, false);
+  await c.recovery.catchUp('resync');
+  if (late === 'failure') old.reject(new Error('old network failed'));
+  else old.resolve({ ...page(), at: 2 });
+  assert.equal(await stale, null);
+  assert.equal(store.getState().error, null);
+  assert.equal(c.recovery.catchUpOwed, 'resync', 'the old read cannot take a hint meant for its replacement');
+  next.resolve({ ...page(), at: 3 });
+  await nextTask();
+  assert.deepEqual(seen, hidden ? [1, 3] : [3]);
+  assert.equal(c.recovery.resyncPending, true);
+  c.recovery.lastCatchUpAt -= 2000;
+  f.fireTimeout(c.recovery.catchUpTimer);
+  await nextTask();
+  assert.equal(c.recovery.resyncPending, false);
+  assert.equal(signals.length, previous + 2);
+});
+
 test('restore before the initial bundle survives opening and session close cancels its debt', async (t) => {
   const f = fixture(t), { c, fetches } = f.controller();
   const open = c.openSession('/synthetic/a');
