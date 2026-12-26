@@ -844,3 +844,57 @@ test('an edit cannot drop the outbox copy if the draft cannot take its recovery 
   await c.act(()=>c.f.restore('/b',old,c.namespace,id));
   assert.deepEqual([c.input().value,c.photos().length],['Original',1]);
 });
+
+for (const native of [false,true]) test(`an edited Stop already saved in the outbox follows the conversation once (${native?'Android':'IDB'})`,async t=>{
+  const c=await fixture(t,{native});
+  const id='a'.repeat(32), old=content(['From Stop [Image #1]'],[PHOTO]);
+  await c.act(()=>c.f.restore('/a',old,c.namespace,id));
+  c.f.nativeSave=true;
+  await c.type('Revised [Image #1]');await c.click('Send');
+  assert.equal(c.f.sends.length,1);
+  assert.deepEqual([c.input().value,c.photos().length],['',0]);
+  // A second phone spoke first. The daemon moved the recovery before
+  // our outbox could send its command or acknowledge the old draft.
+  const {controller,requests}=c.f;
+  controller.openSession=async path=>c.f.switch(path);
+  await c.act(()=>controller.events.handleEventFrame({type:'event',event:{type:'session_follow',sessionPath:'/b',reason:'continued'}},controller.chat.generation,'/a'));
+  assert.equal(controller.chat.path,'/b');
+  await c.type('Next');
+  async function replay(paths){
+    const start=requests.length;
+    let task;
+    await c.act(()=>{task=controller.sends.recoverWithdrawnQueue('/b')});
+    const record={id,sessionPath:'/b',previousPaths:paths,data:{removed:true,text:old.messages[0].text,images:[PHOTO]}};
+    await c.act(()=>requests[start].resolve({data:{recoveries:[record],hasMore:false}}));
+    assert.equal(requests[start+1]?.body.command,'acknowledge_queue_recovery');
+    assert.equal(requests[start+1]?.body.sessionPath,'/b');
+    await c.act(async()=>{requests[start+1].resolve({ok:true});await task});
+  }
+  await replay(['/a']);
+  assert.deepEqual([c.input().value,c.photos().length],['Next',0]);
+  await replay(['/unrelated']);
+  assert.deepEqual([c.input().value,c.photos().length],['From Stop [Image #1]\n\nNext',1]);
+});
+
+for (const reached of [true,false]) test(`checking a submitted Stop draft while the chat moves to a copy, reached=${reached}`,async t=>{
+  const c=await fixture(t,{missAck:true});
+  const id='a'.repeat(32);
+  await c.act(()=>c.f.restore('/a',content(['From Stop']),c.namespace,id));
+  c.f.nativeSave=true;
+  await c.type('Revised');await c.click('Send');
+  assert.equal(c.db.rows().length,1);
+  const answer=Promise.withResolvers();
+  const checks=[];
+  // The local terminal row has aged out. Its scoped receipt is still
+  // being looked up when the daemon sends us to the next file.
+  const next=await fixture(t,{missAck:true,storage:c.exportStorage(),lookup:({sessionPath})=>{checks.push(sessionPath);return answer.promise}});
+  assert.deepEqual(checks,['/a']);
+  const {controller}=next.f;
+  controller.openSession=async path=>next.f.switch(path);
+  await next.act(()=>controller.events.handleEventFrame({type:'event',event:{type:'session_follow',sessionPath:'/b',reason:'continued'}},controller.chat.generation,'/a'));
+  assert.equal(controller.chat.path,'/b');
+  await next.act(()=>answer.resolve(reached?{receipt:{state:'completed'}}:null));
+  assert.equal(next.input().value,reached?'':'Revised');
+  assert.equal(next.f.sends.length,0);
+  assert.deepEqual(checks,['/a','/a'],'the original session still owns the receipt');
+});
