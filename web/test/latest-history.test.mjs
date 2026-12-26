@@ -918,6 +918,34 @@ test("a message that waited long for its turn stays when the newest page comes w
   assert.deepEqual(store.getState().messages.map((message) => message.id), ["u48", "u49", "local:a"]);
 });
 
+// The send itself waited in the queue for a long time. The socket then
+// fell behind as well, so not even the first row of the new page was
+// written as late as the frame saying omp took it.
+for (const evidence of ["empty reply start", "completed receipt", "neither"]) {
+  test(`a late queue frame and a jump past the unseen prompt: ${evidence}`, () => {
+    const { store, controller } = fixture({ cap: 60 });
+    const at = 1_700_000_000_000, text = "Go on";
+    const command = (commandId, end) => ({ commandId, text, sessionPath: path, state: end ? "completed" : "received",
+      receipt: { commandId, createdAt: at, updatedAt: end ?? at } });
+    controller.sends.getSavedPrompts = () => [command("a"), command("b")];
+    store.getState().apply({ type: "sent", message: sent("a", text), waits: true });
+    controller.sends.hearMessage({ ...written(text).message, timestamp: at }, false, at + 20_000);
+    if (evidence === "empty reply start") {
+      controller.live.setStreamingMessage({ role: "assistant", content: [], timestamp: at + 10_000 }, "begins");
+      store.getState().apply({ type: "idle" });
+    }
+    // B has the same words and did finish. It is not A's answer.
+    const end = evidence === "completed receipt" ? at + 11_000 : undefined;
+    controller.sends.getSavedPrompts = () => [command("a", end), command("b", at + 9_000)];
+    const shown = () => store.getState().messages.map(row => row.id);
+    const tail = (when) => controller.pages.takeTail({ entries: [48, 49].map(n => ({ ...entry(n), timestamp: when + n - 48 })), nextBefore: 480, endOffset: 500 }, true);
+    tail(at + 8_000);
+    assert.deepEqual(shown(), ["u48", "u49", "local:a"], "an older page says nothing about a prompt that waited");
+    tail(at + 12_000);
+    assert.deepEqual(shown(), evidence === "neither" ? ["u48", "u49", "local:a"] : ["u48", "u49"]);
+  });
+}
+
 for (const kind of ["skill", "user"]) {
   test(`a late ${kind} event does not put a prompt seen past a hole beneath the newest page`, () => {
     const { store, controller } = fixture({ cap: 60 });
