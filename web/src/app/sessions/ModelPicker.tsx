@@ -1,5 +1,5 @@
 import { ArrowUpDownIcon, BoxIcon, BrainIcon, CheckIcon, ChevronDownIcon, CircleDollarSignIcon, ClockIcon, EyeIcon, LayersIcon, PlusIcon, RotateCwIcon, SearchIcon, InfoIcon, ZapIcon, type LucideIcon } from "lucide-react";
-import { Fragment, use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, use, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { contextFill, formatTokens } from "../ui/ContextMeter";
 import { ContextRing } from "../ui/ContextRing";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -361,6 +361,43 @@ function HighlightedText({ text, query }: { text: string; query: string }) {
   );
 }
 
+function ModelGroups({ groups, render }: {
+  groups: Group[];
+  render: (model: ModelInfo, byProvider: boolean) => ReactNode;
+}) {
+  // content-visibility skips layout, but building 200 buttons still blocked
+  // the tap that opened the sheet. Mount a screenful across all groups in
+  // the portal, then let React finish the same list at lower priority.
+  const complete = useDeferredValue(true, false);
+  let remaining = 16;
+  return groups.map((group) => {
+    if (!complete && remaining === 0) return null;
+    const shown = complete ? group.models : group.models.slice(0, remaining);
+    remaining -= shown.length;
+    return (
+      <RowGroup
+        plain
+        key={group.key}
+        title={
+          // The count is drawn, not text: the heading stays the group's name.
+          group.key !== "current" && group.models.length > 1 ? (
+            <span
+              data-count={String(group.models.length)}
+              className="flex items-center justify-between gap-2 after:text-meta after:font-normal after:tabular-nums after:text-tertiary after:content-[attr(data-count)]"
+            >
+              {group.title}
+            </span>
+          ) : group.title
+        }
+        className={STICKY_TITLE}
+        testId={`model-group-${group.key}`}
+      >
+        {shown.map((model) => render(model, group.byProvider))}
+      </RowGroup>
+    );
+  });
+}
+
 function ModelSheet({
   open,
   onOpenChange,
@@ -605,27 +642,9 @@ function ModelSheet({
         <RowGroup plain title="Roles" className={STICKY_TITLE}>
           {native.rows.map((row) => renderModel(row.model, false, row))}
         </RowGroup>
-      ) : groups.map((group) => (
-        <RowGroup
-          plain
-          key={group.key}
-          title={
-            // The count is drawn, not text: the heading stays the group's name.
-            group.key !== "current" && group.models.length > 1 ? (
-              <span
-                data-count={String(group.models.length)}
-                className="flex items-center justify-between gap-2 after:text-meta after:font-normal after:tabular-nums after:text-tertiary after:content-[attr(data-count)]"
-              >
-                {group.title}
-              </span>
-            ) : group.title
-          }
-          className={STICKY_TITLE}
-          testId={`model-group-${group.key}`}
-        >
-          {group.models.map((model) => renderModel(model, group.byProvider, nativeRows?.get(model)))}
-        </RowGroup>
-      ))}
+      ) : (
+        <ModelGroups groups={groups} render={(model, byProvider) => renderModel(model, byProvider, nativeRows?.get(model))} />
+      )}
       {native && native.total > native.rows.length ? (
         <p className="px-4 text-note text-tertiary">{native.rows.length} of {native.total}</p>
       ) : null}
