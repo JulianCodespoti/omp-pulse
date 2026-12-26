@@ -154,19 +154,14 @@ try {
   const note = await page.$eval("[data-testid='switcher-missing-note']", (node) => node.textContent);
   check("a computer that is off takes its chats with it, and the list says so", note === "desk is offline" && now.every((row) => row.label === null), note);
 
-  // A computer's page is kept behind the new one. It stops drawing as
-  // soon as the switch succeeds, so a menu exit scheduled then can play
-  // over the chat we come back for, rather than over the list we left.
   desk.state = "online";
   await listed("desk back online", (found) => found.length === 4);
 
-  // The reader is looking through yesterday's chats. A reply at the
+  // The reader is looking through older chats. A reply at the
   // bottom of the list goes to the top, entirely outside the screen.
   const older = Array.from({ length: 36 }, (_, i) => chatOn(desk, `Print job ${i}`, 100 + i));
   await listed("the full list", found => found.length === 4 + older.length);
   const job = i => `${LIST} [data-session-path=${JSON.stringify(older[i])}]`;
-/await page.\$eval(computer, button => button.scrollIntoView/c
-  await page.$eval(computer, button => { button.closest("nav").parentElement.scrollTop = 0; });
   const answer = i => appendFileSync(older[i], `${JSON.stringify({
     type: "message", id: "a0000003", parentId: "a0000002", timestamp: new Date().toISOString(),
     message: { role: "assistant", content: [{ type: "text", text: "Printed." }], stopReason: "stop" },
@@ -196,13 +191,17 @@ try {
     check(`off-screen activity keeps the reader's place ${away ? "on return" : "in Chats"}`,
       before !== null && after !== null && Math.abs(after - before) <= 1, `Print job 16 at ${before} then ${after} px`);
   }
-  const computer = `${LIST} [data-testid='switcher-computer']`;
-  await page.$eval(computer, button => button.scrollIntoView({ block: "start", behavior: "instant" }));
-  const header = () => page.$eval(computer, button => Math.round(button.getBoundingClientRect().top));
+  const trigger = `${LIST} [data-testid='switcher-computer']`;
+  await page.$eval(trigger, button => { button.closest("nav").parentElement.scrollTop = 0; });
+  const header = () => page.$eval(trigger, button => Math.round(button.getBoundingClientRect().top));
   const top = await header();
   answer(33);
   await listed("the newest reply at the top", found => found[0]?.title === "Print job 33");
   check("at the top the reader still sees the newest chats", await header() === top && await page.$eval(job(33), row => row.getBoundingClientRect().bottom < innerHeight));
+
+  // A computer's page is kept behind the new one. It stops drawing as
+  // soon as the switch succeeds, so a menu exit scheduled then can play
+  // over the chat we come back for, rather than over the list we left.
   await tapRow("Weekly report");
   await page.waitForSelector('[data-testid="chat-message"]');
   await atRest(page);
