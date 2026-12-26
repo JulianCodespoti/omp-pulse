@@ -1397,6 +1397,25 @@ export function App() {
 
 
   if (inChat) {
+    // The chat's frame without its content: header and composer
+    // outline hold their places, so the chunk landing fills the
+    // middle instead of the whole screen popping in from black. No
+    // mock transcript: a skeleton that flashes away reads as flicker.
+    const chatFrame = (
+      <main
+        aria-busy="true"
+        aria-label="Loading chat"
+        className="flex h-dvh flex-col bg-background"
+      >
+        <div className="flex h-14 shrink-0 items-center px-1 pt-[env(safe-area-inset-top)] box-content">
+          <Button aria-label="Back" size="icon" variant="ghost" onClick={handleBack}>
+            <ArrowLeftIcon />
+          </Button>
+        </div>
+        <div className="flex-1" />
+        <div aria-hidden className="mx-3 mb-[max(0.75rem,env(safe-area-inset-bottom))] h-12 shrink-0 rounded-xl bg-surface-1" />
+      </main>
+    );
     return (
       <PairingScope
         key={pairingGeneration}
@@ -1409,33 +1428,13 @@ export function App() {
         onWarm={warmAgent}
       >
         <Notices />
-        <ScreenBoundary title="Chat" onBack={backFromChat}
-          loading={
-            // The chat's frame without its content: header and composer
-            // outline hold their places, so the chunk landing fills the
-            // middle instead of the whole screen popping in from black. No
-            // mock transcript: a skeleton that flashes away reads as flicker.
-            <main
-              aria-busy="true"
-              aria-label="Loading chat"
-              className="flex h-dvh flex-col bg-background"
-            >
-              <div className="flex h-14 shrink-0 items-center px-1 pt-[env(safe-area-inset-top)] box-content">
-                <Button aria-label="Back" size="icon" variant="ghost" onClick={handleBack}>
-                  <ArrowLeftIcon />
-                </Button>
-              </div>
-              <div className="flex-1" />
-              <div aria-hidden className="mx-3 mb-[max(0.75rem,env(safe-area-inset-bottom))] h-12 shrink-0 rounded-xl bg-surface-1" />
-            </main>
-          }
-        >
+        <ScreenBoundary title="Chat" onBack={backFromChat} loading={chatFrame}>
           {/* Keyed so the fade replays on every home <-> chat switch. A
               running push/pop already moves the whole screen; fading it too
               would dissolve the page as it slides. */}
           <ScreenActivityContext.Provider value={!covered}>
             <div key="chat" ref={chatSurfaceRef} data-screen="chat" className={entrance} inert={chatInert}>
-              <NativeUpgradeBoundary key={`${pairingGeneration}:${openPath}`} token={token} sessionPath={openPath} onBack={handleBack}>
+              <NativeUpgradeBoundary key={`${pairingGeneration}:${openPath}`} token={token} sessionPath={openPath} onBack={handleBack} loading={chatFrame}>
                 <ChatScreen
                   controller={controller}
                   onBack={handleBack}
