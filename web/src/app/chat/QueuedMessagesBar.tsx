@@ -9,9 +9,11 @@ import { useStoreValue } from "@/app/store-hooks";
 import { showErrorToast, showToast } from "@/app/Notices";
 import { SEND_KEPT_NOTICE, UNCERTAIN_HINT, UNCERTAIN_LABEL, UNCERTAIN_SEND_TOAST } from "@/app/send-copy";
 import { IconAction } from "@/app/ui/IconAction";
+import { NoticeDetails } from "@/app/ui/Notice";
 import { ConfirmSheet } from "@/app/ui/Sheet";
 import { humanizeReceiptError } from "@/app/ui/OwnedBySession";
 import { errorRecoveryAction } from "@/app/ui/error-recovery";
+import { typedText } from "@/domain/messages";
 import { haptic } from "@/platform/haptic";
 import { pendingIntentActions } from "@/runtime/browser-pending-actions";
 import type { QueuedPrompt } from "@/runtime/offline-queue";
@@ -78,6 +80,11 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
     return () => inflight.reset();
   }, [inflight, sessionPath, controller]);
 
+  // The file can beat confirmation of our own send. Keep Check on this
+  // device's receipt, but don't print the same prompt twice in the meantime.
+  const checking = pending.some(entry => entry.state === "uncertain" && entry.text);
+  const messages = useStoreValue(store, state => checking ? state.messages : null);
+  const inChat = new Set(messages?.flatMap(message => message.sourceEntryId ? typedText(message)?.trim() ?? [] : []));
   const counts = new Map<string, number>();
   const visible = pending.filter(entry => !undo.hidden.has(entry.commandId));
   // Several delivered-but-unconfirmed sends (the transcript row can lag, or
@@ -252,7 +259,11 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
               >
                 <RowGlyph row={row} phase={phase} />
                 {/* Room for a few words of the message: the actions go to a second line before it is cut to nothing. */}
-                <span className="min-w-24 flex-1 truncate text-ui text-foreground">{row.text}</span>
+                {row.kind === "outbox" && row.entry.state === "uncertain" && row.text && inChat.has(row.text.trim()) ? (
+                  <NoticeDetails summary="Your message" className="min-w-24 flex-1">
+                    <span className="block truncate text-ui text-foreground">{row.text}</span>
+                  </NoticeDetails>
+                ) : <span className="min-w-24 flex-1 truncate text-ui text-foreground">{row.text}</span>}
                 {row.kind === "outbox" && row.entry.imageCount > 0 ? (
                   <span className="shrink-0 text-meta tabular-nums text-tertiary">
                     {row.entry.imageCount} photo{row.entry.imageCount === 1 ? "" : "s"}
