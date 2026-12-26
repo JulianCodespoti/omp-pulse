@@ -316,6 +316,9 @@ test('a chat starts on the model that they name, and what its agent says it runs
   assert.equal(calls.findLast(({ path }) => path === '/api/director/before').body.provider, 'openai-codex');
   await start({ model: 'Opus 5.6' });
   assert.equal(began().model.id, 'claude-opus-5-6');
+  state.answers['/api/model-usage'] = { models: ['anthropic/claude-opus-5-6', 'openai-codex/gpt-6-luna', 'github-copilot/other'] };
+  await start({ model: 'Astra' });
+  assert.deepEqual(began().model, { provider: 'openai-codex', id: 'gpt-6.3-astra' }, 'not used yet: the newest, from the account that they use');
   await start({ model: 'copilot astra' });
   assert.equal(began().model.provider, 'github-copilot');
   await start({});
@@ -323,7 +326,7 @@ test('a chat starts on the model that they name, and what its agent says it runs
 
   const made = () => calls.filter(({ path }) => path === '/api/new').length;
   const before = made();
-  await assert.rejects(start({ model: 'nova' }), /no model "nova"\. They used last: anthropic\/claude-opus-5-6/);
+  await assert.rejects(start({ model: 'nova' }), /no model "nova"\. They used last: anthropic\/claude-opus-5-6\./);
   await assert.rejects(start({ model: 'opus', thinking: 'low' }), /has no thinking level "low", only off, auto, high/);
   await assert.rejects(start({ model: 'opus', speed: 'fast' }), /has no speed "fast"/);
   // What they said yes to is sent as they saw it.

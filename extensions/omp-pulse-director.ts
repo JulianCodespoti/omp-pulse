@@ -277,11 +277,19 @@ async function modelNamed(wanted: string, api: string, signal?: AbortSignal): Pr
     return words.length > 0 && words.every((word) => name.some((part) => (/^[\d.]+$/.test(word) ? part === word : part.includes(word))));
   });
   const order = Array.isArray(used.models) ? (used.models as string[]) : [];
-  const last = (model: Model) => {
-    const at = order.indexOf(modelKey(model));
+  const last = (is: (key: string) => boolean) => {
+    const at = order.findIndex(is);
     return at < 0 ? order.length : at;
   };
-  const [best] = named.sort((a, b) => last(a) - last(b));
+  const known = named.map((model) => ({
+    model,
+    used: last((key) => key === modelKey(model)),
+    // One that they have not used yet: from where their others come, and the newest.
+    account: last((key) => key.startsWith(`${model.provider}/`)),
+  }));
+  const [best] = known
+    .sort((a, b) => a.used - b.used || a.account - b.account || b.model.id.localeCompare(a.model.id, "en", { numeric: true }))
+    .map(({ model }) => model);
   if (best) return best;
   const some = order.slice(0, 8).filter((key) => all.some((model) => modelKey(model) === key));
   throw new Error(`There is no model "${wanted}". They used last: ${some.join(", ")}.`);
