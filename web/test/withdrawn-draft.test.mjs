@@ -590,6 +590,27 @@ for(const photoOnly of [false,true])test('native acknowledged text/photo save re
   await d.click('Edit');assert.equal(d.input().value,row.text);assert.equal(d.photos().length,1);assert.equal(d.nativeRows.size,0);
 });
 
+test('a native unconfirmed photo keeps its own Check, not one on the other photo',async t=>{
+  const c=await fixture(t,{native:true});
+  await c.act(async()=>{
+    const entry=await c.seed('lost-photo','Continue',[PHOTO]);
+    Object.assign(c.nativeRows.get(entry.commandId),{
+      state:'uncertain',
+      receipt:{commandId:entry.commandId,sessionPath:'/a',state:'uncertain',createdAt:1,updatedAt:2},
+      receiptBinding:{version:1,requestedSessionPath:'/a',canonicalSessionPath:'/a'},
+    });
+    await c.f.queue.flush(()=>{throw Error('No browser dispatch')},{namespace:c.namespace,isTransient:()=>false});
+    c.f.read([{id:'second',sourceEntryId:'second',role:'user',text:entry.text,createdAt:new c.w.Date(3),
+      parts:[{kind:'text',text:entry.text},{kind:'image',src:null,mimeType:'image/png'}]}]);
+  });
+  const doc=c.w.document;
+  assert.equal(doc.querySelectorAll('[data-testid="send-status"]').length,0,'no actions on the other photo');
+  assert.match(doc.querySelector('[data-command-id="lost-photo"]').textContent,/Continue.*1 photo.*Not confirmed.*Check/);
+  await c.click('Check');
+  assert.ok(c.bridgeCalls.some(call=>call.op==='wake'));
+  assert.equal(c.bridgeCalls.some(call=>call.op==='enqueue'),false);
+});
+
 test('native uncertain/refused retained status, canonical reconciliation and credential fencing use native actions',async t=>{
   const c=await fixture(t,{native:true});let entry;
   await c.act(async()=>{entry=await c.seed('uncertain-native','native only',[PHOTO]);c.nativeRows.get(entry.commandId).state='uncertain';await c.f.queue.flush(()=>{throw Error('No browser dispatch')},{namespace:c.namespace,isTransient:()=>false})});
