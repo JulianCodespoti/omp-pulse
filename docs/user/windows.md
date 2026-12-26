@@ -13,17 +13,19 @@ degraded there and what has not been tested.
 
 ## 1. Install
 
-The simplest route is the installer, from a checkout or a downloaded `install.ps1`:
+If you already have Pulse, [stop it before updating](#updating). You can
+[read the installer](../../install.ps1) first. In a 64-bit PowerShell window,
+run both lines:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File install.ps1
+irm https://raw.githubusercontent.com/JulianCodespoti/omp-pulse/main/install.ps1 | iex
+$env:Path = "$env:LOCALAPPDATA\Programs\omp-pulse;$env:Path"
 ```
 
-It downloads the Windows release archive, verifies it against the release's
-`SHA256SUMS` and installs `omp-pulse.exe` to `%LOCALAPPDATA%\Programs\omp-pulse\`.
-If that folder is not on your PATH it prints safely quoted advice for the current
-PowerShell session. For future sessions, add the folder through Windows user
-environment settings. Until then, call the exe by full path everywhere below.
+The installer checks the Windows archive against `SHA256SUMS` and installs
+`omp-pulse.exe` to `%LOCALAPPDATA%\Programs\omp-pulse\`. The second line puts
+it on PATH in this window. In a new window, repeat just the PATH line if
+PowerShell can't find Pulse.
 
 To install by hand instead, download `omp-pulse-<version>-x86_64-pc-windows-msvc.zip`
 and `SHA256SUMS` from the release, compare the hashes, and unzip `omp-pulse.exe`
@@ -135,7 +137,9 @@ with less access. Keep enrollment links private.
 
 ## 5. The background task
 
-Setup offers to install this. To do it separately, or check on it:
+Through v0.4.1, use `omp-pulse.exe serve` in a terminal. The old task may
+register without starting Pulse. Newer versions offer a background task during
+setup. To install that task separately or check on it:
 
 ```powershell
 omp-pulse.exe service install
@@ -152,12 +156,13 @@ Pulse runs without a window, though one may flash up for a moment when you sign
 in. It keeps running on battery, starts again after a crash and stops when you
 sign out. Its log is `%APPDATA%\omp-pulse\logs\service.log`.
 
-`omp-pulse.exe service uninstall` ends Pulse and removes the task. Your pairings
-and settings stay.
+`omp-pulse.exe service uninstall` removes the task. Your pairings and settings
+stay.
 
 If Windows answers `Access is denied`, the task was made in an administrator's
-terminal, which older versions needed. Remove it in one, then run
-`service install` again in an ordinary terminal:
+terminal, which older versions needed. Once no agent is working, end `OmpPulse`
+in Task Scheduler if it's running. Remove the task in an administrator's
+terminal. Return to an ordinary one for the installation:
 
 ```powershell
 schtasks /Delete /TN OmpPulse /F
@@ -165,15 +170,19 @@ schtasks /Delete /TN OmpPulse /F
 
 ### Updating
 
-Windows can't replace a program while it runs, so stop Pulse first, when no agent
-is working:
+Windows can't replace `omp-pulse.exe` while it's running. Wait until no agent
+is working, then stop Pulse the way you started it:
 
-```powershell
-omp-pulse.exe service uninstall
-powershell -ExecutionPolicy Bypass -File install.ps1
-omp-pulse.exe service install
-```
+- **Terminal:** if you ran `omp-pulse serve`, press **Ctrl+C** in that window
+  and wait for the prompt. Removing a task won't stop this copy.
+- **Background task:** through v0.4.1, end `OmpPulse` in Task Scheduler first
+  if it's running. Run `omp-pulse.exe service uninstall` to remove the task.
+  On newer versions that command also stops it.
 
+Run both lines in [step 1](#1-install) again in an ordinary PowerShell window.
+The original command didn't save an `install.ps1` file. Check the new version
+with `omp-pulse.exe --version`, then run `omp-pulse.exe serve` again or, on
+versions after v0.4.1, `omp-pulse.exe service install` for the background task.
 Your phones stay paired.
 
 ## 6. Check it

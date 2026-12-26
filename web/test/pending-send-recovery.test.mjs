@@ -9,13 +9,14 @@ const code = await bundleDomFixture(`
 import { OmpSessionController } from ${JSON.stringify(resolve(root,'web/src/runtime/omp-session-controller.ts'))};
 import { createOmpStore } from ${JSON.stringify(resolve(root,'web/src/runtime/omp-store.ts'))};
 import * as queue from ${JSON.stringify(resolve(root,'web/src/runtime/offline-queue.ts'))};
+import { projectPendingIntents } from ${JSON.stringify(resolve(root,'web/src/runtime/browser-pending-presentation.ts'))};
 const store=createOmpStore(), controller=new OmpSessionController(store,'synthetic-recovery');
 const namespace=queue.offlineQueueNamespaceForCredential('synthetic-recovery');
 const calls=[];
 controller.http.request=async(path,init)=>{calls.push({path,method:init?.method??'GET'});throw Error('Synthetic network unavailable')};
 controller.http.fetchAuthed=async(path,init)=>{calls.push({path,method:init?.method??'GET'});return {status:404,ok:false}};
 controller.listing.refreshSessions=async()=>{};controller.socket.reviveSocket=()=>{};controller.recovery.catchUpWithResult=async()=>false;
-window.fixture={controller,store,queue,namespace,calls,
+window.fixture={controller,store,queue,namespace,calls,projectPendingIntents,
  seed:(id='recover',images=[])=>queue.enqueue({commandId:id,sessionPath:'/synthetic/raw-alias',text:'Exact \\n  retained 🔒',images,namespace}),
  get:()=>queue.getQueued('recover',namespace),
  async dispatch(){await queue.update('recover',{state:'dispatching',error:'Prior preflight failure'},namespace)},
@@ -213,4 +214,40 @@ test('update recovery targets the pending conversation instead of an unrelated o
  assert.equal(f.controller.getUpdateSafety().pendingWork,false);
  assert.equal(f.controller.getUpdateSafety().pendingSessionPath,null);
  assert.equal(f.calls.length,0);
+});
+
+// Reload the outbox after changing credentials. A later command with the same words never got a row.
+for (const indexedDB of [false, true]) test(`only the interrupted send whose row was shown stays settled across hydration (${indexedDB ? 'IDB' : 'fallback'})`, async t => {
+  const { f, w } = await fixture(t, { indexedDB });
+  const { controller, queue, namespace, store } = f;
+  const path = '/synthetic/raw-alias';
+  const interrupt = async (id, at) => {
+    await queue.enqueue({ commandId: id, sessionPath: path, text: '/review', namespace });
+    const receipt = { state: 'completed', commandId: id, sessionPath: path, createdAt: at, updatedAt: at + 300, code: 'agent_interrupted' };
+    const receiptBinding = { version: 1, requestedSessionPath: path, canonicalSessionPath: path };
+    await queue.update(id, { state: receipt.state, receipt, receiptBinding }, namespace);
+  };
+  controller.chat.path = path;
+  controller.sends.reset();
+  store.getState().beginSession(path);
+  const row = (id, at) => ({ id, sourceEntryId: id, text: 'Expanded instructions', role: 'user', parts: [], createdAt: new w.Date(at) });
+  const newer = row('later', w.now + 10000);
+  const pending = () => Array.from(f.projectPendingIntents([newer], controller.getSavedPrompts(), path,
+    controller.getReceiptScope(), controller, { hasEarlier: true }).pending, e => e.commandId);
+  await interrupt('written', w.now);
+  await interrupt('lost', w.now + 1000);
+  assert.deepEqual(pending(), ['lost', 'written']);
+  const saved = row('prompt', w.now + 150);
+  store.getState().apply({ type: 'page', alone: true, page: {
+    lines: [{ type: 'message', id: saved.id, row: saved }], from: null, to: 10,
+  } });
+  assert.equal(store.getState().messages[0].sourceEntryId, 'prompt');
+  controller.closeSession();
+  await f.rehydrate();
+  assert.deepEqual(pending(), ['lost'], 'the expanded prompt does not return, its twin remains recoverable');
+  assert.equal(f.snapshot().length, 2, 'no receipt was discarded');
+  await controller.clearOutbox();
+  await interrupt('written', w.now);
+  assert.deepEqual(pending(), ['written'], 'a new local intent is not an old one');
+  assert.equal(f.calls.length, 0);
 });

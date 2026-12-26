@@ -81,6 +81,8 @@ export interface UiMessage {
   /** Wall time when the daemon marked this turn complete, when present. */
   completedAt?: Date;
   sourceEntryId?: string;
+  /** A saved bash or Python command draws on the assistant side, but is not a model reply. */
+  execution?: true;
   /** Deliberately displayed extension content, not model reasoning or tool activity. */
   customType?: string;
   /** The user's request as the voice model passed it on: close to what was said, not word for word. */
@@ -1289,6 +1291,7 @@ export function entryToUiMessage(entry: OmpEntry, index: number): UiMessage | nu
     // Execution turns render on the assistant side; UiRole has no separate kind
     // and inventing one would touch every renderer for no visible gain.
     role: isExecution || isFileMention ? "assistant" : role,
+    ...(isExecution ? { execution: true as const } : {}),
     text,
     parts,
     createdAt,

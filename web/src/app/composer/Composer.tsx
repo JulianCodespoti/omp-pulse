@@ -76,7 +76,8 @@ import {
   getAttachmentDraft,
   getAttachmentDraftSnapshot,
 } from "../../runtime/attachment-draft";
-import { assertNoPendingEdit, type QueuedPrompt } from "../../runtime/offline-queue";
+import type { PendingSend } from "../../runtime/browser-pending-presentation";
+import { assertNoPendingEdit } from "../../runtime/offline-queue";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
 import type { ExtensionEditorDraft } from "../../runtime/extension-feedback";
 
@@ -208,7 +209,7 @@ export interface ComposerProps {
   /** With a controller the composer hosts the queue stack above its card. */
   controller?: OmpSessionController;
   /** Durable sends for this session that have no transcript bubble. */
-  pendingSends?: readonly QueuedPrompt[];
+  pendingSends?: readonly PendingSend[];
   /** The stop request is in flight: the Stop button shows a spinner until the turn ends or it fails. */
   stopping?: boolean;
   /** Why this chat cannot be sent to from here, or null. */
@@ -1260,7 +1261,7 @@ export function Composer({
   const [dismissedReply, setDismissedReply] = useState<ReplyOffer | null>(null);
   const offered = replyOffer && replyOffer.sessionPath === sessionPath
     && !(dismissedReply?.sessionPath === sessionPath && dismissedReply?.id === replyOffer.id)
-    && !agent && !device.snapshot && !busy && !stopping && !extensionDraft && !sendBlockedReason && !linkDown && !pendingSends.length && extensionReady
+    && !agent && !device.snapshot && !busy && !stopping && !extensionDraft && !sendBlockedReason && !linkDown && !pendingSends.some(entry => !entry.beforeWindow) && extensionReady
     && !dictating && !dictation.canRetry && !interim && !editorText && !text && !images.length && !pendingFiles.length && !projection
     ? replyOffer : null;
 

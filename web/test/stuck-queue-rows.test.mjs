@@ -21,7 +21,7 @@ import {withLocalSendOwner} from ${source('domain/local-send-provenance.ts')};
 const path='/synthetic/stuck';
 const store=createOmpStore();store.setState({sessionPath:path});
 const controller={getStore:()=>store};
-window.fixture={act,projectPendingIntents,withLocalSendOwner,
+window.fixture={act,projectPendingIntents,withLocalSendOwner,store,
  mount(pending){const r=createRoot(document.getElementById('root'));
   const render=next=>r.render(h(QueuedMessagesBar,{controller,pending:next}));render(pending);return {render,unmount:()=>r.unmount()};}};
 `);
@@ -79,6 +79,22 @@ test('a bound but unconfirmed receipt cannot disappear behind an identical send 
   assert.deepEqual(ids([], { waiting, busy: true, queued: { steering: ['Continue'], followUp: [], liveSteered: 0 } }), ['lost']);
   const delivered = { ...lost, state: 'forwarded', receipt: { ...lost.receipt, state: 'forwarded' } };
   assert.deepEqual(ids([twin], {}, delivered), [], 'a receipt for that id does settle it');
+});
+
+for (const state of ['saved', 'dispatching']) test(`a ${state} send keeps its status when the other phone used the same words`, t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const local = entry('first', state, { text: 'Continue' });
+  const shown = { ...row('other', local.text, NOW + 200), slotKey: 'local:first' };
+  // Nothing saved has left the phone; for a POST in flight the GET can beat it.
+  const neverArrived = new Set(state === 'saved' ? [] : ['first']);
+  const ids = (messages, view = {}, intent = local) => Array.from(dom.window.fixture.projectPendingIntents(
+    messages, [intent], path, 'scope', {}, { ...view, neverArrived }).pending, e => e.commandId);
+  const queued = { steering: [], followUp: ['Continue'], liveSteered: 0 };
+  const waiting = [{ ...shown, id: 'local:first', sourceEntryId: undefined }];
+  assert.deepEqual({ savedRow: ids([shown]), queueChip: ids([], { waiting, busy: true, queued }) },
+    { savedRow: ['first'], queueChip: ['first'] });
+  const later = { ...local, state: 'received', receipt: { createdAt: NOW, updatedAt: NOW + 200 } };
+  assert.deepEqual(ids([shown], {}, later), [], 'a late answer for the right command wins');
 });
 
 test('a send the computer never had does not hide behind the same words in the queue', t => {
@@ -192,6 +208,30 @@ for (const [state, reason] of [['completed', 'agent_interrupted'], ['forwarded',
     assert.equal(pending(row('4', 'Said to the next agent', NOW + 60_000)), 'c1,c2');
   });
 
+for (const state of ['dispatching', 'uncertain'])
+  test(`an expanded template answered before confirmation stays out of the transcript: ${state}`, t => {
+    const dom = createDomFixture(code); t.after(() => dom.close());
+    const { projectPendingIntents, withLocalSendOwner } = dom.window.fixture, controller = {};
+    const shift = 300_000, at = NOW - shift, text = '/lens Jasper';
+    const shown = (intent, when, role = 'user') => {
+      const echo = withLocalSendOwner({ ...row('one', intent.text, NOW), id: 'local:one', sourceEntryId: undefined }, intent, 'scope', controller, () => true);
+      const prompt = { ...row('p', 'Reply with exactly: lensJasper', when), role, startedAt: when };
+      const answer = { ...row('a', 'lensJasper', at + 900), role: 'assistant' };
+      const { messages, pending } = projectPendingIntents([prompt, answer, echo], [intent], path, 'scope', controller,
+        { waiting: [echo], clockShift: shift, isIdle: true });
+      return [...messages.map(m => m.id), ...pending.map(e => `bar:${e.commandId}`)].join(',');
+    };
+    const sent = entry('one', state, { text });
+    assert.equal(shown(sent, at + 30), 'row-p,row-a,bar:one', 'keep its own status until the computer answers');
+    assert.equal(shown(sent, at - 1_000), 'row-p,row-a,bar:one', 'clock drift at the boundary');
+    assert.equal(shown(sent, at - 1_001), 'row-p,row-a,local:one', 'too old to be the command');
+    assert.equal(shown(sent, at + 30, 'assistant'), 'row-p,row-a,local:one', 'a reply alone is not an expansion');
+    assert.equal(shown({ ...sent, state: 'saved' }, at + 30), 'row-p,row-a,local:one', 'not sent yet');
+    assert.equal(shown({ ...sent, text: 'Another question' }, at + 30), 'row-p,row-a,local:one');
+    const receipt = { createdAt: at + 10, updatedAt: at + 900 };
+    assert.equal(shown({ ...sent, state: 'completed', receipt }, at + 30), 'row-p,row-a', 'one saved row after confirmation');
+  });
+
 test('a command held for want of a free agent is known by its row once omp has it', t => {
   const dom = createDomFixture(code); t.after(() => dom.close());
   const { projectPendingIntents, withLocalSendOwner } = dom.window.fixture, controller = {};
@@ -238,6 +278,30 @@ for (const state of ['received', 'forwarded'])
     assert.equal(shown([row('mine', sent.text, at + 10), answer], {}, []), 'row-mine,row-reply');
   });
 
+test('a desktop template still waits while the next page and its queue update are on the way', t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const { projectPendingIntents, withLocalSendOwner } = dom.window.fixture, controller = {};
+  // The desktop only acknowledges forwarding. The queue snapshot can still predate the handoff, even
+  // if the phone sent the command long ago and the history window now ends above the newest rows.
+  const shift = 30_000, at = NOW + 15_000;
+  const sent = entry('c1', 'forwarded', { text: '/review it', receipt: { createdAt: at, updatedAt: at + 20 } });
+  const echo = withLocalSendOwner({ ...row('c1', sent.text, NOW), id: 'local:c1', sourceEntryId: undefined }, sent, 'scope', controller, () => true);
+  const expanded = 'Look over it with care';
+  const shown = (when, followUp, left = []) => {
+    const queued = followUp && { steering: [], followUp, liveSteered: 0 };
+    const { messages, pending } = projectPendingIntents([echo], [sent], path, 'scope', controller, {
+      queued, queueHeardAt: when + shift, clockShift: shift, waiting: [echo], left, busy: true, hasLater: true, isStale: true,
+    });
+    return [...messages.map(m => m.id), ...pending.map(e => `bar:${e.text}`), ...(followUp ?? [])];
+  };
+  assert.deepEqual(shown(at - 100, ['First']), ['bar:/review it', 'First']);
+  assert.deepEqual(shown(at, []), ['bar:/review it'], 'the snapshot need not include a send in that millisecond');
+  assert.deepEqual(shown(at + 50), ['bar:/review it'], 'nothing heard from the queue yet');
+  assert.deepEqual(shown(at + 50, [expanded]), [expanded], 'one chip, no local twin');
+  assert.deepEqual(shown(at + 90, []), [], 'a later queue confirms it has moved on');
+  assert.deepEqual(shown(at - 100, [], [row('2', expanded, at + 10)]), [], 'already written further down');
+});
+
 async function mountBar(t, entries) {
   const dom = createDomFixture(code), w = dom.window, f = w.fixture;
   w.Element.prototype.getAnimations = () => [];
@@ -254,6 +318,19 @@ async function mountBar(t, entries) {
     click: element => f.act(async () => { element.click(); }),
   };
 }
+
+test('a retained send beside an identical queue chip shows the words once and keeps the status', async t => {
+  const bar = await mountBar(t, [entry('own', 'dispatching', { text: 'Continue', createdAt: Date.now() })]);
+  await bar.f.act(async () => bar.f.store.getState().setQueuedMessages({ steering: [], followUp: ['Continue'], liveSteered: 0 }));
+  const [local, other] = bar.rows();
+  assert.match(other.textContent, /Continue/);
+  assert.match(local.textContent, /Sending/);
+  const details = local.querySelector('details');
+  assert.equal(details?.open, false);
+  assert.match(details.textContent, /Continue/);
+  await bar.click(details.querySelector('summary'));
+  assert.equal(details.open, true);
+});
 
 test('a message the computer already has never says Sending…', async t => {
   const busy = { receipt: { code: 'agents_busy', error: 'Waiting for a free agent.' } };
@@ -287,6 +364,46 @@ test('delivered messages without a transcript row collapse to one expandable lin
   assert.deepEqual(f.labels().slice(0, 4), ['Queued', 'Queued', 'Delivered', 'Delivered']);
   await f.click(f.summary().querySelector('button'));
   assert.equal(f.rows().length, 1);
+});
+
+for (const [state, reason] of [['completed', 'agent_interrupted'], ['forwarded', 'agent_accepted_outcome_untracked']])
+  test(`an interruption before the first row held still has its words: ${reason}`, async t => {
+    const dom = createDomFixture(code); t.after(() => dom.close());
+    const receipt = { code: reason, createdAt: NOW, updatedAt: NOW + 400 };
+    const sent = entry('mine', state, { text: '/review 1', receipt });
+    const after = row('new', 'A later prompt', NOW + 30_000);
+    const show = (messages, extra = {}) => dom.window.fixture.projectPendingIntents(messages, [sent], path, 'scope', {}, {
+      hasEarlier: true, isIdle: true, clockShift: 300_000, ...extra,
+    }).pending;
+    const earlier = show([after]);
+    assert.equal(earlier.length, 1, 'a new page cannot tell whether the previous agent got to it');
+    const f = await mountBar(t, earlier), summary = f.w.document.querySelector('[data-testid="queued-earlier-summary"] button');
+    assert.match(summary.textContent, /1 interrupted send to check/);
+    assert.equal(f.rows().length, 0, 'do not present an older, possibly delivered command as unsent');
+    await f.click(summary);
+    assert.match(f.text(), /\/review 1/);
+    assert.match(f.text(), /Check earlier messages before sending this again/);
+    assert.doesNotMatch(f.text(), /stopped before it got to this|Try again|Send now/);
+    assert.ok(f.rows()[0].querySelector('button[aria-label="Edit"]'));
+    assert.ok(f.rows()[0].querySelector('button[aria-label="Discard message"]'));
+    await f.click(summary);
+    assert.equal(f.rows().length, 0);
+    const expanded = row('old', 'Written out by the agent', NOW + 100);
+    assert.equal(show([expanded, after]).length, 0, 'reading back proves it ran');
+    assert.equal(show([after], { left: [expanded] }).length, 0, 'a tree move hid its row');
+    assert.equal(show([after], { movedOn: true }).length, 0, 'the copy owns this send');
+    assert.equal(show([after], { isStale: true }).length, 1, 'an old page that still goes past the interruption');
+    assert.equal(Reflect.has(sent, 'beforeWindow'), false, 'the view did not edit the outbox');
+  });
+
+test('a new prompt after an interruption is not proof of a send from the previous process', t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const receipt = { code: 'agent_interrupted', createdAt: NOW, updatedAt: NOW + 100 };
+  for (const text of ['Continue', '/review 1']) {
+    const sent = entry('mine', 'completed', { text, receipt });
+    const after = row('other', text.startsWith('/') ? 'Unrelated' : text, NOW + 1_500);
+    assert.equal(pendingIds(dom.window, [after], [sent], 0), 'mine', text);
+  }
 });
 
 test('a message the agent never got to can be edited or discarded', async t => {

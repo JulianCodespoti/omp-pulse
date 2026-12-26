@@ -75,7 +75,7 @@ The same app either way. There is no Pulse account and no Pulse server in the mi
 
 Pulse uses [omp](https://github.com/can1357/oh-my-pi) on your computer. You'll need a model you can use through a provider account, API key or local server. Your provider may charge for prompts. If omp already answers you, skip to **Install Pulse**.
 
-**Get omp working first.** Use a terminal on Linux or Mac (x86_64 or Arm64), or 64-bit PowerShell on x64 Windows. Run just the block for your system.
+**Get omp working first.** Use a terminal on Linux or Mac (x86_64 or Arm64), or 64-bit PowerShell on x64 Windows. Run both lines for your system. If a download stops with a server error such as `503`, wait a moment and repeat the block that failed. Stop if a signature or checksum doesn't match.
 
 On a minimal Linux install, you may need `curl` to download omp and the `openssl` command to verify it. Run the line for your distribution as root if needed, then return to your usual account to install omp and Pulse.
 
@@ -85,7 +85,7 @@ On a minimal Linux install, you may need `curl` to download omp and the `openssl
 Linux or Mac:
 
 ```sh
-curl -fsSL https://omp.sh/install | sh
+sh -c 'installer=$(curl -fsSL --retry 2 https://omp.sh/install) && sh -c "$installer"' &&
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
@@ -100,6 +100,8 @@ Run `omp setup` in the terminal. Sign in to your provider or enter its API key t
 
 <details>
 <summary>No provider account? Try a small local model instead of signing in</summary>
+
+**Alpine 3.24:** Skip the server download in step 1. As root, install the Alpine packages with `apk add --no-cache -X https://dl-cdn.alpinelinux.org/alpine/v3.24/community llama-server llama.cpp-cpu`. As your usual user, save the linked model as `model.gguf` in an empty folder. In step 2 run `llama-server` without `./` from that folder.
 
 On a fresh machine you can skip `omp setup` and use these files instead. Don't overwrite an existing omp configuration. This small model is for trying a first message, not for coding.
 
@@ -161,7 +163,7 @@ Repeat the check after making changes.
 1. **Install Pulse.** Linux or Mac:
 
    ```sh
-   curl -fsSL https://raw.githubusercontent.com/JulianCodespoti/omp-pulse/main/install.sh | sh
+   sh -c 'installer=$(curl -fsSL --retry 2 https://raw.githubusercontent.com/JulianCodespoti/omp-pulse/main/install.sh) && sh -c "$installer"' &&
    export PATH="$HOME/.local/bin:$PATH"
    ```
 

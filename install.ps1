@@ -7,11 +7,11 @@
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File install.ps1
 #   $env:OMP_PULSE_VERSION = "0.1.0"; .\install.ps1   # pin a version
-$ErrorActionPreference = "Stop"
 
-# TLS 1.2: PowerShell 5.1 on older Windows defaults to TLS 1.0, which GitHub
-# rejects. Must be set before any web call.
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+# The README pipes this whole file to iex in the user's window. Run it in
+# a child scope so Stop and the installer variables don't outlive the paste.
+& {
+$ErrorActionPreference = "Stop"
 
 # --- detect architecture ------------------------------------------------------
 $Arch = $env:PROCESSOR_ARCHITECTURE
@@ -27,8 +27,13 @@ $Base = if ($env:OMP_PULSE_BASE_URL) { $env:OMP_PULSE_BASE_URL } elseif ($Pin) {
 $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\omp-pulse"
 $Tmp = Join-Path $env:TEMP ("omp-pulse-install-" + [Guid]::NewGuid().ToString("N"))
 
+# SecurityProtocol is process-wide, so the child scope alone can't restore it.
+$PreviousProtocol = [Net.ServicePointManager]::SecurityProtocol
 New-Item -ItemType Directory -Force -Path $Tmp | Out-Null
 try {
+    # Older Windows PowerShell defaults to TLS 1.0, which GitHub rejects.
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
     # Read SHA256SUMS FIRST: it is the release's manifest, and an older release
     # may not carry this platform.
     # Saved to a file because release assets are served as
@@ -58,15 +63,32 @@ try {
     Invoke-WebRequest -Uri "$Base/$Asset" -OutFile $Zip -UseBasicParsing
 
     Write-Host "Verifying SHA256"
-    $Actual = (Get-FileHash -Algorithm SHA256 -Path $Zip).Hash.ToLower()
+    # A tool started in PowerShell 7 can pass its module path on to Windows
+    # PowerShell 5.1, where Get-FileHash then disappears. Stream the archive
+    # through .NET in both shells without changing the user's module path.
+    $Hasher = [Security.Cryptography.SHA256]::Create()
+    $Stream = $null
+    try {
+        $Stream = [IO.File]::OpenRead($Zip)
+        $Actual = [BitConverter]::ToString($Hasher.ComputeHash($Stream)).Replace("-", "").ToLowerInvariant()
+    }
+    finally {
+        if ($Stream) { $Stream.Dispose() }
+        $Hasher.Dispose()
+    }
     if ($Actual -ne $Expected) { throw "SHA256 mismatch: expected $Expected, got $Actual" }
 
     Write-Host "Installing to $InstallDir"
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-    Expand-Archive -Path $Zip -DestinationPath $Tmp -Force
+    # The same inherited path loads PowerShell 7's Expand-Archive, which
+    # calls an overload absent from .NET Framework. The two-argument form
+    # works in both runtimes and the temporary directory is fresh.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($Zip, $Tmp)
     Copy-Item -Path (Join-Path $Tmp "omp-pulse.exe") -Destination $InstallDir -Force
 }
 finally {
+    [Net.ServicePointManager]::SecurityProtocol = $PreviousProtocol
     Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue
 }
 
@@ -82,3 +104,4 @@ if (-not $OnPath) {
 }
 Write-Host ""
 Write-Host "next step: run  omp-pulse setup"
+}
