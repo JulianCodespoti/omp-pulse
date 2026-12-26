@@ -13,6 +13,7 @@ import { atRest, until } from '../e2e/lib/wait.mjs';
 
 const env = process.env;
 if (env.GITHUB_ACTIONS !== 'true' || env.VM_KIND !== 'github-hosted' || !env.RUNNER_TEMP) throw new Error('needs a fresh hosted runner');
+const built = env.BUILT_MAIN === 'yes';
 const cwd = join(env.RUNNER_TEMP, 'Example project');
 mkdirSync(cwd);
 const agent = join(homedir(), '.omp', 'agent');
@@ -34,6 +35,7 @@ function run(...args) {
   const result = spawnSync('omp-pulse', args, {cwd, encoding: 'utf8', timeout: 45000, windowsHide: true});
   if (result.status !== 0) {
     const why = ['Access is denied','Permission denied','not installed','not running','not found','failed to connect','Failed to connect','launchctl','schtasks','systemctl','timed out'].filter(hint => (result.stderr + result.stdout).includes(hint));
+    if (args[0] === 'service') console.log('Service stderr:',result.stderr.replace(/[^\s]*[a-f0-9]{16,}[^\s]*/gi,'...').slice(0,450));
     throw new Error(`${args.join(' ')}: ${result.status ?? result.error?.code} ${why.join(', ')}`);
   }
   return result.stdout;
@@ -43,12 +45,16 @@ let stage = 'version';
 try {
   const version = run('--version').trim();
   console.log(version, process.platform, process.arch);
-  const latest = (await fetch(`https://api.github.com/repos/${env.GITHUB_REPOSITORY}/releases/latest`).then(r => r.json())).tag_name;
-  if (version !== `omp-pulse ${latest?.slice(1)}`) fail(`Expected latest (${latest}), installed ${version}`);
+  if (!built) {
+    const latest = await fetch(`https://github.com/${env.GITHUB_REPOSITORY}/releases/latest`, {method:'HEAD', redirect:'manual'});
+    const tag = latest.headers.get('location')?.split('/').at(-1);
+    if (version !== `omp-pulse ${tag?.slice(1)}`) fail(`Expected latest (${tag}), installed ${version}`);
+  }
   if (env.PATH_MISSING) fail('README setup needs a PATH step. Continuing with it added.');
   stage = 'setup';
-  const setup = run('setup');
+  const setup = built ? run('setup', '--yes') : run('setup');
   console.log('setup printed loopback link:', setup.includes(address), 'tells user to run serve:',setup.includes('omp-pulse serve'));
+  if (built) console.log('Background running:',await serving(), 'Tailscale missing:', /Tailscale/i.test(setup));
   if (!(await serving())) {
     fail('No listener after README setup. Trying service install separately.');
     try {
@@ -66,7 +72,7 @@ try {
     await until('serve', serving, {every: 100});
   }
   stage = 'pair';
-  const link = run('pair').match(/http:\/\/127\.0\.0\.1:7681\/app\/#pair=[0-9a-f]{64}/)?.[0];
+  const link = (built ? setup : run('pair')).match(/http:\/\/127\.0\.0\.1:7681\/app\/#pair=[0-9a-f]{64}/)?.[0];
   if (!link) throw new Error('no local link');
   stage = 'Chrome';
   const executablePath = ['/usr/bin/google-chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'].find(existsSync);

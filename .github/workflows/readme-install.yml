@@ -2,6 +2,7 @@ name: README install
 on:
   push:
     branches: [test/readme-first-reply]
+    paths: [README.md, install.sh, install.ps1, web/hosted-install.ps1]
 permissions:
   contents: read
 
