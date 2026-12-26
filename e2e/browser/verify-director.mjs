@@ -131,8 +131,9 @@ const provider = createServer(async (req, res) => {
   calls.push(payload);
 
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+  const id = `chatcmpl-director-${calls.length}`;
   const frame = (delta, finish_reason) => ({
-    id: 'chatcmpl-director',
+    id,
     object: 'chat.completion.chunk',
     created: 1,
     model: 'director',
@@ -145,7 +146,10 @@ const provider = createServer(async (req, res) => {
     const reasoning_content = thinking ?? thought('Check how many retries are allowed', 21);
     res.write(`data: ${JSON.stringify(frame({ role: 'assistant', reasoning_content }, null))}\n\n`);
   }
-  if (reconsidering) await replace.promise;
+  if (reconsidering) {
+    res.write(`data: ${JSON.stringify(frame({ reasoning_content: 'Write the new draft.' }, null))}\n\n`);
+    await replace.promise;
+  }
   res.write(`data: ${JSON.stringify(frame({ role: 'assistant', ...(tools ? { tool_calls: tools } : { content }) }, null))}\n\n`);
   res.write(`data: ${JSON.stringify(frame({}, tools ? 'tool_calls' : 'stop'))}\n\n`);
   res.end('data: [DONE]\n\n');
@@ -307,7 +311,7 @@ try {
   await page.waitForFunction(() => window.__painted.length >= 3 && window.__painted.slice(-3).every(f => Math.abs(f.distance) <= 1));
   await takePainted(page);
   reconsider.resolve();
-  await page.waitForFunction(() => document.querySelector('[data-testid="thought-text"]')?.textContent.includes('allowed for task 21'));
+  await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="thought-text"]')].some(t => t.textContent.includes('allowed for task 21')));
   const seen = await page.evaluate(() => window.__painted.length);
   await page.waitForFunction(n => window.__painted.length >= n + 3, {}, seen);
   const gaps = (await takePainted(page)).filter(f => f.shown).map(f => f.distance);
