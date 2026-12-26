@@ -321,6 +321,34 @@ try {
       return !!chosen && `${state?.model?.provider}/${state?.model?.id}` === chosen.id && (state?.configuredThinkingLevel ?? state?.thinkingLevel) === "high";
     }, { every: 100 }).catch(() => false);
     check("the live agent confirms the selected model and High", confirmed);
+    // Auto adds a line for the actual effort once omp answers. A second
+    // tap on the same rail should still meet it, not the space below it.
+    const level = (name) => `${activePicker} [data-testid=model-thinking-option][data-value="${name}"]`;
+    const highPosition = () => page.$eval(level("high"), (button) => new Promise((resolve) => {
+      const watch = new IntersectionObserver(([frame]) => {
+        watch.disconnect();
+        const { x, y, width, height } = frame.boundingClientRect;
+        resolve({ x: x + width / 2, y: y + height / 2, bottom: y + height });
+      });
+      watch.observe(button);
+    }));
+    await page.waitForSelector(`${level("high")}[aria-checked=true]:enabled`);
+    await atRest(page);
+    const start = await highPosition();
+    await page.tap(level("auto"));
+    await page.waitForSelector(`${activePicker} [data-testid=model-auto-effort]`, { visible: true });
+    await page.waitForSelector(`${level("auto")}[aria-checked=true]:enabled`);
+    await atRest(page);
+    const automatic = await highPosition();
+    const sameTarget = await page.evaluate(({ x, bottom }) =>
+      document.elementFromPoint(x, bottom - 8)?.closest('[role=radio]')?.getAttribute('data-value') === 'high', start);
+    console.log(`High before and after Auto: ${start.y} and ${automatic.y} px, still hits High: ${sameTarget}`);
+    check("showing the effort used by Auto leaves the rail in place", sameTarget && Math.abs(start.y - automatic.y) <= 1);
+    // Restore High for the reopen check, even if the button moved.
+    await page.touchscreen.tap(automatic.x, automatic.bottom - 8);
+    await page.waitForSelector(`${level("high")}[aria-checked=true]:enabled`);
+    await atRest(page);
+    check("the rail stays put on returning to High", Math.abs((await highPosition()).y - automatic.y) <= 1);
     // Reopening from the composer chip lands directly on the unified picker with the chosen level.
     await page.keyboard.press("Escape");
     await page.waitForSelector("[data-testid='model-picker']", { hidden: true, timeout: 5000 });
