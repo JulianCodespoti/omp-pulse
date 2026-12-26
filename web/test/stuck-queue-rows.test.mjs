@@ -248,6 +248,46 @@ test('delivered messages without a transcript row collapse to one expandable lin
   assert.equal(f.rows().length, 1);
 });
 
+for (const [state, reason] of [['completed', 'agent_interrupted'], ['forwarded', 'agent_accepted_outcome_untracked']])
+  test(`an interruption before the first row held still has its words: ${reason}`, async t => {
+    const dom = createDomFixture(code); t.after(() => dom.close());
+    const receipt = { code: reason, createdAt: NOW, updatedAt: NOW + 400 };
+    const sent = entry('mine', state, { text: '/review 1', receipt });
+    const after = row('new', 'A later prompt', NOW + 30_000);
+    const show = (messages, extra = {}) => dom.window.fixture.projectPendingIntents(messages, [sent], path, 'scope', {}, {
+      hasEarlier: true, isIdle: true, clockShift: 300_000, ...extra,
+    }).pending;
+    const earlier = show([after]);
+    assert.equal(earlier.length, 1, 'a new page cannot tell whether the previous agent got to it');
+    const f = await mountBar(t, earlier), summary = f.w.document.querySelector('[data-testid="queued-earlier-summary"] button');
+    assert.match(summary.textContent, /1 interrupted send to check/);
+    assert.equal(f.rows().length, 0, 'do not present an older, possibly delivered command as unsent');
+    await f.click(summary);
+    assert.match(f.text(), /\/review 1/);
+    assert.match(f.text(), /Check earlier messages before sending this again/);
+    assert.doesNotMatch(f.text(), /stopped before it got to this|Try again|Send now/);
+    assert.ok(f.rows()[0].querySelector('button[aria-label="Edit"]'));
+    assert.ok(f.rows()[0].querySelector('button[aria-label="Discard message"]'));
+    await f.click(summary);
+    assert.equal(f.rows().length, 0);
+    const expanded = row('old', 'Written out by the agent', NOW + 100);
+    assert.equal(show([expanded, after]).length, 0, 'reading back proves it ran');
+    assert.equal(show([after], { left: [expanded] }).length, 0, 'a tree move hid its row');
+    assert.equal(show([after], { movedOn: true }).length, 0, 'the copy owns this send');
+    assert.equal(show([after], { isStale: true }).length, 1, 'an old page that still goes past the interruption');
+    assert.equal(Reflect.has(sent, 'beforeWindow'), false, 'the view did not edit the outbox');
+  });
+
+test('a new prompt after an interruption is not proof of a send from the previous process', t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const receipt = { code: 'agent_interrupted', createdAt: NOW, updatedAt: NOW + 100 };
+  for (const text of ['Continue', '/review 1']) {
+    const sent = entry('mine', 'completed', { text, receipt });
+    const after = row('other', text.startsWith('/') ? 'Unrelated' : text, NOW + 1_500);
+    assert.equal(pendingIds(dom.window, [after], [sent], 0), 'mine', text);
+  }
+});
+
 test('a message the agent never got to can be edited or discarded', async t => {
   const lost = entry('c1', 'completed', { receipt: { code: 'agent_interrupted', createdAt: NOW, updatedAt: NOW } });
   const f = await mountBar(t, [lost]);
