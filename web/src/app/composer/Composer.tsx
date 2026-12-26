@@ -1579,7 +1579,22 @@ export function Composer({
   };
   const formRef = useRef<HTMLFormElement | null>(null);
   const compactHeight = useRef(0);
+  const followDraftEnd = useRef(false);
+  const toggleExpanded = () => {
+    if (!expanded) compactHeight.current = formRef.current?.offsetHeight ?? 0;
+    // Collapsing leaves the top line where it was and can hide the caret.
+    // Follow the end only if it was in view, never while reading above it.
+    const node = getEditor();
+    followDraftEnd.current = !!node && node.selectionStart === node.value.length &&
+      node.scrollHeight - node.clientHeight - node.scrollTop < parseFloat(getComputedStyle(node).lineHeight);
+    setExpanded(!expanded);
+  };
   useLayoutEffect(() => {
+    if (followDraftEnd.current) {
+      followDraftEnd.current = false;
+      const node = getEditor();
+      if (node) node.scrollTop = node.scrollHeight;
+    }
     const card = formRef.current;
     if (!expanded || !card || !compactHeight.current || prefersReducedMotion()) return;
     // Animating the editor's height ran ResizeObserver and moved the entire
@@ -1591,7 +1606,7 @@ export function Composer({
       { clipPath: "inset(0 0 0 round 28px)" },
     ], { duration: 180, easing: "cubic-bezier(0.2, 0, 0, 1)" });
     return () => animation.cancel();
-  }, [expanded]);
+  }, [expanded, getEditor]);
 
   // Steer / Queue can vanish with the reply's footer, then a suggestion
   // can wrap. Waiting for ResizeObserver left the old padding in the first
@@ -1848,7 +1863,10 @@ export function Composer({
               </button>
             </div>
           ) : null}
-          <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-end p-1">
+          {/* Let Expand use the toolbar, or the space above its buttons in
+              a single row. Taking 40px from the editor after a paste wrapped
+              the last lines out of sight after Chromium had placed the caret. */}
+          <div className="relative grid grid-cols-[auto_auto_minmax(0,1fr)_auto] items-end p-1">
             {!dictating ? (
               <ComposerPlusMenu
                 images={{ disabled: !!agent, onAdd: () => fileRef.current?.click(), onTake: () => cameraRef.current?.click(), onAddFile: () => documentRef.current?.click() }}
@@ -1876,9 +1894,8 @@ export function Composer({
               </ComposerPlusMenu>
             ) : null}
             <div className={cn(
-              "relative min-w-0",
-              stacked && "col-span-full row-start-1 pl-2 pt-1",
-              (overflowing || expanded) && "pr-10",
+              "min-w-0",
+              stacked ? "col-span-full row-start-1 pl-2 pt-1" : "col-start-3",
             )}>
               <HighlightedPromptInput
                 keywords={promptKeywords}
@@ -1957,24 +1974,24 @@ export function Composer({
                 rows={1}
                 value={editorText}
               />
-              {overflowing || expanded ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!expanded) compactHeight.current = formRef.current?.offsetHeight ?? 0;
-                    setExpanded(!expanded);
-                  }}
-                  // Keep the field focused (and the keyboard up) through the tap.
-                  onPointerDown={(event) => event.preventDefault()}
-                  aria-expanded={expanded}
-                  aria-label={expanded ? "Collapse composer" : "Expand composer"}
-                  data-testid="composer-expand"
-                  className="press-bounce absolute right-2.5 top-2 flex size-8 items-center justify-center rounded-full text-muted-foreground outline-none after:absolute after:-inset-1.5 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  {expanded ? <Minimize2Icon aria-hidden className="size-4" /> : <Maximize2Icon aria-hidden className="size-4" />}
-                </button>
-              ) : null}
             </div>
+            {overflowing || expanded ? (
+              <button
+                type="button"
+                onClick={toggleExpanded}
+                // Keep the field focused (and the keyboard up) through the tap.
+                onPointerDown={(event) => event.preventDefault()}
+                aria-expanded={expanded}
+                aria-label={expanded ? "Collapse composer" : "Expand composer"}
+                data-testid="composer-expand"
+                className={cn(
+                  "press-bounce flex size-10 items-center justify-center rounded-full text-muted-foreground outline-none after:absolute after:-inset-[2px] focus-visible:ring-2 focus-visible:ring-ring",
+                  stacked ? "relative col-start-2 ml-1" : "absolute left-1 top-2",
+                )}
+              >
+                {expanded ? <Minimize2Icon aria-hidden className="size-4" /> : <Maximize2Icon aria-hidden className="size-4" />}
+              </button>
+            ) : null}
             {modelStore && sessionPath ? (
               <ComposerModelButton
                 store={modelStore}
@@ -1987,11 +2004,11 @@ export function Composer({
               />
             ) : null}
             {dictating ? (
-              <div className="col-span-full min-w-0">
+              <div className="col-start-3 col-end-5 min-w-0">
                 <DictationBar dictation={dictation} />
               </div>
             ) : (
-              <div className="col-start-3 flex items-center gap-1">
+              <div className="col-start-4 flex items-center gap-1">
                 <VoiceButton dictation={dictation} disabled={sendPending || call.status !== "idle"} />
                 {/* Keyed apart: as one element, a press begun on Send could be released on Stop. */}
                 {stopInSlot && !justSent && !sendPending ? <Button

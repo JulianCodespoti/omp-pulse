@@ -46,7 +46,7 @@ export function ComposerModelButton({ store, sessionPath, onOpen }: {
   const model = held?.model ?? (typeof listed === "string" ? listed : undefined);
   // The other buttons are 40px tall. Without the model's place in the
   // grid, its 44px button lifts the caret when the first state arrives.
-  if (!model) return <span aria-hidden className="col-start-2 min-h-11" />;
+  if (!model) return <span aria-hidden className="col-start-3 min-h-11" />;
   const level = held?.thinkingLevel && held.thinkingLevel !== "inherit" ? held.thinkingLevel : held?.effectiveThinkingLevel ?? "";
   const effort = level && level !== "inherit" ? thinkingButtonLabel(level) : "";
   return (
@@ -61,7 +61,7 @@ export function ComposerModelButton({ store, sessionPath, onOpen }: {
         haptic("selection");
         onOpen();
       }}
-      className="col-start-2 flex min-h-11 min-w-11 max-w-full items-center gap-1.5 justify-self-end rounded-full px-2 text-ui outline-none active:opacity-70 focus-visible:ring-2 focus-visible:ring-ring"
+      className="col-start-3 flex min-h-11 min-w-11 max-w-full items-center gap-1.5 justify-self-end rounded-full px-2 text-ui outline-none active:opacity-70 focus-visible:ring-2 focus-visible:ring-ring"
     >
       <span className="min-w-0 truncate">{shortModel(model)}</span>
       {effort ? <span data-testid="composer-model-effort" className="shrink-0 text-muted-foreground">{effort}</span> : null}
