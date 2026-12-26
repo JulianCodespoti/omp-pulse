@@ -635,9 +635,9 @@ const GOAL = directorRule(2, "r1", "active", "you", 60 * 24 * 2, "prompting", "A
 const GO_AHEAD = directorRule(7, "r2", "suggested", "director", 1, "prompting", "When an agent only needs a go-ahead, give the go-ahead and nothing else.",
   { when: "The agent has proposed the obvious next step. Not when it asked a question.", why: "The first draft added a test run and a report you did not ask for.", quote: "It knows how to test, just tell it to go" });
 const directorMemory = {
-  ok: true, limit: 9000, used: 620,
+  ok: true, limit: 6000, maxRules: 30, sharedChars: 43, used: 264,
   rules: [GOAL, GO_AHEAD,
-    directorRule(3, "r3", "active", "director", 60 * 24, "you", "Lead with whether I need to do anything.", { quote: "I only want to know if it needs me" }),
+    directorRule(3, "r3", "active", "you", 60 * 24, "you", "Lead with whether I need to do anything.", { scope: "all", quote: "I only want to know if it needs me" }),
     directorRule(4, "r4", "active", "you", 60 * 5, "fact", "Deploys to test need no approval. Deploys to production do."),
     directorRule(6, "r5", "removed", "you", 60 * 3, "you", "Always give two options.")],
   changes: [OLD_GOAL, GOAL,
@@ -649,7 +649,7 @@ const directorMemory = {
 const directorDrafts = {
   ok: true, score: { asked: 1, first: 1 },
   drafts: [
-    { id: "d2", at: CLOCK - 2 * MIN, session: "/fixture/a.jsonl", title: "Fix double retries", text: "Go ahead and fix it, then ship it to test. I want no customer to ever be charged twice again.", rules: ["r1"], outcome: { fate: "waiting" } },
+    { id: "d2", at: CLOCK - 2 * MIN, session: "/fixture/a.jsonl", title: "Fix double retries", text: "Go ahead and fix it, then ship it to test. I want no customer to ever be charged twice again.", rules: ["r1"], outcome: { fate: "waiting" }, open: true },
     { id: "d1", at: CLOCK - 6 * MIN, session: "/fixture/a.jsonl", title: "Fix double retries", text: "Please proceed with the implementation. Before doing so, run the full test suite, summarise the results in a table and wait for my confirmation.", rules: [], outcome: { fate: "redrafted" } },
     { id: "d0", at: CLOCK - 300 * MIN, session: "/fixture/b.jsonl", title: "Refactor sidebar navigation", text: "This looks good, merge it", rules: [], outcome: { fate: "sent", reply: "Merged into main. All checks passed.", next: "" } },
   ],
@@ -675,8 +675,17 @@ const directorJobs = {
     directorJob("j4", "Tell me when the build is done", "Every 10 min", { state: "paused", why: "Finished" }),
   ],
 };
+const learned = [
+  { title: "Release / Verify the client before switching", project: "/work/checkout", author: "agent", state: "active" },
+  { title: "Checks / Reproduce duplicate retries", project: "/work/billing", author: "you", locked: true, state: "active" },
+  { title: "Build / Choose an installed JDK", project: null, author: "director", skill: true, state: "active" },
+  { title: "Tests / Old runner flags", project: "/work/checkout", author: "agent", state: "stale" },
+].map((page,i) => ({ ...page, id:i+1, revision:i+1, action:"save", at:CLOCK-(i+1)*21*MIN }));
+const catalogue = { ok: true, pages: learned, activity: learned, helpful: 1, harmful: 1, changes: 4,
+  usage:{ searches: 14, reads: 8, historySearches: 2, returnedBytes: 4068 }, setting: { mode: "use", revision: 1 } };
 const directorKnows = (memory = directorMemory, drafts = directorDrafts, jobs = directorJobs) => [
   { method: "GET", path: "/api/director/jobs", body: jobs },
+  { method: "GET", path: "/api/director/library", body: catalogue },
   { method: "GET", path: "/api/director/memory", body: memory },
   { method: "GET", path: "/api/director/drafts", body: drafts },
 ];
@@ -684,7 +693,7 @@ const directorKnows = (memory = directorMemory, drafts = directorDrafts, jobs = 
 const directorPage = (tab, more = async () => {}) => async ui => {
   await ui.el("[data-testid='director-header']");
   await ui.click("[data-testid='director-header-pill']");
-  const row = tab === "jobs" ? "jobs" : "rules";
+  const row = tab === "jobs" || tab === "library" ? tab : "rules";
   await ui.click(`[data-testid='director-${row}-row']`);
   await ui.el(`[data-testid='director-${row}']`);
   if (tab !== row) {
@@ -1906,7 +1915,7 @@ export const RECIPES = [
     id: "director-answered", group: "Director", title: "The draft sent and the suggestion remembered",
     setup: env => directorRoom(env, directorKnows(
       { ...directorMemory, rules: directorMemory.rules.map((rule) => rule === GO_AHEAD ? { ...rule, state: "active" } : rule) },
-      { ...directorDrafts, drafts: directorDrafts.drafts.map((draft) => draft.id === "d2" ? { ...draft, outcome: { fate: "sent" } } : draft) },
+      { ...directorDrafts, drafts: directorDrafts.drafts.map((draft) => draft.id === "d2" ? { ...draft, outcome: { fate: "sent" }, open: false } : draft) },
     )),
     run: async ui => {
       await ui.el("[data-testid='director-draft'][data-fate='sent']");
@@ -1919,12 +1928,48 @@ export const RECIPES = [
     run: async ui => { await ui.el("[data-testid='director-draft'][data-fate='waiting']"); }
   },
   {
+    id: "director-library", group: "Director", title: "Project knowledge, lookup mode and optional idle review",
+    setup: env => directorRoom(env), run: directorPage("library", ui => ui.el("[data-testid='library-settings']")),
+  },
+  {
+    id: "director-library-performance", group: "Director", title: "Lookup costs and direct feedback rather than inferred accuracy",
+    setup: env => directorRoom(env), run: directorPage("library", async ui => {
+      await ui.click("[data-testid='library-tab-Performance']");
+      await ui.el("[data-testid='library-performance']");
+    }),
+  },
+  {
+    id: "director-library-add", group: "Director", title: "A computer-wide lesson",
+    setup: env => directorRoom(env), run: directorPage("library", async ui => {
+      await ui.click("[data-testid='library-add']");
+      await ui.el("[data-testid='library-editor']");
+    }),
+  },
+  {
     id: "director-rules", group: "Director", title: "What Director knows: a suggestion to answer and the rules in force",
     setup: env => directorRoom(env), run: directorPage("rules", ui => ui.el("[data-testid='rule-row']")),
   },
   {
+    id: "director-rules-review", group: "Director", title: "A paused fact, a possible conflict and a completed rule review",
+    setup: env => directorRoom(env, directorKnows({ ...directorMemory,
+      rules: [GOAL, directorRule(4, "r4", "active", "you", 60 * 24 * 92, "fact", "The test server runs on the laptop.", { scope: "all", needsCheck: true })],
+    }, directorDrafts, { ok: true, jobs: [directorJob("j5", "Weekly rule review", "Mon 09:00", { watch: { kind: "review" }, tokens: 4192, runs: 1,
+      lastReview: { at: CLOCK - 3 * MIN, messages: 37, partial: true, suggestions: 0, repeats: 1, wrong: 0, checks: [{ id: "r1", seq: 2, quote: "I want the steps included in my briefs now" }] } })] })),
+    run: directorPage("rules", ui => ui.el("[data-testid='rule-score']")),
+  },
+  {
+    id: "director-rule-files", group: "Director", title: "A rule triggered by an edit rather than every prompt",
+    setup: env => directorRoom(env),
+    run: directorPage("rules", async ui => {
+      await ui.click("[data-testid='rule-add']");
+      await ui.type("[data-testid='rule-text']", "Keep migrations reversible.");
+      await ui.click("[data-testid='rule-scope'] [data-value='files']");
+      await ui.type("[data-testid='rule-trigger']", "migrations/*.sql");
+    }),
+  },
+  {
     id: "director-rules-none", group: "Director", title: "What Director knows before it has learned anything",
-    setup: env => directorRoom(env, directorKnows({ ok: true, rules: [], changes: [], limit: 9000, used: 0 }, { ok: true, drafts: [], score: { asked: 0, first: 0 } })),
+    setup: env => directorRoom(env, directorKnows({ ok: true, rules: [], changes: [], limit: 6000, used: 0 }, { ok: true, drafts: [], score: { asked: 0, first: 0 } })),
     run: directorPage("rules", ui => ui.el("[data-testid='director-rules-empty']")),
   },
   {
@@ -2215,6 +2260,11 @@ export const RECIPES = [
       await ui.scroll("[data-testid='extension-dialog'] [data-slot='scroll-area-viewport']", "bottom");
       await ui.el("[data-testid='extension-dialog-submit']");
     }
+  },
+  {
+    id: "live-ask-deck", group: "Live turn", title: "Agent question: quick verdicts", note: "a deck: every card its picture, its question and two answers; none is required",
+    setup: (env) => ({ hash: env.chatHash("tsconfig") }),
+    run: async (ui) => { await askOnPhone(ui, ASKS.findings); await ui.click("[data-ask-question='q0'] [role='radio']:last-child"); await ui.el("[data-testid='ask-svg'] img"); }
   },
   {
     id: "live-ask-checkbox", group: "Live turn", title: "Agent question: checkbox field", note: "a ticked choice, Done selecting as its own button (Nerd Font glyph stripped), and Stop turn because cancelling any field ends the turn",

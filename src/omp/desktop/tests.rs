@@ -1187,3 +1187,16 @@ async fn audience_changes_send_watch_frames_and_marks_keep_activity_fresh() {
 
     unlink(pid, session);
 }
+
+#[test]
+fn first_turn_keeps_the_same_desktop_owner_after_the_file_appears() {
+    let root = crate::paths::testenv::scratch("desktop-first-knowledge");
+    let alias = root.join("folder");
+    std::fs::create_dir_all(&alias).unwrap();
+    let name = alias.join("..").join("new.jsonl");
+    let hello = binding_path(name.to_string_lossy().into_owned());
+    std::fs::write(&name, b"{}\n").unwrap();
+    let saved = crate::paths::canonicalize_plain(&name).unwrap();
+    assert_eq!(hello, saved.to_string_lossy());
+    std::fs::remove_dir_all(root).unwrap();
+}

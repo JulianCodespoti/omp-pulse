@@ -1,7 +1,6 @@
 // omp-pulse managed extension
 import { randomBytes } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { type LinkEndpoint, readEndpoint, registerLibrary } from "./pulse-library.ts";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -76,8 +75,6 @@ const EXTENSION_ID = "__OMP_PULSE_EXTENSION_ID__";
 
 /** The link protocol this file speaks; the daemon refuses any other. */
 const LINK_PROTOCOL = 3;
-/** Published by the daemon in its state directory for as long as it runs. */
-const LINK_ENDPOINT_FILE = "link.json";
 /**
  * Waits between dials. The first is immediate: a daemon restart or a session
  * switch should cost the phone nothing. The rest back off, so a machine with
@@ -115,11 +112,6 @@ type LinkSocketConstructor = new (
   url: string,
   options: { headers: Record<string, string> },
 ) => LinkSocket;
-
-interface LinkEndpoint {
-  port: number;
-  token: string;
-}
 
 const defaultLoadBtw: NonNullable<DesktopLoaders["loadBtw"]> = () =>
   import("@oh-my-pi/pi-coding-agent/modes/rpc/rpc-btw");
@@ -191,24 +183,6 @@ function dropLink(state: BridgeState, socket: LinkSocket, reason: string): void 
   if (state.socket !== socket) return;
   detachLink(state, reason);
   scheduleDial(state);
-}
-
-/** Where the daemon listens, or undefined while none is running. */
-async function readEndpoint(): Promise<LinkEndpoint | undefined> {
-  const stateDir = envStateDir();
-  if (!stateDir) return undefined;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(await readFile(join(stateDir, LINK_ENDPOINT_FILE), "utf8"));
-  } catch {
-    // No daemon, or one caught mid-publish: the next dial reads it again.
-    return undefined;
-  }
-  if (!isRecord(parsed) || parsed.version !== 1) return undefined;
-  const { port, token } = parsed;
-  if (typeof port !== "number" || !Number.isInteger(port) || port <= 0 || port > 65_535) return undefined;
-  if (typeof token !== "string" || token.length === 0) return undefined;
-  return { port, token };
 }
 
 /**
@@ -445,7 +419,7 @@ async function openLink(state: BridgeState): Promise<void> {
   state.dialling = true;
   let endpoint: LinkEndpoint | undefined;
   try {
-    endpoint = await readEndpoint();
+    endpoint = await readEndpoint(envStateDir());
   } finally {
     state.dialling = false;
   }
@@ -578,6 +552,7 @@ export default function ompPulseControl(
   loadSpeed = loadModelSpeedApi,
   loaders: DesktopLoaders = {},
 ): void {
+  if (process.env.OMP_PULSE_CHILD !== "1") registerLibrary(pi, envStateDir());
   const state: BridgeState = {
     api: pi,
     stateDir: envStateDir,

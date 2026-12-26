@@ -6,6 +6,8 @@ a phone. Everything else is here, by reader.
 ## For users
 
 - [Getting started](user/getting-started.md): install Pulse, pair your phone and start your first conversation.
+- [Agent knowledge and idle review](user/knowledge.md): on-demand learning, evidence and corrections.
+- [Rules for Director and omp](user/rules.md): decide what to remember, where it applies and when to review it.
 - [Configuration and operation](user/configuration.md): commands, `config.toml`, environment variables, files, platform support, troubleshooting.
 - [Networking](user/networking.md): reaching the daemon from a phone (Tailscale, Cloudflare Tunnel, LAN) and why HTTPS matters.
 - [Windows](user/windows.md): setup on Windows and what is degraded there.
@@ -17,6 +19,7 @@ a phone. Everything else is here, by reader.
 
 - [CONTRIBUTING.md](../CONTRIBUTING.md): setup, the gate, where things live and where new things go.
 - [AGENTS.md](../AGENTS.md): the rules for coding agents (and humans).
+- [Paired memory trials](contributing/memory-trials.md): compare whole tasks with and without memory.
 - [Testing](contributing/testing.md): every kind of test, how it runs, and what the gate runs.
 - [Android](contributing/android.md): building the APK on a laptop or a phone, side-by-side installs, runtime pins, bumping omp, adding an ABI.
 - [Deploying](contributing/deploying.md): putting a change live on your own daemon, and checks against a deployed daemon.

@@ -804,6 +804,11 @@ impl ChildManager {
             apply_lean_js_env(cmd.as_std_mut(), |key| std::env::var_os(key).is_some());
         }
         let state_dir = &self.config.paths.state_dir;
+        // Temporary probes and unattended jobs never get the worker notebook.
+        cmd.env_remove("OMP_PULSE_LIBRARY_DIR");
+        if ephemeral.is_none() && !crate::sessions::jsonl::is_job_run(Path::new(&session)) {
+            cmd.env("OMP_PULSE_LIBRARY_DIR", state_dir);
+        }
         cmd.args(child_args(
             cwd,
             &session_dir,
@@ -813,9 +818,22 @@ impl ChildManager {
         if is_director {
             // Isolate Director from user workspace LSPs/context files/extensions
             // and attach only the bundled Director orchestration extension.
-            cmd.args(["--no-lsp", "--no-context-files", "--no-extensions"]);
+            // The Director extension supplies the current approved rules each
+            // turn. A second, startup-only copy can outlive a removal, and a
+            // review must not get rules outside its bounded evidence packet.
+            cmd.args([
+                "--no-lsp",
+                "--no-context-files",
+                "--no-rules",
+                "--no-extensions",
+            ]);
             if let Some(director_ext) = extension::materialize_director(state_dir) {
                 cmd.arg("-e").arg(director_ext);
+            }
+            // omp adds report_issue outside setActiveTools. A private review
+            // or unattended job must not be able to file external reports.
+            if crate::sessions::jsonl::is_job_run(Path::new(&session)) {
+                cmd.env("PI_AUTO_QA", "0");
             }
             let base_url = self.director_base_url();
             cmd.env("OMP_PULSE_DIRECTOR_URL", base_url);

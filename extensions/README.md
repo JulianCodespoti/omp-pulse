@@ -119,3 +119,15 @@ End-to-end coverage with a real omp is in `e2e/omp/verify-bridge.mjs`,
 `e2e/omp/verify-desktop-control.py`, `e2e/omp/verify-desktop-dialogs.py`,
 `e2e/omp/verify-private-surfaces.py`, `e2e/omp/verify-tern-handoff.mjs` and `e2e/browser/verify-plan-tree.mjs` (see
 [e2e/README.md](../e2e/README.md)).
+
+## On-demand knowledge
+
+`pulse-library.ts` is shared by the desktop and child extensions. When enabled
+under **Director → Memory**, `pulse_lookup` searches or opens a lesson or a
+message in the current project, and `pulse_learn` saves, revises or withdraws a
+page. Capture mode advertises only the writer. Off advertises neither. A change
+in tool availability needs a fresh omp process. No pages are appended to the
+system prompt. The desktop endpoint authenticates requests using its existing
+loopback link, binds them to a live session owner, and rejects browser origins.
+The isolated idle-review job has no tools. See [Memory](../docs/user/knowledge.md)
+for boundaries, expiry, corrections and the optional review.

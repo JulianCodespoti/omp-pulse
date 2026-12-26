@@ -13,6 +13,7 @@ pub mod director_memory;
 pub mod director_talk;
 pub mod git_changes;
 pub mod http;
+pub(crate) mod library;
 pub mod push;
 pub mod saved_images;
 pub mod ws;

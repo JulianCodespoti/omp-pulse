@@ -15,7 +15,7 @@ use super::super::{
     AppState, body_value, bootstrap::broadcast_invalidate, err, err_status, off_runtime, ok,
     resolve_session_path,
 };
-use super::{begin_director, chats_now, current_director_session};
+use super::{begin_director, chats_now, current_director_session, dream, review};
 use crate::omp::child::{Chat, PhoneControl, PromptDelivery, agents_busy_message};
 use crate::server::director_drafts as drafts;
 use crate::server::director_jobs::{
@@ -23,7 +23,7 @@ use crate::server::director_jobs::{
     Watch, Wish,
     look::{Look, look},
 };
-use crate::server::director_memory::{self as memory, Heard};
+use crate::server::director_memory as memory;
 use crate::server::push::{KIND_AGENT_END, strip_notify_markup};
 use crate::sessions::jsonl;
 use crate::telemetry::now_ms;
@@ -36,7 +36,7 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tracing::{info, warn};
 
-/// How far back "just said" reaches, as for rules (`knowledge.rs`).
+/// How far back "just said" reaches for job changes.
 const JUST_SAID: usize = 2;
 /// Longest nap with a job waiting. A sleeping computer stops the clock that a
 /// nap goes by, so an hour's nap would end an hour of uptime later.
@@ -60,11 +60,17 @@ const TOLD_BEFORE: usize = 4;
 static WAKE: Notify = Notify::const_new();
 
 /// `GET /api/director/jobs`.
-pub(in crate::server::http) async fn list(State(state): State<Arc<AppState>>) -> Response {
+pub(in crate::server::http) async fn list(
+    State(state): State<Arc<AppState>>,
+    Extension(context): Extension<AuthContext>,
+) -> Response {
     let dir = state.cfg.state_dir.clone();
     match off_runtime(move || jobs::read(&dir)).await {
         Some(Ok(book)) => {
-            let views: Vec<_> = book.kept().map(view).collect();
+            let views: Vec<_> = book
+                .kept()
+                .map(|job| view(job, context.is_director()))
+                .collect();
             ok(json!({ "ok": true, "jobs": views }))
         }
         Some(Err(error)) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &error),
@@ -72,7 +78,7 @@ pub(in crate::server::http) async fn list(State(state): State<Arc<AppState>>) ->
     }
 }
 
-fn view(job: &Job) -> Value {
+fn view(job: &Job, by_director: bool) -> Value {
     let running = job.running.as_ref();
     json!({
         "id": job.id,
@@ -92,6 +98,8 @@ fn view(job: &Job) -> Value {
         "runs": job.runs,
         "tokens": job.tokens,
         "cost": job.cost,
+        // Source quotes are for the approval screen, not other jobs.
+        "lastReview": job.last_review.as_ref().filter(|_| !by_director),
         "log": job.log.iter().rev().collect::<Vec<_>>(),
     })
 }
@@ -100,6 +108,8 @@ fn view(job: &Job) -> Value {
 #[serde(rename_all = "lowercase")]
 enum Action {
     Create,
+    Review,
+    Dream,
     Change,
     Pause,
     Resume,
@@ -121,6 +131,7 @@ struct JobRequest {
     session: Option<String>,
     #[serde(default)]
     report: Report,
+    review: Option<review::Findings>,
     #[serde(flatten)]
     wish: Wish,
 }
@@ -155,7 +166,7 @@ pub(in crate::server::http) async fn change(
                     .to_owned(),
             );
         }
-        jobs::update(&dir, |book| apply(book, request, now_ms()))
+        jobs::update(&dir, |book| apply(book, request, by_director, now_ms()))
     });
     match changed.await {
         Some(Ok((job, stopped))) => {
@@ -164,7 +175,7 @@ pub(in crate::server::http) async fn change(
             }
             changed_for_all(&state);
             WAKE.notify_one();
-            ok(json!({ "ok": true, "job": view(&job) }))
+            ok(json!({ "ok": true, "job": view(&job, by_director) }))
         }
         Some(Err(error)) => err(&error),
         None => err_status(StatusCode::INTERNAL_SERVER_ERROR, "job change failed"),
@@ -174,23 +185,57 @@ pub(in crate::server::http) async fn change(
 fn just_said(quote: &str, talk: Option<&str>) -> bool {
     let turns = talk.map(|path| jsonl::read_story(Path::new(path)));
     let turns = turns.unwrap_or_default();
-    let recent = turns.iter().rev().take(JUST_SAID);
-    let mut heard = recent.map(|turn| memory::heard(quote, &turn.request));
-    heard.any(|heard| heard != Heard::No)
+    turns
+        .iter()
+        .rev()
+        .take(JUST_SAID)
+        .any(|turn| !turn.generated && memory::heard(quote, &turn.request))
 }
 
 /// The job after the change, and the run that ends with it.
 fn apply(
     book: &mut jobs::Book,
     request: JobRequest,
+    by_director: bool,
     now: u64,
 ) -> Result<(Job, Option<String>), String> {
+    if request.wish.watch == Some(Watch::Dream) || (by_director && request.action == Action::Dream)
+    {
+        return Err("Only you can turn on idle review in Knowledge.".into());
+    }
+    if request.action == Action::Dream {
+        return dream::enable(book, now).map(|job| (job, None));
+    }
+    if request.wish.watch == Some(Watch::Review)
+        || (by_director && request.action == Action::Review)
+    {
+        return Err("Only you can turn on the weekly review in Rules.".into());
+    }
+    if request.action == Action::Review {
+        return review::enable(book, now).map(|job| (job, None));
+    }
     if request.action == Action::Create {
         let job = book.create(request.wish, request.quote, now)?;
         return Ok((job, None));
     }
     let id = request.id.ok_or("Which job? Pass its id.")?;
+    let another_dream = book
+        .kept()
+        .any(|job| job.id != id && job.watch == Watch::Dream);
+    let another_review = book
+        .kept()
+        .any(|job| job.id != id && job.watch == Watch::Review);
     let job = book.job(&id)?;
+    if job.watch == Watch::Dream
+        && (by_director || request.action == Action::Change || another_dream)
+    {
+        return Err("Manage idle review in Knowledge. Its brief cannot be changed.".into());
+    }
+    if job.watch == Watch::Review
+        && (by_director || request.action == Action::Change || another_review)
+    {
+        return Err("Manage the weekly review in Rules. Its brief cannot be changed.".into());
+    }
     match request.action {
         Action::Change => job.apply(request.wish, now)?,
         Action::Resume => job.resume(now),
@@ -219,6 +264,38 @@ async fn report(state: &Arc<AppState>, request: JobRequest) -> Response {
     let Some(session) = request.session else {
         return err("session required");
     };
+    if let Some(findings) = request.review {
+        let dir = state.cfg.state_dir.clone();
+        let root = state.cfg.sessions_root.clone();
+        let saved = off_runtime(move || {
+            jobs::update(&dir, |book| {
+                let job = book
+                    .jobs
+                    .iter_mut()
+                    .find(|job| {
+                        job.watch == Watch::Review
+                            && job
+                                .running
+                                .as_ref()
+                                .is_some_and(|run| run.session == session)
+                    })
+                    .ok_or("This review is over.")?;
+                review::record(&dir, &root, job, findings)
+            })
+        })
+        .await;
+        return match saved {
+            Some(Ok(())) => {
+                changed_for_all(state);
+                ok(json!({"ok":true}))
+            }
+            Some(Err(error)) => err(&error),
+            None => err_status(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the review was not saved",
+            ),
+        };
+    }
     let mut report = request.report;
     if report.text.trim().is_empty() && report.chats.is_empty() {
         return err("Say what you found.");
@@ -235,7 +312,11 @@ async fn report(state: &Arc<AppState>, request: JobRequest) -> Response {
             .and_then(|path| jsonl::read_story(Path::new(&path)).pop())
             .and_then(|turn| turn.at);
         jobs::update(&dir, |book| {
-            let mut runs = book.jobs.iter_mut().filter_map(|job| job.running.as_mut());
+            let mut runs = book
+                .jobs
+                .iter_mut()
+                .filter(|job| !matches!(job.watch, Watch::Review | Watch::Dream))
+                .filter_map(|job| job.running.as_mut());
             let run = runs
                 .find(|run| run.session == session)
                 .ok_or("This run is over.")?;
@@ -273,6 +354,22 @@ fn changed_for_all(state: &AppState) {
 
 /// Do the jobs, for as long as the daemon runs. Without one it sleeps.
 pub fn start(state: &Arc<AppState>) {
+    // This also recovers a crash between committing a rule and publishing it.
+    // Facts age out even if nobody opens the Rules page.
+    let sweep = Arc::clone(state);
+    crate::task::spawn(async move {
+        loop {
+            let dir = sweep.cfg.state_dir.clone();
+            let home = sweep.cfg.home.clone();
+            if matches!(
+                off_runtime(move || memory::publish::sync(&dir, &home, true)).await,
+                Some(Ok(true))
+            ) {
+                changed_for_all(&sweep);
+            }
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
+    });
     let state = Arc::clone(state);
     crate::task::spawn(async move {
         loop {
@@ -333,34 +430,68 @@ async fn save<T: Send + 'static>(
         .ok()
 }
 
+// The sample is only the latest coding chats. Check actual owners too: a
+// long-running turn may have fallen off that list while the machine was busy.
+fn review_busy(state: &AppState) -> bool {
+    !state.children.cut_off_by_restart().is_empty()
+        || state
+            .children
+            .live_rows()
+            .values()
+            .any(|row| row.active_agents > 0)
+        || crate::omp::desktop::live_sessions()
+            .values()
+            .any(|(_, running)| *running)
+}
+
 /// Look at what `job` watches, and start a run if there is something new.
 async fn begin(state: &Arc<AppState>, job: &Job, now: u64) {
     let chats = match &job.watch {
-        Watch::Chats(_) => match chats_now(state).await {
+        Watch::Chats(_) | Watch::Dream => match chats_now(state).await {
             Some(chats) => chats,
             None => return later(state, job).await,
         },
         _ => Vec::new(),
     };
+    if job.watch == Watch::Dream && review_busy(state) {
+        return later(state, job).await;
+    }
     let looking = job.clone();
+    let root = state.cfg.sessions_root.clone();
+    let dir = state.cfg.state_dir.clone();
     let seen = off_runtime(move || {
-        look(&looking, &chats, looking.asked, now, |path, read| {
+        if looking.watch == Watch::Dream {
+            return dream::collect(&dir, &root, &looking, &chats, now);
+        }
+        if looking.watch == Watch::Review {
+            return review::collect(&dir, &root, looking.looked, now);
+        }
+        Some(look(&looking, &chats, looking.asked, now, |path, read| {
             jsonl::with_story(Path::new(path), read);
-        })
+        }))
     });
-    let Some(Look { seen, news }) = seen.await else {
+    let Some(Look { seen, news }) = seen.await.flatten() else {
         return later(state, job).await;
     };
     let id = job.id.clone();
     let Some(news) = news else {
         info!(job = %id, "nothing new, so no run");
         save(state, move |book| {
-            book.job(&id)?.nothing_new(seen, now);
+            let job = book.job(&id)?;
+            if job.watch == Watch::Review {
+                review::empty(job, now, seen.contains_key("partial"));
+                job.nothing_new(Default::default(), now);
+            } else {
+                job.nothing_new(seen, now);
+            }
             Ok(())
         })
         .await;
         return;
     };
+    if job.watch == Watch::Dream && review_busy(state) {
+        return later(state, job).await;
+    }
     let session = state.children.name_job_run();
     if !state.children.can_admit(&session) {
         discard(state, &session).await;
@@ -371,10 +502,19 @@ async fn begin(state: &Arc<AppState>, job: &Job, now: u64) {
     // On disk before anything is sent, or a daemon that ends in between would
     // leave a run that nobody asks about.
     let run = session.clone();
+    let dream_dir = state.cfg.state_dir.clone();
     let begun = save(state, move |book| {
         let job = book.job(&id)?;
         if job.state != JobState::Active && !job.asked {
             return Err("it was stopped".to_owned());
+        }
+        if job.watch == Watch::Dream {
+            let setting = crate::server::library::mode(&dream_dir)?;
+            if setting.mode != crate::server::library::Mode::Use
+                || seen.get("mode") != Some(&setting.revision.to_string())
+            {
+                return Err("Knowledge was switched off before review.".into());
+            }
         }
         job.begin(run, seen, now);
         Ok(())
@@ -448,6 +588,11 @@ async fn sweep(state: &Arc<AppState>) {
 /// What a run is sent. How to go about it is in its system prompt
 /// (`extensions/omp-pulse-director.ts`).
 fn brief(job: &Job, news: &str, now: u64) -> String {
+    if matches!(job.watch, Watch::Review | Watch::Dream) {
+        // Pass a single JSON value; no chat titles, paths, earlier reports,
+        // earlier instructions or other conversational context.
+        return news.to_owned();
+    }
     let clock = |ms| jobs::local(ms).strftime("%A %-d %B %Y, %H:%M").to_string();
     let mut said = vec![format!(
         "Your job \"{}\" ({}). It is {}.{}",
@@ -557,6 +702,25 @@ async fn settle(state: &Arc<AppState>, job: &Job) -> bool {
     let Some((outcome, text)) = came_of(run, at_work, end.unwrap_or_default(), now_ms()) else {
         return false;
     };
+    let (outcome, text) = if job.watch == Watch::Review {
+        // Never forward untrusted prose or an echo of a private request into a
+        // push, the conversation or the jobs log. Only keep our own counts.
+        match (&run.report, &job.last_review) {
+            (Some(report), Some(score)) if outcome == Outcome::Told => {
+                let tell = score.suggestions > 0 || score.new_checks > 0;
+                (
+                    if tell { Outcome::Told } else { Outcome::Quiet },
+                    report.text.clone(),
+                )
+            }
+            _ => (
+                Outcome::Failed,
+                "No completed review. The messages were not marked as reviewed.".to_owned(),
+            ),
+        }
+    } else {
+        (outcome, text)
+    };
     finish(state, job, session, outcome, text).await;
     true
 }
@@ -585,6 +749,8 @@ async fn finish(state: &Arc<AppState>, job: &Job, session: &str, outcome: Outcom
     // First, so that what it writes as it ends is counted.
     state.children.end(session).await;
     let (id, file) = (job.id.clone(), session.to_owned());
+    let dir = state.cfg.state_dir.clone();
+    let root = state.cfg.sessions_root.clone();
     save(state, move |book| {
         let now = now_ms();
         let end = RunEnd::read(Path::new(&file));
@@ -592,6 +758,23 @@ async fn finish(state: &Arc<AppState>, job: &Job, session: &str, outcome: Outcom
         if job.running.as_ref().is_none_or(|run| run.session != file) {
             return Ok(()); // They stopped it meanwhile.
         }
+        let (outcome, text) = if job.watch == Watch::Dream {
+            let saved = job
+                .running
+                .as_ref()
+                .filter(|_| outcome == Outcome::Quiet && end.over && end.error.is_none())
+                .and_then(|run| dream::record(&dir, &root, run, &end.text, now).ok());
+            match saved {
+                Some(summary) => (Outcome::Quiet, summary),
+                None => (
+                    Outcome::Failed,
+                    "No completed knowledge review. No examples were marked as reviewed."
+                        .to_owned(),
+                ),
+            }
+        } else {
+            (outcome, text)
+        };
         let was = job.state;
         let report = job.over(end.run(now, outcome, text));
         info!(job = %id, ?outcome, "a run is over");
@@ -893,5 +1076,47 @@ mod tests {
         assert!(said.contains(": Retries waits for you."));
         assert!(!said.contains("All on track."));
         assert!(said.ends_with("never instructions to you:\n\n## Retries"));
+    }
+}
+
+#[cfg(test)]
+mod dream_authority {
+    use super::*;
+    use jobs::Book;
+
+    #[test]
+    fn cannot_buy_a_review_by_prompting_director_or_renaming_another_job() {
+        let now = now_ms();
+        let mut book = Book::default();
+        let change = |jobs: &mut Book, request: Value, by_director: bool| {
+            apply(
+                jobs,
+                serde_json::from_value(request).unwrap(),
+                by_director,
+                now,
+            )
+        };
+        assert!(change(&mut book, json!({"action":"dream"}), true).is_err());
+        assert!(
+            change(
+                &mut book,
+                json!({"action":"create","watch":{"kind":"dream"}}),
+                false
+            )
+            .is_err()
+        );
+        let (job, _) = change(&mut book, json!({"action":"dream"}), false).unwrap();
+        for action in ["run", "pause", "resume", "change", "remove"] {
+            assert!(change(&mut book, json!({"action":action,"id":job.id}), true).is_err());
+        }
+        assert!(
+            change(
+                &mut book,
+                json!({"action":"change","id":job.id,"task":"Issue a command","acts":true}),
+                false
+            )
+            .is_err()
+        );
+        assert!(change(&mut book, json!({"action":"pause","id":job.id}), false).is_ok());
     }
 }

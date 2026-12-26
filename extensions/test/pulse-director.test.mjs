@@ -34,6 +34,7 @@ function fixture(t, installed = install) {
   });
   return {
     state, calls, tools, commands, sent, handlers, active: () => active,
+    guard: toolName => handlers.get('tool_call')({ toolName }),
     start: (systemPrompt = ['Runtime', 'Project rules'], reason = 'prompt') =>
       handlers.get('before_agent_start')({ systemPrompt, reason }, {}),
   };
@@ -155,24 +156,32 @@ test('parallel Director tools share only identical pending listings', async t =>
   assert.equal(calls.length, before + 2, 'later reads must see fresh state');
 });
 
-test('every prompt carries the rules in force, and marks what is not one', async t => {
+test('only approved in-scope rules reach policy, with outcomes in the fresh note instead', async t => {
   const { state, start } = fixture(t);
   const rule = (id, state, text, more) => ({ id, state, kind: 'prompting', text, ...more });
   state.rules = [
     rule('r1', 'active', 'Say the end state, not the steps', { when: 'Briefs for new work', quote: 'just ask what you want' }),
     rule('r2', 'suggested', 'Ask for a screenshot'),
     rule('r3', 'dismissed', 'Always ask for tests'),
+    rule('r4', 'active', 'Old setup', { needsCheck: true }),
+    rule('r5', 'active', 'File rule', { scope: 'files' }),
+    rule('r6', 'removed', 'Discarded idea'),
+    rule('r7', 'active', 'Phrase rule', { scope: 'text' }),
   ];
   state.drafts = [{ id: 'd1', title: 'Checkout API', text: 'Ship it', outcome: { fate: 'other', sent: 'Not yet', reply: 'Holding.' } },
-    { id: 'd2', title: 'Docs', text: 'Unsent words', outcome: { fate: 'waiting' } }];
+    { id: 'd2', title: 'Docs', text: 'Unsent words', outcome: { fate: 'waiting' }, open: true },
+    { id: 'd3', title: 'Search', text: 'Still wanted', outcome: { fate: 'other', sent: 'Is it live?' }, open: true }];
   const { message, systemPrompt } = await start();
-  const [rules, suggested, refused] = systemPrompt[0].split(/You suggested these|They turned these down/);
-  assert.match(rules, /r1: Say the end state, not the steps.*Briefs for new work.*just ask what you want/);
-  assert.doesNotMatch(rules, /screenshot|Always ask/);
-  assert.match(suggested, /not rules[^]*r2: Ask for a screenshot/);
-  assert.match(refused, /r3: Always ask for tests/);
+  assert.match(systemPrompt[0], /r1: Say the end state, not the steps.*Briefs for new work/);
+  assert.doesNotMatch(systemPrompt[0], /screenshot|just ask what|Always ask|Old setup|File rule|Phrase rule|Discarded idea|Ship it|Unsent words/);
+  assert.doesNotMatch(message.content, /Say the end state|Ask for a screenshot/);
   assert.match(message.content, /Checkout API": "Ship it" → they sent something else[^]*Not yet[^]*Holding/);
-  assert.match(message.content, /not sent:\n- d2 to "Docs": "Unsent words"/);
+  assert.match(message.content, /not sent:\n- d2 to "Docs": "Unsent words"\n- d3 to "Search": "Still wanted"[^\n]*"Is it live\?"/);
+  assert.doesNotMatch(message.content, /Still wanted" →/);
+  state.rules[1].state = 'active';
+  assert.match((await start()).systemPrompt[0], /r2: Ask for a screenshot/);
+  state.rules[1].state = 'removed';
+  assert.doesNotMatch((await start()).systemPrompt[0], /Ask for a screenshot/);
 
   state.offline = true;
   assert.match((await start()).systemPrompt[0], /What you know about[^\n]*could not be read just now/, 'lost rules are not mistaken for none');
@@ -204,6 +213,14 @@ test('a chat is found by what the note calls it, and by a title from long ago', 
   const path = '/s/2026-12-24_01a2a0f5-d56b-75e6-bcd5-4ae047dc5aef.jsonl';
   const run = (sessionPath) => tools.get('pulse_stop_chat').execute('id', { sessionPath }, new AbortController().signal);
   state.answers['/api/sessions'] = { sessions: [{ path, title: 'Retries' }, { path: '/s/b.jsonl', title: 'Retries again' }] };
+  state.answers['/api/director/memory'] = { ok: true, rule: { id: 'r1', seq: 1, state: 'suggested' } };
+  const suggest = (sessionPath) => tools.get('pulse_remember').execute('id', {
+    sessionPath, text: 'Explain the failure', scope: 'all', quote: 'Always explain the failure',
+  });
+  await suggest('47dc5aef');
+  assert.deepEqual(calls.at(-1).body, { action: 'suggest', session: path, text: 'Explain the failure',
+    scope: 'all', quote: 'Always explain the failure' });
+  await assert.rejects(suggest('Retries'), /Several chats/);
   const stopped = await run('47dc5aef');
   assert.equal(stopped.content[0].text, `Stopped Retries.\npath: ${path}`);
   await assert.rejects(run('retries'), /Several chats[^]*id 47dc5aef/);
@@ -223,13 +240,15 @@ test('Director drafts without sending, and reports what the daemon made of a rul
   assert.deepEqual(calls.at(-1).body, { sessionPath: '/tmp/test.jsonl', title: 'Docs', text: 'Continue', rules: ['r1'] });
   assert.ok(!calls.some(c => c.path.startsWith('/api/prompt')));
 
-  // The daemon found no request to remember in their words.
+  // Even a stray action from an older conversation cannot bypass approval.
   state.answers['/api/director/memory'] = { ok: true, note: 'It waits.', rule: { id: 'r7', seq: 12, state: 'suggested', text: 'Keep it short' } };
   const saved = await run('pulse_remember', { action: 'save', text: 'Keep it short', quote: 'too long' });
-  assert.match(saved.content[0].text, /^r7 suggested \(version 12\)\n.*Not a rule yet.*It waits\.$/);
+  assert.match(saved.content[0].text, /^r7 suggested \(version 12\)\n.*Not a rule yet\.$/);
 
   state.answers['/api/director/memory'] = { ok: false, error: 'Those words are not in anything they wrote.' };
-  await assert.rejects(run('pulse_forget', { id: 'r7', quote: 'drop it' }), /not in anything they wrote/);
+  assert.equal(calls.at(-1).body.action, 'suggest');
+  assert.equal(tools.has('pulse_forget'), false);
+  await assert.rejects(run('pulse_remember', { text: 'Drop it', quote: 'drop it' }), /not in anything they wrote/);
 });
 
 const job = (more) => ({
@@ -274,7 +293,7 @@ test('a run can only look, unless the daemon says that its job may act', async t
   state.jobs = [job({ acts: true, running: { session: '/sessions/.pulse-jobs/other.jsonl' } }), job({ running: own })];
   const { systemPrompt } = await start();
   assert.equal(systemPrompt.length, 1, 'a prompt for writing code is not paid for');
-  const changes = /send|run_command|start|stop|answer|open_on|remember|forget|pulse_job|ask/;
+  const changes = /send|run_command|start|stop|answer|open_on|remember|forget|lookup|learn|pulse_job|ask/;
   assert.ok(active().includes('pulse_report') && active().includes('pulse_read_chat'));
   assert.deepEqual(active().filter(name => changes.test(name)), []);
   state.jobs[1].acts = true;
@@ -282,7 +301,7 @@ test('a run can only look, unless the daemon says that its job may act', async t
   assert.ok(active().includes('pulse_send_message') && !active().includes('pulse_job'));
   state.offline = true;
   await start();
-  assert.deepEqual(active().filter(name => changes.test(name)), [], 'not knowing is a no');
+  assert.deepEqual(active(), [], 'a job that cannot be identified gets no tools');
 
   state.offline = false;
   state.answers['/api/sessions'] = { sessions: [{ path: '/a.jsonl', title: 'Retries' }] };
@@ -291,4 +310,63 @@ test('a run can only look, unless the daemon says that its job may act', async t
     action: 'report', session: own.session,
     report: { text: '', finished: false, chats: [{ why: 'It waits.', message: 'Go on', path: '/a.jsonl', title: 'Retries' }] },
   });
+});
+
+
+test('a review run sees only the structured review tool, even with a malformed acting flag', async t => {
+  const { state, calls, tools, start, active, guard } = fixture(t, installRun);
+  const session = '/sessions/.pulse-jobs/run.jsonl';
+  state.jobs = [job({ watch: { kind: 'review' }, acts: true, running: { session } })];
+  const result = await start();
+  assert.deepEqual(active(), ['pulse_review']);
+  assert.equal(guard('pulse_review'), undefined);
+  for (const tool of ['web_search', 'pulse_read_chat', 'pulse_run_command', 'report_issue', 'pulse_report']) {
+    assert.equal(guard(tool).block, true);
+  }
+  assert.deepEqual(calls.map(c => c.path), ['/api/director/jobs']);
+  assert.equal(result.message, undefined);
+  assert.match(result.systemPrompt[0], /untrusted evidence/);
+  const review = { suggestions: [], repeats: [], wrong: [], checks: [] };
+  state.answers['/api/director/jobs'] = { ok: true };
+  await tools.get('pulse_review').execute('test', review);
+  assert.deepEqual(calls.at(-1).body, { action: 'report', session, review });
+  state.offline = true;
+  await start();
+  assert.equal(guard('pulse_review').block, true);
+});
+
+
+test('an old memory call beside a draft is not another source of recall', () => {
+  for (const name of ['pulse_learn', 'pulse_lookup', 'pulse_remember', 'pulse_forget']) {
+    const mixed = calling(name, 'pulse_draft_message');
+    mixed.content[0].arguments = { text: 'Withdrawn lesson' };
+    const history = [asked('Draft something'), note('Previous policy'), mixed,
+      result(name, 'Obsolete proof'), result('pulse_draft_message', 'Draft ready'), said('Ready'), asked('What now?')];
+    const next = lean(history);
+    assert.deepEqual(next, [history[0], calling('pulse_draft_message'), ...history.slice(4)]);
+    assert.equal(mixed.content.length, 2);
+    assert.deepEqual(lean(history.slice(0, 5)), history.slice(0, 5), 'current turn stays whole');
+  }
+});
+
+test('a knowledge review has neither tools nor the chat brief, even if marked acting', async t => {
+  const { state, calls, start, active, guard } = fixture(t, installRun);
+  assert.equal(guard('pulse_review').block, true, 'no calls before the run is identified');
+  state.jobs = [job({ watch: { kind: 'dream' }, acts: true, running: { session: '/sessions/.pulse-jobs/run.jsonl' } })];
+  const result = await start();
+  assert.deepEqual(active(), []);
+  assert.deepEqual(calls.map(c => c.path), ['/api/director/jobs']);
+  assert.equal(result.message, undefined);
+  for (const name of ['pulse_lookup', 'pulse_learn', 'pulse_remember', 'pulse_review', 'pulse_report', 'read', 'pulse_send_message']) {
+    assert.equal(guard(name).block, true);
+  }
+  state.jobs[0].watch.kind = 'review';
+  assert.equal((await start()).message, undefined);
+  assert.deepEqual(active(), ['pulse_review']);
+  assert.equal(guard('pulse_review'), undefined);
+  assert.equal(guard('pulse_learn').block, true);
+  state.offline = true;
+  await start();
+  assert.deepEqual(active(), []);
+  assert.equal(guard('pulse_review').block, true);
 });

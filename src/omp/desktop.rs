@@ -838,6 +838,22 @@ fn take_over(
     }
 }
 
+// A new desktop chat says hello *before* omp creates its JSONL. If we keep
+// that spelling until the next reconnect, a symlinked root (macOS /var) or
+// short/case-aliased Windows directory hides the live owner as soon as the
+// first request resolves the file, including a first-turn notebook lookup.
+fn binding_path(raw: String) -> String {
+    let path = std::path::Path::new(&raw);
+    crate::paths::canonicalize_plain(path)
+        .ok()
+        .or_else(|| {
+            let parent = crate::paths::canonicalize_plain(path.parent()?).ok()?;
+            Some(parent.join(path.file_name()?))
+        })
+        .and_then(|p| p.to_str().map(str::to_owned))
+        .unwrap_or(raw)
+}
+
 /// Make the connection that sent `hello` the owner link of the session it
 /// names, superseding an earlier connection from the same omp.
 ///
@@ -886,12 +902,7 @@ pub(crate) fn bind(
         ));
     };
     let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
-    // Canonicalize when the session file already exists so symlinked roots
-    // (macOS /var -> /private/var, symlinked ~/.omp) match HTTP/WS paths.
-    let session = crate::paths::canonicalize_plain(std::path::Path::new(&hello.session_path))
-        .ok()
-        .and_then(|p| p.to_str().map(str::to_owned))
-        .unwrap_or(hello.session_path);
+    let session = binding_path(hello.session_path);
     // An owner from before the field existed says nothing, and is old for it.
     let outdated = install::extension_id(&state.cfg.state_dir)
         .is_some_and(|current| hello.extension.as_ref() != Some(&current));

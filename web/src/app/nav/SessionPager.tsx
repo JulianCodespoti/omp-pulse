@@ -1,4 +1,4 @@
-import { BookmarkIcon, BotIcon, FolderIcon, GitCompareArrowsIcon, HistoryIcon, ListChecksIcon, PencilLineIcon, PuzzleIcon, RepeatIcon, SquareTerminalIcon, XIcon } from "lucide-react";
+import { BookOpenIcon, BookmarkIcon, BotIcon, FolderIcon, GitCompareArrowsIcon, HistoryIcon, ListChecksIcon, PencilLineIcon, PuzzleIcon, RepeatIcon, SquareTerminalIcon, XIcon } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, Suspense } from "react";
 import type { ComponentType, CSSProperties, JSX, KeyboardEvent, ReactNode, RefObject } from "react";
 import type { LucideIcon } from "lucide-react";
@@ -57,6 +57,7 @@ const directorPage = (page: "RulesPage" | "HistoryPage" | "DraftsPage") =>
   lazy(() => import("../director/DirectorPages").then((m) => ({ default: m[page] })));
 const DIRECTOR: readonly Page[] = [
   { value: "jobs", label: "Jobs", Icon: RepeatIcon, Content: lazy(() => import("../director/DirectorJobs").then((m) => ({ default: m.JobsPage }))) },
+  { value: "library", label: "Memory", Icon: BookOpenIcon, Content: lazy(() => import("../director/LibraryPage").then((m) => ({ default: m.LibraryPage }))) },
   { value: "rules", label: "Rules", Icon: BookmarkIcon, Content: directorPage("RulesPage") },
   { value: "history", label: "History", Icon: HistoryIcon, Content: directorPage("HistoryPage") },
   { value: "drafts", label: "Drafts", Icon: PencilLineIcon, Content: directorPage("DraftsPage") },

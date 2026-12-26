@@ -103,7 +103,8 @@ export function Draft({ id, path, text: written, title: called, rules, failed = 
   const text = known?.text ?? written;
   const title = known?.title || called || "chat";
   const fate = known?.outcome?.fate ?? "waiting";
-  const ready = Boolean(path) && fate === "waiting" && state !== "sent" && !failed;
+  const open = known ? known.open === true : true;
+  const ready = Boolean(path) && open && state !== "sent" && !failed;
   const followed = rules
     .map((rule) => memory.data?.rules.find((known) => known.id === rule && known.state === "active"))
     .filter((rule) => rule !== undefined);
@@ -141,7 +142,7 @@ export function Draft({ id, path, text: written, title: called, rules, failed = 
   };
 
   const gone = state === "sent" || fate === "sent" || fate === "reworded";
-  if (!failed && !gone && fate !== "waiting") {
+  if (!failed && !gone && !open && fate !== "waiting") {
     return (
       <section data-testid="director-draft" data-fate={fate} aria-label={`Draft for ${title}. ${FATE[fate].label}`} className="my-1 flex min-w-0 justify-end">
         <button
@@ -173,6 +174,9 @@ export function Draft({ id, path, text: written, title: called, rules, failed = 
       >
         {text}
       </p>
+      {ready && fate === "other" ? (
+        <p data-testid="director-draft-since" className="pl-4 text-[13px] text-tertiary">You’ve written there since</p>
+      ) : null}
       <footer className="flex min-h-8 min-w-0 items-center gap-3 pl-4 text-[13px] text-tertiary">
         {failed ? (
           <p role="status" className="min-w-0 flex-1 text-danger">Couldn’t show</p>

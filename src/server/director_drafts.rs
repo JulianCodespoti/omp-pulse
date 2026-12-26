@@ -76,6 +76,9 @@ pub struct Draft {
     pub asked_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<Outcome>,
+    /// It can still be sent. Worked out by `review`, never in the file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
 }
 
 /// A line of the file: a draft, or later what came of it.
@@ -151,6 +154,7 @@ pub fn add(
         rules,
         asked_at,
         outcome: None,
+        open: false,
     };
     super::director_memory::append(&file(state_dir), &Row::Drafted(draft.clone()))?;
     Ok(draft)
@@ -169,25 +173,33 @@ pub fn review(
     let mut chats: HashMap<String, Vec<StoryTurn>> = HashMap::new();
     let mut settled = Vec::new();
     for at in 0..drafts.len() {
-        if drafts[at].outcome.is_some() {
-            continue;
-        }
         let draft = &drafts[at];
         let until = drafts[at + 1..]
             .iter()
             .find(|later| later.session == draft.session)
             .map(|later| later.at);
+        // A question in that chat took the Send button from a draft that was still
+        // wanted. So one that something else was sent instead of stays open, until a
+        // newer one replaces it or it is too old, and what came of it is not final.
+        let fresh = until.is_none() && now.saturating_sub(draft.at) <= UNUSED_AFTER_MS;
+        if let Some(outcome) = &draft.outcome
+            && !(fresh && outcome.fate == Fate::Other)
+        {
+            continue;
+        }
         let turns = chats
             .entry(draft.session.clone())
             .or_insert_with(|| story(&draft.session));
         let (outcome, done) = came_of(draft, until, turns, now);
-        if done {
+        let open = fresh && matches!(outcome.fate, Fate::Waiting | Fate::Other);
+        if done && !open {
             settled.push(Row::Settled {
                 id: draft.id.clone(),
                 outcome: outcome.clone(),
             });
         }
         drafts[at].outcome = Some(outcome);
+        drafts[at].open = open;
     }
     if !settled.is_empty() {
         let _one_at_a_time = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
@@ -201,7 +213,7 @@ pub fn review(
     (drafts, score)
 }
 
-/// What came of `draft`, and whether that can still change.
+/// What came of `draft`, and whether that is all there will be to say.
 fn came_of(draft: &Draft, until: Option<u64>, turns: &[StoryTurn], now: u64) -> (Outcome, bool) {
     let fate = |fate| Outcome {
         fate,
@@ -210,13 +222,28 @@ fn came_of(draft: &Draft, until: Option<u64>, turns: &[StoryTurn], now: u64) -> 
         reply: String::new(),
         next: String::new(),
     };
-    let after = |at: i64| u64::try_from(at).is_ok_and(|at| at >= draft.at);
-    let sent = turns.iter().position(|turn| turn.at.is_some_and(after));
-    let sent = sent.filter(|&at| {
-        let time = turns[at].at.and_then(|at| u64::try_from(at).ok());
-        until.is_none_or(|until| time.is_some_and(|time| time < until))
+    let drafted = plain(&draft.text);
+    let between = |at: i64| {
+        u64::try_from(at).is_ok_and(|at| at >= draft.at && until.is_none_or(|until| at < until))
+    };
+    let same = |turn: &StoryTurn| {
+        let wrote = plain(&turn.request);
+        if drafted == wrote {
+            Fate::Sent
+        } else if overlap(&drafted, &wrote) >= REWORDED {
+            Fate::Reworded
+        } else {
+            Fate::Other
+        }
+    };
+    // The draft can follow something else that they wrote there first.
+    let since = || (0..turns.len()).filter(|&at| turns[at].at.is_some_and(between));
+    let sent = since().map(|at| (at, same(&turns[at])));
+    let sent = sent.reduce(|first, later| match first.1 {
+        Fate::Other if later.1 != Fate::Other => later,
+        _ => first,
     });
-    let Some(at) = sent else {
+    let Some((at, same)) = sent else {
         return if until.is_some() {
             (fate(Fate::Redrafted), true)
         } else if now.saturating_sub(draft.at) > UNUSED_AFTER_MS {
@@ -226,14 +253,6 @@ fn came_of(draft: &Draft, until: Option<u64>, turns: &[StoryTurn], now: u64) -> 
         };
     };
     let turn = &turns[at];
-    let (drafted, wrote) = (plain(&draft.text), plain(&turn.request));
-    let same = if drafted == wrote {
-        Fate::Sent
-    } else if overlap(&drafted, &wrote) >= REWORDED {
-        Fate::Reworded
-    } else {
-        Fate::Other
-    };
     let next = turns.get(at + 1);
     let outcome = Outcome {
         fate: same,
@@ -408,6 +427,7 @@ mod tests {
                 reply: String::new(),
                 next: String::new(),
             }),
+            open: false,
         };
         let after = |second| {
             score(&[
@@ -432,6 +452,34 @@ mod tests {
         let outcome = drafts[0].outcome.as_ref().unwrap();
         assert_eq!(outcome.reply, "Here are the numbers.");
         assert_eq!(outcome.next, "Great, ship it");
+    }
+
+    #[test]
+    fn another_message_does_not_take_a_draft_away() {
+        let dir = Dir::new("open").with(&[(100, "/a", "Prove it on unseen data")]);
+        let asked = turn(200, "Is this live?", "Yes.");
+        let thanked = turn(300, "Thanks", "");
+        let turns = [asked, thanked, turn(400, "Prove it on unseen data", "")];
+        let look = |now, turns: &[StoryTurn]| {
+            let draft = review(&dir.0, now, |_| turns.to_vec()).0.remove(0);
+            let outcome = draft.outcome.unwrap();
+            (outcome.fate, draft.open, outcome.sent)
+        };
+        let instead = Some("Is this live?".to_owned());
+        let stands = (Fate::Other, true, instead.clone());
+        assert_eq!(look(350, &turns[..2]), stands);
+        // Sent after all, it is not offered again.
+        assert_eq!(look(450, &turns), (Fate::Sent, false, None));
+        // A record from when that was final.
+        let row = r#"{"id":"d1","outcome":{"fate":"other","sent":"Is this live?"}}"#;
+        super::super::director_memory::append(
+            &file(&dir.0),
+            &serde_json::from_str::<Row>(row).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(look(350, &turns[..2]), stands);
+        let late = 101 + UNUSED_AFTER_MS;
+        assert_eq!(look(late, &turns[..2]), (Fate::Other, false, instead));
     }
 
     #[test]
