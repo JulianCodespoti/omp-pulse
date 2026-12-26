@@ -197,7 +197,8 @@ export class HistoryRecovery {
     if (isClosed || !path || !this.chat.isCurrent(generation, path) || this.catchUpInFlight) return;
     // A skipped or failed read cannot tell a shorter file from a late socket
     // bundle overtaken by the HTTP opening. Never rewind on that evidence.
-    if ((newest.endOffset ?? 0) <= this.store.getState().transcript.to) return;
+    const { heard, to } = this.store.getState().transcript;
+    if (heard <= to || (newest.endOffset ?? 0) <= to) return;
     if (!this.pages.staysWithNewest()) return this.store.getState().apply({ type: "behind" });
     this.useGapTail(path, newest);
   }
@@ -279,6 +280,10 @@ export class HistoryRecovery {
       const takeSurfaces = this.extensions.beginRead(sessionPath);
       let page = await this.pages.fetchHistory(sessionPath, newest ? { after: offset, id: newest.id, feedback: true } : { limit: HISTORY_PAGE, feedback: true });
       if (!this.chat.isCurrent(gen, sessionPath)) return false;
+      // A resync while this read was in flight invalidates the bundle as
+      // well. The owed read must start at the last joined id: the skipped
+      // pages can include the only evidence of an interrupted send.
+      if (gapTail && resyncVersion !== this.resyncVersion) return false;
       if (page.lost) return await reread();
       const from = page.from ?? offset;
       // One full page is not the whole gap. Stopping there left the chat at an
