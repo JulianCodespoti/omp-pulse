@@ -1,0 +1,76 @@
+name: Keep the PowerShell window usable after installing Pulse
+on:
+  push:
+    branches: [test/readme-first-reply]
+    paths: [.github/workflows/installer-scope.yml]
+permissions:
+  contents: read
+env:
+  ORIGINAL: 240d08bad6049f01004a03629088132809f58f37
+jobs:
+  regression:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.ORIGINAL }}
+          path: baseline
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: The same tests on the original script, then the proposed one
+        shell: cmd
+        run: |
+          copy /y scripts\release\release-tooling.test.mjs baseline\scripts\release\release-tooling.test.mjs
+          node --test --test-reporter=tap --test-name-pattern="(powershell|pwsh): latest" baseline/scripts/release/release-tooling.test.mjs > baseline.tap 2>&1
+          if not errorlevel 1 exit /b 1
+          node -e "const t=require('fs').readFileSync('baseline.tap','utf8'); const failures=t.match(/not ok [12] - iex preserves [^\r\n]+/g) || []; console.log(failures); require('node:assert/strict').equal(failures.length,4); require('node:assert/strict').equal((t.match(/installer left ErrorActionPreference at Stop/g)||[]).length,4); console.log('PASS all four controls caught Stop')"
+          if errorlevel 1 exit /b 1
+          node --test --test-reporter=tap --test-name-pattern="(powershell|pwsh): latest|Windows installer parses" scripts/release/release-tooling.test.mjs extensions/test/windows-installer.test.mjs
+  paste:
+    name: ${{ matrix.script }} / ${{ matrix.shell }}
+    runs-on: windows-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        script: [Public, Proposed]
+        shell: [powershell, pwsh]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Read the merged instructions
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --retry 3 -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$ORIGINAL/README.md" -o README.md
+          echo 'e14e42b7471f1eb0b9bd0b83b3afb5118dcbd6feac794ec9972ebd00c9e91d45  README.md' | sha256sum -c -
+      - name: Get omp for a real first reply
+        if: matrix.script == 'Proposed'
+        shell: cmd
+        run: ${{ matrix.shell }} -NoProfile -NonInteractive -File web/hosted-install.ps1 omp
+      - name: Install by pasting the two lines and inspect the caller
+        shell: cmd
+        env:
+          SCRIPT: ${{ matrix.script }}
+        run: ${{ matrix.shell }} -NoProfile -NonInteractive -File web/hosted-scope.ps1
+      - name: Run setup, pair and get a real model reply
+        if: matrix.script == 'Proposed'
+        shell: bash
+        env:
+          VM_KIND: ${{ runner.environment }}
+          MODEL: local
+        run: |
+          set -euo pipefail
+          npm ci --prefix web --ignore-scripts --no-audit --no-fund
+          bash web/model-download.sh
+          node web/hosted-install.mjs
