@@ -158,6 +158,24 @@ function LaunchFrame() {
   );
 }
 
+// INVARIANT: ompChat marks an entry with home behind it, not the screen
+// currently showing. Back pops that entry and keeps the chat under Chats.
+// Replacing home after that made New chat go back to the previous site.
+function writeChatEntry(path: string, detail: { notificationKind?: string; jumpToEntry?: string } = {}): void {
+  try {
+    // A second push on a warm notification stacked a dead entry: the Back
+    // after Back to the list visibly did nothing.
+    const onChatEntry = (window.history.state as Record<string, unknown> | null)?.ompChat === true;
+    window.history[onChatEntry ? "replaceState" : "pushState"](
+      { ompChat: true, path, ...detail },
+      "",
+      `${window.location.pathname}${window.location.search}#s=${encodeURIComponent(path)}`,
+    );
+  } catch {
+    // history unavailable in some embedded contexts — ignore
+  }
+}
+
 /** Keep history in step with a chat that closed: pop its entry, or clear the state. */
 function dropChatEntry(): void {
   try {
@@ -587,20 +605,7 @@ export function App() {
     closePalette();
     setLaunching(false);
     setScreen("chat");
-    try {
-      // Already on a chat entry: replace it. Pushing stacked a second chat
-      // entry, so after Back to the list the next Back popped a dead entry
-      // and visibly did nothing. A cold boot has no chat entry, so it pushes
-      // and Back still has the list entry to return to.
-      const onChatEntry = (window.history.state as Record<string, unknown> | null)?.ompChat === true;
-      window.history[onChatEntry ? "replaceState" : "pushState"](
-        { ompChat: true, path: sessionPath, notificationKind },
-        "",
-        `${window.location.pathname}${window.location.search}#s=${encodeURIComponent(sessionPath)}`,
-      );
-    } catch {
-      // history unavailable in some embedded contexts — ignore
-    }
+    writeChatEntry(sessionPath, { notificationKind });
   }, [controller, store, handleEnterDirector]);
 
   const receiveDeepLink = useCallback((link: { sessionPath: string; kind?: string; notificationId?: string } | null) => {
@@ -907,17 +912,9 @@ export function App() {
       // until the slide finished. Keep the live viewport under the drawer.
       if (fromDrawer || isSwitcherOpen()) open();
       else navigate(fromChat ? "pop" : "push", open);
-      try {
-        // `jumpToEntry`: ChatScreen scrolls to that message once it loads
-        // (a Messages search hit), then drops it from the entry.
-        window.history[fromChat ? "replaceState" : "pushState"](
-          { ompChat: true, path, ...(entryId ? { jumpToEntry: entryId } : {}) },
-          "",
-          `${window.location.pathname}${window.location.search}#s=${encodeURIComponent(path)}`,
-        );
-      } catch {
-        // ignore
-      }
+      // `jumpToEntry`: ChatScreen scrolls to that message once it loads
+      // (a Messages search hit), then drops it from the entry.
+      writeChatEntry(path, entryId ? { jumpToEntry: entryId } : {});
     },
     [controller],
   );
@@ -929,7 +926,7 @@ export function App() {
   // chat (rewind/branch, fork, the session switcher) call openSession
   // directly, so the hash kept naming the conversation you left, and a reload
   // (or the Android shell restoring the WebView) reopened the original
-  // instead of the branch. replaceState, not push: Back still opens the drawer.
+  // instead of the branch. Keep one chat entry above home.
   const openPath = useStoreValue(store, (s) => s.sessionPath);
   // Director can have no file until the first send. Once a file is open it
   // decides the tab and composer, even when a notification bypassed the tabs.
@@ -1014,15 +1011,21 @@ export function App() {
     if (window.location.hash.startsWith(target)) return;
     try {
       const state = (window.history.state as Record<string, unknown> | null) ?? {};
+      // Director can be a tab on home itself. Keep its address current
+      // without turning home into an entry that dropChatEntry can pop.
+      if (state.ompChat !== true && !openIsDirector) {
+        writeChatEntry(openPath);
+        return;
+      }
       window.history.replaceState(
-        { ...state, ompChat: true, path: openPath },
+        { ...state, path: openPath },
         "",
         `${window.location.pathname}${window.location.search}${target}`,
       );
     } catch {
       // history unavailable in some embedded contexts — ignore
     }
-  }, [screen, openPath]);
+  }, [screen, openPath, openIsDirector]);
 
   // Leave a failed or unavailable chat for home.
   const handleBack = useCallback(() => {
