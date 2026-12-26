@@ -183,7 +183,13 @@ try {
       && Math.abs(box.height - ghost.height) <= 1;
   }, ghost, input);
   assert.ok(placement, "the reply must occupy the editor, not a separate row");
-  await first.tap(input);
+  // The centre of a wrapped prediction can hit the Accept button. Tap
+  // the first line of the field itself, as distinct from accepting it.
+  const point = await first.$eval(input, node => {
+    const { left, top } = node.getBoundingClientRect();
+    return { x: left + 10, y: top + 17 };
+  });
+  await first.touchscreen.tap(point.x, point.y);
   await first.waitForSelector('[data-testid="composer-reply-hint"]', { visible: true });
   assert.equal(await first.$eval(input, node => node.value), "", "focus must not accept the prediction");
   // IME commitText uses insertText without a normal desktop keydown.
