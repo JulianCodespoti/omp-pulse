@@ -1,7 +1,7 @@
 import { applyClientUpdate } from "../platform/service-worker";
 import type { OmpSessionController } from "../runtime/omp-session-controller";
 import { voiceCall } from "../runtime/voice-call";
-import { showToast } from "./Notices";
+import { showBanner, showToast } from "./Notices";
 import { openSettingsPage } from "./nav/panels";
 import { humanizeDaemonError } from "./ui/OwnedBySession";
 
@@ -9,6 +9,9 @@ export function warnBeforeUnload(event: BeforeUnloadEvent): void {
   event.preventDefault();
   event.returnValue = "";
 }
+
+type UpdateOptions = { onViewPending?: () => void };
+let updating: Promise<void> | null = null;
 
 /**
  * The one "update this app now": Settings › About and the version banner both
@@ -22,10 +25,13 @@ export function warnBeforeUnload(event: BeforeUnloadEvent): void {
  * Resolves after requesting a reload, or after reporting pending work or a
  * failure to the user.
  */
-export async function updateClientNow(
-  controller: OmpSessionController,
-  options: { onViewPending?: () => void } = {},
-): Promise<void> {
+export function updateClientNow(controller: OmpSessionController, options: UpdateOptions = {}): Promise<void> {
+  // The banner and Settings can both be on screen during a single check.
+  updating ??= update(controller, options).finally(() => { updating = null; });
+  return updating;
+}
+
+async function update(controller: OmpSessionController, options: UpdateOptions): Promise<void> {
   const blocked = () => {
     if (voiceCall.getSnapshot().status !== "idle") {
       showToast("End the call before updating Pulse.", "warn");
@@ -39,9 +45,12 @@ export async function updateClientNow(
     return true;
   };
   if (blocked()) return;
+  // Settings changes its button. The banner used to disappear on tap and
+  // leave no indication that the page was about to reload.
+  const dismiss = options.onViewPending ? undefined : showBanner("Updating Pulse");
   try {
     await controller.prepareForUpdate();
-    await applyClientUpdate();
+    await applyClientUpdate(controller.getUpdateSafety().serverReleaseId);
     // A download can take seconds. Protect work started in the meantime too.
     await controller.prepareForUpdate();
     if (blocked()) return;
@@ -50,6 +59,11 @@ export async function updateClientNow(
     window.removeEventListener("beforeunload", warnBeforeUnload);
     window.location.reload();
   } catch (cause) {
-    showToast(humanizeDaemonError(cause), "error");
+    showToast(humanizeDaemonError(cause), "error", {
+      label: "Try again",
+      onClick: () => { window.dispatchEvent(new Event("app:update-now")); },
+    });
+  } finally {
+    dismiss?.();
   }
 }
