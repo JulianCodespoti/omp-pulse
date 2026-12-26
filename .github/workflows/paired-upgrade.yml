@@ -15,7 +15,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - { os: ubuntu-24.04, method: sh }
           - { os: macos-15, method: sh }
+          - { os: windows-latest, method: powershell }
+          - { os: windows-latest, method: pwsh }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     env:
