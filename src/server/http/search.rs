@@ -163,13 +163,45 @@ fn search_sessions(
     archive_db: Option<&FsPath>,
     project: Option<&str>,
     needle: &Needle,
+    room: Room,
+) -> (Vec<Value>, usize, bool) {
+    scan_sessions(
+        root,
+        archive_db,
+        |cwd| project.is_none_or(|name| in_project(cwd, name)),
+        needle,
+        room,
+    )
+}
+
+/// The brief groups worktrees by display name. A source for a learned page
+/// must come from its exact folder, even before choosing archive candidates.
+pub(super) fn search_history(
+    root: &FsPath,
+    archive_db: Option<&FsPath>,
+    folder: &str,
+    phrase: &Regex,
+    limit: usize,
+) -> (Vec<Value>, usize, bool) {
+    scan_sessions(
+        root,
+        archive_db,
+        |cwd| crate::server::library::same_project(cwd, folder),
+        &Needle(vec![phrase.clone()]),
+        Room { limit, each: limit },
+    )
+}
+
+fn scan_sessions(
+    root: &FsPath,
+    archive_db: Option<&FsPath>,
+    in_scope: impl Fn(&str) -> bool,
+    needle: &Needle,
     Room { limit, each }: Room,
 ) -> (Vec<Value>, usize, bool) {
     let mut hits = Vec::new();
     let mut sessions = jsonl::list_sessions(root);
-    if let Some(project) = project {
-        sessions.retain(|session| in_project(&session.cwd, project));
-    }
+    sessions.retain(|session| in_scope(&session.cwd));
     let total = sessions.len();
     let mut scanned = 0;
     let mut window_cut = false;
@@ -363,7 +395,7 @@ fn search_file(
 /// field of each `type:"text"` block, or the whole string when content is a
 /// plain string. None when there is no textual content (image-only,
 /// tool-only, thinking-only messages), mirroring `jsonl`'s snippet extractor.
-fn message_text(content: Option<&Value>) -> Option<Cow<'_, str>> {
+pub(super) fn message_text(content: Option<&Value>) -> Option<Cow<'_, str>> {
     match content? {
         Value::String(text) => (!text.is_empty()).then_some(Cow::Borrowed(text)),
         Value::Array(blocks) => {
@@ -393,7 +425,7 @@ fn message_text(content: Option<&Value>) -> Option<Cow<'_, str>> {
 /// Match previews used to show only the start of a long answer, so the phone
 /// would find a result but not the phrase it matched. Keep the query in view
 /// and reserve room for the leading ellipsis and surrounding words.
-fn search_snippet(text: &str, matched: regex::Match<'_>) -> String {
+pub(super) fn search_snippet(text: &str, matched: regex::Match<'_>) -> String {
     let match_chars = matched.as_str().chars().take(SEARCH_LINE_MAX).count();
     let context = SEARCH_LINE_MAX.saturating_sub(match_chars + 4).min(80);
     let start = text[..matched.start()]
@@ -507,6 +539,11 @@ mod tests {
             }
             std::fs::write(files.join(format!("{id}.jsonl")), lines + "\n").unwrap();
         }
+        let phrase = Regex::new("voice calls").unwrap();
+        assert_eq!(search_history(&dir, None, "shop", &phrase, 24).1, 0);
+        let (evidence, scanned, _) = search_history(&dir, None, "/work/shop", &phrase, 24);
+        assert_eq!((scanned, evidence.len()), (1, 1));
+        assert_eq!(evidence[0]["title"], "main");
         let found = |query: &str, by_word, each| {
             let query = Needle::new(query, by_word).unwrap();
             let room = Room { limit: 50, each };

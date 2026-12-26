@@ -233,7 +233,7 @@ export const DotActionCard = memo(function DotActionCard({
   live?: boolean;
 }): JSX.Element {
   if (part.name === "pulse_draft_message") return <DraftCard part={part} live={live} />;
-  if (part.name === "pulse_remember" || part.name === "pulse_forget") return <MemoryCard part={part} live={live} />;
+  if (part.name === "pulse_remember") return <MemoryCard part={part} live={live} />;
   if (part.name === "pulse_job" && asRecord(part.args).action !== "list") return <JobCard part={part} live={live} />;
   return <ActivityCard part={part} live={live} />;
 });

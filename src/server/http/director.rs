@@ -2,8 +2,10 @@
 //! reset, and compact fleet overview across all coding chats. What it learns
 //! is in `director/knowledge.rs`, and what it repeats in `director/jobs.rs`.
 
+mod dream;
 mod jobs;
 mod knowledge;
+mod review;
 pub use jobs::start as start_director_jobs;
 pub(super) use jobs::{change as change_job, list as get_jobs};
 pub(super) use knowledge::{add_draft, change_memory, get_drafts, get_memory, story};

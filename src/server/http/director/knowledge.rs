@@ -4,14 +4,14 @@
 use super::super::auth::AuthContext;
 use super::super::{
     AppState, body_value, bootstrap::broadcast_invalidate, err, err_status, off_runtime, ok,
-    resolve_session_path,
+    resolve_session_path, session_under_root,
 };
 use super::current_director_session;
 use crate::server::director_drafts as drafts;
 use crate::server::director_memory::{
-    self as memory, Author, Change, Heard, Source, State as RuleState, Wording,
+    self as memory, Author, Change, Source, State as RuleState, Wording,
 };
-use crate::sessions::jsonl::{self, StoryTurn};
+use crate::sessions::jsonl;
 use axum::{
     Extension, Json,
     extract::{Query, State},
@@ -23,9 +23,6 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
 
-/// How far back "just said" reaches in the conversation with Director: the
-/// message being answered, and the one a short "yes, do that" refers to.
-const JUST_SAID: usize = 2;
 const STORY_TURNS: usize = 40;
 
 #[derive(Deserialize)]
@@ -61,12 +58,28 @@ pub(in crate::server::http) async fn story(
     }))
 }
 
-/// `GET /api/director/memory`: every rule and suggestion, and every change.
-pub(in crate::server::http) async fn get_memory(State(state): State<Arc<AppState>>) -> Response {
+/// `GET /api/director/memory`: only the phone needs the queue and history.
+pub(in crate::server::http) async fn get_memory(
+    State(state): State<Arc<AppState>>,
+    Extension(context): Extension<AuthContext>,
+) -> Response {
     let dir = state.cfg.state_dir.clone();
-    match off_runtime(move || memory::read(&dir)).await {
-        Some(Ok(known)) => {
+    let home = state.cfg.home.clone();
+    match off_runtime(move || {
+        memory::read(&dir).map(|known| {
+            if context.is_director() {
+                return memory::instructions(&known);
+            }
             let mut view = memory::view(&known);
+            if let Err(error) = memory::publish::sync(&dir, &home, false) {
+                view["syncError"] = error.into();
+            }
+            view
+        })
+    })
+    .await
+    {
+        Some(Ok(mut view)) => {
             view["ok"] = true.into();
             ok(view)
         }
@@ -115,7 +128,7 @@ pub(in crate::server::http) async fn change_memory(
     let talk = current_director_session(&state);
     let other = match request.session.as_deref() {
         Some(raw) if Some(raw) != talk.as_deref() => {
-            let Some(path) = resolve_session_path(&state, raw) else {
+            let Some(path) = session_under_root(&state.cfg, raw) else {
                 return err("invalid session path");
             };
             Some(path)
@@ -124,29 +137,39 @@ pub(in crate::server::http) async fn change_memory(
     };
     let dir = state.cfg.state_dir.clone();
     let by_director = context.is_director();
+    let home = state.cfg.home.clone();
     let changed = off_runtime(move || {
-        if by_director {
-            for_director(&dir, request, talk.as_deref(), other.as_deref())
+        if by_director || request.action == Action::Suggest {
+            for_director(&dir, request, talk.as_deref(), other.as_deref()).map(|rule| (rule, None))
         } else {
-            for_person(&dir, request)
+            let rule = for_person(&dir, request)?;
+            // The ledger commit succeeded even if a profile file is locked.
+            // Do not invite a second save of the same rule: surface the failure
+            // on the phone and retry from the ledger on the expiry sweep.
+            let error = memory::publish::sync(&dir, &home, true).err();
+            Ok((rule, error))
         }
     });
     match changed.await {
-        Some(Ok((rule, note))) => {
+        Some(Ok((rule, sync_error))) => {
             broadcast_invalidate(&state.hub, &["director"]);
-            ok(json!({ "ok": true, "rule": rule, "note": note }))
+            ok(json!({ "ok": true, "rule": rule, "syncError": sync_error }))
         }
         Some(Err(error)) => err(&error),
         None => err_status(StatusCode::INTERNAL_SERVER_ERROR, "memory change failed"),
     }
 }
 
-type Changed = Result<(memory::Rule, Option<&'static str>), String>;
+type Changed = Result<memory::Rule, String>;
 
 fn for_person(dir: &Path, request: MemoryRequest) -> Changed {
+    if !matches!(request.action, Action::Save | Action::Suggest) && request.seen.is_none() {
+        return Err("Open the latest version before changing this rule.".into());
+    }
     let id = || request.id.clone().ok_or("Which rule?".to_owned());
     let change = match request.action {
-        Action::Save | Action::Suggest => Change::New(
+        Action::Suggest => return Err("A suggestion needs a verified source.".into()),
+        Action::Save => Change::New(
             RuleState::Active,
             request.wording.clone(),
             Source::default(),
@@ -156,7 +179,7 @@ fn for_person(dir: &Path, request: MemoryRequest) -> Changed {
         Action::Remove => Change::Remove(id()?),
         Action::Restore => Change::Restore(id()?, request.to.ok_or("Which version?")?),
     };
-    memory::change(dir, Author::You, request.seen, change).map(|rule| (rule, None))
+    memory::change(dir, Author::You, request.seen, change)
 }
 
 fn for_director(
@@ -165,87 +188,44 @@ fn for_director(
     talk: Option<&str>,
     other: Option<&Path>,
 ) -> Changed {
-    let quote = request.wording.quote.clone().unwrap_or_default();
-    let talked = talk.map(|path| jsonl::read_story(Path::new(path)));
-    let talked = talked.unwrap_or_default();
-    let recent = &talked[talked.len().saturating_sub(JUST_SAID)..];
-    let id = || {
-        request
-            .id
-            .clone()
-            .ok_or("Which rule? Pass its id.".to_owned())
-    };
-
-    if matches!(request.action, Action::Save | Action::Suggest) {
-        // The words may be older, or in the chat the lesson is about.
-        let elsewhere = other.map(jsonl::read_story).unwrap_or_default();
-        let from_talk = find(&quote, &talked);
-        let (heard, at) = from_talk.or_else(|| find(&quote, &elsewhere)).ok_or(
-            "Those words are not in anything they wrote. Quote their own message exactly, a sentence or less.",
-        )?;
-        let source = Source {
-            session: if from_talk.is_some() {
-                talk.map(str::to_owned)
-            } else {
-                other.map(|path| path.to_string_lossy().into_owned())
-            },
-            title: None,
-            at,
-        };
-        let just_asked = find(&quote, recent).is_some_and(|(heard, _)| heard == Heard::Asked);
-        let wanted = request.action == Action::Save;
-        let state = if wanted && just_asked {
-            RuleState::Active
-        } else {
-            RuleState::Suggested
-        };
-        debug_assert!(heard != Heard::No);
-        let change = Change::New(state, request.wording, source);
-        let rule = memory::change(dir, Author::Director, None, change)?;
-        let note = (wanted && state == RuleState::Suggested).then_some(
-            "They did not ask for this to be remembered, so it waits as a suggestion for them to accept.",
-        );
-        return Ok((rule, note));
-    }
-
-    // The rest changes what is in force. A quote from last week would let one
-    // "yes" agree to everything after it.
-    let Some(turn) = recent
-        .iter()
-        .rev()
-        .find(|turn| memory::heard(&quote, &turn.request) != Heard::No)
-    else {
+    if request.action != Action::Suggest {
         return Err(
-            "Only they can change their rules. Pass `quote`: the words in their latest message that ask for this."
-                .into(),
-        );
-    };
-    if request.action == Action::Keep && !memory::answers(&turn.request) {
-        return Err(
-            "They have not agreed to this. Tell them what you would keep or change, and ask."
-                .into(),
+            "Only the person can change their rules. Suggest one for approval instead.".into(),
         );
     }
-    // The words asking for the change are not the words behind the rule.
-    let wording = Wording {
-        quote: None,
-        ..request.wording
-    };
-    let change = match request.action {
-        Action::Keep => Change::Keep(id()?, wording),
-        Action::Dismiss => Change::Dismiss(id()?),
-        Action::Remove => Change::Remove(id()?),
-        _ => Change::Restore(id()?, request.to.ok_or("Which version? Pass `to`.")?),
-    };
-    memory::change(dir, Author::Director, None, change).map(|rule| (rule, None))
+    let path = other
+        .or_else(|| talk.map(Path::new))
+        .filter(|path| !jsonl::is_job_run(path))
+        .ok_or("Name the chat the quote comes from.")?;
+    suggest(dir, path, |_| true, request.wording)
 }
 
-/// The newest message of theirs with these words in it.
-fn find(quote: &str, turns: &[StoryTurn]) -> Option<(Heard, Option<i64>)> {
-    turns.iter().rev().find_map(|turn| {
-        let heard = memory::heard(quote, &turn.request);
-        (heard != Heard::No).then_some((heard, turn.at))
-    })
+/// The same evidence gate for a direct suggestion and a weekly review. The
+/// latter gets one specific message, not permission to search a whole chat.
+pub(super) fn suggest(
+    dir: &Path,
+    path: &Path,
+    eligible: impl Fn(&jsonl::StoryTurn) -> bool,
+    wording: Wording,
+) -> Changed {
+    let quote = wording.quote.as_deref().unwrap_or_default();
+    let turns = jsonl::read_story(path);
+    let turn = turns
+        .iter()
+        .rev()
+        .find(|turn| !turn.generated && eligible(turn) && memory::heard(quote, &turn.request))
+        .ok_or("Those words are not in anything they wrote. Quote one sentence exactly.")?;
+    let source = Source {
+        session: Some(path.to_string_lossy().into_owned()),
+        title: None,
+        at: turn.at,
+    };
+    memory::change(
+        dir,
+        Author::Director,
+        None,
+        Change::New(RuleState::Suggested, wording, source),
+    )
 }
 
 #[derive(Deserialize)]
@@ -358,54 +338,37 @@ mod tests {
     }
 
     #[test]
-    fn director_saves_only_what_they_asked_it_to_remember() {
-        let room = Room::new(
-            "save",
-            &["Remember to keep prompts short", "No, that is too long"],
-        );
-        let (rule, note) = room
-            .ask(json!({"action":"save","text":"Keep prompts short","quote":"keep prompts short"}))
-            .unwrap();
-        assert_eq!((rule.state, note), (RuleState::Active, None));
-        assert_eq!(rule.source.session.as_deref(), Some(room.talk.as_str()));
-
-        // A correction is not a request to remember.
-        let (rule, note) = room
-            .ask(json!({"action":"save","text":"Cut drafts by half","quote":"that is too long"}))
-            .unwrap();
+    fn a_verified_remember_request_is_still_only_a_suggestion() {
+        let room = Room::new("save", &["Remember to keep prompts short", "Yes, always"]);
+        let proposed = json!({"action":"suggest","scope":"all","text":"Keep prompts short","quote":"keep prompts short"});
+        let rule = room.ask(proposed).unwrap();
         assert_eq!(rule.state, RuleState::Suggested);
-        assert!(note.is_some());
-
-        // Words nobody wrote make nothing, not even a suggestion.
+        assert_eq!(rule.source.session.as_deref(), Some(room.talk.as_str()));
+        for action in ["save", "keep", "remove", "dismiss", "restore"] {
+            assert!(
+                room.ask(
+                    json!({"action":action,"id":rule.id,"seen":rule.seq,"quote":"Yes, always"})
+                )
+                .is_err()
+            );
+        }
         let invented =
             json!({"action":"suggest","text":"Deploy on Friday","quote":"always deploy on Friday"});
         assert!(room.ask(invented).unwrap_err().contains("not in anything"));
+        let keep = json!({"action":"keep","id":rule.id,"seen":rule.seq});
+        let kept = for_person(&room.dir, serde_json::from_value(keep).unwrap()).unwrap();
+        assert_eq!(kept.state, RuleState::Active);
+        assert_eq!(kept.by, Author::You);
     }
 
     #[test]
-    fn an_old_yes_does_not_agree_to_a_new_suggestion() {
-        let room = Room::new("yes", &["yes", "Fine", "What is running?"]);
-        let suggested = json!({"action":"suggest","text":"Say what is running first","quote":"What is running?"});
-        let id = room.ask(suggested).unwrap().0.id;
-        let late = room.ask(json!({"action":"keep","id":id,"quote":"yes"}));
-        assert!(late.unwrap_err().contains("Only they can change"));
-        // What they said last is no yes either.
-        let correction = room.ask(json!({"action":"keep","id":id,"quote":"What is running?"}));
-        assert!(correction.unwrap_err().contains("not agreed"));
-        let agreed = Room::new("agreed", &["What is running?", "Yes, but only when I ask"]);
-        let id = agreed
-            .ask(json!({"action":"suggest","text":"Say what is running first","quote":"What is running?"}))
-            .unwrap()
-            .0
-            .id;
-        let kept = agreed
-            .ask(json!({"action":"keep","id":id,"when":"When they ask","quote":"only when I ask"}));
-        assert_eq!(kept.unwrap().0.when, "When they ask");
-        // A person at the phone needs no quote.
-        let request = json!({"action":"keep","id":id});
-        let kept = for_person(&room.dir, serde_json::from_value(request).unwrap()).unwrap();
-        assert_eq!(kept.0.state, RuleState::Active);
-        let removed = room.ask(json!({"action":"remove","id":id,"quote":"what is running"}));
-        assert_eq!(removed.unwrap().0.state, RuleState::Removed);
+    fn generated_turns_are_not_evidence() {
+        let room = Room::new("generated", &[]);
+        let generated = json!({"type":"message","id":"abc","message":{"role":"user","attribution":"agent","content":"Always do that"}});
+        std::fs::write(&room.talk, format!("{generated}\n")).unwrap();
+        assert!(
+            room.ask(json!({"action":"suggest","text":"Do that","quote":"Always do that"}))
+                .is_err()
+        );
     }
 }

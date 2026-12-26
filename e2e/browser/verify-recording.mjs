@@ -109,7 +109,7 @@ try {
   await openChat();
   appendFileSync(FILE, line(40, "user", `${SECRET} written on the computer`));
   const cdp = await page.createCDPSession();
-  const touch = (type, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: y === undefined ? [] : [{ x: 190, y, id: 1 }] });
+  const touch = (type, y, x = 190) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: y === undefined ? [] : [{ x, y, id: 1 }] });
   await touch("touchStart", 250);
   for (let y = 270; y <= 700; y += 20) { await touch("touchMove", y); await wait(12); }
   await touch("touchEnd");
@@ -141,7 +141,9 @@ try {
   check("a phone that lacks messages is reported by the computer", await happens(() => rows().some((row) => row.k === "bug.behind" && row.run === "lagging" && row.messages > 0), 6000));
   // It says what it holds once a chat has been open for ten seconds. This check came before that, and proved nothing.
   // An upload without rows is not sent, so there is a finger as well.
-  const use = () => page.touchscreen.tap(4, 400);
+  // Reuse the finger from the scroll. Puppeteer increments the touch id on
+  // every tap; a slow upload beside other suites reached 32, which CDP rejects.
+  const use = async () => { await touch("touchStart", 400, 4); await touch("touchEnd"); };
   await until("the phone to say how much of the chat it holds", async () => { await use(); return stated; }, { timeout: 25_000, every: 300 });
   await wait(2300); // the computer writes every two seconds
   check("the phone that is up to date is not", !rows().some((row) => row.k === "bug.behind" && row.run !== "lagging"));

@@ -7,9 +7,10 @@
 // run that reports, and one that has nothing to tell.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
+import { until } from '../lib/wait.mjs';
 import { launchBrowser } from '../lib/env.mjs';
 import { openPairedPage } from '../lib/browser-pairing.mjs';
 
@@ -43,6 +44,8 @@ const calls = [];
 const REMEMBER = 'Remember to keep my messages short.';
 const RULE = 'Keep a message to one sentence';
 const DRAFT = 'Add a test for the retry limit';
+const LEARN = 'Save the tested checkout procedure and find it again';
+const RECALL = 'Find my saved checkout check again';
 const REPEAT = 'Check my chats every 30 minutes';
 const WHY = 'It asks whether to retry on a timeout.';
 const STEER = 'Yes, retry on a timeout too';
@@ -53,6 +56,16 @@ const call = (index, name, args) => ({ index, id: `call_${name}_${index}`, type:
 function script(payload) {
   const messages = payload.messages ?? [];
   const has = (name) => (payload.tools ?? []).some((tool) => (tool.function?.name || tool.name) === name);
+  if (messages.some(m => text(m).includes('Compare completed work with notes from ONE project'))) {
+    return { content: JSON.stringify({ changes: [{ action: 'save', example: 'e1', title: 'Checks/fixture', text: 'Test fixture: inspect the second retry.' }] }) };
+  }
+  if (has('pulse_review')) {
+    if (messages.some((m) => m.role === 'tool')) return { content: 'Done' };
+    return { tools: [call(0, 'pulse_review', {
+      suggestions: [{ message: 'm1', quote: 'always verify before shipping', text: 'Verify before shipping' }],
+      checks: [], wrong: [], repeats: ['m1', 'm1', 'm999'],
+    })] };
+  }
   // The run of a job: only it can report.
   if (has('pulse_report')) {
     if (messages.some((m) => m.role === 'tool')) return { content: 'Done' };
@@ -61,17 +74,37 @@ function script(payload) {
       : { tools: [call(0, 'pulse_report', { chats: [{ sessionPath: 'Checkout API', why: WHY, message: STEER }] })] };
   }
   if (!has('pulse_list_chats')) return { content: 'Added.' };
-  const asked = messages.findLastIndex((m) => m.role === 'user' && /What chats are open|What has changed|Remember to keep|What do you know|Check my chats every/.test(text(m)));
+  const asked = messages.findLastIndex((m) => m.role === 'user' && /What chats are open|What has changed|Remember to keep|What do you know|Save the tested checkout|Find my saved checkout|Check my chats every/.test(text(m)));
   const done = messages.slice(asked + 1).filter((m) => m.role === 'tool').length;
   if (messages[asked] && text(messages[asked]).includes(REMEMBER)) {
     if (done === 0) return { tools: [
-      call(0, 'pulse_remember', { action: 'save', kind: 'prompting', text: RULE, when: 'Any message to an agent', quote: 'keep my messages short' }),
+      call(0, 'pulse_remember', { kind: 'prompting', text: RULE, when: 'Any message to an agent', quote: 'keep my messages short' }),
       call(1, 'pulse_draft_message', { sessionPath: 'Checkout API', message: 'Please consider adding a test for the retry limit.' }),
     ] };
     // It thinks better of its own draft, with the first one on screen.
     return done === 2
       ? { tools: [call(2, 'pulse_draft_message', { sessionPath: 'Checkout API', message: DRAFT, rules: ['r1'] })] }
       : { content: 'That is the one thing it left out.' };
+  }
+  const recall = messages[asked] && text(messages[asked]).includes(RECALL);
+  if (recall || (messages[asked] && text(messages[asked]).includes(LEARN))) {
+    // The new brief supplies an id and a display name, not a memory scope.
+    // Discover the actual folder the same way Director has to.
+    if (!done) {
+      const id = messages.map(text).join('\n').match(/## Checkout API \(checkout-repo\) · id ([0-9a-f]{8})/)?.[1];
+      if (!id) return { content: 'No checkout id in brief.' };
+      return { tools: [call(0, 'pulse_read_chat', { sessionPath: id })] };
+    }
+    const story = messages.slice(asked + 1).find(m => m.role === 'tool');
+    const project = text(story).match(/^path: [^\n]+\n([^\n·]+)/m)?.[1]?.trim();
+    if (!project) return { content: 'No project in chat.' };
+    if (!recall && done === 1) return { tools: [call(1, 'pulse_learn', {
+      action: 'save', project, title: 'Checkout / repeat check', text: 'For a duplicate request, verify the receipt count before changing retries.',
+    })] };
+    if (done === (recall ? 1 : 2)) return { tools: [call(done, 'pulse_lookup', { action: 'search', query: 'receipt count', project })] };
+    const result = messages.slice(asked + 1).filter(m => m.role === 'tool').at(-1);
+    if (!text(result).includes('Checkout / repeat check')) return { content: 'Could not find the procedure.' };
+    return { content: recall ? 'Retrieved after rest.' : 'Found the checkout procedure.' };
   }
   if (messages[asked] && text(messages[asked]).includes(REPEAT)) {
     return done === 0
@@ -139,6 +172,17 @@ try {
     { type: 'message', id: 'b', parentId: 'a', timestamp, message: { role: 'assistant', content: [{ type: 'text', text: 'Retries look clean.' }] } },
   ].map((row) => JSON.stringify(row)).join('\n') + '\n';
   writeFileSync(session, transcript);
+  const get = async (path) => (await fetch(`${base}${path}`, { headers: { Authorization: `Bearer ${token}` } })).json();
+  const manage = async (what, body) => {
+    const response = await fetch(`${base}/api/director/${what}`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const value = await response.json();
+    assert.ok(response.ok && value.ok, value.error ?? response.status);
+    return value;
+  };
+  await manage('library', { action: 'mode', mode: 'use', revision: 0 });
 
   browser = await launchBrowser();
   const page = await browser.newPage();
@@ -165,12 +209,13 @@ try {
   const exposedTools = (calls[0].tools || []).map((t) => t.function?.name || t.name);
   for (const expected of [
     'pulse_list_chats',
+    'pulse_lookup',
+    'pulse_learn',
     'pulse_read_chat',
     'pulse_search_chats',
     'pulse_check_changes',
     'pulse_draft_message',
     'pulse_remember',
-    'pulse_forget',
     'pulse_job',
     'pulse_send_message',
     'pulse_run_command',
@@ -193,7 +238,10 @@ try {
   assert.match(firstPromptText, /It ended with: «Retries look clean\.»/);
 
   // Verify all 3 tool calls succeeded with real daemon data (no crashes, no empty hits).
-  const toolMessages = (calls[1].messages || []).filter((m) => m.role === 'tool');
+  // On a slow machine a composer prediction can run between the request
+  // and its tool results. Check the actual continuation, not a call number.
+  const continuation = calls.find(c => c.messages.some(m => m.role === 'tool'));
+  const toolMessages = (continuation?.messages ?? []).filter((m) => m.role === 'tool');
   const toolText = toolMessages.map((m) => typeof m.content === 'string' ? m.content : JSON.stringify(m.content)).join('\n---\n');
   assert.doesNotMatch(toolText, /TypeError|not a function|Request failed/i, `tool error in:\n${toolText}`);
   assert.match(toolText, /Checkout API/, 'pulse_list_chats/pulse_read_chat must include chat title');
@@ -233,7 +281,7 @@ try {
   assert.ok(!next.some((m) => m.role === 'tool' || m.tool_calls), 'what was looked at is looked at again');
 
   // Asked to remember in the message being answered: the daemon finds those
-  // words in the conversation's file, so it is a rule at once.
+  // words in the conversation, but only tapping the suggestion activates it.
   const say = async (words) => {
     await page.locator('[data-testid="composer-input"]').fill(words);
     await page.locator('[data-testid="composer-send-btn"]').click();
@@ -241,6 +289,8 @@ try {
   // The agent of the chat the draft is for starts while the draft is read, not when it is sent.
   const started = page.waitForRequest((request) => request.url().endsWith('/api/prewarm') && request.postData()?.includes(id));
   await say(`${REMEMBER} What should I say next in Checkout API?`);
+  await page.waitForSelector('[data-testid="director-memory-card"][data-state="suggested"]');
+  await page.locator('[data-testid="director-memory-card"] [data-testid="rule-keep"]').click();
   await page.waitForSelector('[data-testid="director-memory-card"][data-state="active"]');
   await page.waitForSelector('[data-testid="director-draft"][data-fate="waiting"]');
   await page.waitForSelector('[data-testid="director-draft"][data-fate="redrafted"]');
@@ -272,6 +322,27 @@ try {
   for (let x = 310; x >= 60; x -= 25) await touch.move(x, 420);
   await touch.end();
   await page.waitForSelector('[data-testid="director-jobs-empty"]');
+  await page.locator('[data-value="library"]').click();
+  await page.waitForSelector('[data-testid="library-empty"]');
+  await page.locator('[data-testid="library-add"]').click();
+  await page.locator('[aria-label="Page title"]').fill('Checks / before a release');
+  await page.locator('[aria-label="Lesson"]').fill('Do not skip the retry fixture.');
+  await page.locator('[data-testid="library-save"]').click();
+  await page.locator('[data-testid="library-row"]').click();
+  await page.locator('[data-testid="library-edit"]').click();
+  await page.locator('[aria-label="Lesson"]').fill('Use a clean retry fixture.');
+  await page.locator('[data-testid="library-save"]').click();
+  await page.waitForFunction(() => document.querySelector('[data-testid="library-text"]')?.textContent.includes('clean retry'));
+  await page.locator('[data-testid="library-wrong"]').click();
+  await page.waitForSelector('[data-testid="library-revision-3"]');
+  await page.locator('[data-testid="library-revision-1"]').click();
+  await page.locator('[data-testid="library-restore"]').click();
+  await page.waitForSelector('[data-testid="library-revision-4"]');
+  assert.match(await page.$eval('[data-testid="library-text"]', el => el.textContent), /Do not skip/);
+  await page.locator('[data-testid="library-forget"]').click();
+  await page.locator('[data-testid="library-forget-confirm"]').click();
+  await page.waitForSelector('[data-testid="library-empty"]');
+  assert.equal((await get('/api/director/library')).activity.length, 0);
   await page.locator('[data-value="rules"]').click();
   await page.waitForSelector('[data-testid="director-rules"]');
   await page.waitForFunction((rule) => document.querySelector('[data-testid="rule-row"]')?.textContent.includes(rule), {}, RULE);
@@ -280,8 +351,9 @@ try {
   await page.locator('[data-value="history"]').click();
   await page.waitForFunction(() => !document.querySelector('[data-testid="workspace-tab-history"]')?.inert);
   await page.locator('[data-testid="memory-undo"]').click();
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="memory-change"]').length === 2);
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="memory-change"]').length === 3);
   await page.locator('[data-value="rules"]').click();
+  await page.locator('[data-testid="director-rules"] [data-testid="rule-dismiss"]').click();
   await page.waitForSelector('[data-testid="director-rules-empty"]');
 
   // A rule written by hand, forgotten with one tap, and brought back with one.
@@ -290,15 +362,17 @@ try {
   await page.locator('[data-testid="rule-text"]').fill('Always name the branch.');
   await page.locator('[data-testid="rule-save"]').click();
   await row(true);
+  const shared = join(profile, 'rules', 'omp-pulse-r2.md');
+  assert.match(readFileSync(shared, 'utf8'), /alwaysApply: true[^]*Always name the branch/);
   await page.locator('[data-testid="rule-row"]').click();
   await page.locator('[data-testid="rule-remove"]').click();
   await row(false);
+  assert.ok(!existsSync(shared), 'forget retires the native rule too');
   await page.locator('::-p-text(Undo)').click();
   await row(true);
 
   // A job, set up in a sentence. It looks at once, and what the run finds is in
   // the conversation, ready to send, and on the phone.
-  const get = async (path) => (await fetch(`${base}${path}`, { headers: { Authorization: `Bearer ${token}` } })).json();
   const job = async () => (await get('/api/director/jobs')).jobs[0];
   const looked = async (looks) => { await waitFor(async () => { const now = await job(); return now?.looks === looks && !now.running; }); return job(); };
   const said = (message) => writeFileSync(session, JSON.stringify({ type: 'message', id: crypto.randomUUID(), timestamp: new Date().toISOString(), message }) + '\n', { flag: 'a' });
@@ -315,6 +389,33 @@ try {
     });
   };
   await page.locator('[data-testid="workspace-close"]').click();
+  // Prove Director can actually use both tools through its bound session,
+  // not just that their names appear in a provider's schema.
+  await say(LEARN);
+  await page.waitForFunction(() => document.body.textContent?.includes('Found the checkout procedure.'));
+  const learned = (await get('/api/director/library')).pages;
+  assert.equal(learned.length, 1);
+  assert.equal(learned[0].author, 'director');
+  assert.equal(learned[0].project, cwd, 'the brief id resolves to the exact folder');
+  assert.equal(learned[0].locked, false);
+  // #65: an unowned Director used to reject new prompts until a reload. Keep
+  // the phone open, let its agent retire, then ask a fresh one for the page.
+  const original = (await get('/api/director/session')).sessionPath;
+  await until('Director to retire', async () => {
+    const { alive, reaped_idle } = (await get('/api/status')).child_stats;
+    return alive === 0 && reaped_idle > 0;
+  }, { timeout: 30_000, every: 200 });
+  const afterLearning = calls.length;
+  await say(RECALL);
+  await page.waitForFunction(() => document.body.textContent?.includes('Retrieved after rest.'));
+  assert.equal((await get('/api/director/session')).sessionPath, original);
+  const nextRequest = calls.slice(afterLearning).find(c => c.messages.some(m => m.role === 'user' && text(m).includes(RECALL)));
+  assert.ok(nextRequest);
+  const later = JSON.stringify(nextRequest.messages);
+  assert.match(later, /How their chats stand at/);
+  assert.match(later, /Always name the branch/);
+  assert.doesNotMatch(later, /receipt count|Checkout \/ repeat check|Keep a message to one sentence|pulse_lookup|pulse_learn/,
+    'the new brief and current rules, not a removed rule, previous lookup or saved text');
   await say(REPEAT);
   await page.waitForSelector('[data-testid="director-job-card"][data-state="active"]');
   await page.waitForSelector('[data-testid="director-job-report"]');
@@ -323,7 +424,7 @@ try {
   assert.equal((await looked(1)).runs, 1);
   await waitFor(async () => (await get('/api/notifications')).notifications.some((n) => n.title === 'Checkout API' && n.body.includes(WHY) && n.body.includes(STEER) && n.sessionPath.includes('.pulse-director')));
   const offered = runs()[0].tools.map((tool) => tool.function.name);
-  assert.ok(!offered.some((name) => /send|start_chat|stop|answer|run_command|pulse_job|bash|edit|write/.test(name)), `a run only looks; got ${offered.join(', ')}`);
+  assert.ok(!offered.some((name) => /send|start_chat|stop|answer|run_command|pulse_job|pulse_lookup|pulse_learn|bash|edit|write/.test(name)), `a run only looks; got ${offered.join(', ')}`);
 
   // Nothing has changed: it looks, and asks no model.
   const asked = calls.length;
@@ -347,6 +448,80 @@ try {
   await waitFor(async () => !await job());
   await page.locator('::-p-text(Undo)').click();
   await waitFor(async () => (await job())?.state === 'paused');
+
+  // An opt-in review reads typed messages only, in a separate job with no
+  // action or inspection tools. It cannot silently publish a rule.
+  assert.ok(existsSync(shared));
+  const review = async () => (await get('/api/director/jobs')).jobs.find(j => j.watch.kind === 'review');
+  const profileSwipe = await page.touchscreen.touchStart(330, 420);
+  for (let x = 310; x >= 60; x -= 25) await profileSwipe.move(x, 420);
+  await profileSwipe.end();
+  await page.locator('[data-value="rules"]').click();
+  await page.locator('[data-testid="rule-review-toggle"]').click();
+  await waitFor(async () => (await review())?.state === 'active');
+  const weekly = await review();
+  assert.equal(weekly.runs, 0);
+  assert.ok(weekly.next > Date.now());
+  said({ role: 'user', content: 'As I said, always verify before shipping' });
+  said({ role: 'assistant', content: 'Unrelated reply not for the review.' });
+  const runReview = await fetch(`${base}/api/director/jobs`, {
+    method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'run', id: weekly.id }),
+  });
+  assert.equal(runReview.ok, true);
+  await waitFor(async () => (await review()).log.length > 0);
+  const sample = calls.find((c) => c.tools?.some((tool) => tool.function?.name === 'pulse_review'));
+  assert.ok(sample);
+  assert.deepEqual(sample.tools.map(t => t.function?.name), ['pulse_review']);
+  const packet = JSON.stringify(sample.messages);
+  assert.match(packet, /always verify before shipping/);
+  assert.match(packet, /Always name the branch/, 'the review compares against the current rules');
+  assert.doesNotMatch(packet, /Unrelated reply|Retries look clean|How their chats stand at|Checkout API is on track|receipt count|Keep a message to one sentence/);
+  const score = (await review()).lastReview;
+  assert.equal(score?.suggestions, 1);
+  assert.equal(score.repeats, 1);
+  await page.waitForSelector('[data-testid="rule-score"]');
+  const proposed = (await get('/api/director/memory')).rules.find(r => r.text === 'Verify before shipping');
+  assert.equal(proposed.state, 'suggested');
+  assert.equal(proposed.scope, 'all');
+  assert.ok(!existsSync(join(profile, 'rules', `omp-pulse-${proposed.id}.md`)));
+  await page.locator('[data-testid="rule-review-toggle"]').click();
+  await waitFor(async () => (await review()).state === 'paused');
+
+  // A separate explicit opt-in. No tools, no other project's pages, no
+  // callback to Director, and no output in the logs except a change count.
+  const dream = async () => (await get('/api/director/jobs')).jobs.find(j => j.watch.kind === 'dream');
+  assert.equal(await dream(), undefined);
+  await manage('jobs', { action: 'dream' });
+  const idle = await dream();
+  assert.equal(idle.runs, 0);
+  await manage('jobs', { action: 'run', id: idle.id });
+  await waitFor(async () => (await dream()).log.length > 0);
+  const check = calls.find(c => c.messages.some(m => text(m).includes('Compare completed work with notes from ONE project')));
+  assert.ok(check, 'idle review uses its own prompt');
+  assert.deepEqual(check.tools ?? [], []);
+  assert.doesNotMatch(JSON.stringify(check.messages), /How their chats stand at|Do not skip the retry fixture|Always name the branch/);
+  assert.match((await dream()).log[0].text, /Changes saved: 1/);
+  const saved = (await get('/api/director/library')).pages.find(p => p.author === 'dream');
+  assert.equal(saved.project, cwd);
+  assert.equal(saved.locked, false);
+  await manage('jobs', { action: 'pause', id: idle.id });
+
+  // A person can import tentative rules from earlier chats. The controller
+  // token must not upgrade a quotation into approval (the old API did).
+  const suggest = async (quote) => (await fetch(`${base}/api/director/memory`, {
+    method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'suggest', session, quote, kind: 'you', text: 'Check retries before a release', scope: 'all' }),
+  })).json();
+  assert.equal((await suggest('Retries look clean.')).ok, false, 'an assistant reply is not evidence');
+  const imported = await suggest('Check retry logic');
+  assert.equal(imported.ok, true);
+  assert.equal(imported.rule.state, 'suggested');
+  assert.equal(imported.rule.by, 'director');
+  assert.equal(imported.rule.source.at, Date.parse(timestamp));
+  assert.equal(imported.rule.scope, 'all');
+  assert.ok(!existsSync(join(profile, 'rules', `omp-pulse-${imported.rule.id}.md`)));
+  assert.equal((await suggest('Check retry logic')).ok, false, 're-running the import cannot add a duplicate');
 
   // Director sessions must never appear in the regular /api/sessions listing.
   const listRes = await fetch(`${base}/api/sessions`, { headers: { Authorization: `Bearer ${token}` } });

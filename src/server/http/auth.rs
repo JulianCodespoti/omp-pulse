@@ -157,6 +157,7 @@ fn required_role(path: &str, method: &axum::http::Method) -> RequiredRole {
     // for GET requests.
     if path == "/api/diagnostics"
         || path == "/api/commands"
+        || path == "/api/director/library"
         || path == "/api/file"
         || path == "/api/file-info"
         || path == "/api/changed-files"

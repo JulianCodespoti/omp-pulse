@@ -9,16 +9,29 @@ import { Segmented } from "../ui/Segmented";
 import { BottomSheet, SectionLabel } from "../ui/Sheet";
 import { useDirector } from "./DirectorScope";
 import { isDirectorSessionPath } from "./director-state";
-import { KIND_LABEL, useMemoryChange, type DirectorMemory, type DirectorRule, type RuleKind } from "./knowledge";
+import { KIND_LABEL, scopeLabel, useMemoryChange, type RuleScope, type DirectorMemory, type DirectorRule, type RuleKind } from "./knowledge";
 
+const SCOPES = [
+  { value: "director", label: "Director" },
+  { value: "all", label: "All agents" },
+  { value: "files", label: "Files" },
+  { value: "text", label: "Phrase" },
+] as const;
+const HINT: Record<RuleScope, string> = {
+  director: "Only Director sees this, from its next turn.",
+  all: "Director and new omp sessions using this profile, including terminal chats.",
+  files: "An omp reminder when an edit or write matches this pattern. Not a guard before the edit.",
+  text: "An omp reminder when an agent writes this phrase in a reply. It doesn’t match your prompts.",
+};
 const KINDS = (["prompting", "you", "fact"] as const).map((value) => ({ value, label: KIND_LABEL[value] }));
 
 /** Written on the sheet itself, not in a box on it. At 16px or more, or iOS zooms in on focus. */
 const FIELD = "field-sizing-content block w-full resize-none bg-transparent caret-primary outline-none placeholder:text-tertiary";
 
 /** One rule, to read, change, take back or drop; without `rule`, a new one. */
-export function RuleSheet({ rule, memory, onClose }: {
+export function RuleSheet({ rule, memory, conflict, onClose }: {
   rule?: DirectorRule;
+  conflict?: string;
   memory?: DirectorMemory;
   onClose: () => void;
 }): JSX.Element {
@@ -26,16 +39,20 @@ export function RuleSheet({ rule, memory, onClose }: {
   const { busy, change } = useMemoryChange();
   const [text, setText] = useState(rule?.text ?? "");
   const [when, setWhen] = useState(rule?.when ?? "");
-  const [kind, setKind] = useState<RuleKind>(rule?.kind ?? "prompting");
+  const [kind, setKind] = useState<RuleKind>(rule?.kind ?? "you");
+  const [scope, setScope] = useState<RuleScope>(rule ? rule.scope ?? "director" : "all");
+  const [trigger, setTrigger] = useState(rule?.trigger ?? "");
+  const conditional = scope === "files" || scope === "text";
 
-  const changed = !rule || text.trim() !== rule.text || when.trim() !== (rule.when ?? "") || kind !== rule.kind;
+  const changed = !rule || text.trim() !== rule.text || when.trim() !== (rule.when ?? "") || kind !== rule.kind
+    || scope !== (rule.scope ?? "director") || (conditional && trigger.trim() !== (rule.trigger ?? ""));
   const inForce = rule?.state === "active";
   const versions = rule ? (memory?.changes ?? []).filter((version) => version.id === rule.id).reverse() : [];
   const from = rule?.source?.session;
 
   const save = async () => {
     haptic("light");
-    const wording = { text: text.trim(), when: when.trim(), kind };
+    const wording = { text: text.trim(), when: when.trim(), kind, scope, trigger: conditional ? trigger.trim() : "" };
     if (await change(rule ? { action: "keep", id: rule.id, seen: rule.seq, ...wording } : { action: "save", ...wording })) onClose();
   };
   const remove = async () => {
@@ -64,17 +81,20 @@ export function RuleSheet({ rule, memory, onClose }: {
           {rule && (inForce || rule.state === "suggested") ? (
             <IconAction Icon={Trash2Icon} label={inForce ? "Forget this rule" : "Don’t remember"} data-testid="rule-remove" disabled={busy} onClick={() => void remove()} />
           ) : null}
-          {inForce && !changed ? null : (
-            <IconAction Icon={CheckIcon} label={inForce ? "Save" : "Remember"} tone="accent" data-testid="rule-save" disabled={busy || !text.trim()} onClick={() => void save()} />
+          {inForce && !changed && !rule?.needsCheck && !conflict ? null : (
+            <IconAction Icon={CheckIcon} label={rule?.needsCheck ? "Confirm for 90 days" : conflict && !changed ? "Keep as is" : inForce ? "Save" : "Remember"} tone="accent" data-testid="rule-save" disabled={busy || !text.trim() || (conditional && !trigger.trim())} onClick={() => void save()} />
           )}
         </span>
       }
     >
       <div className="flex flex-col gap-5 pb-6">
+        {conflict ? (
+          <p className="break-words text-ui text-muted-foreground">Possible conflict: “{conflict}”<span className="mt-1 block text-meta">Edit the rule, forget it or tap the tick to keep it as is.</span></p>
+        ) : null}
         <div className="flex flex-col divide-y divide-hairline rounded-xl bg-card px-4 py-3.5">
           <textarea
             data-testid="rule-text"
-            aria-label="What Director should do or know"
+            aria-label="What to remember"
             placeholder="Always…"
             rows={rule ? 1 : 2}
             className={`${FIELD} pb-3.5 text-title text-foreground`}
@@ -87,7 +107,19 @@ export function RuleSheet({ rule, memory, onClose }: {
             <textarea data-testid="rule-when" rows={1} className={`${FIELD} text-body text-muted-foreground`} value={when} maxLength={500} aria-label="When it applies, and when not" placeholder="Any time" onChange={(event) => setWhen(event.target.value)} />
           </label>
         </div>
-        <Segmented size="compact" aria-label="What the rule is about" options={KINDS} value={kind} onChange={setKind} />
+        <section className="flex flex-col gap-2.5">
+          <SectionLabel className="pb-0">Where to use it</SectionLabel>
+          <Segmented testId="rule-scope" size="compact" aria-label="Where to use it" options={SCOPES} value={scope} onChange={(value) => { setScope(value); setTrigger(value === rule?.scope ? rule.trigger ?? "" : ""); }} />
+          {conditional ? (
+            <input data-testid="rule-trigger" aria-label={scope === "files" ? "File pattern" : "Phrase in a reply"} className={`${FIELD} border-b border-hairline py-2 text-body`} placeholder={scope === "files" ? "e.g. *.rs" : "e.g. ready to deploy"} maxLength={100} value={trigger} onChange={(event) => setTrigger(event.target.value)} />
+          ) : null}
+          <p className="text-meta text-muted-foreground">{HINT[scope]}</p>
+        </section>
+        <section className="flex flex-col gap-2.5">
+          <SectionLabel className="pb-0">Category</SectionLabel>
+          <Segmented size="compact" aria-label="What the rule is about" options={KINDS} value={kind} onChange={setKind} />
+          {kind === "fact" ? <p className="text-meta text-muted-foreground">{rule?.needsCheck ? "Paused. Tap the tick to confirm this is still true for another 90 days." : "Facts pause after 90 days until you confirm them."}</p> : null}
+        </section>
         {rule?.quote || rule?.why ? (
           <section>
             <div className="flex items-center justify-between pb-2">
@@ -108,7 +140,7 @@ export function RuleSheet({ rule, memory, onClose }: {
             <div className="divide-y divide-hairline rounded-xl bg-card px-4">
               {versions.map((version, at) => (
                 <div key={version.seq} className="flex items-start gap-3 py-3">
-                  <p className="min-w-0 flex-1 break-words text-ui text-muted-foreground">{version.text}</p>
+                  <p className="min-w-0 flex-1 break-words text-ui text-muted-foreground">{version.text}<span className="block text-meta text-tertiary">{scopeLabel(version)} · {version.state}</span></p>
                   <span className="pt-0.5 text-meta tabular-nums text-tertiary">{relativeTime(version.changed)}</span>
                   {at > 0 ? <IconAction Icon={Undo2Icon} label="Go back to this" className="-my-1.5 -mr-1.5" disabled={busy} onClick={() => void back(version.seq)} />
                     : <span aria-hidden className="-mr-1.5 w-8 shrink-0" />}

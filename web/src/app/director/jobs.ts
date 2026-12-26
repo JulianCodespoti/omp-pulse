@@ -13,6 +13,17 @@ export type RunOutcome = "told" | "quiet" | "failed" | "stopped";
 export interface DirectorJob {
   id: string;
   title: string;
+  watch?: { kind: string };
+  tokens?: number;
+  lastReview?: {
+    at: number;
+    messages: number;
+    partial: boolean;
+    repeats: number;
+    wrong: number;
+    suggestions: number;
+    checks: { id: string; seq: number; quote: string }[];
+  } | null;
   task: string;
   /** Their words that asked for it. */
   quote: string;
@@ -41,7 +52,7 @@ export interface JobReport {
   chats: { path: string; title: string; why: string; message: string; draft?: string; rules: string[] }[];
 }
 
-export type JobAction = "pause" | "resume" | "remove" | "run";
+export type JobAction = "dream" | "review" | "pause" | "resume" | "remove" | "run";
 
 export function useDirectorJobs(active = true): UseCachedResourceResult<{ jobs: DirectorJob[] }> {
   return useDirectorResource<{ jobs: DirectorJob[] }>(resourceKeys.directorJobs(), "/api/director/jobs", active);

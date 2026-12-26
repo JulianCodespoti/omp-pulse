@@ -224,6 +224,10 @@ pub enum Watch {
     Files(Vec<String>),
     /// Web pages.
     Pages(Vec<String>),
+    /// Only the person's recent messages, without replies or tools.
+    Review,
+    /// A tool-free, project-scoped consolidation of completed work.
+    Dream,
     /// Nothing: it is done every time.
     #[default]
     Time,
@@ -236,6 +240,30 @@ pub enum State {
     Paused,
     /// Kept for a day, for whoever taps Undo.
     Removed,
+}
+
+/// Counts of possible misses from a sample, not a measure of accuracy.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Review {
+    pub at: u64,
+    pub messages: usize,
+    pub partial: bool,
+    pub repeats: usize,
+    pub wrong: usize,
+    pub suggestions: usize,
+    /// Keep unresolved flags even if the next week is quiet, but notify only
+    /// for a newly challenged version, not once a week until they decide.
+    pub checks: Vec<Check>,
+    #[serde(default)]
+    pub new_checks: usize,
+}
+
+/// Flag only the version that the reviewer saw. An edit clears the flag.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Check {
+    pub id: String,
+    pub seq: u64,
+    pub quote: String,
 }
 
 /// A run under way.
@@ -343,6 +371,8 @@ pub struct Job {
     pub seen: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running: Option<Running>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_review: Option<Review>,
     /// Looks, and the ones among them for which a model was asked.
     #[serde(default)]
     pub looks: u64,
@@ -493,6 +523,7 @@ impl Book {
             looked: None,
             seen: BTreeMap::new(),
             running: None,
+            last_review: None,
             looks: 0,
             runs: 0,
             tokens: 0,
@@ -624,14 +655,19 @@ impl Job {
             }
         } else if run.outcome != Outcome::Stopped {
             self.fails = 0;
-            self.seen = running.seen;
+            // A review uses one-time references to the messages it saw. Never
+            // carry the paths forward to the next brief.
+            if !matches!(self.watch, Watch::Review | Watch::Dream) {
+                self.seen = running.seen;
+            }
             self.looked = Some(running.started);
         }
         while self.log.len() >= LOG {
             self.log.pop_front();
         }
+        let tell = run.outcome == Outcome::Told;
         self.log.push_back(run);
-        let report = running.report.filter(|_| !failed);
+        let report = running.report.filter(|_| tell);
         if report.as_ref().is_some_and(|report| report.finished) {
             self.pause("Finished");
         }

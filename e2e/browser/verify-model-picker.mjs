@@ -112,12 +112,14 @@ try {
   await openModelFromSettings();
   const openedFromSettings = await page.waitForSelector(activePicker, { visible: true, timeout: 5000 }).then(() => true, () => false);
   check("the Model row of Chat settings opens the picker", openedFromSettings);
-  await page.waitForSelector(`${activePicker} [data-testid='model-item']`, { visible: true, timeout: 20000 });
+  // A warm catalogue can paint before this chat's current model arrives.
+  // Wait for a selection somewhere, then check ordering independently.
+  await page.waitForSelector(`${activePicker} [data-testid='model-item'][data-current='true']`, { timeout: 20000 });
   // The list must OPEN on the model in use. 164 entries arrive oldest-first, so
   // without pinning it opened on a 2024 Sonnet with the live model below the
   // fold and nothing marked at all.
-  const pinned = await page.evaluate(() => {
-    const first = document.querySelector("[data-testid='model-item']");
+  const pinned = await page.$eval(activePicker, (picker) => {
+    const first = picker.querySelector("[data-testid='model-item']");
     if (!first) return null;
     return { text: (first.textContent || "").trim().slice(0, 40), current: first.getAttribute("data-current") === "true" };
   });
@@ -130,8 +132,8 @@ try {
   const info = `${activePicker} [data-testid='model-info']`;
   await page.locator(info).click();
   await page.waitForSelector(`${activePicker} [data-testid='model-metrics']`, { visible: true });
-  check("inspecting a model does not select it", await page.evaluate(() =>
-    document.querySelector('[data-testid=model-item]')?.dataset.current === 'true'));
+  check("inspecting a model does not select it", await page.$eval(activePicker, (picker) =>
+    picker.querySelector('[data-testid=model-item]')?.dataset.current === 'true'));
   await page.locator(info).click();
 
   // Below Current and Recent, each provider group is NEWEST RELEASE FIRST.
