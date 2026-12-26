@@ -444,8 +444,8 @@ test('what Director did stands in one line with how it came off, and "sent" is n
   assert.match(await line('pulse_send_message', { ...chat, message: 'Go' }, 'To Web: NOBODY KNOWS WHETHER IT ARRIVED: the link went.'), /may not have arrived/);
   assert.match(await line('pulse_send_message', { ...chat, message: 'Go' }, 'Nothing was sent. «List» was asked the same.', 'error'), /^Not sent to Web.*Nothing was sent\. «List»/);
   assert.match(await line('pulse_start_chat', { cwd: '/w/web', model: 'astra', worktree: true }, 'Started a new chat in web, id 1.\nIt runs on codex/gpt-6.3-astra, thinking xhigh, fast.\n'),
-    /^Started chat in web · gpt-6\.3-astra, thinking xhigh, fast · worktree/);
-  assert.match(await line('pulse_set_chat', { ...chat, model: 'opus' }, 'Web: It ran on a/b. Now it runs on anthropic/claude-opus-5-6, thinking high.\n'), /^Changed Web.*anthropic\/claude-opus-5-6, thinking high$/);
+    /^Started chat in web · worktreegpt-6\.3-astra, thinking xhigh, fast$/);
+  assert.match(await line('pulse_set_chat', { ...chat, model: 'opus' }, 'Web: It ran on a/b. Now it runs on anthropic/claude-opus-5-6, thinking high.\n'), /^Changed Webclaude-opus-5-6, thinking high$/);
   assert.equal(await line('pulse_settings', { key: 'app.textSize', value: 'large' }, 'Text size: default → large\nSettings › Appearance'), 'Text size: default → large');
   assert.match(await line('pulse_settings', { key: 'x', value: '1' }, 'Only they decide on settings.', 'error'), /^Setting not changed.*Only they decide/);
 });

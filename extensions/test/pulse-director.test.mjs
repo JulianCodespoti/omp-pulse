@@ -383,7 +383,7 @@ test('sent is not arrived, and what the daemon has against it keeps it here', as
   const prompts = () => calls.filter(({ path }) => path === '/api/prompt').length;
   const before = prompts();
   state.answers['/api/director/before'] = { ok: true, against: ['«Web» (id 1234) was asked the same at 14:02, and is at work.'] };
-  await assert.rejects(send(), /Nothing was sent\. «Web»[^]*is at work\. Tell them/);
+  await assert.rejects(send(), /Nothing was sent\. «Web»[^]*is at work\.\nTell them/);
   assert.equal(prompts(), before);
   state.answers['/api/prompt'] = { ok: true, receipt: { state: 'received' } };
   await send({ anyway: true });

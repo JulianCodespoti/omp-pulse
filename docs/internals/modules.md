@@ -117,7 +117,7 @@ Last verified: 2026-12-26
 | `server/http/director/jobs.rs` | 1163 | The jobs Director repeats: their endpoint, and the task that does them. |
 | `server/http/director/knowledge.rs` | 387 | Endpoints for what Director learns: a chat told turn by turn, the rules it remembers, and the messages it drafted. |
 | `server/http/director/review.rs` | 476 | Weekly rule review: a bounded sample of recent user messages, with one-use references for checking quotes. |
-| `server/http/director/settings.rs` | 559 | Settings that Director looks up and changes when the person asks for it: omp's, this daemon's own, and those of the app that they have open. |
+| `server/http/director/settings.rs` | 561 | Settings that Director looks up and changes when the person asks for it: omp's, this daemon's own, and those of the app that they have open. |
 | `server/http/export.rs` | 292 | Session export: omp writes an HTML export into a daemon-named file that is served once and unlinked, and a sweeper removes leftovers. |
 | `server/http/files.rs` | 939 | Confined project-file and read-only session-resource endpoints: listing, search, changes, browsing, previews, raw downloads and project-file saves. |
 | `server/http/files/changed.rs` | 219 | The result files a turn's own commands left in the chat's folder. |
@@ -214,7 +214,7 @@ Last verified: 2026-12-26
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1553 | Shared types for the omp-pulse daemon. |
 
-Totals: 205 module files, 115986 lines (test-only files excluded).
+Totals: 205 module files, 115988 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive
