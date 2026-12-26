@@ -389,7 +389,7 @@ function ModelSheet({
   models: readonly ModelInfo[];
   recent: readonly string[];
   native?: NativeModelPicker;
-  /** Rows to show until `native` answers; never searched by omp, so a query filters them here. */
+  /** First paint and browsing order for this visit. Searches use omp's matches once available. */
   warm?: NativeModelPicker;
   search?: { query: string; setQuery: (query: string) => void };
   loading: boolean;
@@ -461,13 +461,18 @@ function ModelSheet({
   const groups = useMemo(() => {
     if (!picker || (!native && searching)) return groupModels(models, recent, selected, query, activeProviderFilter, activeSort);
     if (quickRoles) return [];
-    // Keep omp's recent order in Recent. Group the rest by provider so a
-    // busy catalogue does not bury a whole provider beneath other releases.
+    // Refresh the actual choices and their checkmarks, but don't replace
+    // Recent under a resting finger with another agent's order.
+    const order = warm ?? picker;
+    const recentKeys = searching ? [] : order.rows.slice(0, order.recent).map((row) => modelKey(row.model));
     const current = picker.rows.find((row) => row.current)?.model;
-    const recentKeys = searching ? [] : picker.rows.slice(0, picker.recent).map((row) => modelKey(row.model));
+    // Without a hint, the current model can already lead Recent. Splitting
+    // it off under a new heading moves every button below it down one row.
+    const alreadyFirst = current && warm && activeSort === "default" && recentKeys[0] === modelKey(current)
+      && !warm.rows.some((row) => row.current);
     // omp already matched the query, including its provider/ search syntax.
-    return groupModels(models, recentKeys, current, "", activeProviderFilter, activeSort);
-  }, [native, picker, models, recent, selected, query, quickRoles, searching, activeProviderFilter, activeSort]);
+    return groupModels(models, recentKeys, alreadyFirst ? undefined : current, "", activeProviderFilter, activeSort);
+  }, [native, picker, warm, models, recent, selected, query, quickRoles, searching, activeProviderFilter, activeSort]);
   useEffect(() => {
     if (!searching) return;
     visit.current.query = query.trim().slice(0, 60);
@@ -543,7 +548,13 @@ function ModelSheet({
               </span>
             }
             subtitle={subtitle}
-            trailing={checked ? <CheckIcon data-testid="model-current-check" aria-hidden className="size-5 shrink-0 text-primary-text" /> : null}
+            // A late check mark used to take a line from the model's roles,
+            // pushing the next button 18px down under the user's finger.
+            trailing={
+              <span aria-hidden className="size-5">
+                {checked && <CheckIcon data-testid="model-current-check" className="size-full text-primary-text" />}
+              </span>
+            }
           />
           <IconAction
             Icon={InfoIcon}
@@ -1068,10 +1079,8 @@ function modelLevels(state: SessionState | undefined, model: Partial<SessionMode
  * chat got, marked with this chat's model, or the plain catalogue when there
  * has been none.
  *
- * It must group exactly as the answer will. The catalogue alone used to be
- * painted, without a Current group or omp's Recent order; a second later the
- * answer inserted both above the rows being read, and a tap aimed at one model
- * switched the chat to the one that had moved under the finger.
+ * Two running chats can have different recent lists. The first paint sets
+ * the order for this visit, not which models are available or checked.
  */
 function warmPicker(token: string, hint: SessionModel): NativeModelPicker | undefined {
   const catalogue = peekResource<ModelInfo[]>(token, resourceKeys.models())?.data ?? EMPTY_CATALOGUE.models;
@@ -1109,12 +1118,13 @@ function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint,
   const catalogue = useModelCatalogue(sessionPath, open && native.unsupported);
   const load = native.unsupported ? catalogue : native;
   const nativeModels = useMemo(() => native.data?.rows.map((row) => row.model), [native.data]);
-  // Frame-0 paint: the last known list while the chat's omp answers (zero skeleton flash).
-  const warming = open && !native.data && !native.unsupported;
-  const warm = useMemo(
-    () => warming ? warmPicker(token, { model: currentModelHint ?? undefined, ...sessionModelHint }) : undefined,
-    [warming, token, currentModelHint, sessionModelHint],
-  );
+  // The first list belongs to this opening. A background read (even one
+  // still waiting for prices) replaces the shared cache for the next one.
+  const opening = useMemo(() => {
+    if (!native.visit.enabled) return;
+    return warmPicker(native.visit.token, { model: currentModelHint ?? undefined, ...sessionModelHint });
+  }, [native.visit]);
+  const warm = native.unsupported ? undefined : opening;
   const warmModels = useMemo(() => warm?.rows.map((row) => row.model), [warm]);
   const models = nativeModels ?? (native.unsupported ? catalogue.models : warmModels ?? EMPTY_CATALOGUE.models);
   const recent = native.unsupported ? catalogue.recent : EMPTY_CATALOGUE.recent;
