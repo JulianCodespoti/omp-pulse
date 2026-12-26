@@ -1,5 +1,5 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { JSX, UIEvent } from "react";
+import { Component, createRef, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { JSX, ReactNode, UIEvent } from "react";
 import {
   ArrowLeftIcon,
   ChevronDownIcon,
@@ -96,6 +96,56 @@ const rowShape =
 const navRow = cn(rowShape, "min-h-[52px] gap-4 text-[1.25rem] font-medium tracking-[-0.015em]");
 const navIcon = "size-[22px] shrink-0 text-foreground";
 const heading = "m-0 mt-7 mb-1 flex min-h-8 items-center px-7 text-[0.9375rem] font-semibold tracking-[-0.01em] text-foreground";
+
+interface ChatListScrollProps {
+  rows: readonly OmpSessionSummary[];
+  scope: string | null;
+  onScroll: (event: UIEvent<HTMLDivElement>) => void;
+  className: string;
+  children: ReactNode;
+}
+
+interface ListPlace {
+  row: HTMLElement;
+  before: Element | null;
+  after: Element | null;
+  top: number;
+}
+
+// An older chat going to the top can reinsert every row above it. The
+// browser either loses its anchor or follows the promoted row all the way
+// to the top, so this list owns its position instead of asking for both.
+// Take a snapshot just before React moves them, not on every scroll frame.
+class ChatListScroll extends Component<ChatListScrollProps, unknown, ListPlace | null> {
+  private readonly list = createRef<HTMLDivElement>();
+
+  getSnapshotBeforeUpdate(previous: ChatListScrollProps): ListPlace | null {
+    const { scope, rows } = this.props;
+    if (scope === null || scope !== previous.scope || rows === previous.rows) return null;
+    const list = this.list.current;
+    if (!list || list.scrollTop <= 0) return null;
+    const box = list.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    const row = hit?.closest<HTMLElement>("[data-session-path]");
+    if (!row || !list.contains(row)) return null;
+    return { row, before: row.previousElementSibling, after: row.nextElementSibling, top: row.getBoundingClientRect().top };
+  }
+
+  componentDidUpdate(_previous: ChatListScrollProps, _state: unknown, place?: ListPlace | null) {
+    const list = this.list.current;
+    if (!list || !place) return;
+    const { row, before, after, top } = place;
+    // If the row in the middle was the one promoted, don't follow it.
+    if (!row.isConnected || (before !== row.previousElementSibling && after !== row.nextElementSibling)) return;
+    const moved = row.getBoundingClientRect().top - top;
+    if (moved) list.scrollTop += moved;
+  }
+
+  render() {
+    const { onScroll, className, children } = this.props;
+    return <div ref={this.list} onScroll={onScroll} className={className}>{children}</div>;
+  }
+}
 
 /**
  * The app's left drawer, after ChatGPT's sidebar: the computer, Director and
@@ -729,10 +779,12 @@ export const SessionSwitcher = memo(function SessionSwitcher({
         </header>
       ) : null}
 
-      <div
+      <ChatListScroll
+        rows={shown}
+        scope={active && !searchOpen ? project ?? "" : null}
         onScroll={handleListScroll}
         className={cn(
-          "min-h-0 flex-1 overflow-y-auto overscroll-contain pb-[calc(6.5rem+env(safe-area-inset-bottom))]",
+          "min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none] pb-[calc(6.5rem+env(safe-area-inset-bottom))]",
           searchOpen || project !== null
             ? "pt-[calc(env(safe-area-inset-top)+4.5rem)]"
             : "pt-[calc(env(safe-area-inset-top)+2.75rem)]",
@@ -987,7 +1039,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
           </div>
         )}
 
-      </div>
+      </ChatListScroll>
 
       {/* The way to a new chat, search and settings, over rows that fade out below. */}
       {!searchOpen ? (
