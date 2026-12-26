@@ -177,7 +177,10 @@ export function UsagePanel({
       : COUNTED;
 
   return (
-    <div className="space-y-6">
+    // This visit starts at the sheet's full height. A timeout can reduce
+    // both sets of figures to two notices, moving Close down under a tap
+    // and back up again on Retry. Leave short, synchronous /stats alone.
+    <div className="space-y-6" data-sheet-fill={limits ? "" : undefined}>
       {/* Account count is unknown. Two placeholder meters let the reader start
           reading counts which then jumped a screen. Reserve the first page of
           the sheet (88dvh less its header) until we know. Counts are still a
