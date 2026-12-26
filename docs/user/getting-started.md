@@ -6,8 +6,8 @@ skip this guide and read [Phone mode](phone-mode.md).
 
 ## 1. What you need
 
-- A Mac, Windows or Linux computer with [omp](https://github.com/can1357/oh-my-pi) installed and working. Check with `omp --version`.
-- An Android phone or an iPhone.
+- A Mac, Windows or Linux computer with [omp](https://github.com/can1357/oh-my-pi) installed and working. Check with `omp --no-session -p "Reply with exactly: ready"`. If omp has no model, run `omp setup` to sign in and choose one.
+- A browser on the computer, or an Android phone or iPhone.
 - [Tailscale](https://tailscale.com) signed in on both the computer and the phone. It is optional but recommended: it gives your computer a private, secure address that works anywhere.
 
 ## 2. Install Pulse

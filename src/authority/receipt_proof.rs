@@ -11,7 +11,7 @@
 //! `forwarded` (`ACCEPTED_OUTCOME_UNTRACKED`): delivered, outcome unrecorded.
 //! Nothing is resent, and an entry proves at most one command.
 //!
-//! Matching, per session file, in order of command creation:
+//! Matching per file, other possible sends before uncertain ones, then oldest first:
 //! 1. The full fingerprint (session, text, images) equals the entry's. Text
 //!    prompts match this way; photos do not, because omp stores them
 //!    re-encoded behind `blob:` references.
@@ -97,24 +97,32 @@ type Transcripts = HashMap<String, Fold<Vec<UserEntry>>>;
 /// One pass over every session file that has uncertain receipts. Returns the
 /// number settled.
 fn reconcile(ledger: &CommandLedger, seen: &mut Transcripts) -> usize {
+    let mut files = ledger.uncertain_files();
+    seen.retain(|file, _| files.contains(file));
+    files.retain(|file| {
+        let fold = seen.entry(file.clone()).or_default();
+        fold.advance(Path::new(file), |entries, line, _| {
+            entries.extend(user_entry(line));
+        })
+        .is_ok()
+    });
+    if files.is_empty() {
+        return 0;
+    }
+    // Admission precedes the write. Take the receipts AFTER reading the files
+    // or a second phone can add a row whose own command we never consider.
     let rows = ledger.proof_rows();
     let mut by_file: HashMap<&str, Vec<&ProofRow>> = HashMap::new();
     for row in &rows {
-        by_file.entry(row.file.as_str()).or_default().push(row);
-    }
-    by_file.retain(|_, rows| rows.iter().any(|r| r.uncertain));
-    seen.retain(|file, _| by_file.contains_key(file.as_str()));
-    let mut settle = Vec::new();
-    for (file, mut rows) in by_file {
-        let fold = seen.entry(file.to_owned()).or_default();
-        let read = fold.advance(Path::new(file), |entries, line, _| {
-            entries.extend(user_entry(line));
-        });
-        if read.is_err() {
-            continue;
+        if files.contains(&row.file) {
+            by_file.entry(&row.file).or_default().push(row);
         }
-        rows.sort_by_key(|r| r.created_at);
-        settle.extend(matches(&rows, &fold.state));
+    }
+    let mut settle = Vec::new();
+    for (file, rows) in by_file {
+        if rows.iter().any(|r| r.uncertain) {
+            settle.extend(matches(&rows, &seen[file].state));
+        }
     }
     if settle.is_empty() {
         return 0;
@@ -135,9 +143,12 @@ fn reconcile(ledger: &CommandLedger, seen: &mut Transcripts) -> usize {
     }
 }
 
-/// Command ids among `rows` (one file, sorted by `created_at`) that are
-/// uncertain and proven delivered by `entries`.
+/// Uncertain command ids proven delivered by this file.
 fn matches(rows: &[&ProofRow], entries: &[UserEntry]) -> Vec<String> {
+    // Reserve evidence for known and in-flight sends first. Otherwise an old
+    // lost "Continue" gets credit for a later acknowledged one after restart.
+    let mut rows = rows.to_vec();
+    rows.sort_by_key(|r| (r.uncertain, r.created_at, r.command_id.as_str()));
     let mut claimed = vec![false; entries.len()];
     let mut matched = vec![false; rows.len()];
     let mut out = Vec::new();
@@ -252,6 +263,63 @@ mod tests {
                 None,
             )
             .unwrap();
+    }
+
+    #[test]
+    fn one_entry_is_not_proof_of_a_lost_send_and_a_later_acknowledged_one() {
+        let t = 1_800_000_000_000;
+        for photos in [0, 1] {
+            // The first phone wrote to the original. The second sent from
+            // its copy. Both commands need evidence in the same file.
+            let command = |path: &str, at, uncertain| ProofRow {
+                command_id: path.into(),
+                session_path: path.into(),
+                file: "copy".into(),
+                created_at: at,
+                uncertain,
+                fingerprint: CommandLedger::fingerprint(
+                    path,
+                    "Continue",
+                    &vec![json!({"data":"original"}); photos],
+                ),
+                witness: Some(CommandLedger::transcript_witness(path, "Continue", photos)),
+            };
+            let lost = command("original", t, true);
+            let entry = |at| user_entry(line("Continue", photos, at).as_bytes()).unwrap();
+            for at in [t, t + 100] {
+                let delivered = command("copy", at, false);
+                let rows = [&lost, &delivered];
+                assert!(
+                    matches(&rows, &[entry(at)]).is_empty(),
+                    "the second phone owns that row"
+                );
+                assert_eq!(matches(&rows, &[entry(at), entry(at + 1)]), ["original"]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_known_unsent_attempt_never_takes_the_row_of_its_retry() {
+        let dir =
+            std::env::temp_dir().join(format!("omp-pulse-proof-unsent-{}", std::process::id()));
+        let ledger = CommandLedger::open(&dir).unwrap();
+        let file = "copy";
+        for id in ["unsent", "retry"] {
+            ledger
+                .submit(id, file, &CommandLedger::fingerprint(file, "Continue", &[]))
+                .unwrap();
+        }
+        ledger
+            .update("unsent", ReceiptState::Failed, Some("child_unsent"), None)
+            .unwrap();
+        uncertain(&ledger, "retry");
+        let rows = ledger.proof_rows();
+        let mut rows: Vec<_> = rows.iter().collect();
+        rows.sort_by_key(|r| r.uncertain);
+        let entry = user_entry(line("Continue", 0, created(&ledger, "retry")).as_bytes()).unwrap();
+        let found = matches(&rows, &[entry]);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(found, ["retry"]);
     }
 
     #[test]

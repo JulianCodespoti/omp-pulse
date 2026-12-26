@@ -653,14 +653,31 @@ impl CommandLedger {
         out
     }
 
-    /// Every hot receipt, for matching against session transcripts
-    /// (`receipt_proof`). Settled ones take part too: each transcript entry
-    /// proves at most one command.
+    /// Which files to read before asking who could have written each entry.
+    pub(crate) fn uncertain_files(&self) -> HashSet<String> {
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        inner
+            .receipts
+            .values()
+            .filter(|r| matches!(r.receipt.state, ReceiptState::Uncertain))
+            .map(|r| r.file().to_owned())
+            .collect()
+    }
+
+    /// Hot receipts that could have reached omp. A failed send or one still
+    /// waiting for a free agent cannot own the row of a successful retry.
     pub(crate) fn proof_rows(&self) -> Vec<ProofRow> {
         let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         inner
             .receipts
             .values()
+            .filter(|r| match r.receipt.state {
+                ReceiptState::Failed => false,
+                ReceiptState::Accepted => {
+                    r.receipt.code.as_deref() != Some(crate::omp::child::AGENTS_BUSY)
+                }
+                _ => true,
+            })
             .map(|r| ProofRow {
                 command_id: r.receipt.command_id.clone(),
                 session_path: r.receipt.session_path.clone(),
