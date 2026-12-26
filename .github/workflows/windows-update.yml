@@ -27,8 +27,9 @@ jobs:
           foreach ($installer in @('^irm https://omp.sh/install.ps1 ', '^ +irm .*/main/install.ps1 ')) {
             $line = @($readme | Select-String -Pattern $installer)
             if ($line.Count -ne 1) { throw 'missing README command' }
+            $nextCommand = $readme[$line[0].LineNumber]
             $line[0].Line | Invoke-Expression
-            $readme[$line[0].LineNumber] | Invoke-Expression
+            $nextCommand | Invoke-Expression
           }
           omp --version
           $from = omp-pulse --version
