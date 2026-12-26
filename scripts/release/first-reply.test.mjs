@@ -6,6 +6,14 @@ import { readFileSync } from "node:fs";
 // whether it has a working model. Keep the entire first turn in the README.
 const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
 const desktop = readme.split("### On your computer")[1].split("### On your phone")[0];
+// Alpine's loader can't start the Ubuntu build, even with the C++
+// libraries installed for omp. Its own package installs the server on PATH.
+test("Alpine has a native CPU server and runs it from the model folder", () => {
+  const before = desktop.split("<summary>No provider account?")[1].split("./llama-server -m")[0];
+  assert.match(before, /apk add [^`\n]*llama-server llama\.cpp-cpu/, "no musl server for the local model");
+  assert.match(before, /`model\.gguf`[^.]*folder[\s\S]*`llama-server`[^\n]*`\.\//);
+});
+
 const blocks = [...desktop.matchAll(/```(sh|powershell)\n([\s\S]*?)```/g)];
 for (const [shell, installer] of [
   ["sh", "curl -fsSL https://omp.sh/install | sh"],
