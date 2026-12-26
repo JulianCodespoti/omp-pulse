@@ -36,7 +36,7 @@ const studio = computer("studio", { base: BASE, token: TOKEN, sessions: SESSIONS
 const all = [studio, desk];
 chatOn(studio, "Fix the checkout", 40);
 const weekly = chatOn(studio, "Weekly report", 5);
-chatOn(desk, "Registry clean-up", 90);
+const registry = chatOn(desk, "Registry clean-up", 90);
 const driver = chatOn(desk, "Port the printer driver", 20);
 
 /** The answer of a computer to the app, as it is. */
@@ -62,7 +62,10 @@ await page.evaluateOnNewDocument((computers) => {
     state: () => JSON.stringify({ supported: false, mode: "laptop", phase: "idle", installed: false, progress: -1, appUrl: null, laptopUrl: mine.url, computers: computers.map(({ url }) => url), downloadBytes: 0, ompVersion: "" }),
     access: () => "{}",
     computerStatus: () => "{}",
-    otherChats: (known) => (window.fromApp.revision === known ? "" : JSON.stringify(window.fromApp)),
+    otherChats: (known) => {
+      window.readRevision = window.fromApp.revision;
+      return window.readRevision === known ? "" : JSON.stringify(window.fromApp);
+    },
     keepSeen: (markers) => { window.toApp.push(["keepSeen", markers]); },
     openChatOn: (url, path) => { window.toApp.push(["openChatOn", url, path]); return '{"ok":true}'; },
     useComputer: (url) => { window.toApp.push(["useComputer", url]); return '{"ok":true}'; },
@@ -206,6 +209,35 @@ try {
   await page.tap(`${LIST} [data-testid='switcher-computer']`);
   await page.waitForSelector(`${menu}[data-open]`);
   check("the menu can switch again", !(await page.$eval(menu, (el) => el.textContent.includes("Switching"))));
+
+  // An answer from the other computer can move the next chat under a finger
+  // already on the glass. The browser decides what it clicked at the lift.
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(menu, { hidden: true });
+  await atRest(page);
+  await listed("driver first", (found) => found[0]?.title === "Port the printer driver");
+  const driverRow = await page.waitForSelector(`${LIST} [data-testid='session-row'][data-session-path="${driver}"]`);
+  const painted = () => driverRow.evaluate((row) => new Promise((resolve) => {
+    const observer = new IntersectionObserver(([{ boundingClientRect: box }]) => {
+      observer.disconnect();
+      resolve({ x: Math.round(box.right - 20), y: Math.round(box.top + box.height / 2), top: Math.round(box.top) });
+    });
+    observer.observe(row);
+  }));
+  const before = await painted();
+  appendFileSync(registry, `${JSON.stringify({ type: "message", id: "a0000003", parentId: "a0000002", timestamp: new Date().toISOString(), message: { role: "assistant", content: [{ type: "text", text: "Registry checked." }], stopReason: "stop" } })}\n`);
+  await until("desk to have the new reply", async () => JSON.parse(await ask(desk, "/api/sessions?limit=50")).sessions[0]?.path === registry);
+  const finger = await page.touchscreen.touchStart(before.x, before.y);
+  await app();
+  await page.waitForFunction(() => window.readRevision === window.fromApp.revision);
+  await atRest(page);
+  const held = await painted();
+  check("a reply on desk leaves the pressed row in place", held.top === before.top, `moved ${held.top - before.top} px`);
+  await finger.end();
+  const target = await until("the tap to open a chat", async () => (await app()).find(([call]) => call === "openChatOn"));
+  check("the tap opens the pressed chat", target[1] === desk.url && target[2] === driver, target[2] === registry ? "Registry clean-up" : target[2] === driver ? "Port the printer driver" : "another chat");
+  now = await listed("refresh after lift", (found) => found[0]?.title === "Registry clean-up");
+  check("the new reply leads the list after the finger lifts", now[1]?.title === "Port the printer driver", order(now));
 
   check("no page errors", pageErrors.length === 0, pageErrors.join(" | "));
 } catch (error) {

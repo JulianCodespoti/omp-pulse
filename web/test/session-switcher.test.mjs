@@ -301,6 +301,22 @@ test('offline drawer falls back to cached unscoped store sessions when its own l
  assert.equal(f.byId('switcher-error'), null);
 });
 
+for (const end of ['scroll', 'hide']) test(`a drawer refresh waits for a press, not for the next tap after ${end}`, async t => {
+ const f = await fixture(t, [], null, { manual: true });
+ await f.act(async () => f.store.getState().setSessions([session(1)]));
+ const row = f.rows()[0];
+ const touch = type => f.act(async () => row.dispatchEvent(Object.assign(new f.w.MouseEvent(type, { bubbles: true }), {
+  pointerType: 'touch', isPrimary: true, pointerId: 7,
+ })));
+ await touch('pointerdown');
+ await f.reply(0, { sessions: [session(0), session(1)] });
+ assert.equal(f.paths()[0], session(1).path, 'the delayed first page must not displace the row being pressed');
+ if (end === 'scroll') await touch('pointercancel');
+ else { await f.visibility('hidden'); await f.visibility('visible'); }
+ assert.deepEqual(f.paths(), ['/synthetic/s0.jsonl', '/synthetic/s1.jsonl']);
+ assert.deepEqual(Array.from(f.calls.switch), []);
+});
+
 test('an active drawer follows a socket refresh without copying the main scope or polling on a 304', async t => {
  const sessions = [session(1)];
  const f = await fixture(t, sessions, null, {active:false});

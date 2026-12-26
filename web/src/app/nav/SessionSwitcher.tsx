@@ -310,7 +310,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
 
   // Socket revisions invalidate dialog status. Some desktop dialogs have no
   // listing row: still reconcile periodically, or every tick on a stale link.
-  const [awaiting, setAwaiting] = useState<ReadonlySet<string>>(NO_AWAITING);
+  const [liveAwaiting, setAwaiting] = useState<ReadonlySet<string>>(NO_AWAITING);
   useEffect(() => {
     if (!active || !visible || typeof DaemonApi.prototype.awaiting !== "function") return;
     const token = readPairingToken();
@@ -467,23 +467,52 @@ export const SessionSwitcher = memo(function SessionSwitcher({
   const deleted = useDeletedPaths();
   const listed = scopedGood?.sessions ?? unscopedFallback ?? NO_SESSIONS;
   const outbox = useSyncExternalStore(subscribeOutbox, readOutbox);
-  const sessions = useMemo(() => {
+  const liveSessions = useMemo(() => {
     const all = project === null ? withWaitingChats(listed, outbox) : listed;
     return deleted.size ? all.filter((session) => !deleted.has(session.path)) : all;
   }, [listed, outbox, project, deleted]);
   const pinnedVersion = useSyncExternalStore(subscribeLocalState, getLocalStateVersion, getLocalStateVersion);
-  const pinnedSet = useMemo(() => getPinnedSet(), [pinnedVersion]);
+  const livePins = useMemo(() => getPinnedSet(), [pinnedVersion]);
 
   // The chats of the other computers this phone is paired with stand among these. They are read
   // also while the list holds this one's alone: the app keeps the page of a computer that answers.
   const paired = useOtherComputers(active, visible);
-  const others = useListedAlone() ? NO_COMPUTERS : paired;
-  const elsewhere = useOtherChats(others);
   useKeptSeen(cachedUnscopedSessions);
+
+  // Chromium clicks the row under the finger at lift. A reply on another
+  // computer moved its chat up a row during a tap and opened it instead.
+  // Hold only the list being drawn, not the refresh or the action's data.
+  const live = {
+    sessions: liveSessions, awaiting: liveAwaiting, pinnedSet: livePins,
+    others: useListedAlone() ? NO_COMPUTERS : paired,
+    hasMoreLoaded: listed.length > RECENT_LIMIT, hasOlder: nextCursor !== null,
+  };
+  const [press, setPress] = useState<{ id: number; request: typeof request; rows: typeof live } | null>(null);
+  useLayoutEffect(() => {
+    if (!press) return;
+    // The page can be hidden or the drawer closed without a pointerup.
+    if (press.request !== request) { setPress(null); return; }
+    let frame = 0;
+    const lift = (event: PointerEvent) => {
+      if (event.pointerId !== press.id) return;
+      // A scroll cancels the tap: let older pages appear as usual. On a
+      // lift, let the browser dispatch the click before changing the rows.
+      if (event.type === "pointercancel") setPress(null);
+      else frame = requestAnimationFrame(() => setPress(null));
+    };
+    window.addEventListener("pointerup", lift, true);
+    window.addEventListener("pointercancel", lift, true);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("pointerup", lift, true);
+      window.removeEventListener("pointercancel", lift, true);
+    };
+  }, [press, request]);
+  const { sessions, awaiting, pinnedSet, others, hasMoreLoaded, hasOlder } = press?.request === request ? press.rows : live;
+  const elsewhere = useOtherChats(others);
 
   const trimmedQuery = searchOpen ? query.trim() : "";
   const searching = trimmedQuery !== "";
-  const hasMoreLoaded = listed.length > RECENT_LIMIT;
 
   const shown = useMemo(() => {
     // A path is a chat of this computer: another one can have a chat at the same path.
@@ -492,7 +521,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
       return computer ? computer.pinned.has(session.path) : session.path === currentPath || pinnedSet.has(session.path);
     };
     const statusOf = (session: OmpSessionSummary) => statusOn(session, elsewhere.get(session), awaiting);
-    const beside = project === null ? chatsBeside(sessions, !searching && nextCursor !== null, elsewhere) : [];
+    const beside = project === null ? chatsBeside(sessions, !searching && hasOlder, elsewhere) : [];
     const base = [...sessions, ...beside]
       .sort((a, b) => activeTime(b) - activeTime(a))
       .filter(
@@ -508,7 +537,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
         statusOf(session) === "needs-you" ||
         statusOf(session) === "working",
     );
-  }, [sessions, elsewhere, searching, trimmedQuery, currentPath, pinnedSet, awaiting, project, hasMoreLoaded, nextCursor]);
+  }, [sessions, elsewhere, searching, trimmedQuery, currentPath, pinnedSet, awaiting, project, hasMoreLoaded, hasOlder]);
 
   const dupTitles = useMemo(() => duplicateTitles(sessions), [sessions]);
 
@@ -593,8 +622,9 @@ export const SessionSwitcher = memo(function SessionSwitcher({
   const closeActions = useCallback(() => setActionTarget(null), []);
   // Keep row open-handler stable across renders so memo(DrawerSessionRow) skips
   // unchanged rows during search typing and live 5s roster polls.
-  const openContextRef = useRef({ sessions, awaiting, onSwitch });
-  openContextRef.current = { sessions, awaiting, onSwitch };
+  const openContext = { sessions: liveSessions, awaiting: liveAwaiting, onSwitch };
+  const openContextRef = useRef(openContext);
+  openContextRef.current = openContext;
   const { opening, openElsewhere } = useOpenElsewhere();
   const nameOf = useComputerNames(elsewhere);
   const handleOpenRow = useCallback((session: OmpSessionSummary, computer?: OtherComputer) => {
@@ -803,7 +833,15 @@ export const SessionSwitcher = memo(function SessionSwitcher({
             testId="switcher-empty"
           />
         ) : (
-          <div data-testid="switcher-sessions" role="group" aria-label="Chats">
+          <div
+            data-testid="switcher-sessions"
+            role="group"
+            aria-label="Chats"
+            onPointerDownCapture={(event) => {
+              if (event.pointerType !== "touch" || !event.isPrimary || !(event.target instanceof Element)) return;
+              if (event.target.closest('[data-testid="session-row"]')) setPress({ id: event.pointerId, request, rows: live });
+            }}
+          >
             {searchState.titlesPending ? (
               <p className="flex min-h-11 items-center px-7" data-testid="search-loading" role="status">
                 <Spinner size={14} label="Searching" />
@@ -1014,7 +1052,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
       <DrawerRowActions
         target={actionTarget}
         root={root}
-        sessions={sessions}
+        sessions={liveSessions}
         controller={controller}
         onClose={closeActions}
         onChanged={refresh}
@@ -1023,7 +1061,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
 
       <LazyMount open={answerSession !== null} onClose={() => setAnswerSession(null)}>
         <LazyAnswerSheet
-          session={resolveAnswerSession(answerSession, sessions)}
+          session={resolveAnswerSession(answerSession, liveSessions)}
           open={Boolean(answerSession)}
           onOpenChange={(open) => {
             if (!open) setAnswerSession(null);
