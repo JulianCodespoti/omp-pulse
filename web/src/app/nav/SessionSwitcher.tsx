@@ -99,7 +99,8 @@ const heading = "m-0 mt-7 mb-1 flex min-h-8 items-center px-7 text-[0.9375rem] f
 
 interface ChatListScrollProps {
   rows: readonly OmpSessionSummary[];
-  scope: string | null;
+  project: string | null;
+  trackRows: boolean;
   onScroll: (event: UIEvent<HTMLDivElement>) => void;
   className: string;
   children: ReactNode;
@@ -116,14 +117,18 @@ interface ListPlace {
 // browser either loses its anchor or follows the promoted row all the way
 // to the top, so this list owns its position instead of asking for both.
 // Take a snapshot just before React moves them, not on every scroll frame.
-class ChatListScroll extends Component<ChatListScrollProps, unknown, ListPlace | null> {
+class ChatListScroll extends Component<ChatListScrollProps, unknown, ListPlace | number | null> {
   private readonly list = createRef<HTMLDivElement>();
+  private chatsTop = 0;
 
-  getSnapshotBeforeUpdate(previous: ChatListScrollProps): ListPlace | null {
-    const { scope, rows } = this.props;
-    if (scope === null || scope !== previous.scope || rows === previous.rows) return null;
+  getSnapshotBeforeUpdate(previous: ChatListScrollProps): ListPlace | number | null {
+    const { project, trackRows, rows } = this.props;
     const list = this.list.current;
-    if (!list || list.scrollTop <= 0) return null;
+    if (!list) return null;
+    // The project and Chats share this element. Read its offset before
+    // the project's loading rows can shorten the list and clamp it to zero.
+    if (project !== previous.project) return list.scrollTop;
+    if (!trackRows || !previous.trackRows || rows === previous.rows || list.scrollTop <= 0) return null;
     const box = list.getBoundingClientRect();
     const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
     const row = hit?.closest<HTMLElement>("[data-session-path]");
@@ -131,9 +136,14 @@ class ChatListScroll extends Component<ChatListScrollProps, unknown, ListPlace |
     return { row, before: row.previousElementSibling, after: row.nextElementSibling, top: row.getBoundingClientRect().top };
   }
 
-  componentDidUpdate(_previous: ChatListScrollProps, _state: unknown, place?: ListPlace | null) {
+  componentDidUpdate(previous: ChatListScrollProps, _state: unknown, place?: ListPlace | number | null) {
     const list = this.list.current;
-    if (!list || !place) return;
+    if (!list || place == null) return;
+    if (typeof place === "number") {
+      if (previous.project === null) this.chatsTop = place;
+      list.scrollTop = this.props.project === null ? this.chatsTop : 0;
+      return;
+    }
     const { row, before, after, top } = place;
     // If the row in the middle was the one promoted, don't follow it.
     if (!row.isConnected || (before !== row.previousElementSibling && after !== row.nextElementSibling)) return;
@@ -804,7 +814,8 @@ export const SessionSwitcher = memo(function SessionSwitcher({
 
       <ChatListScroll
         rows={shown}
-        scope={active && !searchOpen ? project ?? "" : null}
+        project={project}
+        trackRows={active && !searchOpen}
         onScroll={handleListScroll}
         className={cn(
           "min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]",
