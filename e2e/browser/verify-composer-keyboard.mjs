@@ -43,6 +43,41 @@ try {
     assert.equal(await page.evaluate(() => innerHeight), height);
   }
 
+  async function pasteAtEnd(screen) {
+    const field = await page.$(chat);
+    const measure = () => field.evaluate(node => ({
+      width: node.clientWidth,
+      below: node.scrollHeight - node.scrollTop - node.clientHeight,
+      line: parseFloat(getComputedStyle(node).lineHeight),
+      end: node === document.activeElement && node.selectionStart === node.value.length && node.selectionEnd === node.value.length,
+    }));
+    const before = await measure();
+    // Chromium makes the insertion point visible as it inserts the text.
+    // Making room for Expand afterwards used to wrap it onto more lines.
+    await page.keyboard.sendCharacter('\n' + 'Check how many items are left in this basket.\n'.repeat(7) + 'Show the total.');
+    const expand = '[data-testid="composer-expand"]';
+    await page.waitForSelector(expand, { visible: true });
+    await atRest(page);
+    const pasted = await measure();
+    await page.keyboard.type('!');
+    await atRest(page);
+    const typed = await measure();
+    console.log(`${screen} draft below the editor after insertion and one more character (px): ${pasted.below}, ${typed.below}`);
+    assert.ok(pasted.end && typed.end && pasted.below < pasted.line, 'the last line with the caret is visible');
+    assert.equal(pasted.width, before.width, 'Expand did not rewrap the draft');
+    assert.ok(Math.abs(pasted.below - typed.below) <= 1, 'one more letter did not jump to a different line');
+    for (const open of [true, false]) {
+      await page.tap(expand);
+      await page.waitForSelector(`${expand}[aria-expanded="${open}"]`);
+      await atRest(page);
+      assert.ok((await measure()).end, 'the button leaves the caret in the editor');
+    }
+    await field.evaluate(node => node.select());
+    await page.keyboard.sendCharacter('Draft');
+    await page.waitForSelector(expand, { hidden: true });
+    await field.dispose();
+  }
+
   async function modelDuringDraft(chip) {
     await page.keyboard.sendCharacter(Array.from({ length: 31 }, (_, i) => `\nLine ${i + 1}: red green blue.`).join(''));
     const field = await page.$(chat);
@@ -124,7 +159,16 @@ try {
       const after = await bottom();
       console.log(`Editor before and after the model appears (px): ${before}, ${after}`);
       assert.equal(after, before, 'the model name must not lift the field being edited');
+      await pasteAtEnd(screen);
       await modelDuringDraft(chip);
+      await resize(phone.height);
+      await page.waitForSelector(tabs, { visible: true });
+      await page.tap(selector);
+      await page.waitForSelector(tabs, { hidden: true });
+    }
+    if (screen === 'Director') {
+      await resize(444);
+      await pasteAtEnd(screen);
       await resize(phone.height);
       await page.waitForSelector(tabs, { visible: true });
       await page.tap(selector);
