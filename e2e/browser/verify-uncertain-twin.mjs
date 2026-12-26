@@ -39,7 +39,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 
 let browser;
 const missing = '[data-testid="send-status"][data-state="uncertain"], [data-testid="queued-message"][data-kind="outbox"]';
-const row = '.chat-scroll [data-entry-id="second"]';
+const row = '.chat-scroll [data-testid="chat-message"][data-entry-id="second"]';
 const posts = [];
 async function phone() {
   const context = await browser.createBrowserContext();
@@ -87,7 +87,14 @@ try {
   assert.equal(after, 1, "the other phone's message is not my receipt");
   const lost = await first.waitForSelector(`[data-testid="queued-message"][data-command-id="${posts[0]}"]`);
   assert.match(await lost.evaluate(el => el.textContent), /Continue.*Not confirmed.*Check/);
-  assert.deepEqual(await first.$$eval(row, els => els.map(el => el.textContent.trim())), ["Continue"]);
+  const checked = first.waitForResponse(res => new URL(res.url()).pathname === `/api/receipts/${posts[0]}`);
+  await lost.evaluate(el => [...el.querySelectorAll("button")].find(button => button.textContent === "Check").click());
+  assert.equal((await (await checked).json()).receipt.state, "uncertain");
+  await first.waitForFunction(el => !el.querySelector("button:disabled"), {}, lost);
+  assert.equal(await pending(first), 1);
+  for (const page of [first, second]) {
+    assert.deepEqual(await page.$$eval(row, els => els.map(el => el.textContent.trim())), ["Continue"]);
+  }
   assert.equal(posts.length, 2);
   assert.notEqual(posts[0], posts[1]);
 } finally {
