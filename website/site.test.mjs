@@ -260,3 +260,22 @@ test("desktop security warnings are reachable before copying a command or taking
   const downloads = html.split('id="downloads"')[1].split('class="asset-pill"')[0];
   assert.ok(downloads.includes(`href="${repo}#desktop-security-warnings"`), "no help before the desktop archives");
 });
+
+// /collab opens a different service. Pulse connects through the bundled
+// extension, including in terminals that cannot be controlled from outside.
+for (const page of ["index.html", "docs/getting-started.html"]) {
+  test(`${page}: a desktop chat needs the Pulse extension, not a relay`, (t) => {
+    const out = mkdtempSync(join(tmpdir(), "omp-pulse-desktop-"));
+    t.after(() => rmSync(out, { recursive: true, force: true }));
+    buildSite(out);
+    const html = readFileSync(join(out, page), "utf8");
+    const steps = page === "index.html"
+      ? html.match(/<summary>[^<]*terminal[^<]*<\/summary>([\s\S]*?)<\/details>/)?.[1]
+      : html.split('id="5-start-a-conversation"')[1]?.split("<h3")[0];
+    assert.ok(steps, "missing instructions for a session open in a terminal");
+    assert.ok(!html.includes("/collab"), "sends the reader to a separate collab relay");
+    assert.match(steps, /extension/i);
+    assert.match(steps, /reopen|restart/i);
+    assert.match(steps, /read-only/i);
+  });
+}
