@@ -215,7 +215,7 @@ impl Story {
                 } else if head.custom.as_deref() == Some("async-result") {
                     let at = written(&entry);
                     if let Ok(jobs) = serde_json::from_value(entry["details"].take()) {
-                        self.settle(jobs, at);
+                        self.settle(jobs, at, line);
                     }
                 }
             }
@@ -259,11 +259,13 @@ impl Story {
                         }
                         self.jobs.push(call);
                     }
-                    (Some(call), None) if !failed => self.did(call.deeds, at),
+                    (Some(call), None) if !failed && !call.deeds.is_empty() && !wrong(line) => {
+                        self.did(call.deeds, at);
+                    }
                     _ => {}
                 }
                 if let Some(jobs) = jobs {
-                    self.settle(jobs, at);
+                    self.settle(jobs, at, line);
                 }
                 self.alive_at = head.timestamp.as_deref().and_then(ms).or(self.alive_at);
             }
@@ -318,12 +320,12 @@ impl Story {
 
     /// Only a job that has completed has done what it was for: "it merged" was said
     /// of one that still waited for the checks before the merge.
-    fn settle(&mut self, jobs: Jobs, at: Option<i64>) {
+    fn settle(&mut self, jobs: Jobs, at: Option<i64>, line: &[u8]) {
         for told in jobs.jobs.iter().filter(|told| told.status != "running") {
             let id = stable_revision(told.job.as_bytes());
             if let Some(over) = self.jobs.iter().position(|job| job.id == id) {
                 let job = self.jobs.remove(over);
-                if told.status == "completed" {
+                if told.status == "completed" && !job.deeds.is_empty() && !wrong(line) {
                     self.did(job.deeds, at);
                 }
             }
@@ -526,6 +528,14 @@ impl StoryTurn {
 /// model than the one chosen.
 const STAND_IN: &str = "omp-pulse-model-fallback";
 
+/// Whether the output in a line says that a command failed. Asked only of the few
+/// calls that ship something.
+fn wrong(line: &[u8]) -> bool {
+    let entry = serde_json::from_slice::<Value>(line).unwrap_or_default();
+    let output = entry.pointer("/message/content").or(entry.get("content"));
+    super::concat_text_blocks(output).is_some_and(|output| super::deeds::went_wrong(&output))
+}
+
 fn open_call(call: &Value, at: Option<i64>) -> OpenCall {
     let word = |key: &str| {
         let args = call.get("arguments").or_else(|| call.get("input"))?;
@@ -713,25 +723,28 @@ mod tests {
 
     #[test]
     fn what_went_live_is_known_though_the_agent_does_not_say_it() {
-        let ship = |id: &str, failed: bool| {
+        let ship = |id: &str, failed: bool, output: &str| {
             let call = serde_json::json!({"type":"message","timestamp":"2026-12-16T01:03:00.000Z",
                 "message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall",
                     "id":id,"name":"bash","arguments":{"command":"gh pr merge 7 && ./deploy.sh"}}]}});
             let back = serde_json::json!({"type":"message","timestamp":"2026-12-16T01:04:00.000Z",
-                "message":{"role":"toolResult","toolCallId":id,"content":[],"isError":failed}});
+                "message":{"role":"toolResult","toolCallId":id,"isError":failed,
+                    "content":[{"type":"text","text":output}]}});
             [call.to_string(), back.to_string()]
         };
-        let tried = |failures: &[bool]| {
+        let tried = |output: &str, failures: &[bool]| {
             let mut lines = vec![user("a", "", "Ship it")];
             for (n, failed) in failures.iter().enumerate() {
-                lines.extend(ship(&format!("c{n}"), *failed));
+                lines.extend(ship(&format!("c{n}"), *failed, output));
             }
             let story = told("story-deeds", &lines);
             let deeds = story.deeds.iter().map(|deed| deed.text.clone());
             deeds.collect::<Vec<_>>()
         };
-        assert!(tried(&[true]).is_empty());
-        assert_eq!(tried(&[true, false, false]), ["gh pr merge 7", "deploy.sh"]);
+        assert!(tried("", &[true]).is_empty());
+        assert!(tried("Merge main first\nEXIT 1", &[false]).is_empty());
+        let shipped = tried("live\nEXIT 0", &[true, false, false]);
+        assert_eq!(shipped, ["gh pr merge 7", "deploy.sh"]);
     }
 
     #[test]

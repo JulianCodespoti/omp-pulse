@@ -43,7 +43,7 @@ const STEP_CHARS: usize = 600;
 const JOBS: usize = 3;
 /// How many turns back what a chat asked may still stand, and how much of it is told.
 const EARLIER: usize = 4;
-const ASKED_CHARS: usize = 420;
+const ASKED_CHARS: usize = 600;
 /// The same for a reader who has asked for this chat: how the work went.
 const WAY_CHARS: usize = 8_000;
 
@@ -503,7 +503,7 @@ pub fn tell(chat: &Chat, story: &Story, moment: &Moment, depth: Depth) -> String
         let how = if step.ended {
             "- it stopped with"
         } else {
-            "- before that it said"
+            "- behind it by now: it said"
         };
         said.push(step_line(how, step, moment));
     }
@@ -589,7 +589,17 @@ fn since(story: &Story) -> Option<String> {
             clip(&done.text, 200)
         )
     }));
-    let words = clock(story.said.back().and_then(|said| said.at));
+    let words = story.said.back().and_then(|said| said.at);
+    // Several calls at once: the first of them is the one that runs.
+    let call = story.open.first().filter(|call| call.at > words);
+    if let Some(call) = call.filter(|call| call.tool != "wait" && !call.what.is_empty()) {
+        told.push(format!(
+            "it is in «{}»{}",
+            clip(&call.what, 90),
+            clock(call.at)
+        ));
+    }
+    let words = clock(words);
     (!told.is_empty()).then(|| format!("NOW it is past those words{words}: {}", told.join("; ")))
 }
 
@@ -843,7 +853,12 @@ fn requests(text: &str, told: &str, mut room: usize) -> Vec<String> {
 /// first and the last words were left, and Director told that as the agent's view.
 fn breaks(text: &str) -> impl Iterator<Item = usize> {
     let spaces = text.match_indices(' ').map(|(at, _)| at);
-    spaces.filter(|at| text[..*at].ends_with(['.', '?', '!', ':', '|']))
+    // Of "**Shall I ship it?** I'd say yes." the question was not seen as one.
+    let closing = ['*', '_', '`', '"', '”', '’', ')', '»'];
+    spaces.filter(move |at| {
+        let said = &text[..*at];
+        said.ends_with([':', '|']) || said.trim_end_matches(closing).ends_with(['.', '?', '!'])
+    })
 }
 
 fn from_a_break(end: &str) -> &str {
@@ -1183,7 +1198,7 @@ mod tests {
             Standing::Ended,
             90,
             80,
-            "It is on test.\n1. Can it go live?\n:::details Draft\nIs Friday fine?\n:::\nBye.",
+            "It is on test.\n1. **Can it go live?** I'd say so.\n:::details Draft\nIs Friday fine?\n:::\nBye.",
         );
         story.turns.push(StoryTurn {
             at: at(70),
@@ -1193,7 +1208,7 @@ mod tests {
         });
         let told = tell(&chat("a", 59), &story, &moment(30), Depth::Whole);
         assert!(
-            told.contains(": «Can it go live?» They then wrote: «Now make"),
+            told.contains(": «**Can it go live?**» They then wrote: «Now make"),
             "{told}"
         );
     }

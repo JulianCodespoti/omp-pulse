@@ -1474,7 +1474,7 @@ persistent room UI and extension tools against a loopback provider.
 Checking on the chats used to take a list, a read of each chat and four or five
 model requests, each with everything read since the conversation began: 590,000
 tokens and 25 seconds. It also went wrong, because it answered from what an agent
-said last. Now one request with a note answers it: 29,000 tokens and 13 seconds,
+said last. Now one request with a note answers it: some 30,000 tokens and 13 seconds,
 nearly all of which is the model thinking and writing.
 
 - **The note** (`src/server/director_brief.rs`, `GET /api/director/brief`) goes
@@ -1496,10 +1496,11 @@ nearly all of which is the model thinking and writing.
 - **What an agent does not say is told as well.** The merges, releases and deploys
   that it ran without an error (`src/sessions/jsonl/deeds.rs`), the jobs that it
   waits for, and what a person answered on a form. A command that runs on in the
-  background has done nothing until its job is over (`Story::settle`). Director used
+  background has done nothing until its job is over (`Story::settle`), and neither
+  has one that the script's output calls failed (`deeds::went_wrong`). Director used
   to say that a change was not live an hour after it was, as its agent had only gone
-  on with the next thing. An agent's own to-do
-  list is left out, except what it has just ticked off: the rest is out of date.
+  on with the next thing. An agent's own to-do list is left out, except what it has
+  just ticked off: the rest is out of date.
 - **Last words age.** An agent goes on for minutes without a word, so the note adds
   how many calls it has made since, and the newest of them (`Since` in `story.rs`).
   Director used to tell a step as under way that was long over. The newest words

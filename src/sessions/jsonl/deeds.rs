@@ -5,6 +5,9 @@
 //! Director then told people that a change was not live an hour after it was. The
 //! command that did it is in the chat's file, whatever the agent says.
 
+use regex::Regex;
+use std::sync::LazyLock;
+
 const DEED_CHARS: usize = 70;
 const NAME_CHARS: usize = 50;
 /// What only stands in front of the command that is run.
@@ -55,6 +58,18 @@ pub(super) fn deeds(script: &str) -> Vec<String> {
         .filter(|(program, args)| ships_with(program, args))
         .map(|(program, args)| typed(program, &args, DEED_CHARS))
         .collect()
+}
+
+/// Whether the output of a script says that a command in it failed, though the script
+/// did not. An agent that pipes a deploy through `tail` writes `echo "exit $?"` after
+/// it, and one that the script refused was told as live.
+pub(super) fn went_wrong(output: &str) -> bool {
+    static SAYS: LazyLock<Regex> = LazyLock::new(|| {
+        // At the start of its line: in a script that it shows, one is indented.
+        let exit = r"^[^\w\s]*(real |the )?exit(ed)?( code| status| with)*\W*[1-9][0-9]*[^\w\n]*$";
+        Regex::new(&format!("(?im){exit}|is not mergeable")).expect("a fixed pattern")
+    });
+    SAYS.is_match(output)
 }
 
 /// What a script is for: its last commands that are not only there to help.
@@ -242,6 +257,27 @@ mod tests {
             ("# don't stop\n./deploy.sh", &["deploy.sh"]),
         ] {
             assert_eq!(deeds(script), told, "{script}");
+        }
+    }
+
+    #[test]
+    fn an_exit_code_in_the_output_is_a_failure() {
+        for output in [
+            "Merge them first\nREAL EXIT 1",
+            "exit=2\ndone",
+            "[exit code 101]",
+            "GraphQL: Pull Request is not mergeable (mergePullRequest)",
+        ] {
+            assert!(went_wrong(output), "{output}");
+        }
+        for output in [
+            "is live, after 166 ms\nREAL EXIT 0",
+            "20 passed, 0 failed",
+            "  *)\n    exit 1\n    ;;",
+            "  if ! ok; then exit 2",
+            "",
+        ] {
+            assert!(!went_wrong(output), "{output}");
         }
     }
 
