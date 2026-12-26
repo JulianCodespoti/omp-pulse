@@ -33,18 +33,30 @@ const CLOCK_SLACK_MS = 1_000;
 function canonicalIntents(
   messages: readonly UiMessage[], entries: readonly QueuedPrompt[], { taken, notTaken }: Record<"taken" | "notTaken", ReadonlySet<string>>,
   clockShift: number, neverArrived: ReadonlySet<string>,
-): Set<string> {
-  const rows = new Map<string, UiMessage[]>(), matched = new Set<string>();
+): Map<string, UiMessage | undefined> {
+  const rows = new Map<string, UiMessage[]>(), matched = new Map<string, UiMessage | undefined>();
   /** The rows that are none of these messages, by their words. */
   const others = new Set<UiMessage>();
   const lost = new Set(entries.filter((entry) => entry.state === "uncertain" && neverArrived.has(entry.commandId)).map((entry) => `local:${entry.commandId}`));
   const byId = new Map(entries.map((entry) => [`local:${entry.commandId}`, entry]));
+  // A prompt shown on an earlier visit can now be outside the window.
+  // Reserve just its row: it must not take a second equal prompt as well.
+  const used = new Set<string>();
+  for (const [id, entry] of byId) {
+    const { shownRow, receipt } = entry;
+    if (shownRow && receipt && turnOutcome(entry) === "interrupted" && receipt.commandId === entry.commandId
+      && receipt.createdAt <= shownRow.at && shownRow.at <= receipt.updatedAt) {
+      matched.set(id, undefined);
+      used.add(shownRow.id);
+    }
+  }
   for (const message of messages) {
+    if (message.sourceEntryId && used.has(message.sourceEntryId)) continue;
     const words = typedText(message);
     if (words === null || isEcho(message)) continue;
     const slot = slotOf(message);
-    if (slot.startsWith("local:") && !lost.has(slot) && !outsideLifetime(message, byId.get(slot))) {
-      matched.add(slot);
+    if (slot.startsWith("local:") && !matched.has(slot) && !lost.has(slot) && !outsideLifetime(message, byId.get(slot))) {
+      matched.set(slot, message);
       continue;
     }
     others.add(message);
@@ -67,7 +79,7 @@ function canonicalIntents(
     if (!row || (row.createdAt && row.createdAt.getTime() + clockShift + CLOCK_SLACK_MS < entry.createdAt)) continue;
     bucket!.splice(bucket!.indexOf(row), 1);
     others.delete(row);
-    matched.add(id);
+    matched.set(id, row);
   }
   const claim = (spanOf: (entry: QueuedPrompt) => Span | undefined) => {
     for (const entry of newestFirst) {
@@ -75,14 +87,38 @@ function canonicalIntents(
       const row = span && [...others].findLast((other) => isMade(other, span));
       if (!row) continue;
       others.delete(row);
-      matched.add(id);
-  }
+      matched.set(id, row);
+    }
   };
   claim(madeBetween);
   // An agent can take long to start. The command it died over has run if the file gained a message until then that is nobody
   // else's, and sent again it would run twice.
   claim((entry) => turnOutcome(entry) === "interrupted" && entry.receipt ? [entry.receipt.createdAt, entry.receipt.updatedAt] : undefined);
   return matched;
+}
+
+/** Pair only actual file rows, in the same order as the queue bar. A local echo, a live frame and a receipt alone do not count. */
+export function shownPrompts(
+  saved: readonly UiMessage[], entries: readonly QueuedPrompt[], waiting: readonly UiMessage[], clockShift: number,
+): Map<QueuedPrompt, NonNullable<QueuedPrompt["shownRow"]>> {
+  const shown = new Map<QueuedPrompt, NonNullable<QueuedPrompt["shownRow"]>>();
+  const candidates = entries.filter(entry => !entry.shownRow && (entry.state === "running" || entry.state === "received"
+    || turnOutcome(entry) === "interrupted" || isPendingIntent(entry)));
+  if (!candidates.length) return shown;
+  const notTaken = new Set(waiting.map(row => row.id));
+  const pairs = canonicalIntents(saved, entries, { taken: NO_SENDS, notTaken }, clockShift, NO_SENDS);
+  for (const entry of candidates) {
+    const id = `local:${entry.commandId}`, row = pairs.get(id);
+    if (!row?.sourceEntryId || notTaken.has(id)) continue;
+    const at = row.startedAt ?? row.createdAt?.getTime();
+    if (at === undefined || !Number.isFinite(at) || entry.receipt && at < entry.receipt.createdAt) continue;
+    // A file update can beat the acknowledgement. In that case remember
+    // only a row that actually replaced this echo, not a same-text guess.
+    if (isPendingIntent(entry) && row.slotKey !== id) continue;
+    const exact = typedText(row)?.trim() === entry.text.trim() && row.parts.filter(part => part.kind === "image").length === entry.imageCount;
+    if (exact || isCommand(entry) && !isPendingIntent(entry)) shown.set(entry, { id: row.sourceEntryId, at });
+  }
+  return shown;
 }
 
 /** omp can say a command in other words than it was sent in (a prompt template stands for more), or run it and say nothing. */
