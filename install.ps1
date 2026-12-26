@@ -58,7 +58,19 @@ try {
     Invoke-WebRequest -Uri "$Base/$Asset" -OutFile $Zip -UseBasicParsing
 
     Write-Host "Verifying SHA256"
-    $Actual = (Get-FileHash -Algorithm SHA256 -Path $Zip).Hash.ToLower()
+    # A tool started in PowerShell 7 can pass its module path on to Windows
+    # PowerShell 5.1, where Get-FileHash then disappears. Stream the archive
+    # through .NET in both shells without changing the user's module path.
+    $Hasher = [Security.Cryptography.SHA256]::Create()
+    $Stream = $null
+    try {
+        $Stream = [IO.File]::OpenRead($Zip)
+        $Actual = [BitConverter]::ToString($Hasher.ComputeHash($Stream)).Replace("-", "").ToLowerInvariant()
+    }
+    finally {
+        if ($Stream) { $Stream.Dispose() }
+        $Hasher.Dispose()
+    }
     if ($Actual -ne $Expected) { throw "SHA256 mismatch: expected $Expected, got $Actual" }
 
     Write-Host "Installing to $InstallDir"

@@ -27,7 +27,11 @@ $foundLine = @($guideLines | Select-String -Pattern $pattern)
 if ($foundLine.Count -ne 1) { throw 'missing README command' }
 $nextCommand = $guideLines[$foundLine[0].LineNumber]
 $step = 'install'
-$foundLine[0].Line | Invoke-Expression
+$command = $foundLine[0].Line
+if ($Program -eq 'omp-pulse' -and $env:INSTALL_SOURCE -eq 'Candidate') {
+  $command = $command.Replace('/main/install.ps1', "/$env:GITHUB_SHA/install.ps1")
+}
+$command | Invoke-Expression
 $step = 'path'
 $nextCommand | Invoke-Expression
 $step = 'version'
