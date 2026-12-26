@@ -11,6 +11,10 @@ interface ReplyGhost {
   cycle?: (delta: number) => void;
 }
 
+// The computed `font` shorthand is empty with our font variants. Give both
+// paints the same type and padding instead of guessing them from the parent.
+const DRAFT_TEXT = "px-1 py-2.5 text-body";
+
 /** A paint-only layer: the native textarea remains the sole editor and accessible value. */
 export function HighlightedPromptInput({ keywords, ghost, ...props }: ComponentProps<typeof PromptInputTextarea> & {
   keywords: readonly MagicKeyword[] | null;
@@ -36,11 +40,10 @@ export function HighlightedPromptInput({ keywords, ghost, ...props }: ComponentP
     if (!input || !layer) return;
     const position = () => { layer.style.transform = `translate(${-input.scrollLeft}px, ${-input.scrollTop}px)`; };
     const sync = () => {
-      const style = getComputedStyle(input);
-      for (const property of ["font", "font-kerning", "font-feature-settings", "font-variation-settings", "letter-spacing", "line-height", "tab-size", "text-align", "text-indent", "text-transform", "word-spacing", "padding-top", "padding-right", "padding-bottom", "padding-left"]) {
-        layer.style.setProperty(property, style.getPropertyValue(property));
-      }
-      layer.style.width = `${input.clientWidth}px`;
+      // Leave the fractional width to layout. Rounding 373.5 to clientWidth
+      // let the colour fit on the line above the word. Only a scrollbar
+      // takes space from the native editor that the layer doesn't share.
+      layer.style.marginInlineEnd = `${input.offsetWidth - input.clientWidth}px`;
       position();
     };
     sync();
@@ -52,7 +55,7 @@ export function HighlightedPromptInput({ keywords, ghost, ...props }: ComponentP
   const showHint = editing && hintFor === ghost?.id;
   return <div ref={wrapper} className="relative grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)]">
     <PromptInputTextarea {...props}
-      className={`col-start-1 row-start-1 ${props.className ?? ""}`}
+      className={`col-start-1 row-start-1 ${DRAFT_TEXT} ${props.className ?? ""}`}
       aria-describedby={ghost ? ghostId : props["aria-describedby"]}
       onFocus={e => { setEditing(true); props.onFocus?.(e); }}
       onBlur={e => { setEditing(false); props.onBlur?.(e); }}
@@ -71,7 +74,7 @@ export function HighlightedPromptInput({ keywords, ghost, ...props }: ComponentP
     {/* The real editor owns the caret, taps and form value. Sharing its grid
         cell lets the focused suggestion wrap without adding a second row. */}
     {ghost && <div id={ghostId} data-testid="composer-reply-ghost"
-      className={`pointer-events-none col-start-1 row-start-1 min-w-0 max-h-40 overflow-hidden px-1 py-2.5 text-body text-tertiary ${editing ? "[overflow-wrap:anywhere]" : "truncate"}`}>
+      className={`pointer-events-none col-start-1 row-start-1 min-w-0 max-h-40 overflow-hidden ${DRAFT_TEXT} text-tertiary ${editing ? "[overflow-wrap:anywhere]" : "truncate"}`}>
       <span>{ghost.text}</span>
       {editing && <button type="button" aria-label="Accept prediction" tabIndex={-1}
         className={showHint ? "pointer-events-auto relative ml-1.5 inline-block whitespace-nowrap rounded-md bg-foreground/10 px-2 py-0.5 align-middle text-meta leading-tight text-muted-foreground after:absolute after:-inset-y-2 after:inset-x-0 after:content-['']" : "sr-only"}
@@ -79,7 +82,7 @@ export function HighlightedPromptInput({ keywords, ghost, ...props }: ComponentP
         onPointerDown={event => event.preventDefault()} onClick={ghost.accept}>{showHint ? "Space to accept" : null}</button>}
     </div>}
     {enabled && <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden" style={{ zIndex: 1 }}>
-      <div ref={overlay} data-testid="composer-keyword-overlay" style={OVERLAY_STYLE}>
+      <div ref={overlay} className={DRAFT_TEXT} data-testid="composer-keyword-overlay" style={OVERLAY_STYLE}>
         <MagicKeywordText text={String(props.value ?? "")} keywords={keywords ?? []} />
         {/* Preserve the final empty textarea line without changing submitted bytes. */}
         {"\u200b"}
@@ -88,5 +91,5 @@ export function HighlightedPromptInput({ keywords, ghost, ...props }: ComponentP
   </div>;
 }
 const OVERLAY_STYLE: CSSProperties = {
-  boxSizing: "border-box", color: "transparent", whiteSpace: "pre-wrap", overflowWrap: "break-word",
+  boxSizing: "border-box", color: "transparent", whiteSpace: "pre-wrap", overflowWrap: "break-word", textRendering: "auto",
 };
