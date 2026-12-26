@@ -2,10 +2,16 @@ param([ValidateSet('omp','omp-pulse')][string]$Program)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 # Only error categories from the disposable install, never response bodies.
+$step = 'start'
 trap {
   $code = ($_.FullyQualifiedErrorId -split ',')[0]
   if ($code -notmatch '^[.a-zA-Z0-9_-]+$') { $code = 'other' }
   Write-Output "FAIL PS $code $($_.Exception.GetType().Name) line $($_.InvocationInfo.ScriptLineNumber)"
+  $which = 'other'
+  foreach ($name in @('irm','iex','Invoke-RestMethod','Invoke-Expression','New-Item','Join-Path','Invoke-WebRequest','Get-FileHash','Copy-Item','Remove-Item','Get-Content','Write-Host','Expand-Archive','Get-Command','omp','omp-pulse')) {
+    if ($_.Exception.CommandName -eq $name -or $_.TargetObject -eq $name -or $_.InvocationInfo.MyCommand.Name -eq $name) { $which = $name; break }
+  }
+  Write-Output "AT PS $step $which"
   exit 1
 }
 $PSVersionTable.PSVersion.ToString()
@@ -20,8 +26,11 @@ $guideLines = Get-Content README.md
 $foundLine = @($guideLines | Select-String -Pattern $pattern)
 if ($foundLine.Count -ne 1) { throw 'missing README command' }
 $nextCommand = $guideLines[$foundLine[0].LineNumber]
+$step = 'install'
 $foundLine[0].Line | Invoke-Expression
+$step = 'path'
 $nextCommand | Invoke-Expression
+$step = 'version'
 & $Program --version
 if ($LASTEXITCODE) { throw "Cannot run $Program" }
 $dir = Split-Path (Get-Command $Program -CommandType Application).Source

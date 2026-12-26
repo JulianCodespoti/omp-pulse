@@ -92,6 +92,8 @@ function installPulse() {
   if (result.status!==0 || !dir) {
     const code = result.stdout?.match(/^FAIL PS [.A-Za-z0-9_-]+ [A-Za-z0-9_]+ line [0-9]+/m);
     if (code) console.error(code[0]);
+    const which = result.stdout?.match(/^AT PS [a-z]+ [a-zA-Z-]+/m);
+    if (which) console.error(which[0]);
     const reason = ['403','404','429','timeout','checksum','not found','refused','permission','policy','blocked','cannot be loaded','SSL','running scripts','not recognized','download','console','not valid','Get-Command','Unable to connect','already installed'].filter(hint=>result.stderr?.includes(hint));
     throw new Error(`public installer ${method} failed, exit ${result.status} ${reason.join(' ')}`);
   }
