@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { recordPainted, takePainted } from '../lib/painted.mjs';
-import { until } from '../lib/wait.mjs';
+import { atRest, until } from '../lib/wait.mjs';
 import { launchBrowser } from '../lib/env.mjs';
 import { openPairedPage } from '../lib/browser-pairing.mjs';
 
@@ -166,7 +166,10 @@ try {
           baseUrl: `http://127.0.0.1:${provider.address().port}/v1`,
           auth: 'none',
           api: 'openai-completions',
-          models: [{ id: 'director', name: 'Director fixture', reasoning: false, input: ['text', 'image'] }],
+          models: [
+            { id: 'director', name: 'Director fixture', reasoning: false, input: ['text', 'image'] },
+            ...Array.from({ length: 12 }, (_, i) => ({ id: `alt${i}`, name: `Alternate ${i}`, reasoning: false, input: ['text'] })),
+          ],
         },
       },
     }),
@@ -558,6 +561,66 @@ try {
   const dirJson = await dirRes.json();
   assert.equal(dirJson.exists, true);
   assert.match(dirJson.sessionPath, /\.pulse-director/);
+
+  // Each child has its own recent models. On the phone the catalogue
+  // finished loading while the reader was looking at the previous list.
+  for (const modelId of ['alt8', 'alt11', 'alt5']) {
+    const response = await fetch(`${base}/api/rpc`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionPath: session, command: 'set_model', params: { provider: 'pulsefixture', modelId } }),
+    });
+    assert.ok((await response.json()).ok);
+  }
+  const phone = await browser.newPage();
+  await phone.setViewport({ width: 411, height: 840, deviceScaleFactor: 2.625, isMobile: true, hasTouch: true });
+  await openPairedPage(phone, `${base}/app/#s=${encodeURIComponent(session)}`, token);
+  const tap = async id => {
+    const selector = `[data-testid="${id}"]`;
+    await phone.waitForSelector(selector, { visible: true });
+    await atRest(phone);
+    await phone.tap(selector);
+  };
+  await tap('composer-input');
+  await tap('composer-model');
+  await phone.waitForSelector('[data-testid=model-quick-roles]', { visible: true });
+  await phone.keyboard.press('Escape');
+  await phone.waitForSelector('[data-testid=model-picker]', { hidden: true });
+  await tap('session-back');
+  await tap('switcher-director');
+  await tap('director-header-pill');
+  const held = Promise.withResolvers();
+  await phone.setRequestInterception(true);
+  phone.on('request', request => {
+    if (request.postData()?.includes('"get_available_models"')) held.resolve(request);
+    else void request.continue();
+  });
+  await tap('director-model-row');
+  const target = '[data-testid=model-group-recent] [data-model="pulsefixture/alt11"]';
+  await phone.waitForSelector(target, { visible: true });
+  await atRest(phone);
+  const place = () => phone.$eval('[data-model="pulsefixture/alt11"]', row => new Promise(resolve => {
+    const watch = new IntersectionObserver(([frame]) => {
+      watch.disconnect();
+      const { x, y, width, height } = frame.boundingClientRect;
+      resolve({ x: x + width / 2, y: y + height / 2, visible: frame.isIntersecting });
+    });
+    watch.observe(row);
+  }));
+  const before = await place();
+  assert.ok(before.visible);
+  const finger = await phone.touchscreen.touchStart(before.x, before.y);
+  await (await held.promise).continue();
+  await phone.waitForSelector('[data-testid=model-quick-roles]', { visible: true });
+  await atRest(phone);
+  const after = await place();
+  const picked = phone.waitForRequest(request => request.postData()?.includes('"set_model"'));
+  await finger.end();
+  const chosen = JSON.parse((await picked).postData()).params.modelId;
+  console.log(`Touch alt11 at ${Math.round(before.y)} px, now at ${Math.round(after.y)} px, selected ${chosen}`);
+  assert.equal(chosen, 'alt11', 'a tap selects the model under the finger at touch down');
+  assert.ok(after.visible && Math.abs(before.y - after.y) <= 1, 'Recent stays put while Director loads');
+  await phone.waitForSelector('[data-model="pulsefixture/alt11"][data-current]');
+  await phone.close();
 
   console.log('Persistent Director conversation, extension tools, DotActionCard and session isolation verified.');
 } finally {
