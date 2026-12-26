@@ -123,14 +123,14 @@ export const BottomSheet=({open,subHeader,children,footer})=>open?h('section',{}
 }]);
 
 async function fixture(t, mode = 'mount', arg) {
-  const dom = createDomFixture(code), w = dom.window, { act, calls } = w.fixture;
+  const dom = createDomFixture(code, { standstill: true }), w = dom.window, { act, calls } = w.fixture;
   w.localStorage.setItem('omp-remote-token', 'synthetic-fixture');
   let mounted; await act(async () => { mounted = w.fixture[mode](arg) });
   t.after(async () => { try { await act(async () => mounted.unmount()); assert.deepEqual(dom.blocked, []) } finally { dom.close() } });
   const rows = () => Array.from(w.document.querySelectorAll('[data-testid="model-item"]'));
   const input = () => w.document.querySelector('[data-testid="model-search"]');
   return {
-    w, act, calls, rows, input, row: key => rows().find(r => r.dataset.model === key),
+    w, act, calls, rows, input, clock: dom.clock, row: key => rows().find(r => r.dataset.model === key),
     clear: () => w.document.querySelector('button[aria-label="Clear search"]'),
     groups: () => Array.from(w.document.querySelectorAll('[data-slot="row-group"] > h2'), h => h.textContent),
     type: value => act(async () => { Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype, 'value').set.call(input(), value); input().dispatchEvent(new w.Event('input', { bubbles: true })) })
@@ -279,6 +279,7 @@ test('a short page keeps only Recent models still available in this project, nev
   assert.equal(keys().filter(key => key === first).length, 1);
   assert.match(f.w.document.body.textContent, /3 of 5/);
   await f.type('Alpha');
+  await f.act(async () => f.clock.pass(180)); // The picker waits for a pause in typing.
   assert.equal(keys().includes(first), false, 'do not add to a filtered answer');
   await f.act(async () => f.w.document.querySelector('[data-testid="model-quick-roles"]').click());
   assert.deepEqual(f.rows().map(row => row.dataset.role), ['default', 'smol']);
