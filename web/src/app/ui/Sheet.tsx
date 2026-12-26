@@ -102,6 +102,24 @@ export function BottomSheet(props: BottomSheetProps) {
   return <SheetVisit {...props} />;
 }
 
+// Usage drops its result and Model drops its catalogue on close. Let the
+// popup animate and restore focus, but leave what it last showed in place
+// until its portal unmounts. A reopen takes new contents straight away.
+const SheetContents = React.memo(function SheetContents({ children }: {
+  closing: boolean;
+  children: React.ReactNode;
+}) {
+  return children;
+}, (_, next) => next.closing);
+
+function SheetPanel({ closing, children, ...popup }: React.ComponentPropsWithRef<typeof DialogPrimitive.Popup> & { closing: boolean }) {
+  return (
+    <DialogPrimitive.Popup {...popup} inert={closing}>
+      <SheetContents closing={closing}>{children}</SheetContents>
+    </DialogPrimitive.Popup>
+  );
+}
+
 function SheetVisit({
   open: requestedOpen,
   onOpenChange: requestedOpenChange,
@@ -610,7 +628,8 @@ function SheetVisit({
           className="fixed inset-0 z-overlay sheet-scrim will-change-[opacity] data-open:animate-[scrim-in_320ms_var(--ease-sheet)_backwards] data-closed:animate-[scrim-out_240ms_var(--ease-sheet)_both]"
           ref={backdropRef}
         />
-        <DialogPrimitive.Popup
+        <SheetPanel
+          closing={!requestedOpen}
           data-testid={testId}
           data-sheet-panel
           onClickCapture={(event) => {
@@ -768,7 +787,7 @@ function SheetVisit({
             // safe-area for sheets without a footer — pad the scroll viewport bottom via spacer
             <div className="shrink-0 pb-[env(safe-area-inset-bottom)]" aria-hidden="true" />
           )}
-        </DialogPrimitive.Popup>
+        </SheetPanel>
       </DialogPortal>
     </Dialog>
   );
