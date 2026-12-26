@@ -1,0 +1,89 @@
+name: Inspect the public desktop downloads without changing any security settings
+on:
+  push:
+    branches: [test/readme-first-reply]
+    paths: [.github/workflows/installed-desktop.yml]
+permissions:
+  contents: read
+env:
+  GUIDE: 240d08bad6049f01004a03629088132809f58f37
+jobs:
+  mac:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.GUIDE }}
+          persist-credentials: false
+      - name: Install using the merged README and inspect only the resulting file
+        shell: zsh -ef {0}
+        run: |
+          setopt pipefail
+          if command -v omp-pulse; then exit 1; fi
+          sed -n '/^ *curl .*\/main\/install.sh | sh$/{p;n;p;}' README.md > "$RUNNER_TEMP/install-pulse.sh"
+          source "$RUNNER_TEMP/install-pulse.sh"
+          exe=$(command -v omp-pulse)
+          [[ $exe == "$HOME/.local/bin/omp-pulse" ]]
+          "$exe" --version
+          shasum -a 256 "$exe" | cut -d" " -f1
+          if xattr -p com.apple.quarantine "$exe" >/dev/null 2>&1; then
+            echo 'Quarantine attribute present'
+          else
+            echo 'No quarantine attribute found'
+          fi
+          if details=$(codesign -dv --verbose=4 "$exe" 2>&1); then
+            printf '%s\n' "$details" | grep -E '^(Signature=|CodeDirectory )' || true
+            if [[ $details == *'Authority=Developer ID'* ]]; then echo 'Developer ID present'; else echo 'No Developer ID found'; fi
+          else
+            echo 'No readable code signature'
+          fi
+          if codesign --verify --strict "$exe"; then echo 'Code signature verifies'; else echo 'Signature did not verify'; fi
+          spctl --status || true
+          if review=$(spctl --assess --type execute --verbose "$exe" 2>&1); then
+            echo 'System policy assessment: accepted'
+          else
+            echo "System policy assessment exit: $?"
+          fi
+          printf '%s\n' "$review" | grep -E 'rejected|accepted|^source=|not supported|not enabled' || true
+          echo 'No Finder or Safari interaction'
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.GUIDE }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Install in Windows PowerShell, read signature status and presence of a zone marker
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          if (Get-Command omp-pulse -ErrorAction SilentlyContinue) { throw 'Already installed' }
+          $lines = Get-Content README.md
+          $matchesFound = @($lines | Select-String -Pattern '^ +irm .*/main/install.ps1 ')
+          if ($matchesFound.Count -ne 1) { throw 'Missing public command' }
+          $second = $lines[$matchesFound[0].LineNumber]
+          $matchesFound[0].Line | Invoke-Expression
+          $second | Invoke-Expression
+          $exe = (Get-Command omp-pulse -CommandType Application).Source
+          if ($exe -ne "$env:LOCALAPPDATA\Programs\omp-pulse\omp-pulse.exe") { throw 'Unexpected path' }
+          & $exe --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Write-Host 'EXE SHA256:' (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash
+          Write-Host 'Authenticode:' (Get-AuthenticodeSignature -LiteralPath $exe).Status
+          $streams = @((Get-Item -LiteralPath $exe -Stream *).Stream)
+          Write-Host 'Zone identifier present:' ($streams -contains 'Zone.Identifier')
+          Write-Host 'No Explorer or SmartScreen interaction'
+      - name: Both native PowerShell parsers and manifest checks on merged source
+        shell: cmd
+        run: |
+          node --test --test-reporter=tap --test-name-pattern="(powershell|pwsh): latest|Windows installer parses" scripts/release/release-tooling.test.mjs extensions/test/windows-installer.test.mjs
