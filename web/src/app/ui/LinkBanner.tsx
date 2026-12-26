@@ -47,6 +47,7 @@ export function LinkBanner({
       className={className}
       testId="link-banner"
       action={{
+        busy: retrying,
         label: retrying ? "Retrying…" : "Retry",
         onClick: () => {
           if (retrying) return;
