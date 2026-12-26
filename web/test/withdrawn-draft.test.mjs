@@ -739,3 +739,24 @@ for(const reached of [false,true])test('chat save acknowledgement lost: retry on
   assert.equal(d.f.sends.length,0);
   if(!reached){d.f.nativeSave=true;await d.click('Send');assert.equal(d.db.rows().length,1)}
 });
+
+test('chat save acknowledgement lost: a late check cannot take the next draft or a different chat',async t=>{
+  const {reopen}=await cutAfterSave(t,false,'Check');
+  const answer=Promise.withResolvers();
+  const d=await reopen({records:[],lookup:()=>answer.promise});
+  await d.act(()=>d.f.switch('/b'));await d.type('Check!');
+  d.f.seedDraft('/a','Other window',d.namespace);
+  await d.act(()=>answer.resolve({receipt:{state:'completed'}}));
+  assert.equal(d.input().value,'Check!');
+  await d.act(()=>d.f.switch('/a'));
+  assert.equal(d.input().value,'Other window');assert.equal(d.f.sends.length,0);
+});
+
+test('a refused chat save restores only the draft, not a second command',async t=>{
+  const c=await fixture(t,{text:'Check',images:[attachment('A')]});
+  c.f.nativeSave=true; c.db.control.abortNextPut=true;
+  await c.type('Check!');await c.click('Send');
+  assert.equal(c.input().value,'Check!');assert.equal(c.photos().length,1);assert.equal(c.db.rows().length,0);
+  await c.remount();await c.click('Send');
+  assert.equal(c.db.rows().length,1);assert.equal(c.db.rows()[0].text,'Check!');assert.equal(c.input().value,'');
+});
