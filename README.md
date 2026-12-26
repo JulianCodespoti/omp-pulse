@@ -160,7 +160,9 @@ Look for `ready`. If the model answers in its own words, you can continue. If th
 
 Repeat the check after making changes.
 
-1. **Install Pulse.** Linux or Mac:
+1. **Install Pulse.** The `curl` and `irm` commands below download and run a script. Read [install.sh](install.sh) or [install.ps1](install.ps1) before you paste. If your computer blocks Pulse, stop and check [desktop security warnings](#desktop-security-warnings).
+
+   Linux or Mac:
 
    ```sh
    sh -c 'installer=$(curl -fsSL --retry 2 https://raw.githubusercontent.com/JulianCodespoti/omp-pulse/main/install.sh) && sh -c "$installer"' &&
@@ -240,6 +242,12 @@ In desktop mode, the daemon starts omp processes for phone-created conversations
 - **Your credentials stay with you.** Devices are stored on your computer by a hash of their key, each with a role (`admin`, `control` or `read`; your own phone is an admin by default). Pairing QR links carry a short-lived code, never your owner secrets.
 - **Phone mode is not sandboxed.** In Android phone mode, **`proot` is not a security sandbox**: commands the agent runs have the same Android user ID and permissions as the Pulse app. Read [SECURITY.md](SECURITY.md) before you turn on Android phone tools.
 - **Platform limits.** There is no native iOS app and no on-device runtime for iPhone; iPhone uses the web app connected to a computer. The Android app is for arm64 phones only (`arm64-v8a`, with both 4 KB and Android 15+ 16 KB page sizes). The desktop link works on all platforms where omp runs; the strongest session ownership detection (inspecting open file descriptors) and "Open on laptop" (`herdr`, `tern`) are Unix-only ([Windows guide](docs/user/windows.md)).
+
+### Desktop security warnings
+
+The Pulse installers check the archive against `SHA256SUMS` on the same release. A match confirms the download is intact. It doesn't identify the publisher. The Mac builds have no Apple Developer ID signature. The Windows executable has no Authenticode signature.
+
+If a checksum fails, or Gatekeeper or SmartScreen blocks Pulse, stop. Don't run the file or turn off protection. On a managed computer, ask your IT team whether you can use Pulse. If you suspect someone changed the download, [report it privately](SECURITY.md#reporting-a-vulnerability).
 
 ---
 
