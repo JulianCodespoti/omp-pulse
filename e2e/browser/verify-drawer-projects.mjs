@@ -13,8 +13,8 @@ const { OMP_PULSE_TEST_BASE: base, OMP_PULSE_TEST_TOKEN: token, OMP_PULSE_TEST_T
 if (!base || !token || !tmp || sessions !== join(tmp, "data", "omp", "sessions") || new URL(base).port === "7682") {
   throw new Error("Run through e2e/run.sh against a throwaway daemon");
 }
-const files = Array.from({ length: 14 }, (_, i) => {
-  const cwd = join(sessions, i < 12 ? "shop" : "manuals");
+const files = Array.from({ length: 26 }, (_, i) => {
+  const cwd = join(sessions, i < 24 ? "shop" : "manuals");
   mkdirSync(cwd, { recursive: true });
   const id = `019ff500-0000-7000-0000-${String(i + 1).padStart(12, "0")}`;
   const timestamp = new Date(Date.now() - (i + 1) * 60_000).toISOString();
@@ -70,9 +70,40 @@ try {
   // In a short viewport the end of the list is not in sight yet.
   await page.$eval(`${list} [data-testid="session-load-more"]`, button => button.click());
   await (await until("the next drawer page", () => older)).continue();
-  await rows(14);
+  await rows(files.length);
   const after = await place();
   console.log("All projects during the first swipe, first page, next page (px):", before, during, after);
+  await page.tap(`${list} [data-testid="switcher-project"]`);
+  await rows(24);
+  await atRest(page);
+  // Line the tenth receipt up with the letters of the project name.
+  // It should be clipped, not showing through and taking the tap.
+  const target = await page.$eval(list, panel => {
+    const name = panel.querySelector("header h2").getBoundingClientRect();
+    const row = panel.querySelectorAll('[data-testid="session-row"]')[9];
+    const rect = row.getBoundingClientRect();
+    const scroller = row.closest('[data-testid="switcher-sessions"]').parentElement;
+    const y = name.top + name.height / 2;
+    scroller.scrollBy(0, rect.top + rect.height / 2 - y);
+    return { x: name.left + 15, y };
+  });
+  await atRest(page);
+  const { hit, drawn } = await page.$eval(list, (panel, point) => new Promise(resolve => {
+    const row = panel.querySelectorAll('[data-testid="session-row"]')[9];
+    const observer = new IntersectionObserver(([frame]) => {
+      observer.disconnect();
+      resolve({
+        hit: document.elementFromPoint(point.x, point.y).closest('[data-testid="session-row"]')?.querySelector('[data-testid="session-title"]')?.textContent ?? null,
+        drawn: Math.round(frame.intersectionRect.height),
+      });
+    });
+    observer.observe(row);
+  }), target);
+  await page.touchscreen.tap(target.x, target.y);
+  await atRest(page);
+  const stayed = !!(await page.$(`${list}[data-open] header h2`));
+  console.log("Tap on project name:", { hit, drawn, stayed });
+  assert.ok(stayed && hit === null && drawn === 0, "the project name is clear of chats and does not open one");
   assert.ok(before !== null && before === during && during === after, "the two recent projects keep their places");
 } finally {
   await browser.close();
