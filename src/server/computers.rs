@@ -15,6 +15,7 @@
 //! A chat of another computer goes by `pulse://<computer>/<its path there>`.
 
 use super::director_brief::{Chat, Place, Reach};
+use super::director_room::Room;
 use crate::sessions::jsonl::Story;
 use crate::telemetry::now_ms;
 use serde::{Deserialize, Serialize};
@@ -66,6 +67,7 @@ struct Read {
     chats: Vec<Chat>,
     stories: HashMap<String, Known>,
     asleep: Vec<(u64, u64)>,
+    room: Option<Room>,
     /// When (epoch ms), and when that was asked for.
     at: Option<u64>,
     asked: Option<Instant>,
@@ -115,6 +117,7 @@ struct Stand {
     chats: Vec<Row>,
     #[serde(default)]
     asleep: Vec<(u64, u64)>,
+    room: Option<Room>,
 }
 
 /// The chats of other computers as one question sees them, whatever is read
@@ -348,6 +351,7 @@ impl Computer {
             read.chats.push(chat);
         }
         read.asleep = stand.asleep;
+        read.room = stand.room;
         read.at = Some(now_ms());
         read.asked = Some(began);
     }
@@ -383,6 +387,7 @@ impl Computer {
             name: self.name().to_owned(),
             asleep,
             reach,
+            room: read.room.clone(),
         });
         if reach == Reach::Refused {
             return;

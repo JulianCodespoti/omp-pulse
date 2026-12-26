@@ -104,6 +104,70 @@ struct SavedResets {
     expires_at: Option<String>,
 }
 
+/// How much of each plan is used, for somebody who is about to spend some of it.
+/// Limits that are untouched are left out.
+pub(crate) fn told(plans: &[Plan], when: impl Fn(u64) -> String) -> Option<String> {
+    let twice = |provider: &str| plans.iter().filter(|p| p.provider == provider).count() > 1;
+    let told = plans.iter().filter_map(|plan| {
+        let limits = plan.limits.iter().filter(|limit| limit.percent >= 1.0);
+        let limits: Vec<String> = limits
+            .map(|limit| {
+                let window = limit.window.as_deref().unwrap_or(&limit.label);
+                let back = limit
+                    .ends_at
+                    .filter(|_| limit.percent >= 50.0 && !limit.expires);
+                let back =
+                    back.map_or_else(String::new, |at| format!(" until {}", when(at as u64)));
+                format!("{:.0}% of {window}{back}", limit.percent)
+            })
+            .collect();
+        let whose = plan.account.as_deref().filter(|_| twice(&plan.provider));
+        let whose = whose.map_or_else(String::new, |account| format!(" ({account})"));
+        let name = name_of(&plan.provider);
+        (!limits.is_empty()).then(|| format!("{name}{whose} {}", limits.join(", ")))
+    });
+    let told: Vec<String> = told.collect();
+    (!told.is_empty()).then(|| told.join("; "))
+}
+
+/// The limit of a provider's plan that is nearly reached on every account of theirs.
+pub(crate) fn nearly_used(
+    plans: &[Plan],
+    provider: &str,
+    when: impl Fn(u64) -> String,
+) -> Option<String> {
+    let mut fullest = Vec::new();
+    for plan in plans.iter().filter(|plan| plan.provider == provider) {
+        let by_use = |a: &&PlanLimit, b: &&PlanLimit| a.percent.total_cmp(&b.percent);
+        fullest.push(plan.limits.iter().max_by(by_use)?);
+    }
+    let least = fullest
+        .into_iter()
+        .min_by(|a, b| a.percent.total_cmp(&b.percent))?;
+    let window = least.window.as_deref().unwrap_or(&least.label);
+    let back = least.ends_at.map_or_else(String::new, |at| {
+        format!(", and it starts again at {}", when(at as u64))
+    });
+    (least.percent >= NEARLY).then(|| {
+        format!(
+            "{} has {:.0}% left of {window}{back}.",
+            name_of(provider),
+            100.0 - least.percent
+        )
+    })
+}
+
+const NEARLY: f64 = 95.0;
+
+fn name_of(provider: &str) -> &str {
+    match provider {
+        "openai-codex" => "ChatGPT",
+        "anthropic" => "Claude",
+        "github-copilot" => "GitHub Copilot",
+        other => other,
+    }
+}
+
 pub(crate) async fn plans(runner: &impl Runner, home: &Path) -> Result<Vec<Plan>> {
     let args = runner::args(["usage", "--json"]);
     let output: Output = runner::json(runner, home, args, "usage").await?;

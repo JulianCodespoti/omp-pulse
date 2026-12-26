@@ -658,6 +658,30 @@ async fn cwd_validation_never_treats_invalid_project_as_global() {
 }
 
 #[tokio::test]
+async fn a_plan_is_used_up_only_when_every_account_of_it_is() {
+    let used = |shares: [f64; 2]| {
+        Fake(move |_: &Path, _: &[OsString]| {
+            let reports = shares.map(|share| {
+                json!({"provider": "openai-codex", "limits": [
+                    {"label": "Week", "window": {"label": "7 days", "resetsAt": 9},
+                     "amount": {"usedFraction": share}},
+                    {"label": "Bonus", "amount": {"usedFraction": 0.1}}]})
+            });
+            bytes(json!({"reports": reports}))
+        })
+    };
+    let nearly = async |shares| {
+        let plans = usage::plans(&used(shares), Path::new("/")).await.unwrap();
+        usage::nearly_used(&plans, "openai-codex", |at| format!("<{at}>"))
+    };
+    assert_eq!(
+        nearly([0.97, 0.99]).await.as_deref(),
+        Some("ChatGPT has 3% left of 7 days, and it starts again at <9>.")
+    );
+    assert_eq!(nearly([0.2, 0.99]).await, None);
+}
+
+#[tokio::test]
 async fn plan_limits_keep_what_a_meter_needs_and_nothing_else_about_the_account() {
     let runner = Fake(|_: &Path, args: &[OsString]| {
         assert_eq!(strings(args), ["usage", "--json"]);
@@ -677,6 +701,12 @@ async fn plan_limits_keep_what_a_meter_needs_and_nothing_else_about_the_account(
         ]}))
     });
     let plans = usage::plans(&runner, Path::new("/")).await.unwrap();
+    let when = |at: u64| format!("<{at}>");
+    assert_eq!(
+        usage::told(&plans, when).unwrap(),
+        "Claude 6% of 5 Hour; kiro 25% of Bonus credits"
+    );
+    assert_eq!(usage::nearly_used(&plans, "anthropic", when), None);
     assert_eq!(
         serde_json::to_value(plans).unwrap(),
         json!([

@@ -1544,6 +1544,35 @@ nearly all of which is the model thinking and writing.
   ends of older ones. It used to look for the exact phrase in a project's exact
   directory, and "no chats matched" was told as "nobody has done that".
 
+### What Director does by itself
+
+Its tools are in `extensions/omp-pulse-director.ts`. What a model forgets when it is
+only told so is checked by the daemon or by the tool, never left to the prompt:
+
+- **What a chat runs on** is read from its file (`RunsOn` in `story.rs`): the last
+  model, thinking level and service tier. After it has started or changed one,
+  Director tells what the agent answers, not what it asked for. It used to start a
+  chat on the default model and a second one to put that right.
+- **What speaks against it** (`POST /api/director/before`, `http/director/ahead.rs`):
+  the same request in another chat (`director_twins.rs`), no agent or memory left
+  (`director_room.rs`), a plan that is nearly used up. The tool then sends nothing,
+  unless it is called with `anyway`. The other computers send their room along with
+  their chats. The plans come from `omp usage`, asked in the background and at most
+  four minutes old: it takes omp two seconds.
+- **The same job twice** is told by the words of the requests, three at a time.
+  Short ones and routines do not count, and a copy of a chat has its requests with
+  the times that they were made.
+- **Sent is not arrived.** `deliver` follows the receipt until the agent has the
+  message, and says so where nobody knows. `CommandLedger::undelivered` puts what is
+  still stuck into the note.
+- **Settings** (`POST /api/director/settings`, `http/director/settings.rs`) need the
+  person's words, as jobs do. What protects them is refused even so: a yes to one
+  thing can be quoted for another. What the app looks like is kept on each phone, so
+  the daemon asks the app on screen over the socket of its chat list, and
+  `web/src/platform/app-settings.ts` answers.
+
+`e2e/browser/verify-director-acts.mjs` has Director do each of these.
+
 ### One Director for several computers
 
 Director lives on one computer and is a paired device, with Control, of the others

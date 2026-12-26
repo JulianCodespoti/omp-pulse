@@ -11,7 +11,7 @@ use super::{iso_utc_ms, stable_revision, user_turn_text};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, value::RawValue};
 use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 
 /// Turns kept word for word (up to the limits below). Older ones keep their
@@ -130,6 +130,82 @@ pub enum Standing {
     Failed(String),
 }
 
+/// The model of a chat and how it is used, by the last change of each in its file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RunsOn {
+    /// `provider/id`.
+    pub model: String,
+    pub thinking: String,
+    /// It chooses the level itself; `thinking` is the one it chose last.
+    pub auto: bool,
+    /// The service tier by family of models (`openai`, `anthropic`, `google`).
+    pub tiers: BTreeMap<String, String>,
+}
+
+impl RunsOn {
+    fn changed(&mut self, line: &[u8]) {
+        let Ok(entry) = serde_json::from_slice::<Value>(line) else {
+            return;
+        };
+        let text = |key: &str| entry[key].as_str().unwrap_or_default().trim().to_owned();
+        match entry["type"].as_str() {
+            Some("model_change") if !text("model").is_empty() => self.model = text("model"),
+            Some("thinking_level_change") => {
+                self.thinking = text("thinkingLevel");
+                self.auto = entry["configured"] == "auto";
+            }
+            Some("service_tier_change") => {
+                let tiers = entry["serviceTier"].as_object();
+                let tiers = tiers.into_iter().flatten();
+                self.tiers = tiers
+                    .filter_map(|(family, tier)| Some((family.clone(), tier.as_str()?.to_owned())))
+                    .collect();
+            }
+            _ => {}
+        }
+    }
+
+    /// How fast this model is asked to answer, where that is not as usual.
+    fn speed(&self) -> Option<&str> {
+        let about = |words: &[&str]| words.iter().any(|word| self.model.contains(word));
+        let family = if about(&["openai", "codex", "gpt-"]) {
+            "openai"
+        } else if about(&["anthropic", "claude"]) {
+            "anthropic"
+        } else {
+            "google"
+        };
+        match self.tiers.get(family)?.as_str() {
+            "priority" => Some("fast"),
+            "ultrafast" => Some("ultrafast"),
+            "flex" => Some("slow"),
+            _ => None,
+        }
+    }
+
+    /// "claude-opus-5-6, thinking xhigh, fast".
+    pub fn told(&self) -> Option<String> {
+        let model = self
+            .model
+            .rsplit_once('/')
+            .map_or(&*self.model, |(_, id)| id);
+        let mut told = model.to_owned();
+        if !self.thinking.is_empty() {
+            let level = match self.auto {
+                true => format!(", thinking auto ({} now)", self.thinking),
+                false => format!(", thinking {}", self.thinking),
+            };
+            told.push_str(&level);
+        }
+        if let Some(speed) = self.speed() {
+            told.push_str(", ");
+            told.push_str(speed);
+        }
+        (!model.is_empty()).then_some(told)
+    }
+}
+
 /// It is sent as it is to the computer that Director lives on, when that is another
 /// one (`src/server/computers.rs`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -157,6 +233,7 @@ pub struct Story {
     /// The model that is meant to answer and the one that does, when the first
     /// could not be reached. The settings go on naming the first.
     pub stand_in: Option<(String, String)>,
+    pub runs: RunsOn,
     /// For each turn, hashes of the ids of its entries: where a later request
     /// that goes back to an earlier point (an edited message) hangs on. Of use only
     /// where the file is.
@@ -285,7 +362,11 @@ impl Story {
                 }
                 self.alive_at = head.timestamp.as_deref().and_then(ms).or(self.alive_at);
             }
-            ("model_change", _) => self.stand_in = None,
+            ("model_change", _) => {
+                self.stand_in = None;
+                self.runs.changed(line);
+            }
+            ("thinking_level_change" | "service_tier_change", _) => self.runs.changed(line),
             ("custom", _) if head.custom.as_deref() == Some(STAND_IN) => {
                 if let Ok(entry) = serde_json::from_slice::<Value>(line) {
                     self.fell_back(&entry);
@@ -932,6 +1013,42 @@ mod tests {
         assert_eq!(story.stand_in, Some(("big".into(), "small".into())));
         lines.push(r#"{"type":"model_change","model":"a/big:high"}"#.to_owned());
         assert_eq!(told("story-failed", &lines).stand_in, None);
+    }
+
+    #[test]
+    fn what_a_chat_runs_on_is_the_last_of_each_change() {
+        let mut lines = vec![
+            user("a", "", "Go on"),
+            r#"{"type":"model_change","model":"anthropic/claude-opus-5-6"}"#.to_owned(),
+            r#"{"type":"thinking_level_change","thinkingLevel":"high","configured":"auto"}"#
+                .to_owned(),
+        ];
+        let runs = |lines: &[String]| told("story-runs", lines).runs.told();
+        assert_eq!(runs(&lines[..1]), None);
+        assert_eq!(
+            runs(&lines).as_deref(),
+            Some("claude-opus-5-6, thinking auto (high now)")
+        );
+        lines.extend(
+            [
+                r#"{"type":"model_change","model":"openai-codex/gpt-6.3-astra"}"#,
+                r#"{"type":"thinking_level_change","thinkingLevel":"xhigh","configured":"xhigh"}"#,
+                r#"{"type":"service_tier_change","serviceTier":{"openai":"priority"}}"#,
+            ]
+            .map(str::to_owned),
+        );
+        assert_eq!(
+            runs(&lines).as_deref(),
+            Some("gpt-6.3-astra, thinking xhigh, fast")
+        );
+        // The tier is of one family: another model does not answer faster for it.
+        lines.push(r#"{"type":"model_change","model":"anthropic/claude-opus-5-6"}"#.to_owned());
+        assert_eq!(
+            runs(&lines).as_deref(),
+            Some("claude-opus-5-6, thinking xhigh")
+        );
+        lines.push(r#"{"type":"service_tier_change","serviceTier":null}"#.to_owned());
+        assert!(told("story-runs", &lines).runs.tiers.is_empty());
     }
 
     #[test]

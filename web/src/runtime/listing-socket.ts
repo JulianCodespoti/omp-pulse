@@ -199,6 +199,18 @@ export class ListingSocket implements ListingFeed {
     return url.toString();
   }
 
+  /** Director looks up a setting that is kept on this device, or changes it, because somebody has asked it to. */
+  private async tellSettings(asked: Record<string, unknown>): Promise<void> {
+    const { answerAppSettings } = await import("../platform/app-settings");
+    const answer = await answerAppSettings(asked);
+    if (!answer) return;
+    await this.http.fetchAuthed("/api/director/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(answer),
+    }).catch(() => undefined);
+  }
+
   connectSessionsSocket(forceReconnect = false): void {
     if (!this.sessionsLive || this.chat.disposed || document.visibilityState === "hidden") return;
     if (forceReconnect && this.sessionsSocket) {
@@ -250,6 +262,8 @@ export class ListingSocket implements ListingFeed {
             const scopes = obj.scopes.filter((s): s is string => typeof s === "string");
             if (scopes.length > 0) invalidateResourceScopes(this.http.token, scopes);
             if (scopes.includes("omp:config")) invalidatePromptConfig();
+          } else if (obj && obj.type === "app_settings") {
+            void this.tellSettings(obj);
           } else if (obj && obj.type === "notification_inbox_changed") {
             // The daemon's inbox changed on this or another device; the
             // snapshot, not the frame, is what the inbox believes.

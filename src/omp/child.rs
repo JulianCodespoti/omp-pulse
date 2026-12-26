@@ -498,6 +498,9 @@ pub struct ChildManager {
     /// One scalar for reservations and retained physical charges, including
     /// booting, routed, ephemeral and logically finished unreaped children.
     occupied: Arc<AtomicUsize>,
+    /// How many agents there may be, if somebody has chosen since the start. Zero:
+    /// as `Config::max_children` has it.
+    chosen_cap: AtomicUsize,
     physical: Arc<registered::Registry<process::Process>>,
     /// Serialize the full-pool decision and one victim stop submission.
     admission: Mutex<()>,
@@ -696,6 +699,7 @@ impl ChildManager {
         let (busy_tx, busy_rx) = watch::channel(BusyState::default());
         let fresh = fresh::load(&config.state_dir);
         let mgr = Arc::new(Self {
+            chosen_cap: AtomicUsize::new(0),
             config,
             tx: broadcast::channel(1024).0,
             children: Arc::clone(&children),
@@ -868,18 +872,24 @@ impl ChildManager {
             .collect()
     }
 
-    /// The configured child cap (feeds /api/status).
+    /// How many agents there may be (feeds /api/status).
     pub fn cap(&self) -> usize {
-        self.config.max_children
+        match self.chosen_cap.load(Ordering::SeqCst) {
+            0 => self.config.max_children,
+            chosen => chosen,
+        }
+    }
+
+    /// From now on so many. With fewer than there are, the next ones wait: nobody is
+    /// stopped for it.
+    pub fn set_cap(&self, limit: usize) {
+        self.chosen_cap.store(limit.max(1), Ordering::SeqCst);
     }
 
     /// The pool-full refusal, worded for a person, behind the `agents_busy`
     /// code (see [`agents_busy_message`]).
     pub fn busy_error(&self) -> String {
-        format!(
-            "{AGENTS_BUSY}: {}",
-            agents_busy_sentence(self.config.max_children)
-        )
+        format!("{AGENTS_BUSY}: {}", agents_busy_sentence(self.cap()))
     }
 
     /// Whether an open for this session could get a child right now: it has
@@ -897,12 +907,14 @@ impl ChildManager {
             return true;
         }
         let map = lock_poisoned(&self.children);
-        let alive: Vec<&Arc<Child>> = map
-            .values()
-            .filter(|c| c.alive.load(Ordering::SeqCst))
-            .collect();
         let now = now_ms();
-        alive.iter().any(|c| !child_busy(c, now))
+        // Director's agent gives its place to no other chat (`retire_lru_candidate`).
+        let own = admission::is_directors_own(session_path);
+        map.iter().any(|(path, child)| {
+            child.alive.load(Ordering::SeqCst)
+                && !child_busy(child, now)
+                && (own || !admission::is_directors_own(path))
+        })
     }
 
     /// Sum of live children's (VmRSS, VmSwap) in MiB. Children dominate
@@ -930,7 +942,7 @@ impl ChildManager {
             // Legacy projection: charged slots outside live routes, now also
             // including stopped/EOF owners waiting for reap. Snapshots race.
             "in_flight": occupied.saturating_sub(alive),
-            "cap": self.config.max_children,
+            "cap": self.cap(),
             "rss_mb": rss_mb,
             "swap_mb": swap_mb,
             "reaped_idle": counter("child_reaped_idle"),

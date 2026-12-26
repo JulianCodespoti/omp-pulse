@@ -744,6 +744,7 @@ mod tests {
         // As in rpc's routing fixtures: no startup materialisation, ticker or
         // OMP runtime. The sole foreign-project child is a disposable cat.
         let manager = ChildManager {
+            chosen_cap: AtomicUsize::new(0),
             config: Arc::new(config),
             tx: tokio::sync::broadcast::channel(8).0,
             children: Arc::new(Mutex::new(HashMap::new())),
