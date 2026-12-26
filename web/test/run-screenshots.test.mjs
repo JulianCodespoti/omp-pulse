@@ -13,7 +13,9 @@ const code = await bundleDomFixture(`
   import { resetStretchStates } from ${JSON.stringify(resolve(root, "web/src/app/parts/work-fold.ts"))};
   window.fixture = { act, resetStretchStates, mount: (props) => {
     const r = createRoot(document.getElementById('root'));
-    r.render(createElement(WorkFold, props)); return r;
+    const update = (next) => r.render(createElement(WorkFold, { live: false, toolsLive: false, ...next }));
+    update(props);
+    return { update, unmount: () => r.unmount() };
   } };
 `, [{ name: "presentation-boundaries", resolveId(id, importer) {
   if (importer?.endsWith("/WorkFold.tsx") && ["./ToolSheet", "./ImagePart", "./QuickReplies"].includes(id)) return "\0" + id.slice(2);
@@ -37,11 +39,12 @@ async function fixture(t, props) {
   const dom = createDomFixture(code), w = dom.window, { act } = w.fixture;
   w.fixture.resetStretchStates();
   let mounted;
-  await act(async () => { mounted = w.fixture.mount({ live: false, toolsLive: false, ...props }); });
+  await act(async () => { mounted = w.fixture.mount(props); });
   t.after(async () => { try { await act(async () => mounted.unmount()); assert.deepEqual(dom.blocked, []); } finally { dom.close(); } });
   const all = (selector) => [...w.document.querySelectorAll(selector)];
   return {
     w, act,
+    update: (next) => act(async () => mounted.update(next)),
     inline: () => all('[data-testid="run-photo"]:not([hidden]) [data-image]').map((el) => el.dataset.image),
     openAllSteps: async () => {
       await act(async () => w.document.querySelector('[data-testid="turn-work-title"]').click());
@@ -71,6 +74,26 @@ test("six pictures fill two rows, and past that a +N box opens the rest", async 
   assert.equal(more.textContent, "+4", "the repeat of picture 1 is not counted twice");
   await f.act(async () => more.click());
   assert.equal(f.inline().length, 9);
+});
+
+test("paging in older pictures leaves all six thumbnails and an expanded gallery in place", async (t) => {
+  const pictures = Array.from({ length: 12 }, (_, i) => run([shot(i)], `m${i}`));
+  const page = (start, sessionPath = "one") => ({ sessionPath, messages: pictures.slice(start) });
+  const f = await fixture(t, page(6));
+  const six = f.inline();
+  const more = () => f.w.document.querySelector('[data-testid="work-shots-more"]');
+  await f.update(page(3));
+  assert.deepEqual(f.inline(), six);
+  assert.equal(more()?.textContent, "+3");
+  await f.act(async () => more().click());
+  const nine = f.inline();
+  assert.equal(nine.length, 9);
+  await f.update(page(0));
+  assert.deepEqual(f.inline(), nine);
+  await f.act(async () => more().click());
+  assert.deepEqual(f.inline(), pictures.map((p) => p.parts[0].images[0].src));
+  await f.update(page(0, "two"));
+  assert.equal(f.inline().length, 5, "another chat did not inherit this expansion");
 });
 
 test("an image the agent posted itself shows with the run's screenshots", async (t) => {

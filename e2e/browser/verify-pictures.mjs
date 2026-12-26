@@ -46,6 +46,16 @@ writeFileSync(file, [{ type: "session", version: 3, id, timestamp: new Date(time
   says("user", "Check the header."), ...looks(1, 2), says("assistant", "It looks right."),
   says("user", "And every page?"), ...looks(2, 8), says("assistant", "All eight are right.")].map((row) => JSON.stringify(row)).join("\n") + "\n");
 
+// One run across two history pages. The end has only nine pictures; its
+// first thumbnail is picture 7 of 15. A longer reply leaves room to scroll.
+parent = null;
+const pagedId = "019ff500-0000-7000-0000-0000000000ab";
+const paged = join(SESSIONS, "-pictures", `2026-09-01T00-00-00-001Z_${pagedId}.jsonl`);
+writeFileSync(paged, [{ type: "session", version: 3, id: pagedId, timestamp: new Date(time).toISOString(), cwd, title: "Screens in a long run" },
+  says("user", "Check the report."), ...looks(3, 15),
+  says("assistant", Array.from({ length: 9 }, (_, n) => `Review the report for page ${n}. The total in the footer matches the report.`).join("\n\n")),
+].map((row) => JSON.stringify(row)).join("\n") + "\n");
+
 const webApp = await startWebApp({ base: BASE });
 const browser = await launchBrowser();
 const page = await browser.newPage();
@@ -125,6 +135,46 @@ try {
   check("arrow keys go to and fro", true);
   await page.keyboard.press("Escape");
   check("Escape closes it", await closed());
+  // Let the earlier page land between the finger coming down and lifting.
+  let earlier;
+  await page.setRequestInterception(true);
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (!earlier && url.pathname === "/api/history" && url.searchParams.has("before")) earlier = request;
+    else void request.continue();
+  });
+  await openPairedPage(page, `${webApp.url}#s=${encodeURIComponent(paged)}`, TOKEN, { waitUntil: "domcontentloaded" });
+  const grid = ".chat-scroll:not(.opacity-0) [data-testid='work-shots']";
+  const first = `${grid} figure:not([hidden]) img`;
+  await page.waitForFunction((selector) => document.querySelector(selector)?.naturalWidth === 506, {}, first);
+  await atRest(page);
+  await page.evaluate(() => { document.querySelector(".chat-scroll").scrollTop = 1; });
+  await until("the beginning of the run", () => earlier);
+  await atRest(page);
+  const point = await page.$eval(first, (img) => {
+    const box = img.getBoundingClientRect();
+    return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
+  });
+  const under = () => page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.naturalWidth, point);
+  const down = await under();
+  const finger = await page.touchscreen.touchStart(point.x, point.y);
+  await earlier.continue();
+  await page.waitForFunction((selector) => document.querySelectorAll(`${selector} figure`).length === 15, {}, grid);
+  await atRest(page);
+  const up = await under();
+  await finger.end();
+  const result = await until("the open picture", async () => { const picture = await seen(); return picture.width && picture; });
+  const detail = `image width at press ${down}, at lift ${up}, opened ${result.width} (${result.says})`;
+  check("earlier history does not swap the screenshot under the finger", down === width(3, 6) && down === up, detail);
+  check("lift opens the picture that was pressed, in its full set", result.width === down && result.says === "7 of 15", detail);
+  await page.keyboard.press("Escape");
+  await closed();
+  await atRest(page);
+  const more = `${grid} [data-testid='work-shots-more']`;
+  check("ten more pictures are available", await page.$eval(more, (node) => node.textContent) === "+10");
+  await page.tap(more);
+  await page.waitForFunction((selector) => document.querySelectorAll(`${selector} figure:not([hidden])`).length === 15, {}, grid);
+  check("showing them all starts at the beginning", await page.$eval(first, (img) => img.naturalWidth) === width(3, 0));
   check("no page errors", pageErrors.length === 0, pageErrors.join(" | "));
 } catch (error) {
   check("the suite runs to its end", false, `${String(error).slice(0, 300)} ${JSON.stringify(await seen().catch(() => null))}`);
