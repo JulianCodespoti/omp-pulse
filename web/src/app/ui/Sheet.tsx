@@ -146,6 +146,9 @@ function SheetVisit({
 }: BottomSheetProps) {
   const active = React.useContext(ScreenActivityContext);
   const open = requestedOpen && active;
+  // A page underneath another settings page is suspended, not closing. Its portal is already hidden and inert,
+  // and the visit (including a confirmation still in progress) belongs to that page until its owner closes it.
+  const closing = !requestedOpen;
   const onOpenChange = React.useCallback((next: boolean) => {
     if (active) requestedOpenChange(next);
   }, [active, requestedOpenChange]);
@@ -639,19 +642,19 @@ function SheetVisit({
           ref={backdropRef}
         />
         <SheetPanel
-          hold={!requestedOpen && keepRowsOnExit}
-          inert={!open}
+          hold={closing && keepRowsOnExit}
+          inert={closing}
           data-testid={testId}
           data-sheet-panel
           onClickCapture={(event) => {
-            if (!open || performance.now() < suppressClickUntilRef.current) blockAction(event);
+            if (closing || performance.now() < suppressClickUntilRef.current) blockAction(event);
           }}
-          onSubmitCapture={open ? undefined : blockAction}
-          onChangeCapture={open ? undefined : blockAction}
+          onSubmitCapture={closing ? blockAction : undefined}
+          onChangeCapture={closing ? blockAction : undefined}
           // Escape belongs to the open dialog's document listener. The key can still be addressed to the
           // previous panel when the timeline swaps its actions for a summary choice in a single commit.
           onKeyDownCapture={(event) => {
-            if (!open && event.key !== "Escape") blockAction(event);
+            if (closing && event.key !== "Escape") blockAction(event);
           }}
           // The panel itself takes initial focus on a tap: screen readers enter
           // the dialog at its top, and no control wears a focus ring nobody
