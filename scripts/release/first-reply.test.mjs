@@ -6,6 +6,14 @@ import { readFileSync } from "node:fs";
 // whether it has a working model. Keep the entire first turn in the README.
 const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
 const desktop = readme.split("### On your computer")[1].split("### On your phone")[0];
+// Alpine's loader can't start the Ubuntu build, even with the C++
+// libraries installed for omp. Its own package installs the server on PATH.
+test("Alpine has a native CPU server and runs it from the model folder", () => {
+  const before = desktop.split("<summary>No provider account?")[1].split("./llama-server -m")[0];
+  assert.match(before, /apk add [^`\n]*llama-server llama\.cpp-cpu/, "no musl server for the local model");
+  assert.match(before, /`model\.gguf`[^.]*folder[\s\S]*`llama-server`[^\n]*`\.\//);
+});
+
 const blocks = [...desktop.matchAll(/```(sh|powershell)\n([\s\S]*?)```/g)];
 // The full Ubuntu runner has OpenMP already. A stock install can run
 // omp and Pulse yet fail before llama-server even opens the model.
@@ -15,7 +23,7 @@ test("the local Linux model instructions include the CPU runtime before startup"
 });
 
 for (const [shell, installer] of [
-  ["sh", "curl -fsSL https://omp.sh/install | sh"],
+  ["sh", "curl -fsSL --retry 2 https://omp.sh/install"],
   ["powershell", "irm https://omp.sh/install.ps1 | iex"],
 ]) {
   test(`a fresh ${shell} has an omp install before the Pulse installer`, () => {
@@ -32,7 +40,7 @@ for (const [installer, packages] of [
   ["apk add", ["ca-certificates", "curl", "openssl", "libstdc++", "libgcc"]],
 ]) {
   test(`the first Linux download includes prerequisites for ${installer}`, () => {
-    const before = desktop.split("curl -fsSL https://omp.sh/install")[0];
+    const before = desktop.split("https://omp.sh/install")[0];
     const line = before.split("\n").find((s) => s.includes(installer));
     assert.ok(line, `missing ${installer} before the first curl`);
     const args = line.split(installer)[1].split("`")[0].trim().split(/\s+/);

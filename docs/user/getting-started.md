@@ -15,7 +15,7 @@ skip this guide and read [Phone mode](phone-mode.md).
 On Mac and Linux:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/JulianCodespoti/omp-pulse/main/install.sh | sh
+sh -c 'installer=$(curl -fsSL --retry 2 https://raw.githubusercontent.com/JulianCodespoti/omp-pulse/main/install.sh) && sh -c "$installer"' &&
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
@@ -25,6 +25,8 @@ On Windows (PowerShell):
 irm https://raw.githubusercontent.com/JulianCodespoti/omp-pulse/main/install.ps1 | iex
 $env:Path = "$env:LOCALAPPDATA\Programs\omp-pulse;$env:Path"
 ```
+
+If a download stops with a server error such as `503`, wait a moment and repeat the block that failed. Stop if a signature or checksum doesn't match.
 
 Keep this terminal open for setup. If a new terminal cannot find `omp-pulse`,
 repeat the PATH line for your system.
@@ -59,9 +61,11 @@ works only on this computer. Keep it private. Use a fresh code for your phone.
 On Linux, a background service can stop when you log out. If yours will, setup
 says so and gives the command that keeps Pulse running.
 
-To update Pulse later, run the installer again, then `omp-pulse service install`
-and `omp-pulse service restart`. Your phones stay paired. Windows needs
-[one more step](windows.md#updating).
+To update on Windows, [stop Pulse first](windows.md#updating). On Mac and
+Linux, wait until no agent is working. If you started `omp-pulse serve`, press
+**Ctrl+C**, run the installer again and restart `omp-pulse serve`. For a
+background service, run the installer again, then `omp-pulse service install`
+and `omp-pulse service restart`. Your phones stay paired.
 
 Reopen any omp sessions that were already open, so they load the Pulse
 extension.

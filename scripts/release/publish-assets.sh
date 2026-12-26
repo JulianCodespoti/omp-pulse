@@ -11,7 +11,7 @@
 #
 # A release that does not exist yet is created as a DRAFT on the existing tag.
 # --publish makes it public and refuses unless SHA256SUMS lists every daemon
-# archive and the APK: a public release missing one is an installer 404.
+# archive, both APK names and the two source archives promised in the notes.
 #
 # Usage: scripts/release/publish-assets.sh <tag> <dir> [--publish]
 # gh must be authenticated for the repository (GH_TOKEN in the workflow).
@@ -24,6 +24,9 @@ cd "$(dirname "$0")/../.."
 }
 tag="$1" dir="$2" mode="${3:-}"
 version="${tag#v}"
+apk="omp-pulse-$version-android-arm64.apk"
+proot="proot-5.1.107.96-source.zip"
+talloc="talloc-2.5.0.tar.gz"
 # A SemVer pre-release (0.1.0-rc.1) is marked as one and never becomes
 # "latest", which is what install.sh and install.ps1 resolve by default.
 case "$version" in
@@ -36,7 +39,7 @@ if ! gh release view "$tag" >/dev/null 2>&1; then
   gh release create "$tag" --draft "${kind[@]}" --verify-tag --title "$tag" --notes "\
 Prebuilt daemon for Linux (x86_64, arm64; static, any distribution), macOS
 (Intel, Apple silicon) and Windows x86_64, plus the public Android APK for arm64
-phones (omp-pulse-$version-android-arm64.apk).
+phones ($apk).
 
 Install the daemon with install.sh or install.ps1 (README: Install); both verify
 the download against SHA256SUMS.
@@ -44,8 +47,8 @@ the download against SHA256SUMS.
 The APK runs omp directly on the phone (it downloads a pinned Linux runtime on
 first use) or connects to a laptop running omp-pulse. Install it by sideloading
 or with Obtainium; it is not on Google Play. See docs/user/phone-mode.md.
-proot-5.1.107.96-source.zip is the GPL-2.0 source of the proot binaries in the APK;
-talloc-2.5.0.tar.gz is the LGPL-3.0 source of the talloc library in the APK."
+$proot is the GPL-2.0 source of the proot binaries in the APK;
+$talloc is the LGPL-3.0 source of the talloc library in the APK."
 fi
 
 files=()
@@ -77,7 +80,7 @@ targets="$(jq -r '.[].target' scripts/release/targets.json)"
   echo "refusing to publish: scripts/release/targets.json lists no targets" >&2
   exit 1
 }
-required=("omp-pulse-$version-android-arm64.apk")
+required=("$apk" "omp-pulse.apk" "$proot" "$talloc")
 for target in $targets; do
   case "$target" in
     *-windows-*) required+=("omp-pulse-$version-$target.zip") ;;
@@ -91,6 +94,12 @@ done
 if [ "${#missing[@]}" -gt 0 ]; then
   echo "refusing to publish $tag; missing:" >&2
   printf '  %s\n' "${missing[@]}" >&2
+  exit 1
+fi
+# After an interrupted upload the README link can still serve the previous
+# build. Both files get valid checksums when we regenerate the manifest.
+if ! cmp -s "$work/assets/$apk" "$work/assets/omp-pulse.apk"; then
+  echo "refusing to publish $tag: omp-pulse.apk differs from $apk" >&2
   exit 1
 fi
 # Prepare it before making a stable release visible. Keep the tap outside

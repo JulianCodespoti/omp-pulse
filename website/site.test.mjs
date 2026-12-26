@@ -36,7 +36,10 @@ test("website builds cleanly and all internal links, anchors, and media resolve"
     const landing = pageHtml.get("index.html");
     assert.match(landing, new RegExp(repoSlug.replace("/", "\\/")));
     assert.match(landing, /Run on this phone/);
-    assert.match(landing, /install\.sh \| sh &amp;&amp; export PATH=&quot;\$HOME\/\.local\/bin:\$PATH&quot;/);
+    const readme = readFileSync(join(ROOT, "README.md"), "utf8");
+    const unix = [...readme.matchAll(/```sh\n([\s\S]*?)```/g)].find(([, body]) => body.includes("/main/install.sh"))[1];
+    const copy = unix.trim().replace(/\n\s*/g, " ").replaceAll("&", "&amp;").replaceAll('"', "&quot;");
+    assert.ok(landing.includes(`data-cmd="${copy}"`), "copy the README's complete download and PATH command");
     assert.match(landing, /install\.ps1 \| iex; \$env:Path = &quot;\$env:LOCALAPPDATA\\Programs\\omp-pulse;\$env:Path&quot;/);
     assert.match(landing, /Phone tools for the agent/);
     assert.doesNotMatch(landing, /SessionsScreen|all-chats-layer|screenshot-sessions\.png/);
