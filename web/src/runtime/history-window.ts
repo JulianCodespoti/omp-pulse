@@ -504,6 +504,7 @@ export class HistoryWindow {
     path: string,
     // `id`: the entry the cursor stands at, so the daemon can tell when a rewrite of the file has moved it.
     cursor: { before?: number; after?: number; id?: string; limit?: number; feedback?: boolean },
+    recovery?: AbortSignal,
   ): Promise<OmpHistoryPage> {
     const params = new URLSearchParams({ session: path });
     if (cursor.feedback) params.set("feedback", "true");
@@ -515,7 +516,10 @@ export class HistoryWindow {
       params.set("limit", String(Math.min(cursor.limit ?? HISTORY_PAGE, HISTORY_MAX_PAGE)));
     }
     const ingressSequence = this.state.nextStateIngressSequence(), askedAt = Date.now();
-    const data = await this.http.request<HistoryResponse>(`/api/history?${params}`, { signal: this.historyAbort.signal });
+    const signal = recovery ? AbortSignal.any([this.historyAbort.signal, recovery]) : this.historyAbort.signal;
+    const data = await this.http.request<HistoryResponse>(`/api/history?${params}`, { signal });
+    // A cancelled body can still finish decoding. It must not change the clock or the owner.
+    signal.throwIfAborted();
     this.state.measureClock(data.at, askedAt);
     const page: OmpHistoryPage = {
       entries: Array.isArray(data.entries) ? data.entries : [],

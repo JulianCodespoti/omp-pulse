@@ -261,6 +261,7 @@ failures.
 | `verify-history-tool-tail.mjs` | browser | the socket and HTTP show the latest prompt when ten tools finish together and the next history read fails | no |
 | `verify-image-stash.mjs` | browser | per-session attachment trays survive a switch and back | no |
 | `verify-projects.mjs` | browser | the drawer lists folders as projects, a folder opens only its chats, and New chat there arrives with it chosen | no |
+| `verify-link-behind.mjs` | browser | switch networks after history headers arrive: both phones show all 22 new messages before the stalled body returns | no |
 | `verify-link-state.mjs` | browser | cutting the network raises the connection banner in the drawer, keeps its chats, and clears by itself when the link returns | no |
 | `verify-lazy-recovery.mjs` | browser | failed screen downloads recover through a draft-safe reload; Back and failed storage preserve unsent input | no |
 | `verify-live-agents.mjs` | browser | the Agents tab shows desktop-agent messages and tool activity | no |
