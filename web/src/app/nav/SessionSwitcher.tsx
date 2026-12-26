@@ -463,12 +463,16 @@ export const SessionSwitcher = memo(function SessionSwitcher({
       .finally(() => setLoadingMore(false));
   }, [good, scopeKey, loadingMore, controller, currentPath]);
 
+  const [root, setRoot] = useState<HTMLElement | null>(null);
   // After the closing slide, so the rows on their way out do not jump.
   useEffect(() => {
     if (active) return;
-    const timer = window.setTimeout(() => setGood(firstPageOnly), 1_000);
+    const timer = window.setTimeout(() => {
+      setGood(firstPageOnly);
+      root?.style.removeProperty("--warning-room");
+    }, 1_000);
     return () => window.clearTimeout(timer);
-  }, [active]);
+  }, [active, root]);
 
   const scopedGood = good?.scopeKey === scopeKey ? good : null;
   const nextCursor = scopedGood?.nextCursor ?? null;
@@ -662,7 +666,6 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     [searching, project, sessions],
   );
   const [pinnedOpen, setPinnedOpen] = useState(false);
-  const [root, setRoot] = useState<HTMLElement | null>(null);
   const [actionTarget, setActionTarget] = useState<RowActionsTarget | null>(null);
   const [answerSession, setAnswerSession] = useState<OmpSessionSummary | null>(null);
   const openActions = useCallback(
@@ -702,6 +705,23 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     void controller.loadSessions().catch(() => undefined);
   }, [controller]);
   const link = useLinkState();
+  const showWarning = link.kind !== "live" || (!!error && shown.length > 0);
+  const warning = useRef<HTMLDivElement>(null);
+  // The warning must not change the height of the scroller. At the bottom
+  // the browser would clamp its offset on recovery, dropping the last chat
+  // behind Settings. Allow scrolling clear of the tallest warning this visit.
+  useLayoutEffect(() => {
+    const box = warning.current;
+    if (!active || !root || !box || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      const height = entry?.borderBoxSize[0]?.blockSize ?? box.offsetHeight;
+      if (height > (parseFloat(root.style.getPropertyValue("--warning-room")) || 0)) {
+        root.style.setProperty("--warning-room", `${height}px`);
+      }
+    });
+    observer.observe(box, { box: "border-box" });
+    return () => observer.disconnect();
+  }, [active, root, showWarning]);
   useOnLinkRecovered(refresh);
   const retry = useCallback(() => {
     void probeLink(true);
@@ -784,7 +804,9 @@ export const SessionSwitcher = memo(function SessionSwitcher({
         scope={active && !searchOpen ? project ?? "" : null}
         onScroll={handleListScroll}
         className={cn(
-          "min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none] pb-[calc(6.5rem+env(safe-area-inset-bottom))]",
+          "min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]",
+          "pb-[calc(6.5rem+env(safe-area-inset-bottom)+var(--warning-room,0px))]",
+          "scroll-pb-[calc(6.5rem+env(safe-area-inset-bottom)+var(--warning-room,0px))]",
           searchOpen || project !== null
             ? "pt-[calc(env(safe-area-inset-top)+4.5rem)]"
             : "pt-[calc(env(safe-area-inset-top)+2.75rem)]",
@@ -843,14 +865,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
           <PluginSlot slot="drawer" active={active} className="mb-1 px-7" />
         ) : null}
 
-        <LinkBanner onRetry={refresh} className="mx-3.5 my-2" />
-        {error && shown.length > 0 && link.kind === "live" ? (
-          <Notice tone="warning" className="mx-3.5 my-2" action={{ label: "Retry", onClick: retry }}>
-            Couldn’t refresh chats.
-          </Notice>
-        ) : null}
-
-        {/* With the link down the banner above has said it, and holds the retry. */}
+        {/* With the link down the banner holds the retry. */}
         {link.kind !== "live" && shown.length === 0 && !searching && (!loaded || error) ? null : !loaded && shown.length === 0 && !error ? (
           waitedLong ? (
             <EmptyState
@@ -1038,8 +1053,25 @@ export const SessionSwitcher = memo(function SessionSwitcher({
             ) : null}
           </div>
         )}
-
       </ChatListScroll>
+
+      {/* A notice above Chats pushed a different row under the finger on
+          reconnect. Keep it clear of both the list and the bottom actions,
+          with room for Retry to say Retrying without wrapping the advice. */}
+      {showWarning ? (
+        <div ref={warning} className={cn(
+          "absolute inset-x-3.5 z-raised max-h-[35%] overflow-y-auto overscroll-contain rounded-xl",
+          searchOpen ? "bottom-[max(0.5rem,env(safe-area-inset-bottom))]" : "bottom-[calc(6rem+env(safe-area-inset-bottom))]",
+        )}>
+          {link.kind !== "live" ? (
+            <LinkBanner onRetry={refresh} className="[&_button]:min-w-[7.5em]" />
+          ) : (
+            <Notice tone="warning" action={{ label: "Retry", onClick: retry }}>
+              Couldn’t refresh chats.
+            </Notice>
+          )}
+        </div>
+      ) : null}
 
       {/* The way to a new chat, search and settings, over rows that fade out below. */}
       {!searchOpen ? (
