@@ -278,6 +278,30 @@ for (const state of ['received', 'forwarded'])
     assert.equal(shown([row('mine', sent.text, at + 10), answer], {}, []), 'row-mine,row-reply');
   });
 
+test('a desktop template still waits while the next page and its queue update are on the way', t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const { projectPendingIntents, withLocalSendOwner } = dom.window.fixture, controller = {};
+  // The desktop only acknowledges forwarding. The queue snapshot can still predate the handoff, even
+  // if the phone sent the command long ago and the history window now ends above the newest rows.
+  const shift = 30_000, at = NOW + 15_000;
+  const sent = entry('c1', 'forwarded', { text: '/review it', receipt: { createdAt: at, updatedAt: at + 20 } });
+  const echo = withLocalSendOwner({ ...row('c1', sent.text, NOW), id: 'local:c1', sourceEntryId: undefined }, sent, 'scope', controller, () => true);
+  const expanded = 'Look over it with care';
+  const shown = (when, followUp, left = []) => {
+    const queued = followUp && { steering: [], followUp, liveSteered: 0 };
+    const { messages, pending } = projectPendingIntents([echo], [sent], path, 'scope', controller, {
+      queued, queueHeardAt: when + shift, clockShift: shift, waiting: [echo], left, busy: true, hasLater: true, isStale: true,
+    });
+    return [...messages.map(m => m.id), ...pending.map(e => `bar:${e.text}`), ...(followUp ?? [])];
+  };
+  assert.deepEqual(shown(at - 100, ['First']), ['bar:/review it', 'First']);
+  assert.deepEqual(shown(at, []), ['bar:/review it'], 'the snapshot need not include a send in that millisecond');
+  assert.deepEqual(shown(at + 50), ['bar:/review it'], 'nothing heard from the queue yet');
+  assert.deepEqual(shown(at + 50, [expanded]), [expanded], 'one chip, no local twin');
+  assert.deepEqual(shown(at + 90, []), [], 'a later queue confirms it has moved on');
+  assert.deepEqual(shown(at - 100, [], [row('2', expanded, at + 10)]), [], 'already written further down');
+});
+
 async function mountBar(t, entries) {
   const dom = createDomFixture(code), w = dom.window, f = w.fixture;
   w.Element.prototype.getAnimations = () => [];

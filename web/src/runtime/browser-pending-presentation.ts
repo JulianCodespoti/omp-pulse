@@ -300,6 +300,8 @@ export function projectPendingIntents(
     if (movedOn) return hasReached(entry) || turnOutcome(entry) !== null;
     // What omp has taken has its row, below the ones held. Of a message that it took on the way the computer says
     // no more than that omp received it, until the turn ends: it is taken once omp's queue is without it.
+    // This includes desktop commands. A gap below the reader can predate the handoff: hiding a template
+    // just because there are more pages left it nowhere until the next queue update arrived.
     if (hasLater && (state === "running" || state === "completed" || hasReached(entry) && isQueueKnown(entry))) return true;
     return isFurtherUp(entry) && (hasReached(entry) && isIdle && !busy || (hasReached(entry) || state === "accepted") && isQueueKnown(entry));
   };
@@ -343,7 +345,7 @@ export function projectPendingIntents(
     // been read. Of one handed to a desktop nobody says that it is done, but it no longer waits when omp's queue is without it.
     const isDone = (waits && state === "completed" || isCommand(entry) && state === "forwarded" && isQueueKnown(entry))
       && !isStale && (entry.receipt ? reachedAt(entry) : sentAt) < lastSaved;
-    if (passed(entry) || isDone || hasLater && isCommand(entry) && state === "forwarded") consumed.add(commandId);
+    if (passed(entry) || isDone) consumed.add(commandId);
     // A quick reply can finish before the POST answers. A saved prompt
     // could be this template written out, or someone else's message. Keep
     // its status, not a second question under the answer, until we know.

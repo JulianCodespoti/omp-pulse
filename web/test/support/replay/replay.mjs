@@ -7,14 +7,7 @@
 // taken out and the rest still means something, because each one acts on
 // whatever is there.
 //
-// Known open cases, by what the reader sees (`away`: the second argument of
-// `schedule` is true):
-//
-// - away 860405: a slash command waiting in a chat that is open at the
-//   computer is not shown while the chat catches up on a lot and the reader is
-//   further up.
-//
-// And one that no schedule here can bring about, known from the code alone:
+// Known to be open, from the code alone, as no schedule here can bring it about:
 //
 // - The computer's clock is set back. For as long as it was set back by, a new
 //   reply shows only once it is finished, not while it is written.
