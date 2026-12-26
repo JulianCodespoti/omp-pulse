@@ -25,6 +25,7 @@ await run(async () => {
     const editor = await page.waitForSelector(input, { visible: true });
     await editor.tap();
     await page.setViewport({ ...viewport, height: 444 });
+    await atRest(page);
     await editor.evaluate(node => node.select());
     await page.keyboard.sendCharacter(draft);
     await page.waitForSelector(`${layer} [data-magic-keyword]`);
@@ -37,18 +38,19 @@ await run(async () => {
     check(`${size}: the editor has the original draft`, await editor.evaluate(n => n.value) === draft);
     // Compare two paints of this very draft, not a reference font. Count only
     // saturated pixels added by the highlight, not the spelling underline.
-    const shot = () => page.screenshot({ clip: box, encoding: "base64" });
+    const shot = () => page.screenshot({ encoding: "base64" });
     const marked = await shot();
     await overlay.evaluate(n => { n.style.visibility = "hidden"; });
     const plain = await shot();
-    const { colour, onText } = await page.evaluate(async (marked, plain) => {
+    const { colour, onText } = await page.evaluate(async (marked, plain, box) => {
       const pixels = async source => {
         const image = new Image();
         image.src = `data:image/png;base64,${source}`;
         await image.decode();
         const context = new OffscreenCanvas(image.width, image.height).getContext("2d");
         context.drawImage(image, 0, 0);
-        return context.getImageData(0, 0, image.width, image.height).data;
+        const d = devicePixelRatio;
+        return context.getImageData(box.x * d, box.y * d, box.width * d, box.height * d).data;
       };
       const a = await pixels(marked), b = await pixels(plain);
       let colour = 0, onText = 0;
@@ -60,7 +62,7 @@ await run(async () => {
         if (Math.min(b[i], b[i + 1], b[i + 2]) > 110) onText++;
       }
       return { colour, onText };
-    }, marked, plain);
+    }, marked, plain, box);
     check(`${size}: colour covers the letters, not the space above`, colour > 200 && onText / colour > 0.9,
       `${onText} of ${colour} pixels on the word`);
   }
