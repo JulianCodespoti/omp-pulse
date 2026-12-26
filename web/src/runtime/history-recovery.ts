@@ -306,7 +306,8 @@ export class HistoryRecovery {
       }
       // Too far to read it all. A reader at the end wants the end; one who is
       // elsewhere keeps his rows, and reads on from them when he gets there.
-      if (more && this.pages.awaitsNewest()) {
+      // Decide before taking the page: its bottom is not the end of the chat.
+      if (more && this.pages.staysWithNewest()) {
         // Compare the tail with the end of the page the daemon read after
         // our last id, not the old offset from before it pruned tool output.
         // If even this page overtook the tail, ask again for the current one.
@@ -325,17 +326,9 @@ export class HistoryRecovery {
       // The page snapshot was reconciled by `fetchHistory` at request time; do
       // not reapply a delayed response as fresh evidence here.
       if (!newest) this.pages.takeTail(page);
-      else if (!this.pages.takePage(entries, { from, to: reached, after: newest.id }, { configured })) {
+      else if (!this.pages.takePage(entries, { from, to: reached, after: newest.id, more }, { configured })) {
         note.result = "reloaded";
         return false;
-      }
-      if (more) {
-        if (this.pages.staysWithNewest()) {
-          if (gapTail && (gapTail.endOffset ?? 0) > reached) return false;
-          if (await reread(true)) return true;
-          if (!this.chat.isCurrent(gen, sessionPath)) return false;
-        }
-        this.store.getState().apply({ type: "behind" });
       }
       this.store.getState().setError(null);
       this.store.getState().setStaleHistory(null);

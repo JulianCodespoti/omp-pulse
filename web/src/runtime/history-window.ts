@@ -488,9 +488,7 @@ export class HistoryWindow {
       if (!this.chat.isCurrent(gen, sessionPath)) return false;
       if (page.lost) return await this.seedTail();
       const end = normalizeOffset(page.endOffset);
-      if (end === null || !this.takePage(page.entries ?? [], { from: page.from ?? cursor, to: end, after }, { later: true })) return false;
-      if (page.more && this.store.getState().transcript.below === 0) this.store.getState().apply({ type: "behind" });
-      return true;
+      return end !== null && this.takePage(page.entries ?? [], { from: page.from ?? cursor, to: end, after, more: page.more }, { later: true });
     } catch (error) {
       if (this.chat.isCurrent(gen, sessionPath))
         this.store.getState().setError(errorMessage(error, "Could not load newer messages"));
