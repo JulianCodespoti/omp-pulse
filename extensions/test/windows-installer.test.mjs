@@ -1,7 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+
+const installer = new URL('../../install.ps1', import.meta.url);
+
+// The README asks people to inspect this script before pasting. The first
+// example used to tell them to override their computer's script policy.
+test('Windows installer usage keeps the current execution policy', () => {
+  const script = readFileSync(installer, 'utf8');
+  assert.doesNotMatch(script, /-ExecutionPolicy\b|\bUnblock-File\b/i, 'installer suggests a policy override');
+  assert.match(script, /^# +\.\\install\.ps1\s*$/m, 'show how to run the reviewed file');
+});
 
 // Parsing only: never executes the installer or downloads a release. Runs on
 // Windows PowerShell 5.1 and PowerShell 7 when either is installed on the host.
@@ -28,7 +39,7 @@ try {
 `;
     const result = spawnSync(shell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
       encoding: 'utf8',
-      env: { ...process.env, PULSE_INSTALL_SCRIPT: fileURLToPath(new URL('../../install.ps1', import.meta.url)) },
+      env: { ...process.env, PULSE_INSTALL_SCRIPT: fileURLToPath(installer) },
     });
     if (result.error?.code === 'ENOENT') return t.skip(`${shell} is not installed; native parser coverage unavailable`);
     assert.ifError(result.error);

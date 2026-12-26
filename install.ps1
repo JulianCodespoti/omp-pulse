@@ -4,9 +4,12 @@
 # SHA256 against the release's SHA256SUMS file, and installs it to
 # %LOCALAPPDATA%\Programs\omp-pulse.
 #
-# Usage:
-#   powershell -ExecutionPolicy Bypass -File install.ps1
+# After reviewing the script, run it from its folder in PowerShell:
+#   .\install.ps1
 #   $env:OMP_PULSE_VERSION = "0.1.0"; .\install.ps1   # pin a version
+#
+# If PowerShell blocks the script, stop. Keep your security settings on.
+# On a managed computer, ask your IT team whether you can run Pulse.
 
 # The README pipes this whole file to iex in the user's window. Run it in
 # a child scope so Stop and the installer variables don't outlive the paste.
