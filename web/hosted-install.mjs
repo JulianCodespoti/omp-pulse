@@ -105,11 +105,13 @@ try {
   stage = 'omp preflight';
   if (!readme.includes('omp --no-session -p "Reply with exactly: ready"')) throw new Error('README has no independent provider check');
   // omp also accepts a piped prompt. Never leave it waiting for more input.
-  const command = promisify(execFile)('omp',['--no-session','-p','Reply with exactly: ready'],{cwd,timeout:300000});
+  const started = Date.now();
+  const command = promisify(execFile)('omp',['--no-session','-p','Reply with exactly: ready'],{cwd,timeout:inference ? 900000 : 60000});
   command.child.stdin.end();
   const preflight = await command.catch(error=>{throw new Error('provider check exit '+error.code);});
   if (!/\bready\b/i.test(stripVTControlCharacters(preflight.stdout))) throw new Error('model did not return ready');
   console.log('PASS CLI preflight: ready. Provider count:', await modelCount());
+  console.log('CLI seconds:',Math.round((Date.now()-started)/1000));
   requests = 0;
   stage = 'Pulse installer';
   if (env.INSTALL_FROM_GUIDE === 'yes') installPulse();
@@ -143,7 +145,7 @@ try {
   const firefox = process.platform === 'linux' && process.arch === 'arm64';
   const executablePath = firefox ? '/usr/bin/firefox' : ['/usr/bin/google-chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'].find(existsSync);
   if (!executablePath) throw new Error('missing browser');
-  browser = await puppeteer.launch({executablePath,headless:true,protocolTimeout:450000,browser:firefox ? 'firefox' : 'chrome'});
+  browser = await puppeteer.launch({executablePath,headless:true,protocolTimeout:1000000,browser:firefox ? 'firefox' : 'chrome'});
   console.log('Fresh browser:', await browser.version());
   page = await browser.newPage();
   await page.setViewport({width:390,height:844,deviceScaleFactor:1,isMobile:!firefox,hasTouch:!firefox});
@@ -191,10 +193,11 @@ try {
   const send = '[data-testid="new-session-send"]:enabled';
   await page.waitForSelector(send,{visible:true});
   const before = await modelCount();
+  const sentAt = Date.now();
   await page.click(send);
   stage = 'assistant reply';
   // Require a completed, visible assistant message. Never print model text.
-  await page.waitForSelector('[data-testid="turn-footer"][data-state="done"]',{visible:true,timeout:inference ? 360000 : 60000});
+  await page.waitForSelector('[data-testid="turn-footer"][data-state="done"]',{visible:true,timeout:inference ? 900000 : 60000});
   await atRest(page);
   const reply = await page.evaluate(() => {
     const text = [...document.querySelectorAll('[data-testid="reply-text"]')].filter(el =>
@@ -203,6 +206,7 @@ try {
     ).at(-1)?.innerText.trim() ?? '';
     return {chars:text.length, exact:/^pineapple[.!]?$/i.test(text), contains:/\bpineapple\b/i.test(text), echo:/Reply with exactly/i.test(text)};
   });
+  console.log('Turn seconds:',Math.round((Date.now()-sentAt)/1000));
   console.log('Finished visible assistant message:', JSON.stringify(reply));
   if (!reply.chars || reply.echo || (!inference && !reply.exact)) throw new Error('missing model answer');
   stage = 'measure fresh model activity';
