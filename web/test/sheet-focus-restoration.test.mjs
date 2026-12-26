@@ -11,16 +11,18 @@ import {BottomSheet} from ${JSON.stringify(resolve(root,'web/src/app/ui/Sheet.ts
 import {handleNativeBack} from ${JSON.stringify(resolve(root,'web/src/platform/native-back.ts'))};
 import {ScreenActivityContext} from ${JSON.stringify(resolve(root,'web/src/app/nav/screen-activity.ts'))};
 import {useBackLayer} from ${JSON.stringify(resolve(root,'web/src/app/back-layer.ts'))};
-let change,changeActive,show=true,rootNode;
-const calls={sheet:0,recoveryBack:0};
+let change,changeActive,show=true,next=false,rootNode;
+const calls={sheet:0,recoveryBack:0,next:0};
 function App(){const [open,setOpen]=useState(false);const [active,setActive]=useState(true);change=setOpen;changeActive=setActive;
  useBackLayer(!active,{base:true,onBack:()=>{calls.recoveryBack++;setActive(true)}});
  return h('main',null,
  h('button',{id:'opener',onClick:()=>setOpen(true)},'Open'),h('input',{id:'other'}),
  !active?h('input',{id:'recovery'}):null,
- show?h(ScreenActivityContext.Provider,{value:active},h(BottomSheet,{open,onOpenChange:value=>{calls.sheet++;setOpen(value)},title:'Fixture'},h('input',{id:'inside',defaultValue:'original editor'}))):null);}
+ show?h(ScreenActivityContext.Provider,{value:active},h(BottomSheet,{open,onOpenChange:value=>{calls.sheet++;setOpen(value)},title:'Fixture'},h('input',{id:'inside',defaultValue:'original editor'}))):null,
+ next?h(BottomSheet,{open:true,onOpenChange:value=>{if(!value)calls.next++},title:'Summary',testId:'next'},'Choose a summary'):null);}
 window.fixture={act,calls,mount(){rootNode=createRoot(document.getElementById('root'));rootNode.render(h(App));return rootNode},
  close:()=>change(false),reopen:()=>change(true),navigate(){show=false;rootNode.render(h(App))},
+ replace(){change(false);next=true;rootNode.render(h(App))},
  suspend:()=>changeActive(false),resume:()=>changeActive(true),
  back:()=>handleNativeBack('commit'),previewBack:()=>{handleNativeBack('start');handleNativeBack('progress',0.75)}};
 `);
@@ -60,6 +62,17 @@ test('a closing sheet cannot answer even a programmatic click while still on scr
  const before=f.f.calls.sheet;
  await f.act(()=>close.click());
  assert.equal(f.f.calls.sheet,before,'the stale button must not call the parent');
+});
+test('Escape addressed to a sheet on its way out dismisses its successor',async t=>{
+ const f=await fixture(t);
+ f.w.Element.prototype.getAnimations=()=>[{playState:'running',finished:new Promise(()=>{})}];
+ const previous=f.w.document.activeElement;
+ await f.act(()=>f.f.replace());
+ assert.ok(previous.isConnected && f.get('[data-testid="next"]'),'both panels still on screen');
+ // Focus can move between the key being addressed and its dispatch. Exercise that ordering even on a fast machine.
+ await f.act(()=>previous.dispatchEvent(new f.w.KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true})));
+ assert.equal(f.f.calls.next,1,'the new sheet got Escape');
+ assert.equal(f.f.calls.sheet,0,'the old sheet did not close twice');
 });
 test('pending close timer is cancelled on rapid reopen',async t=>{
  const f=await fixture(t);await f.act(()=>f.f.close());await f.act(()=>f.f.reopen());f.resetCalls();await f.settle();
