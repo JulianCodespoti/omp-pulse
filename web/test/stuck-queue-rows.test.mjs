@@ -229,7 +229,7 @@ test('a desktop template still waits while the next page and its queue update ar
     const { messages, pending } = projectPendingIntents([echo], [sent], path, 'scope', controller, {
       queued, queueHeardAt: when + shift, clockShift: shift, waiting: [echo], left, busy: true, hasLater: true, isStale: true,
     });
-    return [...messages.map(m => m.id), ...pending.map(e => `bar:${e.text}`), ...followUp ?? []];
+    return [...messages.map(m => m.id), ...pending.map(e => `bar:${e.text}`), ...(followUp ?? [])];
   };
   assert.deepEqual(shown(at - 100, ['First']), ['bar:/review it', 'First']);
   assert.deepEqual(shown(at, []), ['bar:/review it'], 'the snapshot need not include a send in that millisecond');
