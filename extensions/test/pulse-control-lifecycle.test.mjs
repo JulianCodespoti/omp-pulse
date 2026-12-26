@@ -387,6 +387,11 @@ async function fixture(t, configure = () => { }, loadSpeed, loaders) {
     /** The owner itself closed its link and has not dialled again. */
     get stopped() { return sockets.at(-1)?.closedByOwner === true; },
     sockets, dialDelays,
+    // A swap need not change the pid or even the port. The next daemon
+    // always publishes a fresh endpoint credential.
+    async replaceDaemon(round) {
+      await writeFile(join(root, 'link.json'), JSON.stringify({ version: 1, port: 12345, token: `replacement-${round}`, pid: 1 }));
+    },
     async removeEndpoint() { await rm(join(root, 'link.json'), { force: true }); },
   };
 }
@@ -1150,6 +1155,28 @@ test('the owner dials the published endpoint and its hello names itself and its 
   assert.equal(rebound.socket, socket);
   assert.equal(rebound.hello.sessionPath, f.path);
   assert.notEqual(rebound.hello.sessionPath, hello.sessionPath);
+});
+
+test('each daemon update gets a fresh dial even during the same reply', async (t) => {
+  const f = await fixture(t);
+  f.setIdle(false);
+  await f.emit('agent_start');
+  let link = await f.connect();
+  for (let round = 1; round <= 8; round++) {
+    await f.replaceDaemon(round);
+    link.socket.drop();
+    link = await f.connect();
+    assert.equal(link.hello.isStreaming, true);
+    assert.equal(link.hello.sessionPath, f.path);
+  }
+  // At five seconds the daemon has already announced the owner as gone.
+  assert.deepEqual(f.dialDelays, [], 'an update is not another failure of the last daemon');
+});
+
+test('a short-lived socket to the same daemon still backs off', async (t) => {
+  const f = await fixture(t);
+  for (let attempt = 0; attempt <= 8; attempt++) await f.connect();
+  assert.deepEqual(f.dialDelays, [250, 500, 1000, 2000, 5000, 15000, 15000]);
 });
 
 test('without a daemon the owner backs off, and stops dialling when omp shuts down', async (t) => {
