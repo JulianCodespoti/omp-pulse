@@ -28,9 +28,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       writeFileSync(file + ".lost", call.id);
       process.exit(42);
     }
-    appendFileSync(file, JSON.stringify({ type: "message", id: "second", parentId: "a0000002",
+    const saved = call.message === "Written before exit";
+    appendFileSync(file, JSON.stringify({ type: "message", id: saved ? "saved" : "second", parentId: saved ? "second" : "a0000002",
       timestamp: new Date().toISOString(), message: { role: "user", content: call.message, timestamp: Date.now() }
     }) + "\\n");
+    if (saved) process.exit(42);
   }
   console.log(JSON.stringify({ type: "response", id: call.id, success: true,
     data: { sessionFile: file, held: [], unknown: [], isCompacting: false } }));
@@ -53,10 +55,10 @@ async function phone() {
   await atRest(page);
   return page;
 }
-async function send(page) {
+async function send(page, text = "Continue") {
   await page.bringToFront();
   await page.click('[data-testid="composer-input"]');
-  await page.keyboard.sendCharacter("Continue");
+  await page.keyboard.sendCharacter(text);
   const button = await page.waitForSelector('[data-testid="composer-send-btn"]:enabled');
   await button.evaluate(el => el.click());
 }
@@ -97,6 +99,41 @@ try {
   }
   assert.equal(posts.length, 2);
   assert.notEqual(posts[0], posts[1]);
+
+  // Now lose the acknowledgement *after* the write. Hold receipt checks at
+  // the phone so that even a quick proof on the daemon cannot hide a double.
+  const written = "Written before exit", saved = '.chat-scroll [data-entry-id="saved"]';
+  const proof = Promise.withResolvers();
+  await second.setRequestInterception(true);
+  second.on("request", async req => {
+    if (new URL(req.url()).pathname.startsWith("/api/receipts/")) await proof.promise;
+    if (!req.isInterceptResolutionHandled()) await req.continue().catch(() => {});
+  });
+  const shown = () => second.$$eval('.chat-scroll [data-testid="chat-message"], [data-testid="queued-message"]',
+    (els, text) => els.filter(el => el.innerText.includes(text)).length, written);
+  try {
+    await send(second, written);
+    await second.waitForSelector(saved);
+    assert.equal(posts.length, 3);
+    const own = `[data-testid="queued-message"][data-command-id="${posts[2]}"]`;
+    await second.waitForFunction(selector => document.querySelector(selector)?.innerText.includes("Not confirmed"), {}, own);
+    await atRest(second);
+    const copies = await shown();
+    console.log({ whileChecking: copies, posts: posts.length });
+    assert.equal(copies, 1, "a written prompt must not appear twice while checking its receipt");
+    const details = await second.waitForSelector(`${own} summary`);
+    await details.evaluate(el => el.click());
+    await second.waitForFunction((selector, text) => document.querySelector(selector)?.innerText.includes(text), {}, own, written);
+    proof.resolve();
+    await second.waitForSelector(own, { hidden: true });
+    assert.equal(await shown(), 1);
+    assert.equal(posts.length, 3);
+    await first.bringToFront();
+    await first.waitForSelector(saved);
+    assert.deepEqual(await first.$$eval(saved, els => els.map(el => el.textContent.trim())), [written]);
+  } finally {
+    proof.resolve();
+  }
 } finally {
   await browser?.close();
   stopAll();
