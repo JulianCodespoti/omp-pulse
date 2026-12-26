@@ -1543,13 +1543,17 @@ export function Composer({
     return () => animation.cancel();
   }, [expanded]);
 
-  // The Steer / Queue or Stop row vanishes as the reply's footer appears.
-  // The transcript can get its resize callback first: using the old padding
-  // then pulled the reply up for one frame and back down 48 px in the next.
+  // Steer / Queue can vanish with the reply's footer, then a suggestion
+  // can wrap. Waiting for ResizeObserver left the old padding in the first
+  // paint of each. Measure after the field's layout effect has added its
+  // inline hint, but before the transcript settles for this frame.
   useLayoutEffect(() => {
-    const el = composerRef.current;
-    if (el && !agent) setComposerHeight(el.getBoundingClientRect().height);
-  }, [agent, controlsAbove]);
+    if (agent) return;
+    queueMicrotask(() => {
+      const el = composerRef.current;
+      if (el) setComposerHeight(el.getBoundingClientRect().height);
+    });
+  }, [agent, controlsAbove, focused, reply]);
 
   // Moving the whole card with the keyboard does not change its height;
   // reading its position on each viewport scroll forced a layout per frame.
