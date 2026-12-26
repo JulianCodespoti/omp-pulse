@@ -127,6 +127,46 @@ test("lines the file gains before its first page is read are not the chat", () =
   assert.equal(f.store.getState().transcript.heard, 100, "the chat knows that the file goes on");
 });
 
+for (const how of ["later", "resync"]) {
+  test(`a partial ${how} page must not say the last message has arrived, even briefly`, async t => {
+    globalThis.document = { visibilityState: "visible" };
+    t.after(() => { delete globalThis.document; });
+    const f = fixture({ cap: 60, last: 49 });
+    f.controller.owner.seedQueuedMessages = async () => {};
+    // The reader has reached the bottom of the first page, not of the chat.
+    // A resync means the old byte offset no longer tells us how much follows.
+    f.store.getState().apply({ type: "adrift" });
+    const ends = [];
+    const stop = f.store.subscribe(state => {
+      if (state.evictedBottom === 0) ends.push(state.transcript.lines.at(-1)?.id);
+    });
+    if (how === "later") await f.controller.loadLater();
+    else await f.controller.recovery.catchUp("resync");
+    stop();
+    const last = how === "later" ? 11 : 19;
+    assert.deepEqual(ids(f.store), rows(8, last), "no jump over unread messages");
+    assert.deepEqual(ends, [], "not even one notification can put the live reply below a gap");
+    assert.equal(f.store.getState().evictedBottomAfter, 10 * (last + 1));
+    assert.equal(await f.controller.loadLater(), true);
+    assert.deepEqual(ids(f.store), rows(8, last + 2));
+    assert.equal(await f.controller.jumpToLatest(), true, "an explicit jump still reaches the end");
+    assert.deepEqual(ids(f.store), rows(48, 49));
+    assert.equal(f.store.getState().evictedBottom, 0);
+  });
+}
+
+test("an overtaken page saying more cannot reopen a gap the other read has filled", async () => {
+  const f = fixture({ cap: 60, last: 19 });
+  const gate = f.gate = deferred();
+  const late = f.controller.loadLater();
+  f.controller.pages.takeTail(f.span(8, 19));
+  assert.equal(f.store.getState().evictedBottom, 0);
+  gate.resolve();
+  await late;
+  assert.deepEqual(ids(f.store), rows(8, 19));
+  assert.equal(f.store.getState().evictedBottom, 0);
+});
+
 test("an older page does not make the chat forget that newer rows follow", async () => {
   const f = fixture({ atBottom: false });
   f.store.getState().apply({ type: "behind" });
