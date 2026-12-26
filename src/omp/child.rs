@@ -498,9 +498,9 @@ pub struct ChildManager {
     /// One scalar for reservations and retained physical charges, including
     /// booting, routed, ephemeral and logically finished unreaped children.
     occupied: Arc<AtomicUsize>,
-    /// How many agents there may be (`Config::max_children`), until somebody
-    /// chooses another number.
-    limit: AtomicUsize,
+    /// How many agents there may be, if somebody has chosen since the start. Zero:
+    /// as `Config::max_children` has it.
+    chosen_cap: AtomicUsize,
     physical: Arc<registered::Registry<process::Process>>,
     /// Serialize the full-pool decision and one victim stop submission.
     admission: Mutex<()>,
@@ -699,7 +699,7 @@ impl ChildManager {
         let (busy_tx, busy_rx) = watch::channel(BusyState::default());
         let fresh = fresh::load(&config.state_dir);
         let mgr = Arc::new(Self {
-            limit: AtomicUsize::new(config.max_children),
+            chosen_cap: AtomicUsize::new(0),
             config,
             tx: broadcast::channel(1024).0,
             children: Arc::clone(&children),
@@ -874,13 +874,16 @@ impl ChildManager {
 
     /// How many agents there may be (feeds /api/status).
     pub fn cap(&self) -> usize {
-        self.limit.load(Ordering::SeqCst)
+        match self.chosen_cap.load(Ordering::SeqCst) {
+            0 => self.config.max_children,
+            chosen => chosen,
+        }
     }
 
     /// From now on so many. With fewer than there are, the next ones wait: nobody is
     /// stopped for it.
     pub fn set_cap(&self, limit: usize) {
-        self.limit.store(limit.max(1), Ordering::SeqCst);
+        self.chosen_cap.store(limit.max(1), Ordering::SeqCst);
     }
 
     /// The pool-full refusal, worded for a person, behind the `agents_busy`
