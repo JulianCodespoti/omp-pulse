@@ -1,4 +1,4 @@
-name: Windows installer verification
+name: Windows checksum and extraction
 on:
   push:
     branches: [test/readme-first-reply]

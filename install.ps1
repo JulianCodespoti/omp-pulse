@@ -75,7 +75,11 @@ try {
 
     Write-Host "Installing to $InstallDir"
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-    Expand-Archive -Path $Zip -DestinationPath $Tmp -Force
+    # The same inherited path loads PowerShell 7's Expand-Archive, which
+    # calls an overload absent from .NET Framework. The two-argument form
+    # works in both runtimes and the temporary directory is fresh.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($Zip, $Tmp)
     Copy-Item -Path (Join-Path $Tmp "omp-pulse.exe") -Destination $InstallDir -Force
 }
 finally {
