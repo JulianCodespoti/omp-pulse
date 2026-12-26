@@ -1908,7 +1908,7 @@ export function Composer({
                     setAlternative({ offer: offered, index: (replyIndex + delta + length) % length });
                   } : undefined,
                 } : undefined}
-                className="block max-h-40 min-h-11 min-w-0 px-1 py-2.5 text-body caret-primary placeholder:text-tertiary"
+                className="block max-h-40 min-h-11 min-w-0 caret-primary placeholder:text-tertiary"
                 // About 60% of what the reader can see: dvh already drops an Android keyboard, the inset drops iOS's.
                 style={expanded ? { minHeight: "calc((100dvh - var(--kb, 0px)) * 0.6)", maxHeight: "calc((100dvh - var(--kb, 0px)) * 0.6)" } : undefined}
                 aria-label="Message"
