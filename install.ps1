@@ -13,22 +13,17 @@ $ErrorActionPreference = "Stop"
 # rejects. Must be set before any web call.
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-# --- resolve the version (override with OMP_PULSE_VERSION) --------------------
-$Version = $env:OMP_PULSE_VERSION
-if (-not $Version) {
-    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/JulianCodespoti/omp-pulse/releases/latest" -UseBasicParsing
-    $Version = $release.tag_name.TrimStart("v")
-}
-
 # --- detect architecture ------------------------------------------------------
 $Arch = $env:PROCESSOR_ARCHITECTURE
 if ($Arch -ne "AMD64") {
     throw "Unsupported architecture: $Arch (omp-pulse currently publishes only x86_64 Windows builds)"
 }
 
-# Overridable so the script can be tested against a local server or an internal
-# mirror; an installer nobody has run is not an installer.
-$Base = if ($env:OMP_PULSE_BASE_URL) { $env:OMP_PULSE_BASE_URL } else { "https://github.com/JulianCodespoti/omp-pulse/releases/download/v$Version" }
+# Shared networks can exhaust GitHub's anonymous API quota (403) while the
+# downloads still work. Read the version from the release manifest instead.
+$Releases = "https://github.com/JulianCodespoti/omp-pulse/releases"
+$Pin = $env:OMP_PULSE_VERSION
+$Base = if ($env:OMP_PULSE_BASE_URL) { $env:OMP_PULSE_BASE_URL } elseif ($Pin) { "$Releases/download/v$Pin" } else { "$Releases/latest/download" }
 $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\omp-pulse"
 $Tmp = Join-Path $env:TEMP ("omp-pulse-install-" + [Guid]::NewGuid().ToString("N"))
 
@@ -42,19 +37,22 @@ try {
     $SumsFile = Join-Path $Tmp "SHA256SUMS"
     Invoke-WebRequest -Uri "$Base/SHA256SUMS" -OutFile $SumsFile -UseBasicParsing
     $Sums = Get-Content -Path $SumsFile -Raw
-    $Asset = "omp-pulse-$Version-x86_64-pc-windows-msvc.zip"
-    $Escaped = [regex]::Escape($Asset)
     $Expected = $null
     foreach ($Line in ($Sums -split "`r?`n")) {
-        if ($Line -match "^([0-9a-f]{64})\s+\*?$Escaped\s*$") {
+        if ($Line -cmatch '^([0-9a-fA-F]{64})\s+\*?omp-pulse-([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?)-x86_64-pc-windows-msvc\.zip\s*$') {
+            if ($Pin -and $Pin -cne $Matches[2]) { continue }
+            if ($Expected) { throw "Multiple Windows x86_64 binaries in $Base/SHA256SUMS" }
             $Expected = $Matches[1]
-            break
+            $Version = $Matches[2]
         }
     }
     if (-not $Expected) {
-        throw "Release v$Version has no Windows x86_64 binary. Build from source: https://github.com/JulianCodespoti/omp-pulse#build-from-source"
+        throw "No Windows x86_64 binary in $Base/SHA256SUMS. Build from source: https://github.com/JulianCodespoti/omp-pulse#build-from-source"
     }
 
+    # A new release can become latest between requests. Fetch the exact one.
+    if (-not $env:OMP_PULSE_BASE_URL) { $Base = "$Releases/download/v$Version" }
+    $Asset = "omp-pulse-$Version-x86_64-pc-windows-msvc.zip"
     Write-Host "Downloading $Asset"
     $Zip = Join-Path $Tmp $Asset
     Invoke-WebRequest -Uri "$Base/$Asset" -OutFile $Zip -UseBasicParsing

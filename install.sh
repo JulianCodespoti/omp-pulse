@@ -64,41 +64,47 @@ else
   exit 1
 fi
 
-# --- resolve the version (override with OMP_PULSE_VERSION) --------------------
+# Shared networks can exhaust GitHub's anonymous API quota (403) while the
+# downloads still work. The release manifest already lists the version.
+releases="https://github.com/JulianCodespoti/omp-pulse/releases"
 version="${OMP_PULSE_VERSION:-}"
-if [ -z "$version" ]; then
-  version="$($fetch https://api.github.com/repos/JulianCodespoti/omp-pulse/releases/latest |
-    sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v\([^"]*\)".*/\1/p' |
-    head -n 1)"
-  if [ -z "$version" ]; then
-    echo "could not resolve the latest release version; set OMP_PULSE_VERSION" >&2
-    exit 1
-  fi
+if [ -n "$version" ]; then
+  base="$releases/download/v$version"
+else
+  base="$releases/latest/download"
 fi
-
-# Release asset base. Overridable so the script can be TESTED against a local
-# server or an internal mirror; an installer nobody has run is not an installer.
-base="${OMP_PULSE_BASE_URL:-https://github.com/JulianCodespoti/omp-pulse/releases/download/v$version}"
+base="${OMP_PULSE_BASE_URL:-$base}"
 dest="${OMP_PULSE_INSTALL_DIR:-$HOME/.local/bin}"
 
-# --- pick an asset the release actually lists ---------------------------------
-# Read SHA256SUMS FIRST: it is the release's manifest. An older release may not
-# carry this platform, and a 404 halfway through says nothing useful.
 sums="$($fetch "$base/SHA256SUMS")" || {
   echo "could not download $base/SHA256SUMS" >&2
   exit 1
 }
-listed() {
-  printf '%s\n' "$sums" | awk -v a="$1" '$2 == a || $2 == "*" a { print $1 }' | head -n 1
-}
-asset="omp-pulse-$version-$target.tar.gz"
-expected="$(listed "$asset")"
-if [ -z "$expected" ]; then
-  echo "release v$version has no prebuilt binary for $target." >&2
+# Accept exactly one checksum for this target. Only a version, never an
+# arbitrary filename from the manifest, can become part of a download URL.
+entry="$(printf '%s\n' "$sums" | awk -v target="$target" -v pin="$version" '
+  { sub(/\r$/, "") }
+  NF == 2 && length($1) == 64 && $1 ~ /^[0-9a-fA-F]+$/ {
+    v = $2
+    if (!sub(/^\*?omp-pulse-/, "", v) || !sub("-" target "[.]tar[.]gz$", "", v)) next
+    if (v !~ /^[0-9]+[.][0-9]+[.][0-9]+([-+][0-9A-Za-z.+-]+)?$/ || (pin != "" && v != pin)) next
+    entry = tolower($1) " " v
+    count++
+  }
+  END { if (count == 1) print entry }
+')"
+if [ -z "$entry" ]; then
+  echo "expected one prebuilt binary for $target in $base/SHA256SUMS" >&2
   echo "build from source instead:" >&2
   echo "  https://github.com/JulianCodespoti/omp-pulse#build-from-source" >&2
   exit 1
 fi
+
+expected="${entry%% *}"
+version="${entry#* }"
+asset="omp-pulse-$version-$target.tar.gz"
+# A new release can become latest between requests. Fetch the exact one.
+base="${OMP_PULSE_BASE_URL:-$releases/download/v$version}"
 
 # --- download, verify, install ------------------------------------------------
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/omp-pulse-install-XXXXXX")"
