@@ -39,12 +39,14 @@ export function ComposerModelButton({ store, sessionPath, onOpen }: {
   store: OmpStoreApi;
   sessionPath: string;
   onOpen: () => void;
-}): JSX.Element | null {
+}): JSX.Element {
   const held = useStoreValue(store, (s) => s.sessionModel);
   // The listing row names it on a cold open, before the chat's own state arrives.
   const listed = useStoreValue(store, (s) => s.sessions.find((row) => row.path === sessionPath)?.model);
   const model = held?.model ?? (typeof listed === "string" ? listed : undefined);
-  if (!model) return null;
+  // The other buttons are 40px tall. Without the model's place in the
+  // grid, its 44px button lifts the caret when the first state arrives.
+  if (!model) return <span aria-hidden className="col-start-2 min-h-11" />;
   const level = held?.thinkingLevel && held.thinkingLevel !== "inherit" ? held.thinkingLevel : held?.effectiveThinkingLevel ?? "";
   const effort = level && level !== "inherit" ? thinkingButtonLabel(level) : "";
   return (
