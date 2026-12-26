@@ -166,7 +166,7 @@ function isMade({ startedAt, createdAt }: UiMessage, span: Span | undefined): bo
 /** Row times on the phone's clock. A reply start and a receipt already
  * share the computer's clock, so keep those times as they are. */
 function windowSpan(messages: readonly UiMessage[], clockShift: number) {
-  let first = Infinity, lastSaved = -Infinity, last = -Infinity;
+  let first = Infinity, lastSaved = -Infinity, lastPrompt = -Infinity, last = -Infinity;
   let openingReply = -Infinity, latestReply = -Infinity;
   for (const message of messages) {
     if (!message.createdAt || isEcho(message)) continue;
@@ -176,11 +176,12 @@ function windowSpan(messages: readonly UiMessage[], clockShift: number) {
       if (first === Infinity) openingReply = reply;
       first = Math.min(first, at);
       lastSaved = Math.max(lastSaved, at);
+      if (typedText(message) !== null) lastPrompt = Math.max(lastPrompt, (message.startedAt ?? message.createdAt.getTime()) + clockShift);
     }
     latestReply = Math.max(latestReply, reply);
     last = Math.max(last, at);
   }
-  return { first, lastSaved, last, openingReply, latestReply };
+  return { first, lastSaved, lastPrompt, last, openingReply, latestReply };
 }
 
 /**
@@ -343,6 +344,11 @@ export function projectPendingIntents(
     const isDone = (waits && state === "completed" || isCommand(entry) && state === "forwarded" && isQueueKnown(entry))
       && !isStale && (entry.receipt ? reachedAt(entry) : sentAt) < lastSaved;
     if (passed(entry) || isDone || hasLater && isCommand(entry) && state === "forwarded") consumed.add(commandId);
+    // A quick reply can finish before the POST answers. A saved prompt
+    // could be this template written out, or someone else's message. Keep
+    // its status, not a second question under the answer, until we know.
+    else if (waits && (state === "dispatching" || state === "uncertain") && isCommand(entry)
+      && span.lastPrompt + CLOCK_SLACK_MS >= entry.createdAt) inBar.add(commandId);
     else if (waits && !turnOutcome(entry)) {
       // Lost frames may include omp taking the prompt. The end of a quick
       // reply then put the prompt below its own answer for up to a second.

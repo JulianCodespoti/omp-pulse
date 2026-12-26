@@ -208,6 +208,30 @@ for (const [state, reason] of [['completed', 'agent_interrupted'], ['forwarded',
     assert.equal(pending(row('4', 'Said to the next agent', NOW + 60_000)), 'c1,c2');
   });
 
+for (const state of ['dispatching', 'uncertain'])
+  test(`an expanded template answered before confirmation stays out of the transcript: ${state}`, t => {
+    const dom = createDomFixture(code); t.after(() => dom.close());
+    const { projectPendingIntents, withLocalSendOwner } = dom.window.fixture, controller = {};
+    const shift = 300_000, at = NOW - shift, text = '/lens Jasper';
+    const shown = (intent, when, role = 'user') => {
+      const echo = withLocalSendOwner({ ...row('one', intent.text, NOW), id: 'local:one', sourceEntryId: undefined }, intent, 'scope', controller, () => true);
+      const prompt = { ...row('p', 'Reply with exactly: lensJasper', when), role, startedAt: when };
+      const answer = { ...row('a', 'lensJasper', at + 900), role: 'assistant' };
+      const { messages, pending } = projectPendingIntents([prompt, answer, echo], [intent], path, 'scope', controller,
+        { waiting: [echo], clockShift: shift, isIdle: true });
+      return [...messages.map(m => m.id), ...pending.map(e => `bar:${e.commandId}`)].join(',');
+    };
+    const sent = entry('one', state, { text });
+    assert.equal(shown(sent, at + 30), 'row-p,row-a,bar:one', 'keep its own status until the computer answers');
+    assert.equal(shown(sent, at - 1_000), 'row-p,row-a,bar:one', 'clock drift at the boundary');
+    assert.equal(shown(sent, at - 1_001), 'row-p,row-a,local:one', 'too old to be the command');
+    assert.equal(shown(sent, at + 30, 'assistant'), 'row-p,row-a,local:one', 'a reply alone is not an expansion');
+    assert.equal(shown({ ...sent, state: 'saved' }, at + 30), 'row-p,row-a,local:one', 'not sent yet');
+    assert.equal(shown({ ...sent, text: 'Another question' }, at + 30), 'row-p,row-a,local:one');
+    const receipt = { createdAt: at + 10, updatedAt: at + 900 };
+    assert.equal(shown({ ...sent, state: 'completed', receipt }, at + 30), 'row-p,row-a', 'one saved row after confirmation');
+  });
+
 test('a command held for want of a free agent is known by its row once omp has it', t => {
   const dom = createDomFixture(code); t.after(() => dom.close());
   const { projectPendingIntents, withLocalSendOwner } = dom.window.fixture, controller = {};
