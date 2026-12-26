@@ -562,6 +562,17 @@ try {
   assert.equal(dirJson.exists, true);
   assert.match(dirJson.sessionPath, /\.pulse-director/);
 
+  await checkModelRefresh(session);
+
+  console.log('Persistent Director conversation, extension tools, DotActionCard and session isolation verified.');
+} finally {
+  reconsider.resolve();
+  replace.resolve();
+  await browser?.close();
+  provider.close();
+}
+
+async function checkModelRefresh(session) {
   // Each child has its own recent models. On the phone the catalogue
   // finished loading while the reader was looking at the previous list.
   for (const modelId of ['alt8', 'alt11', 'alt5']) {
@@ -588,12 +599,12 @@ try {
   await tap('session-back');
   await tap('switcher-director');
   await tap('director-header-pill');
-  const held = Promise.withResolvers();
+  const catalogue = req => req.postData()?.includes('"get_available_models"') && !req.postData()?.includes('"cacheOnly"');
   await phone.setRequestInterception(true);
   phone.on('request', request => {
-    if (request.postData()?.includes('"get_available_models"')) held.resolve(request);
-    else void request.continue();
+    if (!catalogue(request)) void request.continue();
   });
+  const held = phone.waitForRequest(catalogue);
   await tap('director-model-row');
   const target = '[data-testid=model-group-recent] [data-model="pulsefixture/alt11"]';
   await phone.waitForSelector(target, { visible: true });
@@ -609,7 +620,7 @@ try {
   const before = await place();
   assert.ok(before.visible);
   const finger = await phone.touchscreen.touchStart(before.x, before.y);
-  await (await held.promise).continue();
+  await (await held).continue();
   await phone.waitForSelector('[data-testid=model-quick-roles]', { visible: true });
   await atRest(phone);
   const after = await place();
@@ -621,11 +632,4 @@ try {
   assert.ok(after.visible && Math.abs(before.y - after.y) <= 1, 'Recent stays put while Director loads');
   await phone.waitForSelector('[data-model="pulsefixture/alt11"][data-current]');
   await phone.close();
-
-  console.log('Persistent Director conversation, extension tools, DotActionCard and session isolation verified.');
-} finally {
-  reconsider.resolve();
-  replace.resolve();
-  await browser?.close();
-  provider.close();
 }
