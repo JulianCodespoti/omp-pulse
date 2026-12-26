@@ -24,7 +24,7 @@ const { toHtml } = await import(require.resolve("hast-util-to-html"));
 // ── Metadata from Cargo.toml (rewritten automatically by set-repo.sh) ──────
 
 const cargoToml = readFileSync(join(ROOT, "Cargo.toml"), "utf8");
-const VERSION = cargoToml.match(/^version\s*=\s*"([^"]+)"/m)?.[1] ?? "0.1.0";
+const VERSION = process.env.OMP_PULSE_SITE_VERSION ?? cargoToml.match(/^version\s*=\s*"([^"]+)"/m)?.[1] ?? "0.1.0";
 const REPO_URL =
   cargoToml.match(/^repository\s*=\s*"([^"]+)"/m)?.[1]?.replace(/\/+$/, "") ??
   "https://github.com/JulianCodespoti/omp-pulse";
@@ -35,8 +35,11 @@ const SITE_URL = `https://${REPO_OWNER.toLowerCase()}.github.io/${REPO_NAME}/`;
 const SOCIAL_CARD = "assets/media/social-card.png";
 
 const RAW_MAIN = `https://raw.githubusercontent.com/${REPO_SLUG}/main`;
-const RELEASES_LATEST = `${REPO_URL}/releases/latest`;
-const APK_DIRECT = `${RELEASES_LATEST}/download/omp-pulse.apk`;
+// A cached page can outlive a release. Moving /latest to the next tag
+// used to strand every link whose filename still had the old version.
+const RELEASE_PAGE = `${REPO_URL}/releases/tag/v${VERSION}`;
+const DOWNLOADS = `${REPO_URL}/releases/download/v${VERSION}`;
+const APK_DIRECT = `${DOWNLOADS}/omp-pulse.apk`;
 const UNIX_INSTALL = `curl -fsSL ${RAW_MAIN}/install.sh | sh && export PATH="$HOME/.local/bin:$PATH"`;
 const WIN_INSTALL = String.raw`irm ${RAW_MAIN}/install.ps1 | iex; $env:Path = "$env:LOCALAPPDATA\Programs\omp-pulse;$env:Path"`;
 const BREW_INSTALL = `brew install ${REPO_OWNER.toLowerCase()}/tap/${REPO_NAME}`;
@@ -432,7 +435,7 @@ function renderCommandRow(id, command, prompt = "$") {
 
 function buildLandingPage() {
   const cargoInstall = `cargo install --git ${REPO_URL} --locked`;
-  const asset = (name) => `${RELEASES_LATEST}/download/omp-pulse-${VERSION}-${name}`;
+  const asset = (name) => `${DOWNLOADS}/omp-pulse-${VERSION}-${name}`;
   const OMP_URL = "https://github.com/can1357/oh-my-pi";
 
   const tourItems = [
@@ -911,7 +914,7 @@ function buildLandingPage() {
       </div>
 
       <div class="section-actions">
-        <a class="btn btn-secondary" href="${escapeHtml(RELEASES_LATEST)}" target="_blank" rel="noopener noreferrer">All release files and checksums →</a>
+        <a class="btn btn-secondary" href="${escapeHtml(RELEASE_PAGE)}" target="_blank" rel="noopener noreferrer">All release files and checksums &rarr;</a>
       </div>
     </div>
   </section>
@@ -963,7 +966,7 @@ function buildLandingPage() {
         ...(RELEASE_DATE ? { dateModified: RELEASE_DATE } : {}),
         url: SITE_URL,
         codeRepository: REPO_URL,
-        downloadUrl: RELEASES_LATEST,
+        downloadUrl: RELEASE_PAGE,
         installUrl: `${SITE_URL}#setup`,
         license: "https://opensource.org/licenses/MIT",
         isAccessibleForFree: true,
@@ -1167,7 +1170,7 @@ function buildLlmsTxt() {
 
 - Website: ${SITE_URL}
 - GitHub repository: ${REPO_URL}
-- Latest release: ${RELEASES_LATEST}
+- Release files and checksums: ${RELEASE_PAGE}
 - Android APK: ${APK_DIRECT}
 - Current version: v${VERSION} (MIT licence)
 
