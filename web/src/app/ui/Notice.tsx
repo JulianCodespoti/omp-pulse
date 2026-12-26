@@ -1,6 +1,7 @@
 import { ChevronDownIcon, CircleAlertIcon, CircleCheckIcon, InfoIcon, TriangleAlertIcon, XIcon, type LucideIcon } from "lucide-react";
 import type { JSX, ReactNode } from "react";
 
+import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import type { RecoveryAction } from "./error-recovery";
 
@@ -41,7 +42,7 @@ export function Notice({
   tone: NoticeTone;
   title?: ReactNode;
   children: ReactNode;
-  action?: RecoveryAction;
+  action?: RecoveryAction & { busy?: boolean };
   icon?: LucideIcon;
   details?: ReactNode;
   onDismiss?: () => void;
@@ -62,7 +63,13 @@ export function Notice({
       data-testid={testId}
       className={cn("flex min-h-[48px] min-w-0 flex-wrap items-start gap-x-3 rounded-xl px-4 text-left text-ui text-foreground", floating ? "pointer-events-auto w-full glass-toast" : "bg-card", className)}
     >
-      <Icon aria-hidden className={cn("mt-3 size-[20px] shrink-0", t.icon)} strokeWidth={1.75} />
+      {/* Keep the status in the icon slot: widening Retry would rewrap the
+          advice and move the button that the reader just tapped. */}
+      {action?.busy ? (
+        <Spinner size={20} label={null} className={cn("mt-3", t.icon)} />
+      ) : (
+        <Icon aria-hidden className={cn("mt-3 size-[20px] shrink-0", t.icon)} strokeWidth={1.75} />
+      )}
       {/* At a large font on a narrow phone the message wraps beside the
           action; only below 120px of room does the action drop to its own
           line, end-aligned, rather than squeezing the message to one syllable
@@ -76,9 +83,11 @@ export function Notice({
           {action ? (
             <button
               type="button"
+              disabled={action.busy}
+              aria-busy={action.busy}
               onClick={action.onClick}
               className={cn(
-                "pressable relative my-[8px] flex min-h-[32px] min-w-[48px] max-w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-foreground/10 px-[14px] text-ui font-medium text-foreground after:absolute after:inset-x-0 after:-inset-y-[8px] after:content-[''] active:bg-foreground/16 focus-visible:outline-2 focus-visible:outline-ring",
+                "pressable relative my-[8px] flex min-h-[32px] min-w-[48px] max-w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-foreground/10 px-[14px] text-ui font-medium text-foreground after:absolute after:inset-x-0 after:-inset-y-[8px] after:content-[''] active:bg-foreground/16 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-ring",
                 !onDismiss && "-mr-[4px]",
               )}
             >

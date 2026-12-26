@@ -104,6 +104,18 @@ try {
   }));
   const positions = [await place()];
 
+  // The phone tried twice more while the network check was still in
+  // progress. Hold that one fetch until both taps have landed. It will
+  // fail like any other request on the offline page.
+  await page.evaluate(() => {
+    const send = window.fetch;
+    const hold = Promise.withResolvers();
+    window.finishCheck = () => { window.fetch = send; hold.resolve(); };
+    window.fetch = async (...args) => {
+      if (new URL(args[0]?.url ?? args[0], location.href).pathname === "/api/version") await hold.promise;
+      return send(...args);
+    };
+  });
   await cutLink();
   check("cutting the link raises the banner without a tap", await until(() => !!document.querySelector("[data-testid='link-banner']"), 20000));
   const state = await page.$eval("[data-testid='switcher-computer']", (n) => n.getAttribute("data-state")).catch(() => "");
@@ -120,10 +132,30 @@ try {
   }));
   const retryButton = await page.waitForSelector(retry, { visible: true });
   const idle = await place(retryButton);
+  await retryButton.evaluate(button => {
+    window.retryClicks = 0;
+    button.addEventListener("click", () => { window.retryClicks++; });
+  });
   await page.tap(retry);
+  await page.waitForFunction(selector => document.querySelector(selector)?.textContent.startsWith("Retrying"), {}, retry);
+  await page.tap(retry);
+  await page.tap(retry);
+  const pending = await retryButton.evaluate(button => ({
+    enabled: !button.disabled,
+    busy: button.getAttribute("aria-busy"),
+    clicks: window.retryClicks,
+    progress: !!button.closest('[data-testid="link-banner"]').querySelector('[data-slot="spinner"]')?.checkVisibility(),
+  }));
+  check("Retry shows progress and stops taking taps until the check ends",
+    !pending.enabled && pending.busy === "true" && pending.clicks === 1 && pending.progress, JSON.stringify(pending));
   const busy = await place(retryButton);
   check("Retry stays put while checking", Math.abs(idle - busy) <= 1, `button at ${idle} then ${busy} px`);
   positions.push(await place());
+
+  await page.evaluate(() => window.finishCheck());
+  await page.waitForFunction(selector => document.querySelector(selector)?.textContent === "Retry", {}, retry);
+  check("a failed check gives Retry back", await retryButton.evaluate(button =>
+    !button.disabled && button.getAttribute("aria-busy") !== "true" && !button.closest('[data-testid="link-banner"]').querySelector('[data-slot="spinner"]')));
 
   await page.setOfflineMode(false);
   check("the banner clears by itself when the link returns", await until(() => !document.querySelector("[data-testid='link-banner']"), 45000));
