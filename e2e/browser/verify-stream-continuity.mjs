@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { launchBrowser } from "../lib/env.mjs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { chooseInChatMenu } from "../lib/chat-nav.mjs";
+import { recordPainted, takePainted } from "../lib/painted.mjs";
 
 const { OMP_PULSE_TEST_BASE: base, OMP_PULSE_TEST_TOKEN: token, OMP_PULSE_TEST_TMP: tmp,
   OMP_PULSE_TEST_SESSIONS: sessions, PI_CODING_AGENT_DIR: agentDir } = process.env;
@@ -17,12 +18,14 @@ assert(token && tmp && sessions === join(tmp, "data/omp/sessions") && agentDir =
 const model = { provider: "pulsefixture", id: "resume-test" };
 const prefix = "Amber checks are running. I will compare the build report with the expected result.";
 const suffix = " I found a file to check.";
-const answer = "Jade: the file check is complete.";
+const answer = "Jade: the file check is complete. "
+  + Array.from({ length: 25 }, (_, i) => `The retry limit for task ${i + 1} was respected.`).join(" ");
 const resume = Promise.withResolvers();
 const read = Promise.withResolvers();
 const finish = Promise.withResolvers();
 const settled = Promise.withResolvers();
-const suggestion = "Compare the previous run too.";
+const predict = Promise.withResolvers();
+const suggestion = "Compare the retry limits with those in the previous build report.";
 let predictions = 0;
 let prompts = 0;
 const provider = createServer(async (req, res) => {
@@ -40,6 +43,7 @@ const provider = createServer(async (req, res) => {
   })}\n\n`);
   if (JSON.stringify(messages.at(-1)).includes("NO_PREDICTION")) {
     predictions++;
+    await predict.promise;
     frame({ role: "assistant", content: suggestion });
     frame({}, "stop");
   } else if (!main) {
@@ -133,8 +137,36 @@ try {
   await find(first, prefix + suffix);
   read.resolve();
   const final = await find(first, answer);
+
+  // The phone is following with the editor focused. At the end of
+  // the turn Steer / Queue goes and the reply's Copy button takes its place.
+  // Count the frames in between too: one of them used the old editor height.
+  const input = '[data-testid="composer-input"]';
+  const modes = '[data-testid="send-mode"]';
+  await first.tap(input);
+  await first.waitForSelector(modes, { visible: true });
+  await first.$eval('.chat-scroll', chat => { chat.scrollTop = chat.scrollHeight; });
+  await recordPainted(first);
+  await first.waitForFunction(() => window.__painted.length >= 4 && window.__painted.slice(-4).every(f => Math.abs(f.distance) <= 1));
+  await takePainted(first);
   finish.resolve();
   await Promise.all([prompt, settled.promise]);
+  await first.waitForSelector('[data-testid="turn-copy"]', { visible: true });
+  await first.waitForSelector(modes, { hidden: true });
+  await first.waitForFunction(() => window.__painted.length >= 4 && window.__painted.slice(-3).every(f => Math.abs(f.distance) <= 1));
+  // The suggestion can arrive after the footer settles. Its inline hint
+  // wraps onto another line on some phones. Count that first paint as well.
+  const compact = await first.$eval(input, node => node.getBoundingClientRect().height);
+  predict.resolve();
+  const ghost = '[data-testid="composer-reply-ghost"]';
+  await first.waitForSelector(ghost, { visible: true });
+  await first.waitForSelector('[data-testid="composer-reply-hint"]', { visible: true });
+  assert.ok(await first.$eval(input, (node, height) => node.getBoundingClientRect().height > height, compact), "the prediction wraps in the focused editor");
+  const wrapped = await first.evaluate(() => performance.now());
+  await first.waitForFunction(since => window.__painted.filter(f => f.time > since).length >= 3, {}, wrapped);
+  const gaps = (await takePainted(first)).filter(f => f.shown).map(f => f.distance);
+  console.log("End of the reply relative to the editor (px):", gaps.join(", "));
+  assert.ok(gaps.length && gaps.every(px => Math.abs(px) <= 2), "the reply stays against the editor as the turn ends");
   await first.waitForFunction(() => !document.querySelector('[data-testid="composer-stop"]'));
   await first.waitForFunction(() => [...document.querySelectorAll('.chat-scroll [data-entry-id]')]
     .some(el => el.textContent.includes("Jade: the file check is complete.")));
@@ -143,9 +175,6 @@ try {
     return a.isConnected && b.isConnected && ["Amber", "Jade"].every(word => replies.filter(el => el.textContent.includes(word)).length === 1);
   }, before, final);
   assert.ok(intact, "a live reply was duplicated or replaced on commit");
-  const ghost = '[data-testid="composer-reply-ghost"]';
-  const input = '[data-testid="composer-input"]';
-  await first.waitForSelector(ghost, { visible: true });
   assert.equal(await first.$eval(`${ghost} span`, node => node.textContent), suggestion);
   const placement = await first.evaluate((sel, field) => {
     const ghost = document.querySelector(sel).getBoundingClientRect();
@@ -154,7 +183,13 @@ try {
       && Math.abs(box.height - ghost.height) <= 1;
   }, ghost, input);
   assert.ok(placement, "the reply must occupy the editor, not a separate row");
-  await first.tap(input);
+  // The centre of a wrapped prediction can hit the Accept button. Tap
+  // the first line of the field itself, as distinct from accepting it.
+  const point = await first.$eval(input, node => {
+    const { left, top } = node.getBoundingClientRect();
+    return { x: left + 10, y: top + 17 };
+  });
+  await first.touchscreen.tap(point.x, point.y);
   await first.waitForSelector('[data-testid="composer-reply-hint"]', { visible: true });
   assert.equal(await first.$eval(input, node => node.value), "", "focus must not accept the prediction");
   // IME commitText uses insertText without a normal desktop keydown.
@@ -168,7 +203,7 @@ try {
   assert.equal(prompts, 1);
   console.log("ok: paused joins, drawer return, tool execution and finalisation preserve the live replies");
 } finally {
-  resume.resolve(); read.resolve(); finish.resolve();
+  resume.resolve(); read.resolve(); finish.resolve(); predict.resolve();
   await browser?.close();
   provider.closeAllConnections();
   provider.close();
