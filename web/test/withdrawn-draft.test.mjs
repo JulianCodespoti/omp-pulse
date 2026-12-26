@@ -898,3 +898,41 @@ for (const reached of [true,false]) test(`checking a submitted Stop draft while 
   assert.equal(next.f.sends.length,0);
   assert.deepEqual([...new Set(checks)],['/a'],'the original session still owns the receipt');
 });
+
+for (const after of ['sent','still waiting','replaced','read failed','reopened','left']) {
+  test(`a queued draft overtaken by another phone: ${after}`,async t=>{
+    const c=await fixture(t,{text:'Next'});
+    const old={id:'a'.repeat(32),sessionPath:'/a',data:{removed:true,text:'Before',images:[PHOTO]}};
+    const replacement={...old,id:'b'.repeat(32),data:{removed:true,text:'Another'}};
+    const {controller,requests}=c.f;
+    let replay;await c.act(()=>{replay=controller.sends.recoverWithdrawnQueue('/a')});
+    assert.equal(requests[0].body.command,'get_queue_recovery');
+    if(after==='left'||after==='reopened') {
+      await c.act(()=>c.f.switch('/b'));
+      if(after==='reopened')await c.act(()=>c.f.switch('/a'));
+    } else await c.act(()=>c.f.save([{id:'sent',sourceEntryId:'sent',createdAt:new c.w.Date(1),role:'user',text:'Revised',parts:[{kind:'text',text:'Revised'}]}]));
+    await c.act(()=>requests[0].resolve({ok:true,data:{recoveries:[old]}}));
+    if(after==='left') {
+      assert.equal(requests.length,1,'leave the journal alone in another chat');
+      await c.act(()=>c.f.switch('/a'));
+    } else {
+      assert.equal(requests[1]?.body.command,'get_queue_recovery','ask again before adding anything to Next');
+      assert.deepEqual([c.input().value,c.photos().length],['Next',0]);
+      const current=after==='still waiting'?old:after==='replaced'?replacement:null;
+      await c.act(()=>{
+        if(after==='read failed')requests[1].reject(Error('link down'));
+        else requests[1].resolve({ok:true,data:{recoveries:current?[current]:[]}});
+      });
+      if(current) {
+        assert.equal(requests[2]?.body.command,'acknowledge_queue_recovery');
+        assert.equal(requests[2].body.params.recoveryId,current.id);
+        await c.act(()=>requests[2].resolve({ok:true}));
+      } else assert.equal(requests.length,2);
+    }
+    await replay;
+    await c.remount();
+    const want=after==='still waiting'?['Before\n\nNext',1]:after==='replaced'?['Another\n\nNext',0]:['Next',0];
+    assert.deepEqual([c.input().value,c.photos().length],want);
+    assert.equal(c.f.sends.length,0);
+  });
+}
