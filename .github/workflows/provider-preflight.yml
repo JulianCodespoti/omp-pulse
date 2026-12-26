@@ -1,4 +1,4 @@
-name: README provider setup, stop before login
+name: README provider setup in a native terminal, stop before login
 on:
   push:
     branches: [test/readme-first-reply]

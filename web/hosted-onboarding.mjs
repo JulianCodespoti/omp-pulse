@@ -1,5 +1,6 @@
 // Look at the first two screens in a disposable terminal. Never choose a
 // provider, sign in, send a prompt or print any terminal output.
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { stripVTControlCharacters } from 'node:util';
 import { join } from 'node:path';
@@ -11,7 +12,11 @@ if (GITHUB_ACTIONS !== 'true' || VM_KIND !== 'github-hosted' || !RUNNER_TEMP) th
 const guide = readFileSync('README.md','utf8');
 if (!guide.includes('Run `omp setup`') || !guide.includes('**Esc** on the provider list')) throw new Error('guide changed');
 const pty = createRequire(import.meta.url)(join(RUNNER_TEMP,'tty','node_modules','node-pty'));
-const term = pty.spawn('omp',['setup'],{cwd:homedir(),cols:148,rows:50,name:'xterm-256color'});
+// ConPTY's executable lookup doesn't append .exe like PowerShell does.
+const command = process.platform === 'win32'
+  ? execFileSync('where.exe',['omp.exe'],{encoding:'utf8'}).trim().split(/\r?\n/)[0]
+  : 'omp';
+const term = pty.spawn(command,['setup'],{cwd:homedir(),cols:148,rows:50,name:'xterm-256color'});
 let stage = 'providers';
 let text = '';
 const limit = setTimeout(() => {
