@@ -157,6 +157,36 @@ test('reaching the end just before the tabs go does not keep a tab bar of blank 
   assert.ok(f.viewport().isFollowing());
 });
 
+test('the editor takes up the space left by a folded step before it moves the live text', async t => {
+  const f = await open(t, { working: true, streaming: true });
+  const top = f.layout.top;
+  f.grow('e9.1', -56);
+  await f.layout.frame();
+  f.content.style.paddingBottom = '48px';
+  f.grow('e9.1', 48);
+  await f.layout.frame();
+  assert.equal(f.layout.top, top);
+  f.content.style.paddingBottom = '96px';
+  f.grow('e9.1', 48);
+  await f.layout.frame();
+  assert.equal(f.layout.left, 0);
+  assert.equal(f.layout.top, top + 40);
+});
+
+test('focusing the editor does not move a reader or take the chat from a finger', async t => {
+  for (const reading of [true, false]) {
+    const f = await open(t, { working: true, streaming: true });
+    if (reading) await f.layout.scrollTo(700);
+    else await f.touch('touchstart', 300);
+    const top = f.layout.top;
+    f.content.style.paddingBottom = '96px';
+    f.grow('e9.1', 96);
+    await f.layout.frame();
+    assert.equal(f.layout.top, top);
+    assert.equal(f.viewport().isFollowing(), !reading);
+  }
+});
+
 test('a thought that folds while the agent works leaves the text where it is, also as the app comes back', async t => {
   const f = await open(t, { working: true, streaming: true });
   const folds = async () => { const before = f.at('e9.0'); f.grow('e9.1', -40); await f.layout.frame(); assert.equal(f.at('e9.0'), before); };
