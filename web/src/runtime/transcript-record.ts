@@ -134,14 +134,16 @@ export interface TranscriptRecord {
   readonly below: number;
   /** Index in `lines` of the last one with a known offset before the shed rows, where reading them back starts; -1 while none are. */
   readonly gap: number;
-  /** What the chat shows above the reply being written. */
+  /** A job report overtook the stream. Its reply is among the rows, not below them. */
+  readonly liveInRows: boolean;
+  /** What the chat shows above the separate streaming row, if any. */
   readonly messages: readonly UiMessage[];
 }
 
 export const EMPTY_TRANSCRIPT: TranscriptRecord = {
   lines: [], from: null, to: 0, heard: 0, adrift: false, behind: false,
   unsaved: [], waiting: [], live: null, asked: false, results: [], calls: [],
-  leaf: null, abandoned: new Set(), left: [], saved: [], below: 0, gap: -1, messages: [],
+  leaf: null, abandoned: new Set(), left: [], saved: [], below: 0, gap: -1, liveInRows: false, messages: [],
 };
 
 const MAX_LOOSE_RESULTS = 500;
@@ -196,8 +198,10 @@ function reduce(held: TranscriptRecord, change: TranscriptChange): TranscriptRec
       return next.asked ? { ...next, asked: false } : next;
     }
     case "child-ended":
+      // omp never saves some errors. Their only copy is not a partial reply.
       return held.unsaved.length === 0 ? held : {
-        ...held, unsaved: held.unsaved.map((row) => row.role === "assistant" ? { ...row, childEnded: true } : row),
+        ...held, unsaved: held.unsaved.map((row) => row.role === "assistant" && !row.stopReason && !row.errorMessage
+          ? { ...row, childEnded: true } : row),
       };
     // A tool at work is work on something already asked, though the turn's own start was never heard.
     case "call": return takeCall(held.asked ? held : { ...held, asked: true }, change.part);
@@ -682,6 +686,27 @@ function shed(line: TranscriptLine): TranscriptLine {
 
 // ---- what the chat shows ----------------------------------------------------------------
 
+function beforeNote(reply: UiMessage, note: UiMessage | undefined): boolean {
+  return reply.role === "assistant" && reply.startedAt !== undefined && !!note?.customType && typedText(note) === null
+    && reply.startedAt < (note.createdAt?.getTime() ?? -Infinity);
+}
+
+/** A bundle can contain job reports written after the reply whose frames are
+ * still in the socket queue. Keep both in order until the file settles the
+ * reply. Never move a saved row past another saved row. */
+function withReplies(saved: readonly UiMessage[], replies: readonly UiMessage[]): readonly UiMessage[] {
+  if (!replies.length) return saved;
+  if (!saved.at(-1)?.customType) return [...saved, ...replies];
+  const tail: UiMessage[] = [];
+  let end = saved.length;
+  for (let i = replies.length - 1; i >= 0; i--) {
+    const reply = replies[i]!;
+    while (end > 0 && beforeNote(reply, saved[end - 1])) tail.push(saved[--end]!);
+    tail.push(reply);
+  }
+  return [...saved.slice(0, end), ...tail.reverse()];
+}
+
 /** Work out what `held` shows. A list that comes out as it was stays the same array, so nothing is drawn for it. */
 function present(before: TranscriptRecord, held: TranscriptRecord): TranscriptRecord {
   let { leaf, abandoned, left, saved, below, gap } = held;
@@ -702,7 +727,14 @@ function present(before: TranscriptRecord, held: TranscriptRecord): TranscriptRe
     // Results alone can be left to read back: the call they answer is the last row held.
     if (gap >= 0) below = Math.max(below, 1);
     saved = unchanged(before.saved, rows);
-  } else if (held.unsaved === before.unsaved && held.waiting === before.waiting && held.behind === before.behind) return held;
+  }
+  const short = below > 0 || held.behind;
+  const { live } = held;
+  const liveInRows = !short && live !== null && beforeNote(live, saved.at(-1))
+    && (!!live.text || live.parts.length > 0 || !!live.errorMessage || live.stopReason === "error");
+  // The normal stream updates only the live bubble, not the list on every token.
+  if (!liveInRows && !before.liveInRows && held.lines === before.lines && held.unsaved === before.unsaved
+    && held.waiting === before.waiting && held.behind === before.behind) return held;
   // A job can report while a reply is streaming, so its note alone cannot
   // settle that reply. Once the child is gone, a later note in the file and
   // no saved copy leave nothing to show below it. Either can arrive first.
@@ -715,8 +747,9 @@ function present(before: TranscriptRecord, held: TranscriptRecord): TranscriptRe
     }
   }
   // Newer rows cannot stand right under a window that stops short of them. What omp has not taken is not among them.
-  const own = below > 0 || held.behind ? held.waiting : [...held.unsaved, ...held.waiting];
-  return { ...held, leaf, abandoned, left, saved, below, gap, messages: unchanged(before.messages, own.length > 0 ? [...saved, ...own] : saved) };
+  const rows = short ? saved : withReplies(saved, liveInRows ? [...held.unsaved, live] : held.unsaved);
+  const messages = unchanged(before.messages, held.waiting.length ? [...rows, ...held.waiting] : rows);
+  return { ...held, leaf, abandoned, left, saved, below, gap, liveInRows, messages };
 }
 
 function unchanged(before: readonly UiMessage[], rows: readonly UiMessage[]): readonly UiMessage[] {

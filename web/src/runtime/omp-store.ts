@@ -679,7 +679,7 @@ function shownOf(transcript: TranscriptRecord): ShownTranscript {
     transcript,
     messages: transcript.messages as UiMessage[],
     // One of the newest rows, so it does not stand under a window that stops short of them.
-    streamingMessage: short ? null : transcript.live,
+    streamingMessage: short || transcript.liveInRows ? null : transcript.live,
     historyCursor: transcript.from,
     endOffset: transcript.to,
     evictedBottom: short ? transcript.below + (behind ? 1 : 0) + unsaved.length : 0,
