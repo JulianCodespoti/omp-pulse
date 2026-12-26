@@ -1,8 +1,7 @@
 import { inboxOrdinal, type InboxSnapshot } from "../domain/notification-inbox";
 import { readPairingToken } from "./browser-storage";
 
-let registered = false;
-let swRegistration: ServiceWorkerRegistration | null = null;
+let workerRegistration: Promise<ServiceWorkerRegistration | null> | null = null;
 
 export type OpenMessage = {
   sessionPath: string;
@@ -34,8 +33,16 @@ function dispatchOpen(msg: OpenMessage): void {
   }
 }
 
-export async function registerServiceWorker(): Promise<ServiceWorkerRegistration | null> {
-  if (registered) return swRegistration;
+export function registerServiceWorker(): Promise<ServiceWorkerRegistration | null> {
+  // A tap on Update can race the registration started by App. Returning null
+  // then told the caller to reload while the old worker still owned the page.
+  return workerRegistration ??= startRegistration().then((registration) => {
+    if (!registration) workerRegistration = null;
+    return registration;
+  });
+}
+
+async function startRegistration(): Promise<ServiceWorkerRegistration | null> {
   // Skip in dev — Vite's HMR and the dev server already handle reloads.
   const rawMeta: unknown = import.meta;
   if (rawMeta !== null && typeof rawMeta === "object" && "env" in rawMeta) {
@@ -56,7 +63,6 @@ export async function registerServiceWorker(): Promise<ServiceWorkerRegistration
     window.location.hostname !== "localhost"
   )
     return null;
-  registered = true;
 
   try {
     // The app is served under a base path (`/app/` on the daemon), so a
@@ -66,7 +72,6 @@ export async function registerServiceWorker(): Promise<ServiceWorkerRegistration
     const reg = await navigator.serviceWorker.register(`${base}sw.js`, {
       scope: base,
     });
-    swRegistration = reg;
 
     // An unpaired page has no draft, turn or image to protect, and no Settings
     // to reach the update button from. It used to stay on its pinned release
@@ -138,7 +143,6 @@ export async function registerServiceWorker(): Promise<ServiceWorkerRegistration
 
     return reg;
   } catch {
-    registered = false;
     return null;
   }
 }
@@ -232,7 +236,7 @@ export function onOpenMessage(handler: OpenHandler): () => void {
 }
 
 async function findUpdate(expectedRelease: string | null): Promise<ServiceWorker | null> {
-  const registration = swRegistration ?? (await registerServiceWorker());
+  const registration = await registerServiceWorker();
   if (!registration) return null;
   // An unpaired page calls us just after update() found the worker. A paired
   // page can have an older one waiting when a new release is announced.
