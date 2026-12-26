@@ -2,6 +2,7 @@ import { createContext, useEffect, useLayoutEffect, useRef, useState, type JSX }
 
 import { useTranscriptViewport } from "@/components/ai-elements/transcript-viewport";
 import { isMarkdownLoaded, markdownReady } from "@/components/markdown";
+import { cn } from "@/lib/utils";
 
 /**
  * The opening curtain changes once per visit. Lifting it used to synchronously render the composer, header, all the timeline
@@ -14,6 +15,7 @@ export const Opening = createContext({ revealed: false, fade: false, onReveal: (
  * on nothing in particular: a tap opened a fold nobody could see, and the chat appeared at that and not at its newest message.
  */
 export const CURTAINED = "opacity-0 *:pointer-events-none";
+export const OPENING_FADE = "transition-opacity duration-[120ms] ease-[var(--ease-smooth)] motion-reduce:transition-none";
 
 /** The longest a chat stays hidden behind its opening once its rows are here: a slow open shows what it has. */
 export const REVEAL_MAX_MS = 800;
@@ -61,6 +63,7 @@ export function OpenReveal({
   const [markdown, setMarkdown] = useState(isMarkdownLoaded);
   const [skeleton, setSkeleton] = useState(false);
   const skeletonShownRef = useRef(false);
+  const outline = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
     // Only the paragraph fast path has no asynchronous content to settle.
@@ -124,12 +127,29 @@ export function OpenReveal({
     return () => cancelAnimationFrame(frame);
   }, [revealed, restoring, rowsReady, hasEarlier, markdown, viewport, onReveal]);
 
-  if (revealed || !skeleton) return null;
+  // Removing the outline on reveal left the first frame blank: the chat
+  // was still transparent. Fade them together, then retire the outline.
+  // With reduced motion there is no transition to wait for.
+  useEffect(() => {
+    if (!revealed || !skeleton) return;
+    const fades = outline.current?.getAnimations?.() ?? [];
+    let active = true;
+    void Promise.allSettled(fades.map(fade => fade.finished)).then(() => {
+      if (active) setSkeleton(false);
+    });
+    return () => { active = false; };
+  }, [revealed, skeleton]);
+
+  if (!skeleton) return null;
   return (
     <div
+      ref={outline}
       aria-hidden
       data-testid="chat-opening-skeleton"
-      className="pointer-events-none absolute inset-x-0 top-0 bottom-[calc(var(--composer-height,7rem)+1rem)] mx-auto flex w-full max-w-[48rem] flex-col justify-between overflow-hidden pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[calc(env(safe-area-inset-top)+4.5rem)]"
+      className={cn(
+        "pointer-events-none absolute inset-x-0 top-0 bottom-[calc(var(--composer-height,7rem)+1rem)] mx-auto flex w-full max-w-[48rem] flex-col justify-between overflow-hidden pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[calc(env(safe-area-inset-top)+4.5rem)]",
+        revealed && ["opacity-0", OPENING_FADE],
+      )}
     >
       <div className="flex flex-col gap-3">
         <span className="ml-auto h-9 w-3/5 rounded-xl bg-surface-2" />

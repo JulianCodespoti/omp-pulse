@@ -143,12 +143,35 @@ try {
   // Count the frames in between too: one of them used the old editor height.
   const input = '[data-testid="composer-input"]';
   const modes = '[data-testid="send-mode"]';
-  await first.tap(input);
-  await first.waitForSelector(modes, { visible: true });
-  await first.$eval('.chat-scroll', chat => { chat.scrollTop = chat.scrollHeight; });
   await recordPainted(first);
-  await first.waitForFunction(() => window.__painted.length >= 4 && window.__painted.slice(-4).every(f => Math.abs(f.distance) <= 1));
+  await first.waitForFunction(() => window.__painted.length >= 4 && window.__painted.slice(-4).every(f => f.shown && Math.abs(f.distance) <= 1));
   await takePainted(first);
+
+  // The model is waiting. Only the space taken by the editor and the
+  // tabs can change. Watch every paint, not just the settled bottom.
+  const change = async (action, focused) => {
+    await action();
+    await first.waitForSelector(modes, focused ? { visible: true } : { hidden: true });
+    await first.waitForFunction(hidden => document.documentElement.hasAttribute("data-tabs-hidden") === hidden, {}, focused);
+    const now = await first.evaluate(() => performance.now());
+    await first.waitForFunction(t => window.__painted.filter(f => f.time > t).length >= 4, {}, now);
+    return (await takePainted(first)).filter(f => f.shown).map(f => f.distance);
+  };
+  const opening = await change(() => first.tap(input), true);
+  const closing = await change(() => first.$eval(input, el => el.blur()), false);
+  // Also reach the end between focus and the frame which hides the tabs.
+  // The old test occasionally hit this order and waited forever at -55.
+  const again = await change(() => first.$eval(input, el => {
+    el.focus();
+    queueMicrotask(() => {
+      const chat = document.querySelector(".chat-scroll");
+      chat.scrollTop = chat.scrollHeight;
+    });
+  }), true);
+  console.log("Live end at focus, blur and focus at the bottom (px):", opening.join(", "), "/", closing.join(", "), "/", again.join(", "));
+  for (const paints of [opening, closing, again]) {
+    assert.ok(paints.length >= 4 && paints.every(px => Math.abs(px) <= 2), "the live reply stays against the editor as focus changes");
+  }
   finish.resolve();
   await Promise.all([prompt, settled.promise]);
   await first.waitForSelector('[data-testid="turn-copy"]', { visible: true });

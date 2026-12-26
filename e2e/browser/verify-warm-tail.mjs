@@ -125,7 +125,7 @@ try {
   // the delayed HTTP fallback with a socket that does not negotiate bundle
   // history. Otherwise a fast bundle wins before the warm timer, and delaying
   // /api/history proves nothing about cached painting.
-  await page.evaluateOnNewDocument(() => {
+  const negotiateHistory = () => {
     const NativeWebSocket = window.WebSocket;
     window.WebSocket = class extends NativeWebSocket {
       constructor(url, protocols) {
@@ -137,7 +137,8 @@ try {
         super(endpoint, protocols);
       }
     };
-  });
+  };
+  await page.evaluateOnNewDocument(negotiateHistory);
   // Every backward read is held once `hold` is called: the opening tail page
   // and the idle prefetch of the page above it (LoadEarlier, a `before=` read
   // that follows the tail page at once). Holding the prefetch for longer keeps
@@ -467,6 +468,45 @@ try {
     `inHeader=${hint.inHeader} count=${hint.count}`,
   );
   await page.setOfflineMode(false);
+
+  // A separate phone with no saved copy. Keep the first page in flight
+  // until the outline has painted, then stop just the CSS clock. Even on
+  // a slow device the first frame must have either outlines or writing.
+  const phone = await browser.createBrowserContext();
+  const cold = await phone.newPage();
+  cold.on("pageerror", e => pageErrors.push(String(e)));
+  await cold.setViewport({ width: 411, height: 840, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
+  await cold.evaluateOnNewDocument(negotiateHistory);
+  await cold.evaluateOnNewDocument(() => localStorage.setItem("e2e-no-bundle", "1"));
+  let pending;
+  await cold.setRequestInterception(true);
+  cold.on("request", req => {
+    if (!pending && new URL(req.url()).pathname === "/api/history") pending = req;
+    else void req.continue();
+  });
+  await openPairedPage(cold, `${webApp.url}#s=${encodeURIComponent(fixture)}`, TOKEN, { waitUntil: "domcontentloaded" });
+  const outline = '[data-testid="chat-opening-skeleton"]';
+  await cold.waitForSelector(outline, { visible: true });
+  const request = await until("the opening page", () => pending);
+  const cdp = await cold.createCDPSession();
+  await cdp.send("Animation.enable");
+  await cdp.send("Animation.setPlaybackRate", { playbackRate: 0 });
+  await request.continue();
+  await cold.waitForSelector(".chat-scroll:not(.opacity-0) [data-entry-id]");
+  const first = await cold.evaluate(selector => new Promise(resolve => {
+    const chat = document.querySelector(".chat-scroll");
+    const observer = new IntersectionObserver(() => {
+      observer.disconnect();
+      const skeleton = document.querySelector(selector);
+      const opacity = el => el?.getClientRects().length ? Number(getComputedStyle(el).opacity) : 0;
+      resolve({ outline: opacity(skeleton), chat: opacity(chat) });
+    });
+    observer.observe(chat);
+  }), outline);
+  await cdp.send("Animation.setPlaybackRate", { playbackRate: 1 });
+  check("no blank frame between the outline and the chat", first.outline + first.chat >= 0.99, JSON.stringify(first));
+  await cold.waitForFunction(selector => !document.querySelector(selector) && getComputedStyle(document.querySelector(".chat-scroll")).opacity === "1", {}, outline);
+  await phone.close();
 
   check("no page errors", pageErrors.length === 0, pageErrors.slice(0, 2).join("; ") || "none");
 
