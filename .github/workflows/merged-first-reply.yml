@@ -36,15 +36,17 @@ jobs:
           assert.match(version, /^\d+\.\d+\.\d+$/);
           const [major,minor] = version.split('.');
           const next = `${major}.${Number(minor)+1}.0`;
+          const files = new Map();
           for (const path of ['Cargo.toml','Cargo.lock','web/package.json','web/package-lock.json']) {
             const text = get(path);
             const web = path.startsWith('web/');
-            const pattern = web ? /("name": "omp-pulse-web",\s+"version": ")([^"]+)"/g : /(name = "omp-pulse"\r?\nversion = ")([^"]+)"/g;
+            const pattern = web ? /("name": "omp-pulse-web",(?:\s+"private": true,)?\s+"version": ")([^"]+)"/g : /(name = "omp-pulse"\r?\nversion = ")([^"]+)"/g;
             const matches = [...text.matchAll(pattern)];
             assert.equal(matches.length,path === 'web/package-lock.json' ? 2 : 1,path);
             for (const match of matches) assert.equal(match[2],version,path);
-            fs.writeFileSync(path, text.replace(pattern, (_,pre) => `${pre}${next}"`));
+            files.set(path, text.replace(pattern, (_,pre) => `${pre}${next}"`));
           }
+          for (const [path, text] of files) fs.writeFileSync(path, text);
           console.log(`Rehearsing ${next} from ${version}`);
           JS
           git diff --stat
