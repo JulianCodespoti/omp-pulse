@@ -150,14 +150,15 @@ function DraftRow({ draft }: { draft: DirectorDraft }): JSX.Element {
   const director = useDirector();
   const [open, setOpen] = useState(false);
   const { fate = "waiting", sent, reply, next } = draft.outcome ?? {};
+  const waits = fate === "waiting" || (fate === "other" && draft.open);
   return (
     <article data-testid="draft-row" data-fate={fate} className="py-3.5">
       <button type="button" aria-expanded={open} onClick={() => setOpen((is) => !is)} className="flex min-h-11 w-full flex-col justify-center gap-1 rounded-sm text-left outline-none active:opacity-70 focus-visible:ring-2 focus-visible:ring-ring">
         <span className="flex w-full items-center gap-3 text-meta text-tertiary">
           <span className="min-w-0 flex-1 truncate">{draft.title || "Chat"} · {relativeTime(draft.at)}</span>
-          {fate === "waiting" ? <span role="img" aria-label="Waiting for you" title="Waiting for you" className="mx-1 size-2 rounded-full bg-warning" /> : <FateMark fate={fate} />}
+          {waits ? <span role="img" aria-label="Waiting for you" title="Waiting for you" className="mx-1 size-2 rounded-full bg-warning" /> : <FateMark fate={fate} />}
         </span>
-        <span className={cn("whitespace-pre-wrap break-words text-ui", fate === "unused" || fate === "other" ? "text-tertiary" : "text-foreground", !open && "line-clamp-2")}>{draft.text}</span>
+        <span className={cn("whitespace-pre-wrap break-words text-ui", !waits && (fate === "unused" || fate === "other") ? "text-tertiary" : "text-foreground", !open && "line-clamp-2")}>{draft.text}</span>
       </button>
       {open ? (
         // How it went on, as the chat itself would show it.

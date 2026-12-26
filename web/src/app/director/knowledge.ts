@@ -52,6 +52,8 @@ export interface DirectorDraft {
   title: string;
   text: string;
   rules: string[];
+  /** It can still be sent, also after something else was written to that chat. */
+  open?: boolean;
   outcome?: { fate: DraftFate; sent?: string; sentAt?: number; reply?: string; next?: string };
 }
 

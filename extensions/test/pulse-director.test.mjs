@@ -164,7 +164,8 @@ test('every prompt carries the rules in force, and marks what is not one', async
     rule('r3', 'dismissed', 'Always ask for tests'),
   ];
   state.drafts = [{ id: 'd1', title: 'Checkout API', text: 'Ship it', outcome: { fate: 'other', sent: 'Not yet', reply: 'Holding.' } },
-    { id: 'd2', title: 'Docs', text: 'Unsent words', outcome: { fate: 'waiting' } }];
+    { id: 'd2', title: 'Docs', text: 'Unsent words', outcome: { fate: 'waiting' }, open: true },
+    { id: 'd3', title: 'Search', text: 'Still wanted', outcome: { fate: 'other', sent: 'Is it live?' }, open: true }];
   const { message, systemPrompt } = await start();
   const [rules, suggested, refused] = systemPrompt[0].split(/You suggested these|They turned these down/);
   assert.match(rules, /r1: Say the end state, not the steps.*Briefs for new work.*just ask what you want/);
@@ -172,7 +173,8 @@ test('every prompt carries the rules in force, and marks what is not one', async
   assert.match(suggested, /not rules[^]*r2: Ask for a screenshot/);
   assert.match(refused, /r3: Always ask for tests/);
   assert.match(message.content, /Checkout API": "Ship it" → they sent something else[^]*Not yet[^]*Holding/);
-  assert.match(message.content, /not sent:\n- d2 to "Docs": "Unsent words"/);
+  assert.match(message.content, /not sent:\n- d2 to "Docs": "Unsent words"\n- d3 to "Search": "Still wanted"[^\n]*"Is it live\?"/);
+  assert.doesNotMatch(message.content, /Still wanted" →/);
 
   state.offline = true;
   assert.match((await start()).systemPrompt[0], /What you know about[^\n]*could not be read just now/, 'lost rules are not mistaken for none');

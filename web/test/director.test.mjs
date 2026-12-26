@@ -382,8 +382,8 @@ test('a draft is sent whole to the chat the daemon named, once, and a replaced o
   const { w, f, act } = await createEnv(t);
   const path = '/sessions/--repo--/payments.jsonl';
   const state = structuredClone(daemon);
-  const draft = (id, text, fate) => ({ id, at: 1, session: path, title: 'Payments API', text, rules: [], outcome: { fate } });
-  state.drafts.drafts = [draft('d2', 'Add the test\nand ship it', 'waiting'), draft('d1', 'Add a test', 'redrafted')];
+  const draft = (id, text, fate, open = false) => ({ id, at: 1, session: path, title: 'Payments API', text, rules: [], outcome: { fate }, open });
+  state.drafts.drafts = [draft('d2', 'Add the test\nand ship it', 'waiting', true), draft('d1', 'Add a test', 'redrafted')];
   mockFetch(w, answer(state));
   // The model named the chat by its title, and its text was cut in the stream.
   const part = (id) => ({ kind: 'tool', callId: id, name: 'pulse_draft_message', state: 'ok',
@@ -410,11 +410,35 @@ test('a draft is sent whole to the chat the daemon named, once, and a replaced o
   await act(async () => view.unmount());
 });
 
+test('a draft can still be sent after something else was written to its chat, and says so', async (t) => {
+  const { w, f, act } = await createEnv(t);
+  const path = '/sessions/--repo--/payments.jsonl';
+  const state = structuredClone(daemon);
+  const draft = (id, open) => ({ id, at: 1, session: path, title: 'Payments API', text: 'Ship it', rules: [], outcome: { fate: 'other', sent: 'Is it live?' }, open });
+  state.drafts.drafts = [draft('d2', true), draft('d1', false)];
+  mockFetch(w, answer(state));
+  const show = async (id) => {
+    let view;
+    await act(async () => {
+      view = f.renderActionCard({ kind: 'tool', callId: id, name: 'pulse_draft_message', state: 'ok', args: { message: 'Ship it' },
+        output: `Shown to the user as draft ${id} for "Payments API". Not sent.\npath: ${path}` }, { onSend: async () => {} });
+    });
+    return view;
+  };
+  let view = await show('d2');
+  assert.ok(seen(w, 'director-draft-send'));
+  assert.ok(seen(w, 'director-draft-since'));
+  await act(async () => view.unmount());
+  view = await show('d1');
+  assert.equal(seen(w, 'director-draft-send'), null, 'a newer draft took its place');
+  await act(async () => view.unmount());
+});
+
 test('the agent of the newest unsent draft starts while the draft is on screen, and is asked for once a minute at most', async (t) => {
   const { dom, w, f, act } = await createEnv(t, { standstill: true });
   const at = (name) => `/sessions/--repo--/${name}.jsonl`;
   const state = structuredClone(daemon);
-  const draft = (id, name, fate) => ({ id, at: 1, session: at(name), title: name, text: 'Ship it', rules: [], outcome: { fate } });
+  const draft = (id, name, fate) => ({ id, at: 1, session: at(name), title: name, text: 'Ship it', rules: [], outcome: { fate }, open: fate === 'waiting' });
   state.drafts.drafts = [draft('d3', 'billing', 'sent'), draft('d2', 'payments', 'waiting'), draft('d1', 'search', 'waiting')];
   mockFetch(w, answer(state));
   const part = (id, name) => ({
