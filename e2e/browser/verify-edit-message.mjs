@@ -37,6 +37,15 @@ try {
   const page = await browser.newPage();
   page.setDefaultTimeout(10000);
   await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
+  // Going offline fails new requests but leaves the current sockets up.
+  await page.evaluateOnNewDocument(() => {
+    window.links = [];
+    window.WebSocket = new Proxy(window.WebSocket, { construct(target, args) {
+      const socket = new target(...args);
+      if (new URL(socket.url).pathname.startsWith('/ws')) window.links.push(socket);
+      return socket;
+    } });
+  });
   const prompts = [], branches = [], errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.setRequestInterception(true);
@@ -96,8 +105,21 @@ try {
   });
   const unsentPhoto = 'img[alt="unsent-photo.png"]';
   await page.waitForSelector(unsentPhoto);
+  const changeLink = async () => {
+    const hint = '[data-testid=chat-offline-hint]';
+    await page.setOfflineMode(true);
+    await page.evaluate(() => window.links.forEach(socket => socket.close()));
+    await page.waitForSelector(hint, { timeout: 25000 });
+    await page.setOfflineMode(false);
+    await page.waitForSelector(hint, { hidden: true, timeout: 25000 });
+  };
+  // A normal replacement with a link change just before typing.
   await edit(1);
-  await page.locator(field).fill('Cancelled edit');
+  await page.$eval(field, el => el.select());
+  await changeLink();
+  await page.keyboard.type('Cancelled edit');
+  assert.equal(await page.$eval(field, el => el.value), 'Cancelled edit');
+  console.log('ok  select all and type through a link change');
   await page.click('[role=dialog]:has([data-testid=edit-message-input]) [data-testid=sheet-close]');
   await page.waitForSelector(field, { hidden: true });
   assert.equal(prompts.length, 0);
@@ -117,7 +139,21 @@ try {
     if (index === 'sibling') await editSibling();
     else await edit(index);
     const revision = `!literal revision ${index}`;
+    // The same change while fill is about to type the replacement.
+    const type = page.keyboard.type.bind(page.keyboard);
+    let changed = false;
+    page.keyboard.type = async (text, options) => {
+      if (!attempt && !changed) {
+        changed = true;
+        const before = await page.$eval(field, el => el.value);
+        await changeLink();
+        console.log('before first key', { before, after: await page.$eval(field, el => el.value) });
+      }
+      return type(text, options);
+    };
     await page.locator(field).fill(revision);
+    page.keyboard.type = type;
+    if (!attempt) assert(changed);
     const request = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/api/prompt'));
     await page.click('[data-testid=edit-message-send]');
     await request;
