@@ -486,7 +486,7 @@ test('on Android sending a message or opening its chat asks the sender once', as
   assert.equal(wakes(), 2, 'with nothing to send the sender is left alone');
 });
 
-for (const when of ['opening', 'list overtaken', 'wake', 'other chat', 'closed'])
+for (const when of ['opening', 'list overtaken', 'import', 'wake', 'wake during opening', 'other chat', 'closed'])
   test('Android outbox opens after ' + when, async (t) => {
     const f = fixture(t, { native: true });
     f.w.nativeRows = [row('running'), { ...row('received', 'c2'), sessionPath: '/synthetic/b' }];
@@ -506,6 +506,17 @@ for (const when of ['opening', 'list overtaken', 'wake', 'other chat', 'closed']
       c.sends.reset();
       c.sends.reconcileOpened(c.chat.path);
     }
+    if (when === 'wake during opening') void c.sends.reconcileReceipts();
+    if (when === 'import') {
+      // A save in the other chat is not the whole list. Its acknowledgement
+      // gets to the app before Android replies to either request for it.
+      const entry = { ...row('uncertain', 'c3'), sessionPath: '/synthetic/b' };
+      const importing = f.f.queue.recoverCommand(entry);
+      f.w.nativeRows.push(entry);
+      f.reply(f.w.nativeReplies.find(item => item.call.op === 'import'), { value: entry });
+      await importing;
+      f.push();
+    }
     if (when === 'list overtaken') {
       // A push after the socket opened supersedes the list the app asked for at boot.
       f.push();
@@ -514,7 +525,7 @@ for (const when of ['opening', 'list overtaken', 'wake', 'other chat', 'closed']
     }
     assert.deepEqual(wakes(), []);
     await f.settle();
-    const expected = when === 'closed' ? [] : when === 'other chat' ? [['c2']] : when === 'wake' ? [['c1', 'c2']] : [['c1']];
+    const expected = when === 'closed' ? [] : when === 'other chat' ? [['c2']] : when.startsWith('wake') ? [['c1', 'c2']] : [['c1']];
     assert.deepEqual(wakes(), expected, 'one request for the relevant sends, without starting a timer');
   });
 
