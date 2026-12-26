@@ -1,0 +1,28 @@
+diff --git a/scripts/release/first-reply.test.mjs b/scripts/release/first-reply.test.mjs
+index e5635990..400dbae3 100644
+--- a/scripts/release/first-reply.test.mjs
++++ b/scripts/release/first-reply.test.mjs
+@@ -10 +10 @@ function installerCommands(text, shell) {
+-  const blocks = [...text.matchAll(/```(sh|powershell)\n([\s\S]*?)```/g)];
++  const blocks = [...text.replaceAll("\r\n", "\n").matchAll(/```(sh|powershell)\n([\s\S]*?)```/g)];
+diff --git a/scripts/release/release-tooling.test.mjs b/scripts/release/release-tooling.test.mjs
+index c2aaf59e..0294a7db 100644
+--- a/scripts/release/release-tooling.test.mjs
++++ b/scripts/release/release-tooling.test.mjs
+@@ -182 +182 @@ for (const guide of ["README.md", "docs/user/getting-started.md"]) {
+-  const text = readFileSync(new URL(`../../${guide}`, import.meta.url), "utf8");
++  const text = readFileSync(new URL(`../../${guide}`, import.meta.url), "utf8").replaceAll("\r\n", "\n");
+diff --git a/scripts/release/setup-guide.test.mjs b/scripts/release/setup-guide.test.mjs
+index e41329ee..b4cca097 100644
+--- a/scripts/release/setup-guide.test.mjs
++++ b/scripts/release/setup-guide.test.mjs
+@@ -12 +12 @@ for (const [file, start, end] of [
+-  const text = readFileSync(new URL(`../../${file}`, import.meta.url), "utf8").split(start)[1].split(end)[0];
++  const text = readFileSync(new URL(`../../${file}`, import.meta.url), "utf8").replaceAll("\r\n", "\n").split(start)[1].split(end)[0];
+diff --git a/website/site.test.mjs b/website/site.test.mjs
+index 20b3213c..da120505 100644
+--- a/website/site.test.mjs
++++ b/website/site.test.mjs
+@@ -230 +230 @@ test("source installs use the README's web build before Cargo, including in Powe
+-  const readme = readFileSync(join(ROOT, "README.md"), "utf8");
++  const readme = readFileSync(join(ROOT, "README.md"), "utf8").replaceAll("\r\n", "\n");

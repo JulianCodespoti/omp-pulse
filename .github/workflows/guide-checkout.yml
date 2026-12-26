@@ -1,0 +1,63 @@
+name: Install checks under Git for Windows
+on:
+  push:
+    branches: [test/readme-first-reply]
+    paths: [.github/workflows/guide-checkout.yml]
+permissions:
+  contents: read
+env:
+  SOURCE: 295744d82245c3f20a87424b2b8f90ea3663c36a
+jobs:
+  crlf:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: changes
+          sparse-checkout: .github/guide-checkout
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Use the fresh Git for Windows checkout as it is
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          git ls-files --eol README.md docs/user/{windows,getting-started}.md
+          test "$(git ls-files --eol README.md docs/user/{windows,getting-started}.md | grep -c 'w/crlf')" = 3
+          npm ci --prefix web --ignore-scripts --no-audit --no-fund
+      - name: Same Windows files before and after the change to the checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum README.md docs/user/{windows,getting-started}.md > "$RUNNER_TEMP/before.sum"
+          files=(scripts/release/first-reply.test.mjs scripts/release/release-tooling.test.mjs scripts/release/setup-guide.test.mjs website/site.test.mjs)
+          check() {
+            node --test --test-reporter=tap --test-name-pattern='a Windows checkout|a fresh |a local browser|loopback listener|a Windows update|PowerShell adds|source installs|website builds cleanly' "${files[@]}"
+          }
+          for stage in main test fix; do
+            if [[ $stage != main ]]; then
+              git -C changes show "HEAD:.github/guide-checkout/$stage.patch" | git apply --cached --unidiff-zero -
+              for file in "${files[@]}"; do git show ":$file" > "$file"; done
+            fi
+            echo "Stage: $stage"
+            rc=0
+            check > "$RUNNER_TEMP/$stage.tap" 2>&1 || rc=$?
+            grep -E '^(not ok |ok |# (tests|pass|fail|skipped)|# (TypeError|Error):|  error:)' "$RUNNER_TEMP/$stage.tap" | cut -c1-146
+            if [[ $stage == fix ]]; then
+              test "$rc" = 0
+              grep -q 'ok .*a Windows checkout keeps' "$RUNNER_TEMP/$stage.tap"
+            else
+              test "$rc" = 1
+              grep -q 'missing prerequisite: irm ' "$RUNNER_TEMP/$stage.tap"
+              if [[ $stage == test ]]; then grep -q '^not ok .*a Windows checkout keeps' "$RUNNER_TEMP/$stage.tap"; fi
+            fi
+          done
+          sha256sum -c "$RUNNER_TEMP/before.sum"
+          echo 'PASS setup, installer and source checks with the original Windows markdown'
