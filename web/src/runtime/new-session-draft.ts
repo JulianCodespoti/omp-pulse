@@ -35,6 +35,8 @@ export interface NewSessionDraftValue {
   project: string | null;
   choice: DraftModelChoice | null;
   createdSessionPath: string | null;
+  /** Home can die after the outbox takes the message but before it tells us. */
+  savingCommandId?: string;
   transferredSessionPath: string | null;
 }
 interface Snapshot { value: NewSessionDraftValue; error: string | null }
@@ -57,6 +59,7 @@ export class NewSessionDraft {
       if (this.observed) {
         const value = JSON.parse(this.observed) as NewSessionDraftValue;
         if (typeof value.revision !== "string" || typeof value.text !== "string"
+          || (value.savingCommandId !== undefined && (typeof value.savingCommandId !== "string" || !value.createdSessionPath))
           || !(value.transferredSessionPath === null || typeof value.transferredSessionPath === "string")
           || !(value.project === null || typeof value.project === "string")
           || !(value.createdSessionPath === null || typeof value.createdSessionPath === "string")
@@ -107,13 +110,26 @@ export class NewSessionDraft {
     }
     return this.persist();
   }
+  rememberSaving(expected: string, path: string, commandId: string): void {
+    const { value } = this.snapshot;
+    if (value.revision !== expected) return;
+    // As in clearConsumed, a different draft has nothing to clean up.
+    const saved = localStorage.getItem(this.key);
+    if (saved !== this.observed) {
+      if (saved && JSON.parse(saved).revision === expected) throw new Error("Another window is sending this message.");
+      return;
+    }
+    this.dirty = true;
+    this.publish({ ...value, createdSessionPath: path, savingCommandId: commandId }, this.snapshot.error);
+    if (!this.persist()) throw new Error(failure);
+  }
   rememberCreated(expected: string, path: string, project: string): void {
-    if (this.snapshot.value.revision === expected) this.update({ createdSessionPath: path, project });
+    if (this.snapshot.value.revision === expected) this.update({ createdSessionPath: path, project, savingCommandId: undefined });
   }
   markTransferred(expected: string, path: string): void {
     if (this.snapshot.value.revision !== expected) return;
     this.dirty = true;
-    this.publish({ ...this.snapshot.value, transferredSessionPath: path }, this.snapshot.error);
+    this.publish({ ...this.snapshot.value, transferredSessionPath: path, savingCommandId: undefined }, this.snapshot.error);
     this.persist();
   }
   clearConsumed(expected: string): boolean {
