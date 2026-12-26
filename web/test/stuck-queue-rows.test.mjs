@@ -21,7 +21,7 @@ import {withLocalSendOwner} from ${source('domain/local-send-provenance.ts')};
 const path='/synthetic/stuck';
 const store=createOmpStore();store.setState({sessionPath:path});
 const controller={getStore:()=>store};
-window.fixture={act,projectPendingIntents,withLocalSendOwner,
+window.fixture={act,projectPendingIntents,withLocalSendOwner,store,
  mount(pending){const r=createRoot(document.getElementById('root'));
   const render=next=>r.render(h(QueuedMessagesBar,{controller,pending:next}));render(pending);return {render,unmount:()=>r.unmount()};}};
 `);
@@ -247,6 +247,19 @@ async function mountBar(t, entries) {
     click: element => f.act(async () => { element.click(); }),
   };
 }
+
+test('a retained send beside an identical queue chip shows the words once and keeps the status', async t => {
+  const bar = await mountBar(t, [entry('own', 'dispatching', { text: 'Continue', createdAt: Date.now() })]);
+  await bar.f.act(async () => bar.f.store.getState().setQueuedMessages({ steering: [], followUp: ['Continue'], liveSteered: 0 }));
+  const [local, other] = bar.rows();
+  assert.match(other.textContent, /Continue/);
+  assert.match(local.textContent, /Sending/);
+  const details = local.querySelector('details');
+  assert.equal(details?.open, false);
+  assert.match(details.textContent, /Continue/);
+  await bar.click(details.querySelector('summary'));
+  assert.equal(details.open, true);
+});
 
 test('a message the computer already has never says Sending…', async t => {
   const busy = { receipt: { code: 'agents_busy', error: 'Waiting for a free agent.' } };
