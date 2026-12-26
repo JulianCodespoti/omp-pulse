@@ -27,6 +27,20 @@ jobs:
           git ls-files --eol scripts/release/{targets.json,homebrew.test.mjs,publish-assets.sh}
           jq --version
           jq -r '.[].target' scripts/release/targets.json | cat -v
+          printf 'shell substitution: %q\n' "$(jq -r '.[].target' scripts/release/targets.json)"
+          sha256sum -- scripts/release/targets.json | cat -v
+          type -a jq awk sha256sum sort
+          # Inspect the manifest from this test fixture, not any release.
+          node <<'JS'
+          const fs = require('node:fs');
+          const file = 'scripts/release/homebrew.test.mjs';
+          const s = fs.readFileSync(file,'utf8');
+          fs.writeFileSync(file,s.replace('const published = existsSync', `if (status && !refuse) {
+            for (const line of out.split('\\n')) if (/^  [a-f0-9]{64} /.test(line)) console.log('fixture', JSON.stringify(line.slice(66)));
+            console.log('reason', JSON.stringify(stderr).slice(0,800));
+            }
+            const published = existsSync`));
+          JS
       - name: Run only the offline publisher tests with their fake gh and synthetic files
         shell: bash
         run: |
@@ -34,5 +48,5 @@ jobs:
           log="$RUNNER_TEMP/brew.tap"
           rc=0
           node --test --test-reporter=tap scripts/release/homebrew.test.mjs > "$log" 2>&1 || rc=$?
-          cat -v "$log" | grep -E '^(not ok |ok |# (pass|fail|skipped)|  error:|  actual:|  expected:|    [^ ])' | grep -vEi 'token|secret|cookie|authorization' | cut -c1-180
+          cat -v "$log" | grep -E '^(not ok |ok |# (reason|fixture|pass|fail|skipped)|  error:|  actual:|  expected:|    [^ ])' | grep -vEi 'token|secret|cookie|authorization' | cut -c1-180
           exit "$rc"
