@@ -98,6 +98,8 @@ Run `omp setup` in the terminal. Sign in to your provider or enter its API key t
 
 On a fresh machine you can skip `omp setup` and use these files instead. Don't overwrite an existing omp configuration. This small model is for trying a first message, not for coding.
 
+On Ubuntu 24.04 or Debian 13, use the Ubuntu build. It needs `libgomp.so.1`. If it's missing, run `apt-get update && apt-get install libgomp1` as root, then switch back to your usual account.
+
 1. Download and extract the [llama.cpp CPU build](https://github.com/ggml-org/llama.cpp/releases/tag/b13718) for your system. Save [this Qwen model](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf) as `model.gguf` next to `llama-server`.
 2. Open a second terminal in that folder. Run this and leave it open. On Windows use `.\llama-server.exe` in place of `./llama-server`.
 
