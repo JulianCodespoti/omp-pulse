@@ -220,16 +220,21 @@ pub(super) async fn prompt(
     // Before the ledger knows of it: what it knows of and nobody is sending was
     // cut off.
     let sending = Sending::new([raw, &session, command_id, text], images, delivery).begin();
-    // Single atomic persist (directly into `Dispatching`) offloaded from the
+    // The phone may name the original file or the copy. Find their common
+    // destination before writing the receipt, but keep it bound to the name
+    // the phone sent. Only new commands can reach writer selection below.
+    let chat = Chat::act(&state.children, &session).await;
+    // Single atomic persist (including any wait in line) offloaded from the
     // 2-thread tokio worker pool so double-fsync never stalls HTTP/WS frames.
     let submitted = {
         let commands = Arc::clone(&state.commands);
         let cmd_id = command_id.to_owned();
         let sess = session.clone();
+        let destination = chat.file().to_owned();
         let fp = fingerprint;
         let wit = witness;
         match crate::task::spawn_blocking(move || {
-            commands.submit_dispatching_witnessed(&cmd_id, &sess, &fp, Some(&wit))
+            commands.submit_dispatching_witnessed(&cmd_id, &sess, &destination, &fp, Some(&wit))
         })
         .await
         {
@@ -240,7 +245,7 @@ pub(super) async fn prompt(
     if let Some(response) = prompt_admission_response(submitted, raw, &session) {
         return response;
     }
-    // Everything past `dispatching` runs in a task the request does not own.
+    // Everything past admission runs in a task the request does not own.
     // Routing awaits (stored-link attach, adoption, closing our child, the
     // desktop bridge RPC) and hyper drops a handler future when its client
     // goes away — the Android client gives up after 20 s, a backgrounded
@@ -253,7 +258,7 @@ pub(super) async fn prompt(
     // and the RPC. A slow link or a cold child (session switch, model
     // negotiation) used to hold this response past the Android client's 20 s
     // read deadline, so a prompt omp had already accepted looked unsent on the
-    // phone. The ledger already records `dispatching`; whichever way the task
+    // phone. The ledger already records the send; whichever way the task
     // ends it writes the final receipt, and the client's receipt reconciliation
     // picks it up. A fast child still answers inline with the final receipt.
     let route = crate::task::spawn({
@@ -280,17 +285,15 @@ async fn prompt_route(
     sending: &Sending,
     resuming: bool,
 ) -> Result<CommandReceipt, String> {
+    if resuming {
+        sending.record_wait(&state.commands, state.children.cap())?;
+    }
     // The receipt stays bound to the chat the phone sent it for. Everything else
     // is about the file its conversation goes on in, whoever has that one.
     let chat = sending
         .wait_for_turn(|| Chat::act(&state.children, &sending.session))
         .await;
     let command_id = sending.command_id.as_str();
-    if resuming {
-        state
-            .commands
-            .update(command_id, ReceiptState::Dispatching, None, None)?;
-    }
     match write_path(state, chat.file()).await {
         WritePath::Refused(reason) => {
             return state.commands.update(
@@ -483,11 +486,6 @@ pub(super) async fn dispatch_child_prompt(
     let result = loop {
         if wake.is_none() || children.can_admit(session) {
             sending.is_held(false);
-            if wake.is_some()
-                && let Err(e) = ledger.update(command_id, ReceiptState::Dispatching, None, None)
-            {
-                break Err(DispatchError::Unsent(e));
-            }
             let into = |file: &str| ledger.written_in(command_id, file);
             match children
                 .prompt(
@@ -504,13 +502,7 @@ pub(super) async fn dispatch_child_prompt(
                     if crate::omp::child::agents_busy_message(&e).is_some() => {}
                 other => break other,
             }
-            let waiting = crate::omp::child::agents_busy_waiting_sentence(children.cap());
-            if let Err(e) = ledger.update(
-                command_id,
-                ReceiptState::Accepted,
-                Some(crate::omp::child::AGENTS_BUSY),
-                Some(&waiting),
-            ) {
+            if let Err(e) = sending.record_wait(ledger, children.cap()) {
                 break Err(DispatchError::Unsent(e));
             }
             sending.is_held(true);

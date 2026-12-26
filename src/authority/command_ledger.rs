@@ -145,6 +145,13 @@ pub struct CommandReceipt {
     pub error: Option<String>,
 }
 
+impl CommandReceipt {
+    fn waiting_for_agent(&self) -> bool {
+        matches!(self.state, ReceiptState::Accepted)
+            && self.code.as_deref() == Some(crate::omp::child::AGENTS_BUSY)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredReceipt {
     receipt: CommandReceipt,
@@ -154,8 +161,9 @@ struct StoredReceipt {
     /// fingerprint) can find a photo message there. Absent on older records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     witness: Option<String>,
-    /// The session file the prompt is in, when that is not the one it was sent
-    /// for: omp goes on in a copy of a chat another omp holds.
+    /// The file this prompt goes to if different from the one the phone
+    /// named. While waiting this identifies its line, not proof of delivery.
+    /// `written_in` records where the writer actually takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     written_in: Option<String>,
 }
@@ -308,9 +316,7 @@ impl CommandLedger {
             // Held for a free agent (`accepted` + `agents_busy`, see
             // http.rs `dispatch_child_prompt`): it provably never reached an
             // agent, so the outcome is certain, not ambiguous.
-            if matches!(item.receipt.state, ReceiptState::Accepted)
-                && item.receipt.code.as_deref() == Some(crate::omp::child::AGENTS_BUSY)
-            {
+            if item.receipt.waiting_for_agent() {
                 item.receipt.state = ReceiptState::Failed;
                 item.receipt.error = Some(HELD_SEND_RESTARTED.into());
                 changed = true;
@@ -446,16 +452,18 @@ impl CommandLedger {
             fingerprint,
             witness,
             ReceiptState::Accepted,
+            session_path,
         )
     }
 
-    /// Admit a new command directly in `Dispatching` so `/api/prompt` pays ONE
-    /// atomic fsync instead of two back-to-back writes (`Accepted` then
-    /// `Dispatching`) with no await between them.
+    /// The first send goes directly into `Dispatching` so `/api/prompt` pays
+    /// one atomic fsync instead of writing `Accepted` then `Dispatching`
+    /// back to back. Another send can still be waiting for that one.
     pub fn submit_dispatching_witnessed(
         &self,
         command_id: &str,
         session_path: &str,
+        destination: &str,
         fingerprint: &str,
         witness: Option<&str>,
     ) -> Result<Submission, SubmitError> {
@@ -465,6 +473,7 @@ impl CommandLedger {
             fingerprint,
             witness,
             ReceiptState::Dispatching,
+            destination,
         )
     }
 
@@ -475,6 +484,7 @@ impl CommandLedger {
         fingerprint: &str,
         witness: Option<&str>,
         initial_state: ReceiptState,
+        destination: &str,
     ) -> Result<Submission, SubmitError> {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(existing) = inner.receipts.get(command_id) {
@@ -492,16 +502,37 @@ impl CommandLedger {
             }
             return Ok(Submission::Existing(existing.receipt));
         }
+        // Even if the first send hasn't discovered the full pool yet, a
+        // second phone can already be in line. Keep that fact on disk. A
+        // restart used to leave every send behind the first unconfirmed,
+        // even though none could have reached an agent.
+        let waiting = matches!(initial_state, ReceiptState::Dispatching)
+            && inner.receipts.values().any(|r| {
+                (r.receipt.session_path == session_path || r.file() == destination)
+                    && (r.receipt.waiting_for_agent()
+                        || matches!(r.receipt.state, ReceiptState::Dispatching))
+            });
         let now = now_ms();
         let receipt = CommandReceipt {
             command_id: command_id.into(),
             session_path: session_path.into(),
-            state: initial_state,
+            state: if waiting {
+                ReceiptState::Accepted
+            } else {
+                initial_state
+            },
             created_at: now,
             updated_at: now,
-            code: None,
+            code: waiting.then(|| crate::omp::child::AGENTS_BUSY.to_owned()),
             error: None,
         };
+        let mut item = StoredReceipt {
+            receipt: receipt.clone(),
+            fingerprint: fingerprint.into(),
+            witness: witness.map(str::to_owned),
+            written_in: None,
+        };
+        item.put_in(destination);
         if inner.receipts.len() >= MAX_RECEIPTS {
             let victim = inner
                 .receipts
@@ -521,15 +552,7 @@ impl CommandLedger {
             self.persist_archived(&old)
                 .map_err(SubmitError::Persistence)?;
             inner.receipts.remove(&id);
-            inner.receipts.insert(
-                command_id.into(),
-                StoredReceipt {
-                    receipt: receipt.clone(),
-                    fingerprint: fingerprint.into(),
-                    witness: witness.map(str::to_owned),
-                    written_in: None,
-                },
-            );
+            inner.receipts.insert(command_id.into(), item);
             if let Err(e) = self.persist_locked_inner(&inner) {
                 inner.receipts.remove(command_id);
                 inner.receipts.insert(id, old);
@@ -538,15 +561,7 @@ impl CommandLedger {
             note_receipt(&receipt);
             return Ok(Submission::New(receipt));
         }
-        inner.receipts.insert(
-            command_id.into(),
-            StoredReceipt {
-                receipt: receipt.clone(),
-                fingerprint: fingerprint.into(),
-                witness: witness.map(str::to_owned),
-                written_in: None,
-            },
-        );
+        inner.receipts.insert(command_id.into(), item);
         if let Err(e) = self.persist_locked_inner(&inner) {
             inner.receipts.remove(command_id);
             return Err(SubmitError::Persistence(e));
@@ -605,7 +620,14 @@ impl CommandLedger {
     /// Record the session file a prompt is about to be written to. Should its
     /// answer get lost, that file is the only proof that it arrived.
     pub fn written_in(&self, command_id: &str, file: &str) -> Result<(), String> {
-        self.put_in(file, |stored| stored.receipt.command_id == command_id)
+        // Both child and terminal call this before handing over the prompt.
+        // Only this send leaves the line. A change of file alone is not a
+        // handoff, and a failed write must keep the agent from getting it.
+        self.put_in(file, |stored| stored.receipt.command_id == command_id)?;
+        if self.get(command_id)?.is_some_and(|r| r.waiting_for_agent()) {
+            self.update(command_id, ReceiptState::Dispatching, None, None)?;
+        }
+        Ok(())
     }
 
     /// A chat goes on in another file, which holds everything the old one did.
@@ -701,9 +723,7 @@ impl CommandLedger {
             .filter(|r| match r.receipt.state {
                 ReceiptState::Failed => false,
                 ReceiptState::Completed => r.receipt.code.as_deref() != Some(QUEUE_WITHDRAWN),
-                ReceiptState::Accepted => {
-                    r.receipt.code.as_deref() != Some(crate::omp::child::AGENTS_BUSY)
-                }
+                ReceiptState::Accepted => !r.receipt.waiting_for_agent(),
                 _ => true,
             })
             .map(|r| ProofRow {
@@ -1178,6 +1198,86 @@ mod tests {
             Ok(Submission::Existing(_))
         ));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_send_behind_a_busy_chat_is_unsent_until_its_own_handoff() {
+        let dir = std::env::temp_dir().join(format!(
+            "omp-pulse-behind-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let ledger = CommandLedger::open(&dir).unwrap();
+        let submit = |id, path| {
+            ledger
+                .submit_dispatching_witnessed(id, path, path, id, None)
+                .unwrap()
+        };
+        submit("first", "/chat");
+        // The other phone can arrive even before the first finds the pool full.
+        submit("early", "/chat");
+        ledger
+            .update(
+                "first",
+                ReceiptState::Accepted,
+                Some(crate::omp::child::AGENTS_BUSY),
+                None,
+            )
+            .unwrap();
+        submit("later", "/chat");
+        submit("last", "/chat");
+        submit("independent", "/elsewhere");
+        let state = |id| ledger.get(id).unwrap().unwrap().state.as_str();
+        assert_eq!(state("independent"), "dispatching");
+        assert_eq!(
+            ["first", "early", "later", "last"].map(state),
+            ["accepted"; 4]
+        );
+        assert_eq!(ledger.proof_rows().len(), 1);
+        ledger.written_in("first", "/chat").unwrap();
+        ledger
+            .update("first", ReceiptState::Completed, None, None)
+            .unwrap();
+        ledger.written_in("early", "/chat").unwrap();
+        // Moving the file is not a handoff. Only the command actually on
+        // its way to that file can become uncertain if the daemon dies now.
+        ledger.follow("/chat", "/copy").unwrap();
+        // One phone still shows the original, another already has the
+        // copy. The keys of their receipts must not move with the queue.
+        submit("direct", "/copy");
+        ledger
+            .submit_dispatching_witnessed("old", "/ancestor", "/copy", "old", None)
+            .unwrap();
+        assert_eq!(state("direct"), "accepted");
+        assert_eq!(state("old"), "accepted");
+        assert_eq!(
+            ledger.get("old").unwrap().unwrap().session_path,
+            "/ancestor"
+        );
+        ledger.written_in("later", "/copy").unwrap();
+        assert_eq!(
+            ["early", "later", "last"].map(state),
+            ["dispatching", "dispatching", "accepted"]
+        );
+        drop(ledger);
+        let reopened = CommandLedger::open(&dir).unwrap();
+        assert_eq!(
+            ["first", "early", "later", "last", "direct", "old"].map(|id| reopened
+                .get(id)
+                .unwrap()
+                .unwrap()
+                .state
+                .as_str()),
+            [
+                "completed",
+                "uncertain",
+                "uncertain",
+                "failed",
+                "failed",
+                "failed"
+            ]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

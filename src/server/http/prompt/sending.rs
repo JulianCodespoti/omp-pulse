@@ -55,6 +55,22 @@ impl Sending {
         }
     }
 
+    /// Waiting for a free slot, including when an update passed the line
+    /// on to us. Only `written_in` can say it is this command's turn.
+    pub(super) fn record_wait(
+        &self,
+        ledger: &CommandLedger,
+        cap: usize,
+    ) -> Result<CommandReceipt, String> {
+        let waiting = crate::omp::child::agents_busy_waiting_sentence(cap);
+        ledger.update(
+            &self.command_id,
+            ReceiptState::Accepted,
+            Some(crate::omp::child::AGENTS_BUSY),
+            Some(&waiting),
+        )
+    }
+
     pub fn begin(self) -> Arc<Self> {
         let sending = Arc::new(self);
         let mut sends = SENDS.lock().unwrap_or_else(|p| p.into_inner());
