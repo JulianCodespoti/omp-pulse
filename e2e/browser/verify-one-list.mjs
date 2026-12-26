@@ -164,6 +164,51 @@ try {
   await atRest(page);
   await showSessionsList(page);
   await atRest(page);
+  // Android's state() synchronously checks the runtime on disk. Keep the
+  // list over a chat so both connection indicators are mounted on return.
+  const cover = await browser.newPage();
+  for (const changed of [false, true]) {
+    await cover.bringToFront();
+    await until("the list to leave the screen", () => page.evaluate(() => document.hidden));
+    if (changed) {
+      chatOn(desk, "Colour proof", 15);
+      await until("desk to list the proof", async () => JSON.parse(await ask(desk, "/api/sessions?limit=50")).sessions.length === 3);
+      await app();
+    }
+    await page.evaluate(list => {
+      const state = window.OmpLocal.state;
+      window.runtimeReads = [];
+      window.OmpLocal.state = () => {
+        if (!document.hidden) window.runtimeReads.push(performance.now());
+        return state();
+      };
+      window.restoreState = () => { window.OmpLocal.state = state; };
+      window.firstListPaint = undefined;
+      document.addEventListener("visibilitychange", () => {
+        const observer = new IntersectionObserver(([frame]) => {
+          observer.disconnect();
+          window.firstListPaint = frame.time;
+        });
+        observer.observe(document.querySelector(list));
+      }, { once: true });
+    }, LIST);
+    await page.bringToFront();
+    await page.waitForFunction(() => window.firstListPaint !== undefined);
+    await atRest(page);
+    const { reads, before } = await page.evaluate(() => {
+      window.restoreState();
+      return { reads: window.runtimeReads.length, before: window.runtimeReads.filter(t => t <= window.firstListPaint).length };
+    });
+    now = await rows();
+    check("the right computer is named after returning", now.length === (changed ? 5 : 4) &&
+      now.every(row => row.label === (row.computer ? null : "studio")), order(now));
+    // A changed list can ask which computer was paired first, but the
+    // document cannot have switched between phone and computer mode.
+    check(`back to ${changed ? "changed" : "unchanged"} Chats without repeated runtime checks`,
+      reads <= (changed ? 1 : 0), `${reads} calls, ${before} before paint`);
+  }
+  await cover.close();
+
   await page.tap(`${LIST} [data-testid='switcher-computer']`);
   const choice = await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="run-on-switcher-option"]')]
     .find((button) => button.textContent.includes("desk")));

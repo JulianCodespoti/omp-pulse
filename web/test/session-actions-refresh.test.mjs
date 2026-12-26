@@ -87,6 +87,17 @@ test("phone mode does not offer a move to a computer", async (t) => {
   assert.equal(Boolean(f.el("action-open-on-computer")), false);
 });
 
+test("a refused mode read cannot leave a phone chat offering a move to a computer", async (t) => {
+  const f = await fixture(t, row("Loading"));
+  let ready = false;
+  f.w.OmpLocal = { state: () => ready ? '{"mode":"phone"}' : '{}' };
+  await f.update(row("Checking"));
+  assert.ok(f.el("action-open-on-computer"));
+  ready = true;
+  await f.update(row("Ready"));
+  assert.equal(Boolean(f.el("action-open-on-computer")), false);
+});
+
 test("starting a rename after a title update uses the fresh title", async (t) => {
   const f = await fixture(t, row("Idle"));
   await f.update({ ...row("Idle"), title: "Renamed elsewhere" });
