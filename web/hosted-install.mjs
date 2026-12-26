@@ -327,7 +327,21 @@ try {
   else daemon?.kill();
   server?.closeAllConnections();
   server?.close();
-  if (model?.kill()) await once(model, 'exit', {signal: AbortSignal.timeout(10000)});
+  // Some CPU servers stay alive on SIGTERM after the completed reply. Stop
+  // only our disposable model child, then wait for it before leaving this VM.
+  if (model?.pid && model.exitCode === null && model.signalCode === null) {
+    const stopped = once(model, 'exit', {signal: AbortSignal.timeout(60000)});
+    const grace = setTimeout(() => {
+      console.log('Stopping the test model after the grace period');
+      model.kill('SIGKILL');
+    }, 10000);
+    try {
+      model.kill();
+      await stopped;
+    } finally {
+      clearTimeout(grace);
+    }
+  }
 }
 // node-pty 1.1 leaves ConPTY's output worker alive when the child has
 // already exited normally, including after Ctrl+C. End only this test
