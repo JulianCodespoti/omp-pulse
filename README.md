@@ -147,7 +147,7 @@ If you don't get `ready`, run `omp` and use `/login` or `/model` to check your s
    export PATH="$HOME/.local/bin:$PATH"
    ```
 
-   Homebrew (Mac or Linux):
+   Homebrew (Mac or Linux) can be a release behind. For the latest version use `curl` above instead. To use the tap:
 
    ```sh
    brew install juliancodespoti/tap/omp-pulse

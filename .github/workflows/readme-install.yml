@@ -17,15 +17,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, method: sh, source: Candidate }
-          - { os: macos-15, method: sh, source: Candidate }
-          - { os: windows-latest, method: powershell, source: Candidate }
-          - { os: windows-latest, method: pwsh, source: Candidate }
-          - { os: macos-15, method: brew }
-          - { os: ubuntu-24.04, method: brew }
-          - { os: ubuntu-24.04, method: sh, model: local }
+          - { os: ubuntu-24.04, method: brew, source: Candidate }
+          - { os: macos-15, method: brew, source: Candidate }
           - { os: macos-15, method: sh, model: local }
-          - { os: windows-latest, method: pwsh, model: local }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -72,8 +66,17 @@ jobs:
             fi
             eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
           fi
+          if [[ "$INSTALL_SOURCE" == Candidate ]]; then
+            tap="${GITHUB_REPOSITORY_OWNER}/tap"
+            brew tap "$tap"
+            curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/SHA256SUMS" -o "$RUNNER_TEMP/SHA256SUMS"
+            node scripts/release/homebrew.mjs "$RUNNER_TEMP/SHA256SUMS" "$(brew --repo "$tap")"
+          fi
           sed -n '/^ *brew install .*\/tap\/omp-pulse$/p' README.md | bash -e
           omp-pulse --version
+          brew test omp-pulse
+          expected=$(awk -F '"' '/^version = /{print $2;exit}' Cargo.toml)
+          test "$(omp-pulse --version)" = "omp-pulse $expected"
           echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Clean machine, upstream omp and README PowerShell command

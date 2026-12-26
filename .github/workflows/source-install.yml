@@ -1,0 +1,32 @@
+name: Website source install
+on:
+  push:
+    branches: [test/readme-first-reply]
+    paths: [.github/workflows/source-install.yml]
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: e9c6c782c7e41587052964a9312779e66d43faa0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Follow the website's source install on main
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --prefix web --no-audit --no-fund --ignore-scripts
+          node website/build.mjs
+          line=$(sed -n 's/.*data-cmd="\(cargo install --git [^"]*\)">From source.*/\1/p' website/dist/index.html)
+          test "$line" = "cargo install --git https://github.com/$GITHUB_REPOSITORY --locked"
+          cd "$RUNNER_TEMP"
+          echo "$line"
+          $line
+          omp-pulse --version
