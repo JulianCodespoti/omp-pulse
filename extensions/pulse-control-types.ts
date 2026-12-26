@@ -145,7 +145,7 @@ export type OwnerSession = QueueOwner & ModelSpeedOwner & RunOwner & {
   skillsSettings?: { enableSkillCommands?: boolean };
   skills?: ReadonlyArray<{ name: string }>;
   buildUserSkillPrompt?: (skill: unknown, invocation: SkillInvocation) => Promise<SkillPrompt>;
-  renderUserSkillPrompt?: (skill: unknown, invocation: SkillInvocation, body: string) => SkillPrompt;
+  renderUserSkillPrompt?: (skill: unknown, invocation: SkillInvocation, body: string) => SkillPrompt | Promise<SkillPrompt>;
   executeBash?: (
     command: string,
     onChunk?: (chunk: string) => void,
