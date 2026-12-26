@@ -64,9 +64,6 @@ works only on this computer. Keep it private. Use a fresh code for your phone.
 On Linux, a background service can stop when you log out. If yours will, setup
 says so and gives the command that keeps Pulse running.
 
-Reopen any omp sessions that were already open, so they load the Pulse
-extension.
-
 Why https matters: browsers only allow notifications and adding Pulse to your
 Home Screen on a secure (https) address. Without one, Pulse still works on your
 home Wi-Fi, but you lose both. See
@@ -132,11 +129,14 @@ Start a new conversation in a project folder, or open a session that is already
 running on your computer, including one you began in your terminal. You can read
 any session straight away.
 
-Sending to a session that is open in a terminal needs the terminal to share it,
-so Pulse never overwrites your terminal's work. Pulse joins by itself in tmux,
-kitty and herdr (Mac and Linux only), and in Tern once the session is shared.
-Anywhere else, type `/collab` in the session once. The details are in
-[Live sharing with the desktop terminal](configuration.md#live-sharing-with-the-desktop-terminal).
+To reply to a chat that's open in a terminal, Pulse sends your message to
+that running copy of omp. The extension installed by `omp-pulse setup`
+connects automatically in any terminal.
+
+Without the extension the chat is read-only in Pulse. If omp was already
+open during setup, wait for it to finish its work, then reopen the session
+to load the extension. If you still can't reply, run `omp-pulse doctor`
+and check [the desktop extension](configuration.md#the-desktop-extension).
 
 ### What it checked
 

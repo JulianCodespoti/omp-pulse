@@ -538,7 +538,7 @@ function buildLandingPage() {
   ];
 
   const safetyCards = [
-    ["Never overwrites your terminal's work.", "If a session is open in your terminal, Pulse won't write to it behind your back. It joins once the terminal shares the session, and otherwise tells you how to share it."],
+    ["Never overwrites your terminal's work.", "When you reply to an open terminal session, Pulse sends your message to that copy of omp. Only that process writes to the session file."],
     ["Your code stays on your computer.", "There's no Pulse server in the middle. Your phone talks to your own computer, and the agent talks straight to your model provider."],
     ["Every device has its own key.", "Pair with a one-time code that expires in five minutes. Give a device watch-only access, and remove a lost phone from Settings at any time."],
     ["Light when you're not looking.", "Pulse does almost nothing while no one is watching, and copes with patchy mobile signal without losing your drafts."],
@@ -551,7 +551,7 @@ function buildLandingPage() {
     ["Does my code go through your servers?", "No. There are no Pulse servers. Your phone connects to your own computer (or runs everything itself), and the agent talks straight to your model provider."],
     ["What does it cost?", "Pulse is free and open source. You pay only for the AI model account you already use."],
     ["Do I need Tailscale?", "To use Pulse away from home, we recommend it: it's free for personal use and gives your computer a private, secure address. A Cloudflare Tunnel works too. On home Wi-Fi without either, Pulse still works, but notifications and adding it to your Home Screen need a secure (https) address. [Networking guide](docs/networking.html)"],
-    ["Can I pick up a session that's already running in my terminal?", "Yes. You can read any session on your computer straight away. To send to one that's open in a terminal, Pulse joins it safely: by itself in tmux, kitty and herdr on Mac and Linux, and in Tern once the session is shared. Anywhere else, type `/collab` in the session once."],
+    ["Can I pick up a session that's already running in my terminal?", "Yes. `omp-pulse setup` installs an extension that connects omp to Pulse in any terminal. Until omp loads it, the session is read-only in Pulse. If omp was already open, wait for it to finish its work, then reopen the session. [Check the extension](docs/configuration.html#the-desktop-extension)"],
     ["Why isn't the Android app on Google Play?", "Phone mode downloads and runs code (a Linux workspace and the agent), which Play's rules don't allow. Install it from GitHub instead; updates install in place."],
   ];
 

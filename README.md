@@ -204,6 +204,8 @@ Repeat the check after making changes.
 
    If nothing comes back, run `omp-pulse doctor` in another terminal. Check that it found omp and repeat the `ready` test there. Keep the computer awake and Pulse running while you use it.
 
+   To reply to a chat that was already open in a terminal during setup, wait for omp to finish its work, then reopen that session to load the [Pulse extension](docs/user/configuration.md#the-desktop-extension).
+
 4. **Pair a phone (optional).** Install [Tailscale](https://tailscale.com/download) on both devices and sign in to the same network. If setup already gave you an unused `https://` link, scan that code. Otherwise, open a second terminal with Pulse on PATH.
 
    Check `tailscale serve status`. On a Mac without `tailscale` on PATH, use `/Applications/Tailscale.app/Contents/MacOS/Tailscale` in its place. If nothing uses `/`, run both commands below and follow any prompt to enable HTTPS. If Pulse already uses it, run only the second. Don't replace another service.
