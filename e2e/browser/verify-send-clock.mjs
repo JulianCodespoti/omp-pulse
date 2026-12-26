@@ -67,6 +67,14 @@ async function compare(page, i) {
   assert.deepEqual(await actual(), expected);
 }
 try {
+  for (const sessionPath of chats) {
+    const response = await fetch(`${base}/api/rpc`, {
+      method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ sessionPath, command: "get_state", params: {} }),
+    });
+    const { model } = (await response.json()).data;
+    assert.equal(`${model.provider}/${model.id}`, "pulsefixture/scripted");
+  }
   const observer = await phone(), sender = await phone();
   await sender.evaluate(() => {
     const fetch = window.fetch;
@@ -80,7 +88,9 @@ try {
   });
   await send(sender, 1);
   await sender.waitForFunction(() => !!window.release);
-  await sender.evaluate(() => { Date.now = () => window.savedNow() + 60_000; });
+  // Stay below the 60 s lease on the first request: only the order of
+  // the next taps is at issue, not recovery of an abandoned upload.
+  await sender.evaluate(() => { Date.now = () => window.savedNow() + 20_000; });
   await send(sender, 2);
   await sender.evaluate(() => { Date.now = window.savedNow; });
   await send(sender, 3);
@@ -97,6 +107,8 @@ try {
   await until("both replies saved", () => chats.every(file => saved(file).at(-1).message.role === "assistant"));
   await compare(sender, 1);
   await compare(observer, 0);
+  await switchTo(observer, 1);
+  await compare(observer, 1);
   await sender.bringToFront();
   await switchTo(sender, 0);
   await compare(sender, 0);
