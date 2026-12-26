@@ -32,6 +32,7 @@ import {
   sameQueuedIntent,
   subscribeQueue,
   wakeNativeSender,
+  type BeforeSave,
   type QueuedPrompt,
 } from "./offline-queue";
 import { selectSessionCapability, type OmpStoreApi } from "./omp-store";
@@ -453,6 +454,7 @@ export class DurableSends {
     target?: string | null,
     onSaved?: () => Promise<boolean> | void,
     delivery?: PromptDelivery,
+    beforeSave?: BeforeSave,
   ): Promise<CommandReceipt | null> {
     const started = performance.now();
     const sessionPath = target ?? this.chat.path;
@@ -481,7 +483,7 @@ export class DurableSends {
       images,
       namespace,
       ...(delivery ? { delivery } : {}),
-    });
+    }, beforeSave);
     // A steer, concurrent send or queued retry has no unambiguous first reply.
     if (echoCurrent()) {
       this.timing.reset();

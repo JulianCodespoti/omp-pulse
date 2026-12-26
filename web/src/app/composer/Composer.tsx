@@ -77,7 +77,8 @@ import {
   getAttachmentDraftSnapshot,
 } from "../../runtime/attachment-draft";
 import type { PendingSend } from "../../runtime/browser-pending-presentation";
-import { assertNoPendingEdit } from "../../runtime/offline-queue";
+import { assertNoPendingEdit, type BeforeSave } from "../../runtime/offline-queue";
+import { acknowledgeNativeSave, NativeOutboxError } from "../../runtime/native-outbox";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
 import type { ExtensionEditorDraft } from "../../runtime/extension-feedback";
 
@@ -96,6 +97,7 @@ import {
 } from "./SlashPalette";
 import { useDictation } from "./use-dictation";
 import {
+  currentDraftGeneration,
   getDraftNamespace,
   readDraft,
   removeDraft,
@@ -182,6 +184,7 @@ export interface ComposerProps {
     delivery?: PromptDelivery,
     /** The draft carries a live agent reference: never route it as a command or shell line. */
     agentReference?: boolean,
+    beforeSave?: BeforeSave,
   ) => Promise<void> | void;
   onStop: () => void;
   /** Offered by the live owner only, never for an unsent local draft. */
@@ -225,6 +228,8 @@ const dictationTargets = new Map<string, InsertVoice>();
 
 /** `upload`: a PDF on its way to the computer; without it, a photo being decoded. */
 type PendingFile = { id: number; name: string; upload?: AbortController };
+
+let heightOwner: ResizeObserver | null = null;
 
 function setComposerHeight(height: number): void {
   document.documentElement.style.setProperty("--composer-height", `${Math.ceil(height)}px`);
@@ -270,7 +275,8 @@ export function Composer({
   // only for an agent, whose draft must not share the main chat's slot.
   const sessionPath = agent?.draftKey ?? sessionPathProp ?? (directorMode ? "__director__" : null);
   const apiPath = sessionPathProp;
-  const { text, setText, clearDraft, draftPath, flush: flushDraft, restoreText, remapReferences, storageError } = useDraft(sessionPath);
+  const { text, setText, clearDraft, draftPath, flush: flushDraft, restoreText, remapReferences, storageError,
+    saving, markSaving, checkSave, releaseSave } = useDraft(sessionPath);
   const promptKeywords = usePromptKeywords(apiPath);
   const persistenceNamespaceRef = useRef(getDraftNamespace());
   const draftRevision = useRef(0);
@@ -327,10 +333,12 @@ export function Composer({
   const {
     images,
     loading: attachmentsLoading,
-    sending: sendPending,
+    sending,
     cleanupPending,
     error: storedInlineError,
   } = attachmentState;
+  const checking = !!saving && !sending && !cleanupPending;
+  const sendPending = sending || checking;
   // One placeholder tile per file at once: decoding a batch of photos took
   // seconds with nothing on screen but a spinner on Send.
   const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
@@ -647,6 +655,36 @@ export function Composer({
       return new DaemonApi("", window.location.origin);
     }
   }, [credentialNamespace]);
+
+  // If the editor died before commit(), finish only the interrupted
+  // handoff. Never dispatch on a read or clear a replacement photo.
+  const [failedCheck, setFailedCheck] = useState<string>();
+  useEffect(() => {
+    if (!checking || !saving || failedCheck === saving.commandId || draftPath !== sessionPath
+      || attachmentsLoading || intakePending || credentialNamespace !== persistenceNamespaceRef.current) return;
+    const owner = getAttachmentOwner();
+    const clear = owner.captureTextCleanup(text,
+      () => removeDraft(sessionPath, credentialNamespace, text), () => readDraft(sessionPath, credentialNamespace));
+    let left = false;
+    const check = async () => {
+      if (!attachmentState.restored) {
+        await owner.sync();
+        if (!owner.getSnapshot().restored) throw new Error("Could not load the draft photos.");
+        return; // The restored snapshot starts the check with the right tray.
+      }
+      const result = await checkSave(saving, images, () => dictationApi.getReceipt(saving));
+      if (left || !result || credentialNamespace !== getDraftNamespace() || owner.getSnapshot().images !== images) return;
+      if (result === "missing" || result === "changed") return releaseSave(saving);
+      if (result === "all" && images.length) {
+        const lease = owner.beginSend(clear);
+        if (!lease || !await lease.commit()) return;
+      } else if (!clear()) throw new Error("Could not clear the draft.");
+      acknowledgeNativeSave(saving, credentialNamespace);
+    };
+    void check().catch(() => { if (!left) setFailedCheck(saving.commandId); });
+    return () => { left = true; };
+  }, [checking, saving, failedCheck, draftPath, sessionPath, attachmentsLoading, intakePending, credentialNamespace,
+    getAttachmentOwner, text, attachmentState.restored, checkSave, images, dictationApi, releaseSave]);
 
   const [voiceReview, setVoiceReview] = useState<string | null>(null);
   useLayoutEffect(() => {
@@ -1104,7 +1142,7 @@ export function Composer({
   // While a turn runs a plain send carries the remembered Steer/Queue mode;
   // `interrupt` comes only from the long-press sheet and is never remembered.
   const handleSend = useCallback(async (interrupt = false) => {
-    if (!sendAllowed || composingNow.current || dictating || uploading) return;
+    if (!sendAllowed || checking || composingNow.current || dictating || uploading) return;
     const focusedEditor = getEditor();
     const restoreFocus = focusedEditor !== null && document.activeElement === focusedEditor;
     const attachmentDraft = getAttachmentOwner();
@@ -1129,6 +1167,7 @@ export function Composer({
       return;
     }
     const sendPath = attachmentDraft.path;
+    const draftGeneration = currentDraftGeneration();
     const namespace = attachmentDraft.namespace;
     // Lock and snapshot the exact tap before any async storage check. Otherwise
     // a second tap could submit the next draft, even as a shell command.
@@ -1152,6 +1191,13 @@ export function Composer({
     discardDictationRetry();
     // The message is on its way: the next draft starts compact.
     setExpanded(false);
+    let submitted: typeof saving;
+    const beforeSave: BeforeSave = (sessionPath, commandId) => {
+      if (currentDraftGeneration() !== draftGeneration) throw new Error("The draft was cleared before it could be sent.");
+      const intent = { sessionPath, commandId };
+      markSaving(payloadText, intent);
+      submitted = intent;
+    };
     let saved = false;
     const commit = () => {
       if (!saved) {
@@ -1167,9 +1213,12 @@ export function Composer({
     };
     try {
       const delivery = interrupt ? "interrupt" : deliveryForSend(busy, sendMode, canQueue);
-      await onSend(withDeviceContext(payloadText, device.snapshot), lease.images.map(({ data, mimeType }) => ({ data, mimeType })), sendPath, commit, delivery, !!current?.references.length);
+      await onSend(withDeviceContext(payloadText, device.snapshot), lease.images.map(({ data, mimeType }) => ({ data, mimeType })), sendPath, commit, delivery, !!current?.references.length, beforeSave);
       await commit();
     } catch (error) {
+      if (!saved && submitted && !(error instanceof NativeOutboxError && error.code === "unconfirmed")) {
+        try { releaseSave(submitted); } catch { /* Keep the marker and check it. */ }
+      }
       lease.fail(humanizeDaemonError(error));
     } finally {
       if (restoreFocus && focusedEditor?.isConnected &&
@@ -1177,7 +1226,7 @@ export function Composer({
         focusedEditor.focus({ preventScroll: true });
       }
     }
-  }, [busy, canQueue, currentProjection, device.snapshot, device.clear, dictating, discardDictationRetry, getAttachmentOwner, getEditor, onSend, sendAllowed, sendMode, setInlineError, uploading]);
+  }, [busy, canQueue, checking, markSaving, releaseSave, currentProjection, device.snapshot, device.clear, dictating, discardDictationRetry, getAttachmentOwner, getEditor, onSend, sendAllowed, sendMode, setInlineError, uploading]);
 
   const handlePromptSubmit = useCallback(
     async (e: React.FormEvent) => {
@@ -1563,10 +1612,18 @@ export function Composer({
     const el = composerRef.current;
     if (!el || agent) return;
     const ro = new ResizeObserver(([entry]) => setComposerHeight(entry?.borderBoxSize[0]?.blockSize ?? el.offsetHeight));
+    heightOwner = ro;
     ro.observe(el, { box: "border-box" });
     return () => {
       ro.disconnect();
-      document.documentElement.style.removeProperty("--composer-height");
+      // Switching chats can replace the editor in this same commit. Clearing
+      // its height in between made Chromium lay out the incoming transcript
+      // at 7rem, then again at the very same height we just threw away.
+      queueMicrotask(() => {
+        if (heightOwner !== ro) return;
+        heightOwner = null;
+        document.documentElement.style.removeProperty("--composer-height");
+      });
     };
   }, [agent]);
 
@@ -1601,6 +1658,11 @@ export function Composer({
             }}>Dismiss</Button>
           </div>
         </details> : null}
+        {checking && saving?.commandId === failedCheck ? (
+          <Notice tone="warning" testId="draft-save-check" className="mb-2" action={{ label: "Retry", onClick: () => setFailedCheck(undefined) }}>
+            Could not check whether your message was saved. Retry checks without sending it again.
+          </Notice>
+        ) : null}
         {storageError ? (
           <Notice tone="warning" testId="draft-storage-warning" className="mb-2"
             action={{
@@ -1838,6 +1900,7 @@ export function Composer({
                 aria-activedescendant={showMention ? `${mentionListId}-${Math.min(mentionSelected, mentionEntries!.length - 1)}` : showModelMention ? `model-mention-list-${Math.min(modelMentionSelected, (modelMentionEntries?.length ?? 1) - 1)}` : undefined}
                 data-composer-input=""
                 data-testid="composer-input"
+                readOnly={checking}
                 onChange={event => {
                   // Android keyboards often commit a space through InputConnection
                   // with no useful keydown (229). Ignore paste, speech replacement

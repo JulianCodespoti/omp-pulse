@@ -30,6 +30,7 @@ import {TranscriptActionsContext} from ${JSON.stringify(resolve(root,'web/src/ap
 import {withLocalSendOwner} from ${JSON.stringify(resolve(root,'web/src/domain/local-send-provenance.ts'))};
 import {createUserMessage} from ${JSON.stringify(resolve(root,'web/src/domain/messages.ts'))};
 import {bindUserRowStatus} from ${JSON.stringify(resolve(root,'web/src/runtime/user-row-status.ts'))};
+DaemonApi.prototype.getReceipt=async intent=>window.fixture.lookup(intent);
 DaemonApi.prototype.getPromptConfig=async()=>({magicKeywords:[]});
 DaemonApi.prototype.transcribe=()=>new Promise(resolve=>window.fixture.finishTranscription=resolve);
 DaemonApi.prototype.warmTranscriber=async()=>{};
@@ -46,7 +47,7 @@ const statuses=bindUserRowStatus(projection.messages,entries,view.path,!usesNati
 return h('div',null,h(TranscriptActionsContext.Provider,{value:{switchModel(){},editPrompt(){},stopTurn:async()=>{},dropOptimisticEcho:id=>store.getState().apply({type:'withdrawn',id:'local:'+id})}},h('section',{'data-testid':'projected-transcript'},projection.messages.map(message=>h(MessageParts,{key:message.id,message,sessionPath:view.path,rowStatus:statuses.get(message.id),localPendingEntry:projection.localEntries.get(message)})))),h(Composer,{key:view.namespace+view.path,sessionPath:view.path,controller,pendingSends:projection.pending,busy:true,
 commands:[{name:'compact',description:'Compact conversation',source:'builtin',shape:'immediate'},{name:'model',description:'Choose model',source:'builtin',shape:'pick',picker:'model'}],
 onRunCommand:command=>commands.push(command.name),onOpenPicker:picker=>pickers.push(picker),
-onSend:async(...args)=>{sends.push(args);if(window.fixture.nativeSave){const [text,images,sessionPath,onSaved]=args;const entry=await queue.enqueue({text,images,sessionPath,namespace:getDraftNamespace()});if(await onSaved())acknowledgeNativeSave(entry,getDraftNamespace());}},onStop:()=>{}}),h(Notices));}
+onSend:async(...args)=>{sends.push(args);if(window.fixture.nativeSave){const [text,images,sessionPath,onSaved,delivery,,beforeSave]=args;const entry=await queue.enqueue({text,images,sessionPath,delivery,namespace:getDraftNamespace()},beforeSave);if(window.fixture.missAck)await new Promise(()=>{});if(await onSaved())acknowledgeNativeSave(entry,getDraftNamespace());}},onStop:()=>{}}),h(Notices));}
 window.fixture={act,queue,controller,store,requests,sends,commands,pickers,getDraftNamespace,readDraft,seedDraft,flushAllDraftWrites,parseWithdrawnQueue,pendingIntentActions,projectPendingIntents,acknowledgeNativeSave,
 ...tellChat(store),ownedEcho:(entry,scope)=>tellChat(store).send(withLocalSendOwner(createUserMessage(entry.text,entry.commandId,entry.createdAt),entry,scope,controller,()=>true)),
 durable:(path='/a',options={})=>sendPromptDurably(path,'recovered',[],{token:localStorage.getItem('omp-remote-token'),...options}),
@@ -63,7 +64,7 @@ const content = (texts=[],images=[],flags={}) => ({
   imagesDropped:false,truncated:false,...flags,
 });
 const attachment = (id='existing') => ({...PHOTO,data:PHOTO.data+id,previewUrl:'data:image/png;base64,'+PHOTO.data,name:id+'.png',width:1,height:1});
-async function fixture(t,{text='',images=[],native=false,storage=[],drafts=[],records=[],nativeEntries=[]}={}) {
+async function fixture(t,{text='',images=[],native=false,storage=[],drafts=[],records=[],nativeEntries=[],missAck=false,lookup}={}) {
   const dom=createDomFixture(code,{standstill:true}),w=dom.window,f=w.fixture;
   Object.assign(w,{Headers,TextEncoder,TextDecoder});
   w.Element.prototype.getAnimations=()=>[];w.HTMLElement.prototype.scrollIntoView=()=>{};
@@ -77,7 +78,7 @@ async function fixture(t,{text='',images=[],native=false,storage=[],drafts=[],re
   f.controller.sends.namespace=namespace;f.queue.setOfflineQueueNamespace(namespace);
   if(text)f.seedDraft('/a',text,namespace);
   await f.queue.getQueued('absent',namespace);
-  if(records.length)await f.queue.flush(()=>{throw Error('Reserved records must not dispatch')},{namespace,isTransient:()=>false});
+  if(records.length&&!missAck)await f.queue.flush(()=>{throw Error('Reserved records must not dispatch')},{namespace,isTransient:()=>false});
   if(images.length)await f.queue.saveDraftAttachments('/a',images,namespace);
   const nativeRows=new Map(nativeEntries),bridgeCalls=[];let failFinish=false,holdFinish=false,finish;
   if(native){w.OmpOutbox={onmessage:null,postMessage(raw){const call=JSON.parse(raw);bridgeCalls.push(call);let value;
@@ -109,6 +110,7 @@ async function fixture(t,{text='',images=[],native=false,storage=[],drafts=[],re
   w.MediaRecorder=class{state='inactive';mimeType='audio/webm';start(){this.state='recording'}stop(){this.state='inactive';this.ondataavailable?.({data:new w.Blob(['synthetic audio'],{type:this.mimeType})});this.onstop?.(new w.Event('stop'))}};
   w.fixture.finishTranscription=null;
   w.fixture.transcribe=words=>{assert.equal(typeof w.fixture.finishTranscription,'function');w.fixture.finishTranscription(words)};
+  f.lookup=lookup; f.missAck=missAck;
   let mounted;
   const act=async run=>{await f.act(async()=>{await run?.()});await f.act(()=>dom.clock.pass(0))};
   await act(()=>{mounted=f.mount()});
@@ -674,4 +676,87 @@ test('native held intent has only its daemon chip; canonical delivery removes th
   });
   assert.equal(c.w.document.querySelectorAll('[data-testid="queued-message"]').length,0);
   assert.equal(c.w.document.querySelector('[data-testid="projected-transcript"]').textContent.split('held native').length-1,1);
+});
+
+// A fresh module graph sees only committed storage, as when the OS killed
+// the first WebView before the editor heard that enqueue succeeded.
+async function cutAfterSave(t, native, text, images=[]) {
+  const c=await fixture(t,{native,text,images,missAck:true});
+  c.f.nativeSave=true;
+  if(text)await c.type(text+'!'); // before autosave
+  await c.click('Send');
+  const rows=native?[...c.nativeRows.values()]:c.db.rows();
+  assert.equal(rows.length,1);
+  const {commandId}=rows[0];
+  const reopen=(overrides={})=>fixture(t,{
+    missAck:true,native,storage:c.exportStorage(),drafts:c.db.rows('draft-attachments-v3'),
+    records:c.db.rows(),nativeEntries:plain([...c.nativeRows]),...overrides,
+  });
+  return {c,commandId,reopen};
+}
+
+for(const native of [false,true])for(const kind of ['words','photo','both'])test(`chat save acknowledgement lost: ${kind} in ${native?'Android':'IDB'}`,async t=>{
+  const {reopen}=await cutAfterSave(t,native,kind==='photo'?'':'Check',kind==='words'?[]:[attachment('A')]);
+  const d=await reopen();
+  assert.equal(d.input().value,'');assert.deepEqual(d.photos(),[]);assert.equal(d.f.sends.length,0);
+  assert.equal(d.exportStorage().some(([key])=>key.startsWith('omp-native-save-attempt:')),false);
+  assert.deepEqual(await d.savedImages().then(plain),[]);
+  if(kind==='words'){
+    d.f.nativeSave=true;await d.type('Check!');await d.click('Send');
+    assert.equal(native?d.nativeRows.size:d.db.rows().length,2,'a deliberate second message gets a new identity');
+  }
+});
+
+test('chat save acknowledgement lost: a different tray survives, byte for byte',async t=>{
+  const {c,reopen}=await cutAfterSave(t,false,'Check',[attachment('A')]);
+  await c.f.queue.saveDraftAttachments('/a',[attachment('B')],c.namespace);
+  const d=await reopen();
+  assert.equal(d.input().value,'');assert.equal(d.photos().length,1);
+  assert.equal((await d.savedImages())[0].data,attachment('B').data);
+});
+
+for(const replacement of ['My replacement','Check!'])test('chat save acknowledgement lost: another window saved '+replacement,async t=>{
+  const {c,reopen}=await cutAfterSave(t,false,'Check');
+  c.f.seedDraft('/a',replacement,c.namespace);
+  const d=await reopen();
+  assert.equal(d.input().value,replacement);assert.equal(d.f.sends.length,0);
+});
+
+for(const reached of [false,true])test('chat save acknowledgement lost: retry only checks the missing row, reached='+reached,async t=>{
+  const {reopen,commandId}=await cutAfterSave(t,false,'Check');
+  const reads=[];
+  const d=await reopen({records:[],lookup:intent=>{
+    reads.push(plain(intent));
+    if(reads.length===1)throw Error('connection changed');
+    return reached?{receipt:{...intent,state:'completed'}}:null;
+  }});
+  const check=d.w.document.querySelector('[data-testid="draft-save-check"] button');
+  assert.ok(check,'checking failed');
+  assert.equal(d.w.document.querySelector('[data-testid="composer-send-btn"]:enabled'),null);
+  await d.act(()=>check.click());
+  assert.deepEqual(reads,[1,2].map(()=>({commandId,sessionPath:'/a'})));
+  assert.equal(d.input().value,reached?'':'Check!');
+  assert.equal(d.f.sends.length,0);
+  if(!reached){d.f.nativeSave=true;await d.click('Send');assert.equal(d.db.rows().length,1)}
+});
+
+test('chat save acknowledgement lost: a late check cannot take the next draft or a different chat',async t=>{
+  const {reopen}=await cutAfterSave(t,false,'Check');
+  const answer=Promise.withResolvers();
+  const d=await reopen({records:[],lookup:()=>answer.promise});
+  await d.act(()=>d.f.switch('/b'));await d.type('Check!');
+  d.f.seedDraft('/a','Other window',d.namespace);
+  await d.act(()=>answer.resolve({receipt:{state:'completed'}}));
+  assert.equal(d.input().value,'Check!');
+  await d.act(()=>d.f.switch('/a'));
+  assert.equal(d.input().value,'Other window');assert.equal(d.f.sends.length,0);
+});
+
+test('a refused chat save restores only the draft, not a second command',async t=>{
+  const c=await fixture(t,{text:'Check',images:[attachment('A')]});
+  c.f.nativeSave=true; c.db.control.abortNextPut=true;
+  await c.type('Check!');await c.click('Send');
+  assert.equal(c.input().value,'Check!');assert.equal(c.photos().length,1);assert.equal(c.db.rows().length,0);
+  await c.remount();await c.click('Send');
+  assert.equal(c.db.rows().length,1);assert.equal(c.db.rows()[0].text,'Check!');assert.equal(c.input().value,'');
 });

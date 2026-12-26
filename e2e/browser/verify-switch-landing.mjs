@@ -409,9 +409,36 @@ try {
   await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
   check("a reduced-motion close still honours the selection", await switchViaSwitcher("Landing Beta"));
   await showSessionsList(page);
+  await atRest(page);
+  await page.evaluate(() => {
+    // The next transcript measures the capped prompts before its first
+    // paint. Looking only at that paint misses a layout at the fallback
+    // padding between two editors of the same height.
+    const root = document.documentElement;
+    const style = document.createElement("div").style;
+    const heights = [];
+    const note = css => {
+      const height = css.getPropertyValue("--composer-height") || "fallback";
+      if (height !== heights.at(-1)) heights.push(height);
+    };
+    note(root.style);
+    const changes = new MutationObserver(records => {
+      for (const record of records) {
+        style.cssText = record.oldValue;
+        note(style);
+      }
+      note(root.style);
+    });
+    changes.observe(root, { attributes: true, attributeFilter: ["style"], attributeOldValue: true });
+    window.editorHeights = () => { changes.disconnect(); return heights; };
+  });
   await page.tap(`${panel} [data-testid="switcher-director"]`);
   await waitForChat("Landing Director");
   check("a reduced-motion close opens Director too", await atBottom());
+  await atRest(page);
+  const heights = await page.evaluate(() => window.editorHeights());
+  check("changing between empty editors keeps one height throughout layout",
+    heights.length === 1 && heights[0] !== "fallback", heights.join(", "));
   check("no page errors during switches", pageErrors.length === 0, pageErrors.slice(0, 3).join(" | "));
   await browser.close();
 } finally {

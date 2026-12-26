@@ -47,6 +47,7 @@ import {
   pendingAll,
   setOfflineQueueNamespace,
   type OutboxDiagnostics,
+  type BeforeSave,
   type QueuedPrompt,
 } from "./offline-queue";
 import { NO_QUEUED_MESSAGES, selectCanPromoteQueuedMessage, selectSessionCapability, type OmpStoreApi } from "./omp-store";
@@ -626,8 +627,9 @@ export class OmpSessionController {
     target?: string | null,
     onSaved?: () => Promise<boolean> | void,
     delivery?: PromptDelivery,
+    beforeSave?: BeforeSave,
   ): Promise<CommandReceipt | null> {
-    return this.sends.sendPrompt(text, images, target, onSaved, delivery);
+    return this.sends.sendPrompt(text, images, target, onSaved, delivery, beforeSave);
   }
   acknowledgeQueueRecovery(sessionPath: string, recoveryId?: string, namespace?: string): Promise<void> {
     return this.sends.acknowledgeQueueRecovery(sessionPath, recoveryId, namespace);

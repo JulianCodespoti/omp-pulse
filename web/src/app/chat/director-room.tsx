@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState, type RefObject } from "react";
 import { MessageSquareQuoteIcon, XIcon } from "lucide-react";
 
 import type { PromptDelivery } from "../../domain/send-mode";
+import type { BeforeSave } from "../../runtime/offline-queue";
 import type { ComposerDraftActions } from "../composer/Composer";
 import { DirectorProfileSheet } from "../director/DirectorProfileSheet";
 import { useDirectorDestination, type DirectorPort } from "../director/DirectorScope";
@@ -51,6 +52,7 @@ export function useDirectorRoom(
     target: string | null,
     onSaved: () => Promise<boolean> | void,
     delivery?: PromptDelivery,
+    beforeSave?: BeforeSave,
   ): Promise<void> => {
     let promptText = text;
     let promptImages = images;
@@ -88,6 +90,7 @@ export function useDirectorRoom(
         return onSaved();
       },
       delivery,
+      beforeSave,
     );
   };
   const quote = isDirector && director?.pendingContext ? (
