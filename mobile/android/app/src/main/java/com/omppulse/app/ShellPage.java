@@ -557,8 +557,8 @@ final class ShellPage implements LocalModeBridge.Host {
                         }
                     }
                 }
-                // Once per app version and origin, drop the page's service
-                // worker and its caches, reloading only when one existed. A
+                // Once per app version and origin, check for an old worker
+                // before handing this page a notification or a share. A
                 // computer that changed builds (or a phone that last saw an
                 // older daemon there) kept serving the cached old client
                 // indefinitely: it showed a dead pairing page the new daemon
@@ -661,8 +661,11 @@ final class ShellPage implements LocalModeBridge.Host {
         // navigation: a fresh origin has no controller even if the page
         // registers its first worker before onPageFinished, and that new worker
         // must not be treated as stale (that reloaded the first laptop pairing
-        // after its fragment was consumed). A controlled document runs cleanup
-        // and reloads once per WebView session on cleanup failure, so a
+        // after its fragment was consumed). A controller alone is not stale:
+        // reloading the same release on every APK upgrade took focus out of
+        // the editor. Only a running client that can account for the whole
+        // origin gets to keep its worker. An old or broken page cannot vouch
+        // for it. On failure reload once per WebView session, so a
         // cleanup that keeps failing cannot loop; failures leave client_reset
         // unset so a later document retries.
         view.evaluateJavascript("(function(){try{"
@@ -673,9 +676,11 @@ final class ShellPage implements LocalModeBridge.Host {
                 + "(async()=>{try{"
                 + "let stale=had===true;"
                 + "const r=await navigator.serviceWorker.getRegistrations();"
-                + "if(r.length){await Promise.all(r.map(x=>x.unregister()));stale=true;}"
                 + "const k=await caches?.keys?.()??[];"
                 + "const old=k.filter(n=>!n.startsWith('omp-pulse-release-'));"
+                + "if(had===true&&r.length===1&&!old.length&&await window.__ompCurrentClient?.(r[0])===true){"
+                + "window.__ompReset='done';return;}"
+                + "if(r.length){await Promise.all(r.map(x=>x.unregister()));stale=true;}"
                 + "if(old.length){await Promise.all(old.map(x=>caches.delete(x)));stale=true;}"
                 + "window.__ompReset=stale?'reload':'done';"
                 + "if(stale)location.reload();"
