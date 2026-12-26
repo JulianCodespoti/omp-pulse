@@ -511,6 +511,7 @@ export class HistoryWindow {
     if (cursor.after !== undefined) params.set("after", String(cursor.after));
     else {
       if (cursor.before !== undefined) params.set("before", String(cursor.before));
+      else params.set("fill", "true");
       params.set("limit", String(Math.min(cursor.limit ?? HISTORY_PAGE, HISTORY_MAX_PAGE)));
     }
     const ingressSequence = this.state.nextStateIngressSequence(), askedAt = Date.now();
