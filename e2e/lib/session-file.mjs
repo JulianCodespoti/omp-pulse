@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 /**
  * Session file lines in omp's current format: each entry names the one before
  * it. omp rewrites a file of its older format, with new ids, as soon as the
@@ -7,3 +9,5 @@
 export function currentFormat([header, ...entries]) {
   return [{ ...header, version: 3 }, ...entries.map((entry, index) => ({ ...entry, parentId: entries[index - 1]?.id ?? null }))];
 }
+
+export const readSessionEntries = (file) => readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line));

@@ -17,6 +17,7 @@ import { createInterface } from "node:readline";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { chooseInChatMenu, showSessionsList } from "../lib/chat-nav.mjs";
 import { launchBrowser, startWebApp } from "../lib/env.mjs";
+import { readSessionEntries as entries } from "../lib/session-file.mjs";
 import { atRest, until } from "../lib/wait.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
@@ -55,7 +56,6 @@ const api = async (path, body) => {
   return reply;
 };
 const counter = async (name) => (await api("status")).metrics.counters[name] ?? 0;
-const entries = (file) => readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line));
 const answer = (file) => existsSync(file) ? entries(file).find(({ message }) => message?.role === "assistant")?.message : undefined;
 
 /** The state of a chat that omp makes by itself, without Pulse. */
