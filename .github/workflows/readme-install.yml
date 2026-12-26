@@ -1,4 +1,4 @@
-name: Public downloads with the merged README, plus two proposed shell blocks
+name: Paste the proposed guide and website commands in a clean shell
 on:
   push:
     branches: [test/readme-first-reply]
@@ -6,28 +6,18 @@ on:
 permissions:
   contents: read
 jobs:
-  public:
-    name: ${{ matrix.guide || 'Public' }} / ${{ matrix.os }} / ${{ matrix.method }} / local
+  paste:
+    name: Paste / ${{ matrix.os }} / ${{ matrix.shell }} / local
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 42
+    timeout-minutes: 25
     env:
-      INSTALL_METHOD: ${{ matrix.method }}
-      GUIDE: 53be2266beb6112273026d1db052f7b8a52e8366
+      INSTALL_METHOD: ${{ matrix.shell }}
       MODEL: local
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-24.04, method: sh }
-          - { os: macos-15, method: sh }
-          - { os: macos-15-intel, method: sh }
-          - { os: ubuntu-24.04-arm, method: sh }
-          - { os: windows-latest, method: powershell }
-          - { os: windows-latest, method: pwsh }
-          - { os: macos-15, method: brew }
-          - { os: ubuntu-24.04, method: brew }
-          - { os: ubuntu-24.04, method: sh, guide: Proposed }
-          - { os: macos-15, method: sh, guide: Proposed }
+        os: [ubuntu-24.04, macos-15]
+        shell: [bash, zsh, fish]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -35,45 +25,63 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - name: Proposed shell commands, leave all URLs unchanged
-        if: matrix.guide == 'Proposed'
+      - name: Provide the selected shell
         shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
         run: |
-          node -e "if (require('node:crypto').createHash('sha256').update(require('node:fs').readFileSync('README.md')).digest('hex') !== 'edfb3434c5e104af6a27851fae66aae09eb2203396225e9268f632e59a25875b') process.exit(1)"
-      - name: Get the merged README, leave its URLs unchanged
-        if: matrix.guide != 'Proposed'
+          set -euo pipefail
+          if ! command -v "$INSTALL_METHOD" >/dev/null; then
+            if [[ $RUNNER_OS == macOS ]]; then brew install "$INSTALL_METHOD"; else
+              sudo apt-get update -qq
+              sudo apt-get install -y --no-install-recommends "$INSTALL_METHOD"
+            fi
+          fi
+          "$INSTALL_METHOD" --version
+      - name: Try interrupted downloads, build the website and prepare the driver
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GUIDE/README.md" -o README.md
-          echo 'e14e42b7471f1eb0b9bd0b83b3afb5118dcbd6feac794ec9972ebd00c9e91d45  README.md' > "$RUNNER_TEMP/guide.sum"
-          if command -v sha256sum >/dev/null; then sha256sum -c "$RUNNER_TEMP/guide.sum"; else shasum -a 256 -c "$RUNNER_TEMP/guide.sum"; fi
-          if [[ $RUNNER_OS == Linux && $INSTALL_METHOD == brew ]]; then
-            if [[ ! -x /home/linuxbrew/.linuxbrew/bin/brew ]]; then
-              NONINTERACTIVE=1 bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-            fi
-            echo '/home/linuxbrew/.linuxbrew/bin' >> "$GITHUB_PATH"
-          fi
-      - name: Clean machine, upstream omp
-        if: runner.os != 'Windows'
+          node --test --test-reporter=tap --test-name-pattern=': paste |failed downloads' scripts/release/release-tooling.test.mjs
+          npm ci --ignore-scripts --no-audit --no-fund --prefix web
+          node website/build.mjs
+      - name: Install from the generated copy button and the README in separate homes
         shell: bash
         env:
           VM_KIND: ${{ runner.environment }}
         run: |
-          if [[ $RUNNER_OS == macOS ]]; then zsh -f web/hosted-install.sh; else bash web/hosted-install.sh; fi
-      - name: Clean machine, upstream omp in PowerShell
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: ${{ matrix.method }} -NoProfile -NonInteractive -File web/hosted-install.ps1 omp
-      - name: Browser driver and the README local model
+          set -euo pipefail
+          python3 - <<'PY'
+          import html, os, re, subprocess, shutil, tempfile
+          from pathlib import Path
+          assert os.environ['VM_KIND']=='github-hosted'
+          shell=shutil.which(os.environ['INSTALL_METHOD'])
+          assert shell and not shutil.which('omp') and not shutil.which('omp-pulse') and not (Path.home()/'.omp').exists()
+          env=dict(os.environ, SHELL=shell)
+          blocks=re.findall(r'```sh\n([\s\S]*?)```',Path('README.md').read_text())
+          omp,= [b for b in blocks if 'https://omp.sh/install' in b]
+          pulse,=[b for b in blocks if '/main/install.sh' in b]
+          site,=[html.unescape(b) for b in re.findall(r'data-cmd="([^"]+)"',Path('website/dist/index.html').read_text()) if '/main/install.sh' in b]
+          assert site==re.sub(r'\n\s*',' ',pulse.strip())
+          def paste(cmd,name,home):
+              folder=Path(home)
+              result=subprocess.run([shell,'-c',cmd+'\n'+name+' --version'],cwd=folder,env=dict(env,HOME=home),check=True,text=True,stdout=subprocess.PIPE,timeout=360)
+              exe=folder/'.local'/'bin'/name
+              assert exe.is_file() and os.access(exe,os.X_OK)
+              print('PASS paste in',Path(shell).name, result.stdout.strip().splitlines()[-1])
+          with tempfile.TemporaryDirectory(prefix='website ') as fresh:
+              paste(site,'omp-pulse',fresh)
+          assert not (Path.home()/'.local/bin/omp-pulse').exists()
+          paste(omp,'omp',str(Path.home()))
+          with open(os.environ['GITHUB_PATH'],'a') as paths:
+              print(Path.home()/'.local/bin',file=paths)
+          PY
+      - name: Read the proposed local model steps
         shell: bash
-        run: |
-          npm ci --ignore-scripts --no-audit --no-fund --prefix web
-          bash web/model-download.sh
-      - name: Get ready, install Pulse, pair and ask for pineapple
+        run: bash web/model-download.sh
+      - name: Check omp, paste the Pulse block and get a reply from local Qwen
+        shell: bash
         env:
           VM_KIND: ${{ runner.environment }}
           INSTALL_FROM_GUIDE: 'yes'
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-        shell: bash
         run: node web/hosted-install.mjs

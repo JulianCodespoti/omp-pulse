@@ -80,10 +80,11 @@ function installPulse(updating=false) {
     const start = lines.findIndex(l => brew ? /^ +brew install .*\/tap\/omp-pulse$/.test(l) : /curl .*\/main\/install\.sh[ )]/.test(l));
     if (start < 0) throw new Error('missing install command');
     const commands = lines.slice(start,start+(brew?1:2)).join('\n');
-    const script = commands+'\nomp-pulse --version\necho "INSTALLED_DIR:$(dirname "$(command -v omp-pulse)")"';
-    const apple = process.platform === 'darwin';
-    const args = [...(apple ? ['-f'] : []),'-e','-o','pipefail','-c',script];
-    result = spawnSync(apple ? 'zsh' : 'bash',args,{encoding:'utf8',timeout:360000,cwd:updating?cwd:undefined});
+    const shell = ['fish','bash','zsh'].includes(method) ? method : process.platform === 'darwin' ? 'zsh' : 'bash';
+    const inspect = shell === 'fish' ? 'echo INSTALLED_DIR:(dirname (command -v omp-pulse))' : 'echo "INSTALLED_DIR:$(dirname "$(command -v omp-pulse)")"';
+    const script = commands+'\n'+'omp-pulse --version && '+inspect;
+    const flags = shell === 'fish' ? [] : [...(shell === 'zsh' ? ['-f'] : []),'-e','-o','pipefail'];
+    result = spawnSync(shell,[...flags,'-c',script],{encoding:'utf8',timeout:360000,cwd:updating?cwd:undefined});
   }
   const dir = result.stdout?.match(/^INSTALLED_DIR:(.+)$/m)?.[1].trim();
   if (result.status!==0 || !dir) {

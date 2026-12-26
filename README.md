@@ -85,7 +85,7 @@ On a minimal Linux install, you may need `curl` to download omp and the `openssl
 Linux or Mac:
 
 ```sh
-(installer=$(curl -fsSL --retry 2 https://omp.sh/install) && sh -c "$installer") &&
+sh -c 'installer=$(curl -fsSL --retry 2 https://omp.sh/install) && sh -c "$installer"' &&
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
@@ -161,7 +161,7 @@ Repeat the check after making changes.
 1. **Install Pulse.** Linux or Mac:
 
    ```sh
-   (installer=$(curl -fsSL --retry 2 https://raw.githubusercontent.com/JulianCodespoti/omp-pulse/main/install.sh) && sh -c "$installer") &&
+   sh -c 'installer=$(curl -fsSL --retry 2 https://raw.githubusercontent.com/JulianCodespoti/omp-pulse/main/install.sh) && sh -c "$installer"' &&
    export PATH="$HOME/.local/bin:$PATH"
    ```
 

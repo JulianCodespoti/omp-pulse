@@ -24,7 +24,7 @@ const { toHtml } = await import(require.resolve("hast-util-to-html"));
 // ── Metadata from Cargo.toml (rewritten automatically by set-repo.sh) ──────
 
 const cargoToml = readFileSync(join(ROOT, "Cargo.toml"), "utf8");
-const VERSION = cargoToml.match(/^version\s*=\s*"([^"]+)"/m)?.[1] ?? "0.1.0";
+const VERSION = process.env.OMP_PULSE_SITE_VERSION ?? cargoToml.match(/^version\s*=\s*"([^"]+)"/m)?.[1] ?? "0.1.0";
 const REPO_URL =
   cargoToml.match(/^repository\s*=\s*"([^"]+)"/m)?.[1]?.replace(/\/+$/, "") ??
   "https://github.com/JulianCodespoti/omp-pulse";
@@ -34,9 +34,15 @@ const [REPO_OWNER, REPO_NAME] = REPO_SLUG.split("/");
 const SITE_URL = `https://${REPO_OWNER.toLowerCase()}.github.io/${REPO_NAME}/`;
 const SOCIAL_CARD = "assets/media/social-card.png";
 
+const BUILD_FROM_SOURCE = `${REPO_URL}#build-from-source`;
 const RAW_MAIN = `https://raw.githubusercontent.com/${REPO_SLUG}/main`;
-const RELEASES_LATEST = `${REPO_URL}/releases/latest`;
-const APK_DIRECT = `${RELEASES_LATEST}/download/omp-pulse.apk`;
+// A cached page can outlive a release. Moving /latest to the next tag
+// used to strand every link whose filename still had the old version.
+const RELEASE_PAGE = `${REPO_URL}/releases/tag/v${VERSION}`;
+const DOWNLOADS = `${REPO_URL}/releases/download/v${VERSION}`;
+const APK_DIRECT = `${DOWNLOADS}/omp-pulse.apk`;
+const UNIX_INSTALL = `sh -c 'installer=$(curl -fsSL --retry 2 ${RAW_MAIN}/install.sh) && sh -c "$installer"' && export PATH="$HOME/.local/bin:$PATH"`;
+const WIN_INSTALL = String.raw`irm ${RAW_MAIN}/install.ps1 | iex; $env:Path = "$env:LOCALAPPDATA\Programs\omp-pulse;$env:Path"`;
 const BREW_INSTALL = `brew install ${REPO_OWNER.toLowerCase()}/tap/${REPO_NAME}`;
 const OBTAINIUM_ADD_URL = `https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/${encodeURIComponent(
   JSON.stringify({ id: "com.omppulse.app", url: REPO_URL, author: REPO_OWNER, name: "OMP Pulse" }),
@@ -429,10 +435,7 @@ function renderCommandRow(id, command, prompt = "$") {
 }
 
 function buildLandingPage() {
-  const unixInstall = `curl -fsSL ${RAW_MAIN}/install.sh | sh`;
-  const winInstall = `irm ${RAW_MAIN}/install.ps1 | iex`;
-  const cargoInstall = `cargo install --git ${REPO_URL} --locked`;
-  const asset = (name) => `${RELEASES_LATEST}/download/omp-pulse-${VERSION}-${name}`;
+  const asset = (name) => `${DOWNLOADS}/omp-pulse-${VERSION}-${name}`;
   const OMP_URL = "https://github.com/can1357/oh-my-pi";
 
   const tourItems = [
@@ -761,21 +764,21 @@ function buildLandingPage() {
           <span class="step-num" aria-hidden="true">1</span>
           <div class="step-body">
             <h3>Install Pulse on your computer.</h3>
+            <p class="step-note">Choose your installer below or <a href="${escapeHtml(BUILD_FROM_SOURCE)}">build from source</a>.</p>
             <div class="install-box" aria-label="Install OMP Pulse on your computer">
               <div class="install-tabs" role="tablist" aria-label="Install platform">
-                <button class="install-tab" type="button" role="tab" aria-selected="true" data-install-tab data-prompt="$" data-cmd="${escapeHtml(unixInstall)}">Mac &amp; Linux</button>
+                <button class="install-tab" type="button" role="tab" aria-selected="true" data-install-tab data-prompt="$" data-cmd="${escapeHtml(UNIX_INSTALL)}">Mac &amp; Linux</button>
                 <button class="install-tab" type="button" role="tab" aria-selected="false" data-install-tab data-prompt="$" data-cmd="${escapeHtml(BREW_INSTALL)}">Homebrew</button>
-                <button class="install-tab" type="button" role="tab" aria-selected="false" data-install-tab data-prompt="PS>" data-cmd="${escapeHtml(winInstall)}">Windows</button>
-                <button class="install-tab" type="button" role="tab" aria-selected="false" data-install-tab data-prompt="$" data-cmd="${escapeHtml(cargoInstall)}">From source</button>
+                <button class="install-tab" type="button" role="tab" aria-selected="false" data-install-tab data-prompt="PS>" data-cmd="${escapeHtml(WIN_INSTALL)}">Windows</button>
               </div>
               <div class="install-cmd-row">
                 <div class="install-cmd">
-                  <span class="prompt-sigil" data-install-prompt>$</span><code id="setup-install-cmd" data-install-cmd>${escapeHtml(unixInstall)}</code>
+                  <span class="prompt-sigil" data-install-prompt>$</span><code id="setup-install-cmd" data-install-cmd>${escapeHtml(UNIX_INSTALL)}</code>
                 </div>
                 <button class="copy-btn" type="button" data-copy-target="#setup-install-cmd">Copy</button>
               </div>
             </div>
-            <p class="step-note">The installer checks the download against the published checksums.</p>
+            <p class="step-note">The installer checks the download against the published checksums. Homebrew can be a release behind. For the latest version, use the Mac &amp; Linux tab.</p>
           </div>
         </li>
         <li class="setup-step">
@@ -785,14 +788,14 @@ function buildLandingPage() {
             <div class="install-box">
               ${renderCommandRow("setup-start-cmd", "omp-pulse setup")}
             </div>
-            <p class="step-note">Setup connects Pulse to omp, starts it in the background and gives it a private address through Tailscale. It asks first.</p>
+            <p class="step-note">If setup offers to start Pulse, accept. If it only says <code>omp-pulse is configured</code>, run <code>omp-pulse serve</code> and keep the terminal open. Open the link from setup on this computer and select Connect.</p>
           </div>
         </li>
         <li class="setup-step">
           <span class="step-num" aria-hidden="true">3</span>
           <div class="step-body">
             <h3>Pair your phone.</h3>
-            <p class="step-note">Scan the QR code setup prints, then turn on notifications when Pulse offers. Each code works once and expires after five minutes.</p>
+            <p class="step-note">Scan only an HTTPS code. If setup gave you a link to <code>127.0.0.1</code>, <a href="docs/getting-started.html#4-pair-your-phone">set up Tailscale</a> first. Each code works once and expires after five minutes.</p>
             <div class="install-box">
               ${renderCommandRow("setup-pair-cmd", "omp-pulse pair")}
             </div>
@@ -802,7 +805,7 @@ function buildLandingPage() {
       </ol>
 
       <div class="setup-asides">
-        <div class="callout-note">${rich("**Away from home?** Sign in to Tailscale on both devices before setup, and Pulse gets a private, secure address that works anywhere. [Networking guide](docs/networking.html)")}</div>
+        <div class="callout-note">${rich("**Away from home?** Use Tailscale on both devices for a private HTTPS address. [Networking guide](docs/networking.html)")}</div>
         <div class="callout-note">${rich("**Phone only?** Skip all of this: install the Android app and tap **Run on this phone**.")}</div>
       </div>
 
@@ -911,7 +914,7 @@ function buildLandingPage() {
       </div>
 
       <div class="section-actions">
-        <a class="btn btn-secondary" href="${escapeHtml(RELEASES_LATEST)}" target="_blank" rel="noopener noreferrer">All release files and checksums →</a>
+        <a class="btn btn-secondary" href="${escapeHtml(RELEASE_PAGE)}" target="_blank" rel="noopener noreferrer">All release files and checksums &rarr;</a>
       </div>
     </div>
   </section>
@@ -963,7 +966,7 @@ function buildLandingPage() {
         ...(RELEASE_DATE ? { dateModified: RELEASE_DATE } : {}),
         url: SITE_URL,
         codeRepository: REPO_URL,
-        downloadUrl: RELEASES_LATEST,
+        downloadUrl: RELEASE_PAGE,
         installUrl: `${SITE_URL}#setup`,
         license: "https://opensource.org/licenses/MIT",
         isAccessibleForFree: true,
@@ -1167,7 +1170,7 @@ function buildLlmsTxt() {
 
 - Website: ${SITE_URL}
 - GitHub repository: ${REPO_URL}
-- Latest release: ${RELEASES_LATEST}
+- Release files and checksums: ${RELEASE_PAGE}
 - Android APK: ${APK_DIRECT}
 - Current version: v${VERSION} (MIT licence)
 
@@ -1179,10 +1182,10 @@ function buildLlmsTxt() {
 
 ## Install
 
-- macOS / Linux: \`curl -fsSL ${RAW_MAIN}/install.sh | sh\`
-- Homebrew (macOS / Linux): \`${BREW_INSTALL}\`
-- Windows (PowerShell): \`irm ${RAW_MAIN}/install.ps1 | iex\`
-- From source: \`cargo install --git ${REPO_URL} --locked\`
+- macOS / Linux: \`${UNIX_INSTALL}\`
+- Homebrew (macOS / Linux, may lag the latest release): \`${BREW_INSTALL}\`
+- Windows (PowerShell): \`${WIN_INSTALL}\`
+- [Build from source](${BUILD_FROM_SOURCE})
 
 ## Documentation
 
