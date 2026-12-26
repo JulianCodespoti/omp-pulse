@@ -219,6 +219,7 @@ const screenCode = await bundleDomFixture(`
   h(PushedScreen,{open:panels.settings,onClose:closeSettings,title:'Setup',testId:'catalogue-recovery'},
    h('input',{'aria-label':'Setup input','data-page':panels.settingsRequest?.page})))}
 window.fixture={act,calls,started,selections,opened,readDraft,transcripts,
+  list:rows=>store.getState().setSessions(rows),
   history:text=>recordPromptHistory(text,namespace),failCommands:value=>{failCommands=value},
   failNew:message=>{failNew=message},
   failPhotoCleanup:()=>{window.idb.control.beforeTransaction=name=>{if(name==='draft-attachments-v3')throw new Error('Photo storage closed')}},
@@ -359,6 +360,21 @@ test('Continue opens the most recent chat and leaves room for three suggestions'
  assert.match(cont.textContent, /^Continue /);
  assert.equal(s.w.document.querySelectorAll('[data-testid="new-session-suggestion"]').length, 3);
  await s.tap(cont); assert.deepEqual(Array.from(s.f.opened), ['/s/old-a.jsonl']); assert.equal(s.f.started.length, 0);
+});
+test('questions outrank working chats; a tool step is not a new turn for either the rows or Continue', async t => {
+ const s = await screen(t);
+ const running = (title, turnStartedAt, activeAt) => ({ path: '/s/' + title, title, activeAt, running: true,
+  now: { state: 'tool', since: activeAt, tools: 1, turnStartedAt } });
+ const other = running('Checkout', 300, 900), receipt = running('Receipt', 500, 500);
+ const question = { path: '/s/cart', title: 'Cart', status: 'waiting', activeAt: 200 };
+ await s.act(async () => s.f.list([other, receipt, question]));
+ const titles = () => Array.from(s.w.document.querySelectorAll('[data-testid="home-live-fleet"] button'), b => b.querySelector('[data-slot=row-body] span span').textContent);
+ assert.deepEqual(titles(), ['Cart', 'Receipt']);
+ const next = () => s.q('[data-testid="new-session-continue"]');
+ await s.tap(next()); assert.deepEqual(Array.from(s.f.opened), ['/s/Receipt']);
+ await s.act(async () => s.f.list([other, { path: '/s/paid', title: 'Paid', activeAt: 700 }, receipt]));
+ assert.deepEqual(titles(), ['Receipt', 'Checkout']);
+ await s.tap(next()); assert.deepEqual(Array.from(s.f.opened), ['/s/Receipt', '/s/paid']);
 });
 test('with no chat yet a suggestion prefills the composer, and typing hides the starting points', async t => {
  const s = await screen(t, { fresh: true });
