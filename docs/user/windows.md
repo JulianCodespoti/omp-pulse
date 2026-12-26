@@ -183,7 +183,8 @@ Run both lines in [step 1](#1-install) again in an ordinary PowerShell window.
 The original command didn't save an `install.ps1` file. Check the new version
 with `omp-pulse.exe --version`, then run `omp-pulse.exe serve` again or, on
 versions after v0.4.1, `omp-pulse.exe service install` for the background task.
-Your phones stay paired.
+Your phones stay paired. If you use Pulse in a browser,
+[finish the update there](getting-started.md#updating-pulse) too.
 
 ## 6. Check it
 
