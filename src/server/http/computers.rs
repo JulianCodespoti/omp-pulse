@@ -90,13 +90,29 @@ fn changed(state: &AppState) {
     super::bootstrap::broadcast_invalidate(&state.hub, &["director", "devices"]);
 }
 
+/// What a chat runs on and what it is called.
+const ABOUT_A_CHAT: &[&str] = &[
+    "get_state",
+    "get_prompt_config",
+    "set_model",
+    "set_model_speed",
+    "set_thinking_level",
+    "set_session_name",
+];
+
 /// What of another computer's API is passed on: what Director reads of a chat and
 /// what a person can have it do there. Its settings, files outside of a chat and
 /// credentials are not.
-fn passes(method: &Method, path: &str) -> bool {
+fn passes(method: &Method, path: &str, body: &[u8]) -> bool {
     match path {
         "sessions" | "awaiting" | "search" | "history" | "changes" | "agents" | "file"
-        | "director/story" => method == Method::GET,
+        | "omp/models" | "model-usage" | "director/story" => method == Method::GET,
+        "rpc" => {
+            let body: Value = serde_json::from_slice(body).unwrap_or_default();
+            let command = body["command"].as_str();
+            method == Method::POST && command.is_some_and(|command| ABOUT_A_CHAT.contains(&command))
+        }
+        _ if path.starts_with("receipts/") => method == Method::GET,
         "prompt" | "prewarm" | "command" | "new" | "abort" | "panes/answer" | "desktop/open" => {
             method == Method::POST
         }
@@ -119,7 +135,7 @@ pub(super) async fn relay(
             "Director does not know that computer.",
         );
     };
-    if !passes(&method, &path) {
+    if !passes(&method, &path, &body) {
         return err_status(
             StatusCode::NOT_FOUND,
             "not something to ask another computer",
@@ -200,8 +216,15 @@ mod tests {
 
     #[test]
     fn only_what_is_about_a_chat_is_passed_on() {
-        assert!(passes(&Method::GET, "history"));
-        assert!(passes(&Method::POST, "prompt"));
+        assert!(passes(&Method::GET, "history", b""));
+        assert!(passes(&Method::GET, "receipts/abc", b""));
+        assert!(passes(&Method::POST, "prompt", b""));
+        assert!(passes(&Method::POST, "rpc", br#"{"command":"set_model"}"#));
+        assert!(!passes(
+            &Method::POST,
+            "rpc",
+            br#"{"command":"clear_context"}"#
+        ));
         for (method, path) in [
             (Method::POST, "bash"),
             (Method::GET, "prompt"),
@@ -212,8 +235,10 @@ mod tests {
             (Method::GET, "computers/other/history"),
             (Method::GET, "providers"),
             (Method::POST, "omp/config"),
+            (Method::POST, "director/settings"),
+            (Method::POST, "rpc"),
         ] {
-            assert!(!passes(&method, path), "{method} {path}");
+            assert!(!passes(&method, path, b"{}"), "{method} {path}");
         }
     }
 }

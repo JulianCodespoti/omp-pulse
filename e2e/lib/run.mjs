@@ -87,7 +87,7 @@ function how(suite) {
   if (suite.startsWith("e2e/android/")) return { command: [daemon, "e2e/with-emulator.sh", ...command], alone: true };
   // Exercise a fresh Director child on the same conversation, without waiting a quarter of an hour.
   if (name === "verify-director") return { command: ["env", "OMP_PULSE_CHILD_IDLE_SECS=3", `OMP_BIN=${join(ROOT, "e2e/lib/director-omp.sh")}`, daemon, "--isolated-agent", ...command] };
-  if (name === "verify-one-director") return { command: ["env", `OMP_BIN=${join(ROOT, "e2e/lib/director-omp.sh")}`, daemon, "--isolated-agent", ...command] };
+  if (name === "verify-one-director" || name === "verify-director-acts") return { command: ["env", `OMP_BIN=${join(ROOT, "e2e/lib/director-omp.sh")}`, daemon, "--isolated-agent", ...command] };
   if (/^verify-(stream-continuity|ask-compat|desktop-control|desktop-dialogs|modes|private-surfaces)$/.test(name)) return { command: [daemon, "--isolated-agent", ...command] };
   // These open omp in terminal programs, which look for their configuration in
   // the real home.

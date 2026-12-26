@@ -195,7 +195,7 @@ pub(in crate::server::http) async fn change(
     }
 }
 
-fn just_said(quote: &str, talk: Option<&str>) -> bool {
+pub(super) fn just_said(quote: &str, talk: Option<&str>) -> bool {
     let turns = talk.map(|path| jsonl::read_story(Path::new(path)));
     let turns = turns.unwrap_or_default();
     turns

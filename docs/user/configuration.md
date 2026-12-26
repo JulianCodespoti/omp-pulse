@@ -73,6 +73,22 @@ outlined bubble. The arrow sends it as it stands. The pencil puts it in that
 chat's message box, after anything already typed there. Or tell Director what is
 wrong with it. Nothing is sent until you say so.
 
+Say what a new chat is to run on, "start it on Astra, extra high, fast mode", or
+have an open one changed: "put the web chat on Opus". Director says what the agent
+itself reports back. It can also change settings when you ask: omp's, how many
+agents may work at once, and those of the app you are looking at, such as its text
+size, theme and quiet hours. It needs your own words for that, as for a rule, and
+you see what the value was and what it is now. What decides what agents may do or
+what leaves the computer (approvals, secrets, sharing) stays for you to change, and
+it says where.
+
+Before Director sends or starts anything, Pulse checks that nobody has that job
+already, that an agent and memory are free, and that the plan is not nearly used
+up. If something speaks against it, nothing goes out and Director tells you. Say
+"do it anyway" if you want it all the same. "Sent" means that the agent has the
+message. One that waits for a free agent, or that nobody can account for, is called
+that, and Director brings it up again until it is settled.
+
 Director learns in two ways, and both hold in every later conversation:
 
 - Tell it to remember something. It is a rule at once.
@@ -116,11 +132,10 @@ new conversation. A job needs your own words in the same way. Rules, drafts and
 jobs are kept in `director/` in the [state directory](#files). Without a job,
 Director does nothing while you are not using it.
 
-On each prompt, Director checks a summary of recent chats. It prioritises
-waiting and running chats and includes up to six titles, paths, statuses and
-short snippets. The model receives this as a hidden note in the conversation,
-not as part of the system prompt. Unchanged notes are skipped when still in
-recent context. Director can request more detail using its tools. Like other
+With each message, Director gets a hidden note on how your chats stand, what each
+runs on, how much memory and how many agents are left on each computer, and how
+much of your plans is used. The model receives it in the conversation, not as part
+of the system prompt, and only the newest is kept there. Director can request more detail using its tools. Like other
 conversation history, these notes can be stored on disk and sent to the
 selected model provider.
 
@@ -146,8 +161,8 @@ told as it last stood, and Director says that it does not answer.
 
 Both computers need this version of Pulse, and the one that Director lives on must
 reach the other, on the same network or through Tailscale. Director's computer keeps
-a credential that lets it read and write chats there, but not change settings,
-devices or sign-ins. To take that back, remove "Director on …" under **Settings →
+a credential that lets it read and write chats there and choose what they run on,
+but not change settings, devices or sign-ins. To take that back, remove "Director on …" under **Settings →
 Devices** on the other computer, or run `omp-pulse director remove <computer>`. The
 other computer has its own Director again from that moment.
 

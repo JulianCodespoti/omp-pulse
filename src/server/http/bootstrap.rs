@@ -130,6 +130,15 @@ pub(crate) fn broadcast_invalidate(hub: &WsHub, scopes: &[&str]) {
     hub.broadcast(SESSIONS_CHANNEL, &frame);
 }
 
+/// Say something to every app that is open. False: none is.
+pub(crate) fn broadcast_to_app(hub: &WsHub, frame: &Value) -> bool {
+    let open = hub.client_count(SESSIONS_CHANNEL) > 0;
+    if open {
+        hub.broadcast(SESSIONS_CHANNEL, &frame.to_string());
+    }
+    open
+}
+
 fn parse_cached_field(payload: Option<CachedPayload>, field: &str) -> Option<Value> {
     let payload = payload?;
     let mut value: Value = serde_json::from_slice(&payload.bytes).ok()?;

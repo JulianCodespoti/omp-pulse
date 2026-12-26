@@ -300,7 +300,7 @@ pub(super) enum Source {
 
 #[derive(Serialize)]
 pub(crate) struct Setting<'a> {
-    key: &'a str,
+    pub(crate) key: &'a str,
     value: &'a Value,
     source: Source,
     schema: Schema<'a>,

@@ -99,7 +99,10 @@ struct SettingsReply<'a> {
     settings: Vec<settings::Setting<'a>>,
 }
 
-async fn load_config(state: &AppState, cwd: Option<&Path>) -> admin::Result<CachedPayload> {
+pub(super) async fn load_config(
+    state: &AppState,
+    cwd: Option<&Path>,
+) -> admin::Result<CachedPayload> {
     cache::get_or_load(
         &state.cfg.state_dir,
         ResourceKind::Config,
@@ -249,32 +252,51 @@ pub(super) async fn write_config(
     if matches!(edit.scope, Scope::Project) && !spec.project_scope {
         return Err(AdminError::unsupported_project());
     }
-    let key = edit.change.key.clone();
     let change = edit.change.change()?;
-    let cli = Cli::new(&state.cfg.omp_bin);
-    let _permit = spec.lock().await?;
-    match edit.scope {
-        Scope::Global => settings::apply_global(&cli, spec, change).await?,
-        Scope::Project => {
-            if let settings::Change::Set(value) = &change {
-                spec.validate(value)?;
-            }
-            let cwd = admin::require_project(cwd.as_deref())?;
-            let before = settings::snapshot(&cli, Some(cwd)).await?;
-            let changes = settings::project_role_changes(&before, change);
-            if let Err(error) = write_project_roles(&state, cwd, changes).await {
-                return Ok(*error);
-            }
-        }
+    if matches!(edit.scope, Scope::Global) {
+        let setting = save_config(&state, spec, change, cwd.as_deref()).await?;
+        return Ok(ok(json!({"ok": true, "setting": setting})));
     }
-    let snapshot = settings::snapshot(&cli, cwd.as_deref()).await?;
+    let _permit = spec.lock().await?;
+    if let settings::Change::Set(value) = &change {
+        spec.validate(value)?;
+    }
+    let project = admin::require_project(cwd.as_deref())?;
+    let before = settings::snapshot(&Cli::new(&state.cfg.omp_bin), Some(project)).await?;
+    let changes = settings::project_role_changes(&before, change);
+    if let Err(error) = write_project_roles(&state, project, changes).await {
+        return Ok(*error);
+    }
+    let setting = saved_config(&state, spec, Some(project)).await?;
+    Ok(ok(json!({"ok": true, "setting": setting})))
+}
+
+/// Change a setting for all of omp, and say how it stands after that in `cwd`.
+pub(super) async fn save_config(
+    state: &AppState,
+    spec: &'static settings::Spec,
+    change: settings::Change,
+    cwd: Option<&Path>,
+) -> admin::Result<Value> {
+    let _permit = spec.lock().await?;
+    settings::apply_global(&Cli::new(&state.cfg.omp_bin), spec, change).await?;
+    saved_config(state, spec, cwd).await
+}
+
+async fn saved_config(
+    state: &AppState,
+    spec: &'static settings::Spec,
+    cwd: Option<&Path>,
+) -> admin::Result<Value> {
+    let snapshot = settings::snapshot(&Cli::new(&state.cfg.omp_bin), cwd).await?;
     let setting = snapshot
         .setting(spec)
         .ok_or_else(|| AdminError::invalid("This version of omp does not expose the setting."))?;
+    let key = setting.key;
     cache::invalidate(ResourceKind::Config);
     let mut scopes = vec![ResourceKind::Config.ws_scope()];
     if matches!(
-        key.as_str(),
+        key,
         "modelRoles" | "task.agentModelOverrides" | "task.disabledAgents"
     ) {
         cache::invalidate(ResourceKind::Agents);
@@ -285,7 +307,7 @@ pub(super) async fn write_config(
         scopes.push(ResourceKind::Models.ws_scope());
     }
     bootstrap::broadcast_invalidate(&state.hub, &scopes);
-    Ok(ok(json!({"ok": true, "setting": setting})))
+    serde_json::to_value(setting).map_err(|_| AdminError::response("config list"))
 }
 
 pub(super) async fn agents(
@@ -350,17 +372,27 @@ pub(super) async fn write_role(
     };
     let changes = definitions::role_change(edit.change.role, model)?;
     match edit.scope {
-        Scope::Global => {
-            definitions::apply_global_role(&Cli::new(&state.cfg.omp_bin), changes).await?
-        }
+        Scope::Global => save_role(&state, changes).await?,
         Scope::Project => {
             let cwd = admin::require_project(cwd.as_deref())?;
             let _permit = settings::spec(settings::MODEL_ROLES)?.lock().await?;
             if let Err(error) = write_project_roles(&state, cwd, changes).await {
                 return Ok(*error);
             }
+            roles_changed(&state);
         }
     }
+    Ok(saved())
+}
+
+/// Give a role another model for all of omp.
+pub(super) async fn save_role(state: &AppState, changes: Map<String, Value>) -> admin::Result<()> {
+    definitions::apply_global_role(&Cli::new(&state.cfg.omp_bin), changes).await?;
+    roles_changed(state);
+    Ok(())
+}
+
+fn roles_changed(state: &AppState) {
     cache::invalidate(ResourceKind::Agents);
     cache::invalidate(ResourceKind::Config);
     bootstrap::broadcast_invalidate(
@@ -370,7 +402,6 @@ pub(super) async fn write_role(
             ResourceKind::Config.ws_scope(),
         ],
     );
-    Ok(saved())
 }
 
 async fn write_project_roles(

@@ -653,6 +653,29 @@ impl CommandLedger {
         out
     }
 
+    /// The newest message to each chat, if it has not reached its agent or nobody
+    /// knows whether it has.
+    pub fn undelivered(&self) -> HashMap<String, CommandReceipt> {
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let mut newest: HashMap<&str, &CommandReceipt> = HashMap::new();
+        for stored in inner.receipts.values() {
+            let receipt = &stored.receipt;
+            let last = newest.entry(&receipt.session_path).or_insert(receipt);
+            if receipt.created_at > last.created_at {
+                *last = receipt;
+            }
+        }
+        let stuck = newest.into_iter().filter(|(_, receipt)| {
+            matches!(
+                receipt.state,
+                ReceiptState::Accepted | ReceiptState::Uncertain | ReceiptState::Failed
+            )
+        });
+        stuck
+            .map(|(path, receipt)| (path.to_owned(), receipt.clone()))
+            .collect()
+    }
+
     /// Which files to read before asking who could have written each entry.
     pub(crate) fn uncertain_files(&self) -> HashSet<String> {
         let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -845,6 +868,29 @@ fn note_receipt(receipt: &CommandReceipt) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_newest_message_to_a_chat_says_whether_it_has_them_all() {
+        let dir = std::env::temp_dir().join(format!("omp-pulse-undelivered-{}", now_ms()));
+        let ledger = CommandLedger::open(&dir).unwrap();
+        for (id, chat, state) in [
+            ("a1", "/a", ReceiptState::Failed),
+            ("a2", "/a", ReceiptState::Received),
+            ("b1", "/b", ReceiptState::Completed),
+            ("b2", "/b", ReceiptState::Uncertain),
+            ("c1", "/c", ReceiptState::Accepted),
+        ] {
+            ledger.submit(id, chat, id).unwrap();
+            ledger.update(id, state, None, None).unwrap();
+            // The order of two is told by when they were made.
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let undelivered = ledger.undelivered();
+        let mut ids: Vec<_> = undelivered.values().map(|one| &*one.command_id).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["b2", "c1"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// An update leaves the agents running and passes on what waits for one.
     #[test]
