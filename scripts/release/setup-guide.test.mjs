@@ -26,3 +26,23 @@ for (const [file, start, end] of [
     assert.match(text, /five minutes/);
   });
 }
+
+// The README's PowerShell pipeline saves no install.ps1. With 0.4.1 it
+// leaves a foreground daemon, not a scheduled task that uninstall can stop.
+const windows = readFileSync(new URL("../../docs/user/windows.md", import.meta.url), "utf8");
+const update = windows.split("### Updating")[1].split("## 6.")[0];
+
+test("a Windows update works outside a checkout after installing from the README", () => {
+  assert.doesNotMatch(update, /-File\s+install\.ps1/i, "the README does not save install.ps1");
+  const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
+  const block = readme.match(/irm https:\/\/[^\n]+\/main\/install\.ps1 \| iex\n\s+\$env:Path = .+/)[0];
+  assert.ok(windows.split("## 2. First run")[0].includes(block.replace(/\n +/, "\n")));
+  assert.match(update, /\(#1-install\)/);
+});
+
+test("a Windows update stops the foreground daemon before replacing its executable", () => {
+  assert.match(update, /serve`[\s\S]*Ctrl\+C[\s\S]*\(#1-install\)/i, "service uninstall cannot stop omp-pulse serve");
+  assert.match(update, /service uninstall[\s\S]*\(#1-install\)[\s\S]*service install/);
+  const guide = readFileSync(new URL("../../docs/user/getting-started.md", import.meta.url), "utf8");
+  assert.match(guide, /windows\.md#updating\)[\s\S]*?run the installer again/i, "Windows must stop Pulse before installing");
+});
