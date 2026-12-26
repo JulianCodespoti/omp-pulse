@@ -16,6 +16,7 @@ import { errorRecoveryAction } from "@/app/ui/error-recovery";
 import { typedText } from "@/domain/messages";
 import { haptic } from "@/platform/haptic";
 import { pendingIntentActions } from "@/runtime/browser-pending-actions";
+import type { PendingSend } from "@/runtime/browser-pending-presentation";
 import type { QueuedPrompt } from "@/runtime/offline-queue";
 import type { OmpSessionController } from "@/runtime/omp-session-controller";
 import { selectCanPromoteQueuedMessage } from "@/runtime/omp-store";
@@ -27,21 +28,21 @@ import { getDraftNamespace } from "../composer/use-draft";
 
 type QueueRow =
   | { kind: "steering" | "followUp"; text: string; key: string; taken: boolean; itemId?: string }
-  | { kind: "outbox"; text: string; key: string; entry: QueuedPrompt }
-  | { kind: "summary"; key: string; count: number };
+  | { kind: "outbox"; text: string; key: string; entry: PendingSend }
+  | { kind: "summary"; key: string; group: "delivered" | "earlier"; count: number };
 
 const KIND_LABEL = { steering: "Steering", followUp: "Queued" } as const;
 
 const heldForAgent = (entry: QueuedPrompt) => entry.receipt?.code === "agents_busy";
 
-/** It waited in omp's queue as the agent died, so it has no row and never will: its words are the user's again. */
-const neverRan = (entry: QueuedPrompt) => turnOutcome(entry) === "interrupted";
+/** omp died before reporting the outcome. The outbox can be the only copy of a prompt it held. */
+const isInterrupted = (entry: QueuedPrompt) => turnOutcome(entry) === "interrupted";
 
 /** The computer has this message (omp took it; a turn may be running it) and
  * only the transcript row has yet to confirm it. Not "Sending…": nothing is in
  * flight. A send held for a free agent is a real wait and keeps its own row. */
 const isDelivered = (entry: QueuedPrompt) =>
-  (entry.state === "accepted" && !heldForAgent(entry)) || entry.state === "received" || entry.state === "running" || entry.state === "forwarded" && !neverRan(entry);
+  (entry.state === "accepted" && !heldForAgent(entry)) || entry.state === "received" || entry.state === "running" || entry.state === "forwarded" && !isInterrupted(entry);
 
 /**
  * The one queue surface, directly above the composer card: messages omp is
@@ -58,7 +59,7 @@ const isDelivered = (entry: QueuedPrompt) =>
 export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
   controller: OmpSessionController;
   /** Retained sends for this credential/session with no transcript bubble. */
-  pending: readonly QueuedPrompt[];
+  pending: readonly PendingSend[];
   onChooseModel?: () => void;
 }) {
   const store = controller.getStore();
@@ -70,6 +71,7 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
   const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [discard, setDiscard] = useState<QueuedPrompt | null>(null);
   const [showDelivered, setShowDelivered] = useState(false);
+  const [showEarlier, setShowEarlier] = useState(false);
   const undo = useUndoableDiscard();
   const isOld = useSlowSend(pending);
   const linkDown = useSendLinkDown();
@@ -77,6 +79,7 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
     inflight.reset();
     setBusyKeys(new Set());
     setDiscard(null);
+    setShowEarlier(false);
     return () => inflight.reset();
   }, [inflight, sessionPath, controller]);
 
@@ -92,9 +95,11 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
   // spinner row each and fill the screen above the composer.
   const deliveredCount = visible.filter(isDelivered).length;
   const collapseDelivered = deliveredCount > 1;
+  const earlierCount = visible.filter(entry => entry.beforeWindow).length;
   const rows: QueueRow[] = [
-    ...(collapseDelivered ? [{ kind: "summary" as const, key: "summary\u0000delivered", count: deliveredCount }] : []),
-    ...visible.filter(entry => !collapseDelivered || showDelivered || !isDelivered(entry))
+    ...(collapseDelivered ? [{ kind: "summary" as const, key: "summary\u0000delivered", group: "delivered" as const, count: deliveredCount }] : []),
+    ...(earlierCount ? [{ kind: "summary" as const, key: "summary\u0000earlier", group: "earlier" as const, count: earlierCount }] : []),
+    ...visible.filter(entry => entry.beforeWindow ? showEarlier : !collapseDelivered || showDelivered || !isDelivered(entry))
       .map((entry) => ({ kind: "outbox" as const, text: entry.text, key: `outbox\u0000${entry.commandId}`, entry })),
     // The owner marks messages it has taken out of the queue with a taken- ID.
     ...[
@@ -179,7 +184,7 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
     const actions = pendingIntentActions(entry);
     // A reserved saved row resumes the same transfer after reload/ack loss.
     // Uncertain and dispatching sends never gain edit authority.
-    const settled = neverRan(entry) || entry.state !== "dispatching" && entry.state !== "accepted"
+    const settled = isInterrupted(entry) || entry.state !== "dispatching" && entry.state !== "accepted"
       && entry.state !== "received" && entry.state !== "running" && entry.state !== "completed" && entry.state !== "forwarded";
     return {
       edit: entry.state === "saved" ? () => act(key, async () => {
@@ -188,7 +193,7 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
         });
         if (restored) dropEcho(entry.commandId);
         else showToast("This saved message has moved on.", "info");
-      }) : entry.state === "failed" || neverRan(entry) ? () => act(key, () => editFailedSend(entry, actions.cancel, dropEcho)) : undefined,
+      }) : entry.state === "failed" || isInterrupted(entry) ? () => act(key, () => editFailedSend(entry, actions.cancel, dropEcho)) : undefined,
       sendNow: (entry.state === "saved" || entry.state === "uncertain") && !entry.editToken ? () => act(key, async () => {
         const receipt = await actions.retry();
         if (receipt?.state === "failed" || receipt?.state === "uncertain") {
@@ -214,17 +219,23 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
         >
           {rows.map((row) => {
             if (row.kind === "summary") {
+              const earlier = row.group === "earlier";
+              const expanded = earlier ? showEarlier : showDelivered;
+              const toggle = earlier ? setShowEarlier : setShowDelivered;
+              const Icon = earlier ? CircleAlertIcon : CheckIcon;
               return (
-                <li key={row.key} data-testid="queued-delivered-summary" className="flex min-h-11 items-center">
+                <li key={row.key} data-testid={earlier ? "queued-earlier-summary" : "queued-delivered-summary"} className="flex min-h-11 items-center">
                   <button
                     type="button"
-                    aria-expanded={showDelivered}
-                    onClick={() => setShowDelivered(shown => !shown)}
+                    aria-expanded={expanded}
+                    onClick={() => toggle(shown => !shown)}
                     className="pressable flex min-h-11 w-full items-center gap-2 px-3 text-left text-ui text-foreground"
                   >
-                    <CheckIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-                    <span className="min-w-0 flex-1 truncate">{row.count} delivered</span>
-                    {showDelivered
+                    <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1 truncate">
+                      {earlier ? `${row.count} interrupted ${row.count === 1 ? "send" : "sends"} to check` : `${row.count} delivered`}
+                    </span>
+                    {expanded
                       ? <ChevronUpIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
                       : <ChevronDownIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />}
                   </button>
@@ -244,7 +255,8 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
             // The pill stays short; the hint says what to do. A failed outbox
             // row has no Retry (the command ID is spent): Edit puts it back in
             // the composer and Discard can be undone.
-            const hint = outcome === "interrupted" ? "omp stopped before it got to this"
+            const hint = row.kind === "outbox" && row.entry.beforeWindow ? "omp may have run this. Check earlier messages before sending this again."
+              : outcome === "interrupted" ? "omp stopped before it got to this"
               : row.kind !== "outbox" || outcome ? undefined
               : row.entry.state === "uncertain" ? UNCERTAIN_HINT
               : row.entry.state === "failed" ? (why || undefined)
@@ -344,7 +356,7 @@ function RowGlyph({ row, phase }: { row: Exclude<QueueRow, { kind: "summary" }>;
     return <Icon role="img" aria-label={KIND_LABEL[row.kind]} className="size-4 shrink-0 text-muted-foreground" />;
   }
   if (phase === "waiting") return <ClockIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />;
-  if (phase === "stalled" || row.entry.state === "uncertain" || row.entry.state === "failed" || turnOutcome(row.entry) === "refused" || neverRan(row.entry))
+  if (phase === "stalled" || row.entry.state === "uncertain" || row.entry.state === "failed" || turnOutcome(row.entry) === "refused" || isInterrupted(row.entry))
     return <CircleAlertIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />;
   // The computer holds it: a clock, not a spinner that claims it is in flight.
   if (row.entry.state === "accepted" || row.entry.state === "received" || row.entry.state === "forwarded")

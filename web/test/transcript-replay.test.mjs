@@ -104,6 +104,31 @@ test("a chat opened again far on shows its end to a reader who waits there", asy
   assert.equal(rows.at(-1), newest);
 });
 
+for (const end of ["crash", "restart"]) for (const cold of [false, true])
+  test(`a saved prompt stays settled after ${end}, beyond the first page on ${cold ? "app restart" : "reopening"}`, async () => {
+    for (const provider of [0, 2]) {
+      let seen = false, last;
+      const broken = await run({
+        profile: { provider, owner: "child", window: 200, queue: 64, steady: true },
+        ops: [["past", 0.3, 0], ["finish", 0.3], ["open"], ["flow"], ["flow"], ["send", 0.9, 0.5], ["flow"], ["omp", 0.3], ["omp", 0.3], ["flow"],
+          ...Array.from({ length: 8 }, (_, i) => ["omp", (i * 0.37) % 0.93]), ["flow"], [end], ["flow"], ["wait", 1500], ["flow"], ["leave"],
+          ...cold ? [["boot", 1]] : [], ["past", 0.9, 70], ["open"], ["flow"], ["wait", 300], ["flow"]],
+      }, {
+        trace: ([step], { phone }) => {
+          if (step !== "flow") return;
+          const { messages, pending, outbox: [sent] } = phone.shown();
+          if (!sent) return;
+          const held = messages.some((row) => row.sourceEntryId && phone.identify(row)?.command === sent.commandId);
+          if (phone.visit === 1 && held) seen = true;
+          last = { held, visit: phone.visit, status: sent.receipt?.code, pending: pending.map((entry) => entry.text) };
+        },
+      });
+      assert.equal(broken, null, broken?.message);
+      assert.equal(seen, true, "the phone actually showed the saved row");
+      assert.deepEqual(last, { held: false, visit: 2, status: end === "crash" ? "agent_interrupted" : "agent_accepted_outcome_untracked", pending: [] });
+    }
+  });
+
 for (const { code, seed, profile, ops } of schedules)
   test(`${promises[code]} (seed ${seed})`, async () => {
     const broken = await run({ profile, ops });

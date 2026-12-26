@@ -58,6 +58,8 @@ export interface QueuedPrompt {
   state: CommandReceiptState;
   receipt?: CommandReceipt;
   receiptBinding?: unknown;
+  /** This phone has shown the saved row. Only on a view of the outbox, never a delivery receipt. */
+  shownRow?: { id: string; at: number };
   /** Browser row incarnation; legacy/native rows are deliberately not backfilled. */
   intentToken?: string;
   error?: string;
@@ -358,6 +360,47 @@ function parseFallback(raw: string | null, namespace: string, strict = false): S
     return [];
   }
 }
+// A chat page is disposable. Losing that page must not turn a prompt we saw
+// being answered into an interrupted send to check. Keep just the pairing of
+// local intent and file row, including for Android-owned sends. Nothing here
+// is sent to the owner or authorises a retry, a receipt or a removal.
+const shownKey = (namespace: string) => `omp-shown-prompts:${namespace}`;
+type ShownRow = NonNullable<QueuedPrompt["shownRow"]>;
+const mayBeInterrupted = (entry: QueuedPrompt) => !isTerminal(entry.state) || turnOutcome(entry) === "interrupted";
+const incarnation = ({ commandId, intentToken, sessionPath, createdAt }: QueuedPrompt) =>
+  sha256Hex(JSON.stringify([commandId, intentToken, sessionPath, createdAt]));
+
+function readShown(): Map<string, ShownRow> {
+  const rows = new Map<string, ShownRow>();
+  try {
+    const saved = JSON.parse(localStorage.getItem(shownKey(activeNamespace)) ?? "[]");
+    if (Array.isArray(saved)) for (const pair of saved) {
+      if (!Array.isArray(pair)) continue;
+      const [key, row] = pair;
+      if (typeof key === "string" && typeof row?.id === "string" && row.id && Number.isFinite(row.at)) rows.set(key, row);
+    }
+  } catch { /* No saved evidence: leave the send available to check. */ }
+  return rows;
+}
+
+export function rememberShown(namespace: string, matches: ReadonlyMap<QueuedPrompt, ShownRow>): void {
+  if (namespace !== activeNamespace || matches.size === 0) return;
+  const stored = readShown(), keep = new Map<string, ShownRow>();
+  // Only retain evidence for current outbox entries. Another tab can have
+  // seen a different message since the last snapshot here.
+  cachedEntries = cachedEntries.map(entry => {
+    if (!mayBeInterrupted(entry)) return entry;
+    const key = incarnation(entry);
+    const row = entry.shownRow ?? stored.get(key) ?? matches.get(entry);
+    if (!row) return entry;
+    keep.set(key, row);
+    return entry.shownRow ? entry : { ...entry, shownRow: row };
+  });
+  try { localStorage.setItem(shownKey(namespace), JSON.stringify([...keep])); }
+  catch { /* Keep this snapshot even where storage is unavailable. */ }
+  emitQueueChange();
+}
+
 function refreshSnapshot(records: readonly QueuedPrompt[]): void {
   const next = records
     .slice()
@@ -368,7 +411,12 @@ function refreshSnapshot(records: readonly QueuedPrompt[]): void {
   // A local committed save also supersedes any older in-flight listing.
   nativeSnapshotGeneration++;
   cachedRaw = raw;
-  cachedEntries = next;
+  const shown = readShown();
+  cachedEntries = shown.size === 0 ? next : next.map(entry => {
+    if (!mayBeInterrupted(entry)) return entry;
+    const row = shown.get(incarnation(entry));
+    return row ? { ...entry, shownRow: row } : entry;
+  });
   emitQueueChange();
   syncNativePoll();
 }
@@ -1392,6 +1440,10 @@ export async function clearAsync(
   namespace?: string,
 ): Promise<void> {
   const scope = scopeOf(namespace);
+  if (!sessionPath) {
+    try { localStorage.removeItem(shownKey(scope)); }
+    catch { /* Unavailable display storage must not block clearing the actual outbox. */ }
+  }
   if (usesNativeOutbox()) {
     await nativeOutboxRequest("clear", scope, { sessionPath });
     await refreshNativeSnapshot(scope);

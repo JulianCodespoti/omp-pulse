@@ -40,18 +40,30 @@ const CLOCK_SLACK_MS = 1_000;
 function canonicalIntents(
   messages: readonly UiMessage[], entries: readonly QueuedPrompt[], { taken, notTaken }: Record<"taken" | "notTaken", ReadonlySet<string>>,
   clockShift: number, neverArrived: ReadonlySet<string>,
-): Set<string> {
-  const rows = new Map<string, UiMessage[]>(), matched = new Set<string>();
+): Map<string, UiMessage | undefined> {
+  const rows = new Map<string, UiMessage[]>(), matched = new Map<string, UiMessage | undefined>();
   /** The rows that are none of these messages, by their words. */
   const others = new Set<UiMessage>();
   const lost = new Set(entries.filter((entry) => needsOwnStatus(entry, neverArrived)).map((entry) => `local:${entry.commandId}`));
   const byId = new Map(entries.map((entry) => [`local:${entry.commandId}`, entry]));
+  // A prompt shown on an earlier visit can now be outside the window.
+  // Reserve just its row: it must not take a second equal prompt as well.
+  const used = new Set<string>();
+  for (const [id, entry] of byId) {
+    const { shownRow, receipt } = entry;
+    if (shownRow && receipt && turnOutcome(entry) === "interrupted" && receipt.commandId === entry.commandId
+      && receipt.createdAt <= shownRow.at && shownRow.at <= receipt.updatedAt) {
+      matched.set(id, undefined);
+      used.add(shownRow.id);
+    }
+  }
   for (const message of messages) {
+    if (message.sourceEntryId && used.has(message.sourceEntryId)) continue;
     const words = typedText(message);
     if (words === null || isEcho(message)) continue;
     const slot = slotOf(message);
-    if (slot.startsWith("local:") && !lost.has(slot) && !isOlder(message, byId.get(slot))) {
-      matched.add(slot);
+    if (slot.startsWith("local:") && !matched.has(slot) && !lost.has(slot) && !outsideLifetime(message, byId.get(slot))) {
+      matched.set(slot, message);
       continue;
     }
     others.add(message);
@@ -66,7 +78,7 @@ function canonicalIntents(
     if (!isOpen(id) || notTaken.has(id) || entry.state === "saved" || entry.state === "dispatching"
       || (entry.state === "failed" && !turnOutcome(entry)) || entry.receipt?.code === "agents_busy") continue;
     const bucket = rows.get(rowKey(entry.text, entry.imageCount));
-    const row = bucket?.findLast((other) => isMade(other, madeBetween(entry))) ?? bucket?.findLast((other) => !isOlder(other, entry));
+    const row = bucket?.findLast((other) => isMade(other, madeBetween(entry))) ?? bucket?.findLast((other) => !outsideLifetime(other, entry));
     // A known older transcript row is never evidence for this newer intent.
     // Compared on the phone's clock: a computer running behind (WSL drifts)
     // stamped its row before the phone sent it, so the raw comparison never
@@ -74,7 +86,7 @@ function canonicalIntents(
     if (!row || (row.createdAt && row.createdAt.getTime() + clockShift + CLOCK_SLACK_MS < entry.createdAt)) continue;
     bucket!.splice(bucket!.indexOf(row), 1);
     others.delete(row);
-    matched.add(id);
+    matched.set(id, row);
   }
   const claim = (spanOf: (entry: QueuedPrompt) => Span | undefined) => {
     for (const entry of newestFirst) {
@@ -82,14 +94,38 @@ function canonicalIntents(
       const row = span && [...others].findLast((other) => isMade(other, span));
       if (!row) continue;
       others.delete(row);
-      matched.add(id);
-  }
+      matched.set(id, row);
+    }
   };
   claim(madeBetween);
   // An agent can take long to start. The command it died over has run if the file gained a message until then that is nobody
   // else's, and sent again it would run twice.
   claim((entry) => turnOutcome(entry) === "interrupted" && entry.receipt ? [entry.receipt.createdAt, entry.receipt.updatedAt] : undefined);
   return matched;
+}
+
+/** Pair only actual file rows, in the same order as the queue bar. A local echo, a live frame and a receipt alone do not count. */
+export function shownPrompts(
+  saved: readonly UiMessage[], entries: readonly QueuedPrompt[], waiting: readonly UiMessage[], clockShift: number,
+): Map<QueuedPrompt, NonNullable<QueuedPrompt["shownRow"]>> {
+  const shown = new Map<QueuedPrompt, NonNullable<QueuedPrompt["shownRow"]>>();
+  const candidates = entries.filter(entry => !entry.shownRow && (entry.state === "running" || entry.state === "received"
+    || turnOutcome(entry) === "interrupted" || isPendingIntent(entry)));
+  if (!candidates.length) return shown;
+  const notTaken = new Set(waiting.map(row => row.id));
+  const pairs = canonicalIntents(saved, entries, { taken: NO_SENDS, notTaken }, clockShift, NO_SENDS);
+  for (const entry of candidates) {
+    const id = `local:${entry.commandId}`, row = pairs.get(id);
+    if (!row?.sourceEntryId || notTaken.has(id)) continue;
+    const at = row.startedAt ?? row.createdAt?.getTime();
+    if (at === undefined || !Number.isFinite(at) || entry.receipt && at < entry.receipt.createdAt) continue;
+    // A file update can beat the acknowledgement. In that case remember
+    // only a row that actually replaced this echo, not a same-text guess.
+    if (isPendingIntent(entry) && row.slotKey !== id) continue;
+    const exact = typedText(row)?.trim() === entry.text.trim() && row.parts.filter(part => part.kind === "image").length === entry.imageCount;
+    if (exact || isCommand(entry) && !isPendingIntent(entry)) shown.set(entry, { id: row.sourceEntryId, at });
+  }
+  return shown;
 }
 
 /** omp can say a command in other words than it was sent in (a prompt template stands for more), or run it and say nothing. */
@@ -109,12 +145,16 @@ export function madeBetween(entry: QueuedPrompt): Span | undefined {
   // Until the turn ends, the last change was omp having it, however long it was held before that for want of a free agent.
   // How a turn ended says nothing of how long the prompt was on its way.
   const had = state === "received" || state === "running" ? updatedAt : turnOutcome(entry) ? createdAt : Math.min(updatedAt, createdAt + SLOWEST_START_MS);
-  return [createdAt, had + MADE_WITHIN_MS];
+  // No row made by the next process can be a command the last one was holding.
+  return [createdAt, turnOutcome(entry) === "interrupted" ? Math.min(updatedAt, had + MADE_WITHIN_MS) : had + MADE_WITHIN_MS];
 }
-/** Whether a row was made before the computer had this message, by the computer's own clock: whatever its words, it is another one. */
-function isOlder({ startedAt }: UiMessage, entry: QueuedPrompt | undefined): boolean {
-  const had = entry && madeBetween(entry)?.[0];
-  return startedAt !== undefined && had !== undefined && startedAt < had;
+/** Even matching words (or a slot inherited on those words) can be another phone's send, before ours or after omp died. */
+function outsideLifetime({ startedAt, createdAt }: UiMessage, entry: QueuedPrompt | undefined): boolean {
+  if (!entry?.receipt) return false;
+  const had = madeBetween(entry)?.[0];
+  if (startedAt !== undefined && had !== undefined && startedAt < had) return true;
+  const at = startedAt ?? createdAt?.getTime();
+  return at !== undefined && turnOutcome(entry) === "interrupted" && at > entry.receipt.updatedAt;
 }
 function isMade({ startedAt, createdAt }: UiMessage, span: Span | undefined): boolean {
   const at = startedAt ?? createdAt?.getTime();
@@ -201,6 +241,9 @@ interface ChatView {
   movedOn?: boolean;
 }
 
+/** The current page cannot say whether an interrupted send before it ran. This is a view, never outbox state. */
+export type PendingSend = QueuedPrompt & { readonly beforeWindow?: true };
+
 /** Read-only projection of the active credential's retained intents. Native
  * persistence survives a WebView/controller; its rowless intents need no local
  * echo proof. Existing local echoes still require their exact live provenance.
@@ -226,7 +269,7 @@ interface ChatView {
 export function projectPendingIntents(
   messages: UiMessage[], entries: readonly QueuedPrompt[], sessionPath: string | null, scope: string, controller: object,
   { queued, queueHeardAt = Infinity, clockShift = 0, writtenAt = -Infinity, isStale = false, waiting = NONE, left = NONE, busy = false, isIdle = false, hasEarlier = true, hasLater = false, neverArrived = NO_SENDS, movedOn = false }: ChatView = {},
-): { messages: UiMessage[]; pending: QueuedPrompt[]; localEntries: Map<UiMessage, QueuedPrompt> } {
+): { messages: UiMessage[]; pending: PendingSend[]; localEntries: Map<UiMessage, QueuedPrompt> } {
   const localEntries = new Map<UiMessage, QueuedPrompt>();
   const scoped = scope && sessionPath ? entries.filter(entry => entry.sessionPath === sessionPath) : [];
   if (scoped.length === 0 && waiting.length === 0) return { messages, pending: [], localEntries };
@@ -257,8 +300,9 @@ export function projectPendingIntents(
     if (hasLater && (state === "running" || state === "completed" || hasReached(entry) && isQueueKnown(entry))) return true;
     return isFurtherUp(entry) && (hasReached(entry) && isIdle && !busy || (hasReached(entry) || state === "accepted") && isQueueKnown(entry));
   };
-  /** Its agent died, and what is held of the file goes from before it was sent to after that, or to the end, without it. */
-  const isCutOff = (entry: QueuedPrompt) => turnOutcome(entry) === "interrupted" && !canonical.has(`local:${entry.commandId}`) && !isFurtherUp(entry)
+  // A page starting after the interruption cannot prove that omp took the message. It used to make the only
+  // copy disappear after reopening a long chat. Keep it for review, distinct from a known gap in the file.
+  const isCutOff = (entry: QueuedPrompt) => turnOutcome(entry) === "interrupted" && !canonical.has(`local:${entry.commandId}`)
     && (!isStale || entry.receipt !== undefined && entry.receipt.updatedAt + clockShift < lastSaved);
   const held = queued ? heldQueueCounts(queued) : new Map<string, number>();
   const heldIds = new Set<string>();
@@ -326,6 +370,7 @@ export function projectPendingIntents(
   }
   const pending = scoped.filter(entry => inBar.has(entry.commandId) || intents.has(entry.commandId) && !owned.has(entry.commandId)
     && !canonical.has(`local:${entry.commandId}`) && !heldIds.has(entry.commandId) && !consumed.has(entry.commandId))
+    .map((entry): PendingSend => turnOutcome(entry) === "interrupted" && isFurtherUp(entry) ? { ...entry, beforeWindow: true } : entry)
     .sort((a, b) => a.createdAt - b.createdAt || a.commandId.localeCompare(b.commandId));
   return { messages: filtered ?? messages, pending, localEntries };
 }
