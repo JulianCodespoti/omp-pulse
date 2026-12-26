@@ -330,6 +330,11 @@ text or photos in the next draft. When the daemon admits a new prompt it acknowl
 those IDs in that chat, including the file it has moved to. Repeating a command
 cannot acknowledge a different draft. The IDs never go to the model.
 
+A journal record moved into a copy remembers up to 64 previous file names.
+A phone checks its outbox for the same ID under those names too. An unrelated
+chat with the same ID keeps its own draft. If the copy opens during a save
+check, that check still asks about the path on the original receipt.
+
 An explicit Remove action may acknowledge a
 deliberate discard. Reconnect replays unacknowledged records; recovery never sends
 a prompt.

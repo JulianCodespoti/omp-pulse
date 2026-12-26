@@ -175,7 +175,7 @@ export async function editFailedSend(
     throw new Error("The original photos are unavailable. The message has been kept.");
   const recoveryId = JSON.stringify(["outbox-edit", entry.commandId, entry.createdAt, "failed"]);
   const notice = await restoreWithdrawnDraft(
-    entry.sessionPath, { messages: [{ text: entry.text, images }], imagesDropped: false, truncated: false }, namespace, recoveryId, entry.recoveryIds,
+    entry.sessionPath, { messages: [{ text: entry.text, images }], imagesDropped: false, truncated: false }, namespace, recoveryId, { replaces: entry.recoveryIds },
   );
   if (!await removeSend(entry.commandId, cancel, dropEcho)) { showToast(EDIT_KEPT_NOTICE); return; }
   if (notice) showToast(notice);

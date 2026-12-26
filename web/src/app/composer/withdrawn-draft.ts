@@ -11,14 +11,15 @@ export async function restoreWithdrawnDraft(
   withdrawn: WithdrawnQueue,
   namespace = getDraftNamespace(),
   recoveryId = withdrawn.recoveryId,
-  replaces?: readonly string[],
+  { replaces, previousPaths }: { replaces?: readonly string[]; previousPaths?: readonly string[] } = {},
 ): Promise<string | null> {
   if (!withdrawn.messages.length && !withdrawn.imagesDropped && !withdrawn.truncated) return null;
   const restored = await getAttachmentDraft(namespace, sessionPath).restoreContent(
     withdrawn.messages,
     (text, id, references) => restoreSavedDraft(sessionPath, text, namespace, id, references),
     recoveryId, removedDraftImages(sessionPath, namespace),
-    async id => await submittedRecovery(sessionPath, namespace, id) || draftReplaced(sessionPath, namespace, id),
+    async id => await submittedRecovery(sessionPath, namespace, id, previousPaths) || draftReplaced(sessionPath, namespace, id)
+      || !!previousPaths?.some(path => draftReplaced(path, namespace, id)),
   );
   if (!restored) return null;
   if (recoveryId && replaces?.length) rememberReplacedDraft(sessionPath, namespace, recoveryId, replaces);

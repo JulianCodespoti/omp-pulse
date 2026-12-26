@@ -63,7 +63,7 @@ function keyFor(
 ): string | null {
   return sessionPath ? `${DRAFT_PREFIX}${namespace}:${sessionPath}` : null;
 }
-type DraftSend = Pick<ReceiptIntent, "sessionPath" | "commandId">;
+type DraftSend = Pick<ReceiptIntent, "sessionPath" | "commandId"> & { continuedTo?: string };
 type SavedTextDraft = {
   saving?: DraftSend;
   replaced?: readonly string[];
@@ -85,7 +85,7 @@ function readTextDraft(sessionPath: string | null, namespace: string, tolerateUn
           format: value.format, text: value.text, recoveries: value.recoveries,
           replaced: Array.isArray(value.replaced) ? value.replaced.filter(id => typeof id === "string") : undefined,
           saving: typeof value.saving?.commandId === "string" && typeof value.saving.sessionPath === "string"
-            && (value.saving.sessionPath === sessionPath || sessionPath === "__director__") ? value.saving : undefined,
+            && (value.saving.sessionPath === sessionPath || value.saving.continuedTo === sessionPath || sessionPath === "__director__") ? value.saving : undefined,
           references: Array.isArray(value.references) ? value.references.filter(reference =>
             reference && Number.isInteger(reference.start) && Number.isInteger(reference.end)
             && reference.start >= 0 && reference.end > reference.start && reference.end <= value.text!.length
@@ -175,9 +175,16 @@ export function removeDraft(
  * the copy has a draft of its own.
  */
 export function carryDraft(from: string, to: string, namespace = getDraftNamespace()): void {
-  const { text, recoveries, replaced } = readTextDraft(from, namespace);
-  if (text && !readTextDraft(to, namespace).text && writeDraft(to, text, namespace, { recoveries, replaced }))
-    removeDraft(from, namespace, text);
+  const { text, recoveries, replaced, removedImages, saving } = readTextDraft(from, namespace);
+  const destination = readTextDraft(to, namespace);
+  if (!text || destination.text || destination.saving) return;
+  // An outbox lookup can still be running when the chat moves. Carry the
+  // check too, or this becomes an editable second copy. Only the original
+  // path can look up its receipt, even if the chat moves more than once.
+  if (writeDraft(to, text, namespace, {
+    recoveries, replaced, removedImages,
+    saving: saving && { ...saving, continuedTo: to },
+  })) removeDraft(from, namespace, text);
 }
 /**
  * Text a refused send must put back. The payload stays first and anything

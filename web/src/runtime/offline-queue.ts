@@ -1023,9 +1023,10 @@ function journalIds(ids: unknown): string[] | undefined {
 
 /** A reply to get_queue_recovery can cross a send. Check the durable
  * command, not the visible queue: its row may already have settled. */
-export async function submittedRecovery(path: string, namespace: string, id: string): Promise<boolean> {
+export async function submittedRecovery(path: string, namespace: string, id: string, previousPaths?: readonly string[]): Promise<boolean> {
   if (!journalId.test(id)) return false;
-  const owns = (entry: QueuedPrompt) => entry.sessionPath === path && entry.recoveryIds?.includes(id);
+  const owns = (entry: QueuedPrompt) => entry.recoveryIds?.includes(id) &&
+    (entry.sessionPath === path || previousPaths?.includes(entry.sessionPath));
   // Read in import order so migration cannot hide a send between stores.
   const read = async () => (await readAllRecords(namespace)).some(owns);
   if (!usesNativeOutbox()) return exclusive(namespace, read);

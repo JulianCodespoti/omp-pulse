@@ -171,6 +171,23 @@ fn write_record(path: &FsPath, record: &impl serde::Serialize) -> Result<(), Str
     result.map_err(|e| format!("cannot persist withdrawn draft: {e}"))
 }
 
+// A phone may still have the edited draft waiting to send to a previous
+// file. Only these names, not another chat with an equal item ID, identify
+// the same recovery. Bound the list even across repeated folder moves.
+fn remember_path(record: &mut Value, session: &str) {
+    const MAX_PATHS: usize = 64;
+    let mut paths = match record["previousPaths"].take() {
+        Value::Array(paths) => paths,
+        _ => Vec::new(),
+    };
+    paths.retain(|p| p.is_string() && p != session);
+    paths.push(json!(session));
+    if paths.len() > MAX_PATHS {
+        paths.drain(..paths.len() - MAX_PATHS);
+    }
+    record["previousPaths"] = Value::Array(paths);
+}
+
 /// A chat goes on in another file. The phones that follow it ask for its drafts
 /// under that name, so they are kept under that name from now on.
 pub(super) fn follow(state_dir: &FsPath, from: &str, to: &str) -> Result<(), String> {
@@ -184,6 +201,10 @@ pub(super) fn follow(state_dir: &FsPath, from: &str, to: &str) -> Result<(), Str
         let Ok(mut record) = serde_json::from_slice::<Value>(&bytes) else {
             continue;
         };
+        if record["sessionPath"].as_str() != Some(from) {
+            continue;
+        }
+        remember_path(&mut record, from);
         record["sessionPath"] = json!(to);
         write_record(&prepared_directory(state_dir, to)?.join(name), &record)?;
         let _ = std::fs::remove_file(&old);
@@ -215,7 +236,10 @@ pub(super) fn replay(state_dir: &FsPath, asked: &str, working: &str) -> Result<V
             return Err("withdrawn draft belongs to another session".into());
         }
         // The phone takes a draft only for the chat it asked about.
-        record["sessionPath"] = json!(asked);
+        if session != asked {
+            remember_path(&mut record, session);
+            record["sessionPath"] = json!(asked);
+        }
         return Ok(Value::Object(serde_json::Map::from_iter([
             ("recoveries".into(), Value::Array(vec![record])),
             ("hasMore".into(), Value::Bool(index + 1 < paths.len())),
@@ -417,6 +441,33 @@ mod tests {
         ] {
             assert!(prompt_ids(&json!({"recoveryIds": bad})).is_none());
         }
+    }
+
+    #[test]
+    fn a_copy_keeps_the_paths_of_this_record_only() {
+        let root = root();
+        let removed = json!({"removed":true,"text":"hello"});
+        for session in ["old", "unrelated"] {
+            retain(&root, session, "message", Some("one"), removed.clone()).unwrap();
+        }
+        follow(&root, "old", "middle").unwrap();
+        follow(&root, "middle", "new").unwrap();
+        let here = replay(&root, "new", "new").unwrap();
+        let stale = replay(&root, "old", "new").unwrap();
+        assert_eq!(
+            here["recoveries"][0]["previousPaths"],
+            json!(["old", "middle"])
+        );
+        assert_eq!(
+            stale["recoveries"][0]["previousPaths"],
+            json!(["old", "middle", "new"])
+        );
+        let id = here["recoveries"][0]["id"].as_str().unwrap();
+        acknowledge(&root, "old", "new", id).unwrap();
+        let other = replay(&root, "unrelated", "unrelated").unwrap();
+        assert_eq!(other["recoveries"][0]["id"], id);
+        assert!(other["recoveries"][0].get("previousPaths").is_none());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

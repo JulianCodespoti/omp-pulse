@@ -586,7 +586,11 @@ export class DurableSends {
           if (!isJsonObject(record) || record.sessionPath !== path || typeof record.id !== "string") throw new Error("Invalid queued-content recovery record");
           const withdrawn = parseWithdrawnQueue(record.data);
           if (!withdrawn || withdrawn.recoveryPending) throw new Error("Queued content is not ready to recover");
-          const notice = await restoreWithdrawnDraft(path, withdrawn, namespace, record.id);
+          // The draft can move with the agent while the outbox is still
+          // addressing the original. Only the owner knows which files it came from.
+          const previousPaths = Array.isArray(record.previousPaths)
+            ? record.previousPaths.filter((file): file is string => typeof file === "string") : undefined;
+          const notice = await restoreWithdrawnDraft(path, withdrawn, namespace, record.id, { previousPaths });
           await this.acknowledgeQueueRecovery(path, record.id, namespace);
           if (notice && this.chat.path === path && this.namespace === namespace) showToast(notice);
         }
