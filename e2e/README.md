@@ -224,6 +224,7 @@ failures.
 | `verify-private-surfaces.py` | omp | every undocumented omp surface Pulse uses, each proved by its effect in a real desktop omp and a real worker; a failure names the surface, what Pulse loses and the omp version | own |
 | `verify-laptop-handoff.mjs` | omp | "Open on laptop" moves a conversation into a herdr tab, starting herdr when safe; busy refusals | yes |
 | `verify-notify-e2e.mjs` | omp | a finished turn reaches a subscribed phone | scripted |
+| `verify-update-held-order.mjs` | omp | two sends waiting for a free agent go before a third sent after an update, even when one request is repeated | scripted |
 | `verify-swap.mjs` | omp | the daemon changes to another build while three agents work: same processes, whole reply, open question answered, waiting messages sent, everything told once; a build that does not work changes nothing | scripted |
 | `verify-stop.mjs` | omp | Stop interrupts a turn promptly | scripted |
 | `verify-a11y.mjs` | browser | contrast, touch-target size and clipped text across the main surfaces | no |

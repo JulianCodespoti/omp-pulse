@@ -45,7 +45,10 @@ are only added, and each has a default. A test in
 
 Receipts stay where they are, on disk. Those of an agent that came along are not
 marked as cut off, and are watched again (`Unfinished` in
-`src/server/http/prompt/sending.rs`).
+`src/server/http/prompt/sending.rs`). Messages still waiting for an agent take
+back their places before the daemon accepts a new request. A new send waits to
+find out which file each older one belongs to. This keeps them in order even
+when one phone still has the original chat open and another sends to the copy.
 
 A chat in a terminal is linked over a socket to its own omp, which dials the new
 daemon by itself. The new daemon takes it for a link that has just dropped
@@ -74,5 +77,6 @@ failure: the change waits for that too, and tries again.
 Tests: `src/omp/child/handover/tests.rs` and `src/swap/tests.rs`,
 `e2e/daemon/verify-swap-sockets.mjs` (a read during the closing handshake),
 `e2e/omp/verify-swap.mjs` (three working agents, two updates, a build that does not
-work) and `e2e/browser/verify-swap.mjs` (what a reader sees, frame by frame, of a
+work), `e2e/omp/verify-update-held-order.mjs` (three sends across an update)
+and `e2e/browser/verify-swap.mjs` (what a reader sees, frame by frame, of a
 chat Pulse runs and of one in a terminal, both at work).
