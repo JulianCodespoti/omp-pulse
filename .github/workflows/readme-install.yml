@@ -1,4 +1,4 @@
-name: Public README to first reply and model shutdown on Intel macOS
+name: Public downloads to first reply without source or installer files
 on:
   push:
     branches: [test/readme-first-reply]
@@ -6,7 +6,8 @@ on:
 permissions:
   contents: read
 env:
-  SOURCE: 4484dd77ed83782f283e67c88510cd7ea145cfd8
+  SOURCE: f07f64ada485fdbad01b23ee28a29a7b87fc531d
+  README_BLOB: 5da73e3d6cc386bfacfea41ee520197be077ef09
 jobs:
   public:
     name: Public / ${{ matrix.os }} / ${{ matrix.method }} / local
@@ -19,37 +20,44 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - { os: ubuntu-24.04, method: sh }
+          - { os: macos-15, method: sh }
           - { os: macos-15-intel, method: sh }
+          - { os: ubuntu-24.04-arm, method: sh }
+          - { os: windows-latest, method: powershell }
+          - { os: windows-latest, method: pwsh }
+          - { os: macos-15, method: brew }
+          - { os: ubuntu-24.04, method: brew }
     steps:
-      - uses: actions/checkout@v7
+      - name: Only browser automation, model download checks and their dependencies
+        uses: actions/checkout@v7
         with:
-          ref: ${{ env.SOURCE }}
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          path: driver
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /web/hosted-install.*
             /web/model-download.sh
             /web/base-install.sh
-      - name: Use the README as published and only the browser driver from this branch
+            /web/package.json
+            /web/package-lock.json
+            /e2e/lib/wait.mjs
+            /e2e/lib/scripted-model.mjs
+      - name: Get only the merged README, without a local installer or application
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$SOURCE"
-          test "$(git -C driver rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -z "${OMP_PULSE_VERSION:-}${OMP_PULSE_INSTALL_DIR:-}${OMP_PULSE_BASE_URL:-}${INSTALL_SOURCE:-}"
-          # Bypass Git for Windows' CRLF conversion, as on GitHub's copy button.
-          for name in README.md docs/user/windows.md docs/user/getting-started.md; do
+          for name in README.md install.ps1 install.sh src Cargo.toml public web/src target; do
+            test ! -e "$name"
+          done
+          curl --retry 3 -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$SOURCE/README.md" -o README.md
+          test "$(git hash-object --no-filters README.md)" = "$README_BLOB"
+          echo "PASS README $README_BLOB without local installers, daemon or client"
+          # Copy the commands with GitHub's line endings even on Windows.
+          for name in web/hosted-install.{mjs,sh,ps1} web/model-download.sh web/base-install.sh; do
             git show "HEAD:$name" > "$name"
           done
-          for name in web/hosted-install.{mjs,sh,ps1} web/model-download.sh web/base-install.sh; do
-            test ! -e "$name"
-            git -C driver show "HEAD:$name" > "$name"
-          done
-          git hash-object --no-filters README.md
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -121,3 +129,51 @@ jobs:
           $streams = @((Get-Item -LiteralPath $exe -Stream *).Stream)
           Write-Host 'Zone identifier present:' ($streams -contains 'Zone.Identifier')
           Write-Host 'No Explorer or SmartScreen interaction'
+  clean:
+    name: Linux base / ${{ matrix.image }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:24.04', 'debian:trixie-slim', 'alpine:3.24']
+    steps:
+      - name: Only browser automation, model download checks and their dependencies
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /web/hosted-install.*
+            /web/model-download.sh
+            /web/base-install.sh
+            /web/package.json
+            /web/package-lock.json
+            /e2e/lib/wait.mjs
+            /e2e/lib/scripted-model.mjs
+      - name: Get only the merged README, without a local installer or application
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "${OMP_PULSE_VERSION:-}${OMP_PULSE_INSTALL_DIR:-}${OMP_PULSE_BASE_URL:-}${INSTALL_SOURCE:-}"
+          for name in README.md install.ps1 install.sh src Cargo.toml public web/src target; do
+            test ! -e "$name"
+          done
+          curl --retry 3 -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$SOURCE/README.md" -o README.md
+          test "$(git hash-object --no-filters README.md)" = "$README_BLOB"
+          echo "PASS README $README_BLOB without local installers, daemon or client"
+          # Copy the commands with GitHub's line endings even on Windows.
+          for name in web/hosted-install.{mjs,sh,ps1} web/model-download.sh web/base-install.sh; do
+            git show "HEAD:$name" > "$name"
+          done
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Browser driver only on host
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix web
+      - name: Test the public downloads and a real model in the base image
+        env:
+          IMAGE: ${{ matrix.image }}
+          VM_KIND: ${{ runner.environment }}
+        run: bash web/base-install.sh
