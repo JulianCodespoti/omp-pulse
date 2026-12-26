@@ -2,15 +2,13 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { JSX } from "react";
-import { ArrowUpIcon, CircleAlertIcon, CircleStopIcon, CopyIcon, MessageCircleQuestionMarkIcon, MessagesSquareIcon, SquareIcon } from "lucide-react";
+import { ArrowUpIcon, CircleAlertIcon, CircleStopIcon, MessageCircleQuestionMarkIcon, MessagesSquareIcon, SquareIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Markdown } from "@/components/markdown";
 import { SessionResources } from "@/app/parts/SessionResources";
 import { readPairingToken } from "@/platform/browser-storage";
-import { ClipboardAttempt } from "@/platform/clipboard";
-import { showToast } from "@/app/Notices";
 import { DaemonApi } from "@/runtime/rpc-client";
 import {
   adoptBtwRecord,
@@ -23,7 +21,7 @@ import {
   type BtwTurn,
 } from "@/runtime/btw";
 
-import { IconAction } from "../ui/IconAction";
+import { CopyButton } from "../parts/CopyButton";
 import { Row, RowGroup } from "../ui/Row";
 import { BottomSheet, SheetBack, SheetEmpty, SheetLoading } from "../ui/Sheet";
 import { ErrorNotice } from "../ui/ErrorNotice";
@@ -75,22 +73,19 @@ function statusIcon(turn: BtwTurn): JSX.Element {
 
 function TurnView({ turn, sessionPath }: { turn: BtwTurn; sessionPath?: string | null }): JSX.Element {
   const running = turn.status === "running";
-  const [clipboard] = useState(() => new ClipboardAttempt());
   const label = questionLabel(turn.question);
   const prompt = !running && label !== turn.question && turn.status === "complete"
     ? /\nPrompt:\s*\n([\s\S]+)/i.exec(turn.answer)?.[1]?.trim()
     : undefined;
-  useLayoutEffect(() => () => clipboard.cancel(), [clipboard, sessionPath]);
-  const copyAnswer = async () => {
-    const copied = await clipboard.run(prompt || turn.answer);
-    if (copied !== null) showToast(copied ? (prompt ? "Prompt copied" : "Answer copied") : "Couldn’t copy the answer", copied ? "success" : "error");
-  };
   return (
     <div className="flex flex-col gap-2">
       <p className="self-end rounded-xl bg-card px-4 py-2.5 text-body text-foreground [overflow-wrap:anywhere]">{label}</p>
       {turn.answer ? <SessionResources sessionPath={sessionPath}><Markdown isAnimating={running} readableTables>{turn.answer}</Markdown></SessionResources> : null}
       {turn.answer && !running ? (
-        <IconAction Icon={CopyIcon} label={prompt ? "Copy prompt" : "Copy answer"} className="-ml-1.5" onClick={() => void copyAnswer()} data-testid="btw-copy-answer" />
+        // Confirm on the button: the success notice took room from the
+        // sheet, moving the answer again just as it was copied.
+        <CopyButton key={sessionPath} text={prompt || turn.answer} label={prompt ? "Copy prompt" : "Copy answer"}
+          size="icon-sm" className="-ml-1.5" testId="btw-copy-answer" />
       ) : null}
       {running && !turn.answer ? <p className="text-note text-tertiary">Thinking…</p> : null}
       {turn.status === "error" ? (
@@ -260,8 +255,11 @@ export function BtwSheet({
     if (!busy) void ask(draft, selected?.id);
   };
 
+  // Reserve the reading area from the first frame. Sizing a bottom sheet
+  // to a live answer lifted the line being read every time a word wrapped,
+  // then once more when Copy appeared. The footer spans all those states.
   const footer = (
-    <div className="flex items-end gap-2">
+    <div data-sheet-fill="" className="flex items-end gap-2">
       {/* The placeholder stays on one line with an ellipsis, so large text
           never splits it mid-word. */}
       <Textarea
