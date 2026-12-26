@@ -287,6 +287,7 @@ failures.
 | `verify-recording.mjs` | browser | the opt-in recording: off until asked, both sides arrive, no message text in it, the report reads it, off and delete work | no |
 | `verify-reliability-transitions.mjs` | browser | cross-layer reliability transitions | scripted |
 | `verify-resync-turn.mjs` | browser | a turn whose end frames were dropped still ends on screen | scripted |
+| `verify-send-clock.mjs` | browser | a clock correction with the first request held: both phones see the four sends in the right chats and in order | scripted |
 | `verify-send.mjs` | browser | the primary journey: create a session, send, get a reply | scripted |
 | `verify-session-actions.mjs` | browser | every session-sheet action does its job | no |
 | `verify-shared-drafts.mjs` | browser | two views of one conversation do not overwrite a saved draft | no |

@@ -219,7 +219,19 @@ final class NativeOutbox {
         Cursor query(String table,String[] columns,String where,String[] args,String group,String having,String order,String limit) {
             if(failQuery) throw new IllegalStateException("synthetic SQLite read failure");
             List<Map<String,Object>> rows=new ArrayList<>();
-            for(Map<String,Object> row:tables.get(table)) if(match(row,where,args)) rows.add(new LinkedHashMap<>(row));
+            boolean withOrder=Arrays.equals(columns,new String[]{"*","rowid AS send_order"});
+            if(withOrder) {
+                List<String> names=new ArrayList<>(schema.get(table)); names.add("send_order");
+                columns=names.toArray(new String[0]);
+            }
+            long rowid=0;
+            for(Map<String,Object> row:tables.get(table)) {
+                rowid++;
+                if(!match(row,where,args)) continue;
+                Map<String,Object> copy=new LinkedHashMap<>(row);
+                if(withOrder) copy.put("send_order",rowid);
+                rows.add(copy);
+            }
             if("namespace,origin,updated_at DESC".equals(order)) rows.sort(java.util.Comparator.comparing((Map<String,Object> row) -> String.valueOf(row.get("namespace"))+row.get("origin"))
                     .thenComparing(row -> -((Number)row.get("updated_at")).longValue()));
             return new Cursor(rows,columns==null ? schema.get(table).toArray(new String[0]) : columns);

@@ -102,6 +102,23 @@ for (const indexedDB of [false, true])
     assert.equal(f.snapshot()[1].state, 'dispatching');
   });
 
+test('send order includes a write by another tab after the first read', async t => {
+  const { w, f } = await fixture(t, { indexedDB: true });
+  const first = await f.seed('first');
+  const [stored] = f.raw();
+  w.idb.control.beforeTransaction = (name, mode) => {
+    if (name !== 'commands-v3' || mode !== 'readwrite') return;
+    w.idb.control.beforeTransaction = null;
+    w.idb.inject({ ...stored, commandId: 'middle', id: 'middle', storageKey: f.namespace + ':middle',
+      intentToken: 'middle-token', sendOrder: first.sendOrder + 1 });
+  };
+  w.now -= 5000;
+  const last = await f.seed('last');
+  assert.ok(last.sendOrder > first.sendOrder + 1);
+  await f.rehydrate();
+  assert.deepEqual(Array.from(f.snapshot(), entry => entry.commandId), ['first', 'middle', 'last']);
+});
+
 test('already expired hydration retains absence of receipt and updates only local state and timestamp',async t=>{
  const {w,f}=await fixture(t,{indexedDB:true});await f.seed();await f.dispatch();const before=plain(f.raw()[0]);
  w.now=deadline(before)+1;await f.rehydrate();const after=plain(f.raw()[0]);
@@ -289,7 +306,7 @@ for (const indexedDB of [false, true]) test(`only the interrupted send whose row
     controller.getReceiptScope(), controller, { hasEarlier: true }).pending, e => e.commandId);
   await interrupt('written', w.now);
   await interrupt('lost', w.now + 1000);
-  assert.deepEqual(pending(), ['lost', 'written']);
+  assert.deepEqual(pending(), ['written', 'lost'], 'same local millisecond, in the order sent');
   const saved = row('prompt', w.now + 150);
   store.getState().apply({ type: 'page', alone: true, page: {
     lines: [{ type: 'message', id: saved.id, row: saved }], from: null, to: 10,

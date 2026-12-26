@@ -178,7 +178,6 @@ ANCHORS = [
     '    static void clear(',
     '    private static void assertNoPendingSessionEdit(',
     '    private static InsertResult insert(',
-    '    private static JSONObject findExisting(',
     '    private static void assertSamePayload(',
     '    private static JSONObject prompt(',
     '    private static String delivery(',

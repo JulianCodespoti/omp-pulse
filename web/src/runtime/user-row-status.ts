@@ -1,3 +1,4 @@
+import { bySendOrder } from "../domain/local-send-provenance";
 import type { UiMessage } from "../domain/messages";
 import { isRefusalText } from "../domain/turn-errors";
 import { isPendingIntent, needsOwnStatus, wasWithdrawn } from "./browser-pending-presentation";
@@ -95,9 +96,9 @@ export function bindUserRowStatus(
       result.set(rowId, status);
     }
     if (outcome === "refused") {
-      if (!status.refused || status.refused.createdAt < entry.createdAt) status.refused = entry;
+      if (!status.refused || bySendOrder(status.refused, entry) < 0) status.refused = entry;
     } else if (outcome === "errored") {
-      if (!status.errored || status.errored.createdAt < entry.createdAt) status.errored = entry;
+      if (!status.errored || bySendOrder(status.errored, entry) < 0) status.errored = entry;
     } else status.pills.push(entry);
   };
 
@@ -124,7 +125,7 @@ export function bindUserRowStatus(
   }
   for (const [key, list] of ranked) {
     const rows = transcriptRows.get(key)!;
-    list.sort((a, b) => b.createdAt - a.createdAt);
+    list.sort((a, b) => bySendOrder(b, a));
     // Newest entry pairs with the newest row; more entries than rows (rows
     // trimmed from memory) keep the surplus on the newest row. Not the outcome
     // of a finished turn: Try again removes the failed row and sends the same
@@ -154,7 +155,7 @@ export function bindUserRowStatus(
   }
   for (const [row, status] of result) {
     if (status.pills.length === 0 && !status.refused && !status.errored) result.delete(row);
-    else status.pills.sort((a, b) => a.createdAt - b.createdAt);
+    else status.pills.sort(bySendOrder);
   }
   return result;
 }

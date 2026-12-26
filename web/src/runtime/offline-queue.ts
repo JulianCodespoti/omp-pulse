@@ -4,6 +4,7 @@ import type { CommandReceipt, CommandReceiptState, ReceiptResponse } from "./api
 import { usesNativeOutbox, nativeOutboxRequest, nativeSaveAttempt, NativeOutboxError, subscribeNativeOutboxChanges, nativeChangeEventsSupported } from "./native-outbox";
 import { startVisibleInterval } from "./visible-interval";
 import { getLinkState, subscribeLink } from "./link-state";
+import { bySendOrder, type SendPosition } from "../domain/local-send-provenance";
 import { isPromptDelivery, type PromptDelivery } from "../domain/send-mode";
 import { readExtensionDraftsForPairingRepair } from "./extension-feedback";
 import { turnOutcome } from "./receipt-outcome";
@@ -44,7 +45,7 @@ export interface QueuedImage {
   data: string;
   mimeType: string;
 }
-export interface QueuedPrompt {
+export interface QueuedPrompt extends SendPosition {
   /** Stable command identifier. `id` remains for existing UI consumers. */
   id: string;
   commandId: string;
@@ -53,7 +54,6 @@ export interface QueuedPrompt {
   imageCount: number;
   imageBytes: number;
   droppedImages: boolean;
-  createdAt: number;
   updatedAt: number;
   state: CommandReceiptState;
   receipt?: CommandReceipt;
@@ -342,6 +342,7 @@ function parseFallback(raw: string | null, namespace: string, strict = false): S
           droppedImages:
             Boolean(record.droppedImages) || Number(record.imageCount) > 0,
           createdAt: Number(record.createdAt) || now,
+          sendOrder: typeof record.sendOrder === "number" && Number.isSafeInteger(record.sendOrder) && record.sendOrder > 0 ? record.sendOrder : undefined,
           updatedAt: Number(record.updatedAt) || now,
           state,
           receipt: record.receipt as CommandReceipt | undefined,
@@ -404,7 +405,7 @@ export function rememberShown(namespace: string, matches: ReadonlyMap<QueuedProm
 function refreshSnapshot(records: readonly QueuedPrompt[]): void {
   const next = records
     .slice()
-    .sort((a, b) => a.createdAt - b.createdAt)
+    .sort(bySendOrder)
     .map(toPublic);
   const raw = JSON.stringify(next);
   if (raw === cachedRaw) return;
@@ -450,7 +451,7 @@ function migrateNativeQueue(namespace: string): Promise<void> {
     // Old Web Locks can be owned by a suspended view. Migration reads storage
     // directly; new native saves never wait for this legacy import.
     const records = await readAllRecords(namespace);
-    for (const command of records) {
+    for (const command of records.sort(bySendOrder)) {
       await nativeOutboxRequest<QueuedPrompt | null>("import", namespace, { command });
       const db = await openDb();
       if (db) {
@@ -757,18 +758,24 @@ export async function assertNoPendingEdit(sessionPath: string, namespace: string
 async function putRecord(
   record: StoredCommand,
   namespace = activeNamespace,
-  newSend = false,
-): Promise<void> {
+  inserting = false,
+): Promise<StoredCommand> {
   const next = normalizedCommand(record, namespace);
+  // Allocate inside the write. Two tabs can have read the same snapshot,
+  // and getAll orders simultaneous taps by random command ID after reload.
+  const append = (current: StoredCommand[]) => {
+    if (next.state === "saved") assertEditsFinished(current, next.sessionPath);
+    next.sendOrder = current.reduce((last, entry) => Math.max(last, entry.sendOrder ?? 0), 0) + 1;
+  };
   const db = await openDb();
   if (!db) {
     try {
       const current = parseFallback(localStorage.getItem(storageKey(namespace)), namespace);
-      if (newSend) assertEditsFinished(current, next.sessionPath);
+      if (inserting) append(current);
       const records = current.filter((entry) => entry.commandId !== next.commandId);
       records.push(next);
       localStorage.setItem(storageKey(namespace), JSON.stringify(records));
-      return;
+      return next;
     } catch (error) {
       if (error instanceof QueueStorageError) throw error;
       throw new QueueStorageError(
@@ -778,16 +785,17 @@ async function putRecord(
   }
   let failure: unknown;
   await withStore(db, QUEUE_STORE, "readwrite", (store) => {
-    if (!newSend) { store.put(next); return; }
+    if (!inserting) { store.put(next); return; }
     const request = store.getAll();
     request.onsuccess = () => {
       try {
-        assertEditsFinished(request.result.filter((entry: StoredCommand) => entry.namespace === namespace), next.sessionPath);
+        append(request.result.filter((entry: StoredCommand) => entry.namespace === namespace));
         store.put(next);
       } catch (error) { failure = error; }
     };
   });
   if (failure) throw failure;
+  return next;
 }
 async function replaceRecords(
   records: readonly StoredCommand[],
@@ -1080,14 +1088,14 @@ async function storeCommand(input: EnqueueInput, state: "saved" | "uncertain"): 
       } as StoredCommand,
       namespace,
     );
-    await putRecord(record, namespace, state === "saved");
+    const saved = await putRecord(record, namespace, true);
     const next = retained.filter(
       (candidate) => candidate.commandId !== commandId,
     );
-    next.push(record);
+    next.push(saved);
     if (namespace === activeNamespace) refreshSnapshot(next);
     announce(namespace);
-    return toPublic(record);
+    return toPublic(saved);
   });
 }
 export function pending(
@@ -1545,7 +1553,7 @@ export async function flush(
     const initial = await readAllRecords(scope);
     for (const current of initial
       .slice()
-      .sort((a, b) => a.createdAt - b.createdAt)) {
+      .sort(bySendOrder)) {
       if (!isCurrent()) return;
       if (current.state !== "saved" || current.editToken) continue;
       const claimed = await exclusive(scope, async () => {

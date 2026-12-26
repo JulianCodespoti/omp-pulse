@@ -2,12 +2,12 @@
 // A phone corrects its clock while the first send waits for the link. A
 // second device is watching, and the last tap is in a different chat.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
 import { launchBrowser } from "../lib/env.mjs";
 import { chatOn } from "../lib/second-daemon.mjs";
+import { readSessionEntries } from "../lib/session-file.mjs";
 import { atRest, until } from "../lib/wait.mjs";
 
 const { OMP_PULSE_TEST_BASE: base, OMP_PULSE_TEST_TOKEN: token, OMP_PULSE_TEST_TMP: scratch,
@@ -20,7 +20,7 @@ const prompts = ["ORANGE81", "BLUE65", "PINK53", "GREEN69"].map(word => `Reply w
 const posts = [], errors = [], ids = new Set();
 const input = '[data-testid="composer-input"]', rows = '.chat-scroll [data-testid="chat-message"], [data-testid="queued-message"], [data-testid="queued-earlier-summary"], [data-testid="queued-delivered-summary"]';
 function saved(file) {
-  return readFileSync(file, "utf8").split("\n").slice(0, -1).map(line => JSON.parse(line))
+  return (readSessionEntries(file) ?? [])
     .filter(row => row.type === "message" && ["user", "assistant"].includes(row.message.role));
 }
 function written() {
@@ -111,7 +111,7 @@ try {
   assert.deepEqual(posts, [[0, 1], [0, 2], [0, 3], [1, 4]]);
   assert.equal(ids.size, 4);
   assert.deepEqual(written(), [[1, 2, 3], [4]]);
-  await until("both replies saved", () => chats.every(file => saved(file).at(-1).message.role === "assistant"));
+  await until("both replies saved", () => chats.every(file => saved(file).at(-1)?.message.role === "assistant"));
   await compare(sender, 1);
   await compare(observer, 0);
   await switchTo(observer, 1);
