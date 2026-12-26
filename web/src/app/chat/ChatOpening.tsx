@@ -9,7 +9,7 @@ import { useBlurComposerOnScroll } from "../composer/blur-on-scroll";
 import { ChatReadObserver, type ChatInboxStrip } from "../inbox/ChatInboxStrip";
 import { LoadEarlier } from "../LoadEarlier";
 import { SessionResources } from "../parts/SessionResources";
-import { CURTAINED, Opening } from "./OpenReveal";
+import { CURTAINED, OPENING_FADE, Opening } from "./OpenReveal";
 import { ReadingPosition } from "./ReadingPosition";
 
 export function ChatOpening({ visit, isNew, children }: { visit: string; isNew: boolean; children: ReactNode }) {
@@ -66,7 +66,7 @@ export function TranscriptContent({ sessionPath, className, scrollClassName, ...
         scrollClassName={cn(
           scrollClassName,
           !revealed && CURTAINED,
-          fade && "transition-opacity duration-[120ms] ease-[var(--ease-smooth)] motion-reduce:transition-none",
+          fade && OPENING_FADE,
         )}
       />
     </SessionResources>
