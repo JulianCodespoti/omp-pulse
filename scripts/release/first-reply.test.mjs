@@ -24,6 +24,17 @@ test("check the model independently before starting Pulse", () => {
   assert.match(before, /omp --no-session .*?-p "[^"]+"/);
 });
 
+// The small CPU model can answer in sentences. Its wording isn't a
+// connectivity check, and /login can't start a local server.
+test("local users can distinguish a different answer from no connection", () => {
+  const probe = desktop.split('omp --no-session -p "Reply with exactly: ready"')[1].split("**Install Pulse.**")[0];
+  assert.ok(!probe.includes("If you don't get `ready`"), "a different reply sends a working local model to /login");
+  assert.match(probe, /llama-server[\s\S]*models\.yml[\s\S]*config\.yml/);
+  const reply = desktop.split("`Reply with exactly: pineapple`")[1].split("**Pair a phone")[0];
+  assert.match(reply, /different (?:answer|words|reply)|other words/i, "describe what a nonliteral reply means");
+  assert.match(reply, /no (?:answer|reply)|nothing comes back/i);
+});
+
 test("the instructions continue after pairing to a recognisable reply in a chosen folder", () => {
   const after = desktop.split("omp-pulse setup")[1];
   assert.match(after, /Other folder[\s\S]*Use this folder/i);
