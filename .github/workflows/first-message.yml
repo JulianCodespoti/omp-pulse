@@ -1,0 +1,70 @@
+name: Verify complete first messages while omp is writing
+on:
+  push:
+    branches: [test/readme-first-reply]
+    paths: [.github/workflows/first-message.yml]
+permissions:
+  contents: read
+env:
+  SOURCE: 25b3db334b5fd7f70dceec33d9f94f3a422e8eb0
+jobs:
+  message:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: changes
+          sparse-checkout: .github/read-first
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Exercise the old reader and the fix on the same split write
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(git -C changes rev-parse HEAD)" = "$GITHUB_SHA"
+          for step in test fix; do
+            git apply --unidiff-zero "changes/.github/read-first/$step.patch"
+            echo "Stage: $step"
+            rc=0
+            node --test --test-reporter=tap scripts/test/session-file.test.mjs > "$RUNNER_TEMP/$step.tap" 2>&1 || rc=$?
+            grep -E '^(not ok |ok |# (pass|fail|skipped)|  error:)' "$RUNNER_TEMP/$step.tap" | cut -c1-150
+            if [[ $step == test ]]; then
+              test "$rc" = 1
+              grep -q 'Unterminated string in JSON at position 15297' "$RUNNER_TEMP/test.tap"
+            else
+              test "$rc" = 0
+              grep -q '^# pass 4' "$RUNNER_TEMP/fix.tap"
+            fi
+          done
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: browser
+          save-if: 'false'
+      - uses: ./.github/actions/built-daemon
+      - name: Download the omp used by the main browser check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/omp/download.sh pinned "$RUNNER_TEMP/omp"
+          echo "$RUNNER_TEMP/omp" >> "$GITHUB_PATH"
+      - name: Real omp, an isolated daemon, a scripted provider and the new-chat browser check
+        env:
+          OMP_PULSE_CHROMIUM: /usr/bin/google-chrome
+        run: |
+          set -euo pipefail
+          cp changes/.github/read-first/observe.mjs e2e/daemon/observe.mjs
+          log="$RUNNER_TEMP/first.log"
+          rc=0
+          e2e/run.sh --verbose --jobs 1 e2e/browser/verify-new-chat.mjs e2e/daemon/observe.mjs > "$log" 2>&1 || rc=$?
+          grep -E '^(e2e: |Observation:|PASS full replies|ok +the first turn|ok +the chat is on screen|ok +and its agent|ok +the message goes out|ok +and is answered|ok +no page errors| +e2e/(browser/verify-new-chat|daemon/observe)\.mjs |Error: (no complete|not a harness|invalid terminated|needs the hosted|new: HTTP|prompt: HTTP))' "$log" | cut -c1-170 || :
+          test "$rc" = 0
+          grep -q 'PASS full replies' "$log"
+          grep -q '^e2e: 2 passed, 0 failed' "$log"

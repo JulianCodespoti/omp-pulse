@@ -1,0 +1,74 @@
+diff --git a/e2e/browser/verify-new-chat.mjs b/e2e/browser/verify-new-chat.mjs
+index 723e65c2..29bee5d1 100644
+--- a/e2e/browser/verify-new-chat.mjs
++++ b/e2e/browser/verify-new-chat.mjs
+@@ -20 +20 @@ import { launchBrowser, startWebApp } from "../lib/env.mjs";
+-import { readSessionEntries as entries } from "../lib/session-file.mjs";
++import { readSessionEntries } from "../lib/session-file.mjs";
+@@ -59 +59,6 @@ const counter = async (name) => (await api("status")).metrics.counters[name] ??
+-const answer = (file) => existsSync(file) ? entries(file).find(({ message }) => message?.role === "assistant")?.message : undefined;
++
++function answeredSession(file) {
++  const entries = readSessionEntries(file);
++  const answer = entries?.find(({ message }) => message?.role === "assistant")?.message;
++  if (answer) return { answer, entries };
++}
+@@ -143 +148 @@ try {
+-  const first = await until("its answer", () => answer(chosen));
++  const { answer: first, entries: initial } = await until("its answer", () => answeredSession(chosen));
+@@ -145 +150 @@ try {
+-  const level = entries(chosen).findLast((entry) => entry.type === "thinking_level_change")?.thinkingLevel;
++  const level = initial.findLast((entry) => entry.type === "thinking_level_change")?.thinkingLevel;
+@@ -162 +167 @@ try {
+-    await until("the answer", () => answer(chat));
++    const { entries } = await until("the answer", () => answeredSession(chat));
+@@ -164 +169 @@ try {
+-    had.push(Date.parse(entries(chat).find(({ message }) => message?.role === "user").timestamp) - at);
++    had.push(Date.parse(entries.find(({ message }) => message?.role === "user").timestamp) - at);
+@@ -186,2 +190,0 @@ try {
+-  await until("the message to arrive", () => answer(chat), { timeout: 30_000 });
+-  answeredAt.push(Date.now());
+@@ -189 +192,3 @@ try {
+-  check("the message goes out with the connection back, once", entries(chat).filter(({ message }) => message?.role === "user").length === 1);
++  const { entries: reconnected } = await until("the message to arrive", () => answeredSession(chat), { timeout: 30_000 });
++  answeredAt.push(Date.now());
++  check("the message goes out with the connection back, once", reconnected.filter(({ message }) => message?.role === "user").length === 1);
+@@ -224 +229 @@ try {
+-  const reply = await until("an agent for it", () => answer(waiting.chat), { timeout: 40_000 });
++  const { answer: reply } = await until("an agent for it", () => answeredSession(waiting.chat), { timeout: 40_000 });
+diff --git a/e2e/lib/session-file.mjs b/e2e/lib/session-file.mjs
+index 74181f2f..2c24c49c 100644
+--- a/e2e/lib/session-file.mjs
++++ b/e2e/lib/session-file.mjs
+@@ -13 +13,24 @@ export function currentFormat([header, ...entries]) {
+-export const readSessionEntries = (file) => readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line));
++/** An answer must come from one complete read. The file can end in the middle
++ * of a string while omp writes it. Let `until` retry that read, not a broken
++ * newline-terminated record, and never pass on a prefix of a torn file. */
++export function readSessionEntries(file) {
++  let text;
++  try {
++    text = readFileSync(file, "utf8");
++  } catch (error) {
++    if (error.code === "ENOENT") return undefined;
++    throw error;
++  }
++  const lines = text.split("\n");
++  const tail = lines.pop();
++  const entries = lines.map((line) => JSON.parse(line));
++  if (tail) {
++    try {
++      entries.push(JSON.parse(tail));
++    } catch (error) {
++      if (error instanceof SyntaxError) return undefined;
++      throw error;
++    }
++  }
++  return entries;
++}
+diff --git a/scripts/test/session-file.test.mjs b/scripts/test/session-file.test.mjs
+index e32a1526..fc16a34b 100644
+--- a/scripts/test/session-file.test.mjs
++++ b/scripts/test/session-file.test.mjs
+@@ -33,0 +34 @@ test("a file being rewritten can be empty before it has its first line", (t) =>
++  assert.equal(readSessionEntries(file + ".missing"), undefined);
