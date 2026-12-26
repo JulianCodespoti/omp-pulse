@@ -54,6 +54,25 @@ through `mise` when it is installed, otherwise the `node` on PATH must satisfy
 
 `--publish` creates a public release: it has real side effects.
 
+### Update Homebrew after a stable release
+
+The tap has its own repository. For a stable release, `--publish` prepares a
+formula under `dist/homebrew/Formula/` from the same `SHA256SUMS` as the
+installers. It prints the path but does not push to the tap. Drafts and
+prereleases leave the stable formula alone.
+
+Review the four URLs and checksums, copy the formula into `Formula/` in your
+`homebrew-tap` checkout and commit that change there. After the tap update,
+use the README's `brew install` command on a clean machine. Check that
+`omp-pulse --version` matches the release and run `brew test omp-pulse`.
+
+To catch up a stale tap without publishing again, use a checkout with the
+released `Cargo.toml` version and download `SHA256SUMS` for that exact tag:
+
+```sh
+node scripts/release/homebrew.mjs SHA256SUMS dist/homebrew
+```
+
 ### Adding a platform
 
 Add an entry to `scripts/release/targets.json` (`target` triple, hosted

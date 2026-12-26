@@ -93,5 +93,14 @@ if [ "${#missing[@]}" -gt 0 ]; then
   printf '  %s\n' "${missing[@]}" >&2
   exit 1
 fi
+# Prepare it before making a stable release visible. Keep the tap outside
+# the top-level upload glob, even on a second run in the same directory.
+formula=""
+if [ "${latest[0]}" = --latest ]; then
+  formula="$(node scripts/release/homebrew.mjs "$work/SHA256SUMS" "$dir/homebrew")"
+fi
 gh release edit "$tag" --draft=false "${latest[@]}"
 echo "=== published $tag"
+if [ -n "$formula" ]; then
+  echo "Homebrew is separate. Review and commit $formula to your homebrew-tap repository."
+fi
