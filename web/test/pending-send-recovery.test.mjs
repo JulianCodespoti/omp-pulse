@@ -82,6 +82,26 @@ for (const indexedDB of [false, true]) for (const correction of [0, -5000])
     assert.deepEqual(Array.from(f.snapshot(), entry => entry.state), ['completed', 'completed', 'completed']);
   });
 
+for (const indexedDB of [false, true])
+  test(`send order keeps a legacy record ahead of later taps across a status update (${indexedDB ? 'IDB' : 'fallback'})`, async t => {
+    const { w, f } = await fixture(t, { indexedDB });
+    const { namespace, queue } = f;
+    const legacy = await f.seed('z');
+    const [stored] = f.raw();
+    delete stored.sendOrder;
+    if (indexedDB) w.idb.inject(stored);
+    else w.localStorage.setItem('omp-pulse-queue-v3:' + namespace, JSON.stringify([stored]));
+    await f.rehydrate();
+    w.now -= 5000;
+    await f.seed('m');
+    await f.seed('a');
+    await queue.update('m', { state: 'dispatching' }, namespace);
+    await f.rehydrate();
+    assert.deepEqual(Array.from(f.snapshot(), entry => entry.commandId), ['z', 'm', 'a']);
+    assert.equal(f.snapshot()[0].createdAt, legacy.createdAt);
+    assert.equal(f.snapshot()[1].state, 'dispatching');
+  });
+
 test('already expired hydration retains absence of receipt and updates only local state and timestamp',async t=>{
  const {w,f}=await fixture(t,{indexedDB:true});await f.seed();await f.dispatch();const before=plain(f.raw()[0]);
  w.now=deadline(before)+1;await f.rehydrate();const after=plain(f.raw()[0]);

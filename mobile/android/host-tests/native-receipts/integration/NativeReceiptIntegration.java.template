@@ -635,6 +635,12 @@ final class NativeOutbox {
         InsertResult duplicate=insert(CONTEXT,ORIGIN,namespace,command(ID),false,false,Long.MAX_VALUE);
         check("durable insertion outcome distinguishes new and existing",fresh.inserted && !duplicate.inserted && duplicate.command!=null && DB.tables.get("commands").size()==1);
         rejects("duplicate ID payload collision preserved",()->insert(CONTEXT,ORIGIN,namespace,command(ID).put("text","different"),false,false,Long.MAX_VALUE));
+        InsertResult later=insert(CONTEXT,ORIGIN,namespace,command("second"),false,false,Long.MAX_VALUE);
+        JSONArray saved=list(CONTEXT,namespace,ORIGIN,null);
+        long first=fresh.command.getLong("sendOrder"), second=later.command.getLong("sendOrder");
+        check("send order agrees on insert, duplicate, lookup and listing",first<second
+                && duplicate.command.getLong("sendOrder")==first && get(CONTEXT,namespace,ORIGIN,ID).getLong("sendOrder")==first
+                && saved.getJSONObject(0).getLong("sendOrder")==first && saved.getJSONObject(1).getLong("sendOrder")==second);
         reset(); Map<String,Object>[] racedHolder=mapHolder();
         seed("uncertain",false,false); racedHolder[0]=new LinkedHashMap<>(row()); DB.tables.get("commands").clear();
         onBegin=()->DB.tables.get("commands").add(new LinkedHashMap<>(racedHolder[0]));
