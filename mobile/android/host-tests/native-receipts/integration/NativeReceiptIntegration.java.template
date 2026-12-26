@@ -540,6 +540,14 @@ final class NativeOutbox {
         check("delivery nonterminal success owns retry scheduling",gets==1 && jobs==1 && intent().state.equals("running") && posts==0);
         reset(); seed("saved",true,false); status=404; deliver(CONTEXT,TOKEN,ORIGIN,namespace,get(CONTEXT,namespace,ORIGIN,ID));
         check("new delivery accepts bound alias POST after one claim",gets==1 && posts==1 && claims==1 && intent().state.equals("completed") && intent().revision==2 && intent().binding!=null);
+        reset();
+        JSONArray restored=new JSONArray().put("1".repeat(32)).put("2".repeat(32));
+        enqueue(CONTEXT,namespace,ORIGIN,command(ID).put("recoveryIds",restored),false,Long.MAX_VALUE);
+        JSONObject reopened=get(CONTEXT,namespace,ORIGIN,ID);
+        check("recovered draft IDs survive reopening the outbox",restored.toString().equals(String.valueOf(reopened.optJSONArray("recoveryIds"))));
+        status=404; deliver(CONTEXT,TOKEN,ORIGIN,namespace,reopened);
+        check("a background send acknowledges the same two recoveries",posts==1 && connections.stream().anyMatch(connection ->
+                connection.sent.toString(StandardCharsets.UTF_8).contains("\"recoveryIds\":"+restored)));
         reset(); seed("uncertain",false,false); row().put("notification_reply",1); failNotification=true;
         deliver(CONTEXT,TOKEN,ORIGIN,namespace,get(CONTEXT,namespace,ORIGIN,ID));
         check("notification exception cannot undo committed terminal evidence",intent().state.equals("completed") && intent().revision==1 && notifications==1);
