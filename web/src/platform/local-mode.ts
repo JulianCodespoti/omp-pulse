@@ -158,8 +158,17 @@ export function parseLocalState(raw: string): LocalState | null {
   }
 }
 
+// Changing mode restarts the activity with a new document. Remember just
+// that choice: asking state() on every render of the list and header made
+// the WebView wait for Android's runtime file checks repeatedly per frame.
+// Pairings, install progress and permissions still need live reads.
+const pageModes = new WeakMap<OmpLocalBridge, LocalMode>();
+
 export function readLocalState(bridge: OmpLocalBridge): LocalState | null {
-  return parseLocalState(bridge.state());
+  const state = parseLocalState(bridge.state());
+  if (state) pageModes.set(bridge, state.mode);
+  else pageModes.delete(bridge);
+  return state;
 }
 
 /** `bridge.access()` JSON, or null when unreadable. */
@@ -252,7 +261,7 @@ export function leaveComputer(bridge: OmpLocalBridge): void {
 /** True only when the native shell reports omp running on this phone. */
 export function isPhoneMode(): boolean {
   const bridge = getOmpLocal();
-  return bridge ? readLocalState(bridge)?.mode === "phone" : false;
+  return !!bridge && (pageModes.get(bridge) ?? readLocalState(bridge)?.mode) === "phone";
 }
 
 /** "230 MB" / "1.2 GB": decimal units, as Android's storage screens use. */

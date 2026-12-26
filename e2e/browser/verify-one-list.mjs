@@ -36,7 +36,7 @@ const studio = computer("studio", { base: BASE, token: TOKEN, sessions: SESSIONS
 const all = [studio, desk];
 chatOn(studio, "Fix the checkout", 40);
 const weekly = chatOn(studio, "Weekly report", 5);
-chatOn(desk, "Registry clean-up", 90);
+const registry = chatOn(desk, "Registry clean-up", 90);
 const driver = chatOn(desk, "Port the printer driver", 20);
 
 /** The answer of a computer to the app, as it is. */
@@ -62,7 +62,10 @@ await page.evaluateOnNewDocument((computers) => {
     state: () => JSON.stringify({ supported: false, mode: "laptop", phase: "idle", installed: false, progress: -1, appUrl: null, laptopUrl: mine.url, computers: computers.map(({ url }) => url), downloadBytes: 0, ompVersion: "" }),
     access: () => "{}",
     computerStatus: () => "{}",
-    otherChats: (known) => (window.fromApp.revision === known ? "" : JSON.stringify(window.fromApp)),
+    otherChats: (known) => {
+      window.readRevision = window.fromApp.revision;
+      return window.readRevision === known ? "" : JSON.stringify(window.fromApp);
+    },
     keepSeen: (markers) => { window.toApp.push(["keepSeen", markers]); },
     openChatOn: (url, path) => { window.toApp.push(["openChatOn", url, path]); return '{"ok":true}'; },
     useComputer: (url) => { window.toApp.push(["useComputer", url]); return '{"ok":true}'; },
@@ -148,22 +151,115 @@ try {
   await (await page.$("[data-testid='switcher-clear-project']")).tap();
   await listed("all of them", (found) => found.length === 4);
 
+  // Android keeps the whole page when it goes into the background. Reading the
+  // list filter is a synchronous trip from the renderer to the app, not a JS
+  // property lookup. Count the waits rather than assuming how fast they are.
+  await atRest(page);
+  await page.evaluate(() => {
+    let choice = "";
+    window.OmpLocal.shared = (name) => {
+      if (name !== "computer") return "";
+      if (!document.hidden) window.askedForFilter.push(performance.now());
+      return choice;
+    };
+    window.OmpLocal.share = (name, value) => { if (name === "computer") choice = value; };
+    window.askedForFilter = [];
+  });
+  const outside = await browser.newPage();
+  for (const [why, filter, count] of [
+    ["the same list", "", 4],
+    ["studio alone", new URL(studio.url).origin, 2],
+    ["the list left on desk", new URL(desk.url).origin, 4],
+  ]) {
+    await outside.bringToFront();
+    await until("Chats to be hidden", () => page.evaluate(() => document.hidden));
+    await page.evaluate((list, filter) => {
+      window.OmpLocal.share("computer", filter);
+      window.askedForFilter = [];
+      window.firstPaint = undefined;
+      document.addEventListener("visibilitychange", () => {
+        const observer = new IntersectionObserver(([frame]) => {
+          observer.disconnect();
+          window.firstPaint = frame.time;
+        });
+        observer.observe(document.querySelector(list));
+      }, { once: true });
+    }, LIST, filter);
+    await page.bringToFront();
+    await page.waitForFunction(() => window.firstPaint !== undefined);
+    await atRest(page);
+    const { reads, before } = await page.evaluate(() => ({
+      reads: window.askedForFilter.length,
+      before: window.askedForFilter.filter((time) => time <= window.firstPaint).length,
+    }));
+    now = await rows();
+    check(`back to ${why}: the right chats`, now.length === count && now.filter((row) => !row.computer).length === 2, order(now));
+    check(`back to ${why}: one blocking call for the filter`, reads === 1, `${reads} calls, ${before} before paint`);
+  }
+  await outside.close();
+
   // Off: its chats cannot be opened, so they go, and the list says why.
   desk.state = "offline";
   now = await listed("only studio's", (found) => found.length === 2);
   const note = await page.$eval("[data-testid='switcher-missing-note']", (node) => node.textContent);
   check("a computer that is off takes its chats with it, and the list says so", note === "desk is offline" && now.every((row) => row.label === null), note);
 
+  desk.state = "online";
+  await listed("desk back online", (found) => found.length === 4);
+
   // A computer's page is kept behind the new one. It stops drawing as
   // soon as the switch succeeds, so a menu exit scheduled then can play
   // over the chat we come back for, rather than over the list we left.
-  desk.state = "online";
-  await listed("desk back online", (found) => found.length === 4);
   await tapRow("Weekly report");
   await page.waitForSelector('[data-testid="chat-message"]');
   await atRest(page);
   await showSessionsList(page);
   await atRest(page);
+  // Android's state() synchronously checks the runtime on disk. Keep the
+  // list over a chat so both connection indicators are mounted on return.
+  const cover = await browser.newPage();
+  for (const changed of [false, true]) {
+    await cover.bringToFront();
+    await until("the list to leave the screen", () => page.evaluate(() => document.hidden));
+    if (changed) {
+      chatOn(desk, "Colour proof", 15);
+      await until("desk to list the proof", async () => JSON.parse(await ask(desk, "/api/sessions?limit=50")).sessions.length === 3);
+      await app();
+    }
+    await page.evaluate(list => {
+      const state = window.OmpLocal.state;
+      window.runtimeReads = [];
+      window.OmpLocal.state = () => {
+        if (!document.hidden) window.runtimeReads.push(performance.now());
+        return state();
+      };
+      window.restoreState = () => { window.OmpLocal.state = state; };
+      window.firstListPaint = undefined;
+      document.addEventListener("visibilitychange", () => {
+        const observer = new IntersectionObserver(([frame]) => {
+          observer.disconnect();
+          window.firstListPaint = frame.time;
+        });
+        observer.observe(document.querySelector(list));
+      }, { once: true });
+    }, LIST);
+    await page.bringToFront();
+    await page.waitForFunction(() => window.firstListPaint !== undefined);
+    await atRest(page);
+    const { reads, before } = await page.evaluate(() => {
+      window.restoreState();
+      return { reads: window.runtimeReads.length, before: window.runtimeReads.filter(t => t <= window.firstListPaint).length };
+    });
+    now = await rows();
+    check("the right computer is named after returning", now.length === (changed ? 5 : 4) &&
+      now.every(row => row.label === (row.computer ? null : "studio")), order(now));
+    // A changed list can ask which computer was paired first, but the
+    // document cannot have switched between phone and computer mode.
+    check(`back to ${changed ? "changed" : "unchanged"} Chats without repeated runtime checks`,
+      reads <= (changed ? 1 : 0), `${reads} calls, ${before} before paint`);
+  }
+  await cover.close();
+
   await page.tap(`${LIST} [data-testid='switcher-computer']`);
   const choice = await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="run-on-switcher-option"]')]
     .find((button) => button.textContent.includes("desk")));
@@ -206,6 +302,95 @@ try {
   await page.tap(`${LIST} [data-testid='switcher-computer']`);
   await page.waitForSelector(`${menu}[data-open]`);
   check("the menu can switch again", !(await page.$eval(menu, (el) => el.textContent.includes("Switching"))));
+
+  // An answer from the other computer can move the next chat under a finger
+  // already on the glass. The browser decides what it clicked at the lift.
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(menu, { hidden: true });
+  await atRest(page);
+  await listed("driver first", (found) => found[0]?.title === "Port the printer driver");
+  const driverRow = await page.waitForSelector(`${LIST} [data-testid='session-row'][data-session-path="${driver}"]`);
+  const painted = () => driverRow.evaluate((row) => new Promise((resolve) => {
+    const observer = new IntersectionObserver(([{ boundingClientRect: box }]) => {
+      observer.disconnect();
+      resolve({ x: Math.round(box.right - 20), y: Math.round(box.top + box.height / 2), top: Math.round(box.top) });
+    });
+    observer.observe(row);
+  }));
+  const before = await painted();
+  appendFileSync(registry, `${JSON.stringify({ type: "message", id: "a0000003", parentId: "a0000002", timestamp: new Date().toISOString(), message: { role: "assistant", content: [{ type: "text", text: "Registry checked." }], stopReason: "stop" } })}\n`);
+  await until("desk to have the new reply", async () => JSON.parse(await ask(desk, "/api/sessions?limit=50")).sessions[0]?.path === registry);
+  const finger = await page.touchscreen.touchStart(before.x, before.y);
+  await app();
+  await page.waitForFunction(() => window.readRevision === window.fromApp.revision);
+  await atRest(page);
+  const held = await painted();
+  check("a reply on desk leaves the pressed row in place", held.top === before.top, `moved ${held.top - before.top} px`);
+  await finger.end();
+  const target = await until("the tap to open a chat", async () => (await app()).find(([call]) => call === "openChatOn"));
+  check("the tap opens the pressed chat", target[1] === desk.url && target[2] === driver, target[2] === registry ? "Registry clean-up" : target[2] === driver ? "Port the printer driver" : "another chat");
+  now = await listed("refresh after lift", (found) => found[0]?.title === "Registry clean-up");
+  check("the new reply leads the list after the finger lifts", now[1]?.title === "Port the printer driver", order(now));
+
+  // That tap has this page on its way to desk. Read on from a fresh one.
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForSelector('[data-testid="chat-message"]');
+  await atRest(page);
+  await showSessionsList(page);
+  await atRest(page);
+
+  // The reader is looking through older chats. A reply at the
+  // bottom of the list goes to the top, entirely outside the screen.
+  const older = Array.from({ length: 36 }, (_, i) => chatOn(desk, `Print job ${i}`, 100 + i));
+  await listed("the full list", found => found.length === 5 + older.length);
+  const job = i => `${LIST} [data-session-path=${JSON.stringify(older[i])}]`;
+  const answer = i => appendFileSync(older[i], `${JSON.stringify({
+    type: "message", id: "a0000003", parentId: "a0000002", timestamp: new Date().toISOString(),
+    message: { role: "assistant", content: [{ type: "text", text: "Printed." }], stopReason: "stop" },
+  })}\n`);
+  const place = i => page.$eval(job(i), row => new Promise(resolve => {
+    const observer = new IntersectionObserver(([frame]) => {
+      observer.disconnect();
+      resolve(frame.isIntersecting ? Math.round(frame.boundingClientRect.top) : null);
+    });
+    observer.observe(row);
+  }));
+  for (const [index, away] of [[35, false], [34, true]]) {
+    await page.$eval(job(16), row => row.scrollIntoView({ block: "center", behavior: "instant" }));
+    await atRest(page);
+    const before = await place(16);
+    const outside = away ? await browser.newPage() : null;
+    if (outside) await until("the list to be hidden", () => page.evaluate(() => document.hidden));
+    answer(index);
+    if (outside) {
+      await until("the new reply on desk", async () => JSON.parse(await ask(desk, "/api/sessions?limit=50")).sessions[0]?.path === older[index]);
+      await app();
+      await page.bringToFront();
+      await outside.close();
+    }
+    await listed("the completed job at the top", found => found[0]?.title === `Print job ${index}`);
+    const after = await place(16);
+    check(`off-screen activity keeps the reader's place ${away ? "on return" : "in Chats"}`,
+      before !== null && after !== null && Math.abs(after - before) <= 1, `Print job 16 at ${before} then ${after} px`);
+  }
+  // Chromium can also pick the promoted chat itself as the scroll
+  // anchor. If that chat was in view, don't follow it to the top.
+  await page.$eval(job(16), row => row.scrollIntoView({ block: "center", behavior: "instant" }));
+  await atRest(page);
+  const neighbour = await place(17);
+  answer(16);
+  await listed("the middle job is now first", found => found[0]?.title === "Print job 16");
+  const stayed = await place(17);
+  check("a reply in view does not take the reader back to the top",
+    neighbour !== null && stayed !== null && Math.abs(stayed - neighbour) <= 1, `Print job 17 at ${neighbour} then ${stayed} px`);
+
+  const trigger = `${LIST} [data-testid='switcher-computer']`;
+  await page.$eval(trigger, button => { button.closest("nav").parentElement.scrollTop = 0; });
+  const header = () => page.$eval(trigger, button => Math.round(button.getBoundingClientRect().top));
+  const top = await header();
+  answer(33);
+  await listed("the newest reply at the top", found => found[0]?.title === "Print job 33");
+  check("at the top the reader still sees the newest chats", await header() === top && await page.$eval(job(33), row => row.getBoundingClientRect().bottom < innerHeight));
 
   check("no page errors", pageErrors.length === 0, pageErrors.join(" | "));
 } catch (error) {

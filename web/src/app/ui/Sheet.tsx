@@ -20,7 +20,8 @@ import { ScreenActivityContext } from "../nav/screen-activity";
 // BottomSheet — single unified sheet shell
 // Shape: bottom-anchored, rounded-t-xl, full width, height fits its content up
 //  to 88dvh (a two-row sheet is two rows tall, not a third of the screen),
-//  refined grab handle centred at top, safe-area bottom padding. A notice
+//  unless a report reserves that height while its rows arrive (data-sheet-fill).
+//  Refined grab handle centred at top, safe-area bottom padding. A notice
 //  takes from a sheet that tall: its Close and actions were under the notice.
 // Header: title left (text-ui/500: the sheet's rows are the content, not its
 //  name), optional purpose subtitle below it, single 20px close on the right.
@@ -685,7 +686,7 @@ function SheetVisit({
           } : undefined}
           ref={panelRef}
           tabIndex={-1}
-          className="group/sheet z-sheet fixed !left-0 !right-0 !top-auto !bottom-0 !translate-x-0 !translate-y-0 !max-w-none flex h-auto max-h-[min(88dvh,calc(100dvh-var(--notice-bottom,0px)))] w-full flex-col gap-0 overflow-hidden rounded-t-[28px] rounded-b-none border-t border-border-subtle bg-surface-1 p-0 [--card:var(--surface-2)] shadow-[var(--shadow-sheet)] data-open:animate-[sheet-in_var(--dur-panel)_var(--ease-sheet)_backwards] data-closed:animate-[sheet-out_240ms_var(--ease-smooth)_both] outline-none"
+          className="group/sheet z-sheet fixed !left-0 !right-0 !top-auto !bottom-0 !translate-x-0 !translate-y-0 !max-w-none flex h-auto has-[[data-sheet-fill]]:h-dvh max-h-[min(88dvh,calc(100dvh-var(--notice-bottom,0px)))] w-full flex-col gap-0 overflow-hidden rounded-t-[28px] rounded-b-none border-t border-border-subtle bg-surface-1 p-0 [--card:var(--surface-2)] shadow-[var(--shadow-sheet)] data-open:animate-[sheet-in_var(--dur-panel)_var(--ease-sheet)_backwards] data-closed:animate-[sheet-out_240ms_var(--ease-smooth)_both] outline-none"
           style={panelStyle}
         >
           {/* Drag zone — header + handle share one 48 px+ hit area (MOTION-06, TOUCH-10).
