@@ -116,6 +116,25 @@ test("a fold that is drawn already open does not play its opening again", async 
   assert.equal(still(caughtUp), true, "one that was written while the app was away does not");
 });
 
+test("another page of a run keeps the open command and offers the earlier steps", async (t) => {
+  const calls = ["a", "b", "c", "d"].map((id, i) => message([read(id, "ok", 1000, 1010, `output ${id}`)], `message-${i}`));
+  const page = (from, sessionPath = "one") => ({ stretchKey: `run:${calls[from].id}`, messages: calls.slice(from), live: false, sessionPath });
+  const f = await fixture(t, page(2));
+  await f.click('[data-testid="turn-work-title"]');
+  await f.click('[data-testid="tool-row"]');
+  assert.match(f.q('[data-testid="work-step-detail"]').textContent, /output c/);
+  for (const from of [1, 0]) {
+    await f.update(page(from));
+    assert.match(f.q('[data-testid="work-step-detail"]')?.textContent ?? "", /output c/);
+    assert.equal(f.all('[data-testid="tool-row"]').length, 2, "no new rows above the open result");
+  }
+  await f.click('[data-testid="work-more"]');
+  assert.equal(f.all('[data-testid="tool-row"]').length, 4);
+  assert.match(f.q('[data-testid="work-step-detail"]').textContent, /output c/);
+  await f.update(page(0, "two"));
+  assert.equal(f.q('[data-testid="turn-work-title"]').getAttribute("aria-expanded"), "false", "other chat with the same step IDs");
+});
+
 test("live fold caps visible tail to last 5 steps behind a +N overflow row that expands all steps on tap", async (t) => {
   const t0 = Date.now() - 20_000;
   const calls = Array.from({ length: 8 }, (_, i) =>

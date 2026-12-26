@@ -560,12 +560,12 @@ export function SidePanel({
       open={open}
       onOpenChange={(next) => onOpenChange(next)}
       onOpenChangeComplete={(next) => {
-        // A drag or back swipe that closed the panel left its position
-        // inline; the next open must start from the spring again.
         if (!next) {
-          stop();
-          motion.current = null;
-          paint();
+          // Catching the closing spring cancels it. Base UI then finishes
+          // that close, writing `hidden` as this callback returns. Leave the
+          // new drag in charge and show it again before the next paint.
+          if (gesture.current?.deferred || awaiting.current) queueMicrotask(() => reveal(true));
+          else rest();
           onClosed?.();
         } else if (!gesture.current?.claimed && flight.current.every((a) => a.playState === "finished")) {
           // A swipe-open held the open position until React caught up.

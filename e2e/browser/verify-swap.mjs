@@ -55,6 +55,7 @@ async function readThroughUpdates(browser, chat, sessionPath, update) {
   await page.evaluateOnNewDocument(() => {
     const Native = window.WebSocket;
     window.__closed = [];
+    window.__unclean = 0;
     // The app's two sockets are back in either order. Here the open chat's waits for
     // the listing's, which tells of every chat at work, or the order that showed the
     // chat as stopped would come up in some runs only.
@@ -89,7 +90,10 @@ async function readThroughUpdates(browser, chat, sessionPath, update) {
       construct(target, args) {
         const socket = new target(...args);
         if (window.__seen) (/\/ws\/sessions/.test(String(args[0])) ? speakFirst : speakLast)(socket);
-        if (/\/ws(\/|\?)/.test(String(args[0]))) socket.addEventListener("close", (event) => window.__closed.push(event.code));
+        if (/\/ws(\/|\?)/.test(String(args[0]))) socket.addEventListener("close", (event) => {
+          window.__closed.push(event.code);
+          if (!event.wasClean) window.__unclean++;
+        });
         return socket;
       },
     });
@@ -131,6 +135,7 @@ async function readThroughUpdates(browser, chat, sessionPath, update) {
       was = is;
     }).observe(document.body, { childList: true, subtree: true });
     window.__closed.length = 0;
+    window.__unclean = 0;
   }, String(LINES));
 
   await page.type('[data-testid="composer-input"]', "and then ");
@@ -146,6 +151,8 @@ async function readThroughUpdates(browser, chat, sessionPath, update) {
   const seen = await page.evaluate(() => { window.__seen.over = true; return window.__seen; });
   const codes = await page.evaluate(() => window.__closed);
   check("the page was told to dial again, not cut off", codes.length > 0 && codes.every((code) => code === 1012), codes.join(" "));
+  const unclean = await page.evaluate(() => window.__unclean);
+  check("the sockets closed cleanly", unclean === 0, `${unclean} incomplete handshakes`);
   check(`nothing of the reply went away, in ${seen.frames} frames`, seen.shorter === 0, `${seen.shorter} frames`);
   check("no notice about the connection", seen.notices.length === 0, [...new Set(seen.notices)].join(" | "));
   check("the chat stayed at work", seen.idle === 0, `it stopped ${seen.idle} times, first ${seen.idleAt}`);
