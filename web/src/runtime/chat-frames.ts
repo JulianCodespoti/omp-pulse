@@ -125,7 +125,7 @@ export class ChatFrames {
         this.state.measureClock(frame.at, this.socket.dialledAt);
         if (firstBundle) {
           opening.bundleSeen = true;
-          if (opening.pageApplied) this.takeBundle(frame, path);
+          if (opening.pageApplied) this.takeBundle(frame, path, true);
           else if (!this.opening.applyOpeningHistoryPage(opening, frame.history)) {
             this.opening.finishOpeningHistoryPage(opening);
             this.opening.forget();
@@ -254,11 +254,17 @@ export class ChatFrames {
   }
 
   /** Take a tail page that came with a socket opened over a chat already on screen. */
-  private takeBundle(frame: Extract<OmpFrame, { type: "bundle" }>, path: string): void {
+  private takeBundle(frame: Extract<OmpFrame, { type: "bundle" }>, path: string, afterHttp = false): void {
     if (this.pages.takeTail(frame.history)) {
       this.pages.persistCurrentTail(path);
       this.store.getState().setStaleHistory(null);
-    } else if (!this.store.getState().transcript.behind) void this.recovery.closeGap(frame.history);
+    } else if (!this.store.getState().transcript.behind) {
+      // The fallback read can have passed this first bundle, even when
+      // pruning left it with a smaller offset. Start from the id it got.
+      // An ordinary reconnect has no competing opening page.
+      if (afterHttp) void this.recovery.catchUp("gap");
+      else void this.recovery.closeGap(frame.history);
+    }
     this.store.getState().setOpening(false);
     this.socket.recordSuccess();
   }

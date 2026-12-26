@@ -248,3 +248,15 @@ test("source installs use the README's web build before Cargo, including in Powe
   assert.doesNotMatch(block, /\(cd |&&/, "not valid in Windows PowerShell 5.1");
   assert.match(block, /cd web\nnpm ci\nnpx vite build .*--outDir \.\.\/public\/app .*\ncd \.\.\ncargo install --path \. --locked\nomp-pulse --version/);
 });
+
+test("desktop security warnings are reachable before copying a command or taking an archive", (t) => {
+  const out = mkdtempSync(join(tmpdir(), "omp-pulse-site-trust-"));
+  t.after(() => rmSync(out, { recursive: true, force: true }));
+  buildSite(out);
+  const html = readFileSync(join(out, "index.html"), "utf8");
+  const repo = readFileSync(join(ROOT, "Cargo.toml"), "utf8").match(/^repository = "([^"]+)"/m)[1];
+  const setup = html.split('id="setup"')[1].split("data-install-tab")[0];
+  assert.ok(setup.includes('#desktop-security-warnings"'), "no warning before the copy button");
+  const downloads = html.split('id="downloads"')[1].split('class="asset-pill"')[0];
+  assert.ok(downloads.includes(`href="${repo}#desktop-security-warnings"`), "no help before the desktop archives");
+});

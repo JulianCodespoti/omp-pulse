@@ -40,7 +40,7 @@ import { consumeReceiptAbsenceBody } from "./receipt-absence-body";
 import { deliveryFailed } from "./receipt-outcome";
 import type { ServerVersion } from "./server-version";
 import type { StateIngress } from "./state-ingress";
-import type { WaitingSends } from "./transcript-record";
+import { isSentHere, type WaitingSends } from "./transcript-record";
 import { parseWithdrawnQueue } from "./withdrawn-queue";
 
 /**
@@ -548,12 +548,21 @@ export class DurableSends {
       && receipt !== undefined && receipt.createdAt + this.state.clockShift >= queueHeardAt);
   }
 
-  /** What the outbox says of the messages shown as sent that omp has not taken yet. */
+  /** Evidence for placing local sends whose saved rows the phone has not read yet. */
   waitingSends(): WaitingSends {
-    const { waiting } = this.store.getState().transcript;
-    if (waiting.length === 0) return {};
+    const { waiting, unsaved } = this.store.getState().transcript;
+    if (!waiting.length && !unsaved.some(isSentHere)) return {};
     const sends = new Map<string, QueuedPrompt>(this.getSavedPrompts().map((entry) => [`local:${entry.commandId}`, entry]));
+    const completed = new Map<string, number>();
+    for (const { id } of unsaved) {
+      const entry = sends.get(id);
+      if (entry?.state === "completed" && entry.sessionPath === this.chat.path && entry.receipt?.commandId === entry.commandId && !entry.receipt.code) {
+        completed.set(id, entry.receipt.updatedAt);
+      }
+    }
+    if (!waiting.length) return { completed };
     return {
+      completed,
       unconfirmed: new Set([...sends].filter(([, entry]) => isPendingIntent(entry) || entry.state === "failed").map(([id]) => id)),
       words: new Set([...sends.values()].map((entry) => entry.text.trim())),
       made: new Map(waiting.flatMap(({ id }) => {

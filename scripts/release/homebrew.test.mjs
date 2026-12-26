@@ -21,7 +21,7 @@ assert.equal(sources.length, 2);
 
 // No GitHub account, network, build or real upload. The release script should
 // use the bytes already downloaded to write SHA256SUMS, not a second lookup.
-function release(t, v, mode, { omit, alias = "apk", refuse } = {}) {
+function release(t, v, mode, { omit, alias = "apk", refuse, binary } = {}) {
   const work = mkdtempSync(join(tmpdir(), "pulse-brew-"));
   t.after(() => rmSync(work, { recursive: true, force: true }));
   const dir = join(work, "dist");
@@ -45,8 +45,14 @@ case "$2" in
   *) exit 1 ;;
 esac
 `, { mode: 0o755 });
+  const env = { PATH: `${work}:${process.env.PATH}`, HOME: work, GH_HOST: "localhost" };
+  if (binary) {
+    // Git for Windows defaults to the binary marker even without -b.
+    env.BASH_ENV = join(work, "binary.sh");
+    writeFileSync(env.BASH_ENV, 'sha256sum() { command sha256sum -b "$@"; }\n');
+  }
   const { status, stdout: out, stderr } = spawnSync("bash", ["scripts/release/publish-assets.sh", `v${v}`, dir, mode], {
-    cwd: root, encoding: "utf8", env: { PATH: `${work}:${process.env.PATH}`, HOME: work, GH_HOST: "localhost" },
+    cwd: root, encoding: "utf8", env,
   });
   const published = existsSync(join(work, "published"));
   if (refuse) {
@@ -98,4 +104,10 @@ test("the APK linked by the README must match the versioned download", (t) => {
 
 test("an upload can still leave the other half of a draft for later", (t) => {
   release(t, version, "", { omit: "omp-pulse.apk" });
+});
+
+test("a binary-mode checksum still names the README download without a leading star", (t) => {
+  const { out } = release(t, version, "", { binary: true });
+  const hash = createHash("sha256").update("apk").digest("hex");
+  assert.ok(out.split(/\r?\n/).includes(`  ${hash}  omp-pulse.apk`), out);
 });

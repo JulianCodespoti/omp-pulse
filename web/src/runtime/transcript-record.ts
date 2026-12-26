@@ -72,6 +72,8 @@ export interface WaitingSends {
   readonly words?: ReadonlySet<string>;
   /** When omp made a message of each that the computer has, on the phone's clock. */
   readonly made?: ReadonlyMap<string, readonly [from: number, to: number]>;
+  /** A turn that finished before the new window began, on the computer's clock. */
+  readonly completed?: ReadonlyMap<string, number>;
 }
 
 export type TranscriptChange =
@@ -114,6 +116,8 @@ type Copy = UiMessage & {
   readonly childEnded?: boolean;
   /** A line heard beyond a hole cannot replace its local copy until we read that far. */
   readonly acrossGap?: { id: string; at: number };
+  /** The reply after this prompt began but the phone missed everything it said. */
+  readonly answeredBy?: number;
 };
 
 export interface TranscriptRecord {
@@ -372,9 +376,18 @@ function join(held: TranscriptRecord, page: TranscriptPage): Joined | null {
 
   if (head < 0) {
     const { length } = held.lines, whole = page.lines.map((_, index) => index);
-    // A frame says only which bytes it is, and follows the last one as long as none was lost. Any other page
-    // was read apart from the held run, maybe after a rewrite, when equal numbers mean nothing.
     if (page.after !== undefined ? page.after === held.lines.at(-1)?.id : page.isNews && !held.adrift && (page.from ?? 0) === held.to) {
+      // Pruning can put a different reply at exactly the same byte, even
+      // with the same last 64 bytes the watcher checks. An unknown parent
+      // could be a move further back or a hole. Let the read after our last
+      // id decide before filterAbandoned throws away the entire held run.
+      if (page.isNews && length > 0) {
+        for (const index of whole) {
+          const { id, parentId } = page.lines[index]!;
+          if (typeof parentId === "string" && parentId && !known.has(parentId)) return null;
+          if (id) known.set(id, length + index);
+        }
+      }
       return {
         lines: whole.length > 0 ? [...held.lines, ...page.lines] : held.lines,
         from: held.from, to: page.to, added: whole.map((index) => length + index), newer: length, isCurrent: true,
@@ -492,6 +505,10 @@ function settleCopies(
       && (copy.startedAt < replied || copy.startedAt + (copy === live ? 0 : copy.duration ?? 0) < taken);
     if (!start) return false;
     if (copy.acrossGap) return copy.acrossGap.at < start.getTime();
+    // The frame saying omp took this prompt may itself have waited behind
+    // a long run of work. Its answer and receipt share the file's clock.
+    const by = Math.min(copy.answeredBy ?? Infinity, sends.completed?.get(copy.id) ?? Infinity);
+    if (copy.startedAt !== undefined && copy.startedAt <= by && by < start.getTime()) return true;
     return copy.takenAt !== undefined && copy.takenAt + CLOCK_SLACK_MS < start.getTime() + clockShift;
   };
   const past = copies.map((copy) => copy !== null && isPast(copy));
@@ -569,12 +586,21 @@ function finishLive(held: TranscriptRecord): TranscriptRecord {
   const { live } = held;
   if (!live) return held;
   const said = live.text || live.parts.length > 0 || live.errorMessage;
+  if (!said) {
+    // There is nothing to draw, but losing the start as well put the
+    // preceding prompt below a whole later page of replies on waking.
+    const at = live.startedAt;
+    const unsaved = at === undefined || !held.unsaved.some(isSentHere) ? held.unsaved : held.unsaved.map(row =>
+      isSentHere(row) && row.answeredBy === undefined && row.startedAt !== undefined && row.startedAt <= at
+        ? { ...row, answeredBy: at } : row);
+    return { ...held, live: null, unsaved };
+  }
   // Even message_start carries stopReason: "stop". An idle frame draining
   // the stream is not message_end. Keep that distinction until its line
   // arrives, without losing an error that omp never writes to the file.
   const copy = live.errorMessage || live.stopReason === "error" || live.stopReason === "aborted"
     ? live : { ...live, unfinished: true };
-  return { ...held, live: null, unsaved: said ? [...held.unsaved, copy] : held.unsaved };
+  return { ...held, live: null, unsaved: [...held.unsaved, copy] };
 }
 
 function takeMessage(held: TranscriptRecord, { text, startKey, at, clockShift = 0, toldAt, ...sends }: Extract<TranscriptChange, { type: "taken" }>): TranscriptRecord {

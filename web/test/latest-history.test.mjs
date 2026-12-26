@@ -240,6 +240,42 @@ test("a socket bundle overtaken by the HTTP opening cannot rewind the phone whil
   assert.deepEqual(ids(f.store), rows(210, 229));
 });
 
+test("a larger socket bundle must not replace a newer HTTP opening when the phone sleeps", async t => {
+  globalThis.document = { visibilityState: "hidden" };
+  t.after(() => { delete globalThis.document; });
+  const f = fixture({ held: [210, 229], last: 229, cap: 400 });
+  const late = { ...f.span(90, 109), nextBefore: 9800, endOffset: 10000 };
+  assert.equal(f.controller.pages.takeTail(late), false);
+  await f.controller.recovery.closeGap(late);
+  assert.equal(f.reads.length, 0);
+  assert.deepEqual(ids(f.store), rows(210, 229));
+  globalThis.document.visibilityState = "visible";
+  await f.controller.recovery.catchUp("resync");
+  assert.equal(f.reads[0].id, "u229");
+});
+
+for (const result of ["failed", "more"]) {
+  test(`a larger socket bundle loses the race with HTTP before the next read says ${result}`, async t => {
+    globalThis.document = { visibilityState: "visible" };
+    globalThis.window = { setTimeout: () => 1, clearTimeout() {} };
+    t.after(() => { delete globalThis.document; delete globalThis.window; });
+    const f = fixture({ held: [210, 229], last: 229, cap: 400 });
+    f.controller.opening.openingHistory = { path, generation: 1, pageApplied: true, settled: true };
+    f.controller.owner.seedQueuedMessages = async () => {};
+    f.answer = (_q, page) => {
+      if (result === "failed") throw new Error("failed one read");
+      return page;
+    };
+    if (result === "more") f.last = 234;
+    const history = { ...f.span(90, 109), nextBefore: 9800, endOffset: 10000 };
+    f.controller.frames.handleFrame({ type: "bundle", history }, 1, path);
+    await new Promise(setImmediate);
+    assert.equal(f.reads[0]?.id, "u229");
+    assert.equal(ids(f.store).at(-1), `u${f.last}`);
+    assert.ok(ids(f.store).includes("u229"));
+  });
+}
+
 test("a backward read can still precede a title without an id, but a live frame cannot", async () => {
   const f = fixture({ cap: 10 });
   f.controller.pages.takeTail({ entries: [{ type: "title", title: "Example" }, { ...entry(9), parentId: "u7" }], nextBefore: 80, endOffset: 100 }, true);
@@ -255,6 +291,39 @@ test("a page that starts where the chat ends, but shares no line with it, is not
   // The file was rewritten, so the next frame's offsets are not those of the held lines either.
   assert.equal(f.controller.pages.takePage([entry(22)], { from: 100, to: 110, isNews: true }), false);
   assert.deepEqual(ids(f.store), rows(8, 9));
+});
+
+test("a live frame after pruning can start on the right byte with the wrong parent", async (t) => {
+  globalThis.document = { visibilityState: "visible" };
+  t.after(() => { delete globalThis.document; });
+  const f = fixture({ cap: 20 });
+  // An id-less title at the join says nothing about where u12 belongs.
+  const joined = f.controller.pages.takePage([{ type: "title" }, entry(12), entry(13)], { from: 100, to: 130, isNews: true });
+  assert.deepEqual(ids(f.store), ["u8", "u9"]);
+  assert.equal(joined, false);
+  assert.equal(f.store.getState().transcript.heard, 130);
+  f.answer = ({ after, id }) => {
+    assert.deepEqual([after, id], [100, "u9"]);
+    return { ...f.span(10, 13), from: 90, endOffset: 130 };
+  };
+  await f.controller.recovery.catchUp("gap");
+  assert.deepEqual(ids(f.store), rows(8, 13));
+  assert.equal(f.controller.pages.takePage([entry(14)], { from: 130, to: 140, isNews: true }), true);
+  assert.deepEqual(ids(f.store), rows(8, 14));
+});
+
+test("a real move to a parent outside the held rows still takes effect after the read by id", async (t) => {
+  globalThis.document = { visibilityState: "visible" };
+  t.after(() => { delete globalThis.document; });
+  const f = fixture();
+  const moved = { ...entry(10), parentId: "u1" };
+  const reload = deferred();
+  f.controller.pages.onBranchLeft = reload.resolve;
+  f.answer = () => ({ entries: [moved], from: 100, endOffset: 110 });
+  assert.equal(f.controller.pages.takePage([moved], { from: 100, to: 110, isNews: true }), false);
+  await f.controller.recovery.catchUp("gap");
+  assert.deepEqual(ids(f.store), ["u10"]);
+  await reload.promise;
 });
 
 test("a reader further up keeps his rows when the conversation goes on far from an earlier turn", async (t) => {
@@ -917,6 +986,34 @@ test("a message that waited long for its turn stays when the newest page comes w
   controller.pages.takeTail(page, true);
   assert.deepEqual(store.getState().messages.map((message) => message.id), ["u48", "u49", "local:a"]);
 });
+
+// The send itself waited in the queue for a long time. The socket then
+// fell behind as well, so not even the first row of the new page was
+// written as late as the frame saying omp took it.
+for (const evidence of ["empty reply start", "completed receipt", "neither"]) {
+  test(`a late queue frame and a jump past the unseen prompt: ${evidence}`, () => {
+    const { store, controller } = fixture({ cap: 60 });
+    const at = 1_700_000_000_000, text = "Go on";
+    const command = (commandId, end) => ({ commandId, text, sessionPath: path, state: end ? "completed" : "received",
+      receipt: { commandId, createdAt: at, updatedAt: end ?? at } });
+    controller.sends.getSavedPrompts = () => [command("a"), command("b")];
+    store.getState().apply({ type: "sent", message: sent("a", text), waits: true });
+    controller.sends.hearMessage({ ...written(text).message, timestamp: at }, false, at + 20_000);
+    if (evidence === "empty reply start") {
+      controller.live.setStreamingMessage({ role: "assistant", content: [], timestamp: at + 10_000 }, "begins");
+      store.getState().apply({ type: "idle" });
+    }
+    // B has the same words and did finish. It is not A's answer.
+    const end = evidence === "completed receipt" ? at + 11_000 : undefined;
+    controller.sends.getSavedPrompts = () => [command("a", end), command("b", at + 9_000)];
+    const shown = () => store.getState().messages.map(row => row.id);
+    const tail = (when) => controller.pages.takeTail({ entries: [48, 49].map(n => ({ ...entry(n), timestamp: when + n - 48 })), nextBefore: 480, endOffset: 500 }, true);
+    tail(at + 8_000);
+    assert.deepEqual(shown(), ["u48", "u49", "local:a"], "an older page says nothing about a prompt that waited");
+    tail(at + 12_000);
+    assert.deepEqual(shown(), evidence === "neither" ? ["u48", "u49", "local:a"] : ["u48", "u49"]);
+  });
+}
 
 for (const kind of ["skill", "user"]) {
   test(`a late ${kind} event does not put a prompt seen past a hole beneath the newest page`, () => {

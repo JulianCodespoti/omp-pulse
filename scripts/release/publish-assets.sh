@@ -66,7 +66,12 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/assets"
 gh release download "$tag" --dir "$work/assets" --pattern '*'
 rm -f "$work/assets/SHA256SUMS"
-(cd "$work/assets" && sha256sum -- * | LC_ALL=C sort -k2) >"$work/SHA256SUMS"
+# Git Bash marks a binary checksum with ` *` instead of two spaces. Only
+# change that marker: both the guard and the tap match exact filenames.
+(
+  cd "$work/assets"
+  sha256sum -- * | sed -E 's/^([0-9a-f]{64}) \*/\1  /' | LC_ALL=C sort -k2
+) >"$work/SHA256SUMS"
 gh release upload "$tag" "$work/SHA256SUMS" --clobber
 echo "=== SHA256SUMS"
 sed 's/^/  /' "$work/SHA256SUMS"
@@ -75,7 +80,8 @@ sed 's/^/  /' "$work/SHA256SUMS"
 
 # An assignment, not `for t in $(jq ...)`: set -e ignores a failed substitution
 # in a for list, and an empty list would publish without a single archive.
-targets="$(jq -r '.[].target' scripts/release/targets.json)"
+# Windows jq writes CRLF. A stray CR changes the archive name in Git Bash.
+targets="$(jq -r '.[].target' scripts/release/targets.json | tr -d '\r')"
 [ -n "$targets" ] || {
   echo "refusing to publish: scripts/release/targets.json lists no targets" >&2
   exit 1
