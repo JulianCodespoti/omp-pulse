@@ -62,23 +62,25 @@ try {
     await page.tap(selector);
     await page.waitForSelector(`${selector}:focus`);
     await page.waitForSelector(tabs, { hidden: true });
-    const chip = '[data-testid="composer-model"]';
-    const bottom = () => page.$eval(selector, node => Math.round(node.getBoundingClientRect().bottom));
-    let before;
-    if (cold) {
-      await atRest(page);
-      assert.ok(!await page.$(chip), 'no model saved in the file');
-      before = await bottom();
-      await until('prewarming on focus', () => prewarm);
-      await prewarm.continue();
-    }
     await page.keyboard.type('Draft');
     if (cold) {
-      await page.waitForSelector(chip, { visible: true });
+      await resize(444);
+      await atRest(page);
+      const chip = '[data-testid="composer-model"]';
+      const bottom = () => page.$eval(selector, node => Math.round(node.getBoundingClientRect().bottom));
+      assert.ok(!await page.$(chip), 'no model saved in the file');
+      const before = await bottom();
+      await until('prewarming on focus', () => prewarm);
+      await prewarm.continue();
+      await page.waitForSelector(chip, { visible: true, timeout: 30_000 });
       await atRest(page);
       const after = await bottom();
       console.log(`Editor before and after the model appears (px): ${before}, ${after}`);
       assert.equal(after, before, 'the model name must not lift the field being edited');
+      await resize(phone.height);
+      await page.waitForSelector(tabs, { visible: true });
+      await page.tap(selector);
+      await page.waitForSelector(tabs, { hidden: true });
     }
     const field = await page.$(selector);
     const assertPosition = async bottom => {
