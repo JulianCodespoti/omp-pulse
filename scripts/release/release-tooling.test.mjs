@@ -180,21 +180,6 @@ test("a fork's README, Cargo.toml and website name the same site after set-repo.
 
 for (const guide of ["README.md", "docs/user/getting-started.md"]) {
   const text = readFileSync(new URL(`../../${guide}`, import.meta.url), "utf8");
-  test(`${guide}: setup finds Pulse in the same shell after the piped install`, (t) => {
-    if (process.platform === "win32") return t.skip("POSIX sh");
-    const home = mkdtempSync(join(tmpdir(), "pulse O'Brien "));
-    t.after(() => rmSync(home, { recursive: true, force: true }));
-    const bin = join(home, ".local", "bin");
-    mkdirSync(bin, { recursive: true });
-    const installed = join(bin, "omp-pulse");
-    writeFileSync(installed, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    const afterInstall = text.split("/main/install.sh | sh")[1].split("```")[0];
-    const result = spawnSync("sh", ["-ec", `${afterInstall}\ncommand -v omp-pulse`], {
-      env: { HOME: home, PATH: "/usr/bin:/bin" }, encoding: "utf8",
-    });
-    assert.equal(result.stdout.trim(), installed, "the next command cannot find the installed binary");
-  });
-
   test(`${guide}: PowerShell adds the per-user install directory before setup`, () => {
     const afterInstall = text.split("/main/install.ps1 | iex")[1].split("```")[0];
     assert.match(afterInstall, /\$env:Path\s*=\s*"\$env:LOCALAPPDATA\\Programs\\omp-pulse;\$env:Path"/i);
@@ -286,5 +271,65 @@ for (const shell of ["sh", "pwsh", "powershell"]) {
     }
     manifest = line.replace(hash, "0".repeat(64));
     await assert.rejects(run(pin), (error) => /SHA256 mismatch/.test(error.stderr));
+  });
+}
+
+// A pipe reports sh's status, not curl's. On HTTP 503 an empty sh exits 0,
+// and on a cut connection sh can already have run part of the download.
+for (const [guide, url] of [
+  ["README.md", "omp.sh/install"],
+  ["README.md", "/main/install.sh"],
+  ["docs/user/getting-started.md", "/main/install.sh"],
+]) {
+  const text = readFileSync(new URL(`../../${guide}`, import.meta.url), "utf8");
+  const block = [...text.matchAll(/```sh\n([\s\S]*?)```/g)].find(([, body]) => body.includes(url))[1];
+  // A terminal can be running fish, where a leading (...) is a command
+  // substitution. The landing page copies the Pulse block on a single line.
+  for (const shell of ["sh", "bash", "zsh", "fish"]) {
+    test(`${guide}: paste ${url} in ${shell} and use it in the same terminal`, (t) => {
+      if (process.platform === "win32") return t.skip("Unix terminal");
+      const home = mkdtempSync(join(tmpdir(), "pulse O'Brien "));
+      t.after(() => rmSync(home, { recursive: true, force: true }));
+      const name = url === "omp.sh/install" ? "omp" : "omp-pulse";
+      const bin = join(home, ".local", "bin");
+      mkdirSync(bin, { recursive: true });
+      // Stub curl on PATH so a child sh sees the same fixture as the parent.
+      writeFileSync(join(home, "curl"), `#!/bin/sh\necho 'echo installed; touch "$HOME/.local/bin/${name}"; chmod +x "$HOME/.local/bin/${name}"'\n`, { mode: 0o755 });
+      const env = { HOME: home, PATH: `${home}:${process.env.PATH}` };
+      const forms = [block];
+      if (guide === "README.md" && name === "omp-pulse") forms.push(block.trim().replace(/\n\s*/g, " "));
+      for (const paste of forms) {
+        const result = spawnSync(shell, ["-c", `${paste}\ncommand -v ${name}`], { env, encoding: "utf8" });
+        if (result.error?.code === "ENOENT") return t.skip(`${shell} is not installed`);
+        assert.equal(result.stdout.trim(), `installed\n${join(bin, name)}`, result.stderr);
+        assert.ok(statSync(join(bin, name)).mode & 0o111);
+      }
+    });
+  }
+
+  test(`${guide}: failed downloads of ${url} do not run a partial script or report success`, async (t) => {
+    if (process.platform === "win32") return t.skip("POSIX sh");
+    const home = mkdtempSync(join(tmpdir(), "pulse-http-"));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    let requests = 0;
+    const server = createServer((req, res) => {
+      if (req.url === "/missing") return res.writeHead(404).end();
+      if (req.url === "/cut") return res.writeHead(200, { "content-length": 200, connection: "close" }).end("echo PARTIAL\n");
+      if (req.url === "/refuse") return res.end("exit 9\n");
+      if (++requests === 1) return res.writeHead(503, { "retry-after": 0 }).end();
+      res.end("echo 'complete $script'\n");
+    });
+    const origin = `http://127.0.0.1:${await listen(server)}`;
+    t.after(() => close(server));
+    const run = (path) => {
+      const local = block.replace(/https:\/\/[\w./-]+/, origin + path);
+      assert.ok(!local.includes("https://") && local.includes(origin), "loopback only");
+      return execFileAsync("sh", ["-c", local], { cwd: home, env: { HOME: home, PATH: "/usr/bin:/bin" } });
+    };
+    await assert.rejects(run("/missing"), (e) => e.code === 22, "HTTP error reported success");
+    await assert.rejects(run("/cut"), (e) => e.code === 18 && !e.stdout, "ran an incomplete script");
+    await assert.rejects(run("/refuse"), (e) => e.code === 9, "PATH hid an installer error");
+    assert.equal((await run("/retry")).stdout, "complete $script\n");
+    assert.equal(requests, 2);
   });
 }

@@ -75,7 +75,7 @@ The same app either way. There is no Pulse account and no Pulse server in the mi
 
 Pulse uses [omp](https://github.com/can1357/oh-my-pi) on your computer. You'll need a model you can use through a provider account, API key or local server. Your provider may charge for prompts. If omp already answers you, skip to **Install Pulse**.
 
-**Get omp working first.** Use a terminal on Linux or Mac (x86_64 or Arm64), or 64-bit PowerShell on x64 Windows. Run just the block for your system.
+**Get omp working first.** Use a terminal on Linux or Mac (x86_64 or Arm64), or 64-bit PowerShell on x64 Windows. Run both lines for your system. If a download stops with a server error such as `503`, wait a moment and repeat the block that failed. Stop if a signature or checksum doesn't match.
 
 On a minimal Linux install, you may need `curl` to download omp and the `openssl` command to verify it. Run the line for your distribution as root if needed, then return to your usual account to install omp and Pulse.
 
@@ -85,7 +85,7 @@ On a minimal Linux install, you may need `curl` to download omp and the `openssl
 Linux or Mac:
 
 ```sh
-curl -fsSL https://omp.sh/install | sh
+sh -c 'installer=$(curl -fsSL --retry 2 https://omp.sh/install) && sh -c "$installer"' &&
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
@@ -163,7 +163,7 @@ Repeat the check after making changes.
 1. **Install Pulse.** Linux or Mac:
 
    ```sh
-   curl -fsSL https://raw.githubusercontent.com/JulianCodespoti/omp-pulse/main/install.sh | sh
+   sh -c 'installer=$(curl -fsSL --retry 2 https://raw.githubusercontent.com/JulianCodespoti/omp-pulse/main/install.sh) && sh -c "$installer"' &&
    export PATH="$HOME/.local/bin:$PATH"
    ```
 
