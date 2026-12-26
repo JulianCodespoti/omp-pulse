@@ -795,3 +795,29 @@ for (const native of [false,true]) for (const reload of [false,true])
     assert.deepEqual([next.input().value,next.photos().length],['Words [Image #1]\n\nNext question',1]);
     assert.equal(next.f.sends.length,reload?0:1);
   });
+
+for(const source of ['IDB', 'Android', 'refused']) test(`a second outbox edit still owns the old recovery (${source})`,async t=>{
+  const c=await fixture(t,{native:source!=='IDB'});
+  const old='b'.repeat(32), payload=content(['Original [Image #1]'],[PHOTO]);
+  await c.act(()=>c.f.restore('/a',payload,c.namespace,old));
+  c.f.nativeSave=true;
+  await c.type('Revised [Image #1]');await c.click('Send');
+  const [entry]=c.f.queue.getSnapshot(c.namespace);
+  assert.equal(entry.text,'Revised [Image #1]');
+  if(source==='refused') await c.act(async()=>{
+    Object.assign(c.nativeRows.get(entry.commandId),{state:'failed',error:'agent_rejected: Synthetic refusal'});
+    await c.f.queue.flush(()=>{throw Error('No browser dispatch')},{namespace:c.namespace,isTransient:()=>false});
+  });
+  await c.click('Edit');
+  assert.equal(await c.f.queue.getQueued(entry.commandId,c.namespace),null);
+  await c.remount();
+  assert.deepEqual([c.input().value,c.photos().length],['Revised [Image #1]',1]);
+  // The old Stop acknowledgement never got there. The edited prompt
+  // never arrived either, so the owner offers the original on reconnect.
+  await c.act(()=>c.f.restore('/a',payload,c.namespace,old));
+  assert.deepEqual([c.input().value,c.photos().length],['Revised [Image #1]',1]);
+  await c.type('Final [Image #1]');await c.click('Send');
+  const [next]=c.f.queue.getSnapshot(c.namespace);
+  assert.deepEqual(plain(next.recoveryIds),[old]);
+  assert.equal(next.imageCount,1);
+});
