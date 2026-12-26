@@ -101,6 +101,34 @@ async function fixture(t, { clipboard = 'success', credential = '' } = {}) {
     settle: (index, failure = false) => act(async () => failure ? pending[index].reject(Error('late denial')) : pending[index].resolve()) };
 }
 
+test('a preview can slide out while a late clipboard denial and taps are ignored', async t => {
+  const f = await fixture(t, { clipboard: 'pending' });
+  f.w.Element.prototype.getAnimations = () => [{ playState: 'running', finished: new Promise(() => {}) }];
+  await f.cancel();
+  await f.copyWithoutMutation(baseline);
+  await f.dismiss();
+  await f.settle(0, true);
+  assert.deepEqual(f.legacyCalls, [], 'no clipboard fallback after close');
+  assert.doesNotMatch(f.text(), /Couldn't copy/);
+  assert.ok(f.el('file-content')?.textContent.includes('baseline'), 'preview is still there during exit');
+  await f.act(async () => f.el('file-edit').click());
+  assert.equal(Boolean(f.el('file-editor')), false);
+  await f.render(true, 'b.txt');
+  assert.equal(Boolean(f.el('file-content')), false, 'new file does not show the previous preview');
+  await f.response(1, f.fileBody('replacement'));
+  assert.equal(f.el('file-content').textContent, 'replacement');
+});
+
+test('an exiting editor releases the draft controls immediately', async t => {
+  const f = await fixture(t);
+  f.w.Element.prototype.getAnimations = () => [{ playState: 'running', finished: new Promise(() => {}) }];
+  await f.escape();
+  assert.equal(Boolean(f.el('file-save') || f.el('file-editor') || f.copy()), false);
+  await f.render(true);
+  await f.response(1, f.fileBody(baseline));
+  assert.equal(f.el('file-editor').value, draft);
+});
+
 for (const text of [draft, '']) {
   test(`before saving: copies ${text ? 'whitespace and Unicode' : 'empty draft'} without advancing baseline`, async t => {
     const f = await fixture(t);

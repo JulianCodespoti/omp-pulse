@@ -228,6 +228,45 @@ try {
     }
   };
 
+  // A path in a reply opens the same reader as a file in the list. Watch
+  // the first exit paint: the file used to turn into 'No file selected'.
+  for (const [path, image, back] of [
+    ["out/shot.png", "[data-testid='file-image'] img", true],
+    ["docs/notes.md", "[data-testid='file-markdown'] img", false],
+  ]) {
+    const chip = await page.waitForSelector(`[data-testid='path-chip'][aria-label="Open file ${path}"]`);
+    await chip.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await atRest(page);
+    await chip.tap();
+    await page.waitForFunction((s) => document.querySelector(s)?.naturalWidth === 600, {}, image);
+    await atRest(page);
+    const panel = await page.waitForSelector("[data-sheet-panel][data-open]");
+    const painted = () => panel.evaluate((el, selector) => new Promise((resolve) => {
+      const observer = new IntersectionObserver(([{ intersectionRect }]) => {
+        observer.disconnect();
+        resolve({ top: Math.round(intersectionRect.top), visible: intersectionRect.height,
+          picture: el.querySelector(selector)?.naturalWidth === 600 });
+      });
+      observer.observe(el);
+    }), image);
+    // Pause the exit so a slow test machine cannot miss its first frame.
+    await panel.evaluate((el) => { el.style.animationPlayState = "paused"; });
+    if (back) await page.evaluate(() => {
+      window.__ompNativeBack("start");
+      window.__ompNativeBack("progress", 0.75);
+    });
+    const before = await painted();
+    if (back) await page.evaluate(() => window.__ompNativeBack("commit"));
+    else await page.tap("[data-sheet-panel][data-open] [data-testid='sheet-close']");
+    await page.waitForFunction((el) => el.hasAttribute("data-closed"), {}, panel);
+    const after = await painted();
+    console.log(`${path} on ${back ? "Back" : "Close"}: ${before.top} to ${after.top} px, picture still there: ${after.picture}`);
+    check("the file slides away intact", before.visible > 0 && before.picture && after.picture
+      && Math.abs(after.top - before.top) <= 1);
+    await panel.evaluate((el) => { el.style.animationPlayState = "running"; });
+    await page.waitForFunction((el) => !el.isConnected, {}, panel);
+  }
+
   // ── each kind of file ─────────────────────────────────────────────────────
   await openMade("shot.png");
   check("a picture opens decoded", await page.waitForFunction(() => document.querySelector("[data-testid='file-image'] img")?.naturalWidth === 600, { timeout: 15_000 }).then(() => true, () => false));
