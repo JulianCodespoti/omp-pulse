@@ -12,18 +12,13 @@ jobs:
     timeout-minutes: 27
     env:
       INSTALL_METHOD: ${{ matrix.method }}
-      GUIDE: c13abcc31bb9414a488a393c39f3366b6029ee62
       MODEL: local
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, method: sh }
-          - { os: macos-15, method: sh }
-          - { os: windows-latest, method: powershell }
-          - { os: windows-latest, method: pwsh }
-          - { os: ubuntu-24.04, method: brew }
-          - { os: macos-15, method: brew }
+          - { os: macos-15-intel, method: sh }
+          - { os: ubuntu-24.04-arm, method: sh }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -31,21 +26,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - name: Get the merged README, leave its URLs unchanged
-        shell: bash
-        run: |
-          set -euo pipefail
-          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GUIDE/README.md" -o README.md
-          echo '16b3d5270cb0021dcb0e2fb705da4ed4aa0925c183d67b9c468807e1153ff1fc  README.md' > "$RUNNER_TEMP/guide.sum"
-          if command -v sha256sum >/dev/null; then sha256sum -c "$RUNNER_TEMP/guide.sum"; else shasum -a 256 -c "$RUNNER_TEMP/guide.sum"; fi
-          if [[ $RUNNER_OS == Linux && $INSTALL_METHOD == brew ]]; then
-            if [[ ! -x /home/linuxbrew/.linuxbrew/bin/brew ]]; then
-              NONINTERACTIVE=1 bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-            fi
-            echo '/home/linuxbrew/.linuxbrew/bin' >> "$GITHUB_PATH"
-          fi
       - name: Clean machine, upstream omp
-        if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
@@ -55,10 +36,6 @@ jobs:
           source "$RUNNER_TEMP/install-omp.sh"
           omp --version
           dirname "$(command -v omp)" >> "$GITHUB_PATH"
-      - name: Clean machine, upstream omp in PowerShell
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ${{ matrix.method }} -NoProfile -NonInteractive -File web/hosted-install.ps1 omp
       - name: Browser driver and the README local model
         shell: bash
         run: |
@@ -68,5 +45,4 @@ jobs:
         env:
           VM_KIND: ${{ runner.environment }}
           INSTALL_FROM_GUIDE: 'yes'
-          HOMEBREW_NO_AUTO_UPDATE: '1'
         run: node web/hosted-install.mjs

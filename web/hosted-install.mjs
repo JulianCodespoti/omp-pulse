@@ -136,12 +136,14 @@ try {
   stage = 'pair';
   const link = setup.match(/http:\/\/127\.0\.0\.1:7681\/app\/#pair=[0-9a-f]{64}/)?.[0];
   if (!link) throw new Error('no local link');
-  stage = 'Chrome';
-  const executablePath = ['/usr/bin/google-chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'].find(existsSync);
+  stage = 'browser';
+  const firefox = process.platform === 'linux' && process.arch === 'arm64';
+  const executablePath = firefox ? '/usr/bin/firefox' : ['/usr/bin/google-chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'].find(existsSync);
   if (!executablePath) throw new Error('missing browser');
-  browser = await puppeteer.launch({executablePath,headless:true});
+  browser = await puppeteer.launch({executablePath,headless:true,browser:firefox ? 'firefox' : 'chrome'});
+  console.log('Fresh browser:', await browser.version());
   page = await browser.newPage();
-  await page.setViewport({width:390,height:844,deviceScaleFactor:1,isMobile:true,hasTouch:true});
+  await page.setViewport({width:390,height:844,deviceScaleFactor:1,isMobile:!firefox,hasTouch:!firefox});
   page.on('response',r => { if (r.status() >= 400 || r.url().endsWith('/api/pair')) console.log('HTTP',r.status(), new URL(r.url()).pathname.split('/').slice(0,3).join('/').replace(/[a-f0-9]{16,}/ig,'...')); });
   stage = 'open the CLI link and press Connect';
   await page.goto(link, {waitUntil:'domcontentloaded'});

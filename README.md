@@ -98,7 +98,13 @@ Run `omp setup` in the terminal. Sign in to your provider or enter its API key t
 
 On a fresh machine you can skip `omp setup` and use these files instead. Don't overwrite an existing omp configuration. This small model is for trying a first message, not for coding.
 
-1. Download and extract the [llama.cpp CPU build](https://github.com/ggml-org/llama.cpp/releases/tag/b13718) for your system. Save [this Qwen model](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf) as `model.gguf` next to `llama-server`.
+1. Download and extract **one** llama.cpp CPU build. On a Mac, **About This Mac** tells you which chip you have. The Intel build comes from an earlier release because the newer one only includes Apple silicon.
+
+   - Mac: [Apple silicon](https://github.com/ggml-org/llama.cpp/releases/download/b13718/llama-b13718-bin-macos-arm64.tar.gz) or [Intel](https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-macos-x64.tar.gz)
+   - Ubuntu Linux: [x86_64](https://github.com/ggml-org/llama.cpp/releases/download/b13718/llama-b13718-bin-ubuntu-x64.tar.gz) or [Arm64](https://github.com/ggml-org/llama.cpp/releases/download/b13718/llama-b13718-bin-ubuntu-arm64.tar.gz). Check with `uname -m` (`aarch64` means Arm64). These builds aren't for Alpine.
+   - Windows: [x64](https://github.com/ggml-org/llama.cpp/releases/download/b13718/llama-b13718-bin-win-cpu-x64.zip)
+
+   Save [this Qwen model](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf) as `model.gguf` next to `llama-server`.
 2. Open a second terminal in that folder. Run this and leave it open. On Windows use `.\llama-server.exe` in place of `./llama-server`.
 
    ```sh
