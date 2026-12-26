@@ -72,7 +72,16 @@ try {
   await (await until("the next drawer page", () => older)).continue();
   await rows(files.length);
   const after = await place();
+
+  await checkProjectTitle(page, list, rows);
   console.log("All projects during the first swipe, first page, next page (px):", before, during, after);
+  assert.ok(before !== null && before === during && during === after, "the two recent projects keep their places");
+} finally {
+  await browser.close();
+  app.stop();
+}
+
+async function checkProjectTitle(page, list, rows) {
   await page.tap(`${list} [data-testid="switcher-project"]`);
   await rows(24);
   await atRest(page);
@@ -92,8 +101,9 @@ try {
     const row = panel.querySelectorAll('[data-testid="session-row"]')[9];
     const observer = new IntersectionObserver(([frame]) => {
       observer.disconnect();
+      const chat = document.elementFromPoint(point.x, point.y).closest('[data-testid="session-row"]');
       resolve({
-        hit: document.elementFromPoint(point.x, point.y).closest('[data-testid="session-row"]')?.querySelector('[data-testid="session-title"]')?.textContent ?? null,
+        hit: chat?.querySelector('[data-testid="session-title"]')?.textContent ?? null,
         drawn: Math.round(frame.intersectionRect.height),
       });
     });
@@ -104,8 +114,6 @@ try {
   const stayed = !!(await page.$(`${list}[data-open] header h2`));
   console.log("Tap on project name:", { hit, drawn, stayed });
   assert.ok(stayed && hit === null && drawn === 0, "the project name is clear of chats and does not open one");
-  assert.ok(before !== null && before === during && during === after, "the two recent projects keep their places");
-} finally {
-  await browser.close();
-  app.stop();
+  await page.tap(`${list} [data-testid="switcher-clear-project"]`);
+  await page.waitForSelector(`${list} [data-testid="switcher-project"]`);
 }
