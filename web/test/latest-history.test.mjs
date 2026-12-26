@@ -692,6 +692,43 @@ for (const [state, asks] of [["forwarded", 1], ["completed", 0]])
     assert.equal(asked, asks);
   });
 
+for (const noteFirst of [true, false])
+  test(`a note ${noteFirst ? "before" : "after"} word of the writer's death retires only the unfinished reply`, () => {
+    const { store, controller } = fixture({ cap: 60 });
+    controller.sends.askForOutcomes = () => {};
+    const worker = (revision, pid, turn = "running", daemonInstanceId = "one") => controller.state.reconcileSessionState(path, { sessionState: {
+      daemonInstanceId, revision, bindingEpoch: revision, observedAt: revision, owner: { kind: "child", pid }, turn,
+      confidence: "confirmed", connection: "connected", activity: null, capabilities: { read: true, stream: true },
+    } });
+    const model = { role: "assistant", api: "test", provider: "test", model: "one", timestamp: 3000 };
+    const reply = { ...model, content: [{ type: "text", text: "Half a" }] };
+    const texts = () => [...store.getState().messages, store.getState().streamingMessage].filter(Boolean).map(row => row.text);
+    const note = () => controller.pages.takePage([{
+      type: "custom_message", customType: "job", id: "note", parentId: "u9", timestamp: 5000, content: "Job done", display: true,
+    }], { from: 100, to: 110, isNews: true });
+    assert.ok(worker(1, 5));
+    controller.live.setStreamingMessage(reply, "begins");
+    store.getState().apply({ type: "sent", message: sent("pending", "Wait"), waits: true });
+    if (noteFirst) {
+      note();
+      assert.ok(texts().includes("Half a"), "a job may finish during a reply");
+      assert.ok(worker(2, 5, "idle", "next"));
+      assert.ok(texts().includes("Half a"), "daemon replacement is not proof of a new writer");
+      assert.equal(worker(7, 9, "idle"), false, "a delayed frame from the old daemon");
+      assert.ok(texts().includes("Half a"));
+    }
+    assert.ok(worker(3, 6, "running", "next"));
+    if (!noteFirst) {
+      assert.ok(texts().includes("Half a"), "the file has not moved on yet");
+      note();
+    }
+    assert.deepEqual(texts(), ["u8", "u9", "Job done", "Wait"]);
+    controller.pages.takePage([{
+      type: "message", id: "saved", parentId: "note", timestamp: 6000, message: { ...reply, content: [{ type: "text", text: "Half a loaf" }] },
+    }], { from: 110, to: 120, isNews: true });
+    assert.deepEqual(texts(), ["u8", "u9", "Job done", "Half a loaf", "Wait"], "a saved answer always wins");
+  });
+
 test("what a dead process had begun to say does not stand under the message sent after it", () => {
   const { store, controller } = fixture({ cap: 60 });
   store.getState().apply({ type: "reply", reply: { id: "live", role: "assistant", text: "Half a", parts: [{ kind: "text", text: "Half a" }], startKey: "start:3000", startedAt: 3_000 }, begins: true });
