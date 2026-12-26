@@ -8,17 +8,19 @@ permissions:
 
 jobs:
   public:
-    name: Public / ${{ matrix.os }} / ${{ matrix.method }} / ${{ matrix.model || 'fixture' }}
+    name: ${{ matrix.source || 'Public' }} / ${{ matrix.os }} / ${{ matrix.method }} / ${{ matrix.model || 'fixture' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 18
+    env:
+      INSTALL_SOURCE: ${{ matrix.source }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, method: sh }
-          - { os: macos-15, method: sh }
-          - { os: windows-latest, method: powershell }
-          - { os: windows-latest, method: pwsh }
+          - { os: ubuntu-24.04, method: sh, source: Candidate }
+          - { os: macos-15, method: sh, source: Candidate }
+          - { os: windows-latest, method: powershell, source: Candidate }
+          - { os: windows-latest, method: pwsh, source: Candidate }
           - { os: macos-15, method: brew }
           - { os: ubuntu-24.04, method: brew }
           - { os: ubuntu-24.04, method: sh, model: local }
@@ -49,7 +51,12 @@ jobs:
           set -euo pipefail
           export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
           sed -n '/^ *curl .*\/main\/install.sh | sh$/{p;n;p;}' README.md > "$RUNNER_TEMP/install-pulse.sh"
-          source "$RUNNER_TEMP/install-pulse.sh"
+          if [[ "$INSTALL_SOURCE" == Candidate ]]; then
+            sed "s@/main/install.sh@/$GITHUB_SHA/install.sh@" "$RUNNER_TEMP/install-pulse.sh" > "$RUNNER_TEMP/candidate.sh"
+            source "$RUNNER_TEMP/candidate.sh"
+          else
+            source "$RUNNER_TEMP/install-pulse.sh"
+          fi
           omp-pulse --version
           dirname "$(command -v omp-pulse)" >> "$GITHUB_PATH"
       - name: README Homebrew command

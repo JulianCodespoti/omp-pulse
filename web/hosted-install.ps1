@@ -7,7 +7,9 @@ foreach ($pattern in @('^irm https://omp.sh/install.ps1 ', '^ +irm .*/main/insta
   $foundLine = @($guideLines | Select-String -Pattern $pattern)
   if ($foundLine.Count -ne 1) { throw 'missing README command' }
   $nextCommand = $guideLines[$foundLine[0].LineNumber]
-  $foundLine[0].Line | Invoke-Expression
+  $download = $foundLine[0].Line
+  if ($env:INSTALL_SOURCE -eq 'Candidate') { $download = $download.Replace('/main/install.ps1', "/$env:GITHUB_SHA/install.ps1") }
+  $download | Invoke-Expression
   $nextCommand | Invoke-Expression
 }
 omp --version
