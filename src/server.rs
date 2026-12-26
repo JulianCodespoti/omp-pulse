@@ -4,6 +4,7 @@
 
 pub mod asr;
 pub mod assets;
+pub mod computers;
 pub mod delta;
 pub mod device_auth;
 pub mod director_brief;

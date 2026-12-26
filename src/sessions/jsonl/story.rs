@@ -36,15 +36,15 @@ const QUESTION_CHARS: usize = 160;
 const CHATS_KEPT: usize = 32;
 
 /// One request and how the agent's work on it ended.
-#[derive(Debug, Clone, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct StoryTurn {
     /// When the user sent it (epoch ms).
     pub at: Option<i64>,
     pub request: String,
     /// An agent can queue a visible user turn too. Useful in a story, not
     /// evidence for a personal rule. Old omp files carry no attribution.
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub generated: bool,
     /// The last thing the agent said in this turn; empty when it said nothing.
     pub reply: String,
@@ -61,17 +61,17 @@ pub struct StoryTurn {
     pub answers: Vec<Said>,
     /// The first thing the agent said in this turn: how it took the request and
     /// what it is going to do. What it says later is about one step.
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub first: Option<Said>,
     /// Pictures that it showed.
     #[serde(skip_serializing_if = "is_zero")]
     pub pictures: u32,
     /// Whether it stopped with `reply`.
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) stopped: bool,
     /// Unlike `stopped`, follows even an empty wake-up. A failure after a
     /// visible success must not turn the earlier reply into training evidence.
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) incomplete: bool,
     pub tool_calls: u32,
     pub tool_errors: u32,
@@ -82,17 +82,19 @@ fn is_zero(count: &u32) -> bool {
 }
 
 /// Something the agent said, and when (epoch ms).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Said {
     pub at: Option<i64>,
     pub text: String,
     /// It stopped with this. It may have gone on by itself since.
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ended: bool,
 }
 
 /// A tool call without a result yet.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct OpenCall {
     pub(crate) id: u64,
     pub tool: String,
@@ -103,7 +105,8 @@ pub struct OpenCall {
     pub deeds: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Since {
     pub calls: u32,
     /// The newest of them, newest last.
@@ -114,7 +117,7 @@ pub struct Since {
 }
 
 /// How a chat stands in its file, whoever may be running it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Standing {
     /// Nothing was asked yet, or the last word is not the agent's.
     #[default]
@@ -127,7 +130,10 @@ pub enum Standing {
     Failed(String),
 }
 
-#[derive(Debug, Clone, Default)]
+/// It is sent as it is to the computer that Director lives on, when that is another
+/// one (`src/server/computers.rs`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Story {
     pub turns: Vec<StoryTurn>,
     /// What the agent said, in short and newest last. Not only in the last turn:
@@ -152,7 +158,9 @@ pub struct Story {
     /// could not be reached. The settings go on naming the first.
     pub stand_in: Option<(String, String)>,
     /// For each turn, hashes of the ids of its entries: where a later request
-    /// that goes back to an earlier point (an edited message) hangs on.
+    /// that goes back to an earlier point (an edited message) hangs on. Of use only
+    /// where the file is.
+    #[serde(skip)]
     pub(crate) entries: Vec<Vec<u64>>,
 }
 

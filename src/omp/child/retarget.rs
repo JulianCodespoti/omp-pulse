@@ -55,7 +55,7 @@ impl ChildManager {
             return Ok(None);
         }
         let _guard = self.retarget_lock.lock().await;
-        if self.live_count() > self.config.max_children {
+        if self.live_count() > self.room(None) {
             return Ok(None);
         }
         // Only retarget an idle child that serves the SAME project directory:

@@ -33,11 +33,28 @@ pub(super) fn try_reserve_slot(occupied: &AtomicUsize, cap: usize) -> bool {
 }
 
 impl ChildManager {
+    /// How many agents there may be, with one for `session`. Director's own does not
+    /// count: it is asked how things stand while every other agent is at work, and
+    /// then waited behind them for as long as they took.
+    pub(super) fn room(&self, session: Option<&str>) -> usize {
+        let is_director = |path: &str| {
+            let path = std::path::Path::new(path);
+            crate::sessions::jsonl::is_director_session(path)
+                && !crate::sessions::jsonl::is_job_run(path)
+        };
+        let has_director = || {
+            let children = lock_poisoned(&self.children);
+            children.keys().any(|path| is_director(path))
+        };
+        let beside = session.is_some_and(is_director) || has_director();
+        self.config.max_children + usize::from(beside)
+    }
+
     /// A slot that nobody has to give up for it.
     pub(super) fn reserve_free_slot(&self) -> Option<Reservation> {
         let _admission = lock_poisoned(&self.admission);
         (!self.handing_over.load(Ordering::SeqCst)
-            && try_reserve_slot(&self.occupied, self.config.max_children))
+            && try_reserve_slot(&self.occupied, self.room(None)))
         .then(|| Reservation::new(Arc::clone(&self.occupied)))
     }
 
@@ -58,8 +75,8 @@ impl ChildManager {
     /// Reserve one physical slot. A full request may submit one eligible
     /// retirement; it never loops through unrelated victims while wait is
     /// pending. Existing registered retirement blocks another capacity stop.
-    pub(super) async fn try_reserve(&self) -> Option<Reservation> {
-        let cap = self.config.max_children;
+    pub(super) async fn try_reserve(&self, session: Option<&str>) -> Option<Reservation> {
+        let cap = self.room(session);
         // Before any chat loses its agent.
         if slots_free(self.occupied.load(Ordering::SeqCst), cap) == 0 {
             self.give_up_spare().await;
@@ -226,7 +243,7 @@ impl ChildManager {
         loop {
             let victim = {
                 let _admission = lock_poisoned(&self.admission);
-                if self.live_after_retirements() <= self.config.max_children {
+                if self.live_after_retirements() <= self.room(None) {
                     return;
                 }
                 self.retire_lru_candidate(respect_lifetime, true)
@@ -242,6 +259,23 @@ impl ChildManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn director_gets_an_agent_while_every_other_is_taken() {
+        let manager = crate::omp::child::tests::fixture_manager();
+        let cap = manager.config.max_children;
+        let mut taken = Vec::new();
+        for _ in 0..cap {
+            taken.push(manager.try_reserve(Some("/s/chat.jsonl")).await.unwrap());
+        }
+        assert!(manager.try_reserve(Some("/s/other.jsonl")).await.is_none());
+        // A run of a job can wait like everybody else.
+        let run = "/s/.pulse-jobs/run.jsonl";
+        assert!(manager.try_reserve(Some(run)).await.is_none());
+        let director = "/s/.pulse-director/talk.jsonl";
+        assert!(manager.can_admit(director));
+        assert!(manager.try_reserve(Some(director)).await.is_some());
+    }
 
     #[test]
     fn slots_free_counts_all_retained_charges_against_the_cap() {

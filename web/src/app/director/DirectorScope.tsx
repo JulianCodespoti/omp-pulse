@@ -15,13 +15,18 @@ import { readPairingToken } from "../../platform/browser-storage";
 import { closePanels } from "../nav/panels";
 import type { Source } from "./source";
 import {
-  EMPTY_FLEET,
   ensureDirectorSession,
   fetchDirectorSession,
   isDirectorSessionPath,
   resetDirectorSession,
-  type DirectorFleetSummary,
 } from "./director-state";
+import { takeHandover, type Brought } from "../../platform/handover";
+import { onReturn } from "../../platform/shared";
+import { getDraftNamespace, recoverDraft } from "../composer/use-draft";
+import { showErrorToast, showToast } from "../Notices";
+import { useKnownComputers } from "../nav/other-chats";
+import { useMachineSwitch } from "../use-machine-switch";
+import { askElsewhere, chatElsewhere, DIRECTOR_LINK, goToChat, savedAddress, useDirectorComputers } from "./computers";
 
 export type Origin = { path: string; id?: string; title: string; visit: object };
 
@@ -40,26 +45,28 @@ export interface DirectorPort {
   active: boolean;
   /** True while Director is streaming a turn. */
   working: boolean;
-  /** Live fleet counts (total / running / awaiting) across regular coding chats. */
-  fleet: DirectorFleetSummary;
   /** Pending quoted reply attached via "Discuss with Director" from another chat. */
   pendingContext: QuotedDirectorContext | null;
   /** Drop the quote; given the one a message was sent with, only while it is still that one. */
   clearPendingContext: (sent?: QuotedDirectorContext) => void;
-  /** Open the persistent Director conversation (optionally carrying a quoted reply). */
+  /** Open the persistent Director conversation (optionally carrying a quoted reply), wherever Director lives. */
   open: (source?: Source) => void;
   /** Ensure a Director session exists on the daemon (called before sending the first message). */
   ensureSession: (prewarm?: boolean) => Promise<string>;
   /** Start a fresh persistent Director conversation. */
   resetSession: () => Promise<string>;
-  /** Refresh Director session + fleet summary from the daemon. */
+  /** Ask the daemon again which conversation is Director's, and whether it is at work. */
   refresh: () => Promise<void>;
-  /** Jump from Director (action card or fleet sheet) into any target chat. */
+  /** Jump from Director (an action card, or how the chats stand) into any target chat. */
   openChat: (path: string) => void;
+  /** Open another chat with this in its message box, after whatever is typed there already. */
+  edit: (path: string, text: string) => void;
   /** Send a message to another chat, as its own composer would. */
   send: (path: string, text: string) => Promise<void>;
   /** Have another chat's agent started, for a message that may be about to go there. */
   warm: (path: string) => void;
+  /** Back to the chat on another computer's page that Director was opened from. False when it was not. */
+  goBack: () => boolean;
 }
 
 const Director = createContext<DirectorPort | null>(null);
@@ -87,6 +94,8 @@ export interface DirectorScopeProps {
   onEnterDirector?: (sessionPath: string | null) => void;
   /** Navigate from Director to any coding chat. */
   onOpenChat?: (path: string) => void;
+  /** They asked to call Director on another computer's page, and it is here. */
+  onCall?: () => void;
   /** Send to a chat that is not on screen. */
   onSend?: (path: string, text: string) => Promise<unknown>;
   /** Start the agent of a chat that is not on screen. */
@@ -103,13 +112,13 @@ export function DirectorScope({
   directorActive = false,
   onEnterDirector,
   onOpenChat,
+  onCall,
   onSend,
   onWarm,
 }: DirectorScopeProps) {
   const destination = useRef<Destination | null>(null);
   const [sessionPath, setSessionPath] = useState<string | null>(null);
   const [working, setWorking] = useState(false);
-  const [fleet, setFleet] = useState<DirectorFleetSummary>(EMPTY_FLEET);
   const [pendingContext, setPendingContext] = useState<QuotedDirectorContext | null>(null);
   const sessionPathRef = useRef<string | null>(sessionPath);
   sessionPathRef.current = sessionPath;
@@ -143,7 +152,6 @@ export function DirectorScope({
       validator.current = { token, etag };
       setSessionPath(info.sessionPath ?? null);
       setWorking(Boolean(info.running));
-      if (info.fleet) setFleet(info.fleet);
     } catch {
       // Best-effort background refresh; keep last known state while offline.
     } finally {
@@ -177,7 +185,6 @@ export function DirectorScope({
       invalidate();
       setSessionPath(null);
       setWorking(false);
-      setFleet(EMPTY_FLEET);
       setPendingContext(null);
     };
     const check = () => {
@@ -202,7 +209,6 @@ export function DirectorScope({
     invalidate();
     setSessionPath(info.sessionPath);
     setWorking(Boolean(info.running));
-    if (info.fleet) setFleet(info.fleet);
     return info.sessionPath;
   }, [invalidate]);
 
@@ -215,7 +221,6 @@ export function DirectorScope({
     invalidate();
     setSessionPath(info.sessionPath);
     setWorking(false);
-    if (info.fleet) setFleet(info.fleet);
     setPendingContext(null);
     onEnterDirector?.(info.sessionPath);
     return info.sessionPath;
@@ -225,28 +230,104 @@ export function DirectorScope({
     setPendingContext((current) => sent && current !== sent ? current : null);
   }, []);
 
+  const { data: computers } = useDirectorComputers();
+  const home = computers?.home;
+  const known = useKnownComputers();
+  const changeMachine = useMachineSwitch();
+
+  /** Goes to a chat on another computer's page, once nothing typed here can be lost. */
+  const leaveFor = useCallback((computer: { url: string; name: string }, path: string, bring?: Brought, needed?: boolean) => {
+    const address = savedAddress(computer.url);
+    if (address && known.some(({ url, state }) => url === address && state === "offline")) {
+      showToast(`${computer.name} is offline.`, "error");
+      return;
+    }
+    changeMachine(() => goToChat(computer, path, bring, needed), (refusal) => showToast(refusal, "error"), closePanels);
+  }, [changeMachine, known]);
+
+  /** Where Director was opened from, if that was another computer's page. */
+  const cameFrom = useRef<Brought["from"]>(undefined);
+  const inChat = activeSessionPath !== null && !isDirectorSessionPath(activeSessionPath) ? activeSessionPath : null;
+  // Another chat was opened here since.
+  useEffect(() => {
+    if (inChat) cameFrom.current = undefined;
+  }, [inChat]);
+  const goBack = useCallback(() => {
+    const from = cameFrom.current;
+    if (!from) return false;
+    cameFrom.current = undefined;
+    leaveFor(from, from.path);
+    return true;
+  }, [leaveFor]);
+
   const open = useCallback(
     (source?: Source) => {
-      closePanels();
-      if (source) {
-        const origin = destination.current?.origin ?? null;
-        setPendingContext({ origin, source });
+      const origin = destination.current?.origin ?? null;
+      if (home) {
+        const from = inChat ? { url: window.location.origin, name: computers?.here ?? "", path: inChat } : undefined;
+        const quote = source && { origin: origin && { path: origin.path, id: origin.id, title: origin.title }, source };
+        leaveFor(home, DIRECTOR_LINK, { from, quote }, quote !== undefined);
+        return;
       }
+      closePanels();
+      if (source) setPendingContext({ origin, source });
       onEnterDirector?.(sessionPathRef.current);
     },
-    [onEnterDirector],
+    [onEnterDirector, home, computers, inChat, leaveFor],
   );
 
-  const openChat = useCallback(
-    (path: string) => {
+  // What was taken along from another computer's page.
+  useEffect(() => {
+    const take = () => {
+      const brought = takeHandover();
+      if (!brought) return;
+      cameFrom.current = brought.from;
+      if (brought.quote) {
+        const { origin, source } = brought.quote;
+        setPendingContext({ origin: origin && { ...origin, visit: {} }, source });
+      }
+      if (brought.draft) {
+        try {
+          recoverDraft(brought.draft.path, brought.draft.text, getDraftNamespace());
+        } catch (error) {
+          showErrorToast(error);
+        }
+      }
+      if (brought.call) onCall?.();
+    };
+    take();
+    return onReturn(take);
+  }, [onCall]);
+
+  /** Opens a chat, on the page of the computer that it is on. */
+  const visit = useCallback((path: string, draft?: string) => {
+    const chat = chatElsewhere(path);
+    if (!chat) {
+      // Added after anything already typed there, never in its place.
+      if (draft) recoverDraft(path, draft, getDraftNamespace());
       closePanels();
       onOpenChat?.(path);
-    },
-    [onOpenChat],
-  );
+      return;
+    }
+    const computer = computers?.computers.find((one) => one.id === chat.computer);
+    if (computer) leaveFor(computer, chat.path, draft ? { draft: { path: chat.path, text: draft } } : undefined, true);
+    else showToast("Director no longer looks after that computer.", "error");
+  }, [onOpenChat, computers, leaveFor]);
+  const openChat = useCallback((path: string) => visit(path), [visit]);
 
+  /** What was sent to other computers without an answer: a second try is the same message, not another one. */
+  const unanswered = useRef(new Map<string, string>());
   const send = useCallback(
     async (path: string, text: string) => {
+      if (chatElsewhere(path)) {
+        const message = `${path}\n${text}`;
+        const commandId = unanswered.current.get(message) ?? crypto.randomUUID();
+        unanswered.current.set(message, commandId);
+        const refusal = await askElsewhere(path, "prompt", { commandId, text });
+        unanswered.current.delete(message);
+        if (refusal) throw new Error(refusal);
+        return;
+      }
       if (!onSend) throw new Error("This message cannot be sent from here.");
       await onSend(path, text);
     },
@@ -260,7 +341,8 @@ export function DirectorScope({
       const now = Date.now();
       if (warmed.current.path === path && now - warmed.current.at < 60_000) return;
       warmed.current = { path, at: now };
-      onWarm?.(path);
+      if (chatElsewhere(path)) void askElsewhere(path, "prewarm").catch(() => undefined);
+      else onWarm?.(path);
     },
     [onWarm],
   );
@@ -271,7 +353,6 @@ export function DirectorScope({
       sessionPath,
       active: directorActive,
       working,
-      fleet,
       pendingContext,
       clearPendingContext,
       open,
@@ -279,14 +360,15 @@ export function DirectorScope({
       resetSession,
       refresh,
       openChat,
+      edit: visit,
       send,
       warm,
+      goBack,
     }),
     [
       sessionPath,
       directorActive,
       working,
-      fleet,
       pendingContext,
       clearPendingContext,
       open,
@@ -294,8 +376,10 @@ export function DirectorScope({
       resetSession,
       refresh,
       openChat,
+      visit,
       send,
       warm,
+      goBack,
     ],
   );
 

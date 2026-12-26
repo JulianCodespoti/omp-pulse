@@ -351,14 +351,25 @@ fn env_usize(new_key: &str, old_key: &str) -> Option<usize> {
     env2(new_key, old_key).and_then(|v| v.trim().parse().ok())
 }
 
-/// Default child cap. 6 covers the handful of conversations anyone switches
-/// between on a laptop. On the phone itself 6 × ~380 MB is more than the
-/// ~3 GB the device typically has available beside the WebView, and Android's
+/// Default child cap: as many as take a sixth of the computer's memory. It was 6 on
+/// every computer, and on one of 32 GB with six agents at work a message to any
+/// other chat waited for ten minutes. On the phone itself 6 × ~380 MB is more than
+/// the ~3 GB the device typically has available beside the WebView, and Android's
 /// low-memory killer takes the whole app (daemon included) rather than one
 /// child, so the phone gets 3. Busy children are never evicted either way;
 /// a full pool holds sends (`agents_busy`) instead of failing them.
-fn default_max_children(android: bool) -> usize {
-    if android { 3 } else { 6 }
+fn default_max_children(android: bool, memory_bytes: u64) -> usize {
+    const CHILD: u64 = 400 * 1024 * 1024;
+    if android {
+        return 3;
+    }
+    usize::try_from(memory_bytes / 6 / CHILD).map_or(6, |fit| fit.clamp(6, 16))
+}
+
+fn host_memory() -> u64 {
+    let mut system = sysinfo::System::new();
+    system.refresh_memory();
+    system.total_memory()
 }
 
 /// True when the kernel is Android's: the APK's own daemon and a daemon in a
@@ -492,7 +503,7 @@ impl Config {
             max_children: env_usize("OMP_PULSE_MAX_CHILDREN", "OMP_REMOTE_MAX_CHILDREN")
                 .or(file.max_children)
                 .filter(|n| *n >= 1)
-                .unwrap_or_else(|| default_max_children(host_is_android())),
+                .unwrap_or_else(|| default_max_children(host_is_android(), host_memory())),
             push_store_path: paths.push_file.clone(),
             vapid_path: paths.vapid_file.clone(),
             state_dir: paths.state_dir.clone(),
@@ -746,8 +757,9 @@ pub fn default_config_toml() -> &'static str {
 # (development only; the binary ships with the app compiled in).
 # public_dir = ""
 
-# Maximum concurrently alive RPC children (~270-380MB each). Default 6, or 3
-# when the daemon runs on Android (the phone itself).
+# Maximum concurrently alive RPC children (~270-380MB each), beside Director's
+# own. Default: what fits in a sixth of the memory, from 6 to 16, or 3 when the
+# daemon runs on Android (the phone itself).
 # max_children = 6
 
 # Fallback poll interval in ms; inotify is the primary trigger.
@@ -1082,7 +1094,10 @@ mod tests {
         assert!(cfg.public_dir.is_none());
         assert_eq!(cfg.omp_bin, PathBuf::from("omp"));
         assert!(cfg.token_hash.is_none());
-        assert_eq!(cfg.max_children, default_max_children(host_is_android()));
+        assert_eq!(
+            cfg.max_children,
+            default_max_children(host_is_android(), host_memory())
+        );
         assert_eq!(cfg.child_idle_secs, 900);
         assert_eq!(cfg.child_unwatched_secs, 60);
         assert!(cfg.child_lean_js);
@@ -1105,8 +1120,11 @@ mod tests {
 
     #[test]
     fn the_phone_defaults_to_half_the_children() {
-        assert_eq!(default_max_children(false), 6);
-        assert_eq!(default_max_children(true), 3);
+        let gb = 1024 * 1024 * 1024;
+        assert_eq!(default_max_children(false, 8 * gb), 6);
+        assert_eq!(default_max_children(false, 32 * gb), 13);
+        assert_eq!(default_max_children(false, 128 * gb), 16);
+        assert_eq!(default_max_children(true, 8 * gb), 3);
     }
 
     #[test]

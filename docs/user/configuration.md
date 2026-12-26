@@ -280,7 +280,7 @@ honoured. `OMP_BIN` names an external binary. omp's own variables also affect
 | `OMP_PULSE_TOKEN` (`OMP_REMOTE_TOKEN`) | token file | owner credential override |
 | `OMP_PULSE_SESSIONS_ROOT` (`OMP_REMOTE_SESSIONS_ROOT`) | omp's session store | where sessions are found |
 | `OMP_PULSE_STATE_DIR` (`OMP_REMOTE_STATE_DIR`) | platform state dir | daemon-owned state location |
-| `OMP_PULSE_MAX_CHILDREN` (`OMP_REMOTE_MAX_CHILDREN`) | `6` (`3` on Android) | cap on live RPC children (about 280 MiB each); busy children are never evicted |
+| `OMP_PULSE_MAX_CHILDREN` (`OMP_REMOTE_MAX_CHILDREN`) | by memory, `6` to `16` (`3` on Android) | cap on live RPC children (about 280 MiB each), beside Director's own; busy children are never evicted |
 | `OMP_PULSE_WATCH_INTERVAL_MS` (`OMP_REMOTE_WATCH_INTERVAL_MS`) | `250` | fallback poll interval (native file events are primary) |
 | `OMP_PULSE_WATCH_POLL` | unset | `1` forces the polling watcher (network filesystems, WSL2) |
 | `OMP_PULSE_WS_QUEUE_CAP` (`OMP_REMOTE_WS_QUEUE_CAP`) | `64` | per-client WebSocket frame queue depth |

@@ -161,16 +161,17 @@ pub fn add(
 }
 
 /// The recent drafts, newest first, with what came of each. `story` reads a
-/// chat; one is read only while a draft for it is not settled.
+/// chat; one is read only while a draft for it is not settled. `None`: it is on a
+/// computer that has not answered, so what came of the draft is not known.
 pub fn review(
     state_dir: &Path,
     now: u64,
-    mut story: impl FnMut(&str) -> Vec<StoryTurn>,
+    mut story: impl FnMut(&str) -> Option<Vec<StoryTurn>>,
 ) -> (Vec<Draft>, Score) {
     let mut drafts = read(state_dir);
     let older = drafts.len().saturating_sub(RECENT);
     drafts.drain(..older);
-    let mut chats: HashMap<String, Vec<StoryTurn>> = HashMap::new();
+    let mut chats: HashMap<String, Option<Vec<StoryTurn>>> = HashMap::new();
     let mut settled = Vec::new();
     for at in 0..drafts.len() {
         let draft = &drafts[at];
@@ -190,7 +191,8 @@ pub fn review(
         let turns = chats
             .entry(draft.session.clone())
             .or_insert_with(|| story(&draft.session));
-        let (outcome, done) = came_of(draft, until, turns, now);
+        let (outcome, done) = came_of(draft, until, turns.as_deref().unwrap_or_default(), now);
+        let done = done && turns.is_some();
         let open = fresh && matches!(outcome.fate, Fate::Waiting | Fate::Other);
         if done && !open {
             settled.push(Row::Settled {
@@ -362,7 +364,7 @@ mod tests {
             self
         }
         fn fates(&self, now: u64, turns: &[StoryTurn]) -> (Vec<Fate>, Score) {
-            let (drafts, score) = review(&self.0, now, |_| turns.to_vec());
+            let (drafts, score) = review(&self.0, now, |_| Some(turns.to_vec()));
             let fates = drafts.iter().rev();
             (
                 fates.map(|d| d.outcome.as_ref().unwrap().fate).collect(),
@@ -461,7 +463,7 @@ mod tests {
         let thanked = turn(300, "Thanks", "");
         let turns = [asked, thanked, turn(400, "Prove it on unseen data", "")];
         let look = |now, turns: &[StoryTurn]| {
-            let draft = review(&dir.0, now, |_| turns.to_vec()).0.remove(0);
+            let draft = review(&dir.0, now, |_| Some(turns.to_vec())).0.remove(0);
             let outcome = draft.outcome.unwrap();
             (outcome.fate, draft.open, outcome.sent)
         };

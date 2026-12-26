@@ -6,7 +6,8 @@ use super::super::{
     AppState, body_value, bootstrap::broadcast_invalidate, err, err_status, off_runtime, ok,
     resolve_session_path, session_under_root,
 };
-use super::current_director_session;
+use super::{current_director_session, is_known};
+use crate::server::computers;
 use crate::server::director_drafts as drafts;
 use crate::server::director_memory::{
     self as memory, Author, Change, Source, State as RuleState, Wording,
@@ -126,21 +127,29 @@ pub(in crate::server::http) async fn change_memory(
         Err(error) => return err_status(StatusCode::BAD_REQUEST, &error.to_string()),
     };
     let talk = current_director_session(&state);
-    let other = match request.session.as_deref() {
-        Some(raw) if Some(raw) != talk.as_deref() => {
-            let Some(path) = session_under_root(&state.cfg, raw) else {
+    let named = request.session.clone();
+    let other = match named.filter(|raw| Some(raw) != talk.as_ref()) {
+        Some(raw) if computers::elsewhere(&raw).is_some() => Some(raw),
+        Some(raw) => {
+            let Some(path) = session_under_root(&state.cfg, &raw) else {
                 return err("invalid session path");
             };
-            Some(path)
+            Some(path.to_string_lossy().into_owned())
         }
-        _ => None,
+        None => None,
     };
+    let others = state.computers.known();
     let dir = state.cfg.state_dir.clone();
     let by_director = context.is_director();
     let home = state.cfg.home.clone();
     let changed = off_runtime(move || {
         if by_director || request.action == Action::Suggest {
-            for_director(&dir, request, talk.as_deref(), other.as_deref()).map(|rule| (rule, None))
+            let path = other.as_deref().or(talk.as_deref());
+            let turns = match path.filter(|path| computers::elsewhere(path).is_some()) {
+                Some(path) => others.story(path).map(|story| story.turns.clone()),
+                None => path.map(|path| jsonl::read_story(Path::new(path))),
+            };
+            for_director(&dir, request, path, &turns.unwrap_or_default()).map(|rule| (rule, None))
         } else {
             let rule = for_person(&dir, request)?;
             // The ledger commit succeeded even if a profile file is locked.
@@ -185,38 +194,37 @@ fn for_person(dir: &Path, request: MemoryRequest) -> Changed {
 fn for_director(
     dir: &Path,
     request: MemoryRequest,
-    talk: Option<&str>,
-    other: Option<&Path>,
+    path: Option<&str>,
+    turns: &[jsonl::StoryTurn],
 ) -> Changed {
     if request.action != Action::Suggest {
         return Err(
             "Only the person can change their rules. Suggest one for approval instead.".into(),
         );
     }
-    let path = other
-        .or_else(|| talk.map(Path::new))
-        .filter(|path| !jsonl::is_job_run(path))
+    let path = path
+        .filter(|path| !jsonl::is_job_run(Path::new(path)))
         .ok_or("Name the chat the quote comes from.")?;
-    suggest(dir, path, |_| true, request.wording)
+    suggest(dir, path, turns, |_| true, request.wording)
 }
 
 /// The same evidence gate for a direct suggestion and a weekly review. The
 /// latter gets one specific message, not permission to search a whole chat.
 pub(super) fn suggest(
     dir: &Path,
-    path: &Path,
+    path: &str,
+    turns: &[jsonl::StoryTurn],
     eligible: impl Fn(&jsonl::StoryTurn) -> bool,
     wording: Wording,
 ) -> Changed {
     let quote = wording.quote.as_deref().unwrap_or_default();
-    let turns = jsonl::read_story(path);
     let turn = turns
         .iter()
         .rev()
         .find(|turn| !turn.generated && eligible(turn) && memory::heard(quote, &turn.request))
         .ok_or("Those words are not in anything they wrote. Quote one sentence exactly.")?;
     let source = Source {
-        session: Some(path.to_string_lossy().into_owned()),
+        session: Some(path.to_owned()),
         title: None,
         at: turn.at,
     };
@@ -248,7 +256,7 @@ pub(in crate::server::http) async fn add_draft(
         Ok(request) => request,
         Err(error) => return err_status(StatusCode::BAD_REQUEST, &error.to_string()),
     };
-    if resolve_session_path(&state, &request.session_path).is_none() {
+    if !is_known(&state, &request.session_path) {
         return err("invalid session path");
     }
     let dir = state.cfg.state_dir.clone();
@@ -277,16 +285,20 @@ pub(in crate::server::http) async fn add_draft(
 
 /// `GET /api/director/drafts`: the recent drafts and what came of each.
 pub(in crate::server::http) async fn get_drafts(State(state): State<Arc<AppState>>) -> Response {
+    // One that was sent to another computer shows as sent only when that is read. The
+    // app asks often, and has the answer now: what is read for it is told next time.
+    let computers = Arc::clone(&state.computers);
+    crate::task::spawn(async move { computers.chats().await });
     let read = off_runtime(move || {
-        drafts::review(
-            &state.cfg.state_dir,
-            crate::telemetry::now_ms(),
-            |session| {
-                resolve_session_path(&state, session)
-                    .map(|path| jsonl::read_story(&path))
-                    .unwrap_or_default()
-            },
-        )
+        let others = state.computers.known();
+        let turns_of = |session: &str| {
+            if computers::elsewhere(session).is_some() {
+                return others.story(session).map(|story| story.turns.clone());
+            }
+            let path = resolve_session_path(&state, session);
+            Some(path.map_or_else(Vec::new, |path| jsonl::read_story(&path)))
+        };
+        drafts::review(&state.cfg.state_dir, crate::telemetry::now_ms(), turns_of)
     });
     match read.await {
         Some((drafts, score)) => ok(json!({ "ok": true, "drafts": drafts, "score": score })),
@@ -327,7 +339,8 @@ mod tests {
         }
         fn ask(&self, body: Value) -> Changed {
             let request = serde_json::from_value(body).unwrap();
-            for_director(&self.dir, request, Some(&self.talk), None)
+            let turns = jsonl::read_story(Path::new(&self.talk));
+            for_director(&self.dir, request, Some(&self.talk), &turns)
         }
     }
 

@@ -119,7 +119,7 @@ try {
   await page.tap('[data-testid="tab-director"]');
   await page.waitForSelector('[data-testid="director-header"]');
   await edit(chat);
-  assert.equal(lookups, 1, 'typing in Director must not trigger a loop of fleet requests');
+  assert.equal(lookups, 1, 'typing in Director must not trigger a loop of requests');
 
   // The native shell delivers a warm notification without a page reload.
   await page.evaluate(path => {

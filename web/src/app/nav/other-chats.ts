@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 
 import type { OmpSessionSummary } from "../../domain/protocol";
-import { getOmpLocal } from "../../platform/local-mode";
+import { getOmpLocal, isPhoneMode, readLocalState } from "../../platform/local-mode";
 import { track } from "../../platform/telemetry";
 import { startVisibleInterval } from "../../runtime/visible-interval";
 import { activeTime, computerName, getLocalStateVersion, pinnedOn, seenMarkers, subscribeLocalState } from "../session-format";
@@ -147,6 +147,41 @@ export function useKeptSeen(sessions: readonly OmpSessionSummary[]): void {
     return () => window.clearTimeout(timer);
   }, [sessions, version]);
 }
+
+/** The other computers as they were last read: for whoever shows a count and asks nobody. */
+export function useKnownComputers(): readonly OtherComputer[] {
+  return useSyncExternalStore(subscribe, () => computers, () => NONE);
+}
+
+const hostOf = (url: string): string => new URL(url).hostname;
+
+/** The host of the computer this phone has known longest. */
+function homeComputer(): string | null {
+  const bridge = getOmpLocal();
+  const oldest = (bridge && readLocalState(bridge)?.computers)?.at(-1);
+  try {
+    return oldest ? hostOf(oldest) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What to call the computer a chat is on (undefined: this page's), or undefined when that needs no
+ * saying. Where chats of several computers stand together, those of the one the phone has known
+ * longest go without a name. It is the same one on every page.
+ */
+export function useComputerNames(elsewhere: ReadonlyMap<OmpSessionSummary, OtherComputer>): (computer: OtherComputer | undefined) => string | undefined {
+  return useMemo(() => {
+    if (elsewhere.size === 0) return () => undefined;
+    const home = homeComputer(), here = computerName(window.location.hostname, isPhoneMode());
+    return (computer: OtherComputer | undefined) => (computer ? hostOf(computer.url) : window.location.hostname) === home ? undefined : computer?.name ?? here;
+  }, [elsewhere]);
+}
+
+/** Two computers can have a chat at the same path. */
+export const chatKey = (session: OmpSessionSummary, computer: OtherComputer | undefined): string =>
+  computer ? `${computer.url} ${session.path}` : session.path;
 
 /** The chats of the computers that answer, each with the computer it is on. */
 export function useOtherChats(others: readonly OtherComputer[]): ReadonlyMap<OmpSessionSummary, OtherComputer> {

@@ -20,6 +20,7 @@ import { Spinner } from "@/components/ui/spinner";
 import type { UiPart } from "@/domain/messages";
 import { cn } from "@/lib/utils";
 import { haptic } from "@/platform/haptic";
+import { useComputerOf } from "./computers";
 import { useDirector } from "./DirectorScope";
 import { DraftCard } from "./DraftCard";
 import { JobCard } from "./DirectorJobs";
@@ -57,13 +58,9 @@ function basename(path: string): string {
   return idx >= 0 ? trimmed.slice(idx + 1) : trimmed;
 }
 
-function parseSessionFromOutput(output?: string): string | null {
-  if (!output) return null;
-  const started = /Started new chat in [^\n]+:\s*(\S+\.jsonl)/i.exec(output);
-  if (started?.[1]) return started[1];
-  const pathLine = /^\s*path:\s*(\S+\.jsonl)/m.exec(output);
-  if (pathLine?.[1]) return pathLine[1];
-  return null;
+function parseSessionFromOutput(output = ""): string | null {
+  // A chat started before this was said in the same way stands as "Started new chat in web: <path>".
+  return /^(?:path: |Started new chat in [^\n]+?: )(\S.*\.jsonl)$/m.exec(output)?.[1] ?? null;
 }
 
 /** The chat a reading tool names in its answer; the call itself only carries its id. */
@@ -244,6 +241,7 @@ function ActivityCard({ part, live }: { part: UiToolPart; live: boolean }): JSX.
   const director = useDirector();
   const [expanded, setExpanded] = useState(false);
   const meta = describeDirectorTool(part);
+  const computer = useComputerOf(meta.sessionPath);
 
   const running = (live && part.state === "running") || (live && part.output === undefined && part.state !== "error");
   const failed = part.state === "error";
@@ -270,6 +268,7 @@ function ActivityCard({ part, live }: { part: UiToolPart; live: boolean }): JSX.
           <span className="min-w-0 truncate">
             {quiet ? <span className="sr-only">{verb} </span> : verb}
             {meta.targetTitle ? <span className="text-foreground/90"> {meta.targetTitle}</span> : null}
+            {computer ? <span className="text-tertiary"> · {computer}</span> : null}
             {meta.delivery ? <span className="text-tertiary"> · {meta.delivery}</span> : null}
           </span>
         </button>

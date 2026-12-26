@@ -13,10 +13,12 @@
 use super::super::auth::AuthContext;
 use super::super::{
     AppState, body_value, bootstrap::broadcast_invalidate, err, err_status, off_runtime, ok,
-    resolve_session_path,
 };
-use super::{begin_director, chats_now, current_director_session, dream, review};
+use super::{
+    begin_director, chats_here, chats_now, current_director_session, dream, is_known, review,
+};
 use crate::omp::child::{Chat, PhoneControl, PromptDelivery, agents_busy_message};
+use crate::server::director_brief::Moment;
 use crate::server::director_drafts as drafts;
 use crate::server::director_jobs::{
     self as jobs, ChatReport, Job, Outcome, Outgoing, Report, Run, Running, State as JobState,
@@ -76,6 +78,17 @@ pub(in crate::server::http) async fn list(
         Some(Err(error)) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &error),
         None => err_status(StatusCode::INTERNAL_SERVER_ERROR, "jobs read failed"),
     }
+}
+
+/// What this computer's own Director repeats, by name: it rests while another one
+/// looks after these chats.
+pub(in crate::server::http) async fn own(state: &Arc<AppState>) -> Vec<String> {
+    let dir = state.cfg.state_dir.clone();
+    let Some(Ok(book)) = off_runtime(move || jobs::read(&dir)).await else {
+        return Vec::new();
+    };
+    let going = book.kept().filter(|job| job.state == JobState::Active);
+    going.map(|job| job.title.clone()).collect()
 }
 
 fn view(job: &Job, by_director: bool) -> Value {
@@ -301,7 +314,7 @@ async fn report(state: &Arc<AppState>, request: JobRequest) -> Response {
         return err("Say what you found.");
     }
     for chat in &report.chats {
-        if resolve_session_path(state, &chat.path).is_none() {
+        if !is_known(state, &chat.path) {
             return err(&format!("There is no chat at {}.", chat.path));
         }
     }
@@ -413,6 +426,11 @@ async fn step(state: &Arc<AppState>) -> Duration {
     if at > now {
         return Duration::from_millis(at - now).min(NAP);
     }
+    // While Director lives on another computer it looks at these chats from there, and
+    // both would report the same. They go on when the two part.
+    if !job.asked && super::super::computers::home(state).await.is_some() {
+        return NAP;
+    }
     begin(state, job, now).await;
     Duration::ZERO
 }
@@ -446,8 +464,16 @@ fn review_busy(state: &AppState) -> bool {
 
 /// Look at what `job` watches, and start a run if there is something new.
 async fn begin(state: &Arc<AppState>, job: &Job, now: u64) {
-    let chats = match &job.watch {
-        Watch::Chats(_) | Watch::Dream => match chats_now(state).await {
+    let all = match &job.watch {
+        Watch::Chats(_) => match chats_now(state).await {
+            Some(all) => Some(all),
+            None => return later(state, job).await,
+        },
+        _ => None,
+    };
+    // What an idle review learns stays with the project, on the computer it is on.
+    let own = match &job.watch {
+        Watch::Dream => match chats_here(state).await {
             Some(chats) => chats,
             None => return later(state, job).await,
         },
@@ -461,14 +487,29 @@ async fn begin(state: &Arc<AppState>, job: &Job, now: u64) {
     let dir = state.cfg.state_dir.clone();
     let seen = off_runtime(move || {
         if looking.watch == Watch::Dream {
-            return dream::collect(&dir, &root, &looking, &chats, now);
+            return dream::collect(&dir, &root, &looking, &own, now);
         }
         if looking.watch == Watch::Review {
             return review::collect(&dir, &root, looking.looked, now);
         }
-        Some(look(&looking, &chats, looking.asked, now, |path, read| {
-            jsonl::with_story(Path::new(path), read);
-        }))
+        let moment = Moment {
+            now,
+            ..all
+                .as_ref()
+                .map_or_else(Moment::default, |all| all.moment(None))
+        };
+        let chats = all.as_ref().map_or(&[][..], |all| &all.chats);
+        Some(look(
+            &looking,
+            chats,
+            looking.asked,
+            moment,
+            |path, read| {
+                if let Some(all) = &all {
+                    all.story(path, read);
+                }
+            },
+        ))
     });
     let Some(Look { seen, news }) = seen.await.flatten() else {
         return later(state, job).await;

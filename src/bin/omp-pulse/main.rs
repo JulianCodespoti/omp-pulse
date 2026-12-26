@@ -7,6 +7,7 @@
 
 #[cfg(test)]
 mod alert_tests;
+mod director;
 mod native_publish;
 mod plugin;
 mod setup;
@@ -148,6 +149,7 @@ async fn run(cli: Cli, #[cfg(unix)] baggage: Option<swap::Baggage>) {
         Command::DesktopControl(args) => cmd_desktop_control(args),
         Command::Plugin(args) => plugin::run(args),
         Command::Pair(args) => setup::pair(args),
+        Command::Director(args) => director::run(args),
         Command::Doctor => cmd_doctor().await,
         Command::MigrateOwnerToken => cmd_migrate_owner_token(),
         #[cfg(unix)]
@@ -617,6 +619,9 @@ async fn cmd_serve(
             &cfg.state_dir,
             cfg.saved_images.clone(),
         ),
+        computers: Arc::new(omp_pulse::server::computers::Computers::open(
+            &cfg.state_dir,
+        )),
     });
     // Detection asks `tailscale serve status --json`, which can take as long as
     // it likes: nobody is served, and an update does not succeed, until the start

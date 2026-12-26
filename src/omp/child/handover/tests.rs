@@ -16,7 +16,7 @@ async fn agent(name: &str, script: &str) -> (Arc<ChildManager>, Arc<Child>, Stri
     config.sessions_root = root.join("sessions");
     manager.config = Arc::new(config);
     let session = root.join("chat.jsonl").to_str().unwrap().to_string();
-    let reserved = manager.try_reserve().await.expect("a free slot");
+    let reserved = manager.try_reserve(None).await.expect("a free slot");
     let child = manager
         .spawn(root.to_str().unwrap(), session.clone(), reserved)
         .expect("start the script");
@@ -149,7 +149,10 @@ async fn a_call_under_way_holds_the_handover_back_and_changes_nothing() {
     assert!(manager.in_transit().unwrap().contains("set_model"));
     assert!(manager.hand_over().await.is_err());
     assert_eq!(lock_poisoned(&child.gate).phase, ChildPhase::Active);
-    assert!(manager.try_reserve().await.is_some(), "others may start");
+    assert!(
+        manager.try_reserve(None).await.is_some(),
+        "others may start"
+    );
 }
 
 /// omp does not always read: a large photo then waits in its pipe, and whoever
@@ -178,7 +181,10 @@ async fn an_agent_that_stays_after_all_is_heard_again() {
         agent("stays", r#"read _; echo '{"type":"note"}'; read _"#).await;
     let mut events = manager.subscribe();
     let handed = manager.hand_over().await.expect("nothing in transit");
-    assert!(manager.try_reserve().await.is_none(), "nothing starts now");
+    assert!(
+        manager.try_reserve(None).await.is_none(),
+        "nothing starts now"
+    );
     assert!(
         !lock_poisoned(&child.gate).ordinary_ready(),
         "nothing is sent to it"
@@ -188,7 +194,7 @@ async fn an_agent_that_stays_after_all_is_heard_again() {
     write_ui_line(&child, "\n".to_string()).await.unwrap();
     next_event(&mut events, "note").await;
     assert!(manager.has_child(&session));
-    assert!(manager.try_reserve().await.is_some());
+    assert!(manager.try_reserve(None).await.is_some());
 }
 
 /// omp may still answer it, and until then nothing may overtake it.

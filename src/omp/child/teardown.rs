@@ -365,7 +365,7 @@ mod tests {
         let mut said = BufReader::new(process.stdout.take().unwrap()).lines();
         assert_eq!(said.next_line().await.unwrap().as_deref(), Some("ready"));
         let pid = process.id().unwrap() as i32;
-        let charge = manager.try_reserve().await.unwrap().retain();
+        let charge = manager.try_reserve(None).await.unwrap().retain();
         let owner = manager.physical.insert(Process::Started(process), charge);
         let registry = Arc::clone(&manager.physical);
         let reaped = Arc::clone(&owner);

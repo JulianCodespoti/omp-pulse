@@ -20,17 +20,13 @@ import { cn } from "@/lib/utils";
 import type { OmpSessionSummary } from "../../domain/protocol";
 import { projectName, recentProjects } from "../../domain/recent-projects";
 import { readPairingToken } from "../../platform/browser-storage";
-import { getOmpLocal, isPhoneMode, openChatOnComputer, readLocalState } from "../../platform/local-mode";
-import { track } from "../../platform/telemetry";
 import { probeLink } from "../../runtime/link-state";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
 import { DaemonApi, type MessageSearch, type SearchHit } from "../../runtime/rpc-client";
 import { useBackLayer } from "../back-layer";
 import { useLinkState, useOnLinkRecovered } from "../link-hooks";
-import { showToast } from "../Notices";
 import {
   activeTime,
-  computerName,
   duplicateTitles,
   getLocalStateVersion,
   getPinnedSet,
@@ -58,15 +54,16 @@ import { SearchField } from "../ui/SearchField";
 import { DrawerComputerRow } from "./DrawerComputerRow";
 import { useDirector } from "../director/DirectorScope";
 import { DirectorMark } from "../director/DirectorMark";
-import { fleetSubtitle } from "../director/director-state";
+import { directorSubtitle } from "../director/director-state";
 import { DrawerRowActions, type RowActionsTarget } from "./DrawerRowActions";
 import { DrawerSessionRow, markMatches } from "./DrawerSessionRow";
 import { useListedAlone } from "./list-scope";
-import { chatsBeside, missingNote, statusOn, useKeptSeen, useOtherChats, useOtherComputers, type OtherComputer } from "./other-chats";
+import { useNeedsYouElsewhere, useWorkingElsewhere } from "./needs-you";
+import { useOpenElsewhere } from "./open-elsewhere";
+import { chatKey, chatsBeside, missingNote, statusOn, useComputerNames, useKeptSeen, useOtherChats, useOtherComputers, type OtherComputer } from "./other-chats";
 import { warmTail } from "../../runtime/offline-cache";
 import { getSnapshot as readOutbox, subscribe as subscribeOutbox } from "../../runtime/offline-queue";
-import { closePanels, openNewSession, openProjects, openSettings, openSwitcherProject, useSwitcherProject } from "./panels";
-import { useMachineSwitch } from "../use-machine-switch";
+import { openNewSession, openProjects, openSettings, openSwitcherProject, useSwitcherProject } from "./panels";
 import { usePerformance } from "../../platform/performance";
 import { PluginSlot } from "../plugins/PluginSlot";
 
@@ -80,29 +77,10 @@ const RECENT_LIMIT = 12;
 const NO_SESSIONS: OmpSessionSummary[] = [];
 const NO_AWAITING: ReadonlySet<string> = new Set();
 const NO_COMPUTERS: readonly OtherComputer[] = [];
-/** The other computer's page is there sooner than this, unless it has yet to load. */
-const OPENING_NOTE_MS = 300;
 // Matches normalizeSessionListingScope({}) in session-listing.ts; empty
 // string is the IndexedDB cache hydration scope (omp-store.ts setSessions).
 const DEFAULT_UNSCOPED_SCOPE = '["",[],true,null]';
 const NOOP_SUBSCRIBE = () => () => {};
-
-const hostOf = (url: string): string => new URL(url).hostname;
-
-/** The host of the computer this phone has known longest. */
-function homeComputer(): string | null {
-  const bridge = getOmpLocal();
-  const oldest = (bridge && readLocalState(bridge)?.computers)?.at(-1);
-  try {
-    return oldest ? hostOf(oldest) : null;
-  } catch {
-    return null;
-  }
-}
-
-/** Two computers can have a chat at the same path. */
-const rowKey = (session: OmpSessionSummary, computer: OtherComputer | undefined): string =>
-  computer ? `${computer.url} ${session.path}` : session.path;
 
 interface MessageHitRow {
   path: string;
@@ -138,6 +116,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
   onSearchOpenChange?: (open: boolean) => void;
 }): JSX.Element {
   const director = useDirector();
+  const needYou = useNeedsYouElsewhere(controller, null), running = useWorkingElsewhere(controller, null);
   const { pollScale, lean } = usePerformance().profile;
   const project = useSwitcherProject();
   const [visible, setVisible] = useState(() => document.visibilityState !== "hidden");
@@ -611,37 +590,12 @@ export const SessionSwitcher = memo(function SessionSwitcher({
   // unchanged rows during search typing and live 5s roster polls.
   const openContextRef = useRef({ sessions, awaiting, onSwitch });
   openContextRef.current = { sessions, awaiting, onSwitch };
-  // "url path" of the other computer's chat that the app is on its way to.
-  const [opening, setOpening] = useState<string | null>(null);
-  const openingNote = useRef(0);
-  const changeMachine = useMachineSwitch();
-  // Where chats of several computers are listed, those of the one the phone has known longest go
-  // without a name. It is the same one on every page.
-  const { home, here } = useMemo(() => ({ home: homeComputer(), here: computerName(window.location.hostname, isPhoneMode()) }), [others]);
-  const nameOf = (computer: OtherComputer | undefined): string | undefined => {
-    if (elsewhere.size === 0 || project !== null) return undefined;
-    const host = computer ? hostOf(computer.url) : window.location.hostname;
-    return host === home ? undefined : computer?.name ?? here;
-  };
+  const { opening, openElsewhere } = useOpenElsewhere();
+  const nameOf = useComputerNames(elsewhere);
   const handleOpenRow = useCallback((session: OmpSessionSummary, computer?: OtherComputer) => {
     const { sessions: list, awaiting: wait, onSwitch: open } = openContextRef.current;
     if (computer) {
-      const bridge = getOmpLocal();
-      if (!bridge) return;
-      track("open.elsewhere");
-      openingNote.current = window.setTimeout(() => setOpening(rowKey(session, computer)), OPENING_NOTE_MS);
-      const over = () => {
-        window.clearTimeout(openingNote.current);
-        setOpening(null);
-      };
-      changeMachine(() => openChatOnComputer(bridge, computer.url, session.path), (refusal) => {
-        over();
-        showToast(refusal, "error");
-      }, () => {
-        // This page stays behind the other one, and is a chat again when somebody comes back.
-        over();
-        closePanels();
-      });
+      openElsewhere(session, computer);
       return;
     }
     const hit = list.find((s) => s.path === session.path);
@@ -650,7 +604,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
       return;
     }
     open(session.path);
-  }, [changeMachine]);
+  }, [openElsewhere]);
   useEffect(() => {
     if (!active) {
       setActionTarget(null);
@@ -764,7 +718,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                 <DirectorMark className="-mr-1.5 w-7 text-primary-text" working={director.working} />
                 <span className="flex min-w-0 flex-1 items-baseline gap-2.5">
                   <span className="shrink-0">Director</span>
-                  <span className="truncate text-note font-normal tracking-normal text-muted-foreground">{fleetSubtitle(director.fleet, director.working)}</span>
+                  <span className="truncate text-note font-normal tracking-normal text-muted-foreground">{directorSubtitle(needYou, running, director.working)}</span>
                 </span>
               </button>
             )}
@@ -888,7 +842,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                   {open
                     ? section.sessions.map((session) => {
                         const computer = elsewhere.get(session);
-                        const key = rowKey(session, computer);
+                        const key = chatKey(session, computer);
                         return (
                           <DrawerSessionRow
                             key={key}
@@ -900,7 +854,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                             highlight={searching ? trimmedQuery : undefined}
                             raised={!computer && actionTarget?.session.path === session.path}
                             elsewhere={computer}
-                            computer={nameOf(computer)}
+                            computer={project === null ? nameOf(computer) : undefined}
                             opening={computer !== undefined && opening === key}
                             onOpen={handleOpenRow}
                             onActions={openActions}

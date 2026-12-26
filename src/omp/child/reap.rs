@@ -495,7 +495,7 @@ impl ChildManager {
         candidates.sort_by_key(|c| c.view.last_seen_ms);
         let views: Vec<ReapView> = candidates.iter().map(|c| c.view).collect();
         let pressure = pressure_victims(available, PRESSURE_AVAILABLE_MB, &views);
-        let spare = self.occupied.load(Ordering::SeqCst) < self.config.max_children;
+        let spare = self.occupied.load(Ordering::SeqCst) < self.room(None);
         let recent = recent_slot(available, spare, &views, |i| {
             crate::sessions::jsonl::is_director_session(std::path::Path::new(&candidates[i].path))
         });

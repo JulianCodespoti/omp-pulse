@@ -1447,8 +1447,11 @@ hidden from the regular `/api/sessions` listing while using the same streaming
 WebSocket and transcript pipeline as any other conversation.
 
 `MainTabBar` switches between Chats and Director. The header in `ChatScreen`
-opens `DirectorProfileSheet` for jobs, rules, model and reset controls. The Fleet
-button opens `DirectorFleetSheet`.
+opens `DirectorProfileSheet` for jobs, rules, model and reset controls.
+`DirectorStanding` is the last thing in the conversation when it opens: which chats
+need the reader, are at work or have finished, on every paired computer. It is read
+from the listing and `nav/other-chats.ts`, without a model, and goes when somebody
+starts to talk.
 
 The daemon spawns Director children with `--no-lsp --no-context-files
 --no-rules --no-extensions`, loads the bundled `extensions/omp-pulse-director.ts`

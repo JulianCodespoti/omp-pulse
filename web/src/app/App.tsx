@@ -47,6 +47,7 @@ import { consumeListLink, consumeNewChatLink, readDeepLink, readListLink, readNe
 import { DirectorScope, type DirectorScopeProps } from "./director/DirectorScope";
 import { nativeCallPlugin } from "../platform/native-call";
 import { voiceCall } from "../runtime/voice-call";
+import { DIRECTOR_LINK, directorHome, goToChat } from "./director/computers";
 import { ensureDirectorSession, isDirectorSessionPath } from "./director/director-state";
 import { DictationScope } from "./composer/DictationScope";
 import { CallReturnBar } from "./call/CallReturnBar";
@@ -69,6 +70,7 @@ import { watchedChat } from "./chat/watched-chat";
 import { detectReplyReady, replyPreview, replyRow } from "./reply-ready";
 import type { ReplyWatch } from "./reply-ready";
 import { sessionStatus } from "./session-status";
+import { useMachineSwitch } from "./use-machine-switch";
 import { closePalette, usePaletteOpen, type CommandSelection } from "./commands/palette";
 import { navigate } from "./nav/navigate";
 import { setOpenConversation } from "./nav/open-conversation";
@@ -171,6 +173,9 @@ function forgetChatInUrl(): void {
   }
 }
 
+/** Director's conversation, or the link to it from another computer's page. */
+const isDirector = (sessionPath: string) => sessionPath === DIRECTOR_LINK || isDirectorSessionPath(sessionPath);
+
 // Both survive switching between the home screen and a conversation. A new
 // pairing must release the microphone and discard the previous discussion.
 function PairingScope({
@@ -198,10 +203,10 @@ export function App() {
   // Readiness and the cancellable effect below still own opening its transport.
   const [screen, setScreen] = useState<"home" | "chat">(initialDeepLink ? "chat" : "home");
   const [directorMode, setDirectorMode] = useState(() =>
-    Boolean(initialDeepLink && isDirectorSessionPath(initialDeepLink.sessionPath)),
+    Boolean(initialDeepLink && isDirector(initialDeepLink.sessionPath)),
   );
   const lastRegularPathRef = useRef<string | null>(
-    initialDeepLink && !isDirectorSessionPath(initialDeepLink.sessionPath)
+    initialDeepLink && !isDirector(initialDeepLink.sessionPath)
       ? initialDeepLink.sessionPath
       : null,
   );
@@ -527,11 +532,41 @@ export function App() {
     setToken("");
   }, [authRejected, controller, store, token]);
 
+  const handleEnterDirector = useCallback(
+    (directorPath: string | null) => {
+      repairRestore.current = null;
+      pendingSwitch.current = null;
+      const current = controller.getStore().getState().sessionPath;
+      if (current && !isDirectorSessionPath(current)) {
+        lastRegularPathRef.current = current;
+      }
+      screenRef.current = "chat";
+      setDirectorMode(true);
+      resetPanels();
+      setScreen("chat");
+      if (directorPath) {
+        if (directorPath !== current) void controller.openSession(directorPath);
+      } else if (current && !isDirectorSessionPath(current)) {
+        controller.closeSession();
+      }
+    },
+    [controller],
+  );
+
   // A notification names the conversation the user wants, so it lands on
   // that chat with nothing left over it: a pushed screen or the palette from
   // before would otherwise sit on top of the chat, and Back would close it
   // before ever reaching the chat (see back-layer.ts).
   const landOnChat = useCallback((sessionPath: string, notificationKind?: string, notificationId?: string) => {
+    if (sessionPath === DIRECTOR_LINK) {
+      const there = isDirectorSessionPath(store.getState().sessionPath);
+      preloadChat();
+      closePalette();
+      setLaunching(false);
+      handleEnterDirector(directorSessionPath.current);
+      if (there) arrived();
+      return;
+    }
     const there = screenRef.current === "chat" && store.getState().sessionPath === sessionPath;
     screenRef.current = "chat";
     setDirectorMode(isDirectorSessionPath(sessionPath));
@@ -565,7 +600,7 @@ export function App() {
     } catch {
       // history unavailable in some embedded contexts — ignore
     }
-  }, [controller, store]);
+  }, [controller, store, handleEnterDirector]);
 
   const receiveDeepLink = useCallback((link: { sessionPath: string; kind?: string; notificationId?: string } | null) => {
     if (!link?.sessionPath) return;
@@ -994,27 +1029,6 @@ export function App() {
     dropChatEntry();
   }, [popToHome]);
 
-  const handleEnterDirector = useCallback(
-    (directorPath: string | null) => {
-      repairRestore.current = null;
-      pendingSwitch.current = null;
-      const current = controller.getStore().getState().sessionPath;
-      if (current && !isDirectorSessionPath(current)) {
-        lastRegularPathRef.current = current;
-      }
-      screenRef.current = "chat";
-      setDirectorMode(true);
-      resetPanels();
-      setScreen("chat");
-      if (directorPath) {
-        if (directorPath !== current) void controller.openSession(directorPath);
-      } else if (current && !isDirectorSessionPath(current)) {
-        controller.closeSession();
-      }
-    },
-    [controller],
-  );
-
   const handleSelectChatsTab = useCallback(() => {
     if (inDirector) {
       const target = lastRegularPathRef.current;
@@ -1051,6 +1065,7 @@ export function App() {
   // "Call omp" on the widget or the app icon. Director knows about every chat,
   // so it is who you call without choosing one.
   const callingDirector = useRef(false);
+  const changeMachine = useMachineSwitch();
   const callDirector = useCallback(async () => {
     setLaunching(false);
     const { sessionPath: inCall } = voiceCall.getSnapshot();
@@ -1058,6 +1073,11 @@ export function App() {
     if (callingDirector.current) return;
     callingDirector.current = true;
     try {
+      const home = await directorHome();
+      if (home) {
+        changeMachine(() => goToChat(home, DIRECTOR_LINK, { call: true }, true), (refusal) => showToast(refusal, "error"));
+        return;
+      }
       const { sessionPath } = await ensureDirectorSession(token);
       if (!sessionPath) throw new Error("Director couldn’t be opened.");
       directorSessionPath.current = sessionPath;
@@ -1069,7 +1089,7 @@ export function App() {
     } finally {
       callingDirector.current = false;
     }
-  }, [handleEnterDirector, handleSwitch, token]);
+  }, [changeMachine, handleEnterDirector, handleSwitch, token]);
   useEffect(() => {
     const plugin = nativeCallPlugin();
     if (!plugin || !nativeReady) return;
@@ -1379,6 +1399,7 @@ export function App() {
           handleEnterDirector(path ?? directorSessionPath.current);
         }}
         onOpenChat={(path) => handleOpen(path)}
+        onCall={callDirector}
         onSend={(path, text) => controller.sendPrompt(text, [], path)}
         onWarm={warmAgent}
       >
@@ -1440,6 +1461,7 @@ export function App() {
         handleEnterDirector(path ?? directorSessionPath.current);
       }}
       onOpenChat={(path) => handleOpen(path)}
+      onCall={callDirector}
       onSend={(path, text) => controller.sendPrompt(text, [], path)}
       onWarm={warmAgent}
     >

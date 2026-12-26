@@ -60,7 +60,7 @@ public final class LocalModeBridge {
     private static final int MAX_SEEN_CHARS = 64 * 1024;
     private static final String SHARED_PREFS = "omp_pulse_shared";
     /** Kept in step with SharedName in web/src/platform/shared.ts. */
-    private static final java.util.List<String> SHARED_NAMES = java.util.Arrays.asList("appearance", "computer", "pins", "new-chat");
+    private static final java.util.List<String> SHARED_NAMES = java.util.Arrays.asList("appearance", "computer", "pins", "new-chat", "handover");
     // Of the process: every page of every window reads the same list.
     private static final OtherChats OTHER_CHATS =
             new OtherChats(OtherChats::fetch, android.os.SystemClock::elapsedRealtime);

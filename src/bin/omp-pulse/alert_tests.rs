@@ -113,6 +113,9 @@ impl Daemon {
                 &cfg.state_dir,
                 cfg.saved_images.clone(),
             ),
+            computers: Arc::new(omp_pulse::server::computers::Computers::open(
+                &cfg.state_dir,
+            )),
             cfg,
         });
         Self {

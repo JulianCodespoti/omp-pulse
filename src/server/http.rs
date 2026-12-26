@@ -39,6 +39,7 @@ mod attachment;
 mod auth;
 mod bootstrap;
 mod call;
+mod computers;
 mod control;
 mod desktop;
 mod dialog;
@@ -166,6 +167,8 @@ pub struct AppState {
     pub swap: Arc<crate::swap::Desk>,
     /// Operator-approved, explicitly saved copies of remote conversation images.
     pub saved_images: Arc<crate::server::saved_images::SavedImages>,
+    /// The other computers whose chats Director looks after.
+    pub computers: Arc<crate::server::computers::Computers>,
 }
 
 // Snippets and the listing payload now live in `crate::sessions::index`:
@@ -777,8 +780,15 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(director::get_session).post(director::ensure_session),
         )
         .route("/director/reset", post(director::reset_session))
-        .route("/director/fleet", get(director::fleet))
+        .route("/computers", get(computers::list).post(computers::add))
+        .route("/computers/{id}", delete(computers::remove))
+        .route(
+            "/computers/{id}/{*path}",
+            axum::routing::any(computers::relay),
+        )
         .route("/director/brief", get(director::board))
+        .route("/director/stand", post(director::stand))
+        .route("/director/home", post(computers::move_in))
         .route("/director/find", get(director::find))
         .route("/director/story", get(director::story))
         .route(

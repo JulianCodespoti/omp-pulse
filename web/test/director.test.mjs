@@ -12,7 +12,7 @@ const code = await bundleDomFixture(`
   import { createRoot } from ${JSON.stringify(require.resolve('react-dom/client'))};
   import { DirectorScope, useDirector, useDirectorDestination } from ${src('app/director/DirectorScope.tsx')};
   import {
-    fleetSubtitle,
+    directorSubtitle,
     isDirectorSessionPath,
   } from ${src('app/director/director-state.ts')};
   import { DotActionCard, isDirectorToolPart } from ${src('app/director/DotActionCard.tsx')};
@@ -32,13 +32,13 @@ const code = await bundleDomFixture(`
 
   window.fixture = {
     act,
-    fleetSubtitle,
+    directorSubtitle,
     isDirectorSessionPath,
     isDirectorToolPart,
     captureReply,
     writePairingToken,
     seedDraft,
-    mount({ origin = null, onEnterDirector, onOpenChat, directorActive = false, extra = null } = {}) {
+    mount({ origin = null, onEnterDirector, onOpenChat, directorActive = false, activeSessionPath = null, onCall, extra = null } = {}) {
       const view = createRoot(document.getElementById('root'));
       const render = (props = {}) =>
         view.render(
@@ -48,6 +48,8 @@ const code = await bundleDomFixture(`
               directorActive: props.directorActive ?? directorActive,
               onEnterDirector: props.onEnterDirector ?? onEnterDirector,
               onOpenChat: props.onOpenChat ?? onOpenChat,
+              activeSessionPath: props.activeSessionPath ?? activeSessionPath,
+              onCall,
             },
             h(Host, { origin: 'origin' in props ? props.origin : origin, extra: props.extra ?? extra }),
           ),
@@ -137,16 +139,16 @@ async function createEnv(t, options) {
   return { dom, w, f, act: f.act };
 }
 
-test('director path detection and fleet subtitle formatting', async (t) => {
+test('director path detection and what stands beside its name', async (t) => {
   const { f } = await createEnv(t);
   assert.equal(f.isDirectorSessionPath('/tmp/sessions/.pulse-director/2026_abc.jsonl'), true);
   assert.equal(f.isDirectorSessionPath('C:\\sessions\\.pulse-director\\dir.jsonl'), true);
   assert.equal(f.isDirectorSessionPath('/tmp/sessions/--repo--/chat.jsonl'), false);
   assert.equal(f.isDirectorSessionPath(null), false);
 
-  assert.equal(f.fleetSubtitle({ total: 8, running: 2, awaiting: 1 }, true, 'Checking chats…'), 'Checking chats…');
-  assert.equal(f.fleetSubtitle({ total: 8, running: 2, awaiting: 1 }, false), '1 needs you · 2 running');
-  assert.equal(f.fleetSubtitle({ total: 8, running: 0, awaiting: 0 }, false), '');
+  assert.equal(f.directorSubtitle(1, 2, true), 'Thinking…');
+  assert.equal(f.directorSubtitle(1, 2, false), '1 needs you · 2 running');
+  assert.equal(f.directorSubtitle(0, 0, false), '');
 });
 
 test('DirectorScope bootstraps persistent session, hands off quoted reply context, resets and opens target chats', async (t) => {
@@ -160,7 +162,6 @@ test('DirectorScope bootstraps persistent session, hands off quoted reply contex
           exists: true,
           running: false,
           model: 'claude',
-          fleet: { total: 5, running: 2, awaiting: 1 },
         },
       };
     }
@@ -172,7 +173,6 @@ test('DirectorScope bootstraps persistent session, hands off quoted reply contex
           created: false,
           running: false,
           model: 'claude',
-          fleet: { total: 5, running: 2, awaiting: 1 },
         },
       };
     }
@@ -184,7 +184,6 @@ test('DirectorScope bootstraps persistent session, hands off quoted reply contex
           created: true,
           running: false,
           model: 'claude',
-          fleet: { total: 5, running: 2, awaiting: 1 },
         },
       };
     }
@@ -205,7 +204,6 @@ test('DirectorScope bootstraps persistent session, hands off quoted reply contex
   });
 
   assert.equal(w.director.sessionPath, '/sessions/.pulse-director/existing.jsonl');
-  assert.deepEqual(JSON.parse(JSON.stringify(w.director.fleet)), { total: 5, running: 2, awaiting: 1 });
 
   // "Discuss with Director" navigates into Director and attaches quoted context once.
   const source = { id: 'm1', text: 'Timeout retry bug in checkout', images: [], missing: false };
@@ -245,7 +243,7 @@ test('DirectorScope bootstraps persistent session, hands off quoted reply contex
 
 test('DotActionCard renders cross-chat actions and jumps directly to the target chat', async (t) => {
   const { w, f, act } = await createEnv(t);
-  mockFetch(w, () => ({ body: { ok: true, sessionPath: null, exists: false, running: false, model: '', fleet: { total: 0, running: 0, awaiting: 0 } } }));
+  mockFetch(w, () => ({ body: { ok: true, sessionPath: null, exists: false, running: false, model: '' } }));
 
   const jumped = [];
   const part = {
@@ -287,7 +285,7 @@ test('DotActionCard renders cross-chat actions and jumps directly to the target 
 
 test('MainTabBar renders Chats and Director, and hides when keyboard is open', async (t) => {
   const { w, f, act } = await createEnv(t);
-  mockFetch(w, () => ({ body: { ok: true, sessionPath: null, exists: false, running: false, model: '', fleet: { total: 0, running: 0, awaiting: 0 } } }));
+  mockFetch(w, () => ({ body: { ok: true, sessionPath: null, exists: false, running: false, model: '' } }));
 
   const events = [];
   let view;
@@ -320,6 +318,113 @@ test('MainTabBar renders Chats and Director, and hides when keyboard is open', a
     });
   });
   assert.equal(w.document.querySelector('[data-testid="main-tab-bar"]'), null);
+  await act(async () => view.unmount());
+});
+
+/** The Android app: `saved` are the computers that it is paired with; it keeps what the pages have in common. */
+function androidApp(w, saved) {
+  const app = { went: [], shared: {} };
+  w.OmpLocal = {
+    state: () => JSON.stringify({ mode: 'laptop', computers: saved }),
+    shared: (name) => app.shared[name] ?? '',
+    share: (name, value) => { app.shared[name] = value; },
+    openChatOn: (url, path) => { app.went.push([url, path]); return ''; },
+    otherChats: () => '',
+  };
+  return app;
+}
+const DESK = { id: 'desk', name: 'desk', url: 'https://desk.example.ts.net', reach: 'online' };
+const answers = (computers, more = {}) => ({ url }) => ({
+  body: url === '/api/computers' ? { ok: true, here: 'laptop', home: null, computers: [], ...computers } : more[url] ?? { ok: true } });
+
+test('where Director lives on another computer, that page is gone to with the reply and the way back', async (t) => {
+  const { w, f, act } = await createEnv(t);
+  const app = androidApp(w, ['https://desk.example.ts.net/app/', `${w.location.origin}/app/`]);
+  mockFetch(w, answers({ home: { name: 'desk', url: DESK.url } }));
+  const entered = [], source = { id: 'm1', text: 'It retries twice', images: ['data:x'], missing: false };
+  const path = '/s/--app--/a.jsonl';
+  let view;
+  await act(async () => { view = f.mount({ activeSessionPath: path, origin: { path, id: 'a', title: 'Payments', visit: {} }, onEnterDirector: (p) => entered.push(p) }); });
+  await act(async () => w.director.open(source));
+  await act(async () => new Promise((done) => setTimeout(done, 20)));
+  assert.deepEqual(app.went, [['https://desk.example.ts.net/app/', 'director']]);
+  assert.deepEqual(entered, [], 'this computer has no Director of its own for as long');
+  const taken = JSON.parse(app.shared.handover);
+  assert.equal(taken.to, 'desk.example.ts.net');
+  assert.deepEqual(taken.quote, { origin: { path, id: 'a', title: 'Payments' }, source });
+  assert.deepEqual(taken.from, { url: w.location.origin, name: 'laptop', path });
+  await act(async () => view.unmount());
+});
+
+test('what was taken along is there once: a reply, a message to go on with, a call, and the way back', async (t) => {
+  const { w, f, act } = await createEnv(t);
+  const app = androidApp(w, ['https://desk.example.ts.net/app/', `${w.location.origin}/app/`]);
+  mockFetch(w, answers({ computers: [DESK] }));
+  const source = { id: 'm1', text: 'It retries twice', images: [], missing: false };
+  const from = { url: DESK.url, name: 'desk', path: '/s/there.jsonl' };
+  const bring = (what, at = Date.now()) => { app.shared.handover = JSON.stringify({ to: w.location.host, at, ...what }); };
+  bring({ quote: { origin: { path: '/s/there.jsonl', title: 'Printer' }, source }, from, call: true, draft: { path: '/s/b.jsonl', text: 'Go on' } });
+  const calls = [];
+  const director = '/s/.pulse-director/d.jsonl';
+  let view;
+  await act(async () => { view = f.mount({ directorActive: true, activeSessionPath: director, onCall: () => calls.push(1) }); });
+  assert.equal(w.director.pendingContext.origin.title, 'Printer');
+  assert.equal(w.director.pendingContext.source.text, 'It retries twice');
+  assert.equal(calls.length, 1);
+  assert.ok(Object.entries({ ...w.localStorage }).some(([key, value]) => key.includes('/s/b.jsonl') && value === 'Go on'));
+  assert.equal(app.shared.handover, '');
+  assert.equal(w.director.goBack(), true);
+  await act(async () => new Promise((done) => setTimeout(done, 20)));
+  assert.deepEqual(app.went, [['https://desk.example.ts.net/app/', '/s/there.jsonl']]);
+  assert.equal(w.director.goBack(), false, 'the way back is there once');
+
+  // Hours later it is about something else, and one for another page is not this one's.
+  bring({ from }, Date.now() - 3_600_000);
+  await act(async () => w.document.dispatchEvent(new w.Event('visibilitychange')));
+  assert.equal(w.director.goBack(), false);
+  bring({ to: 'attic.example.ts.net', from });
+  await act(async () => w.document.dispatchEvent(new w.Event('visibilitychange')));
+  assert.equal(w.director.goBack(), false);
+  assert.notEqual(app.shared.handover, '');
+  await act(async () => view.unmount());
+});
+
+test('a chat on another computer is opened there, and a message for it goes through this one', async (t) => {
+  const { w, f, act } = await createEnv(t);
+  const app = androidApp(w, ['https://desk.example.ts.net/app/', `${w.location.origin}/app/`]);
+  const there = String.raw`C:\Users\Sam Lee\b.jsonl`, path = `pulse://desk/${there}`;
+  let reach = false, state = 'forwarded';
+  const calls = mockFetch(w, (request) => request.url !== '/api/computers/desk/prompt' ? answers({ computers: [DESK] })(request)
+    : reach ? { body: { ok: true, receipt: { state, error: 'No agent is free' } } } : { status: 502, body: { ok: false, error: 'desk is out of reach.' } });
+  const opened = [];
+  let view;
+  await act(async () => { view = f.mount({ onOpenChat: (p) => opened.push(p) }); });
+  await act(async () => w.director.edit(path, 'Use the new spooler'));
+  await act(async () => new Promise((done) => setTimeout(done, 20)));
+  assert.deepEqual(app.went, [['https://desk.example.ts.net/app/', there]]);
+  assert.deepEqual(opened, []);
+  assert.deepEqual(JSON.parse(app.shared.handover).draft, { path: there, text: 'Use the new spooler' });
+
+  // Nobody knows if one without an answer arrived: the second try must not be a second message.
+  const prompts = () => calls.filter(({ url }) => url === '/api/computers/desk/prompt').map(({ body }) => body);
+  await assert.rejects(w.director.send(path, 'Go'), /out of reach/);
+  reach = true;
+  await w.director.send(path, 'Go');
+  await w.director.send(path, 'Go');
+  const [first, second, third] = prompts();
+  assert.equal(first.sessionPath, there);
+  assert.equal(first.commandId, second.commandId);
+  assert.notEqual(second.commandId, third.commandId);
+  state = 'failed';
+  await assert.rejects(w.director.send(path, 'Go'), /No agent is free/);
+  await act(async () => view.unmount());
+
+  await act(async () => { view = f.renderActionCard({ kind: 'tool', callId: 'c', name: 'pulse_send_message', state: 'ok',
+    args: { sessionPath: 'Printer', chatTitle: 'Printer', message: 'Go' }, output: `Sent to Printer.\npath: ${path}` }); });
+  assert.match(w.document.querySelector('[data-testid="dot-action-card"]').textContent, /Sent to Printer · desk/);
+  await act(async () => w.document.querySelector('[data-testid="dot-action-open"]').click());
+  await act(async () => new Promise((done) => setTimeout(done, 20)));
+  assert.deepEqual(app.went.at(-1), ['https://desk.example.ts.net/app/', there]);
   await act(async () => view.unmount());
 });
 
@@ -357,15 +462,16 @@ test('NativeUpgradeBoundary never hangs on null or Director session paths', asyn
 
 test('a conditional Director refresh retains state on 304 and coalesces overlapping checks', async t => {
   const {w, f, act} = await createEnv(t);
-  const calls = mockFetch(w, () => calls.length === 1 ? {etag:'"snapshot"', body:{ok:true, fleet:{total:25,running:1,awaiting:0}}} : {status:304});
+  const asked = () => calls.filter(({ url }) => url === '/api/director/session');
+  const calls = mockFetch(w, () => asked().length === 1 ? {etag:'"snapshot"', body:{ok:true, sessionPath:'/s/.pulse-director/a.jsonl', running:true}} : {status:304});
   let view;
   await act(async () => { view = f.mount({directorActive:true}); });
-  const fleet = w.director.fleet;
-  assert.equal(fleet.running, 1);
+  assert.equal(w.director.working, true);
   await act(async () => { await Promise.all([w.director.refresh(), w.director.refresh()]); });
-  assert.equal(calls.length, 2);
-  assert.equal(calls[1].headers['If-None-Match'], '"snapshot"');
-  assert.equal(w.director.fleet, fleet);
+  assert.equal(asked().length, 2);
+  assert.equal(asked()[1].headers['If-None-Match'], '"snapshot"');
+  assert.equal(w.director.working, true);
+  assert.equal(w.director.sessionPath, '/s/.pulse-director/a.jsonl');
   await act(async () => view.unmount());
 });
 

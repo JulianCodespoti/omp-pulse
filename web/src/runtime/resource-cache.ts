@@ -45,6 +45,7 @@ export const resourceKeys = {
     summary ? `changes:summary:${sessionPath}` : `changes:full:${sessionPath}`,
   directorMemory: () => "director:memory",
   directorDrafts: () => "director:drafts",
+  directorComputers: () => "director:computers",
   directorJobs: () => "director:jobs",
   directorLibrary: (id?: number) => id === undefined ? "director:library" : `director:library:${id}`,
 } as const;

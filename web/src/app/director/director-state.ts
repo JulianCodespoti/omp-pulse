@@ -6,25 +6,6 @@ export function isDirectorSessionPath(path: string | null | undefined): boolean 
   return path.includes(`/${DIRECTOR_SESSION_DIR}/`) || path.includes(`\\${DIRECTOR_SESSION_DIR}\\`);
 }
 
-export interface DirectorFleetSummary {
-  total: number;
-  running: number;
-  awaiting: number;
-}
-
-export interface DirectorFleetChat {
-  path: string;
-  title: string;
-  project: string;
-  cwd: string;
-  running: boolean;
-  awaiting: boolean;
-  owner: string;
-  model: string;
-  activeAt: number;
-  snippet: string;
-}
-
 export interface DirectorSessionInfo {
   ok: boolean;
   sessionPath: string | null;
@@ -32,18 +13,7 @@ export interface DirectorSessionInfo {
   created?: boolean;
   running: boolean;
   model: string;
-  fleet: DirectorFleetSummary;
 }
-
-export interface DirectorFleetResponse {
-  ok: boolean;
-  total: number;
-  running: number;
-  awaiting: number;
-  chats: DirectorFleetChat[];
-}
-
-export const EMPTY_FLEET: DirectorFleetSummary = { total: 0, running: 0, awaiting: 0 };
 
 function authHeaders(token: string, json = false): Record<string, string> {
   const headers: Record<string, string> = { Accept: "application/json" };
@@ -98,20 +68,8 @@ export async function resetDirectorSession(token: string, signal?: AbortSignal):
   return parseJson<DirectorSessionInfo>(res);
 }
 
-export async function fetchDirectorFleet(token: string, signal?: AbortSignal): Promise<DirectorFleetResponse> {
-  const res = await fetch("/api/director/fleet", {
-    method: "GET",
-    headers: authHeaders(token),
-    signal,
-  });
-  return parseJson<DirectorFleetResponse>(res);
-}
-
-/** What Director is doing, or how its chats stand; nothing when neither has anything to say. */
-export function fleetSubtitle(fleet: DirectorFleetSummary, working: boolean, activeStep?: string | null): string {
-  if (working) return activeStep?.trim() || "Thinking…";
-  const parts: string[] = [];
-  if (fleet.awaiting > 0) parts.push(`${fleet.awaiting} ${fleet.awaiting === 1 ? "needs" : "need"} you`);
-  if (fleet.running > 0) parts.push(`${fleet.running} running`);
-  return parts.join(" · ");
+/** Beside Director's name: that it is at work, or how the chats stand; nothing when neither has anything to say. */
+export function directorSubtitle(needYou: number, running: number, working: boolean): string {
+  if (working) return "Thinking…";
+  return [needYou > 0 ? `${needYou} ${needYou === 1 ? "needs" : "need"} you` : "", running > 0 ? `${running} running` : ""].filter(Boolean).join(" · ");
 }
