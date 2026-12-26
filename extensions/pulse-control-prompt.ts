@@ -218,7 +218,9 @@ export async function promptSession(
           // native RPC, check that the request is still bound after file I/O.
           const loaded = await host.loadSkillPrompt(skill, session);
           assertBoundSession(state, boundPath ?? "");
-          built = session.renderUserSkillPrompt(loaded.skill, invocation, loaded.body);
+          // omp 19 can still be preparing the user's arguments. Reading the
+          // promise as the message sent undefined content to the desktop.
+          built = await session.renderUserSkillPrompt(loaded.skill, invocation, loaded.body);
         } else if (typeof session.buildUserSkillPrompt === "function") {
           built = await session.buildUserSkillPrompt(skill, invocation);
         } else if (typeof host.buildSkillPromptMessage === "function") {

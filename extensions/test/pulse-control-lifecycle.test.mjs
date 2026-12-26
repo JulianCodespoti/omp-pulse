@@ -1741,6 +1741,41 @@ test('desktop skill arguments are authorised by the owner, not the legacy builde
   ]);
 });
 
+test('desktop skill delivery waits for the owner to finish rendering the prompt', async (t) => {
+  const f = await fixture(t);
+  const skill = { name: 'review' };
+  const text = '/skill:review';
+  f.owner.skillsSettings = { enableSkillCommands: true };
+  f.owner.skills = [skill];
+  f.host.SKILL_PROMPT_MESSAGE_TYPE = 'skill-prompt';
+  f.host.parseSkillInvocation = () => ({ name: skill.name, args: '', prompt: text });
+  f.host.loadSkillPrompt = async () => ({ skill, body: 'Check the diff.' });
+  const delivered = [];
+  f.owner.promptCustomMessage = (message) => { delivered.push(message); };
+
+  // omp 19.8.14 prepares user input asynchronously, even without arguments.
+  const details = { name: skill.name, prompt: text };
+  f.owner.renderUserSkillPrompt = async (_, invocation, body) => ({ message: body, details });
+  assert.equal((await f.request('prompt', { text })).status, 200);
+  assert.equal(delivered[0].content, 'Check the diff.');
+  assert.deepEqual(delivered[0].details, details);
+
+  f.owner.renderUserSkillPrompt = async () => { throw new Error('render failed'); };
+  assert.equal((await f.request('prompt', { text })).status, 502);
+
+  const rendering = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  f.owner.renderUserSkillPrompt = () => { rendering.resolve(); return finish.promise; };
+  const request = f.request('prompt', { text });
+  await rendering.promise;
+  const switched = f.switchSession();
+  finish.resolve({ message: 'Old session', details });
+  assert.equal((await request).status, 502);
+  await switched;
+  assert.equal(delivered.length, 1, 'failed and superseded renders send nothing');
+  assert.equal(f.sent.length, 0);
+});
+
 test('a session change while reading a skill cannot authorise its model tags in the new session', async (t) => {
   const f = await fixture(t);
   f.owner.skillsSettings = { enableSkillCommands: true };
