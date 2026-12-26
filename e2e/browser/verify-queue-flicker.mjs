@@ -63,23 +63,26 @@ await run(async () => {
   check("the phone still shows its own status", await page.$eval(`${queue} [role=status]`, node =>
     node.innerText.includes("Saved") && node.getBoundingClientRect().height > 0));
   await page.tap(`${queue} summary`);
-  await page.waitForSelector(`${queue} details[open]`);
-  check("the saved message and its actions are reachable", await page.$eval(queue, (row, words) =>
+  await atRest(page);
+  const opened = await page.$eval(`${queue} details`, details => details.open);
+  check("the saved message and its actions are reachable", opened && await page.$eval(queue, (row, words) =>
     row.innerText.includes(words) && row.innerText.includes("Try again") && ["Edit", "Discard message"].every(label => {
       const button = row.querySelector(`button[aria-label="${label}"]`);
       const r = button.getBoundingClientRect();
       return button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
     }), prompt));
-  await page.tap(`${queue} summary`);
-  await page.tap(editor);
+  if (opened) await page.tap(`${queue} summary`);
+  if (!await page.$eval(editor, node => node === document.activeElement)) await page.tap(editor);
   await page.waitForSelector('[data-testid="send-mode"]', { visible: true });
+  await atRest(page);
+  const closed = await top();
   await page.evaluate(receipt => {
     Object.assign(window.saved, { receipt, state: receipt.state, updatedAt: Date.now() });
     window.OmpOutbox.onmessage({ data: JSON.stringify({ event: "outbox-changed" }) });
   }, receipt);
   await page.waitForSelector(queue, { hidden: true });
   const delivered = await top();
-  check("the same chat stays clear of the editor until the receipt", Math.abs(pending - delivered) <= 1,
-    `top at ${pending} then ${delivered} px`);
+  check("the same chat stays clear of the editor until the receipt",
+    [pending, closed].every(y => Math.abs(y - delivered) <= 1), `top at ${pending}, ${closed}, ${delivered} px`);
   check("no page errors", errors.length === 0, errors.join(", "));
 });
