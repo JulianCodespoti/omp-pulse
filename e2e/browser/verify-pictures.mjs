@@ -135,6 +135,9 @@ try {
   check("arrow keys go to and fro", true);
   await page.keyboard.press("Escape");
   check("Escape closes it", await closed());
+
+  // A fresh launch into the long run, not a hash change inside the open chat.
+  await page.goto("about:blank");
   // Let the earlier page land between the finger coming down and lifting.
   let earlier;
   await page.setRequestInterception(true);
@@ -146,10 +149,11 @@ try {
   await openPairedPage(page, `${webApp.url}#s=${encodeURIComponent(paged)}`, TOKEN, { waitUntil: "domcontentloaded" });
   const grid = ".chat-scroll:not(.opacity-0) [data-testid='work-shots']";
   const first = `${grid} figure:not([hidden]) img`;
-  await page.waitForFunction((selector) => document.querySelector(selector)?.naturalWidth === 506, {}, first);
+  await page.waitForSelector(grid);
   await atRest(page);
   await page.evaluate(() => { document.querySelector(".chat-scroll").scrollTop = 1; });
   await until("the beginning of the run", () => earlier);
+  await page.waitForFunction((selector, w) => document.querySelector(selector)?.naturalWidth === w, {}, first, width(3, 6));
   await atRest(page);
   const point = await page.$eval(first, (img) => {
     const box = img.getBoundingClientRect();
@@ -163,17 +167,21 @@ try {
   await atRest(page);
   const up = await under();
   await finger.end();
-  const result = await until("the open picture", async () => { const picture = await seen(); return picture.width && picture; });
+  const result = await until("the open picture", async () => {
+    const picture = await seen();
+    return picture.width && picture;
+  });
   const detail = `image width at press ${down}, at lift ${up}, opened ${result.width} (${result.says})`;
   check("earlier history does not swap the screenshot under the finger", down === width(3, 6) && down === up, detail);
   check("lift opens the picture that was pressed, in its full set", result.width === down && result.says === "7 of 15", detail);
   await page.keyboard.press("Escape");
-  await closed();
+  check("the picture closes", await closed());
   await atRest(page);
   const more = `${grid} [data-testid='work-shots-more']`;
   check("ten more pictures are available", await page.$eval(more, (node) => node.textContent) === "+10");
   await page.tap(more);
   await page.waitForFunction((selector) => document.querySelectorAll(`${selector} figure:not([hidden])`).length === 15, {}, grid);
+  await page.waitForFunction((selector) => document.querySelector(selector)?.naturalWidth, {}, first);
   check("showing them all starts at the beginning", await page.$eval(first, (img) => img.naturalWidth) === width(3, 0));
   check("no page errors", pageErrors.length === 0, pageErrors.join(" | "));
 } catch (error) {
