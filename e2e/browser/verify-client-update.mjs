@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { recordCopies } from "../lib/coverage.mjs";
 import { launchBrowser } from "../lib/env.mjs";
-import { until as untilTrue } from "../lib/wait.mjs";
+import { atRest, until as untilTrue } from "../lib/wait.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -123,6 +123,83 @@ try {
     await Promise.all([page.waitForNavigation({ waitUntil: "domcontentloaded" }), banner.asElement().click()]);
     check("and takes it when asked", (await page.content()).includes(entry));
   }
+
+  // With a controller, a tap used to wait for another trip to sw.js even
+  // when the entire advertised release was already on the phone. Hold just
+  // that check. Both releases, the worker and the banner are real.
+  await page.close();
+  publish(carried.daemonId, first);
+  if (!await until(async () => (await version()).releaseId === first)) throw new Error("first client not restored");
+  const phone = await (await browser.createBrowserContext()).newPage();
+  await phone.setViewport({ width: 411, height: 840, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
+  await phone.evaluateOnNewDocument(() => {
+    const Real = window.WebSocket;
+    window.WebSocket = class extends Real {
+      constructor(url, ...args) {
+        super(url, ...args);
+        if (new URL(url).pathname === "/ws/sessions") window.listing = this;
+      }
+    };
+    // Don't let the once-at-start background check choose when to fetch.
+    window.checks = 0;
+    window.gate = Promise.withResolvers();
+    ServiceWorkerRegistration.prototype.update = function () {
+      if (!window.checking) {
+        window.backgroundChecked = true;
+        return Promise.resolve(this);
+      }
+      if (window.checking === "ready") {
+        sessionStorage.setItem("rechecked", "yes");
+        return Promise.resolve(this);
+      }
+      window.checks++;
+      return window.gate.promise;
+    };
+  });
+  await openPairedPage(phone, `${BASE}/app/`, TOKEN, { waitUntil: "domcontentloaded" });
+  await phone.waitForFunction(() => navigator.serviceWorker.controller && window.backgroundChecked && window.listing?.readyState === WebSocket.OPEN);
+  const stage = async (name) => {
+    await phone.evaluate(async (id) => { await navigator.serviceWorker.register(`./sw.js?${id}`, { scope: "./" }); }, name);
+    await phone.waitForFunction(async (id) => (await navigator.serviceWorker.ready).waiting?.scriptURL.endsWith(`?${id}`), {}, name);
+  };
+  await stage("older");
+  publish(carried.daemonId, second);
+  if (!await until(async () => (await version()).releaseId === second)) throw new Error("second client not served");
+  // Deliver the heartbeat now rather than keeping the suite open for another 20 s.
+  await phone.evaluate(({ releaseId, protocolVersion, minClientProtocolVersion }) => {
+    const data = JSON.stringify({ type: "hb", v: releaseId, protocolVersion, minClientProtocolVersion });
+    window.listing.dispatchEvent(new MessageEvent("message", { data }));
+  }, await version());
+  const action = '[data-testid="app-banner"] button';
+  await phone.waitForSelector(action);
+  await atRest(phone);
+  await phone.evaluate(() => { window.checking = "slow"; });
+  await phone.click(action);
+  await phone.evaluate(() => window.dispatchEvent(new Event("app:update-now")));
+  await phone.waitForFunction(() => window.checks > 0);
+  await atRest(phone);
+  const busy = await phone.evaluate(() => document.querySelector('[data-testid="app-banner"]')?.textContent || "gone");
+  check("Update answers while looking for a newer release", busy.includes("Updating"), busy);
+  const checks = await phone.evaluate(() => window.checks);
+  check("one check even if Update is requested again", checks === 1, `${checks} checks`);
+  const expired = await phone.waitForSelector('[data-slot="toast"][data-tone="error"]', { timeout: 15_000 }).catch(() => null);
+  check("a stalled check reports failure and keeps this page", expired && !(await phone.content()).includes(entry));
+  if (expired) {
+    await phone.evaluate(() => window.gate.resolve());
+    await atRest(phone);
+    check("a late answer cannot activate the older worker", await phone.evaluate(async () =>
+      (await navigator.serviceWorker.ready).waiting?.scriptURL.endsWith("?older")));
+  }
+  await stage("ready");
+  await Promise.all([phone.waitForNavigation({ waitUntil: "domcontentloaded" }), phone.evaluate(() => {
+    window.checking = "ready";
+    const retry = document.querySelector('[data-slot="toast"][data-tone="error"] button');
+    if (retry?.textContent.includes("Try again")) retry.click();
+    else window.dispatchEvent(new Event("app:update-now"));
+  })]);
+  check("the advertised release took over", (await phone.content()).includes(entry));
+  const rechecked = await phone.evaluate(() => sessionStorage.getItem("rechecked") || "no");
+  check("a ready release takes no further trip to sw.js", rechecked === "no", `rechecked: ${rechecked}`);
 } finally {
   await browser.close();
 }

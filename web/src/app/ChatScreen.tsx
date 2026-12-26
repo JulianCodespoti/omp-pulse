@@ -373,7 +373,10 @@ export const ChatScreen = memo(function ChatScreen({
                     // Clears the floating header pills (SessionHeader): 56px row + safe area.
                     "mx-auto flex w-full max-w-[48rem] flex-col justify-start pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[calc(env(safe-area-inset-top)+4.5rem)]",
                     // An empty chat centres its hero in the whole transcript area.
-                    chatEmpty && "min-h-full",
+                    // A page of folded steps can be shorter than the saved
+                    // copy it replaced. Leave room for earlier rows above
+                    // the newest reply, not below it where it would jump.
+                    (chatEmpty || historyCursor !== null) && "min-h-full",
                   )}
                   // Both pan axes: a sideways swipe on the transcript pages to the
                   // next tab (SessionPager); pan-y alone pinned it to the chat.

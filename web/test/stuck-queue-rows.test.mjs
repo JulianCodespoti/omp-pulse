@@ -63,6 +63,24 @@ test('a send whose answer was lost is settled by its id, not by another message 
   assert.equal(waiting(['lost']), 'lost', 'the computer never had it: it is still here to send');
 });
 
+test('a bound but unconfirmed receipt cannot disappear behind an identical send from another phone', t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const lost = entry('lost', 'uncertain', {
+    text: 'Continue',
+    receipt: { commandId: 'lost', sessionPath: path, state: 'uncertain', createdAt: NOW, updatedAt: NOW + 100 },
+    receiptBinding: { version: 1, requestedSessionPath: path, canonicalSessionPath: path },
+  });
+  const twin = row('second', 'Continue', NOW + 5_000);
+  const waiting = [{ ...row('lost', 'Continue', NOW), id: 'local:lost', sourceEntryId: undefined }];
+  const ids = (messages, view = {}, intent = lost) => Array.from(dom.window.fixture.projectPendingIntents(
+    messages, [intent], path, 'scope', {}, view).pending, e => e.commandId);
+  assert.deepEqual(ids([twin]), ['lost'], 'after the app restarts');
+  assert.deepEqual(ids([{ ...twin, slotKey: 'local:lost' }]), ['lost'], 'the transcript matched on words first');
+  assert.deepEqual(ids([], { waiting, busy: true, queued: { steering: ['Continue'], followUp: [], liveSteered: 0 } }), ['lost']);
+  const delivered = { ...lost, state: 'forwarded', receipt: { ...lost.receipt, state: 'forwarded' } };
+  assert.deepEqual(ids([twin], {}, delivered), [], 'a receipt for that id does settle it');
+});
+
 test('a send the computer never had does not hide behind the same words in the queue', t => {
   const dom = createDomFixture(code); t.after(() => dom.close());
   const lost = entry('lost', 'uncertain', { text: 'continue' });

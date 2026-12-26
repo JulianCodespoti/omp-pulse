@@ -189,21 +189,28 @@ export async function activeWorkerInboxVersion(timeoutMs = 1500): Promise<number
   const registration = await navigator.serviceWorker.getRegistration();
   const worker = registration?.active;
   if (!worker) return 0;
-  return new Promise<number>((resolve) => {
+  const version = (await askWorker(worker, "inbox-capability", timeoutMs))?.inboxVersion;
+  // Passed on as it is: only the worker and the daemon know what it means,
+  // and this page can be older or newer than its worker.
+  return typeof version === "number" && version >= 1 ? version : 0;
+}
+
+function askWorker(worker: ServiceWorker, type: "inbox-capability" | "client-release", timeoutMs = 1500): Promise<Record<string, unknown> | null> {
+  return new Promise((resolve) => {
     const channel = new MessageChannel();
-    const timer = window.setTimeout(() => {
-      channel.port1.close();
-      resolve(0);
-    }, timeoutMs);
-    channel.port1.onmessage = (event: MessageEvent) => {
+    const finish = (data: Record<string, unknown> | null) => {
       window.clearTimeout(timer);
       channel.port1.close();
-      const version = (event.data as { inboxVersion?: unknown } | null)?.inboxVersion;
-      // Passed on as it is: only the worker and the daemon know what it means,
-      // and this page can be older or newer than its worker.
-      resolve(typeof version === "number" && version >= 1 ? version : 0);
+      resolve(data);
     };
-    worker.postMessage({ type: "inbox-capability" }, [channel.port2]);
+    const timer = window.setTimeout(() => finish(null), timeoutMs);
+    channel.port1.onmessage = (event: MessageEvent) => finish(event.data);
+    try {
+      worker.postMessage({ type }, [channel.port2]);
+    } catch {
+      // A newer worker can replace this one before the question gets to it.
+      finish(null);
+    }
   });
 }
 
@@ -223,26 +230,39 @@ export function onOpenMessage(handler: OpenHandler): () => void {
     openHandlers.delete(handler);
   };
 }
+
+async function findUpdate(expectedRelease: string | null): Promise<ServiceWorker | null> {
+  const registration = swRegistration ?? (await registerServiceWorker());
+  if (!registration) return null;
+  // An unpaired page calls us just after update() found the worker. A paired
+  // page can have an older one waiting when a new release is announced.
+  const candidate = registration.installing ?? registration.waiting;
+  if (candidate && (!expectedRelease || (await askWorker(candidate, "client-release"))?.releaseId === expectedRelease)) {
+    return candidate;
+  }
+  await registration.update();
+  return registration.installing ?? registration.waiting;
+}
+
 /**
  * Explicitly activate the waiting worker. Registration itself never activates
  * a new worker, and this function intentionally does not reload the page:
  * callers choose a safe moment after persisting drafts and pending images.
  */
-export async function applyClientUpdate(): Promise<void> {
-  const registration = swRegistration ?? (await registerServiceWorker());
-  if (registration === null) return;
-  await registration.update();
-  const worker = registration.waiting ?? registration.installing;
-  if (worker === null) return;
-  await new Promise<void>((resolve, reject) => {
+export function applyClientUpdate(expectedRelease: string | null = null): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    let worker: ServiceWorker | null = null;
+    let finished = false;
     let activationRequested = false;
-    const finish = (error?: Error) => {
+    const finish = (error?: unknown) => {
+      finished = true;
       window.clearTimeout(timer);
-      worker.removeEventListener("statechange", observe);
+      worker?.removeEventListener("statechange", observe);
       if (error) reject(error);
       else resolve();
     };
     const observe = () => {
+      if (finished || !worker) return;
       if (worker.state === "activated") {
         finish();
       } else if (worker.state === "redundant") {
@@ -263,8 +283,15 @@ export async function applyClientUpdate(): Promise<void> {
         ),
       10_000,
     );
-    worker.addEventListener("statechange", observe);
-    observe();
+    // A network check can itself take 30 s. Its result must not take over
+    // the page after we have given up and the reader has gone back to work.
+    findUpdate(expectedRelease).then((next) => {
+      if (finished) return;
+      if (!next) return finish();
+      worker = next;
+      worker.addEventListener("statechange", observe);
+      observe();
+    }).catch(finish);
   });
 }
 

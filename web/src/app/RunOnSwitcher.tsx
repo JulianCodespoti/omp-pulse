@@ -88,6 +88,7 @@ export function RunOnSwitcher({ trigger, footer, to, beforeLeaving, onLeft }: {
 } = {}): JSX.Element | null {
   const [bridge] = useState(getOmpLocal);
   const [state, setState] = useState(() => (bridge ? readLocalState(bridge) : null));
+  const [visit, setVisit] = useState(0);
   const [open, setOpen] = useState(false);
   const [switching, setSwitching] = useState<string | null>(null);
   const [rawStatuses, setRawStatuses] = useState("{}");
@@ -143,6 +144,9 @@ export function RunOnSwitcher({ trigger, footer, to, beforeLeaving, onLeft }: {
     }, () => {
       setSwitching(null);
       setOpen(false);
+      // The new computer is on screen. This page no longer draws frames,
+      // so the normal exit would play over the next chat opened here.
+      setVisit((n) => n + 1);
       onLeft?.();
     });
   };
@@ -162,6 +166,7 @@ export function RunOnSwitcher({ trigger, footer, to, beforeLeaving, onLeft }: {
 
   return (
     <DropdownMenu
+      key={visit}
       open={open}
       onOpenChange={(next) => {
         if (next) setState(readLocalState(bridge));
