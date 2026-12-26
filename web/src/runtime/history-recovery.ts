@@ -163,7 +163,10 @@ export class HistoryRecovery {
       addMarkers(this.store, markers.filter(({ entryId }) => entryId !== undefined && held.has(entryId) && !abandoned.has(entryId)));
       this.store.getState().setError(null);
       this.store.getState().setStaleHistory(null);
-      if (isNewest && resyncVersion === this.resyncVersion) this.resyncPending = false;
+      if (isNewest && resyncVersion === this.resyncVersion) {
+        this.resyncPending = false;
+        this.resyncRetryUsed = false;
+      }
       this.socket.recordSuccess();
       this.pages.persistCurrentTail(sessionPath);
       void this.owner.seedQueuedMessages(gen, sessionPath, false);
@@ -318,6 +321,15 @@ export class HistoryRecovery {
         }
         if (await reread(true)) return true;
         if (!this.chat.isCurrent(gen, sessionPath)) return false;
+        // A reader who moved to a saved row can read on from the partial
+        // page. At the live end it would hide the very reply being read,
+        // and report success despite the failed request for the tail.
+        if (this.pages.staysWithNewest()) {
+          this.resyncPending = true;
+          this.retryResync(gen, sessionPath);
+          note.result = "failed";
+          return false;
+        }
       }
       takeSurfaces(page);
       // Set the pending/complete branch contract before inspecting page receipts.
@@ -349,24 +361,7 @@ export class HistoryRecovery {
       this.store
         .getState()
         .setError(errorMessage(error, "Couldn’t refresh this chat"));
-      // A healthy OPEN socket may keep heartbeating forever after this failed
-      // read. Retry actual missing-history recovery once, not generic requests.
-      // The same timer is canceled on hide/close/dispose, leaving truthful debt
-      // for an explicit restore, fresh daemon hint or manual retry after exhaustion.
-      // The page can hide while fetchHistory is awaited; TS retains the earlier
-      // visibility narrowing across that await, so re-read the full state type.
-      if (recovering && this.resyncPending && !this.resyncRetryUsed &&
-        !this.store.getState().authRejected && (document.visibilityState as DocumentVisibilityState) !== "hidden" &&
-        this.catchUpTimer === null) {
-        this.resyncRetryUsed = true;
-        const timer = window.setTimeout(() => {
-          if (this.catchUpTimer !== timer) return;
-          this.catchUpTimer = null;
-          if (!this.chat.isCurrent(gen, sessionPath)) return;
-          void this.catchUpWithResult("resync");
-        }, CATCH_UP_COOLDOWN_MS);
-        this.catchUpTimer = timer;
-      }
+      if (recovering && this.resyncPending) this.retryResync(gen, sessionPath);
       return false;
     } finally {
       note.ms = Math.round(performance.now() - began);
@@ -378,6 +373,22 @@ export class HistoryRecovery {
         if (owed) void this.catchUpWithResult(owed);
       }
     }
+  }
+
+  // A healthy OPEN socket may keep heartbeating forever after this failed
+  // read. Retry actual missing-history recovery once, not generic requests.
+  // The same timer is canceled on hide/close/dispose, leaving truthful debt
+  // for an explicit restore, fresh daemon hint or manual retry after exhaustion.
+  private retryResync(gen: number, sessionPath: string): void {
+    if (this.resyncRetryUsed || this.store.getState().authRejected || document.visibilityState === "hidden" || this.catchUpTimer !== null) return;
+    this.resyncRetryUsed = true;
+    const timer = window.setTimeout(() => {
+      if (this.catchUpTimer !== timer) return;
+      this.catchUpTimer = null;
+      if (!this.chat.isCurrent(gen, sessionPath)) return;
+      void this.catchUpWithResult("resync");
+    }, CATCH_UP_COOLDOWN_MS);
+    this.catchUpTimer = timer;
   }
 
   private cancelOwedCatchUp(): void {
