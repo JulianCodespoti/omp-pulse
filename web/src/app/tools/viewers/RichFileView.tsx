@@ -1,10 +1,11 @@
 import { fileIcon } from "../file-icon";
-import { Component, Suspense, useCallback, useEffect, useState, type ComponentType, type ReactNode } from "react";
+import { Component, Suspense, useCallback, useContext, useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 
 import { EmptyState } from "@/app/ui/EmptyState";
 import { Notice } from "@/app/ui/Notice";
 import { humanizeDaemonError } from "@/app/ui/OwnedBySession";
 import { retryableLazy } from "@/app/ui/retryable-lazy";
+import { SheetClosingContext } from "@/app/ui/sheet-closing";
 import { SheetLoading } from "@/app/ui/Sheet";
 import type { FileKind } from "@/domain/file-kind";
 import { fetchRawFile, RawFileError } from "@/runtime/raw-file";
@@ -39,20 +40,27 @@ const READERS: Partial<Record<FileKind, ComponentType<DrawnFile>>> = {
 
 function VideoView({ blob, name }: DrawnFile) {
   const url = useBlobUrl(blob);
-  return url ? <video src={url} controls playsInline preload="metadata" aria-label={name} data-testid="file-video" className="max-h-[70dvh] w-full rounded-lg bg-black" /> : null;
+  const video = useRef<HTMLVideoElement>(null);
+  const closing = useContext(SheetClosingContext);
+  useEffect(() => {
+    if (closing) video.current?.pause();
+  }, [closing]);
+  return url ? <video ref={video} src={url} controls playsInline preload="metadata" aria-label={name} data-testid="file-video" className="max-h-[70dvh] w-full rounded-lg bg-black" /> : null;
 }
 
 /** Draws `View` from the whole file, parsed once. A file that cannot be parsed throws to the boundary below. */
 function withBytes<Props extends object>(View: ComponentType<Props>, parse: (bytes: Uint8Array, name: string) => Props) {
   return function BytesView({ blob, name }: DrawnFile) {
+    const closing = useContext(SheetClosingContext);
     const [parsed, setParsed] = useState<{ props: Props } | { error: unknown } | null>(null);
     useEffect(() => {
+      if (closing) return;
       let gone = false;
       blob.arrayBuffer().then((buffer) => {
         if (!gone) setParsed({ props: parse(new Uint8Array(buffer), name) });
       }).catch((error: unknown) => { if (!gone) setParsed({ error }); });
       return () => { gone = true; };
-    }, [blob, name]);
+    }, [blob, name, closing]);
     if (!parsed) return <SheetLoading label="Opening…" />;
     if ("error" in parsed) throw parsed.error;
     return <View {...parsed.props} />;
@@ -78,10 +86,13 @@ export function RichFileView({ session, path, name, kind, elsewhere }: {
   /** Download or Share, whichever this device can do. */
   elsewhere?: { label: string; onClick: () => void };
 }) {
+  const closing = useContext(SheetClosingContext);
   const [blob, setBlob] = useState<Blob | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    // Leave a decoded picture on screen but do not finish a late read into it.
+    if (closing) return;
     const stop = new AbortController();
     setBlob(null);
     setError(null);
@@ -90,7 +101,7 @@ export function RichFileView({ session, path, name, kind, elsewhere }: {
       (cause: unknown) => { if (!stop.signal.aborted) setError(cause); },
     );
     return () => stop.abort();
-  }, [session, path, attempt]);
+  }, [session, path, attempt, closing]);
   const unreadable = useCallback((cause: unknown) => {
     const Icon = fileIcon(name);
     return (
