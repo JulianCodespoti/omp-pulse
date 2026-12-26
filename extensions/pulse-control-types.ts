@@ -53,7 +53,7 @@ export interface LinkSocket {
 type QueuedImage = { type?: "image"; data: string; mimeType: string };
 type QueuedMessage = { text: string; images?: QueuedImage[] };
 type OwnerQueue = { steering: QueuedMessage[]; followUp: QueuedMessage[]; imagesDropped?: boolean; truncated?: boolean };
-export type QueueState = { steering: readonly string[]; followUp: readonly string[]; liveSteered?: number; steeringIds?: readonly string[]; followUpIds?: readonly string[] };
+export type QueueState = { steering: readonly string[]; followUp: readonly string[]; liveSteered?: number; steeringIds?: readonly string[]; followUpIds?: readonly string[]; withdrawnCommandIds?: readonly string[] };
 
 type SkillInvocation = { name: string; args: string; prompt: string };
 export type SkillPrompt = { message: string; details: unknown };

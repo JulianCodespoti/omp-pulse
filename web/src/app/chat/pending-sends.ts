@@ -40,8 +40,8 @@ export function usePendingSends({ controller, store, sessionPath, messages, turn
   // Outbox status binds to user rows by command id where the row is our own
   // echo, and pairs newest-first by text (or image count) otherwise.
   const userRowStatus = useMemo(
-    () => bindUserRowStatus(messages, outbox, sessionPath, browserPending),
-    [messages, outbox, sessionPath, browserPending],
+    () => bindUserRowStatus(messages, outbox, sessionPath, browserPending, queuedMessages),
+    [messages, outbox, sessionPath, browserPending, queuedMessages],
   );
   return {
     outbox,

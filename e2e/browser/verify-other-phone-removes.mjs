@@ -52,7 +52,9 @@ async function send(page, text, queue = false) {
 async function withdraw(page, edit = false) {
   const answer = page.waitForResponse(r => new URL(r.url()).pathname === "/api/rpc" && JSON.parse(r.request().postData() ?? "null")?.command === "remove_queued_message");
   await page.$eval(`${chip} button[aria-label="${edit ? "Edit" : "Remove queued message"}"]`, el => el.click());
-  assert.equal((await (await answer).json()).data?.removed, true);
+  const { data } = await (await answer).json();
+  assert.equal(data?.removed, true);
+  return data.commandId;
 }
 async function exercise(owner, sessionPath) {
   finish = Promise.withResolvers();
@@ -87,11 +89,11 @@ async function exercise(owner, sessionPath) {
   await both(p => p.waitForFunction(() => document.querySelector(".chat-scroll")?.textContent.includes("First half.")));
   await send(a, remote, true);
   await held(1);
-  await withdraw(b);
+  const first = await withdraw(b);
   await record("other phone", 0);
   await send(a, own, true);
   await held(1);
-  await withdraw(a);
+  const second = await withdraw(a);
   await record("own phone", 0);
   await send(a, twin, true);
   await held(1);
@@ -99,11 +101,19 @@ async function exercise(owner, sessionPath) {
   await held(2);
   // The sender misses Edit. Its copy is the first, the editor's is still queued.
   await a.close();
-  await withdraw(b, true);
+  const third = await withdraw(b, true);
   await b.waitForFunction((s, text) => document.querySelector(s)?.value === text, {}, input, twin);
   pages[0] = await phone(browsers[0]);
   await record("reopened", 1);
   assert.equal(await pages[0].$eval(input, el => el.value), "");
+  assert.deepEqual([first, second, third], posts.slice(1, 4).map(p => p.commandId));
+  if (owner === "child") {
+    const receipt = async id => (await (await fetch(`${base}/api/receipts/${id}`, { headers: { Authorization: `Bearer ${token}` } })).json()).receipt;
+    for (const id of [first, second, third]) {
+      await until("the removal settled before the other turn ended", async () => (await receipt(id)).code === "queued_message_removed");
+    }
+    assert.equal((await receipt(posts[4].commandId)).state, "received");
+  }
   finish.resolve();
   const rows = () => readFileSync(sessionPath, "utf8").trim().split("\n").map(line => JSON.parse(line)).filter(row => row.type === "message" && ["assistant", "user"].includes(row.message.role));
   await until("the retained twin ran", () => JSON.stringify(rows().at(-1)?.message.content).includes("One answer."));

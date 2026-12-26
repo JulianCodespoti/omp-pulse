@@ -304,13 +304,21 @@ mod tests {
             std::env::temp_dir().join(format!("omp-pulse-proof-unsent-{}", std::process::id()));
         let ledger = CommandLedger::open(&dir).unwrap();
         let file = "copy";
-        for id in ["unsent", "retry"] {
+        for id in ["unsent", "withdrawn", "retry"] {
             ledger
                 .submit(id, file, &CommandLedger::fingerprint(file, "Continue", &[]))
                 .unwrap();
         }
         ledger
             .update("unsent", ReceiptState::Failed, Some("child_unsent"), None)
+            .unwrap();
+        ledger
+            .update(
+                "withdrawn",
+                ReceiptState::Completed,
+                Some(crate::authority::command_ledger::QUEUE_WITHDRAWN),
+                None,
+            )
             .unwrap();
         uncertain(&ledger, "retry");
         let rows = ledger.proof_rows();

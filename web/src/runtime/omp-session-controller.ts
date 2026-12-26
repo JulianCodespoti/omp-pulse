@@ -502,8 +502,12 @@ export class OmpSessionController {
     const sent = sentBehind(queuedMessages, this.store.getState().transcript.waiting, itemId, had);
     const result = (await this.execRpc("remove_queued_message", { itemId, queue })) as JsonObject;
     const data = result.data as JsonObject | undefined;
-    // The chip goes with omp's word of its queue. The bubble of a message sent from here nobody else takes away.
-    if ((data?.removed === true || data?.recoveryPending === true) && sessionPath && this.chat.isCurrent(gen, sessionPath)) apply({ type: "withdrawn", ...(sent ? { id: sent } : { texts: [message] }) });
+    // Another phone may have sent these same words. When the owner knows
+    // the command it took back, no other local bubble is evidence for it.
+    if ((data?.removed === true || data?.recoveryPending === true) && sessionPath && this.chat.isCurrent(gen, sessionPath)) {
+      const id = typeof data.commandId === "string" ? `local:${data.commandId}` : sent;
+      apply({ type: "withdrawn", ...(id ? { id } : { texts: [message] }) });
+    }
     if (data?.recoveryPending === true && sessionPath) {
       if (restore) await this.sends.recoverWithdrawnQueue(sessionPath, namespace);
       else await this.sends.acknowledgeQueueRecovery(sessionPath, typeof data.recoveryId === "string" ? data.recoveryId : undefined, namespace);

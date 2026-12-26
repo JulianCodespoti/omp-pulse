@@ -251,8 +251,13 @@ export class DurableSends {
         try {
           if (!isCurrent()) break;
           const response = await this.getReceipt(entry);
-          if (response) await applyReceipt(entry, response, namespace, isCurrent);
-          else if (entry.state === "uncertain" && isCurrent()) this.store.getState().noteNeverArrived(entry.commandId);
+          if (response) {
+            await applyReceipt(entry, response, namespace, isCurrent);
+            // We may have missed the withdrawal, and the whole agent, while offline.
+            if (response.receipt.code === "queued_message_removed" && this.chat.path === entry.sessionPath && isCurrent()) {
+              this.store.getState().apply({ type: "withdrawn", id: `local:${entry.commandId}` });
+            }
+          } else if (entry.state === "uncertain" && isCurrent()) this.store.getState().noteNeverArrived(entry.commandId);
         } catch {
           // Keep the existing state. An unavailable reconciliation route is not
           // evidence that the command failed or should be replayed.

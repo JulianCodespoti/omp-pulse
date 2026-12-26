@@ -16,6 +16,15 @@ export function needsOwnStatus(entry: QueuedPrompt, neverArrived?: ReadonlySet<s
   return entry.state === "uncertain" && (entry.receiptBinding != null || neverArrived?.has(entry.commandId) === true);
 }
 
+/** A withdrawal may reach us before the receipt, or the receipt after
+ * the owner has gone. Neither another chip leaving nor matching text is
+ * enough. Never hide a local send that has not been acknowledged. */
+export function wasWithdrawn(entry: QueuedPrompt, queued?: QueuedMessages): boolean {
+  if (entry.state === "completed" && (entry.receipt?.code ?? entry.error) === "queued_message_removed") return true;
+  return (entry.state === "received" || entry.state === "forwarded" || entry.state === "running" || entry.state === "completed")
+    && queued?.withdrawnCommandIds?.includes(entry.commandId) === true;
+}
+
 const isEcho = (message: UiMessage) => message.role === "user" && !message.sourceEntryId && message.id.startsWith("local:");
 
 function rowKey(text: string, images: number): string {
@@ -228,7 +237,7 @@ export function projectPendingIntents(
   { queued, queueHeardAt = Infinity, clockShift = 0, writtenAt = -Infinity, isStale = false, waiting = NONE, left = NONE, busy = false, isIdle = false, hasEarlier = true, hasLater = false, neverArrived = NO_SENDS, movedOn = false }: ChatView = {},
 ): { messages: UiMessage[]; pending: QueuedPrompt[]; localEntries: Map<UiMessage, QueuedPrompt> } {
   const localEntries = new Map<UiMessage, QueuedPrompt>();
-  const scoped = scope && sessionPath ? entries.filter(entry => entry.sessionPath === sessionPath) : [];
+  const scoped = scope && sessionPath ? entries.filter(entry => entry.sessionPath === sessionPath && !wasWithdrawn(entry, queued)) : [];
   if (scoped.length === 0 && waiting.length === 0) return { messages, pending: [], localEntries };
   const sent = new Map(scoped.map(entry => [entry.commandId, entry]));
   const notTaken = new Set(waiting.map(message => message.id));

@@ -628,8 +628,11 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
     };
     const active = () => generation === lifecycle;
     unsubscribeQueue?.();
+    queueAccess.forgetWithdrawals();
     unsubscribeQueue = queueAccess.observeDeliveries(session, publishQueue, active) ?? session.subscribe?.(event => {
-      if (event.type === "queue_update" && active()) publishQueue();
+      if (event.type === "queue_update") queueAccess.afterMutation(() => {
+        if (active()) publishQueue();
+      });
     });
     publishQueue();
   };
@@ -1514,8 +1517,9 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
       if ((args.queue !== "steering" && args.queue !== "followUp") || typeof args.itemId !== "string" || !args.itemId) {
         throw new PhoneError("Choose the queued message again.");
       }
-      const restored = queueAccess.take(liveSession(ctx), args.queue, args.itemId);
-      return restored ? { removed: true, text: restored.text, ...(restored.images ? { images: restored.images } : {}) } : { removed: false };
+      const commandId = typeof args.commandId === "string" ? args.commandId : undefined;
+      const restored = queueAccess.take(liveSession(ctx), args.queue, args.itemId, commandId);
+      return restored ? { removed: true, ...restored } : { removed: false };
     },
     "pulse-queue-promote": async (args, ctx) => {
       if (typeof args.itemId !== "string" || !args.itemId) throw new PhoneError("Choose the queued message again.");

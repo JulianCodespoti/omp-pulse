@@ -463,8 +463,11 @@ function subscribeOwner(state: BridgeState, session: OwnerSession, binding: stri
     switch (event.type) {
       case "queue_update": {
         if (queueEvents) break;
-        const queue = state.queueAccess.snapshot(session);
-        broadcastEvent(state, queue ? { ...event, ...queue } : event);
+        state.queueAccess.afterMutation(() => {
+          if (!isCurrent() || state.linkedAt === undefined) return;
+          const queue = state.queueAccess.snapshot(session);
+          broadcastEvent(state, queue ? { ...event, ...queue } : event);
+        });
         break;
       }
       case "tool_execution_end":
@@ -653,6 +656,7 @@ export default function ompPulseControl(
       state.boundSessionPath = binding;
       const session = linkedOwnerSession(state);
       if (switched) {
+        state.queueAccess.forgetWithdrawals();
         await state.btwController?.controller.close().catch(() => undefined);
         state.btwController = undefined;
         state.goalController = undefined;

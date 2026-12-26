@@ -524,7 +524,8 @@ pub(super) fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Chi
             {
                 child.tells_queue.store(true, Ordering::SeqCst);
                 snapshot.insert("type".to_string(), json!("queue_update"));
-                let _gate = lock_poisoned(&child.gate);
+                let mut gate = lock_poisoned(&child.gate);
+                gate.see_queue(&snapshot, child.binding_epoch.load(Ordering::SeqCst));
                 let (session, source) = child_bound_stamp(child);
                 let _ = tx.send(ChildEvent::Event {
                     session,
@@ -1007,6 +1008,9 @@ fn handle_response(child: &Arc<Child>, v: &Value) {
                 gate.lose_binding(Lost::Unexplained);
                 child.gate_changed();
             }
+        }
+        if result.is_ok() {
+            gate.confirm_queued(id, child.binding_epoch.load(Ordering::SeqCst));
         }
         let pending = gate.complete_rpc(id);
         // Making the worktree for a `/wt` can outlast everyone who waited for

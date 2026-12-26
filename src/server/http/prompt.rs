@@ -400,6 +400,7 @@ async fn send_to_desktop(
         .iter()
         .any(|o| o.pid == pid && o.has("interrupt_prompt"));
     let params = json!({
+        "commandId": command_id,
         "text": sending.text,
         "images": sending.images,
         "deliverAs": sending.delivery.bridge_deliver_as_for(supports_interrupt),

@@ -83,7 +83,7 @@ async function retainWithdrawal(
   const withId = jsonResponse({ ok: true, data: { ...data, recoveryId: id } });
   return Buffer.byteLength(withId.json, "utf8") <= MAX_QUEUE_RESPONSE_BYTES
     ? withId
-    : jsonResponse({ ok: true, data: { recoveryId: id, recoveryPending: true } });
+    : jsonResponse({ ok: true, data: { recoveryId: id, recoveryPending: true, commandId: data.commandId } });
 }
 
 export async function abortAndDeliverQueue(state: BridgeState): Promise<ControlReply> {
@@ -133,7 +133,7 @@ export function removeQueuedMessage(state: BridgeState, request: ControlRequest)
   const taken = state.queueAccess.take(session, queue, itemId);
   return taken
     ? retainWithdrawal(state, request.sessionPath, "message", {
-      removed: true, text: taken.text, ...(taken.images?.length ? { images: taken.images } : {}),
+      removed: true, text: taken.text, ...(taken.commandId ? { commandId: taken.commandId } : {}), ...(taken.images?.length ? { images: taken.images } : {}),
     }, itemId)
     : jsonResponse({ ok: true, data: { removed: false } });
 }
