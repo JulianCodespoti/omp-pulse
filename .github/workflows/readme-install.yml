@@ -1,4 +1,4 @@
-name: Public downloads and merged README, proposed model link on Intel Mac
+name: Public downloads with the merged README, plus two proposed shell blocks
 on:
   push:
     branches: [test/readme-first-reply]
@@ -7,12 +7,12 @@ permissions:
   contents: read
 jobs:
   public:
-    name: Public / ${{ matrix.os }} / ${{ matrix.method }} / local
+    name: ${{ matrix.guide || 'Public' }} / ${{ matrix.os }} / ${{ matrix.method }} / local
     runs-on: ${{ matrix.os }}
     timeout-minutes: 42
     env:
       INSTALL_METHOD: ${{ matrix.method }}
-      GUIDE: 6d82fa67b2f2a4b6960cfa2e12aea95be6ddec3a
+      GUIDE: 53be2266beb6112273026d1db052f7b8a52e8366
       MODEL: local
     strategy:
       fail-fast: false
@@ -26,6 +26,8 @@ jobs:
           - { os: windows-latest, method: pwsh }
           - { os: macos-15, method: brew }
           - { os: ubuntu-24.04, method: brew }
+          - { os: ubuntu-24.04, method: sh, guide: Proposed }
+          - { os: macos-15, method: sh, guide: Proposed }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -33,12 +35,18 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      - name: Proposed shell commands, leave all URLs unchanged
+        if: matrix.guide == 'Proposed'
+        shell: bash
+        run: |
+          node -e "if (require('node:crypto').createHash('sha256').update(require('node:fs').readFileSync('README.md')).digest('hex') !== 'edfb3434c5e104af6a27851fae66aae09eb2203396225e9268f632e59a25875b') process.exit(1)"
       - name: Get the merged README, leave its URLs unchanged
+        if: matrix.guide != 'Proposed'
         shell: bash
         run: |
           set -euo pipefail
           curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GUIDE/README.md" -o README.md
-          echo '16b3d5270cb0021dcb0e2fb705da4ed4aa0925c183d67b9c468807e1153ff1fc  README.md' > "$RUNNER_TEMP/guide.sum"
+          echo 'e14e42b7471f1eb0b9bd0b83b3afb5118dcbd6feac794ec9972ebd00c9e91d45  README.md' > "$RUNNER_TEMP/guide.sum"
           if command -v sha256sum >/dev/null; then sha256sum -c "$RUNNER_TEMP/guide.sum"; else shasum -a 256 -c "$RUNNER_TEMP/guide.sum"; fi
           if [[ $RUNNER_OS == Linux && $INSTALL_METHOD == brew ]]; then
             if [[ ! -x /home/linuxbrew/.linuxbrew/bin/brew ]]; then
@@ -61,13 +69,7 @@ jobs:
         shell: bash
         run: |
           npm ci --ignore-scripts --no-audit --no-fund --prefix web
-          if [[ $RUNNER_OS == macOS && $RUNNER_ARCH == X64 ]]; then
-            echo 'Intel Mac only: use the CPU model link from the proposed README fix'
-            git show HEAD:README.md > proposed.md
-            GUIDE_FOR_DOWNLOAD=proposed.md bash web/model-download.sh
-          else
-            bash web/model-download.sh
-          fi
+          bash web/model-download.sh
       - name: Get ready, install Pulse, pair and ask for pineapple
         env:
           VM_KIND: ${{ runner.environment }}

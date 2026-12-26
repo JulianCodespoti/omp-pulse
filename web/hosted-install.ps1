@@ -7,6 +7,7 @@ trap {
   $code = ($_.FullyQualifiedErrorId -split ',')[0]
   if ($code -notmatch '^[.a-zA-Z0-9_-]+$') { $code = 'other' }
   Write-Output "FAIL PS $code $($_.Exception.GetType().Name) line $($_.InvocationInfo.ScriptLineNumber)"
+  if ($_.Exception.Response.StatusCode) { Write-Output "Download HTTP $([int]$_.Exception.Response.StatusCode)" }
   $which = 'other'
   foreach ($name in @('irm','iex','Invoke-RestMethod','Invoke-Expression','New-Item','Join-Path','Invoke-WebRequest','Get-FileHash','Copy-Item','Remove-Item','Get-Content','Write-Host','Expand-Archive','Get-Command','omp','omp-pulse')) {
     if ($_.Exception.CommandName -eq $name -or $_.TargetObject -eq $name -or $_.InvocationInfo.MyCommand.Name -eq $name) { $which = $name; break }

@@ -5,7 +5,7 @@ set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${VM_KIND:-} == github-hosted ]]
 if command -v omp || command -v omp-pulse; then exit 1; fi
 test ! -e "$HOME/.omp"
-sed -n '/^curl .*omp.sh\/install | sh$/{p;n;p;}' README.md > "$RUNNER_TEMP/install-omp.sh"
+sed -n '/curl .*https:\/\/omp\.sh\/install[ )]/{p;n;p;}' README.md > "$RUNNER_TEMP/install-omp.sh"
 # shellcheck source=/dev/null
 source "$RUNNER_TEMP/install-omp.sh"
 omp --version

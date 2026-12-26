@@ -77,7 +77,7 @@ function installPulse(updating=false) {
   } else {
     const lines = readme.split('\n');
     const brew = method === 'brew';
-    const start = lines.findIndex(l => brew ? /^ +brew install .*\/tap\/omp-pulse$/.test(l) : /^ +curl .*\/main\/install.sh \| sh$/.test(l));
+    const start = lines.findIndex(l => brew ? /^ +brew install .*\/tap\/omp-pulse$/.test(l) : /curl .*\/main\/install\.sh[ )]/.test(l));
     if (start < 0) throw new Error('missing install command');
     const commands = lines.slice(start,start+(brew?1:2)).join('\n');
     const script = commands+'\nomp-pulse --version\necho "INSTALLED_DIR:$(dirname "$(command -v omp-pulse)")"';
@@ -89,6 +89,8 @@ function installPulse(updating=false) {
   if (result.status!==0 || !dir) {
     const code = result.stdout?.match(/^FAIL PS [.A-Za-z0-9_-]+ [A-Za-z0-9_]+ line [0-9]+/m);
     if (code) console.error(code[0]);
+    const httpStatus = result.stdout?.match(/^Download HTTP [0-9]{3}$/m);
+    if (httpStatus) console.error(httpStatus[0]);
     const which = result.stdout?.match(/^AT PS [a-z]+ [a-zA-Z-]+/m);
     if (which) console.error(which[0]);
     const reason = ['403','404','429','timeout','checksum','not found','refused','permission','policy','blocked','cannot be loaded','SSL','running scripts','not recognized','download','console','not valid','Get-Command','Unable to connect','already installed'].filter(hint=>result.stderr?.includes(hint));
