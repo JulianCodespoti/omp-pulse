@@ -183,6 +183,15 @@ export function useComputerNames(elsewhere: ReadonlyMap<OmpSessionSummary, Other
 export const chatKey = (session: OmpSessionSummary, computer: OtherComputer | undefined): string =>
   computer ? `${computer.url} ${session.path}` : session.path;
 
+// A tool result advances activeTime. Two busy chats swapped places with
+// each step, right under a thumb choosing one. Rank Working by the start
+// of the turn (the clock on the row), not by who last wrote a line.
+export function compareWorking(a: OmpSessionSummary, b: OmpSessionSummary, elsewhere: ReadonlyMap<OmpSessionSummary, OtherComputer>): number {
+  const startA = a.now?.turnStartedAt ?? activeTime(a);
+  const startB = b.now?.turnStartedAt ?? activeTime(b);
+  return startB - startA || chatKey(a, elsewhere.get(a)).localeCompare(chatKey(b, elsewhere.get(b)));
+}
+
 /** The chats of the computers that answer, each with the computer it is on. */
 export function useOtherChats(others: readonly OtherComputer[]): ReadonlyMap<OmpSessionSummary, OtherComputer> {
   return useMemo(() => new Map(others.flatMap((computer) =>
