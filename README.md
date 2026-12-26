@@ -138,7 +138,12 @@ Back in the first terminal, check you can get an answer before installing Pulse:
 omp --no-session -p "Reply with exactly: ready"
 ```
 
-If you don't get `ready`, run `omp` and use `/login` or `/model` to check your sign-in and model. Exit omp and repeat the check. Never paste a key into a chat.
+Look for `ready`. If the model answers in its own words, you can continue. If there's an error or no answer, fix that before installing Pulse:
+
+- **Local model:** leave `llama-server` running. Open `http://127.0.0.1:8099/health` on this computer and wait for `ok`. Check that `models.yml` and `config.yml` are in `.omp/agent` under your home folder, without a `.txt` extension. You don't need to sign in.
+- **Provider account:** run `omp` and use `/login` or `/model` to check your sign-in and model. Never paste a key into a chat. Type `/exit` to return to the terminal.
+
+Repeat the check after making changes.
 
 1. **Install Pulse.** Linux or Mac:
 
@@ -178,7 +183,7 @@ If you don't get `ready`, run `omp` and use `/login` or `/model` to check your s
 
 3. **Get your first reply.** If asked about notifications, choose **Not now**. On the new chat screen, tap the folder near the message box. If you see recent projects, tap **Other folder**. Choose an empty folder under your home directory (create one on the computer first), then tap **Use this folder**.
 
-   In **Describe a task**, type `Reply with exactly: pineapple` and tap the up arrow beside it. Look for `pineapple` in the reply below your message. A local model on a CPU can take a few minutes.
+   In **Describe a task**, type `Reply with exactly: pineapple` and tap the up arrow beside it. A local model on a CPU can take a few minutes. Look for `pineapple` **below** your message. A different answer from the model also means Pulse is working. Your own message or an error doesn't count.
 
    If nothing comes back, run `omp-pulse doctor` in another terminal. Check that it found omp and repeat the `ready` test there. Keep the computer awake and Pulse running while you use it.
 
