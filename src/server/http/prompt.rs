@@ -258,7 +258,7 @@ pub(super) async fn prompt(
     // picks it up. A fast child still answers inline with the final receipt.
     let route = crate::task::spawn({
         let state = Arc::clone(&state);
-        async move { prompt_route(&state, &sending).await }
+        async move { prompt_route(&state, &sending, false).await }
     });
     match tokio::time::timeout(PROMPT_ACK_WAIT, route).await {
         Ok(Ok(Ok(receipt))) => bound_receipt_response(raw, &session, receipt, None),
@@ -275,13 +275,22 @@ pub(super) async fn prompt(
 
 /// Route and dispatch an admitted prompt. The HTTP deadline limits only the
 /// caller's wait, never the lifetime of this send or its place in the queue.
-async fn prompt_route(state: &Arc<AppState>, sending: &Sending) -> Result<CommandReceipt, String> {
-    sending.wait_for_turn().await;
-    let session = sending.session.as_str();
-    let command_id = sending.command_id.as_str();
+async fn prompt_route(
+    state: &Arc<AppState>,
+    sending: &Sending,
+    resuming: bool,
+) -> Result<CommandReceipt, String> {
     // The receipt stays bound to the chat the phone sent it for. Everything else
     // is about the file its conversation goes on in, whoever has that one.
-    let chat = Chat::act(&state.children, session).await;
+    let chat = sending
+        .wait_for_turn(|| Chat::act(&state.children, &sending.session))
+        .await;
+    let command_id = sending.command_id.as_str();
+    if resuming {
+        state
+            .commands
+            .update(command_id, ReceiptState::Dispatching, None, None)?;
+    }
     match write_path(state, chat.file()).await {
         WritePath::Refused(reason) => {
             return state.commands.update(

@@ -46,8 +46,9 @@ are only added, and each has a default. A test in
 Receipts stay where they are, on disk. Those of an agent that came along are not
 marked as cut off, and are watched again (`Unfinished` in
 `src/server/http/prompt/sending.rs`). Messages still waiting for an agent take
-back their places in their chat before the daemon accepts a new request. Otherwise
-the first message sent after an update can arrive ahead of all of them.
+back their places before the daemon accepts a new request. A new send waits to
+find out which file each older one belongs to. This keeps them in order even
+when one phone still has the original chat open and another sends to the copy.
 
 A chat in a terminal is linked over a socket to its own omp, which dials the new
 daemon by itself. The new daemon takes it for a link that has just dropped

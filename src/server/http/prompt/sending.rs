@@ -24,11 +24,18 @@ pub(in crate::server::http) struct Sending {
     #[serde(skip)]
     held: AtomicBool,
     #[serde(skip)]
-    done: Arc<Notify>,
+    changed: Arc<Notify>,
+}
+
+struct Place {
+    send: Weak<Sending>,
+    /// None until we know which file this send is heading for. The other
+    /// phone may already show the copy while this one names the original.
+    file: Option<String>,
 }
 
 /// In the order they came. Each lasts for as long as somebody is sending it.
-static SENDS: Mutex<Vec<Weak<Sending>>> = Mutex::new(Vec::new());
+static SENDS: Mutex<Vec<Place>> = Mutex::new(Vec::new());
 
 impl Sending {
     pub fn new(
@@ -44,39 +51,56 @@ impl Sending {
             images,
             delivery,
             held: AtomicBool::new(false),
-            done: Arc::default(),
+            changed: Arc::default(),
         }
     }
 
     pub fn begin(self) -> Arc<Self> {
         let sending = Arc::new(self);
         let mut sends = SENDS.lock().unwrap_or_else(|p| p.into_inner());
-        sends.retain(|send| send.strong_count() > 0);
-        sends.push(Arc::downgrade(&sending));
+        sends.retain(|place| place.send.strong_count() > 0);
+        sends.push(Place {
+            send: Arc::downgrade(&sending),
+            file: None,
+        });
         sending
     }
 
     // Registering a send, not reaching the writer, gives it its place.
-    // Otherwise a phone can beat the task that resumes a whole chat's
-    // waiting sends after an update. A replay can leave the line early, so
-    // check again after each wake. Never keep the earlier send alive here.
-    fn previous(&self) -> Option<tokio::sync::futures::OwnedNotified> {
-        let sends = SENDS.lock().unwrap_or_else(|p| p.into_inner());
-        let here = sends.iter().position(|s| std::ptr::eq(s.as_ptr(), self))?;
-        sends[..here]
+    // Wait for the earlier sends to name their files, but only those to
+    // this chat to finish. Subscribe while holding both the lock and the
+    // earlier send, then release both before waiting for it to go away.
+    fn previous(&self, file: &str) -> Option<tokio::sync::futures::OwnedNotified> {
+        let mut sends = SENDS.lock().unwrap_or_else(|p| p.into_inner());
+        let here = sends
             .iter()
-            .rev()
-            .filter_map(Weak::upgrade)
-            .find(|other| other.session == self.session)
-            .map(|other| Arc::clone(&other.done).notified_owned())
+            .position(|p| std::ptr::eq(p.send.as_ptr(), self))?;
+        if sends[here].file.as_deref() != Some(file) {
+            sends[here].file = Some(file.to_owned());
+            self.changed.notify_waiters();
+        }
+        sends[..here].iter().rev().find_map(|place| {
+            let other = place.send.upgrade()?;
+            (other.session == self.session || place.file.as_deref().is_none_or(|f| f == file))
+                .then(|| Arc::clone(&other.changed).notified_owned())
+        })
     }
 
-    pub(super) async fn wait_for_turn(&self) {
-        while let Some(done) = self.previous() {
+    pub(super) async fn wait_for_turn<F: Future<Output = Chat>>(
+        &self,
+        locate: impl Fn() -> F,
+    ) -> Chat {
+        // A replay may have left the line early. And a prompt given to
+        // omp while we waited can itself have started a new copy.
+        loop {
+            let chat = locate().await;
+            let Some(changed) = self.previous(chat.file()) else {
+                self.is_held(false);
+                return chat;
+            };
             self.is_held(true);
-            done.await;
+            changed.await;
         }
-        self.is_held(false);
     }
 
     /// To be said once its receipt says so, and taken back before that changes.
@@ -87,14 +111,17 @@ impl Sending {
 
 impl Drop for Sending {
     fn drop(&mut self) {
-        self.done.notify_waiters();
+        self.changed.notify_waiters();
     }
 }
 
 #[cfg(unix)]
 fn sends() -> Vec<Arc<Sending>> {
     let sends = SENDS.lock().unwrap_or_else(|p| p.into_inner());
-    sends.iter().filter_map(Weak::upgrade).collect()
+    sends
+        .iter()
+        .filter_map(|place| place.send.upgrade())
+        .collect()
 }
 
 /// Whether a message is being handed over.
@@ -178,30 +205,16 @@ impl Unfinished {
                 }
             }
         }
-        // Reserve all their places before accepting requests. A second
-        // update can take even the ones this task hasn't reached yet.
-        let mut chats: HashMap<String, Vec<Arc<Sending>>> = HashMap::new();
+        // Reserve each place before accepting requests. Every send must
+        // be able to name its file without waiting for an earlier agent:
+        // otherwise even unrelated chats could wait behind a full pool.
         for sending in self.held {
-            let chat = chats.entry(sending.session.clone()).or_default();
             sending.is_held(true);
-            chat.push(sending.begin());
-        }
-        for sends in chats.into_values() {
+            let sending = sending.begin();
             let state = Arc::clone(state);
             crate::task::spawn(async move {
-                for sending in sends {
-                    sending.is_held(false);
-                    let id = &sending.command_id;
-                    let begun = state
-                        .commands
-                        .update(id, ReceiptState::Dispatching, None, None);
-                    if let Err(error) = begun {
-                        tracing::warn!(%error, "a message that waited for an agent is not sent");
-                        continue;
-                    }
-                    if let Err(error) = prompt_route(&state, &sending).await {
-                        tracing::warn!(%error, "could not record the outcome of a waiting message");
-                    }
+                if let Err(error) = prompt_route(&state, &sending, true).await {
+                    tracing::warn!(%error, "could not record the outcome of a waiting message");
                 }
             });
         }
@@ -211,6 +224,7 @@ impl Unfinished {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::ready;
 
     #[tokio::test]
     async fn a_later_send_waits_even_if_a_replay_between_them_returns_early() {
@@ -224,19 +238,27 @@ mod tests {
         };
         let first = begin("reserved", "1");
         let replay = begin("reserved", "1");
-        let last = begin("reserved", "2");
+        let last = begin("copy", "2");
         let other = begin("unrelated", "3");
-        let wait = last.wait_for_turn();
+        let file = std::cell::Cell::new("copy");
+        let wait = last.wait_for_turn(|| ready(Chat::row(file.get())));
         tokio::pin!(wait);
         assert!(futures_util::poll!(&mut wait).is_pending());
         assert!(last.held.load(Ordering::SeqCst));
-        let other_wait = other.wait_for_turn();
+        // The second phone resolves first. Then we learn which two
+        // sends were for the same file, which one can go straight away.
+        let other_wait = other.wait_for_turn(|| ready(Chat::row("unrelated")));
         tokio::pin!(other_wait);
+        assert!(futures_util::poll!(&mut other_wait).is_pending());
+        assert!(replay.previous("copy").is_some());
+        first.wait_for_turn(|| ready(Chat::row("copy"))).await;
         assert!(futures_util::poll!(&mut other_wait).is_ready());
+        assert!(futures_util::poll!(&mut wait).is_pending());
         drop(replay);
         assert!(futures_util::poll!(&mut wait).is_pending());
+        file.set("another copy");
         drop(first);
-        assert!(futures_util::poll!(&mut wait).is_ready());
+        assert_eq!(wait.await.file(), "another copy");
         assert!(!last.held.load(Ordering::SeqCst));
     }
 }
