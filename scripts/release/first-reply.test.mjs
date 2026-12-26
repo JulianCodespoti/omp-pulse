@@ -77,3 +77,24 @@ test("the no-account route links a CPU server for each desktop architecture", ()
     if (asset === "macos-x64.tar.gz") assert.notEqual(match[1], "b13718", "no Intel Mac build in b13718");
   }
 });
+
+// On both Macs the shell install ran, but spctl rejected the same file.
+// A matching SHA256SUMS isn't a publisher signature on either platform.
+test("the desktop quick start offers script review before execution", () => {
+  const before = desktop.split("**Install Pulse.**")[1].split("```")[0];
+  for (const script of ["install.sh", "install.ps1"]) {
+    assert.ok(before.includes(`](${script})`), `no link to inspect ${script} before running it`);
+    readFileSync(new URL(`../../${script}`, import.meta.url));
+  }
+  assert.match(before, /#desktop-security-warnings/);
+  const start = readFileSync(new URL("../../docs/user/getting-started.md", import.meta.url), "utf8");
+  assert.match(start.split("## 2. Install Pulse")[1].split("```")[0], /README\.md#desktop-security-warnings/);
+});
+
+test("desktop security warnings distinguish download integrity from publisher identity", () => {
+  const help = readme.split("### Desktop security warnings")[1]?.split("\n##")[0] ?? "";
+  for (const term of ["SHA256SUMS", "Developer ID", "Authenticode", "Gatekeeper", "SmartScreen"]) {
+    assert.ok(help.includes(term), `no explanation of ${term}`);
+  }
+  assert.match(help, /\bstop\b/i);
+});
