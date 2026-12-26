@@ -257,6 +257,39 @@ test("a page that starts where the chat ends, but shares no line with it, is not
   assert.deepEqual(ids(f.store), rows(8, 9));
 });
 
+test("a live frame after pruning can start on the right byte with the wrong parent", async (t) => {
+  globalThis.document = { visibilityState: "visible" };
+  t.after(() => { delete globalThis.document; });
+  const f = fixture({ cap: 20 });
+  // An id-less title at the join says nothing about where u12 belongs.
+  const joined = f.controller.pages.takePage([{ type: "title" }, entry(12), entry(13)], { from: 100, to: 130, isNews: true });
+  assert.deepEqual(ids(f.store), ["u8", "u9"]);
+  assert.equal(joined, false);
+  assert.equal(f.store.getState().transcript.heard, 130);
+  f.answer = ({ after, id }) => {
+    assert.deepEqual([after, id], [100, "u9"]);
+    return { ...f.span(10, 13), from: 90, endOffset: 130 };
+  };
+  await f.controller.recovery.catchUp("gap");
+  assert.deepEqual(ids(f.store), rows(8, 13));
+  assert.equal(f.controller.pages.takePage([entry(14)], { from: 130, to: 140, isNews: true }), true);
+  assert.deepEqual(ids(f.store), rows(8, 14));
+});
+
+test("a real move to a parent outside the held rows still takes effect after the read by id", async (t) => {
+  globalThis.document = { visibilityState: "visible" };
+  t.after(() => { delete globalThis.document; });
+  const f = fixture();
+  const moved = { ...entry(10), parentId: "u1" };
+  const reload = deferred();
+  f.controller.pages.onBranchLeft = reload.resolve;
+  f.answer = () => ({ entries: [moved], from: 100, endOffset: 110 });
+  assert.equal(f.controller.pages.takePage([moved], { from: 100, to: 110, isNews: true }), false);
+  await f.controller.recovery.catchUp("gap");
+  assert.deepEqual(ids(f.store), ["u10"]);
+  await reload.promise;
+});
+
 test("a reader further up keeps his rows when the conversation goes on far from an earlier turn", async (t) => {
   globalThis.document = { visibilityState: "visible" };
   t.after(() => { delete globalThis.document; });

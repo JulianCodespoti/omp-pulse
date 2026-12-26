@@ -289,6 +289,7 @@ failures.
 | `verify-send.mjs` | browser | the primary journey: create a session, send, get a reply | scripted |
 | `verify-session-actions.mjs` | browser | every session-sheet action does its job | no |
 | `verify-shared-drafts.mjs` | browser | two views of one conversation do not overwrite a saved draft | no |
+| `verify-prune-live-hole.mjs` | browser | two replies end alike at the same byte after pruning: keep the old messages until the missing ones arrive | no |
 | `verify-shorter-gap.mjs` | browser | two phones agree after one misses 220 messages and pruning makes the file shorter | no |
 | `verify-small-parity.mjs` | browser | `/context`, `/todo`, slow mode and other small parity surfaces | scripted |
 | `verify-sockets.mjs` | browser | both live sockets, `/ws` and `/ws/sessions`, connect and speak | no |
