@@ -49,6 +49,39 @@ for(const indexedDB of [false,true])test('young hydrated claim expires on existi
  assert.equal(f.snapshot()[0].state,'uncertain');assert.equal(f.calls.length,0);
 });
 
+for (const indexedDB of [false, true]) for (const correction of [0, -5000])
+  test(`send order survives a ${correction} ms clock step and reload (${indexedDB ? 'IDB' : 'fallback'})`, async t => {
+    const { w, f } = await fixture(t, { indexedDB });
+    const { namespace, queue, controller } = f, path = '/synthetic/a';
+    // Reverse key order on purpose. The third tap was in another chat.
+    const ids = ['z', 'm', 'a'];
+    const save = (commandId, sessionPath = path) => queue.enqueue({ commandId, sessionPath, namespace, text: commandId });
+    const start = w.now;
+    await save('z');
+    w.now += correction;
+    await save('m');
+    await save('a', '/synthetic/b');
+    if (indexedDB) {
+      // Real getAll reads by primary key. The memory stub uses insertion order.
+      const byKey = f.raw().sort((a, b) => a.storageKey.localeCompare(b.storageKey));
+      w.idb.clear();
+      for (const entry of byKey) w.idb.inject(entry);
+    }
+    await f.rehydrate();
+    const stored = Array.from(f.snapshot(), entry => [entry.commandId, entry.createdAt]);
+    const bar = Array.from(f.projectPendingIntents([], f.snapshot(), path, controller.getReceiptScope(), controller).pending, entry => entry.commandId);
+    const posted = [];
+    await queue.flush(async ({ commandId, sessionPath }) => {
+      posted.push(commandId);
+      return { ok: true, receipt: { commandId, sessionPath, state: 'completed', createdAt: start, updatedAt: start },
+        receiptBinding: { version: 1, requestedSessionPath: sessionPath, canonicalSessionPath: sessionPath } };
+    }, { namespace, isTransient: () => false });
+    assert.deepEqual({ posted, bar, stored }, {
+      posted: ids, bar: ids.slice(0, 2), stored: [['z', start], ['m', start + correction], ['a', start + correction]],
+    });
+    assert.deepEqual(Array.from(f.snapshot(), entry => entry.state), ['completed', 'completed', 'completed']);
+  });
+
 test('already expired hydration retains absence of receipt and updates only local state and timestamp',async t=>{
  const {w,f}=await fixture(t,{indexedDB:true});await f.seed();await f.dispatch();const before=plain(f.raw()[0]);
  w.now=deadline(before)+1;await f.rehydrate();const after=plain(f.raw()[0]);
