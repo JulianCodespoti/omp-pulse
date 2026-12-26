@@ -173,6 +173,34 @@ for (const starts of [false, true])
     assert.equal(f.reads.length, 6, "and none of them twice");
   });
 
+for (const oldEnd of [100, 2300, 10_000]) {
+  test(`reopening past a gap after a rewrite: a phone at byte ${oldEnd} sees the same latest turns as a cold one`, async (t) => {
+    globalThis.document = { visibilityState: "visible" };
+    t.after(() => { delete globalThis.document; });
+    const f = fixture({ cap: 400 });
+    // The warm copy ends at u9. While away, omp prunes old output and writes 220 entries.
+    f.controller.pages.takeTail({ ...f.span(8, 9), endOffset: oldEnd }, true);
+    f.last = 229;
+    const newest = f.span(210, 229);
+    assert.equal(f.controller.pages.takeTail(newest), false, "the opening page and the cached rows have no common id");
+    f.answer = ({ after, id }, page) => {
+      // The daemon locates u9 by id in the rewritten file, then fills one forward page.
+      if (after === oldEnd && id === "u9") return { ...f.span(10, 209), from: 100, more: true };
+      return page;
+    };
+    await f.controller.recovery.closeGap(newest);
+    assert.equal(f.reads[0].id, "u9");
+    assert.equal(ids(f.store).at(-1), "u229", "the file got shorter, not older");
+    assert.deepEqual(ids(f.store), rows(210, 229));
+    assert.equal(f.store.getState().endOffset, 2300);
+    f.grow(1);
+    f.perPage = 200;
+    await f.controller.loadEarlier();
+    await f.controller.loadEarlier();
+    assert.deepEqual(ids(f.store), rows(0, 230), "read back across the gap and keep the next live row once");
+  });
+}
+
 test("a page that starts where the chat ends, but shares no line with it, is not what follows", () => {
   const f = fixture();
   assert.equal(f.controller.pages.takeTail({ entries: [entry(20), entry(21)], nextBefore: 100, endOffset: 120 }), false);
