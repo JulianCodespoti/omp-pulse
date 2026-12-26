@@ -130,6 +130,21 @@ for (const end of ["crash", "restart"]) for (const cold of [false, true])
     }
   });
 
+test("the replay keeps the timestamp of a forwarded receipt across a second restart", async () => {
+  const receipts = [];
+  const broken = await run({
+    profile: { provider: 1, owner: "child", window: 100, queue: 6, steady: true },
+    ops: [["open"], ["flow"], ["send", 0.5, 0.4], ["flow"], ["flow"], ["restart"], ["flow"], ["restart"]],
+  }, {
+    trace: ([kind], { omp, phone }) => {
+      if (kind === "restart") receipts.push(omp.progress(phone.shown().outbox[0].commandId));
+    },
+  });
+  assert.equal(broken, null, broken?.message);
+  assert.equal(receipts[0].code, "agent_accepted_outcome_untracked");
+  assert.deepEqual(receipts[1], receipts[0], "CommandLedger::open_after skips terminal receipts");
+});
+
 test("the replay catches a missing first prompt when there is no earlier page", async () => {
   const broken = await run({
     profile: { provider: 2, owner: "bridge", window: 200, queue: 16, steady: false },
