@@ -64,12 +64,6 @@ works only on this computer. Keep it private. Use a fresh code for your phone.
 On Linux, a background service can stop when you log out. If yours will, setup
 says so and gives the command that keeps Pulse running.
 
-To update on Windows, [stop Pulse first](windows.md#updating). On Mac and
-Linux, wait until no agent is working. If you started `omp-pulse serve`, press
-**Ctrl+C**, run the installer again and restart `omp-pulse serve`. For a
-background service, run the installer again, then `omp-pulse service install`
-and `omp-pulse service restart`. Your phones stay paired.
-
 Reopen any omp sessions that were already open, so they load the Pulse
 extension.
 
@@ -80,6 +74,21 @@ home Wi-Fi, but you lose both. See
 
 Prefer not to use Tailscale? [Networking](networking.md) covers Cloudflare
 Tunnel and plain home Wi-Fi.
+
+### Updating Pulse
+
+To update on Windows, [stop Pulse first](windows.md#updating). On Mac and
+Linux, wait until no agent is working. If you started `omp-pulse serve`, press
+**Ctrl+C**, run the installer again and restart `omp-pulse serve`. For a
+background service, run the installer again, then `omp-pulse service install`
+and `omp-pulse service restart`. Your phones stay paired.
+
+A paired browser can keep the old app even after you reload the page.
+Open Pulse at the same address. From a new chat, open the top left menu,
+choose **Settings** and find **Version** under **About**. If it says
+**Update available**, open that row and tap **Update**. After the page
+reloads, check that **Version** says **Up to date**. Keep your browser data
+so you stay paired.
 
 ## 4. Pair your phone
 
