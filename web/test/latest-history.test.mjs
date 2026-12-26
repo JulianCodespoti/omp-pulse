@@ -246,30 +246,39 @@ test("a failed latest read cannot put a partial page in place of the reply on sc
   assert.deepEqual(f.store.getState().transcript.saved.map(row => row.sourceEntryId), rows(48, 49));
 });
 
-test("a reply being read has a place even when its saved line is above the newest page", async t => {
-  globalThis.document = { visibilityState: "visible" };
-  t.after(() => { delete globalThis.document; });
-  const f = fixture({ cap: 60 });
-  const { recovery, pages, owner, live } = f.controller;
-  owner.seedQueuedMessages = async () => {};
-  f.last = 49;
-  const message = n => ({ role: "assistant", api: "test", model: "one", provider: "test", timestamp: 1_700_000_000_000 + n, content: [{ type: "text", text: `Reply ${n}` }] });
-  live.commitStreamingMessage(message(45));
-  pages.viewportMetrics = () => ({ awaitsNewest: false, onScreen: () => ({ atEnd: true }) });
-  f.answer = ({ before, id }, page) => {
-    if (before !== undefined) assert.equal(id, `u${before / 10}`, "find the page by id even if the file changed length");
-    return { ...page, entries: page.entries.map(row => ({ ...row, message: message(Number(row.id.slice(1))) })) };
-  };
-  const hasReply = () => f.store.getState().messages.some(row => row.text === "Reply 45");
-  assert.ok(hasReply());
-  let missed = false;
-  const stop = f.store.subscribe(() => { if (!hasReply()) missed = true; });
-  await recovery.catchUp("resync");
-  stop();
-  assert.equal(missed, false, "keep the row through the whole read");
-  assert.deepEqual(ids(f.store), rows(44, 49), "join through the newest reply once");
-  assert.equal(f.store.getState().endOffset, 500);
-});
+for (const cap of [4, 60])
+  test(`a reply being read has a place above the newest page (window ${cap})`, async t => {
+    globalThis.document = { visibilityState: "visible" };
+    t.after(() => { delete globalThis.document; });
+    const f = fixture({ cap });
+    const { recovery, pages, owner, live } = f.controller;
+    owner.seedQueuedMessages = async () => {};
+    f.last = 49;
+    const message = n => ({ role: "assistant", api: "test", model: "one", provider: "test", timestamp: 1_700_000_000_000 + n, content: [{ type: "text", text: `Reply ${n}` }] });
+    live.commitStreamingMessage(message(45));
+    pages.viewportMetrics = () => ({ awaitsNewest: false, onScreen: () => ({ atEnd: true }) });
+    f.answer = ({ before, id }, page) => {
+      if (before !== undefined) assert.equal(id, `u${before / 10}`, "find the page by id even if the file changed length");
+      return { ...page, entries: page.entries.map(row => ({ ...row, message: message(Number(row.id.slice(1))) })) };
+    };
+    const hasReply = () => f.store.getState().messages.some(row => row.text === "Reply 45");
+    assert.ok(hasReply());
+    let missed = false;
+    const stop = f.store.subscribe(() => { if (!hasReply()) missed = true; });
+    await recovery.catchUp("resync");
+    stop();
+    assert.equal(missed, false, "keep the row through the whole read");
+    if (cap === 4) {
+      assert.deepEqual(ids(f.store), rows(44, 45));
+      assert.equal(f.store.getState().evictedBottomAfter, 460);
+      assert.equal(await f.controller.loadLater(), true);
+      assert.deepEqual(ids(f.store), rows(44, 47));
+      assert.equal(await f.controller.loadLater(), true);
+      assert.deepEqual(ids(f.store), rows(46, 49));
+    } else assert.deepEqual(ids(f.store), rows(44, 49), "join through the newest reply once");
+    assert.equal(f.store.getState().evictedBottom, 0);
+    assert.equal(f.store.getState().endOffset, 500);
+  });
 
 for (const oldEnd of [100, 2300, 2320, 10_000]) {
   test(`reopening past a gap after a rewrite: a phone at byte ${oldEnd} sees the same latest turns as a cold one`, async (t) => {
