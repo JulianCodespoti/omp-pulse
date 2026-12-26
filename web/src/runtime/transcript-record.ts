@@ -58,7 +58,8 @@ export interface TranscriptPage {
   readonly to: number;
   /** The page was asked for as what follows, or what precedes, this line. */
   readonly after?: string;
-  readonly before?: string;
+  /** Null only for a backward read at a line with no id (e.g. a title). */
+  readonly before?: string | null;
   /** The daemon sent it as the file grew: the file reaches this far now. A page can be from before a rewrite made it shorter. */
   readonly isNews?: boolean;
 }
@@ -339,7 +340,10 @@ function join(held: TranscriptRecord, page: TranscriptPage): Joined | null {
         from: held.from, to: page.to, added: whole.map((index) => length + index), newer: length, isCurrent: true,
       };
     }
-    if (page.before !== undefined ? page.before === held.lines[0]?.id : held.from !== null && page.to === held.from) {
+    // Only an earlier-page request can prepend. A new tail can happen to end
+    // at the cached start after a rewrite, putting new replies above old ones.
+    const firstId = held.lines[0]?.id;
+    if (page.before === null ? firstId === undefined && page.to === held.from : page.before !== undefined && page.before === firstId) {
       return {
         lines: whole.length > 0 ? [...page.lines, ...held.lines] : held.lines,
         from: page.from, to: held.to, added: whole, newer: Infinity, isCurrent: false,

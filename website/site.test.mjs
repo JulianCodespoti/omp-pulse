@@ -215,3 +215,20 @@ test("Pages names the published version while the next one is still a draft", as
     else process.env.OMP_PULSE_SITE_VERSION = previous;
   }
 });
+
+test("source installs use the README's web build before Cargo, including in PowerShell", (t) => {
+  const out = mkdtempSync(join(tmpdir(), "omp-pulse-source-"));
+  t.after(() => rmSync(out, { recursive: true, force: true }));
+  buildSite(out);
+  const cargo = readFileSync(join(ROOT, "Cargo.toml"), "utf8");
+  const repository = cargo.match(/^repository = "([^"]+)"/m)[1];
+  for (const name of ["index.html", "llms.txt"]) {
+    const page = readFileSync(join(out, name), "utf8");
+    assert.ok(!page.includes("cargo install --git"), `${name} bypasses Vite and has no public/app to embed`);
+    assert.ok(page.includes(`${repository}#build-from-source`), `${name} must point to the complete instructions`);
+  }
+  const readme = readFileSync(join(ROOT, "README.md"), "utf8");
+  const block = readme.split("## Build from Source")[1].split("```")[1];
+  assert.doesNotMatch(block, /\(cd |&&/, "not valid in Windows PowerShell 5.1");
+  assert.match(block, /cd web\nnpm ci\nnpx vite build .*--outDir \.\.\/public\/app .*\ncd \.\.\ncargo install --path \. --locked\nomp-pulse --version/);
+});

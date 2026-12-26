@@ -75,7 +75,12 @@ The same app either way. There is no Pulse account and no Pulse server in the mi
 
 Pulse uses [omp](https://github.com/can1357/oh-my-pi) on your computer. You'll need a model you can use through a provider account, API key or local server. Your provider may charge for prompts. If omp already answers you, skip to **Install Pulse**.
 
-**Get omp working first.** Use a terminal on Linux or Mac (x86_64 or Arm64), or 64-bit PowerShell on x64 Windows. Run just the block for your system. On Alpine Linux, install `libstdc++` and `libgcc` with `apk` first.
+**Get omp working first.** Use a terminal on Linux or Mac (x86_64 or Arm64), or 64-bit PowerShell on x64 Windows. Run just the block for your system.
+
+On a minimal Linux install, you may need `curl` to download omp and the `openssl` command to verify it. Run the line for your distribution as root if needed, then return to your usual account to install omp and Pulse.
+
+- Debian or Ubuntu: `apt-get update && apt-get install ca-certificates curl openssl`
+- Alpine: `apk add --no-cache ca-certificates curl openssl libstdc++ libgcc`
 
 Linux or Mac:
 
@@ -98,7 +103,15 @@ Run `omp setup` in the terminal. Sign in to your provider or enter its API key t
 
 On a fresh machine you can skip `omp setup` and use these files instead. Don't overwrite an existing omp configuration. This small model is for trying a first message, not for coding.
 
-1. Download and extract the [llama.cpp CPU build](https://github.com/ggml-org/llama.cpp/releases/tag/b13718) for your system. Save [this Qwen model](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf) as `model.gguf` next to `llama-server`.
+On Ubuntu 24.04 or Debian 13, use the Ubuntu build. It needs `libgomp.so.1`. If it's missing, run `apt-get update && apt-get install libgomp1` as root, then switch back to your usual account.
+
+1. Download and extract **one** llama.cpp CPU build. On a Mac, **About This Mac** tells you which chip you have. The Intel build comes from an earlier release because the newer one only includes Apple silicon.
+
+   - Mac: [Apple silicon](https://github.com/ggml-org/llama.cpp/releases/download/b13718/llama-b13718-bin-macos-arm64.tar.gz) or [Intel](https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-macos-x64.tar.gz)
+   - Ubuntu Linux: [x86_64](https://github.com/ggml-org/llama.cpp/releases/download/b13718/llama-b13718-bin-ubuntu-x64.tar.gz) or [Arm64](https://github.com/ggml-org/llama.cpp/releases/download/b13718/llama-b13718-bin-ubuntu-arm64.tar.gz). Check with `uname -m` (`aarch64` means Arm64). These builds aren't for Alpine.
+   - Windows: [x64](https://github.com/ggml-org/llama.cpp/releases/download/b13718/llama-b13718-bin-win-cpu-x64.zip)
+
+   Save [this Qwen model](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf) as `model.gguf` next to `llama-server`.
 2. Open a second terminal in that folder. Run this and leave it open. On Windows use `.\llama-server.exe` in place of `./llama-server`.
 
    ```sh
@@ -138,7 +151,12 @@ Back in the first terminal, check you can get an answer before installing Pulse:
 omp --no-session -p "Reply with exactly: ready"
 ```
 
-If you don't get `ready`, run `omp` and use `/login` or `/model` to check your sign-in and model. Exit omp and repeat the check. Never paste a key into a chat.
+Look for `ready`. If the model answers in its own words, you can continue. If there's an error or no answer, fix that before installing Pulse:
+
+- **Local model:** leave `llama-server` running. Open `http://127.0.0.1:8099/health` on this computer and wait for `ok`. Check that `models.yml` and `config.yml` are in `.omp/agent` under your home folder, without a `.txt` extension. You don't need to sign in.
+- **Provider account:** run `omp` and use `/login` or `/model` to check your sign-in and model. Never paste a key into a chat. Type `/exit` to return to the terminal.
+
+Repeat the check after making changes.
 
 1. **Install Pulse.** Linux or Mac:
 
@@ -178,7 +196,7 @@ If you don't get `ready`, run `omp` and use `/login` or `/model` to check your s
 
 3. **Get your first reply.** If asked about notifications, choose **Not now**. On the new chat screen, tap the folder near the message box. If you see recent projects, tap **Other folder**. Choose an empty folder under your home directory (create one on the computer first), then tap **Use this folder**.
 
-   In **Describe a task**, type `Reply with exactly: pineapple` and tap the up arrow beside it. Look for `pineapple` in the reply below your message. A local model on a CPU can take a few minutes.
+   In **Describe a task**, type `Reply with exactly: pineapple` and tap the up arrow beside it. A local model on a CPU can take a few minutes. Look for `pineapple` **below** your message. A different answer from the model also means Pulse is working. Your own message or an error doesn't count.
 
    If nothing comes back, run `omp-pulse doctor` in another terminal. Check that it found omp and repeat the `ready` test there. Keep the computer awake and Pulse running while you use it.
 
@@ -225,15 +243,22 @@ In desktop mode, the daemon starts omp processes for phone-created conversations
 
 ## Build from Source
 
-Requires **Rust 1.95+** and **Node.js** matching `engines` in [`web/package.json`](web/package.json) (`22.22+`, `24.15+`, or `26+`). Build the embedded web client before compiling the Rust binary:
+You need Git, **Rust 1.95+** with Cargo and a C compiler, and **Node.js** with npm (22.22.2 or later in the 22 series, 24.15+ in the 24 series, or 26+). On Windows use the MSVC toolchain and install the Visual Studio Build Tools with Desktop development with C++.
+
+Run these lines in order in a terminal or PowerShell. Stop if any command fails. If PowerShell blocks npm scripts, use `npm.cmd` and `npx.cmd` instead. Build the web client in the checkout first: Cargo embeds it in the binary.
 
 ```sh
 git clone https://github.com/JulianCodespoti/omp-pulse.git omp-pulse
 cd omp-pulse
-(cd web && npm ci && npx vite build --base=./ --outDir ../public/app --emptyOutDir --sourcemap false)
-cargo build --release
-# binary: target/release/omp-pulse
+cd web
+npm ci
+npx vite build --base=./ --outDir ../public/app --emptyOutDir --sourcemap false
+cd ..
+cargo install --path . --locked
+omp-pulse --version
 ```
+
+Cargo installs into its bin folder, normally `.cargo/bin` under your home folder. If the last command isn't found, add that folder to PATH. Follow [On your computer](#on-your-computer) to set up omp, skip the Pulse download and continue with `omp-pulse setup`.
 
 To build the static product & documentation website locally into `website/dist/`:
 
