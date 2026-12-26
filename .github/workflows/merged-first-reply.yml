@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 env:
-  SOURCE: 6d82fa67b2f2a4b6960cfa2e12aea95be6ddec3a
+  SOURCE: 240d08bad6049f01004a03629088132809f58f37
 
 jobs:
   web:
@@ -267,8 +267,14 @@ jobs:
           path: dist
           retention-days: 1
           if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rehearsal-formula
+          path: ${{ runner.temp }}/formula/Formula/omp-pulse.rb
+          retention-days: 1
+          if-no-files-found: error
   rehearsal:
-    name: Rehearsal / ${{ matrix.os }}
+    name: ${{ matrix.upgrade && 'Upgrade' || 'Fresh' }} / ${{ matrix.os }} / ${{ matrix.method }}
     needs: packaging
     strategy:
       fail-fast: false
@@ -279,11 +285,19 @@ jobs:
           - { os: macos-15, method: sh }
           - { os: macos-15-intel, method: sh }
           - { os: windows-latest, method: powershell }
+          - { os: windows-latest, method: pwsh }
+          - { os: ubuntu-24.04, method: brew }
+          - { os: macos-15, method: brew }
+          - { os: ubuntu-24.04, method: sh, upgrade: true }
+          - { os: macos-15, method: sh, upgrade: true }
+          - { os: windows-latest, method: powershell, upgrade: true }
+          - { os: windows-latest, method: pwsh, upgrade: true }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 42
+    timeout-minutes: ${{ (matrix.os == 'macos-15-intel' || matrix.os == 'ubuntu-24.04-arm') && 40 || 20 }}
     env:
       INSTALL_METHOD: ${{ matrix.method }}
       MODEL: local
+      HOMEBREW_NO_AUTO_UPDATE: '1'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -295,7 +309,27 @@ jobs:
         with:
           name: rehearsal-archives
           path: archives
-      - name: Open a terminal for the interactive setup prompt
+      - uses: actions/download-artifact@v8
+        if: matrix.method == 'brew'
+        with:
+          name: rehearsal-formula
+          path: proposed-formula
+      - name: Set up a disposable copy of the tap
+        if: matrix.method == 'brew'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ $RUNNER_OS == Linux ]]; then
+            if [[ ! -x /home/linuxbrew/.linuxbrew/bin/brew ]]; then
+              NONINTERACTIVE=1 bash -c "$(curl --retry 3 -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+            fi
+            eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          fi
+          tap="${GITHUB_REPOSITORY_OWNER}/tap"
+          brew tap "$tap"
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+          echo "TAP_COPY=$(brew --repo "$tap")/Formula/omp-pulse.rb" >> "$GITHUB_ENV"
+      - name: Open a terminal for interactive setup or Ctrl+C
         shell: bash
         run: |
           set -euo pipefail
@@ -305,20 +339,14 @@ jobs:
           mkdir tty
           (cd tty && npm install --no-audit --no-fund --no-save ../tty.tgz)
           if [[ $RUNNER_OS == macOS ]]; then chmod +x tty/node_modules/node-pty/prebuilds/darwin-*/spawn-helper; fi
-      - name: Only the model and browser driver, no public release
+      - name: Get the merged guide, local model and browser driver
         shell: bash
         run: |
           set -euo pipefail
           npm ci --prefix web --ignore-scripts --no-audit --no-fund
           curl --retry 3 -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$SOURCE/README.md" -o README.md
-          node -e "if (require('node:crypto').createHash('sha256').update(require('node:fs').readFileSync('README.md')).digest('hex') !== '16b3d5270cb0021dcb0e2fb705da4ed4aa0925c183d67b9c468807e1153ff1fc') process.exit(1)"
-          if [[ $RUNNER_OS == macOS && $RUNNER_ARCH == X64 ]]; then
-            echo 'Intel Mac only: use the CPU model link from the proposed README fix'
-            git show HEAD:README.md > proposed.md
-            GUIDE_FOR_DOWNLOAD=proposed.md bash web/model-download.sh
-          else
-            bash web/model-download.sh
-          fi
+          node -e "if (require('node:crypto').createHash('sha256').update(require('node:fs').readFileSync('README.md')).digest('hex') !== 'e14e42b7471f1eb0b9bd0b83b3afb5118dcbd6feac794ec9972ebd00c9e91d45') process.exit(1)"
+          bash web/model-download.sh
       - name: Install upstream omp
         if: runner.os != 'Windows'
         shell: bash
@@ -334,7 +362,7 @@ jobs:
         shell: bash
         env:
           VM_KIND: ${{ runner.environment }}
-          BUILT_MAIN: 'yes'
+          CHECK_UPDATE: ${{ matrix.upgrade && 'yes' || 'no' }}
           INSTALL_FROM_GUIDE: 'yes'
         run: |
           set -euo pipefail
@@ -350,11 +378,23 @@ jobs:
           assert len(versions) == 1
           version, = versions
           with ThreadingHTTPServer(('127.0.0.1',0), partial(SimpleHTTPRequestHandler,directory=str(releases))) as http:
-              os.environ['OMP_PULSE_BASE_URL'] = f'http://127.0.0.1:{http.server_port}'
-              os.environ['EXPECTED_VERSION'] = version
+              url = f'http://127.0.0.1:{http.server_port}'
+              if os.environ['CHECK_UPDATE'] == 'yes':
+                  # Install and pair with the public release before switching to the mirror.
+                  os.environ.update(UPDATE_URL=url, UPDATE_VERSION=version)
+              else:
+                  os.environ.update(BUILT_MAIN='yes', OMP_PULSE_BASE_URL=url, EXPECTED_VERSION=version)
+                  if os.environ['INSTALL_METHOD'] == 'brew':
+                      recipe = pathlib.Path('proposed-formula/omp-pulse.rb').read_text()
+                      prefix = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/v{version}/"
+                      assert recipe.count(prefix) == 4
+                      pathlib.Path(os.environ['TAP_COPY']).write_text(recipe.replace(prefix, url+'/'))
               threading.Thread(target=http.serve_forever, daemon=True).start()
               try:
                   subprocess.run(['node','web/hosted-install.mjs'],check=True)
+                  if os.environ['INSTALL_METHOD'] == 'brew':
+                      subprocess.run(['brew','test','omp-pulse'],check=True)
+                      print('PASS brew test with the rehearsal formula')
               finally:
                   http.shutdown()
           PY
