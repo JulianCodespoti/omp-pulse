@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { openPairedPage } from '../lib/browser-pairing.mjs';
 import { showSessionsList } from '../lib/chat-nav.mjs';
 import { launchBrowser } from '../lib/env.mjs';
-import { atRest } from '../lib/wait.mjs';
+import { atRest, until } from '../lib/wait.mjs';
 
 const { OMP_PULSE_TEST_BASE: base, OMP_PULSE_TEST_TOKEN: token, OMP_PULSE_TEST_TMP: tmp, OMP_PULSE_TEST_SESSIONS: root } = process.env;
 assert(token && tmp && root === join(tmp, 'data', 'omp', 'sessions') && /^http:\/\/127\.0\.0\.1:\d+$/.test(base) && !base.endsWith(':7682'),
@@ -48,10 +48,40 @@ try {
     await page.waitForSelector(tabs, { visible: true });
     await page.waitForSelector(selector, { visible: true });
     await atRest(page);
+    // A file without a model gets its name from the child started on
+    // focus. Don't let a fast startup hide that first editor position.
+    const cold = screen === 'Chat';
+    let prewarm;
+    if (cold) {
+      await page.setRequestInterception(true);
+      page.on('request', request => {
+        if (!prewarm && new URL(request.url()).pathname === '/api/prewarm') prewarm = request;
+        else void request.continue();
+      });
+    }
     await page.tap(selector);
     await page.waitForSelector(`${selector}:focus`);
     await page.waitForSelector(tabs, { hidden: true });
     await page.keyboard.type('Draft');
+    if (cold) {
+      await resize(444);
+      await atRest(page);
+      const chip = '[data-testid="composer-model"]';
+      const bottom = () => page.$eval(selector, node => Math.round(node.getBoundingClientRect().bottom));
+      assert.ok(!await page.$(chip), 'no model saved in the file');
+      const before = await bottom();
+      await until('prewarming on focus', () => prewarm);
+      await prewarm.continue();
+      await page.waitForSelector(chip, { visible: true, timeout: 30_000 });
+      await atRest(page);
+      const after = await bottom();
+      console.log(`Editor before and after the model appears (px): ${before}, ${after}`);
+      assert.equal(after, before, 'the model name must not lift the field being edited');
+      await resize(phone.height);
+      await page.waitForSelector(tabs, { visible: true });
+      await page.tap(selector);
+      await page.waitForSelector(tabs, { hidden: true });
+    }
     const field = await page.$(selector);
     const assertPosition = async bottom => {
       const state = await field.evaluate((node, tabs) => ({
