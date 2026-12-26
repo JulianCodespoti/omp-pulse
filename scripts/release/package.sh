@@ -24,7 +24,8 @@ version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
 
 # An assignment, not `for t in $(jq ...)`: set -e ignores a failed substitution
 # in a for list, which would package nothing and exit 0.
-targets="$(jq -r '.[].target' scripts/release/targets.json)"
+# Windows jq writes CRLF. A stray CR changes the archive name in Git Bash.
+targets="$(jq -r '.[].target' scripts/release/targets.json | tr -d '\r')"
 [ -n "$targets" ] || {
   echo "package: scripts/release/targets.json lists no targets" >&2
   exit 1
