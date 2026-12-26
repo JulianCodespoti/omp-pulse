@@ -15,7 +15,7 @@ import { haptic } from "@/platform/haptic";
 import { getOmpLocal } from "@/platform/local-mode";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
 import { useOpenElsewhere } from "../nav/open-elsewhere";
-import { chatKey, missingNote, statusOn, useComputerNames, useOtherChats, useOtherComputers, type OtherComputer } from "../nav/other-chats";
+import { chatKey, compareWorking, missingNote, statusOn, useComputerNames, useOtherChats, useOtherComputers, type OtherComputer } from "../nav/other-chats";
 import { openSwitcher } from "../nav/panels";
 import { ScreenActivityContext } from "../nav/screen-activity";
 import { useNow } from "../parts/duration";
@@ -111,7 +111,9 @@ export function DirectorStanding({ controller, talking = false, onShown, classNa
       const state = statusOn(session, computer, undefined);
       const isTold = TOLD.some((told) => told === state) && !isUnsentChat(session) && (state !== "unread" || activeTime(session) > since);
       return isTold ? [{ session, computer, state: state as Told }] : [];
-    }).sort((a, b) => TOLD.indexOf(a.state) - TOLD.indexOf(b.state) || activeTime(b.session) - activeTime(a.session));
+    }).sort((a, b) => TOLD.indexOf(a.state) - TOLD.indexOf(b.state) || (a.state === "working"
+      ? compareWorking(a.session, b.session, elsewhere)
+      : activeTime(b.session) - activeTime(a.session)));
     // `seen`: what has been read is kept outside React.
   }, [sessions, elsewhere, since, seen]);
 

@@ -40,6 +40,7 @@ const cwd = process.env.HOME;
 const send = (sessionPath, text) => api("prompt", { commandId: crypto.randomUUID(), sessionPath, text });
 
 let desktop;
+let director;
 const webApp = await startWebApp({ base: BASE });
 const browser = await launchBrowser();
 const page = await browser.newPage();
@@ -86,6 +87,30 @@ try {
   await atRest(page);
   const first = await row(other), second = await row(chat);
   check("the newer turn starts above the older one", first.state === "working" && first.top < second.top && first.top > 0);
+  // A second phone looking at the same work in Director. A background
+  // tab in this browser would stop painting the list we're testing.
+  director = await launchBrowser();
+  const view = await director.newPage();
+  await view.setViewport({ width: 411, height: 840, deviceScaleFactor: 2.625, isMobile: true, hasTouch: true });
+  await openPairedPage(view, `${webApp.url}#s=director`, TOKEN);
+  const standing = text => view.waitForFunction(line =>
+    [...document.querySelectorAll('[data-testid="director-standing-row"][data-state="working"]')]
+      .find(r => r.textContent.includes(line)), {}, text);
+  const receiptTop = async () => {
+    const button = await standing("Checking the receipt.");
+    await atRest(view);
+    return button.evaluate(node => new Promise(resolve => {
+      const observer = new IntersectionObserver(([frame]) => {
+        observer.disconnect();
+        resolve(frame.isIntersecting ? Math.round(frame.boundingClientRect.top) : null);
+      });
+      observer.observe(node);
+    }));
+  };
+  await standing("I'll run the checkout tests first.");
+  const receiptBefore = await receiptTop();
+  check("Director shows the second turn above the first", receiptBefore !== null &&
+    await view.$eval('[data-testid="director-standing-row"]', r => r.textContent.includes("Checking the receipt.")));
   writeFileSync(gate("one"), "");
   const tasked = await says(chat, "Fix the cart total · 1 of 2");
   check("the task that it is on takes the place of its words", true, tasked.line);
@@ -95,6 +120,10 @@ try {
   const after = await row(other);
   check("the slower tool's row stays put when the other agent reports a step",
     after.state === "working" && Math.abs(after.top - first.top) <= 1, `moved ${Math.round(after.top - first.top)} px`);
+  await standing("Fix the cart total");
+  const receiptAfter = await receiptTop();
+  check("the receipt stays put in Director too", Math.abs(receiptAfter - receiptBefore) <= 1,
+    `row at ${receiptBefore} then ${receiptAfter} px`);
   writeFileSync(gate("receipt"), "");
 
   // 2. It ends: the reply waits in the list until somebody has read it.
@@ -146,6 +175,7 @@ try {
   check("the suite runs to its end", false, String(error).slice(0, 400));
   console.log(JSON.stringify((await api("sessions?limit=20").catch(() => ({ sessions: [] }))).sessions.map(({ title, now, snippet, status }) => ({ title, now, snippet, status }))));
 } finally {
+  await director?.close();
   desktop?.stop();
   await browser.close();
   await webApp.stop?.();
