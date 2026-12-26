@@ -284,7 +284,7 @@ export function LoadEarlier({
   return (
     <>
       {hasEarlier ? (
-        <div className="relative h-0 w-full">
+        <div className="relative mb-auto h-0 w-full">
           {/* The observed edge: at the very top of the thread. Kept while loading so
               the element (and its observer) stays stable. */}
           <div ref={sentinel} aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-px" />
