@@ -216,8 +216,8 @@ for (const shell of ["sh", "pwsh", "powershell"]) {
     const suffix = windows ? "x86_64-pc-windows-msvc.zip" : `${targetForHost()}.tar.gz`;
     const asset = `omp-pulse-0.1.0-${suffix}`;
     if (windows) {
-      // A child of pwsh can be missing the archive module too. Don't let
-      // fixture creation mask a failure in the installer itself.
+      // Keep fixture creation independent of PowerShell module lookup,
+      // which is what the inherited-path regression exercises.
       mkdirSync(join(dir, "payload"));
       writeFileSync(join(dir, "payload", exe), "fixture");
       execFileSync(shell, ["-NoProfile", "-Command", `
