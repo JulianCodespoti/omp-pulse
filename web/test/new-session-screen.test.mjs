@@ -185,6 +185,15 @@ const screenCode = await bundleDomFixture(`
    ]};
   }
   if(path==='/api/version')return {protocolVersion:1,minClientProtocolVersion:1,capabilities:['receipt-session-binding-v1','named-chats-v1']};
+  if(path.startsWith('/api/receipts/')){
+   if(window.offline)throw new TypeError('Failed to fetch');
+   if(window.outcome){
+    const {commandId,sessionPath}=window.outcome;
+    return {ok:true,receipt:{commandId,sessionPath,state:'completed',createdAt:1,updatedAt:2},
+     receiptBinding:{version:1,requestedSessionPath:sessionPath,canonicalSessionPath:sessionPath}};
+   }
+   throw Object.assign(new Error('No receipt'),{status:404});
+  }
   if(path==='/api/browse')return {ok:true,path:'/work/home',parent:null,dirs:[]};
   if(path==='/api/transcribe/warm')return {ok:true,ready:true};
   if(path==='/api/transcribe')return new Promise((resolve,reject)=>{
@@ -228,11 +237,19 @@ async function screen(t, { microphone = false, saved = null, token = 'synthetic-
   window.modelSpeeds=${JSON.stringify(modelSpeeds)};
   window.offersNames=${offersNames};
   const photos=${JSON.stringify(saved?.photos ?? [])};
+  const commands=${JSON.stringify(saved?.commands ?? [])};
+  window.offline=${!!saved?.offline};
+  window.outcome=${JSON.stringify(saved?.outcome ?? null)};
   window.idb.control.beforeGet=(name,key,rows)=>{
-   if(name!=='draft-attachments-v3')return;
-   for(const row of photos)rows.set(row.storageKey,row);
-   window.idb.control.beforeGet=null;
+   if(name==='draft-attachments-v3')for(const row of photos.splice(0))rows.set(row.storageKey,row);
+   if(!window.OmpOutbox&&name==='commands-v3')for(const row of commands.splice(0))rows.set(row.storageKey,row);
   };
+  ${saved?.native ? `window.OmpOutbox={postMessage(raw){
+   const {id,op,commandId,command}=JSON.parse(raw);
+   if(op==='enqueue')window.enqueued=command;
+   const value=op==='enqueue'?command:op==='list'?commands:op==='get'?commands.find(c=>c.commandId===commandId)??null:[];
+   queueMicrotask(()=>this.onmessage({data:JSON.stringify({id,ok:true,value})}));
+  }};` : ''}
   ${failHydration ? "window.idb.control.beforeTransaction=(name)=>{if(name==='draft-attachments-v3')throw Error('Photo storage unavailable')};" : ''}`;
  const dom = createDomFixture(screenCode, { standstill: true, before: seed });
  const w = dom.window, { act } = w.fixture;
@@ -546,6 +563,89 @@ test('a failed outbox save retains text and image bytes; retry sends once in the
  assert.equal(sent[0].body.text, 'Explain the screenshot');
  assert.equal(sent[0].body.images[0].data, 'cGhvdG8=');
  assert.deepEqual(Array.from(s.f.started), ['/s/new.jsonl']);
+});
+
+// Simulate the process going away while the save acknowledgement is still
+// in flight. Persist both stores independently, just as the phone does.
+async function lostSaveAck(t, { native = false, photo = false, text = 'Reply once' } = {}) {
+ const s = await screen(t);
+ if (text) await s.type(text);
+ if (photo) { await s.attach(); await s.finishImage(); }
+ let command;
+ if (native) {
+  s.w.OmpOutbox = { postMessage(raw) {
+   const { op, id, command: saved } = JSON.parse(raw);
+   if (op === 'enqueue') { command = saved; return; }
+   queueMicrotask(() => this.onmessage({data:JSON.stringify({id,ok:true,value:[]})}));
+  }};
+ } else Object.defineProperty(s.w.navigator, 'locks', { value: { async request(name, options, work) {
+  const result = await work();
+  if (result?.state === 'saved') { command = s.w.idb.rows()[0]; return new Promise(() => {}); }
+  return result;
+ } } });
+ await s.tap(s.q('[data-testid="new-session-send"]')); await s.release();
+ assert.ok(command?.commandId, 'the outbox kept the send');
+ assert.equal(s.f.started.length, 0);
+ assert.equal(s.routes().includes('/api/prompt'), false);
+ return { ...s.save(), native, commands: [command] };
+}
+
+for (const native of [false, true]) {
+ test(`first save acknowledgement lost (${native ? 'Android' : 'IDB'}): never offer a saved message again`, async t => {
+  const saved = await lostSaveAck(t, { native });
+  const restored = await screen(t, { saved });
+  assert.equal(restored.q('[data-testid="new-session-input"]').value, '');
+  assert.deepEqual(restored.routes(), []);
+  assert.equal(restored.f.started.length, 0, 'returning to Home does not take over the screen');
+  await restored.type('Reply once');
+  await restored.tap(restored.q('[data-testid="new-session-send"]')); await restored.release();
+  const second = native ? restored.w.enqueued : restored.f.calls.find(call => call.path === '/api/prompt')?.body;
+  assert.ok(second, 'the same words typed again are a separate send');
+  assert.notEqual(second.commandId, saved.commands[0].commandId);
+ });
+}
+for (const written of [true, false]) {
+ test(`first save acknowledgement lost: photo and text with commit=${written}`, async t => {
+  const saved = await lostSaveAck(t, { photo: true });
+  if (!written) saved.commands = [];
+  const restored = await screen(t, { saved });
+  assert.equal(restored.q('[data-testid="new-session-input"]').value, written ? '' : 'Reply once');
+  assert.equal(!!restored.q('[data-testid="attachment-strip"] img'), !written);
+  assert.equal(restored.routes().includes('/api/prompt'), false);
+  if (!written) {
+   assert.equal(restored.q('[data-testid="new-session-send"]').disabled, false);
+   await restored.tap(restored.q('[data-testid="new-session-send"]')); await restored.release();
+   assert.equal(restored.f.calls.find(c => c.path === '/api/new' && !c.body.ready).body.sessionPath, '/s/new.jsonl');
+   assert.equal(restored.f.calls.find(c => c.path === '/api/prompt').body.images.length, 1);
+  }
+ });
+}
+
+test('first save acknowledgement lost: a photo alone is owned by the outbox', async t => {
+ const saved = await lostSaveAck(t, { photo: true, text: '' });
+ const restored = await screen(t, { saved });
+ assert.equal(!!restored.q('[data-testid="attachment-strip"] img'), false);
+ assert.deepEqual(restored.routes(), []);
+});
+
+test('first save acknowledgement lost: a newer photo belongs to the editor', async t => {
+ const saved = await lostSaveAck(t, { photo: true });
+ saved.photos[0].images[0].data = 'bmV3';
+ const restored = await screen(t, { saved });
+ assert.equal(restored.q('[data-testid="new-session-input"]').value, '');
+ assert.equal(restored.q('[data-testid="attachment-strip"] img')?.getAttribute('src'), 'data:image/png;base64,bmV3');
+});
+
+test('first save acknowledgement lost: a receipt survives the local row, even if the first check failed', async t => {
+ const saved = await lostSaveAck(t);
+ saved.outcome = saved.commands.pop();
+ const restored = await screen(t, { saved: { ...saved, offline: true } });
+ assert.equal(restored.q('[data-testid="new-session-send"]').disabled, true);
+ assert.equal(restored.q('[data-testid="new-session-input"]').value, 'Reply once');
+ restored.w.offline = false;
+ await restored.tap(restored.q('[data-testid="new-session-check-error"] button'));
+ assert.equal(restored.q('[data-testid="new-session-input"]').value, '');
+ assert.deepEqual(restored.routes().map(path => path.startsWith('/api/receipts/'+saved.outcome.commandId+'?session=')), [true, true]);
 });
 
 test('storage failure after durable enqueue offers cleanup-only retry without duplicating the prompt', async t => {
