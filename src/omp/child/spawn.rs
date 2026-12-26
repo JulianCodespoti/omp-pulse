@@ -336,7 +336,7 @@ impl ChildManager {
         // that has not opened a chat yet still knows.
         let new = self.is_fresh(session_path);
         let director = crate::sessions::jsonl::is_director_session(Path::new(session_path));
-        let spare = match director {
+        let mut spare = match director {
             true => None,
             false => self.take_spare(&cwd).await,
         };
@@ -357,16 +357,38 @@ impl ChildManager {
         {
             return Ok(ready);
         }
+        // A spare may die after take_spare checked it. Only the first
+        // attempt can have one. No prompt has been dispatched here.
+        loop {
+            if let Some(ready) = self
+                .open_agent(chat, session_path, &cwd, new, spare.take())
+                .await?
+            {
+                return Ok(ready);
+            }
+        }
+    }
+
+    /// None only when the spare exited during the switch. Go through the
+    /// writer and ownership checks again before starting its replacement.
+    async fn open_agent(
+        &self,
+        chat: &Chat,
+        session_path: &str,
+        cwd: &str,
+        new: bool,
+        spare: Option<Arc<Child>>,
+    ) -> Result<Option<Ready>, String> {
         let boot_started = Instant::now();
         // From here the guard stops it, whatever this open ends with.
         let guard = spare.as_ref().map(|child| BootGuard(child));
         // The child that was to be switched may have landed here after all.
         self.clear_of_writers(session_path).await?;
         if let Some(child) = self.child(session_path) {
-            return Ok(Ready {
+            return Ok(Some(Ready {
                 child,
                 session: session_path.to_string(),
-            });
+            }));
         }
         self.refuse_foreign(session_path)?;
         let (child, booted) = match &spare {
@@ -388,7 +410,7 @@ impl ChildManager {
                 let Some(reserved) = self.try_reserve().await else {
                     return Err(self.busy_error());
                 };
-                (self.spawn(&cwd, session_path.to_string(), reserved)?, false)
+                (self.spawn(cwd, session_path.to_string(), reserved)?, false)
             }
         };
         let _boot = guard.is_none().then(|| BootGuard(&child));
@@ -506,14 +528,23 @@ impl ChildManager {
                 // Routing does not refund or reacquire the physical charge.
                 self.trim_to_cap().await;
                 info!("child ready: {session}");
-                Ok(Ready {
+                Ok(Some(Ready {
                     child: Arc::clone(&child),
                     session,
-                })
+                }))
             }
             Err(e) if crate::authority::guard::owned_by_terminal(&e) => {
                 self.discard(&child, "the chat is open elsewhere");
                 Err(e)
+            }
+            Err(_)
+                if booted
+                    && !child.alive.load(Ordering::SeqCst)
+                    && !self.shutting_down.load(Ordering::SeqCst)
+                    && let Some(owner) = &child.physical
+                    && ensure_exited(owner, DELETED_EXIT_GRACE).await =>
+            {
+                Ok(None)
             }
             Err(e) => {
                 self.kill(&child, "open failure", Exit::Unexpected);
