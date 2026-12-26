@@ -10,6 +10,7 @@ import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
+import { recordPainted, takePainted } from '../lib/painted.mjs';
 import { until } from '../lib/wait.mjs';
 import { launchBrowser } from '../lib/env.mjs';
 import { openPairedPage } from '../lib/browser-pairing.mjs';
@@ -41,6 +42,8 @@ async function waitFor(condition) {
 }
 
 const calls = [];
+const reconsider = Promise.withResolvers(), replace = Promise.withResolvers();
+const thought = (what, count) => Array.from({ length: count }, (_, n) => `${what} for task ${n + 1}. `).join('');
 const REMEMBER = 'Remember to keep my messages short.';
 const RULE = 'Keep a message to one sentence';
 const DRAFT = 'Add a test for the retry limit';
@@ -77,13 +80,13 @@ function script(payload) {
   const asked = messages.findLastIndex((m) => m.role === 'user' && /What chats are open|What has changed|Remember to keep|What do you know|Save the tested checkout|Find my saved checkout|Check my chats every/.test(text(m)));
   const done = messages.slice(asked + 1).filter((m) => m.role === 'tool').length;
   if (messages[asked] && text(messages[asked]).includes(REMEMBER)) {
-    if (done === 0) return { tools: [
+    if (done === 0) return { thinking: thought('Check the release plan again', 54), tools: [
       call(0, 'pulse_remember', { kind: 'prompting', text: RULE, when: 'Any message to an agent', quote: 'keep my messages short' }),
       call(1, 'pulse_draft_message', { sessionPath: 'Checkout API', message: 'Please consider adding a test for the retry limit.' }),
     ] };
     // It thinks better of its own draft, with the first one on screen.
     return done === 2
-      ? { tools: [call(2, 'pulse_draft_message', { sessionPath: 'Checkout API', message: DRAFT, rules: ['r1'] })] }
+      ? { reconsidering: true, tools: [call(2, 'pulse_draft_message', { sessionPath: 'Checkout API', message: DRAFT, rules: ['r1'] })] }
       : { content: 'That is the one thing it left out.' };
   }
   const recall = messages[asked] && text(messages[asked]).includes(RECALL);
@@ -136,7 +139,13 @@ const provider = createServer(async (req, res) => {
     choices: [{ index: 0, delta, finish_reason }],
   });
 
-  const { tools, content } = script(payload);
+  const { tools, content, thinking, reconsidering } = script(payload);
+  if (reconsidering) await reconsider.promise;
+  if (thinking || reconsidering) {
+    const reasoning_content = thinking ?? thought('Check how many retries are allowed', 21);
+    res.write(`data: ${JSON.stringify(frame({ role: 'assistant', reasoning_content }, null))}\n\n`);
+  }
+  if (reconsidering) await replace.promise;
   res.write(`data: ${JSON.stringify(frame({ role: 'assistant', ...(tools ? { tool_calls: tools } : { content }) }, null))}\n\n`);
   res.write(`data: ${JSON.stringify(frame({}, tools ? 'tool_calls' : 'stop'))}\n\n`);
   res.end('data: [DONE]\n\n');
@@ -286,6 +295,25 @@ try {
   await page.locator('[data-testid="director-memory-card"] [data-testid="rule-keep"]').click();
   await page.waitForSelector('[data-testid="director-memory-card"][data-state="active"]');
   await page.waitForSelector('[data-testid="director-draft"][data-fate="waiting"]');
+  // Follow to the very end of the first thought. Its first line is above
+  // the screen. When it folds, the new, shorter one already fits: the view
+  // must not jump to the old draft and travel all the way back.
+  await page.waitForFunction(() => {
+    const chat = document.querySelector('.chat-scroll');
+    return chat.querySelector('[data-testid="thought-text"]')?.clientHeight > chat.clientHeight;
+  });
+  await page.$eval('.chat-scroll', (chat) => { chat.scrollTop = chat.scrollHeight; });
+  await recordPainted(page);
+  await page.waitForFunction(() => window.__painted.length >= 3 && window.__painted.slice(-3).every(f => Math.abs(f.distance) <= 1));
+  await takePainted(page);
+  reconsider.resolve();
+  await page.waitForFunction(() => document.querySelector('[data-testid="thought-text"]')?.textContent.includes('allowed for task 21'));
+  const seen = await page.evaluate(() => window.__painted.length);
+  await page.waitForFunction(n => window.__painted.length >= n + 3, {}, seen);
+  const gaps = (await takePainted(page)).filter(f => f.shown).map(f => f.distance);
+  console.log('End below the screen as the next thought starts (px):', gaps.join(', '));
+  assert.ok(gaps.length && Math.max(...gaps) <= 2, 'the shorter thought never leaves the screen');
+  replace.resolve();
   await page.waitForSelector('[data-testid="director-draft"][data-fate="redrafted"]');
   assert.equal((await page.$$('[data-testid="director-draft-send"]')).length, 1, 'only the newest draft can be sent');
   assert.equal(await page.$eval('[data-testid="director-draft"][data-fate="waiting"] [data-testid="director-draft-text"]', (el) => el.textContent), DRAFT);
@@ -529,6 +557,8 @@ try {
 
   console.log('Persistent Director conversation, extension tools, DotActionCard and session isolation verified.');
 } finally {
+  reconsider.resolve();
+  replace.resolve();
   await browser?.close();
   provider.close();
 }

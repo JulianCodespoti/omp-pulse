@@ -140,6 +140,22 @@ test('a thought that folds while the agent works leaves the text where it is, al
   await folds();
 });
 
+test('the next thought takes the room of one that filled the whole screen without a trip back up', async t => {
+  for (const [was, now] of [[700, 420], [1300, 60]]) {
+    const f = await open(t, { working: true, streaming: true, rows: [...rows(0, 9), ...rows(9, 10, [was])] });
+    const before = f.layout.top;
+    await f.change({ rows: [...rows(0, 9), ...rows(9, 10, [24, now])] });
+    await f.layout.frame();
+    assert.ok(f.layout.left <= 0, `all of the new step fits: ${f.layout.left}px below the screen`);
+    assert.ok(f.at('e9.1') + now > 0, 'even when staying put would leave the screen blank');
+    if (was === 700) assert.equal(f.layout.top, before, 'no need to move');
+    const top = f.layout.top;
+    await f.layout.frames(500);
+    assert.equal(f.layout.top, top);
+    assert.ok(f.viewport().isFollowing());
+  }
+});
+
 test('scrolling up frees the view; the reader coming back within 24 px follows again, and is not moved for it', async t => {
   const f = await open(t);
   await f.layout.scrollTo(1000);
