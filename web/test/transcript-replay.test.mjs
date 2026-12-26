@@ -104,6 +104,21 @@ test("a chat opened again far on shows its end to a reader who waits there", asy
   assert.equal(rows.at(-1), newest);
 });
 
+test("the replay catches a missing first prompt when there is no earlier page", async () => {
+  const broken = await run({
+    profile: { provider: 2, owner: "bridge", window: 200, queue: 16, steady: false },
+    ops: [["past", 0.5, 3], ["open"]],
+  }, {
+    trace: ([kind], { omp }) => {
+      if (kind !== "past") return;
+      // Leave the prompt in the conversation, but lose its line on the way to the phone.
+      const first = omp.truth()[0].uid;
+      omp.lines = omp.lines.filter(({ entry }) => entry.id !== first);
+    },
+  });
+  assert.equal(broken?.code, "top", broken?.message);
+});
+
 for (const { code, seed, profile, ops } of schedules)
   test(`${promises[code]} (seed ${seed})`, async () => {
     const broken = await run({ profile, ops });
