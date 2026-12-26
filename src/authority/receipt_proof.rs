@@ -255,6 +255,39 @@ mod tests {
     }
 
     #[test]
+    fn one_entry_is_not_proof_of_a_lost_send_and_a_later_acknowledged_one() {
+        let t = 1_800_000_000_000;
+        for photos in [0, 1] {
+            // The first phone wrote to the original. The second sent from
+            // its copy. Both commands need evidence in the same file.
+            let command = |path: &str, at, uncertain| ProofRow {
+                command_id: path.into(),
+                session_path: path.into(),
+                file: "copy".into(),
+                created_at: at,
+                uncertain,
+                fingerprint: CommandLedger::fingerprint(
+                    path,
+                    "Continue",
+                    &vec![json!({"data":"original"}); photos],
+                ),
+                witness: Some(CommandLedger::transcript_witness(path, "Continue", photos)),
+            };
+            let lost = command("original", t, true);
+            let entry = |at| user_entry(line("Continue", photos, at).as_bytes()).unwrap();
+            for at in [t, t + 100] {
+                let delivered = command("copy", at, false);
+                let rows = [&lost, &delivered];
+                assert!(
+                    matches(&rows, &[entry(at)]).is_empty(),
+                    "the second phone owns that row"
+                );
+                assert_eq!(matches(&rows, &[entry(at), entry(at + 1)]), ["original"]);
+            }
+        }
+    }
+
+    #[test]
     fn delivered_prompts_settle_and_undelivered_ones_stay_uncertain() {
         let dir = std::env::temp_dir().join(format!("omp-pulse-proof-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
