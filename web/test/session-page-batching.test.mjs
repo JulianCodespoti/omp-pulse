@@ -129,10 +129,10 @@ test('batch keeps daemon retirement, ingress fences and the active state sequent
  assert.equal(s.getState().sessionAuthorities['/active'].daemonInstanceId,'three');
 });
 
-for (const later of ['history','listing','passive']) test(`overlapping ${later} cannot retire the daemon that answered first`,t=>{
+for (const later of ['history','listing','passive','cold']) test(`overlapping ${later} cannot retire the daemon that answered first`,t=>{
  const {store:s,controller:c}=fixture(t);
  s.getState().beginSession('/active');c.chat.path='/active';
- c.state.reconcileSessionState('/active',row('/active',97,'running','old'));
+ if(later!=='cold')c.state.reconcileSessionState('/active',row('/active',97,'running','old'));
  // The two reads overlap. After the second replacement, get the answer from
  // the current daemon first. Both request order and arrival order put the
  // first replacement last. Its revision and clock are no help, either.
@@ -148,6 +148,9 @@ for (const later of ['history','listing','passive']) test(`overlapping ${later} 
  const before=turns();
  c.state.reconcileSessionState('/active',row('/active',2,'idle','current'));
  assert.deepEqual([before,turns()],[['current',true],['current',false]]);
+ // A listing can have retired the current daemon without changing the open chat.
+ c.state.reconcileSessionState('/other',row('/other',2,'running','current'));
+ assert.equal(s.getState().sessionAuthorities['/other'].daemonInstanceId,'current');
  // An update after that still counts, and the old socket cannot undo it.
  c.state.reconcileSessionState('/active',row('/active',1,'running','next'));
  c.state.reconcileSessionState('/active',row('/active',98,'idle','current'));
