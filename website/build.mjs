@@ -775,7 +775,7 @@ function buildLandingPage() {
                 <button class="copy-btn" type="button" data-copy-target="#setup-install-cmd">Copy</button>
               </div>
             </div>
-            <p class="step-note">The installer checks the download against the published checksums.</p>
+            <p class="step-note">The installer checks the download against the published checksums. Homebrew can be a release behind. For the latest version, use the Mac &amp; Linux tab.</p>
           </div>
         </li>
         <li class="setup-step">
@@ -1180,7 +1180,7 @@ function buildLlmsTxt() {
 ## Install
 
 - macOS / Linux: \`${UNIX_INSTALL}\`
-- Homebrew (macOS / Linux): \`${BREW_INSTALL}\`
+- Homebrew (macOS / Linux, may lag the latest release): \`${BREW_INSTALL}\`
 - Windows (PowerShell): \`${WIN_INSTALL}\`
 - From source: \`cargo install --git ${REPO_URL} --locked\`
 
