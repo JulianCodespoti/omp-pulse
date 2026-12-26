@@ -639,7 +639,9 @@ function watchChat(getState: () => OmpSessionState, subscribe: (listener: (state
 
     if (state.messages !== previous.messages) {
       if (faults === undefined && !document.hidden) faults = window.setTimeout(lookForFaults, 1_500);
-      const sameView = state.openGeneration === previous.openGeneration && state.evictedBottom === 0 && previous.evictedBottom === 0;
+      // Back clears the rows and the path, but only the next open changes the generation.
+      const sameView = state.sessionPath !== null && state.sessionPath === previous.sessionPath
+        && state.openGeneration === previous.openGeneration && state.evictedBottom === 0 && previous.evictedBottom === 0;
       // The copy kept on the phone gives way to the real page in the first seconds.
       if (sameView && Date.now() - openedAt > 10_000) {
         const lost = lostNewest(previous.messages, state.messages);

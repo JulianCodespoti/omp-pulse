@@ -41,13 +41,17 @@ omp-pulse setup
 The daemon binds to `127.0.0.1:7681` by default, which is right for this tier:
 Tailscale proxies to the loopback interface and nothing else on the network can
 reach the daemon directly. With your agreement, setup exposes that port through
-Tailscale's HTTPS proxy. To do it by hand:
+Tailscale's HTTPS proxy. Through v0.4.1 setup only writes the configuration.
+Run `omp-pulse serve` in that case and leave it open. To set up HTTPS by
+hand, check `tailscale serve status` in another terminal. If `/` is free:
 
 ```sh
 tailscale serve --bg --set-path / http://127.0.0.1:7681
 ```
 
-If that address already serves something else, setup leaves it alone and prints a
+Run `omp-pulse pair` to get a fresh HTTPS link.
+
+If that address already serves something else, newer setup versions print a
 command that puts Pulse on a port beside it, such as `:8443`.
 
 Your URL is `https://<machine>.<tailnet>.ts.net/`. `tailscale serve` terminates TLS with a certificate your devices

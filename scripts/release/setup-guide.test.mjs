@@ -1,0 +1,28 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+// The scripts on main download the *published* binary. Through 0.4.1 setup
+// prints a link with no listener behind it. A URL on 127.0.0.1 can never be
+// scanned from the phone, even after that listener starts.
+for (const [file, start, end] of [
+  ["README.md", "### On your computer", "### On your phone"],
+  ["docs/user/getting-started.md", "## 3. Set it up", "## 5. Start a conversation"],
+]) {
+  const text = readFileSync(new URL(`../../${file}`, import.meta.url), "utf8").split(start)[1].split(end)[0];
+  const commands = [...text.matchAll(/```(?:sh|powershell)\n([\s\S]*?)```/g)]
+    .flatMap(([, block]) => block.trim().split("\n").map((line) => line.trim()));
+  test(`${file}: a local browser can connect when setup only writes configuration`, () => {
+    const setup = commands.indexOf("omp-pulse setup");
+    assert.ok(setup >= 0);
+    assert.ok(commands.indexOf("omp-pulse serve") > setup, "no command starts the published daemon after setup");
+    assert.match(text, /127\.0\.0\.1/);
+    assert.match(text, /\*\*Connect\*\*/);
+  });
+  test(`${file}: expose only the loopback listener over Tailscale, then issue a fresh link`, () => {
+    const https = commands.indexOf("tailscale serve --bg --set-path / http://127.0.0.1:7681");
+    assert.ok(https > commands.indexOf("omp-pulse serve"), "no HTTPS route to the running daemon");
+    assert.ok(commands.indexOf("omp-pulse pair", https + 1) > https, "the original code still points at loopback");
+    assert.match(text, /five minutes/);
+  });
+}

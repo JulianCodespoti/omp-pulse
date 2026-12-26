@@ -36,6 +36,8 @@ test("website builds cleanly and all internal links, anchors, and media resolve"
     const landing = pageHtml.get("index.html");
     assert.match(landing, new RegExp(repoSlug.replace("/", "\\/")));
     assert.match(landing, /Run on this phone/);
+    assert.match(landing, /install\.sh \| sh &amp;&amp; export PATH=&quot;\$HOME\/\.local\/bin:\$PATH&quot;/);
+    assert.match(landing, /install\.ps1 \| iex; \$env:Path = &quot;\$env:LOCALAPPDATA\\Programs\\omp-pulse;\$env:Path&quot;/);
     assert.match(landing, /Phone tools for the agent/);
     assert.doesNotMatch(landing, /SessionsScreen|all-chats-layer|screenshot-sessions\.png/);
     assert.doesNotMatch(landing, /\b[\w/]+\.rs\b/, "landing page shows no source file names");

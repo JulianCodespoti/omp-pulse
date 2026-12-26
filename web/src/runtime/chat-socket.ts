@@ -228,6 +228,7 @@ export class ChatSocket {
     if ("DecompressionStream" in globalThis) caps.splice(1, 0, "defl");
     if (lean) caps.push("lean");
     url.searchParams.set("caps", caps.join(","));
+    url.searchParams.set("fill", "true");
     // Only the opening socket asks for the short first page; a reconnect's
     // bundle is a catch-up merge and keeps the daemon's default depth.
     if (this.hooks.awaitsFirstPage(generation, path))
