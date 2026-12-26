@@ -148,6 +148,53 @@ try {
   await (await page.$("[data-testid='switcher-clear-project']")).tap();
   await listed("all of them", (found) => found.length === 4);
 
+  // Android keeps the whole page when it goes into the background. Reading the
+  // list filter is a synchronous trip from the renderer to the app, not a JS
+  // property lookup. Count the waits rather than assuming how fast they are.
+  await atRest(page);
+  await page.evaluate(() => {
+    let choice = "";
+    window.OmpLocal.shared = (name) => {
+      if (name !== "computer") return "";
+      if (!document.hidden) window.askedForFilter.push(performance.now());
+      return choice;
+    };
+    window.OmpLocal.share = (name, value) => { if (name === "computer") choice = value; };
+    window.askedForFilter = [];
+  });
+  const outside = await browser.newPage();
+  for (const [why, filter, count] of [
+    ["the same list", "", 4],
+    ["studio alone", new URL(studio.url).origin, 2],
+    ["the list left on desk", new URL(desk.url).origin, 4],
+  ]) {
+    await outside.bringToFront();
+    await until("Chats to be hidden", () => page.evaluate(() => document.hidden));
+    await page.evaluate((list, filter) => {
+      window.OmpLocal.share("computer", filter);
+      window.askedForFilter = [];
+      window.firstPaint = undefined;
+      document.addEventListener("visibilitychange", () => {
+        const observer = new IntersectionObserver(([frame]) => {
+          observer.disconnect();
+          window.firstPaint = frame.time;
+        });
+        observer.observe(document.querySelector(list));
+      }, { once: true });
+    }, LIST, filter);
+    await page.bringToFront();
+    await page.waitForFunction(() => window.firstPaint !== undefined);
+    await atRest(page);
+    const { reads, before } = await page.evaluate(() => ({
+      reads: window.askedForFilter.length,
+      before: window.askedForFilter.filter((time) => time <= window.firstPaint).length,
+    }));
+    now = await rows();
+    check(`back to ${why}: the right chats`, now.length === count && now.filter((row) => !row.computer).length === 2, order(now));
+    check(`back to ${why}: one blocking call for the filter`, reads === 1, `${reads} calls, ${before} before paint`);
+  }
+  await outside.close();
+
   // Off: its chats cannot be opened, so they go, and the list says why.
   desk.state = "offline";
   now = await listed("only studio's", (found) => found.length === 2);
