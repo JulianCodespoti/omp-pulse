@@ -1,4 +1,4 @@
-name: Compare both native Windows callers before and after the scope fix
+name: Check Windows installer instructions, scope and archive checks in both shells
 on:
   push:
     branches: [test/readme-first-reply]
@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 env:
-  ORIGINAL: 240d08bad6049f01004a03629088132809f58f37
+  ORIGINAL: f07f64ada485fdbad01b23ee28a29a7b87fc531d
 jobs:
   regression:
     runs-on: windows-latest
@@ -23,12 +23,24 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - name: The same tests on the original script, then the proposed one
-        shell: cmd
+      - name: Inspect the old example as text and test the reviewed example without changing policy
+        shell: bash
         run: |
-          copy /y scripts\release\release-tooling.test.mjs baseline\scripts\release\release-tooling.test.mjs
-          node --test --test-reporter=tap --test-name-pattern="(powershell|pwsh): latest" baseline/scripts/release/release-tooling.test.mjs > baseline.tap 2>&1
-          if not errorlevel 1 exit /b 1
-          node -e "const test=require('node:assert/strict');const failures=require('fs').readFileSync('baseline.tap','utf8').split(/^ +not ok [12] - iex preserves /m).slice(1);test.equal(failures.length,4);for(const f of failures){test.match(f.split(/^ +\.\.\.\r?$/m)[0],/installer left ErrorActionPreference at Stop/);console.log('Caught Stop:',f.split(/\r?\n/)[0])}console.log('PASS all four controls caught Stop')"
-          if errorlevel 1 exit /b 1
-          node --test --test-reporter=tap --test-name-pattern="(powershell|pwsh): latest|Windows installer parses" scripts/release/release-tooling.test.mjs extensions/test/windows-installer.test.mjs
+          set -euo pipefail
+          test "$(git -C baseline rev-parse HEAD)" = "$ORIGINAL"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          testfile=extensions/test/windows-installer.test.mjs
+          cp "$testfile" "baseline/$testfile"
+          cd baseline
+          rc=0
+          node --test --test-reporter=tap --test-name-pattern='usage keeps' "$testfile" > before.tap 2>&1 || rc=$?
+          test "$rc" = 1
+          grep '^not ok .*usage keeps' before.tap
+          grep "^  error: 'installer suggests a policy override'" before.tap
+          # No executable line, including the checksum check, should change.
+          node -e "const fs=require('node:fs'),body=p=>fs.readFileSync(p,'utf8').replace(/^(#.*|[ \t]*)\r?\n/gm,''); require('node:assert/strict').equal(body('install.ps1'),body('../install.ps1'))"
+          cp ../install.ps1 .
+          node --test --test-reporter=tap --test-name-pattern='(powershell|pwsh): latest|Windows installer' scripts/release/release-tooling.test.mjs "$testfile" > after.tap 2>&1 || { grep -E '^ *(not ok |error:)' after.tap; exit 1; }
+          grep -E '^ *(ok |# (pass|fail|skipped))' after.tap
+          grep -q '^# skipped 0' after.tap
+          grep -q '^# pass 10' after.tap
