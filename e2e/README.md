@@ -210,6 +210,7 @@ failures.
 |---|---|---|---|
 | `pulse-smoke.py` | daemon | REST + WebSocket smoke: API, lazy spawn, watcher, RPC, file writes; skips and names live-child checks without omp | no |
 | `verify-answer-loop.mjs` | daemon | every rejection branch of `POST /api/panes/answer` | no |
+| `verify-restart-receipt.mjs` | daemon | after two power cuts, one saved message cannot confirm identical sends from both phones | no |
 | `verify-issue-regressions.py` | daemon | provider-free HTTP smoke: project-scoped search, no HOME fallback and 404 downloads, resume targets, Git conflicts, withdrawn-queue journal replay and acknowledgement | no |
 | `verify-session-discovery.mjs` | daemon | real filesystem events reach the listing WebSocket with no polling | no |
 | `verify-catching-up.mjs` | daemon | a phone that was put away or stopped reading is brought up to date once over its socket, and ordered to fetch the chat again only where frames were lost | no |
