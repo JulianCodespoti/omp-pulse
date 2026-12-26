@@ -729,6 +729,44 @@ for (const noteFirst of [true, false])
     assert.deepEqual(texts(), ["u8", "u9", "Job done", "Half a loaf", "Wait"], "a saved answer always wins");
   });
 
+test("a note overtaking the socket still leaves a place for the reply it overtook", () => {
+  const { store, controller } = fixture({ cap: 60 });
+  const reply = (text, at = 3000) => ({ role: "assistant", api: "test", provider: "test", model: "one", timestamp: at, content: [{ type: "text", text }] });
+  const shown = () => [...store.getState().messages, store.getState().streamingMessage].filter(Boolean).map(row => row.text);
+  const note = (id, parentId, timestamp) => ({ type: "custom_message", customType: "job", id, parentId, timestamp, content: id, display: true });
+  controller.pages.takePage([note("One", "u9", 2000), note("Two", "One", 4000), note("Three", "Two", 5000)], { from: 100, to: 130, isNews: true });
+  controller.live.setStreamingMessage(reply("Half"), "begins");
+  assert.deepEqual(shown(), ["u8", "u9", "One", "Half", "Two", "Three"]);
+  controller.live.setStreamingMessage(reply("Half a loaf"));
+  assert.deepEqual(shown(), ["u8", "u9", "One", "Half a loaf", "Two", "Three"]);
+  controller.live.commitStreamingMessage();
+  assert.deepEqual(shown(), ["u8", "u9", "One", "Half a loaf", "Two", "Three"]);
+  // omp can save the whole answer after reporting the jobs. The file decides.
+  controller.pages.takePage([{
+    type: "message", id: "saved", parentId: "Three", timestamp: 6000, message: reply("Half a loaf"),
+  }], { from: 130, to: 140, isNews: true });
+  assert.deepEqual(shown(), ["u8", "u9", "One", "Two", "Three", "Half a loaf"]);
+  const held = store.getState().messages;
+  controller.live.setStreamingMessage(reply("Another", 7000), "begins");
+  controller.live.setStreamingMessage(reply("Another loaf", 7000));
+  assert.equal(store.getState().messages, held, "the usual stream changes only the live row");
+  assert.equal(store.getState().streamingMessage.text, "Another loaf");
+});
+
+test("a note after a crash must not wipe an earlier error that omp never writes to the file", () => {
+  const { store, controller } = fixture({ cap: 60 });
+  controller.live.commitStreamingMessage({
+    role: "assistant", api: "test", provider: "test", model: "one", timestamp: 3000, content: [], stopReason: "error", errorMessage: "Context full",
+  });
+  store.getState().apply({ type: "child-ended" });
+  controller.pages.takePage([{
+    type: "custom_message", customType: "job", id: "note", parentId: "u9", timestamp: 5000, content: "Job done", display: true,
+  }], { from: 100, to: 110, isNews: true });
+  assert.deepEqual(store.getState().messages.map(row => row.errorMessage ?? row.text), ["u8", "u9", "Context full", "Job done"]);
+  controller.pages.takePage([written("Again")], { from: 110, to: 120, isNews: true });
+  assert.ok(!store.getState().messages.some(row => row.errorMessage));
+});
+
 test("what a dead process had begun to say does not stand under the message sent after it", () => {
   const { store, controller } = fixture({ cap: 60 });
   store.getState().apply({ type: "reply", reply: { id: "live", role: "assistant", text: "Half a", parts: [{ kind: "text", text: "Half a" }], startKey: "start:3000", startedAt: 3_000 }, begins: true });
