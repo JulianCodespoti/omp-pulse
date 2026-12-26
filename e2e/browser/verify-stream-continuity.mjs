@@ -136,21 +136,26 @@ try {
   read.resolve();
   const final = await find(first, answer);
 
-  // The other phone is following with the editor focused. At the end of
+  // The phone is following with the editor focused. At the end of
   // the turn Steer / Queue goes and the reply's Copy button takes its place.
   // Count the frames in between too: one of them used the old editor height.
-  await second.bringToFront();
-  await find(second, answer);
   const input = '[data-testid="composer-input"]';
   const modes = '[data-testid="send-mode"]';
-  await second.tap(input);
-  await second.waitForSelector(modes, { visible: true });
-  await second.$eval('.chat-scroll', chat => { chat.scrollTop = chat.scrollHeight; });
-  await recordPainted(second);
-  await second.waitForFunction(() => window.__painted.length >= 4 && window.__painted.slice(-4).every(f => Math.abs(f.distance) <= 1));
-  await takePainted(second);
+  await first.tap(input);
+  await first.waitForSelector(modes, { visible: true });
+  await first.$eval('.chat-scroll', chat => { chat.scrollTop = chat.scrollHeight; });
+  await recordPainted(first);
+  await first.waitForFunction(() => window.__painted.length >= 4 && window.__painted.slice(-4).every(f => Math.abs(f.distance) <= 1));
+  await takePainted(first);
   finish.resolve();
   await Promise.all([prompt, settled.promise]);
+  await first.waitForSelector('[data-testid="turn-copy"]', { visible: true });
+  await first.waitForSelector(modes, { hidden: true });
+  await first.waitForFunction(() => window.__painted.length >= 4 && window.__painted.slice(-3).every(f => Math.abs(f.distance) <= 1));
+  const gaps = (await takePainted(first)).filter(f => f.shown).map(f => f.distance);
+  console.log("End of the reply relative to the editor (px):", gaps.join(", "));
+  assert.ok(gaps.length && gaps.every(px => Math.abs(px) <= 2), "the reply stays against the editor as the turn ends");
+  await first.$eval(input, el => el.blur());
   await first.waitForFunction(() => !document.querySelector('[data-testid="composer-stop"]'));
   await first.waitForFunction(() => [...document.querySelectorAll('.chat-scroll [data-entry-id]')]
     .some(el => el.textContent.includes("Jade: the file check is complete.")));
