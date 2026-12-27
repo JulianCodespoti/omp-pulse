@@ -131,11 +131,13 @@ export function removeQueuedMessage(state: BridgeState, request: ControlRequest)
   const session = ownerSession(state);
   if (!state.queueAccess.snapshot(session)) unsupportedQueueOwner();
   const taken = state.queueAccess.take(session, queue, itemId);
-  return taken
-    ? retainWithdrawal(state, request.sessionPath, "message", {
-      removed: true, text: taken.text, ...(taken.commandId ? { commandId: taken.commandId } : {}), ...(taken.images?.length ? { images: taken.images } : {}),
-    }, itemId)
-    : jsonResponse({ ok: true, data: { removed: false } });
+  if (!taken) return jsonResponse({ ok: true, data: { removed: false } });
+  const removed = { removed: true, ...(taken.commandId ? { commandId: taken.commandId } : {}) };
+  // Do not leave the next phone a draft if this one tapped Remove, not Edit.
+  if (request.params.discard === true) return jsonResponse({ ok: true, data: removed });
+  return retainWithdrawal(state, request.sessionPath, "message", {
+    ...removed, text: taken.text, ...(taken.images?.length ? { images: taken.images } : {}),
+  }, itemId);
 }
 
 export function promoteQueuedMessage(state: BridgeState, request: ControlRequest): ControlReply {

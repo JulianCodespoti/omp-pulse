@@ -746,12 +746,19 @@ async fn run_rpc(state: Arc<AppState>, body: Value) -> Response {
     // Queue edits must reach the accepted live owner. A desktop queue is not
     // empty merely because the daemon has no child for the conversation.
     if matches!(cmd, "remove_queued_message" | "promote_queued_message") {
+        let discard = cmd == "remove_queued_message" && params["discard"] == true;
         let owner = write_path(&state, &session).await;
         if let WritePath::Desktop(pid) = owner {
-            if cmd == "promote_queued_message"
+            // An older terminal would journal a discard as if it were Edit.
+            let required = if discard {
+                "discard_queued_message"
+            } else {
+                cmd
+            };
+            if (discard || cmd == "promote_queued_message")
                 && !crate::omp::desktop::owners(&session)
                     .iter()
-                    .any(|o| o.pid == pid && o.has("promote_queued_message"))
+                    .any(|o| o.pid == pid && o.has(required))
             {
                 return extension_outdated_body();
             }
@@ -771,7 +778,7 @@ async fn run_rpc(state: Arc<AppState>, body: Value) -> Response {
             };
             return ok(json!({ "ok": true, "data": data }));
         }
-        // The daemon's own child answers with the removed text; journal it
+        // The daemon's own child answers with the text; for Edit, journal it
         // before replying, off the HTTP waiter's lifetime, keyed by the
         // owner-issued item so a repeat delivery is one record. A desktop
         // owner journals in its extension and the reply already carries the id.
@@ -785,8 +792,11 @@ async fn run_rpc(state: Arc<AppState>, body: Value) -> Response {
             return match queue_recovery::capture(
                 state.cfg.state_dir.clone(),
                 children.working_file(&chat),
-                "message",
-                Some(item_id),
+                if discard {
+                    queue_recovery::Withdrawal::Discard
+                } else {
+                    queue_recovery::Withdrawal::Edit(item_id)
+                },
                 async move {
                     children
                         .rpc(&chat, "remove_queued_message", params)

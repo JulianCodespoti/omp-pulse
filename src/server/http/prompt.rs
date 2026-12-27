@@ -220,40 +220,53 @@ pub(super) async fn prompt(
     // Before the ledger knows of it: what it knows of and nobody is sending was
     // cut off.
     let sending = Sending::new([raw, &session, command_id, text], images, delivery).begin();
+    // A blocking write can finish even after hyper drops this handler. Start
+    // the independent task *before* that write: losing the link as it committed
+    // used to leave a dispatching receipt with nobody to send the message.
+    // Retrying the command ID could only return that same receipt.
+    let route = crate::task::spawn(admit_prompt(state, sending, fingerprint, witness));
+    match route.await {
+        Ok(response) => response,
+        Err(e) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+async fn admit_prompt(
+    state: Arc<AppState>,
+    sending: Arc<Sending>,
+    fingerprint: String,
+    witness: String,
+) -> Response {
     // The phone may name the original file or the copy. Find their common
     // destination before writing the receipt, but keep it bound to the name
     // the phone sent. Only new commands can reach writer selection below.
-    let chat = Chat::act(&state.children, &session).await;
-    // Single atomic persist (including any wait in line) offloaded from the
-    // 2-thread tokio worker pool so double-fsync never stalls HTTP/WS frames.
-    let submitted = {
+    let chat = Chat::act(&state.children, &sending.session).await;
+    // Single atomic persist offloaded from the two tokio workers so the
+    // double fsync never stalls HTTP or socket frames.
+    let submitted = crate::task::spawn_blocking({
         let commands = Arc::clone(&state.commands);
-        let cmd_id = command_id.to_owned();
-        let sess = session.clone();
         let destination = chat.file().to_owned();
-        let fp = fingerprint;
-        let wit = witness;
-        match crate::task::spawn_blocking(move || {
-            commands.submit_dispatching_witnessed(&cmd_id, &sess, &destination, &fp, Some(&wit))
-        })
-        .await
-        {
-            Ok(res) => res,
-            Err(e) => return err_status(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        let item = Arc::clone(&sending);
+        move || {
+            commands.submit_dispatching_witnessed(
+                &item.command_id,
+                &item.session,
+                &destination,
+                &fingerprint,
+                Some(&witness),
+            )
         }
+    });
+    let submitted = match submitted.await {
+        Ok(result) => result,
+        Err(e) => return err_status(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
-    if let Some(response) = prompt_admission_response(submitted, raw, &session) {
+    if let Some(response) = prompt_admission_response(submitted, &sending.named, &sending.session) {
         return response;
     }
-    // Everything past admission runs in a task the request does not own.
-    // Routing awaits (stored-link attach, adoption, closing our child, the
-    // desktop bridge RPC) and hyper drops a handler future when its client
-    // goes away — the Android client gives up after 20 s, a backgrounded
-    // WebView sooner. A dropped handler left the receipt at `dispatching`
-    // until the next daemon restart, and every outbox retry of the same
-    // commandId replayed that receipt: a send pending forever. A JoinHandle
-    // dropped with the request leaves the task running to its final receipt.
-    //
+    // Routing also outlives the request: stored-link attach, adoption,
+    // closing our child and the desktop RPC can all outlast the Android
+    // client's 20 s deadline or a WebView going into the background.
     // The timeout covers waiting for earlier messages as well as child boot
     // and the RPC. A slow link or a cold child (session switch, model
     // negotiation) used to hold this response past the Android client's 20 s
@@ -263,15 +276,18 @@ pub(super) async fn prompt(
     // picks it up. A fast child still answers inline with the final receipt.
     let route = crate::task::spawn({
         let state = Arc::clone(&state);
+        let sending = Arc::clone(&sending);
         async move { prompt_route(&state, &sending, false).await }
     });
+    let (raw, session) = (sending.named.as_str(), sending.session.as_str());
+    let command_id = sending.command_id.as_str();
     match tokio::time::timeout(PROMPT_ACK_WAIT, route).await {
-        Ok(Ok(Ok(receipt))) => bound_receipt_response(raw, &session, receipt, None),
+        Ok(Ok(Ok(receipt))) => bound_receipt_response(raw, session, receipt, None),
         Ok(Ok(Err(e))) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e),
         Ok(Err(e)) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
         // Still dispatching: answer with the durable receipt as it stands.
         Err(_) => match state.commands.get(command_id) {
-            Ok(Some(receipt)) => bound_receipt_response(raw, &session, receipt, None),
+            Ok(Some(receipt)) => bound_receipt_response(raw, session, receipt, None),
             Ok(None) => err_status(StatusCode::INTERNAL_SERVER_ERROR, "command receipt missing"),
             Err(e) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e),
         },

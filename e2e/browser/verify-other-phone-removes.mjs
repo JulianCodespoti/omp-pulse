@@ -49,9 +49,9 @@ async function send(page, text, queue = false) {
   assert.equal((await (await posted).json()).ok, true);
   await page.waitForFunction(s => document.querySelector(s)?.value === "", {}, input);
 }
-async function withdraw(page, edit = false) {
+async function withdraw(page, edit = false, index = 0) {
   const answer = page.waitForResponse(r => new URL(r.url()).pathname === "/api/rpc" && JSON.parse(r.request().postData() ?? "null")?.command === "remove_queued_message");
-  await page.$eval(`${chip} button[aria-label="${edit ? "Edit" : "Remove queued message"}"]`, el => el.click());
+  await page.$$eval(`${chip} button[aria-label="${edit ? "Edit" : "Remove queued message"}"]`, (els, i) => els[i].click(), index);
   const { data } = await (await answer).json();
   assert.equal(data?.removed, true);
   return data.commandId;
@@ -114,6 +114,37 @@ async function exercise(owner, sessionPath) {
     }
     assert.equal((await receipt(posts[4].commandId)).state, "received");
   }
+  // Neither reply reaches the editor. Only the item taken back for editing
+  // belongs in the draft on the phone that next opens the chat.
+  const discard = "Leave this out", edit = "Bring this back";
+  await send(pages[0], discard, true);
+  await held(2);
+  await send(pages[0], edit, true);
+  await held(3);
+  await pages[0].close();
+  await b.evaluate(() => {
+    const send = window.fetch;
+    window.fetch = async (input, init) => {
+      const reply = await send(input, init);
+      if (new URL(reply.url).pathname === "/api/rpc" && JSON.parse(init.body).command === "remove_queued_message") {
+        return new Promise(() => {});
+      }
+      return reply;
+    };
+  });
+  // Leave the retained twin, at index zero, in the queue throughout.
+  for (const [index, editing] of [[5, false], [6, true]]) {
+    assert.equal(await withdraw(b, editing, 1), posts[index].commandId);
+    await b.waitForFunction((s, n) => document.querySelectorAll(s).length === n, {}, chip, 7 - index);
+  }
+  await b.close();
+  pages[0] = await phone(browsers[0]);
+  await pages[0].waitForFunction((s, word) => document.querySelector(s)?.value.includes(word), {}, input, edit);
+  const draft = await pages[0].$eval(input, el => el.value);
+  console.log(owner, "after losing both replies", { removed: draft.includes(discard), edited: draft.includes(edit) });
+  if (draft !== edit) observations.push(`${owner}: Remove returned to the draft`);
+  pages[1] = await phone(browsers[1]);
+  await held(1);
   finish.resolve();
   const rows = () => readFileSync(sessionPath, "utf8").trim().split("\n").map(line => JSON.parse(line)).filter(row => row.type === "message" && ["assistant", "user"].includes(row.message.role));
   await until("the retained twin ran", () => JSON.stringify(rows().at(-1)?.message.content).includes("One answer."));
@@ -121,7 +152,8 @@ async function exercise(owner, sessionPath) {
   const saved = rows();
   const words = text => saved.filter(row => JSON.stringify(row.message.content).includes(text)).length;
   assert.deepEqual([words(remote), words(own), words(twin), words("One answer.")], [0, 0, 1, 1]);
-  assert.deepEqual(posts.map(post => post.text), [prompt, remote, own, twin, twin]);
+  assert.deepEqual([words(discard), words(edit)], [0, 0]);
+  assert.deepEqual(posts.map(post => post.text), [prompt, remote, own, twin, twin, discard, edit]);
   assert(posts.every(post => post.sessionPath === sessionPath));
   await both(async p => {
     await until("both phones have the same saved messages", async () => (await p.$$('.chat-scroll [data-entry-id]')).length >= saved.length);
