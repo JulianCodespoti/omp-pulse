@@ -95,5 +95,5 @@ try {
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
-  await app.close();
+  app.stop();
 }
