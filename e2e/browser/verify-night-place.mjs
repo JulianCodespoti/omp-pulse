@@ -84,9 +84,21 @@ try {
   }) + "\n");
   reads = 0;
   await choose("Night line");
-  const after = await position();
-  console.log({ before, after, backwardReads: reads });
-  assert.ok(after !== null && Math.abs(after - before) <= 1, "back to the same line at the same offset");
+  // As in verify-switch-landing, follow the row through layout, including
+  // the page from the computer. A rounded scrollTop can cost a pixel on
+  // either visit. A row that drops out even for one frame fails.
+  const drift = await page.evaluate(async (selector, top) => {
+    let worst = 0;
+    for (let i = 0; i < 36; i++) {
+      await new Promise(requestAnimationFrame);
+      const row = document.querySelector(selector);
+      if (!row) return null;
+      worst = Math.max(worst, Math.abs(row.getBoundingClientRect().top - top));
+    }
+    return worst;
+  }, target, before);
+  console.log({ before, drift, backwardReads: reads });
+  assert.ok(drift !== null && drift <= 2, "back to the same line at the same offset");
   assert.ok(reads <= 1, "no walk through the night on return");
   await page.tap("[data-testid=jump-next]");
   await page.waitForFunction(() => document.querySelector(".chat-scroll")?.textContent.includes("The last train has arrived.") &&
