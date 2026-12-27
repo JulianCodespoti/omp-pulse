@@ -58,7 +58,6 @@ public final class LocalModeBridge {
     /** What each computer's page last said its reader has seen; see {@link #keepSeen}. */
     private static final String SEEN_PREFS = "omp_pulse_seen_chats";
     private static final int MAX_SEEN_CHARS = 64 * 1024;
-    private static final String OFFLINE_PREFS = "omp_pulse_offline_chats";
     private static final String SHARED_PREFS = "omp_pulse_shared";
     /** Kept in step with SharedName in web/src/platform/shared.ts. */
     private static final java.util.List<String> SHARED_NAMES = java.util.Arrays.asList("appearance", "computer", "pins", "new-chat", "handover");
@@ -290,23 +289,7 @@ public final class LocalModeBridge {
                 String token = com.omppulse.app.TokenStore.getTokenForOrigin(activity, origin);
                 if (token != null && !token.isEmpty()) others.add(new OtherChats.Computer(url, origin, token));
             }
-            StringBuilder version = new StringBuilder().append(OTHER_CHATS.refresh(others));
-            SharedPreferences saved = activity.getSharedPreferences(OFFLINE_PREFS, Context.MODE_PRIVATE);
-            java.util.Map<String, String> copies = new java.util.HashMap<>();
-            // A switched page can be the first thing loaded after the OS
-            // killed Pulse. Never offer another pairing's directory.
-            for (OtherChats.Computer computer : others) {
-                String key = computer.origin;
-                String rows = saved.getString(key, null);
-                if (rows != null && (saved.getLong(key + "/until", 0) <= System.currentTimeMillis()
-                        || !com.omppulse.app.NativeOutbox.namespace(computer.token).equals(saved.getString(key + "/scope", "")))) {
-                    forgetCopies(key);
-                    rows = null;
-                }
-                version.append(':').append(rows == null ? 0 : saved.getLong(key + "/revision", 0));
-                if (rows != null) copies.put(key, rows);
-            }
-            String revision = version.toString();
+            String revision = String.valueOf(OTHER_CHATS.refresh(others));
             // Whoever reads this list may go to one of them.
             java.util.List<String> online = new java.util.ArrayList<>();
             for (OtherChats.Answer answer : OTHER_CHATS.answers()) if (OtherChats.ONLINE.equals(answer.state)) online.add(answer.url);
@@ -315,10 +298,7 @@ public final class LocalModeBridge {
             SharedPreferences seen = activity.getSharedPreferences(SEEN_PREFS, Context.MODE_PRIVATE);
             org.json.JSONArray computers = new org.json.JSONArray();
             for (OtherChats.Answer answer : OTHER_CHATS.answers()) {
-                String origin = NativeConfig.originOf(answer.url);
-                if (OtherChats.UNPAIRED.equals(answer.state) && copies.remove(origin) != null) forgetCopies(origin);
                 computers.put(new JSONObject()
-                        .put("saved", orNull(copies.get(origin)))
                         .put("url", answer.url)
                         .put("state", answer.state)
                         .put("chats", orNull(answer.chats))
@@ -371,35 +351,6 @@ public final class LocalModeBridge {
         }
     }
 
-    // Every origin has its own IndexedDB and its own service worker. Only
-    // this small index of offline chats needs to cross between WebViews.
-    @JavascriptInterface
-    public void keepOffline(String namespace, String rows, long expiresAt) {
-        if (!trusted() || rows == null || rows.length() > 256 * 1024) return;
-        String here = NativeConfig.originOf(page.trackedPageUrl());
-        if (here == null) return;
-        try {
-            String token = com.omppulse.app.TokenStore.getTokenForOrigin(activity, here);
-            if (token == null || token.isEmpty() || !com.omppulse.app.NativeOutbox.namespace(token).equals(namespace)) return;
-            if (rows.equals("[]") || expiresAt <= System.currentTimeMillis()) {
-                forgetCopies(here);
-                return;
-            }
-            SharedPreferences saved = activity.getSharedPreferences(OFFLINE_PREFS, Context.MODE_PRIVATE);
-            saved.edit().putString(here, rows)
-                    .putString(here + "/scope", namespace)
-                    .putLong(here + "/until", Math.min(expiresAt, System.currentTimeMillis() + 7L * 86_400_000))
-                    .putLong(here + "/revision", saved.getLong(here + "/revision", 0) + 1).apply();
-        } catch (Exception unavailable) {
-            Log.w(TAG, "Cannot keep offline chat list");
-        }
-    }
-
-    private void forgetCopies(String origin) {
-        activity.getSharedPreferences(OFFLINE_PREFS, Context.MODE_PRIVATE).edit()
-                .remove(origin).remove(origin + "/scope").remove(origin + "/until").remove(origin + "/revision").apply();
-    }
-
     /**
      * Forget a saved computer. Forgetting the one in use while in computer
      * mode restarts onto the next one, or onto the first-run screen when none
@@ -411,7 +362,6 @@ public final class LocalModeBridge {
         boolean activeChanged = NativeConfig.forgetComputer(activity, url);
         String origin = NativeConfig.originOf(url);
         OTHER_CHATS.forget(origin);
-        forgetCopies(origin);
         activity.getSharedPreferences(SEEN_PREFS, Context.MODE_PRIVATE).edit().remove(origin).apply();
         activity.runOnUiThread(() -> activity.forget(url));
         LocalRuntime runtime = LocalRuntime.get(activity);

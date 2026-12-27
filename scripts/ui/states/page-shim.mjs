@@ -120,10 +120,9 @@ export function pageShim(cfg) {
       shared: (name) => cfg.ompLocal.shared?.[name] ?? "",
       share() {},
       // `cfg.ompLocal.otherChats`: [{url, state, sessions}], as the app hands them over.
-      otherChats: (known) => known ? "" : JSON.stringify({ revision: "1", computers: (cfg.ompLocal.otherChats ?? []).map(({ url, state, sessions, saved, awaiting = [], seen = {} }) =>
-        ({ url, state, saved: JSON.stringify(saved), chats: JSON.stringify({ sessions }), awaiting: JSON.stringify({ sessions: awaiting }), seen: JSON.stringify(seen) })) }),
+      otherChats: (known) => known ? "" : JSON.stringify({ revision: "1", computers: (cfg.ompLocal.otherChats ?? []).map(({ url, state, sessions, awaiting = [], seen = {} }) =>
+        ({ url, state, chats: JSON.stringify({ sessions }), awaiting: JSON.stringify({ sessions: awaiting }), seen: JSON.stringify(seen) })) }),
       keepSeen() {},
-      keepOffline() {},
       computerStatus: json(cfg.ompLocal.computerStatus ?? {}),
       forgetComputer() {},
       connectLaptop: json({ ok: true }),

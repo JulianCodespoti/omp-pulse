@@ -1230,7 +1230,7 @@ export const RECIPES = [
     setup: (env) => {
       const url = "https://desk-pc.example-tailnet.ts.net/app/";
       const saved = ["Port the printer driver", "Nightly build is slow"].map((title, i) => ({ title, path: `C:/desk/${i}.jsonl`, activeAt: now - i * 60_000 }));
-      return { ompLocal: PHONE({ mode: "laptop", computers: [url, env.appUrl], otherChats: [{ url, state: "offline", saved }] }) };
+      return { ompLocal: PHONE({ mode: "laptop", computers: [url, env.appUrl], otherChats: [{ url, state: "offline", seen: { "": { until: Date.now() + 86_400_000, chats: saved } } }] }) };
     },
     run: async (ui) => { await openDrawer(ui); await ui.click("[data-testid='offline-chats']"); await ui.text("Nightly build is slow"); }
   },

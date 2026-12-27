@@ -23,7 +23,7 @@ function phone(t, db = memoryIndexedDb()) {
   const worker = new w.EventTarget();
   worker.controller = {};
   w.navigator.serviceWorker = worker;
-  w.OmpLocal = {state: () => '{"mode":"laptop"}', keepOffline: (key, list) => kept.push([key, JSON.parse(list)])};
+  w.OmpLocal = {state: () => '{"mode":"laptop"}', keepSeen: list => kept.push(JSON.parse(list)['']?.chats ?? [])};
   const http = { token: 'paired', async request(url) {
     const path = new URL(url, 'http://synthetic.invalid').searchParams.get('session');
     reads.push(path);
@@ -50,8 +50,7 @@ test('a phone keeps twenty unopened chats for the next start, without rereading 
     assert.equal(cached.place.to,109);
     assert.equal(await next.loadTail(row.path,'cred-other'),null);
   }
-  assert.equal(here.kept.at(-1)[0],ns);
-  assert.deepEqual(here.kept.at(-1)[1].map(r => r.path),first.map(r => r.path));
+  assert.deepEqual(here.kept.at(-1).map(r => r.path),first.map(r => r.path));
   await next.list();
   assert.deepEqual(next.reads,[]);
   await next.list([{...rows[0], revision:'2'},...rows.slice(1)]);
@@ -64,7 +63,7 @@ test('a failed chat does not hide the next one or count as a copy', async t => {
   f.http.request = url => /%2F0&/.test(url) ? Promise.reject(new Error('link down')) : read(url);
   await f.list(rows.slice(0,2));
   assert.equal((await f.loadTail(rows[1].path, ns))?.messages[0].text, rows[1].title);
-  assert.deepEqual(f.kept.at(-1)[1].map(r => r.path),[rows[1].path]);
+  assert.deepEqual(f.kept.at(-1).map(r => r.path),[rows[1].path]);
 });
 
 for (const action of ['leave', 'clear', 'read']) test(`a late copy cannot undo ${action}`, async t => {
@@ -100,7 +99,7 @@ test('a pinned chat displaces an unpinned chat, never a later live answer', asyn
   assert.equal((await f.loadTail(rows[24].path, ns)).messages[0].text, rows[24].title);
   assert.equal(await f.loadTail(rows[19].path, ns), null);
   await f.clearAllCachedHistory(ns);
-  assert.deepEqual(f.kept.at(-1)[1], []);
+  assert.deepEqual(f.kept.at(-1), []);
   await f.list();
   assert.equal(f.reads.length, 20, 'clearing the phone must not immediately fetch all the messages again');
 });
@@ -122,5 +121,27 @@ test('Available offline waits for a shell that can open the copy', async t => {
   f.worker.controller = {};
   f.worker.dispatchEvent(new f.Event('controllerchange'));
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(f.kept.at(-1)[1].length, 2);
+  assert.equal(f.kept.at(-1).length, 2);
+});
+
+test('saved titles use the same bounded directory as the read markers', async t => {
+  const source = await bundleDomFixture(`import * as directory from '@/platform/chat-directory'; window.dir=directory;`);
+  const view = createDomFixture(source); t.after(view.close);
+  const w = view.window;
+  const writes = [];
+  const bridge = {keepSeen(value) { assert.ok(value.length <= 65536); writes.push(JSON.parse(value)); }};
+  const many = Array.from({length:50}, (_,i)=>({path:`/path/${i}`+'x'.repeat(2048),title:'item',reply:'not a title'}));
+  const seen = { '/on': 'r:18' };
+  w.dir.shareReadMarkers(bridge,seen);
+  w.dir.shareCopies(bridge,many,Date.now()+60000);
+  w.dir.shareReadMarkers(bridge, {...seen,'/next':'r:20','/long':'s'.repeat(65536)});
+  const page = writes.at(-1);
+  assert.equal(page['/on'],'r:18');assert.equal(page['/next'],'r:20');
+  const count = page[''].chats.length;assert.ok(count>0 && count<50);
+  assert.ok(!JSON.stringify(page).includes('not a title'));
+  assert.equal(w.dir.readDirectory(page,false).copies.length,count);
+  assert.equal(w.dir.readDirectory(page,true).copies.length,0);
+  page[''].until = Date.now()-1;
+  assert.equal(w.dir.readDirectory(page,false).copies.length,0);
+  assert.equal(w.dir.readDirectory(page,false).seen['/on'],'r:18');
 });

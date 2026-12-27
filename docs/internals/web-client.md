@@ -1121,7 +1121,10 @@ putting pins on the first page first. Saver does not fetch unread chats. Each
 page reads with its own credential, one chat at a time. It uses the same branch
 and message rules as opening a chat but does not mark the chat seen. A delayed
 read can replace only the copy it started from. The app shares a small index of
-the saved titles across pages, not the messages or pairing credentials. The
+the saved titles across pages, not the messages or pairing credentials. Each
+page writes this under the empty key alongside the existing read markers in
+`keepSeen`. Android removes the directory on Forget. A refusal from the
+computer hides its chats even before the copies expire. The
 **Available offline** filter uses what reached storage, not what the phone
 asked to read. Clearing history also clears this index and stops these reads
 until the next start.

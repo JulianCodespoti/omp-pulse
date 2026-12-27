@@ -1,6 +1,7 @@
 import { getPinnedSet } from "../app/session-format";
 import { entriesToTranscript } from "../domain/messages";
 import type { OmpHistoryPage, OmpSessionSummary } from "../domain/protocol";
+import { shareCopies } from "../platform/chat-directory";
 import { getOmpLocal, isPhoneMode, type OmpLocalBridge } from "../platform/local-mode";
 import { getPerformance } from "../platform/performance";
 import type { DaemonRequests } from "./daemon-requests";
@@ -21,6 +22,7 @@ const REFRESH_MS = 30_000;
 export class OfflineReading {
   private bridge?: OmpLocalBridge;
   private stopWatching?: () => void;
+  private stopAuth?: () => void;
   private stopped = false;
   private rows: readonly OmpSessionSummary[] = [];
   private refresh?: ReturnType<typeof setTimeout>;
@@ -37,6 +39,7 @@ export class OfflineReading {
     this.stopped = true;
     this.stop.abort();
     this.stopWatching?.();
+    this.stopAuth?.();
     clearTimeout(this.refresh);
     if (clear) this.tell([], 0);
   }
@@ -54,6 +57,7 @@ export class OfflineReading {
       if (!navigator.serviceWorker.controller) {
         navigator.serviceWorker.addEventListener("controllerchange", () => void this.publish(), { once: true, signal: this.stop.signal });
       }
+      this.stopAuth = this.store?.subscribe(state => { if (state.authRejected) this.retire(true); });
       this.stopWatching = onTailChange((scope, cleared) => {
         if (scope !== this.scope) return;
         if (cleared) this.retire(true);
@@ -143,11 +147,11 @@ export class OfflineReading {
   }
 
   private tell(rows: readonly OmpSessionSummary[], expires: number): void {
-    const list = JSON.stringify(rows.map(({ path, id, title, cwd, activeAt, mtime }) => ({ path, id, title, cwd, activeAt, mtime })));
+    const list = JSON.stringify(rows.map(({ path, title, activeAt }) => ({ path, title, activeAt })));
     const key = `${Math.floor(expires / 60_000)}:${list}`;
     if (this.published === key) return;
     this.published = key;
     this.store?.setState({ offlineChats: new Set(rows.map(row => row.path)) });
-    this.bridge?.keepOffline(this.scope, list, expires);
+    if (this.bridge) shareCopies(this.bridge, rows, expires);
   }
 }

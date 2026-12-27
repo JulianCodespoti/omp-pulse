@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 
 import type { OmpSessionSummary } from "../../domain/protocol";
+import { readDirectory, shareReadMarkers } from "../../platform/chat-directory";
 import { getOmpLocal, isPhoneMode, readLocalState } from "../../platform/local-mode";
 import { track } from "../../platform/telemetry";
 import { startVisibleInterval } from "../../runtime/visible-interval";
@@ -40,8 +41,11 @@ const SEEN_LIMIT = 50;
 
 let revision = "";
 let computers = NONE;
-/** The markers the app has: a listing that moves says nothing new about what was seen. */
-let told = "";
+// Android's revision covers the network answers, not a background page
+// saving the last copy while the drawer was open.
+let directoryReadAt = 0;
+let markers = "";
+let earliestExpiry = Infinity;
 /** The states last recorded: a computer that comes and goes shows only here. */
 let recorded = "";
 const listeners = new Set<() => void>();
@@ -56,7 +60,7 @@ function parsed(text: unknown): unknown {
 }
 
 /** One computer as the app hands it over; anything unreadable in it is left out. */
-function readComputer(raw: { url?: unknown; state?: unknown; chats?: unknown; saved?: unknown; awaiting?: unknown; seen?: unknown }): OtherComputer | null {
+function readComputer(raw: { url?: unknown; state?: unknown; chats?: unknown; awaiting?: unknown; seen?: unknown }): OtherComputer | null {
   if (typeof raw.url !== "string") return null;
   let host: string;
   try {
@@ -67,11 +71,9 @@ function readComputer(raw: { url?: unknown; state?: unknown; chats?: unknown; sa
   const { state } = raw;
   if (state !== "checking" && state !== "online" && state !== "offline" && state !== "unpaired") return null;
   const listing = parsed(raw.chats) as { sessions?: unknown } | null;
-  const saved = parsed(raw.saved);
-  const copies = state !== "unpaired" && Array.isArray(saved)
-    ? (saved as (Partial<OmpSessionSummary> | null)[]).filter((row): row is OmpSessionSummary => typeof row?.path === "string") : [];
   const waiting = parsed(raw.awaiting) as { sessions?: unknown } | null;
-  const seen = parsed(raw.seen);
+  const { seen, copies, until } = readDirectory(parsed(raw.seen), state === "unpaired");
+  earliestExpiry = Math.min(earliestExpiry, until);
   return {
     url: raw.url,
     name: computerName(host),
@@ -82,7 +84,7 @@ function readComputer(raw: { url?: unknown; state?: unknown; chats?: unknown; sa
       ? (listing.sessions as (Partial<OmpSessionSummary> | null)[]).filter((row): row is OmpSessionSummary => typeof row?.path === "string")
       : copies,
     awaiting: new Set(Array.isArray(waiting?.sessions) ? (waiting.sessions as string[]) : []),
-    seen: seen && typeof seen === "object" ? (seen as Record<string, string>) : {},
+    seen,
     pinned: pinnedOn(new URL(raw.url).origin),
   };
 }
@@ -93,7 +95,7 @@ function poll(): boolean {
   if (!bridge) return false;
   let answer: string;
   try {
-    answer = bridge.otherChats(revision);
+    answer = bridge.otherChats(Date.now() - directoryReadAt >= 5_000 ? "" : revision);
   } catch {
     // The app on the phone is updated by hand, some time after the computer that serves the page.
     return false;
@@ -101,6 +103,11 @@ function poll(): boolean {
   if (!answer) return true;
   const next = parsed(answer) as { revision?: unknown; computers?: unknown } | null;
   if (typeof next?.revision !== "string" || !Array.isArray(next.computers)) return true;
+  directoryReadAt = Date.now();
+  const directories = JSON.stringify(next.computers.map(c => c?.seen));
+  if (next.revision === revision && directories === markers && earliestExpiry > directoryReadAt) return true;
+  markers = directories;
+  earliestExpiry = Infinity;
   revision = next.revision;
   computers = next.computers.flatMap((raw) => readComputer(raw) ?? []);
   const states = computers.map((computer) => computer.state).join();
@@ -164,14 +171,7 @@ export function useKeptSeen(sessions: readonly OmpSessionSummary[]): void {
     const bridge = getOmpLocal();
     if (!bridge || sessions.length === 0) return;
     const timer = window.setTimeout(() => {
-      const markers = JSON.stringify(seenMarkers(sessions.slice(0, SEEN_LIMIT)));
-      if (markers === told) return;
-      told = markers;
-      try {
-        bridge.keepSeen(markers);
-      } catch {
-        // As in poll(): an app from before the one list.
-      }
+      shareReadMarkers(bridge, seenMarkers(sessions.slice(0, SEEN_LIMIT)));
     }, 500);
     return () => window.clearTimeout(timer);
   }, [sessions, version]);

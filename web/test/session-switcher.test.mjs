@@ -385,11 +385,11 @@ test('an active drawer follows a socket refresh without copying the main scope o
 
 // The Android app with one other computer, `desk`, whose chats it hands over as desk sent them.
 const DESK = 'https://desk.example-tailnet.ts.net/app/';
-function appWith(chats, { state = 'online', saved, awaiting = [], seen = {}, refusal, shared = {}, computers = [DESK] } = {}) {
+function appWith(chats, { state = 'online', saved, until = Date.now() + 60000, awaiting = [], seen = {}, refusal, shared = {}, computers = [DESK] } = {}) {
  const calls = [];
  return {
   calls, state: () => JSON.stringify({ mode: 'laptop', computers }), computerStatus: () => '{}',
-  otherChats: known => known === '1' ? '' : JSON.stringify({ revision: '1', computers: [{ url: DESK, state, saved: JSON.stringify(saved), chats: JSON.stringify({ sessions: chats }), awaiting: JSON.stringify({ sessions: awaiting }), seen: JSON.stringify(seen) }] }),
+  otherChats: known => known === '1' ? '' : JSON.stringify({ revision: '1', computers: [{ url: DESK, state, chats: JSON.stringify({ sessions: chats }), awaiting: JSON.stringify({ sessions: awaiting }), seen: JSON.stringify(saved ? {...seen, '': {until, chats:saved}} : seen) }] }),
   keepSeen: markers => calls.push(['keepSeen', JSON.parse(markers)]),
   openChatOn: (url, path) => { calls.push(['openChatOn', url, path]); return JSON.stringify(refusal ? { ok: false, error: refusal } : { ok: true }); },
   openListOn: url => { calls.push(['openListOn', url]); return '{"ok":true}'; },
