@@ -74,18 +74,23 @@ try {
   }, { timeout: 35_000, every: 75 });
   // A page landed, not necessarily the last wheel event. Park the words
   // at the reading line, not e.g. the space for files underneath them.
-  await page.waitForFunction(selector => {
-    const row = document.querySelector(selector);
-    if (!row) return false;
-    const { top } = row.getBoundingClientRect();
-    if (top > 340 && top < 365) return true;
-    row.scrollIntoView({ block: "center", behavior: "instant" });
-    return false;
-  }, {}, target);
   await atRest(page);
-  const position = () => page.evaluate(selector => document.querySelector(selector)?.getBoundingClientRect().top ?? null, target);
-  const before = await position();
-  assert.ok(before > 340 && before < 365);
+  const before = await page.evaluate(async selector => {
+    let lastHeight = -1, still = 0;
+    for (let i = 0; i < 180; i++) {
+      await new Promise(requestAnimationFrame);
+      const row = document.querySelector(selector);
+      const scroller = row?.closest(".chat-scroll");
+      if (!scroller) break;
+      const { top } = row.getBoundingClientRect();
+      const centred = top > 340 && top < 365;
+      still = centred && scroller.scrollHeight === lastHeight ? still + 1 : 0;
+      if (still === 6) return top;
+      lastHeight = scroller.scrollHeight;
+      if (!centred) row.scrollIntoView({ block: "center", behavior: "instant" });
+    }
+    throw new Error("could not centre the line");
+  }, target);
   await choose("West loop");
   appendFileSync(night, JSON.stringify({
     type: "message", id: "arrived", parentId: "a48", timestamp: new Date().toISOString(),
