@@ -1277,3 +1277,25 @@ test("twenty readers keep independent places, not the intervening hours of tool 
   await assert.rejects(f.controller.clearCachedHistory(), /storage is unavailable/);
   assert.equal(readingPages.take(path), undefined);
 });
+
+test("twenty image-heavy chats can keep the reading line without retaining every screenshot", () => {
+  const { controller, grow, store } = fixture({ cap: 60, held: [0, 4], last: 4 });
+  for (let i = 0; i < 5; i++) grow(5);
+  // The daemon supplies a cursor every five rows. Each page spans 200 KiB
+  // of the file, as with a few screenshots and their tool results.
+  const page = 200 * 1024;
+  const held = store.getState().transcript;
+  const lines = held.lines.map(line => line.at === undefined ? line : { ...line, at: line.at * page / 50 });
+  const { readingPages } = controller;
+  for (let i = 0; i < 20; i++) readingPages.keep(`${path}${i}`, { ...held, lines, to: 6 * page }, `u${13 + i % 4}`, []);
+  for (let i = 0; i < 20; i++) {
+    const copy = readingPages.take(`${path}${i}`);
+    assert.ok(copy, `chat ${i + 1} kept its place`);
+    const { from, to } = copy.place;
+    assert.ok(from > 0 && from % page === 0 && to < 6 * page && to % page === 0);
+    assert.ok(copy.more);
+    const saved = copy.messages.map(row => row.sourceEntryId);
+    assert.deepEqual(saved, rows(from * 5 / page, to * 5 / page - 1));
+    assert.ok(saved.includes(`u${13 + i % 4}`));
+  }
+});
