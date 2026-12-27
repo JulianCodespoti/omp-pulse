@@ -60,7 +60,8 @@ The owner stays the only writer, so this is also the strongest ownership proof
 `write_path` and `ChildManager::open` consult. A desktop omp running without the
 bundled extension stays read-only from its session file.
 
-Before replying to a restoring Stop or a queued Edit/Remove, the extension writes the
+Remove sends `discard: true` to an owner advertising `discard_queued_message`.
+It leaves no draft. Before replying to a restoring Stop or Edit, the extension writes the
 withdrawn text and photos to the same per-session journal the daemon reads
 (`queue-recovery/` in the state directory) and returns its `recoveryId`. A record too
 large for the link frame stays intact on disk and the reply carries only

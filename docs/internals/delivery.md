@@ -319,9 +319,10 @@ per session (oldest dropped first) and never logs message text.
 The browser restores that record into the captured session and credential-scoped
 draft using its `recoveryId`, then calls `acknowledge_queue_recovery` only after
 text and photo persistence completes; acknowledging twice is harmless. Duplicate
-replay does not duplicate content. An explicit Remove action may acknowledge a
-deliberate discard. Reconnect replays unacknowledged records; recovery never sends
-a prompt.
+replay does not duplicate content. Remove tells the owner to discard the item
+without writing a draft. Otherwise losing the reply could put the discarded
+words in the editor on another phone. Reconnect replays unacknowledged records;
+recovery never sends a prompt.
 
 Native RPC timeout or process death before a phone-owned response reaches the
 daemon remains outside response journaling. Native truncation/photo-loss flags

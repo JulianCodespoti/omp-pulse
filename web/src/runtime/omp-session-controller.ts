@@ -486,8 +486,8 @@ export class OmpSessionController {
   /**
    * Drop the exact held occurrence selected from the owner's snapshot. The
    * chip list re-arrives as a `queue_update`; matching text is never identity.
-   * With `restore` false the caller discards the content, so a journalled
-   * record that was too large to return inline is acknowledged at once.
+   * Tell the owner about Remove before it acts. If we wait until the
+   * reply to discard the draft, a disconnect can put it on another phone.
    */
   async removeQueuedMessage(queue: "steering" | "followUp", message: string, itemId: string, restore = true): Promise<{
     removed: boolean; withdrawn: WithdrawnQueue; namespace: string; sessionPath: string | null;
@@ -502,7 +502,7 @@ export class OmpSessionController {
       else if (receipt) had.set(`local:${commandId}`, receipt.createdAt + this.state.clockShift <= this.owner.queueAsOf);
     }
     const sent = sentBehind(queuedMessages, this.store.getState().transcript.waiting, itemId, had);
-    const result = (await this.execRpc("remove_queued_message", { itemId, queue })) as JsonObject;
+    const result = (await this.execRpc("remove_queued_message", { itemId, queue, ...(!restore && { discard: true }) })) as JsonObject;
     const data = result.data as JsonObject | undefined;
     // Another phone may have sent these same words. When the owner knows
     // the command it took back, no other local bubble is evidence for it.

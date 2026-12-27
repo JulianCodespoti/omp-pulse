@@ -208,7 +208,7 @@ for(const action of ['remove','promote'])for(const outcome of ['true','false','e
     for(const marker of [1,null]){await c.update(actionableQueue(marker));assert.equal(button.disabled,true);assert.equal(rows(c.w)[3]===row,true);await c.act(()=>saved());assert.equal(c.pending.length,1);assert.equal(c.commands().length,1)}
     if(action==='promote')assert.ok([...row.querySelectorAll('button')].every(b=>b.disabled));
     const before=c.store.getState().queuedMessages;
-    const payload=c.pending[0].payload;assert.deepEqual(payload,{sessionPath:TARGET,command:action==='remove'?'remove_queued_message':'promote_queued_message',params:action==='remove'?{itemId:'held-follow-up',queue:'followUp'}:{itemId:'held-follow-up'}});
+    const payload=c.pending[0].payload;assert.deepEqual(payload,{sessionPath:TARGET,command:action==='remove'?'remove_queued_message':'promote_queued_message',params:action==='remove'?{itemId:'held-follow-up',queue:'followUp',discard:true}:{itemId:'held-follow-up'}});
     await c.act(()=>{if(outcome==='error')c.pending[0].reject(new c.w.Error('synthetic action failure'));else c.pending[0].resolve({[action==='remove'?'removed':'promoted']:outcome==='true'})});
     assert.equal(c.store.getState().queuedMessages,before);assert.equal(rows(c.w).length,4);assert.equal(button.disabled,false);assert.equal(c.commands().length,1);
     if(outcome==='false')assert.match(c.w.document.body.textContent,/no longer held/);else if(outcome==='error')assert.match(c.w.document.body.textContent,/synthetic action failure/i);else assert.doesNotMatch(c.w.document.body.textContent,/no longer held|synthetic action failure/i);
@@ -224,7 +224,7 @@ test('live duplicate is read-only and held duplicate removal sends its exact own
     assert.equal(rows(c.w)[0].querySelector('button[aria-label="Remove queued message"]')===null,true);
     const held=rows(c.w)[1].querySelector('button[aria-label="Remove queued message"]');
     await c.act(()=>held.click());assert.equal(c.pending.length,1);
-    assert.deepEqual(c.pending[0].payload,{sessionPath:TARGET,command:'remove_queued_message',params:{itemId:'held-b',queue:'steering'}});
+    assert.deepEqual(c.pending[0].payload,{sessionPath:TARGET,command:'remove_queued_message',params:{itemId:'held-b',queue:'steering',discard:true}});
     await c.act(()=>c.pending[0].resolve({removed:true}));assert.equal(c.store.getState().queuedMessages,before);
   });
 });

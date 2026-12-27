@@ -38,18 +38,36 @@ fn item_recovery_id(item_id: &str) -> String {
     hex(&digest[..16])
 }
 
+pub(super) enum Withdrawal {
+    Stop,
+    Edit(String),
+    Discard,
+}
+
 /// Once withdrawal starts, its response and journal write outlive the HTTP
 /// waiter. This task owns the only copy until persistence finishes.
 pub(super) async fn capture(
     state_dir: PathBuf,
     session: String,
-    kind: &'static str,
-    item_id: Option<String>,
+    action: Withdrawal,
     withdrawal: impl Future<Output = Result<Option<Value>, String>> + Send + 'static,
 ) -> Result<Option<Value>, String> {
     crate::task::spawn(async move {
-        let Some(data) = withdrawal.await? else {
+        let Some(mut data) = withdrawal.await? else {
             return Ok(None);
+        };
+        let (kind, item_id) = match action {
+            Withdrawal::Stop => ("queue", None),
+            Withdrawal::Edit(id) => ("message", Some(id)),
+            Withdrawal::Discard => {
+                // Keep the outcome and command ID. Even a short-lived draft
+                // here can be picked up by another phone as it reconnects.
+                if let Some(fields) = data.as_object_mut() {
+                    fields.remove("text");
+                    fields.remove("images");
+                }
+                return Ok(Some(data));
+            }
         };
         crate::task::spawn_blocking(move || {
             retain(&state_dir, &session, kind, item_id.as_deref(), data).map(Some)
@@ -245,6 +263,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn discard_reports_which_command_left_without_a_draft_for_the_next_phone() {
+        let root = root();
+        let data =
+            json!({"removed":true,"commandId":"first","text":"same","images":[{"data":"photo"}]});
+        let answer = capture(root.clone(), "s".into(), Withdrawal::Discard, async {
+            Ok(Some(data))
+        })
+        .await
+        .unwrap();
+        assert_eq!(answer, Some(json!({"removed":true,"commandId":"first"})));
+        assert_eq!(replay(&root, "s", "s").unwrap()["recoveries"], json!([]));
+    }
+
+    #[tokio::test]
     async fn cancelled_http_waiter_does_not_cancel_withdrawal_capture() {
         let root = root();
         let (started, entered) = tokio::sync::oneshot::channel();
@@ -254,8 +286,7 @@ mod tests {
         let task = crate::task::spawn(capture(
             root.clone(),
             "session".into(),
-            "message",
-            Some("item-1".into()),
+            Withdrawal::Edit("item-1".into()),
             async move {
                 started.send(()).unwrap();
                 released.await.unwrap();

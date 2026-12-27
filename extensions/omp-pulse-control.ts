@@ -103,7 +103,7 @@ const FORWARDED_EVENTS = [
   "auto_retry_end",
 ] as const;
 /** Named in the hello so the daemon knows what this owner can do. */
-const LIVE_CAPABILITIES = ["control", "events", "prompt", "abort", "abort_and_restore_queue", "remove_queued_message", "rename", "close_if_idle", "agents", "model_speed"];
+const LIVE_CAPABILITIES = ["control", "events", "prompt", "abort", "abort_and_restore_queue", "remove_queued_message", "discard_queued_message", "rename", "close_if_idle", "agents", "model_speed"];
 
 // Resolve inside the injected omp host. Standalone Node extension tests supply a fixture registry.
 const loadSettingHandles: LoadSettingHandles = () => import("@oh-my-pi/pi-coding-agent/config/registry");
