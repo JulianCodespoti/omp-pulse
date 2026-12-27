@@ -12,6 +12,7 @@
 #
 #   ANDROID_SDK_ROOT   SDK with platform-tools and emulator  (default ~/Android/Sdk)
 #   OMP_PULSE_EMU_AVD  AVD to boot when none is running      (default Pixel4_Debug)
+#   OMP_PULSE_EMU_GPU  renderer (lavapipe on emulator 36.6 when SwiftShader crashes)
 #   OMP_PULSE_EMU_PORT emulator console port                  (default 5556)
 #   ANDROID_AVD_HOME   AVD directory (default: ~/.android/avd, else ~/.config/.android/avd)
 #   OMP_PULSE_JDK      JDK 21 home for Gradle                 (default /usr/lib/jvm/java-21-openjdk)
@@ -94,7 +95,7 @@ adb_bounded() { timeout 20s "$ADB" "$@"; }
 if ! adb_bounded devices | grep -q "^$SERIAL[[:space:]]*device"; then
   echo "→ booting $AVD (headless)"
   "$EMULATOR" -avd "$AVD" -no-window -no-audio -no-boot-anim \
-    -gpu swiftshader_indirect -no-snapshot -port "$PORT_NUM" >/tmp/omp-emu.log 2>&1 &
+    -gpu "${OMP_PULSE_EMU_GPU:-swiftshader_indirect}" -no-snapshot -port "$PORT_NUM" >/tmp/omp-emu.log 2>&1 &
   for _ in $(seq 1 180); do
     if [ "$(adb_bounded -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then break; fi
     sleep 1
@@ -130,7 +131,19 @@ echo "→ copying React UI and building debug shell against $OMP_PULSE_SERVER_UR
 # missing or older than the lock (Gradle builds Capacitor from it).
 [ "$ROOT/mobile/node_modules/.package-lock.json" -nt "$ROOT/mobile/package-lock.json" ] ||
   (cd "$ROOT/mobile" && node_exec npm ci --no-audit --no-fund >/dev/null)
-(cd "$ROOT/mobile" && node_exec npx cap sync android >/dev/null)
+# The suites serve the client built in target/parts. Capacitor looks in
+# public/app instead, which a fresh worktree lacks. It copies symlinks
+# literally, so give it real files for the duration of the copy.
+(
+  if [[ ! -e "$ROOT/public/app" && -d ${OMP_PULSE_TEST_CLIENT:-} ]]; then
+    mkdir -p "$ROOT/public"
+    mkdir "$ROOT/public/app"
+    trap 'rm -rf -- "$ROOT/public/app"' EXIT
+    cp -R "$OMP_PULSE_TEST_CLIENT/." "$ROOT/public/app/"
+  fi
+  cd "$ROOT/mobile"
+  node_exec npx cap sync android
+)
 # Gradle refuses to package without the phone-mode runtime library. This
 # harness drives the laptop-mode shell only, so an existing (even older)
 # library is good enough and saves a cross-build per run.

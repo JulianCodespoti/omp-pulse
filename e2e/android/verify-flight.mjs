@@ -42,6 +42,10 @@ async function checkList(when) {
   await until("the list from both computers", async () => !(await missing()).length, { timeout: 15_000, every: 100 }).catch(() => {});
   const absent = await missing();
   console.log(when, { listed: jobs.length - absent.length, missing: absent.map(job => job.label) });
+  if (absent.length && when !== 'online') {
+    const own = jobs.find(job => job.machine === computers[1]);
+    console.log('can read one that is listed', await read(own).then(() => true, () => false));
+  }
   assert.equal(absent.length, 0, `${when}: every saved chat offered`);
 }
 async function prepare(machine) {
@@ -81,6 +85,8 @@ try {
   console.log("read", jobs.length);
 } finally {
   hangUp();
-  if (cut) flight(false);
+  if (cut) {
+    try { flight(false); } catch (error) { console.error("restore emulator network", error.message); }
+  }
   await second.stop();
 }

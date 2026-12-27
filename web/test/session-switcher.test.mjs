@@ -385,11 +385,11 @@ test('an active drawer follows a socket refresh without copying the main scope o
 
 // The Android app with one other computer, `desk`, whose chats it hands over as desk sent them.
 const DESK = 'https://desk.example-tailnet.ts.net/app/';
-function appWith(chats, { state = 'online', awaiting = [], seen = {}, refusal, shared = {}, computers = [DESK] } = {}) {
+function appWith(chats, { state = 'online', saved, awaiting = [], seen = {}, refusal, shared = {}, computers = [DESK] } = {}) {
  const calls = [];
  return {
   calls, state: () => JSON.stringify({ mode: 'laptop', computers }), computerStatus: () => '{}',
-  otherChats: known => known === '1' ? '' : JSON.stringify({ revision: '1', computers: [{ url: DESK, state, chats: JSON.stringify({ sessions: chats }), awaiting: JSON.stringify({ sessions: awaiting }), seen: JSON.stringify(seen) }] }),
+  otherChats: known => known === '1' ? '' : JSON.stringify({ revision: '1', computers: [{ url: DESK, state, saved: JSON.stringify(saved), chats: JSON.stringify({ sessions: chats }), awaiting: JSON.stringify({ sessions: awaiting }), seen: JSON.stringify(seen) }] }),
   keepSeen: markers => calls.push(['keepSeen', JSON.parse(markers)]),
   openChatOn: (url, path) => { calls.push(['openChatOn', url, path]); return JSON.stringify(refusal ? { ok: false, error: refusal } : { ok: true }); },
   openListOn: url => { calls.push(['openListOn', url]); return '{"ok":true}'; },
@@ -497,6 +497,18 @@ test('a refused switch gives the row back', async t => {
  const f = await fixture(t, [], null, { app: appWith([session(0, { path: '/d/0' })], { refusal: 'That computer isn\'t saved on this phone.' }) });
  await f.act(async () => f.rows()[0].click());
  assert.equal(f.rows()[0].querySelector('[data-testid="session-line"]') === null, true);
+});
+test('a cold list offers the other computer’s saved chats offline, but not after a refusal', async t => {
+ const saved = [session(1, { path: '/d/1' })];
+ for (const state of ['offline', 'checking', 'unpaired']) {
+  const app = appWith([], { state, saved });
+  const f = await fixture(t, [session(0)], null, { app });
+  assert.deepEqual(titles(f), state === 'unpaired' ? ['Conversation 0'] : ['Conversation 0','desk: Conversation 1']);
+  if (state === 'offline') {
+   await f.act(async()=>f.rows()[1].click());
+   assert.deepEqual(app.calls.find(([k])=>k==='openChatOn'),['openChatOn',DESK,'/d/1']);
+  }
+ }
 });
 test('a computer that cannot be asked takes its chats out of the list, which says why', async t => {
  for (const [state, note] of [['offline', 'desk is offline'], ['unpaired', 'desk needs pairing again'], ['online', undefined]]) {
