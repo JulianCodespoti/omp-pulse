@@ -647,3 +647,26 @@ async fn only_a_scoped_interruption_can_locate_an_uncontested_row() {
         }
     }
 }
+
+#[tokio::test]
+async fn an_offline_send_is_checked_on_the_way_in_and_bound_to_the_original_file() {
+    let fixture = Fixture::new();
+    let raw = fixture.path("one");
+    let canonical = fixture.canonical(&raw);
+    let ledger = fixture.ledger();
+    let guarded = format!("{raw}#unchanged");
+    let other = format!("{}#unchanged", fixture.path("two"));
+    // A daemon that does not support send conditions must refuse this path.
+    assert!(session_under_root(&fixture.config(), &guarded).is_none());
+    let id = "after1-0123456789abcdef-command";
+    let read = |command, path| receipt_response(&fixture.config(), &ledger, command, Some(path), false);
+    assert_eq!(read("ordinary", &guarded).status(), StatusCode::BAD_REQUEST);
+    assert_eq!(read(id, &guarded).status(), StatusCode::NOT_FOUND);
+    ledger.submit(id, &canonical, "payload").unwrap();
+    assert_eq!(read(id, &other).status(), StatusCode::CONFLICT);
+    for name in [&guarded, &raw] {
+        let result = read(id, name);
+        assert_eq!(result.status(), StatusCode::OK);
+        assert_binding(&body(result).await, name, &canonical);
+    }
+}
