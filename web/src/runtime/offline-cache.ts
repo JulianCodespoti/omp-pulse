@@ -612,6 +612,43 @@ const READING_ROWS = 10;
 const READING_BYTES = 16 * 1024 * 1024;
 const readingPages = new Map<string, { reader: symbol; copy: CachedTail; bytes: number }>();
 
+/** A run of calls can fold into a single line, so aim for a screen or two
+ * of words on each side. But ten paragraphs interspersed with screenshots
+ * took several MiB and evicted the first of twenty chats. Drop distant pages
+ * from the better supplied side first. Only cut where we have a cursor. */
+function readingSpan(held: TranscriptRecord, at: number, limit: number) {
+  const { lines } = held;
+  type Edge = { index: number; offset: number; words: number };
+  const before: Edge[] = [], after: Edge[] = [];
+  for (let i = at, words = 0; i >= 0; i--) {
+    const line = lines[i]!;
+    if (line.row?.text) words++;
+    if (i && line.at === undefined) continue;
+    before.push({ index: i, offset: line.at ?? held.from ?? 0, words });
+    if (words >= READING_ROWS || at - i >= MAX_TAIL_ROWS) break;
+  }
+  for (let i = at + 1, words = 0; i <= limit; i++) {
+    const line = lines[i];
+    if (i === limit || line?.at !== undefined) {
+      after.push({ index: i, offset: line?.at ?? held.to, words });
+      if (words >= READING_ROWS || i - at >= MAX_TAIL_ROWS) break;
+    }
+    if (line?.row?.text) words++;
+  }
+  // A share is a target, not a reason to drop the page containing the
+  // reader or leave the rest of their screen empty. The total cap is hard.
+  let left = before.pop()!, right = after.pop()!;
+  while (right.offset - left.offset > READING_BYTES / MAX_READING_PLACES) {
+    const up = before.at(-1), down = after.at(-1);
+    const trimAbove = up && (up.words >= 2 || at - up.index >= MAX_TAIL);
+    const trimBelow = down && (down.words >= 2 || down.index - at >= MAX_TAIL);
+    if (trimAbove && (!trimBelow || left.words > right.words)) left = before.pop()!;
+    else if (trimBelow) right = after.pop()!;
+    else break;
+  }
+  return { start: left.index, end: right.index };
+}
+
 export class ReadingPages {
   private readonly reader = Symbol();
   private readonly namespace: string;
@@ -626,21 +663,11 @@ export class ReadingPages {
     const { lines, gap } = held;
     const at = lines.findIndex(line => line.id === entryId && line.row);
     if (at < 0 || !held.to || held.abandoned.has(entryId)) return;
-    // Take a screen or two on each side. A page of calls can collapse
-    // to a single line, so count rows with words, not just file entries.
     const limit = gap < 0 ? lines.length : gap;
     if (at >= limit) return;
-    let start = 0, end = limit;
-    for (let i = at, words = 0; i > 0; i--) {
-      const { row, at: offset } = lines[i]!;
-      if (row?.text) words++;
-      if (offset !== undefined && (words >= READING_ROWS || at - i >= MAX_TAIL_ROWS)) { start = i; break; }
-    }
-    for (let i = at + 1, words = 0; i < limit; i++) {
-      const { row, at: offset } = lines[i]!;
-      if (offset !== undefined && (words >= READING_ROWS || i - at >= MAX_TAIL_ROWS)) { end = i; break; }
-      if (row?.text) words++;
-    }
+    const span = readingSpan(held, at, limit);
+    const start = span.start;
+    let end = span.end;
     // Only the newest entry decides the branch. Cutting immediately
     // after a discarded reply would bring its whole branch back to life.
     while (end < limit && held.abandoned.has(lines[end - 1]?.id ?? "")) {
