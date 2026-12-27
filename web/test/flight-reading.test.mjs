@@ -145,3 +145,19 @@ test('saved titles use the same bounded directory as the read markers', async t 
   assert.equal(w.dir.readDirectory(page,false).copies.length,0);
   assert.equal(w.dir.readDirectory(page,false).seen['/on'],'r:18');
 });
+
+test('the other chat list hears only the state, not the offline instruction or receipt', async t => {
+  const source = await bundleDomFixture(`import * as directory from '@/platform/chat-directory'; window.dir=directory;`);
+  const view = createDomFixture(source); t.after(view.close);
+  const dir = view.window.dir;
+  let page;
+  const bridge = { keepSeen(value){page=JSON.parse(value);} };
+  const jobs = rows.slice(0,4).map(({path},i)=>({sessionPath:path,commandId:'after1-private-'+i,text:'do not tell',state:'saved'}));
+  const changed = {...jobs[1],state:'failed',receipt:{code:'chat_changed',error:'private reason'}};
+  const queue = [jobs[0],changed,jobs[1],{...jobs[2],editToken:'private'},{...jobs[3],state:'completed'}];
+  dir.shareCopies(bridge,rows,Date.now()+60000,queue);
+  assert.deepEqual([...page[''].chats.slice(0,4).map(c=>c.send)],['saved','review',undefined,undefined]);
+  assert.doesNotMatch(JSON.stringify(page),/private|do not tell/);
+  dir.shareCopies(bridge,rows,Date.now()+60000,[]);
+  assert.equal(page[''].chats.some(c=>c.send),false);
+});

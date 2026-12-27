@@ -658,3 +658,18 @@ test('native change subscriptions dispose without disturbing other listeners or 
   assert.deepEqual([a, b], [0, 1], 'request replies are not change hints');
   stopB(); f.push(); assert.deepEqual([a, b], [0, 1]);
 });
+
+test('the page behind hears the result of a checked send for Chats without a timer', async t => {
+  const f = fixture(t, {native:true});
+  const id='after1-51dd40972205a887-test-async';
+  f.w.nativeRows = [row('saved',id)];
+  f.f.queue.setOfflineQueueNamespace('cred-synthetic'); await f.settle();
+  f.visibility('hidden'); await f.settle();
+  const before=f.lists();
+  f.w.nativeRows=[{...row('failed',id),receipt:{code:'chat_changed'}}];
+  f.push(); await f.settle();
+  assert.equal(f.f.queue.getSnapshot()[0]?.receipt?.code,'chat_changed');
+  f.push(); await f.settle();
+  assert.equal(f.lists(),before+1,'stop at a final receipt');
+  assert.deepEqual(f.periods(),[]);
+});

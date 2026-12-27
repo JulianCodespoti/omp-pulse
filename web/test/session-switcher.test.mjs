@@ -15,6 +15,8 @@ const code = await bundleDomFixture(`
  import {ListingSocket} from ${JSON.stringify(resolve(root, 'web/src/runtime/listing-socket.ts'))};
  import {usePanels} from ${JSON.stringify(resolve(root, 'web/src/app/nav/panels.ts'))};
  import {togglePin} from ${JSON.stringify(resolve(root, 'web/src/app/session-format.ts'))};
+ import * as queue from ${JSON.stringify(resolve(root, 'web/src/runtime/offline-queue.ts'))};
+ window.queue = queue;
  const calls={switch:[],switcherProject:null,projects:false};
  function Probe(){const p=usePanels();calls.switcherProject=p.switcherProject;calls.projects=p.projects;return null;}
  ListingSocket.prototype.connectSessionsSocket=function(){};
@@ -563,4 +565,34 @@ test('Available offline reaches beyond the first twelve and preserves the comput
  assert.deepEqual(titles(f), ['Conversation 17','desk: Conversation 26']);
  await f.act(async () => f.rows()[1].click());
  assert.deepEqual(app.calls.find(([k])=>k==='openChatOn'),['openChatOn',DESK,sessions[17].path]);
+});
+
+test('Chats points to a changed conversation on each computer before either is opened', async t => {
+ const own = Array.from({ length:20 }, (_,i)=>session(i));
+ const away = [session(20, {path:own[1].path}), session(21, {path:own[18].path})];
+ const app = appWith(away, {saved:[{...away[0], send:'review'}, {...away[1], send:'saved'}]});
+ const f = await fixture(t, own, null, {app});
+ const waiting = (i,state,code) => ({commandId:`after1-unknown-${i}`,sessionPath:own[i].path,text:'Not for a list',createdAt:Date.now(),updatedAt:Date.now(),state,receipt:code ? {code} : undefined});
+ const local = [waiting(1, 'saved'), waiting(18, 'failed', 'chat_changed'), waiting(0, 'failed', 'something_else')];
+ f.w.OmpOutbox = {postMessage(data) {
+  const {id,op} = JSON.parse(data);
+  queueMicrotask(()=>this.onmessage({data:JSON.stringify({id, changeEvents:true, ok:true, value:op==='list'?local:undefined})}));
+ }};
+ await f.act(async()=>{
+  f.store.setState({sessionsScope:'',sessions:own});
+  f.w.queue.setOfflineQueueNamespace('cred-for-list');
+  await f.w.queue.wakeNativeSender([]);
+ });
+ const info=()=>f.rows().map(r=>[r.querySelector('[data-testid="session-title"]').textContent,r.dataset.state,r.querySelector('[data-testid="session-line"]')?.textContent]);
+ assert.deepEqual(info().slice(0,2), [
+  ['Conversation 18','needs-you','Chat changed. Not sent.'],
+  ['Conversation 20','needs-you','Chat changed. Not sent.'],
+ ]);
+ assert.equal(f.sections()[0][0], 'Needs you');
+ assert.equal(info().find(([title])=>title==='Conversation 1')[2], 'Saved on this phone');
+ assert.equal(info().find(([title])=>title==='Conversation 21')[2], 'Saved on this phone');
+ assert.equal(f.rows().some(r=>r.textContent.includes('Not for a list')), false);
+ local.length=0;
+ await f.act(async()=>f.w.queue.wakeNativeSender([]));
+ assert.deepEqual(info().filter(r=>r[1]==='needs-you').map(r=>r[0]), ['Conversation 20']);
 });
