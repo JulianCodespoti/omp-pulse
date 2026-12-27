@@ -1,0 +1,34 @@
+# This is a template for a one-off ref. Never install this as a normal push hook.
+name: Compare locked combinations
+on:
+  push:
+    branches: ['checker/compare-*']
+permissions: { contents: read }
+jobs:
+  cells:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1,2,3,4,5,6,7,8,9,10,11,12]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm, cache-dependency-path: web/package-lock.json }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { shared-key: browser, save-if: false }
+      - uses: ./.github/actions/built-daemon
+      - env: { GH_TOKEN: '${{ github.token }}' }
+        run: scripts/omp/download.sh pinned "$RUNNER_TEMP/omp" && echo "$RUNNER_TEMP/omp" >>"$GITHUB_PATH"
+      - run: scripts/test/packages.sh && scripts/release/build-part.sh daemon
+      - env: { OMP_PULSE_CHROMIUM: /usr/bin/google-chrome }
+        run: node scripts/test/night/contest.mjs run plan.json cells ${{ matrix.shard }}/12
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cells-${{ matrix.shard }}
+          path: cells/*.json
+          if-no-files-found: warn
+          retention-days: 3

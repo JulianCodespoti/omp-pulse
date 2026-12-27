@@ -3,6 +3,7 @@ set -euo pipefail
 # pulse-deploy: put this source tree live on your own daemon.
 #
 #   scripts/deploy/pulse-deploy.sh               whatever differs from what is live
+#   scripts/deploy/pulse-deploy.sh --no-apk      daemon and web client, no Android build
 #   scripts/deploy/pulse-deploy.sh --daemon      the daemon alone: no screen changes
 #   scripts/deploy/pulse-deploy.sh --apk         and the Android app, changed or not
 #   scripts/deploy/pulse-deploy.sh --build-only  build it, put nothing live
@@ -31,6 +32,7 @@ source "$ROOT/scripts/deploy/pulse-target.sh"
 BUILD_ONLY=0
 PHONE=0
 FORCE_APK=0
+NO_APK=0
 ROLLBACK=0
 # The web client and the app stay as they are, whatever this tree has of them: for a
 # change to the daemon while one to the screens waits for somebody's approval.
@@ -38,6 +40,7 @@ DAEMON_ONLY=0
 for arg in "$@"; do
   case "$arg" in
   --apk) FORCE_APK=1 ;;
+  --no-apk) NO_APK=1 ;;
   --daemon) DAEMON_ONLY=1 ;;
   --build-only) BUILD_ONLY=1 ;;
   --phone) PHONE=1 ;;
@@ -48,6 +51,10 @@ for arg in "$@"; do
     ;;
   esac
 done
+if [ "$NO_APK" -eq 1 ] && [ $((FORCE_APK + BUILD_ONLY + PHONE + ROLLBACK + DAEMON_ONLY)) -gt 0 ]; then
+  echo "--no-apk goes with no other flag" >&2
+  exit 2
+fi
 if [ "$DAEMON_ONLY" -eq 1 ] && [ $((FORCE_APK + BUILD_ONLY + PHONE + ROLLBACK)) -gt 0 ]; then
   echo "--daemon goes with no other flag" >&2
   exit 2
@@ -238,7 +245,7 @@ apk_state() {
     say "due $id $PULSE_URL"
   fi
 }
-if [ "$PHONE" -eq 0 ] && [ "$BUILD_ONLY" -eq 0 ] && [ "$DAEMON_ONLY" -eq 0 ]; then
+if [ "$NO_APK" -eq 0 ] && [ "$PHONE" -eq 0 ] && [ "$BUILD_ONLY" -eq 0 ] && [ "$DAEMON_ONLY" -eq 0 ]; then
   (
     apk_state >"$WORK/apk.new" 2>"$WORK/apk.log" || say unknown >"$WORK/apk.new"
     mv -- "$WORK/apk.new" "$WORK/apk"
@@ -358,7 +365,9 @@ else
 fi
 
 # ── the Android app, on its own ──────────────────────────────────────────────
-if [ "$PHONE" -eq 0 ] && [ "$DAEMON_ONLY" -eq 0 ]; then
+if [ "$NO_APK" -eq 1 ]; then
+  say "Android app  not built or offered (--no-apk)"
+elif [ "$PHONE" -eq 0 ] && [ "$DAEMON_ONLY" -eq 0 ]; then
   await 20 "$WORK/apk" || say "unknown" >"$WORK/apk"
   read -r apk apk_id apk_url <"$WORK/apk" || true
   case "$apk" in
