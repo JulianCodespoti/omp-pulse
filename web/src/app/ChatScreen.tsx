@@ -356,6 +356,7 @@ export const ChatScreen = memo(function ChatScreen({
                 sessionPath={sessionPath}
                 rowsReady={!isOpening}
                 plainRows={plainRows}
+                liveReply={chat.prose !== null && !bottomDropped}
                 hasEarlier={historyCursor !== null}
               >
                 <PictureSet>

@@ -20,7 +20,7 @@ export const OPENING_FADE = "transition-opacity duration-[120ms] ease-[var(--eas
 /** The longest a chat stays hidden behind its opening once its rows are here: a slow open shows what it has. */
 export const REVEAL_MAX_MS = 800;
 /**
- * Settled paragraphs can show at commit; rich text needs two stable frames. Any open
+ * Settled paragraphs and a rendered live reply can show at commit. Any open
  * still assembling past ~120 ms (cold Tailscale open or tool-heavy multi-page
  * fill) immediately shows the full-height 4-turn skeleton until geometry settles.
  */
@@ -34,7 +34,7 @@ const PINNED_PX = 16;
  * assembled (plain text swapped for rich markdown, composer/chip resizes, rows
  * arriving, or the view travelling to the end).
  *
- * A settled plain-text screen can be pinned at commit (no late renderer).
+ * Settled paragraphs and a warm, live transcript can be pinned at commit.
  * Otherwise wait until the rows have arrived, however long that takes (the
  * outline says a chat is coming), then until the markdown layer is loaded,
  * the view is at the end and `scrollHeight`/`clientHeight` match across two consecutive
@@ -44,6 +44,7 @@ export function OpenReveal({
   rowsReady,
   restoring = false,
   plainRows = 0,
+  liveReply = false,
   hasEarlier = false,
   revealed,
   onReveal,
@@ -54,6 +55,8 @@ export function OpenReveal({
   restoring?: boolean;
   /** Number of single text rows on a settled visit. Zero for mixed content. */
   plainRows?: number;
+  /** The opening bundle has brought back the reply in progress, not just the saved rows above it. */
+  liveReply?: boolean;
   /** Older pages can be read, and are, until the screen is full. */
   hasEarlier?: boolean;
   revealed: boolean;
@@ -66,15 +69,23 @@ export function OpenReveal({
   const outline = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
-    // Only the paragraph fast path has no asynchronous content to settle.
-    // Validate the actual DOM: a text part could contain Markdown, a diagram
-    // or an image, and a folded turn may have no visible body at all.
-    // Nothing has to be pinned here: a following viewport is at the end before this commit is painted.
-    if (revealed || !plainRows || !rowsReady || restoring || skeletonShownRef.current || !viewport.isFollowing()) return;
+    if (revealed || !rowsReady || restoring || skeletonShownRef.current || !viewport.isFollowing()) return;
+    // A stream can add a line every frame. Waiting for its height to stop
+    // changing hid an already rendered answer behind a blank screen. Once
+    // its renderer is ready, the viewport follows it before the first paint
+    // just as it does for every subsequent token.
+    const live = liveReply && isMarkdownLoaded();
+    if (!plainRows && !live) return;
     const el = viewport.scrollRef.current;
-    if (!el || !el.clientHeight || el.scrollHeight <= el.clientHeight + 4) return;
-    if (el.querySelectorAll("[data-static-paragraph]").length === plainRows) onReveal({ fade: false });
-  }, [revealed, plainRows, rowsReady, restoring, viewport, onReveal]);
+    if (!el || !el.clientHeight) return;
+    const filled = el.scrollHeight > el.clientHeight + 4;
+    if (live && (filled || !hasEarlier) && !el.querySelector("[data-markdown-pending]")) {
+      onReveal({ fade: false });
+    } else if (plainRows && filled && el.querySelectorAll("[data-static-paragraph]").length === plainRows) {
+      // A text part alone could still be a diagram or an image.
+      onReveal({ fade: false });
+    }
+  }, [revealed, plainRows, liveReply, hasEarlier, rowsReady, restoring, viewport, onReveal]);
 
   useEffect(() => {
     if (revealed) return;

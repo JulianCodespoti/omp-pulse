@@ -27,11 +27,13 @@ const viewportCode = await bundleDomFixture(`
     return h(TranscriptViewportRoot, { streaming: state.streaming },
       h(TranscriptViewportContent, { scrollClassName: 'chat-scroll' },
         Array.from({ length: state.rows }, (_, i) => h('div', { key: i, 'data-h': 200, 'data-entry-id': 'e-' + i, 'data-static-paragraph': i < state.plain ? '' : undefined }, 'row ' + i)),
+        state.pending && h('div', { 'data-markdown-pending': '' }),
         h(Probe),
       ),
       h(OpenReveal, {
         rowsReady: state.rowsReady,
         plainRows: state.plainRows,
+        liveReply: state.liveReply,
         restoring: state.restoring,
         hasEarlier: state.hasEarlier,
         revealed: state.revealed,
@@ -125,6 +127,20 @@ test('a full screen of settled text is shown in the frame it arrives in, at its 
   await layout.frame();
   assert.equal(layout.top, 1400);
 });
+
+for (const [condition, overrides, revealed] of [
+  ['a rendered live reply', {}, true],
+  ['a placeholder waiting on the syntax plugin', { pending: true }, false],
+  ['a live page still filling from above', { hasEarlier: true }, false],
+  ['a return to a saved place', { restoring: true }, false],
+  ['a stream before history', { rowsReady: false }, false],
+]) {
+  test(`the first frame back with ${condition}`, async t => {
+    const f = await mountViewport(t, { scrollHeight: 600, clientHeight: 600 });
+    await f.act(async () => f.w.fixture.setState({ rows: 2, rowsReady: true, liveReply: true, ...overrides }));
+    assert.equal(f.w.fixture.state().revealed, revealed);
+  });
+}
 
 for (const [condition, overrides] of [
   ['one rich row', { plain: 9 }],
