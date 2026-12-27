@@ -87,6 +87,8 @@ async function trip(role) {
     await offline;
     await phone.waitForFunction(async () => !(await navigator.locks.query()).held.some(lock => lock.name.startsWith('omp-pulse-outbox-drain:')));
     assert(!readFileSync(sessionPath, 'utf8').includes('HomeAgain'));
+    // Chrome warns that there's an unsent message. Choose Leave.
+    phone.once('dialog', dialog => dialog.type() === 'beforeunload' ? dialog.accept() : dialog.dismiss());
     await phone.reload({waitUntil: 'domcontentloaded'});
     await phone.waitForSelector('[data-entry-id="a0000002"]');
     await phone.setOfflineMode(false);
