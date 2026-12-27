@@ -15,6 +15,10 @@ const { OMP_PULSE_TEST_BASE: base, OMP_PULSE_TEST_TOKEN: token, OMP_PULSE_TEST_T
 assert(scratch && /^http:\/\/127\.0\.0\.1:\d+$/.test(base) && new URL(base).port !== '7682' && token
   && sessions === join(scratch, 'data', 'omp', 'sessions') && agent === join(scratch, 'agent'), 'use e2e/run.sh with its local model');
 const sessionPath = chatOn({ scratch, sessions }, 'Old invoices', 5, 'Invoice still missing.');
+await until('the catalogue to include the saved chat', async () => {
+  const r = await fetch(`${base}/api/sessions?limit=50`, {headers: {Authorization: `Bearer ${token}`}});
+  return (await r.json()).sessions.some(row => row.path === sessionPath);
+});
 const url = `${base}/app/`;
 const input = '[data-testid="composer-input"]', send = '[data-testid="composer-send-btn"]';
 const text = 'Reply with exactly: HomeAgain';
@@ -57,7 +61,7 @@ async function trip(role) {
         });
         Promise.all([read('sessions'),read('history')]).then(([lists, tails]) => {
           const row = lists[0]?.sessions.find(item => item.path === path);
-          resolve(row && tails.some(tail => tail.messages?.length) && [row.sessionState?.confidence, row.sessionState?.owner.kind, row.capabilities?.control, row.capabilities?.send]);
+          resolve(row && tails.some(tail => tail.messages?.length) && [row.sessionState?.confidence, row.sessionState?.owner.kind, row.capabilities?.control, row.sessionState?.capabilities?.send]);
         }).finally(() => db.close());
       };
     }), sessionPath));
