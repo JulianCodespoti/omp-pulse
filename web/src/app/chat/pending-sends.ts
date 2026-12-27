@@ -12,7 +12,7 @@ import type { OpenChat } from "./open-chat";
 
 export type PendingSends = ReturnType<typeof usePendingSends>;
 
-export function usePendingSends({ controller, store, sessionPath, messages, turn, bottomDropped, summary }: OpenChat) {
+export function usePendingSends({ controller, store, sessionPath, messages, turn, hasEarlier, bottomDropped, summary }: OpenChat) {
   const readOutboxScope = useCallback(() => controller.getReceiptScope(), [controller]);
   const outboxScope = useSyncExternalStore(subscribeOutbox, readOutboxScope, () => "");
   const readOutbox = useCallback(() => controller.getReceiptScope()
@@ -30,7 +30,6 @@ export function usePendingSends({ controller, store, sessionPath, messages, turn
   const leftBehind = useStoreValue(store, (s) => s.transcript.left);
   const fileWrittenAt = useStoreValue(store, (s) => outbox.length > 0 ? writtenAt(s.transcript) : 0);
   const busyElsewhere = useStoreValue(store, (s) => s.transcript.asked || s.transcript.live !== null || s.evictedBottom > 0);
-  const hasEarlier = useStoreValue(store, (s) => s.historyCursor !== null);
   const isStale = useStoreValue(store, selectIsStale);
   const neverArrived = useStoreValue(store, (s) => s.neverArrived);
   const movedOn = summary?.continuedIn !== undefined;

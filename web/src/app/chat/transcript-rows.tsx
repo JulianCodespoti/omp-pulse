@@ -77,7 +77,7 @@ const ReplyFooter = memo(function ReplyFooter({ summary, settled, onMore }: {
 
 export function useTranscriptRows(
   {
-    controller, store, sessionPath, messages, sendAllowed, agentWorking, historyCursor, isOpening,
+    controller, store, sessionPath, messages, sendAllowed, agentWorking, hasEarlier, historyCursor, isOpening,
     streamingPresent, streamingVisible, streamingTool, partialText, prose, openingThought,
   }: OpenChat,
   { timeline, lastAssistantId, toRead, latestThoughtId, plainRows }: ChatTimeline,
@@ -219,7 +219,7 @@ export function useTranscriptRows(
       const settled = !(index === tailTurnIndex && tailUnsettled);
       const footer = summaryForTurn && !(tailLive && index === tailTurnIndex) ? (
         <div key="footer" style={{ marginTop: scaledGap(TURN_FOOTER_GAP) }}>
-          <UnderReply session={sessionPath} summary={summaryForTurn} settled={settled} hasEarlier={historyCursor !== null}
+          <UnderReply session={sessionPath} summary={summaryForTurn} settled={settled} hasEarlier={hasEarlier}
             className={bubbles ? AGENT_THREAD : undefined} onOpen={handleOpenTranscriptPath}>
             <ReplyFooter summary={summaryForTurn} settled={settled} onMore={openReply} />
           </UnderReply>
@@ -382,7 +382,7 @@ export function useTranscriptRows(
     latestThoughtId, arrivingIds, bindMessage, userRowStatus, localEntries, handleOpenTranscriptPath,
     liveEdge, lastAssistantId, toRead, failedTurn, handleRetry, sendAllowed, capped,
     retryPrompt, liveRunKey, store, filePendingAsk, openQuestionSheet, refreshQuestions, renderRun,
-    autoRetry, cancelRetry, openReply, editMessage,
+    autoRetry, cancelRetry, openReply, editMessage, hasEarlier,
   ]);
   const tail = (
     <>

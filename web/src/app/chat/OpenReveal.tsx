@@ -43,6 +43,7 @@ const PINNED_PX = 16;
 export function OpenReveal({
   rowsReady,
   restoring = false,
+  restored = false,
   plainRows = 0,
   hasEarlier = false,
   revealed,
@@ -52,6 +53,8 @@ export function OpenReveal({
   rowsReady: boolean;
   /** ReadingPosition owns the timeout until the requested entry lands. */
   restoring?: boolean;
+  /** The viewport has laid out the interrupted line at its saved offset, not merely found the entry. */
+  restored?: boolean;
   /** Number of single text rows on a settled visit. Zero for mixed content. */
   plainRows?: number;
   /** Older pages can be read, and are, until the screen is full. */
@@ -75,6 +78,16 @@ export function OpenReveal({
     if (!el || !el.clientHeight || el.scrollHeight <= el.clientHeight + 4) return;
     if (el.querySelectorAll("[data-static-paragraph]").length === plainRows) onReveal({ fade: false });
   }, [revealed, plainRows, rowsReady, restoring, viewport, onReveal]);
+
+  useLayoutEffect(() => {
+    // A reply arriving below the reader can change scrollHeight every frame.
+    // Once the viewport has put the line back, that height says nothing
+    // about its position. Waiting for it to settle left the screen blank.
+    if (revealed || restoring || !restored || !rowsReady || !markdown || skeletonShownRef.current || viewport.isFollowing()) return;
+    const el = viewport.scrollRef.current;
+    if (!el?.clientHeight || (hasEarlier && el.scrollHeight <= el.clientHeight + 4)) return;
+    onReveal({ fade: false });
+  }, [revealed, restoring, restored, rowsReady, markdown, viewport, hasEarlier, onReveal]);
 
   useEffect(() => {
     if (revealed) return;
