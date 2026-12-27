@@ -33,6 +33,8 @@ import { filterAbandoned, type BranchEntry } from "./branch-view";
 export type ToolPart = Extract<UiPart, { kind: "tool" }>;
 
 export interface TranscriptLine extends BranchEntry {
+  /** The revision that came with these bytes, kept even in a cached page. */
+  readonly replyRevision?: string;
   /** What the line draws. Null for one that only holds its place in the tree, or whose row was shed. */
   readonly row: UiMessage | null;
   /**
@@ -176,6 +178,7 @@ export function pageOf(
     ...range,
     lines: entries.map((entry, index) => ({
       id: entry.id, type: entry.type, customType: entry.customType, parentId: entry.parentId, activeLeafId: entry.activeLeafId,
+      ...(typeof entry.replyRevision === "string" ? { replyRevision: entry.replyRevision } : {}),
       row: drawn.rows[index] ?? null,
       ...(index === 0 ? { at: range.from ?? 0, ...(drawn.orphanResults.length > 0 ? { results: drawn.orphanResults } : {}) } : {}),
     })),

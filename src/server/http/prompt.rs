@@ -6,7 +6,7 @@ use crate::{
     authority::command_ledger::{CommandLedger, CommandReceipt, ReceiptState},
     metrics,
     omp::{
-        child::{ChildManager, DispatchError, Sent},
+        child::{CHAT_CHANGED, ChildManager, DispatchError, PromptDelivery, Sent},
         desktop::CallError,
     },
     sessions::index,
@@ -165,6 +165,35 @@ pub(super) async fn dismiss_interrupted(
     ok(json!({ "ok": true, "dismissed": dismissed }))
 }
 
+// The installed Android sender saves only the path, id and payload. An
+// address ending in #unchanged is deliberately not a valid file on a daemon
+// without this support. It must refuse rather than ignore the condition.
+// The revision travels in the immutable, opaque command id so a retry cannot
+// replace it with the revision of a page that arrived later.
+pub(super) fn prompt_target<'a>(
+    raw: &'a str,
+    id: &str,
+) -> Option<(&'a str, Option<PromptDelivery>)> {
+    let Some(stamp) = id.strip_prefix("after1-") else {
+        return Some((raw, None));
+    };
+    let (revision, nonce) = stamp.split_once('-')?;
+    if nonce.is_empty() {
+        return None;
+    }
+    let expected = match revision {
+        "unknown" => None,
+        hex if hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            Some(u64::from_str_radix(hex, 16).ok()?)
+        }
+        _ => return None,
+    };
+    Some((
+        raw.strip_suffix("#unchanged")?,
+        Some(PromptDelivery::IfUnchanged(expected)),
+    ))
+}
+
 pub(super) async fn prompt(
     State(state): State<Arc<AppState>>,
     body: Option<Json<Value>>,
@@ -172,9 +201,6 @@ pub(super) async fn prompt(
     let body = body_value(body);
     let Some(raw) = session_path_from_body(&body) else {
         return err_status(StatusCode::BAD_REQUEST, "sessionPath required");
-    };
-    let Some(path) = resolve_session_path(&state, raw) else {
-        return err("invalid session path");
     };
     let command_id = body
         .get("commandId")
@@ -184,6 +210,12 @@ pub(super) async fn prompt(
     if command_id.is_empty() {
         return err_status(StatusCode::BAD_REQUEST, "commandId required");
     }
+    let Some((target, condition)) = prompt_target(raw, command_id) else {
+        return err_status(StatusCode::BAD_REQUEST, "invalid send condition");
+    };
+    let Some(path) = resolve_session_path(&state, target) else {
+        return err("invalid session path");
+    };
     let text = body.get("text").and_then(Value::as_str).unwrap_or("");
     let mut images: Vec<Value> = Vec::new();
     if let Some(arr) = body.get("images").and_then(Value::as_array) {
@@ -209,7 +241,7 @@ pub(super) async fn prompt(
             .filter(|value| !value.is_null())
             .map(|value| value.as_str().unwrap_or("")),
     ) {
-        Ok(delivery) => delivery,
+        Ok(delivery) => condition.unwrap_or(delivery),
         Err(e) => return err_status(StatusCode::BAD_REQUEST, &e),
     };
     let Ok(session) = session_str(&path) else {
@@ -310,6 +342,11 @@ async fn prompt_route(
         .wait_for_turn(|| Chat::act(&state.children, &sending.session))
         .await;
     let command_id = sending.command_id.as_str();
+    // Refuse an already outdated send before starting an agent. Check
+    // again at handoff: it may have waited behind another turn.
+    if sending.delivery.reply_leaf(chat.file()).await.is_err() {
+        return changed(&state.commands, command_id);
+    }
     match write_path(state, chat.file()).await {
         WritePath::Refused(reason) => {
             return state.commands.update(
@@ -361,6 +398,13 @@ async fn prompt_route(
             }
             receipt
         }
+        Err(DispatchError::Unsent(e)) if e == CHAT_CHANGED => changed(ledger, command_id),
+        Err(DispatchError::Rejected(_))
+            if matches!(sending.delivery, PromptDelivery::IfUnchanged(_))
+                && state.children.is_streaming(chat.file()) =>
+        {
+            changed(ledger, command_id)
+        }
         // Held past AGENT_WAIT_MAX: never reached an agent.
         Err(DispatchError::Unsent(e)) if crate::omp::child::agents_busy_message(&e).is_some() => {
             ledger.update(
@@ -388,6 +432,15 @@ async fn prompt_route(
     }
 }
 
+fn changed(commands: &CommandLedger, id: &str) -> Result<CommandReceipt, String> {
+    commands.update(
+        id,
+        ReceiptState::Failed,
+        Some("chat_changed"),
+        Some(CHAT_CHANGED),
+    )
+}
+
 /// Hand a prompt to the desktop omp that has the session, and record what it
 /// said.
 async fn send_to_desktop(
@@ -400,15 +453,19 @@ async fn send_to_desktop(
     let session = chat.file();
     let command_id = sending.command_id.as_str();
     commands.written_in(command_id, session)?;
-    let supports_interrupt = crate::omp::desktop::owners(session)
-        .iter()
-        .any(|o| o.pid == pid && o.has("interrupt_prompt"));
-    let params = json!({
+    let owners = crate::omp::desktop::owners(session);
+    let supports = |feature: &str| owners.iter().any(|o| o.pid == pid && o.has(feature));
+    let mut params = json!({
         "commandId": command_id,
         "text": sending.text,
         "images": sending.images,
-        "deliverAs": sending.delivery.bridge_deliver_as_for(supports_interrupt),
+        "deliverAs": sending.delivery.bridge_deliver_as_for(supports("interrupt_prompt")),
     });
+    match sending.delivery.reply_leaf(session).await {
+        Ok(None) => {}
+        Ok(Some(leaf)) if supports("prompt_if_unchanged") => params["afterLeaf"] = json!(leaf),
+        _ => return changed(commands, command_id),
+    }
     let outcome = crate::omp::desktop::send_prompt(session, pid, params).await;
     // The owner answers only after omp accepted the message into its
     // prompt flow, so a success is a real hand-off, not a socket
@@ -424,6 +481,7 @@ async fn send_to_desktop(
                 (ReceiptState::Forwarded, None, None)
             }
         }
+        Ok(v) if v["code"] == "chat_changed" => return changed(commands, command_id),
         Ok(v) => (
             ReceiptState::Failed,
             Some("desktop_rejected"),
@@ -502,6 +560,11 @@ pub(super) async fn dispatch_child_prompt(
     let result = loop {
         if wake.is_none() || children.can_admit(session) {
             sending.is_held(false);
+            // Another writer may have come and gone while the pool was
+            // full. Do not even open the chat on outdated instructions.
+            if wake.is_some() && sending.delivery.reply_leaf(session).await.is_err() {
+                break Err(DispatchError::Unsent(CHAT_CHANGED.to_owned()));
+            }
             let into = |file: &str| ledger.written_in(command_id, file);
             match children
                 .prompt(

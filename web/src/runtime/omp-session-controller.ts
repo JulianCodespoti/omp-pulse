@@ -628,8 +628,9 @@ export class OmpSessionController {
     onSaved?: () => Promise<boolean> | void,
     delivery?: PromptDelivery,
     beforeSave?: BeforeSave,
+    after?: string,
   ): Promise<CommandReceipt | null> {
-    return this.sends.sendPrompt(text, images, target, onSaved, delivery, beforeSave);
+    return this.sends.sendPrompt(text, images, target, onSaved, delivery, beforeSave, after);
   }
   acknowledgeQueueRecovery(sessionPath: string, recoveryId?: string, namespace?: string): Promise<void> {
     return this.sends.acknowledgeQueueRecovery(sessionPath, recoveryId, namespace);

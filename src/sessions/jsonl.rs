@@ -34,7 +34,7 @@ pub use listing::{
     latest_director_session, list_sessions,
 };
 pub use page::{LineEdge, read_backward, read_forward, read_tool_result_output, resolve_offset};
-pub(crate) use page::{RecentLines, bytes_before, pending_tool_approval};
+pub(crate) use page::{RecentLines, bytes_before, pending_tool_approval, reply_leaf};
 pub use refile::{
     RefileReport, RefileSkip, project_session_dir, refile_root_sessions, stranded_root_sessions,
 };

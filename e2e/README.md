@@ -226,6 +226,8 @@ failures.
 | `verify-restart-held-receipt.mjs` | omp | stop the daemon with two sends waiting for an agent: both are known not to have gone and neither is repeated | scripted |
 | `verify-notify-e2e.mjs` | omp | a finished turn reaches a subscribed phone | scripted |
 | `verify-update-held-order.mjs` | omp | two sends waiting for a free agent go before a third sent after an update, even when one request is repeated | scripted |
+| `verify-held-guard.mjs` | omp | let an offline prompt wait through a daemon update, then change the conversation before a slot opens | scripted |
+| `verify-desktop-guard.mjs` | omp | send twice from one offline copy to a terminal, stopping the outdated instruction | scripted |
 | `verify-lost-admission.mjs` | omp | disconnect while the ledger is busy, then retry or update with two phones away: one saved prompt and one reply per chat | scripted |
 | `verify-swap.mjs` | omp | the daemon changes to another build while three agents work: same processes, whole reply, open question answered, waiting messages sent, everything told once; a build that does not work changes nothing | scripted |
 | `verify-stop.mjs` | omp | Stop interrupts a turn promptly | scripted |
@@ -278,6 +280,7 @@ failures.
 | `verify-nav.mjs` | browser | the jump control's "latest" gesture lands accurately | no |
 | `verify-open-scroll.mjs` | browser | a long chat opens at the newest message without travelling, and a reader who left the end is not pulled back | no |
 | `verify-omp-surfaces.mjs` | browser | todo lists, desktop `!cmd` runs and other wire data are visible | no |
+| `verify-flight-guard.mjs` | browser | leave work offline, finish one job elsewhere and review only the stale instruction before it runs | scripted |
 | `verify-outbox-storage.mjs` | browser | outbox locks and IndexedDB transactions in real Chromium (no daemon traffic) | no |
 | `verify-owned-session.mjs` | browser | the phone against a session a terminal omp owns | no |
 | `verify-partial.mjs` | browser | a session file's unterminated tail renders as a provisional row | no |

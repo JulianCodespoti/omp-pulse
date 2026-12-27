@@ -347,11 +347,13 @@ function sayHello(state: BridgeState, socket: LinkSocket): void {
     }
     const controls = supportedRunControls(session);
     const sm = context.sessionManager as unknown as {
+      getLeafId?: unknown;
       appendLabelChange?: unknown;
       appendCustomEntry?: unknown;
     } | undefined;
     const capabilities = [
       ...LIVE_CAPABILITIES,
+      ...(typeof sm?.getLeafId === "function" ? ["prompt_if_unchanged"] : []),
       ...(typeof state.api.getCommands === "function" ? ["commands"] : []),
       ...(controls.resume ? ["resume"] : []),
       ...(controls.deliverQueue ? ["abort_and_deliver_queue"] : []),
