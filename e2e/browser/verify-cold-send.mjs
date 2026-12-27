@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { launchBrowser } from '../lib/env.mjs';
 import { openPairedPage } from '../lib/browser-pairing.mjs';
+import { showSessionsList } from '../lib/chat-nav.mjs';
 import { chatOn } from '../lib/second-daemon.mjs';
 import { atRest, until } from '../lib/wait.mjs';
 
@@ -14,7 +15,7 @@ const { OMP_PULSE_TEST_BASE: base, OMP_PULSE_TEST_TOKEN: token, OMP_PULSE_TEST_T
 assert(scratch && /^http:\/\/127\.0\.0\.1:\d+$/.test(base) && new URL(base).port !== '7682' && token
   && sessions === join(scratch, 'data', 'omp', 'sessions') && agent === join(scratch, 'agent'), 'use e2e/run.sh with its local model');
 const sessionPath = chatOn({ scratch, sessions }, 'Old invoices', 5, 'Invoice still missing.');
-const url = `${base}/app/#s=${encodeURIComponent(sessionPath)}`;
+const url = `${base}/app/`;
 const input = '[data-testid="composer-input"]', send = '[data-testid="composer-send-btn"]';
 const text = 'Reply with exactly: HomeAgain';
 async function device(role) {
@@ -29,6 +30,12 @@ async function device(role) {
   assert.equal(pair.device.role, role);
   return pair.token;
 }
+async function openChat(page) {
+  await showSessionsList(page);
+  const row = await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="session-row"]')].find(n => n.textContent.includes('Old invoices')));
+  await row.evaluate(r => r.click());
+  await page.waitForSelector('[data-entry-id="a0000002"]');
+}
 async function trip(role) {
   const key = await device(role);
   const browser = await launchBrowser();
@@ -38,7 +45,7 @@ async function trip(role) {
     const paired = page.waitForResponse(r => new URL(r.url()).pathname === '/api/device' && r.ok());
     await openPairedPage(page, url, key, { waitUntil: 'domcontentloaded' });
     await paired;
-    await page.waitForSelector('[data-entry-id="a0000002"]');
+    await openChat(page);
     await page.waitForFunction(() => navigator.serviceWorker.controller?.state === 'activated');
     const flags = await until('the chat and its directory on disk', () => page.evaluate(path => new Promise(resolve => {
       const opening = indexedDB.open('omp-pulse-offline');
@@ -59,7 +66,7 @@ async function trip(role) {
     await phone.setViewport({ width: 393, height: 852, isMobile: true, hasTouch: true });
     await phone.setOfflineMode(true);
     await phone.goto(url, { waitUntil: 'domcontentloaded' });
-    await phone.waitForSelector('[data-entry-id="a0000002"]');
+    await openChat(phone);
     await phone.waitForSelector(input);
     await atRest(phone);
     await phone.click(input);
