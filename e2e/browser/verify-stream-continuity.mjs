@@ -157,7 +157,16 @@ try {
     await first.waitForFunction(t => window.__painted.filter(f => f.time > t).length >= 4, {}, now);
     return (await takePainted(first)).filter(f => f.shown).map(f => f.distance);
   };
+  // Padding follows the editor. Inheriting its changing height right down
+  // to the text made Chromium recalculate styles across the whole history.
+  const clearance = () => first.$eval(".chat-scroll > :first-child", content => ({
+    padding: parseFloat(getComputedStyle(content).paddingBottom),
+    reply: getComputedStyle(content.querySelector('[data-testid="reply-text"]')).getPropertyValue("--composer-height"),
+  }));
+  const compactEditor = await clearance();
   const opening = await change(() => first.tap(input), true);
+  const tallEditor = await clearance();
+  console.log("Editor clearance on focus:", compactEditor, tallEditor);
   const closing = await change(() => first.$eval(input, el => el.blur()), false);
   // Also reach the end between focus and the frame which hides the tabs.
   // The old test occasionally hit this order and waited forever at -55.
@@ -174,6 +183,8 @@ try {
   }
   finish.resolve();
   await Promise.all([prompt, settled.promise]);
+  assert.ok(tallEditor.padding > compactEditor.padding, "the transcript makes room for the editor");
+  assert.equal(tallEditor.reply, compactEditor.reply, "changing the editor height leaves the text styles alone");
   await first.waitForSelector('[data-testid="turn-copy"]', { visible: true });
   await first.waitForSelector(modes, { hidden: true });
   await first.waitForFunction(() => window.__painted.length >= 4 && window.__painted.slice(-3).every(f => Math.abs(f.distance) <= 1));
