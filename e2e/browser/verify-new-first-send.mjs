@@ -78,6 +78,43 @@ try {
     await client.waitForFunction(ids => ids.every(id => document.querySelector(`.chat-scroll [data-entry-id="${id}"]`)), {}, expected);
     assert.deepEqual(await client.$$eval('.chat-scroll [data-testid="chat-message"]', rows => rows.map(row => row.dataset.entryId)), expected);
   }
+
+  // An ordinary successful send. Cleanup has to precede opening the chat,
+  // but the cleared form used to flash and slide away instead of the draft.
+  const fresh = await open(await browser.createBrowserContext(), "new=1");
+  const viewport = height => fresh.setViewport({ width: 411, height, isMobile: true, hasTouch: true, deviceScaleFactor: 2.625 });
+  await viewport(840);
+  await fresh.waitForSelector(input);
+  await atRest(fresh);
+  await fresh.tap(input);
+  await viewport(444);
+  const lines = "Check the receipt and the discount.\n".repeat(8) + prompt;
+  await fresh.keyboard.sendCharacter(lines);
+  await fresh.waitForSelector(send);
+  await atRest(fresh);
+  const before = await fresh.$eval(input, node => {
+    const transition = document.startViewTransition.bind(document);
+    // Chromium has captured the outgoing page when it calls update. A
+    // mutation before that capture need not make it into the picture.
+    const picture = () => ({ height: node.clientHeight, letters: node.value.length,
+      suggestions: !!document.querySelector('[aria-label="Suggestions"]') });
+    document.startViewTransition = update => transition(() => {
+      window.outgoing = picture();
+      return update();
+    });
+    return picture();
+  });
+  await fresh.tap(send);
+  await viewport(840);
+  await fresh.waitForSelector("[data-user-turn]", { visible: true });
+  await atRest(fresh);
+  const outgoing = await fresh.evaluate(() => window.outgoing);
+  console.log("New chat before Send and as the chat slides in:", before, outgoing);
+  assert.equal(before.letters, lines.length);
+  assert.deepEqual(outgoing, before, "the first prompt stays on screen until the chat takes its place");
+  await openPairedPage(fresh, `${base}/app/#new=1`, token, { waitUntil: "domcontentloaded" });
+  await fresh.waitForSelector(`${input}:enabled`);
+  assert.equal(await fresh.$eval(input, node => node.value), "", "another new chat starts empty");
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

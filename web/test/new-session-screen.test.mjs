@@ -670,6 +670,24 @@ test('first save acknowledgement lost: a receipt survives the local row, even if
  assert.deepEqual(restored.routes().map(path => path.startsWith('/api/receipts/'+saved.outcome.commandId+'?session=')), [true, true]);
 });
 
+test('a sent photo and caption stay in the outgoing picture, not the next draft', async t => {
+ const s = await screen(t);
+ await s.type('Check the total'); await s.attach(); await s.finishImage();
+ await s.tap(s.q('[data-testid="new-session-send"]'));
+ // navigate sets this until the new page replaces Home.
+ s.w.document.documentElement.dataset.nav = 'push';
+ await s.release();
+ assert.deepEqual(Array.from(s.f.started), ['/s/new.jsonl']);
+ assert.equal(s.f.draft().value.text, '');
+ assert.equal(s.q('[data-testid="new-session-input"]').value, 'Check the total');
+ assert.ok(s.q('[data-testid="attachment-strip"] img'));
+ assert.equal(s.q('[data-testid="new-session-send"]').disabled, true);
+ assert.equal(s.q('[data-testid="new-session-cleanup-error"]'), null);
+ delete s.w.document.documentElement.dataset.nav;
+ await s.reopen();
+ assert.equal(s.q('[data-testid="new-session-input"]').value, '');
+ assert.equal(s.q('[data-testid="attachment-strip"]'), null);
+});
 test('storage failure after durable enqueue offers cleanup-only retry without duplicating the prompt', async t => {
  const s = await screen(t);
  await s.type('Already saved'); await s.attach(); await s.finishImage(); s.f.failPhotoCleanup();
