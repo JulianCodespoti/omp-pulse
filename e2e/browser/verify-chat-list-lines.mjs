@@ -41,6 +41,7 @@ const send = (sessionPath, text) => api("prompt", { commandId: crypto.randomUUID
 
 let desktop;
 let director;
+let home;
 const webApp = await startWebApp({ base: BASE });
 const browser = await launchBrowser();
 const page = await browser.newPage();
@@ -62,6 +63,16 @@ try {
   await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "domcontentloaded" });
   await page.waitForSelector("[data-testid='new-session-screen'], [data-testid='session-actions']", { timeout: 30_000 });
 
+  // Get to New chat before the agents start. A later launch goes
+  // straight to the most recent chat instead.
+  home = await launchBrowser();
+  const draft = await home.newPage();
+  draft.on("pageerror", error => pageErrors.push(String(error).slice(0, 200)));
+  const phone = { width: 411, height: 840, deviceScaleFactor: 2.625, isMobile: true, hasTouch: true };
+  await draft.setViewport(phone);
+  await openPairedPage(draft, webApp.url, TOKEN);
+  await draft.waitForSelector('[data-testid="new-session-input"]');
+
   // 1. A working chat: its agent's words, then the task that it noted down, and never the command.
   const { sessionPath: chat } = await api("new", { cwd });
   const gate = (name) => join(cwd, name), wait = (name) => `until [ -e ${gate(name)} ]; do sleep 0.1; done`;
@@ -82,6 +93,7 @@ try {
   // The other turn starts later but its tool takes longer. Each step of the
   // first used to swap the chats under the reader, sometimes on every poll.
   const { sessionPath: other } = await api("new", { cwd });
+  await api("rpc", { sessionPath: other, command: "set_session_name", params: { name: "Receipt check" } });
   await send(other, `Do these in order: 1. Say "Checking the receipt." and run \`${wait("receipt")}\` 2. Say "Receipt printed."`);
   await says(other, "Checking the receipt.");
   await atRest(page);
@@ -111,6 +123,36 @@ try {
   const receiptBefore = await receiptTop();
   check("Director shows the second turn above the first", receiptBefore !== null &&
     await view.$eval('[data-testid="director-standing-row"]', r => r.textContent.includes("Checking the receipt.")));
+  await draft.tap('[data-testid="new-session-input"]');
+  await draft.setViewport({ ...phone, height: 444 });
+  const live = '[data-testid="home-live-fleet"] button';
+  await draft.waitForFunction(selector => document.querySelectorAll(selector).length === 2 &&
+    document.querySelector(selector).textContent.includes("Receipt check"), {}, live);
+  const place = async () => {
+    await atRest(draft);
+    return draft.$$eval(live, buttons => new Promise(resolve => {
+      const receipt = buttons.find(r => r.textContent.includes("Receipt check"));
+      const observer = new IntersectionObserver(([{ isIntersecting, boundingClientRect }]) => {
+        observer.disconnect();
+        resolve({
+          top: isIntersecting ? Math.round(boundingClientRect.top) : null,
+          next: document.querySelector('[data-testid="new-session-continue"]').textContent,
+        });
+      });
+      observer.observe(receipt);
+    }));
+  };
+  const start = await place();
+  const y = start.top + 24;
+  const finger = await draft.touchscreen.touchStart(131, y);
+  // No step line on New chat. Make sure the new task actually got there
+  // before looking under the finger.
+  const network = await draft.createCDPSession();
+  await network.send("Network.enable");
+  let gotTask = false;
+  network.on("Network.webSocketFrameReceived", ({ response }) => {
+    if (response.payloadData.includes("Fix the cart total")) gotTask = true;
+  });
   writeFileSync(gate("one"), "");
   const tasked = await says(chat, "Fix the cart total · 1 of 2");
   check("the task that it is on takes the place of its words", true, tasked.line);
@@ -124,6 +166,16 @@ try {
   const receiptAfter = await receiptTop();
   check("the receipt stays put in Director too", Math.abs(receiptAfter - receiptBefore) <= 1,
     `row at ${receiptBefore} then ${receiptAfter} px`);
+  await until("the next task reaches New chat", () => gotTask);
+  const end = await place();
+  const hit = await draft.evaluate(y => document.elementFromPoint(131, y)?.closest("button")?.textContent, y);
+  check("the receipt stays under the finger on New chat", start.top !== null && end.top === start.top &&
+    hit?.includes("Receipt check"), `row at ${start.top} then ${end.top} px; hit ${hit}`);
+  check("Continue still offers the same chat", start.next.includes("Receipt check") && start.next === end.next,
+    `${start.next} then ${end.next}`);
+  await finger.end();
+  await home.close();
+  home = null;
   writeFileSync(gate("receipt"), "");
 
   // 2. It ends: the reply waits in the list until somebody has read it.
@@ -175,6 +227,7 @@ try {
   check("the suite runs to its end", false, String(error).slice(0, 400));
   console.log(JSON.stringify((await api("sessions?limit=20").catch(() => ({ sessions: [] }))).sessions.map(({ title, now, snippet, status }) => ({ title, now, snippet, status }))));
 } finally {
+  await home?.close();
   await director?.close();
   desktop?.stop();
   await browser.close();

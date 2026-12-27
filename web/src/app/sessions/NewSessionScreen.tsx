@@ -69,6 +69,7 @@ import { DictationNotice } from "../composer/DictationNotice";
 import { Row, RowGroup, RowSkeleton } from "../ui/Row";
 import { StatusDot, StatusRing } from "../ui/Status";
 import { SUGGESTIONS, SuggestionPill } from "../chat/EmptyChatHero";
+import { compareWorking } from "../nav/other-chats";
 import { openSwitcher } from "../nav/panels";
 import { ScreenActivityContext } from "../nav/screen-activity";
 import { NeedsYouDot } from "./NeedsYouDot";
@@ -437,10 +438,6 @@ export function NewSessionScreen({
   const store = controller.getStore();
   const needsYouHint = useId();
   const sessions = useStoreValue(store, (state) => state.sessions);
-  const continueChat = useMemo(
-    () => sessions.reduce<OmpSessionSummary | null>((latest, session) => (latest === null || activeTime(session) > activeTime(latest) ? session : latest), null),
-    [sessions],
-  );
   const projects = useMemo(() => recentProjects(sessions), [sessions]);
   const [draft] = useState(() => getNewSessionDraft());
   const draftState = useSyncExternalStore(draft.subscribe, draft.getSnapshot);
@@ -847,18 +844,26 @@ export function NewSessionScreen({
     }
   };
 
-  const liveFleet = useMemo(() => {
-    const active = sessions
-      .filter((s) => {
-        const status = sessionStatus(s);
-        return status === "needs-you" || status === "working";
-      })
-      .sort((a, b) => {
-        const rankA = sessionStatus(a) === "needs-you" ? 0 : 1;
-        const rankB = sessionStatus(b) === "needs-you" ? 0 : 1;
-        return rankA !== rankB ? rankA - rankB : activeTime(b) - activeTime(a);
-      });
-    return active.slice(0, 2);
+  const { liveFleet, continueChat } = useMemo(() => {
+    // A step in an older turn swapped the buttons under a finger and
+    // changed Continue too. Use the same turn order as Chats and Director.
+    const needs: OmpSessionSummary[] = [];
+    const working: OmpSessionSummary[] = [];
+    let latest: OmpSessionSummary | null = null;
+    for (const session of sessions) {
+      const status = sessionStatus(session);
+      if (status === "working") {
+        working.push(session);
+        continue;
+      }
+      if (status === "needs-you") needs.push(session);
+      if (!latest || activeTime(session) > activeTime(latest)) latest = session;
+    }
+    needs.sort((a, b) => activeTime(b) - activeTime(a));
+    working.sort(compareWorking);
+    const first = working[0];
+    if (first && (!latest || (first.now?.turnStartedAt ?? activeTime(first)) > activeTime(latest))) latest = first;
+    return { liveFleet: needs.concat(working).slice(0, 2), continueChat: latest };
   }, [sessions]);
 
   const projectLabel = project !== null ? baseName(project) : "Choose project";
