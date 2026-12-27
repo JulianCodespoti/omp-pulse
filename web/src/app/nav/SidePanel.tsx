@@ -100,6 +100,7 @@ export function SidePanel({
   keepMounted = false,
   push,
   background,
+  backgroundKey,
   variant = "drawer",
   expanded = false,
   children,
@@ -122,6 +123,8 @@ export function SidePanel({
   push?: RefObject<HTMLElement | null>;
   /** A screen to scale in place behind a ChatGPT NovaSidebar frosted-glass overlay (e8a.java: 1 -> 0.95). */
   background?: RefObject<HTMLElement | null>;
+  /** Only animate back to the same screen. A replacement owns the next frame. */
+  backgroundKey?: string | null;
   /** "nova" ports ChatGPT 1.2026.328's NovaSidebar (m571/j7m1/c571): critically-damped k=440 spring, full-screen progressive blur, 150dp content glide + 8dp unblur. */
   variant?: "drawer" | "nova";
   /** Expand a NovaSidebar to full viewport width (ChatGPT's r871.Fullscreen anchor, e.g. while searching). */
@@ -365,14 +368,22 @@ export function SidePanel({
     };
   }, [paint, position, stop, rest, reveal, sign, width, push, pushAt, background, nova, novaPanelAt]);
 
+  const previousKey = useRef(backgroundKey);
   useLayoutEffect(() => {
+    const replaced = previousKey.current !== backgroundKey;
+    previousKey.current = backgroundKey;
     if (open === shown.current) return;
-    if (popupRef.current) settle(open ? 0 : width(), 0, open ? "plain" : "dismiss");
+    if (!open && replaced) {
+      // Also release the scale on the screen when a tap interrupts the
+      // opening spring. Base UI still owns hiding the modal and its focus.
+      shown.current = false;
+      rest();
+    } else if (popupRef.current) settle(open ? 0 : width(), 0, open ? "plain" : "dismiss");
     else {
       shown.current = open;
       entering.current = open;
     }
-  }, [open, settle, width]);
+  }, [open, backgroundKey, rest, settle, width]);
 
   useEffect(() => () => {
     stop();
