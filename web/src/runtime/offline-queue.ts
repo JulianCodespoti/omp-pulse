@@ -1497,6 +1497,8 @@ export async function clearAsync(
 }
 
 export interface FlushOptions {
+  /** Only the POST could reach the agent. A lost version check must leave a saved row. */
+  checkProtocol?: () => Promise<void>;
   /** Retired transport owners must not claim later rows in an existing drain. */
   isCurrent?: () => boolean;
   isTransient: (error: unknown) => boolean;
@@ -1584,6 +1586,17 @@ export async function flush(
       .sort(bySendOrder)) {
       if (!isCurrent()) return;
       if (current.state !== "saved" || current.editToken) continue;
+      // A WebView can disappear without running catch or finally. Check
+      // compatibility while the record is still safe for its next opener
+      // to send. The drain lock keeps order, not an early dispatch claim.
+      if (options.checkProtocol) {
+        try {
+          await dispatchWithinDeadline(options.checkProtocol, current);
+        } catch {
+          return;
+        }
+        if (!isCurrent()) return;
+      }
       const claimed = await exclusive(scope, async () => {
         const mutation = await mutateCurrentIntent(current, latest => {
           if (latest.state !== "saved" || latest.editToken) return null;

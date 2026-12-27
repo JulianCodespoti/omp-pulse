@@ -251,6 +251,7 @@ failures.
 | `verify-sandbox-images.mjs` | browser | a phone-sized chat paints the sandbox mockup's actual pixels; both labelled image links open the matching full-size picture | no |
 | `verify-away-interrupted.mjs` | browser | after a crash, find the saved prompt above the current page but keep the other phone’s identical queued prompt (Linux) | scripted |
 | `verify-crash-shell.mjs` | browser | kill the test writer mid-reply, run a command with its replacement and compare a watching phone with a new reader (Linux) | scripted |
+| `verify-flight-check.mjs` | browser | close during the version check, then open again and see one prompt and one answer | no |
 | `verify-dispatch-twin.mjs` | browser | closing the app before a prompt reaches the daemon keeps its status separate from the same words sent on a second phone | no |
 | `verify-uncertain-twin.mjs` | browser | after omp dies, another phone sending the same words cannot hide an unconfirmed send, and Check does not resend it | no |
 | `verify-double-send.mjs` | browser | a double tap sends once | no |
