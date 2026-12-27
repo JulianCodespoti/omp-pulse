@@ -84,6 +84,11 @@ function how(suite) {
   const command = [suite.endsWith(".py") ? "python3" : process.execPath, suite];
   const daemon = "e2e/with-test-daemon.sh";
   // One emulator, one screen.
+  // These phones send prompts, so isolate the agent before the daemon
+  // starts. Only the emulator tools need their SDK and AVD back.
+  if (suite.startsWith("e2e/android/") && ["verify-computers", "verify-flight"].includes(name)) {
+    return { command: [daemon, "--scripted-model", "env", `HOME=${env.HOME}`, "e2e/with-emulator.sh", ...command], alone: true };
+  }
   if (suite.startsWith("e2e/android/")) return { command: [daemon, "e2e/with-emulator.sh", ...command], alone: true };
   // Exercise a fresh Director child on the same conversation, without waiting a quarter of an hour.
   if (name === "verify-director") return { command: ["env", "OMP_PULSE_CHILD_IDLE_SECS=3", `OMP_BIN=${join(ROOT, "e2e/lib/director-omp.sh")}`, daemon, "--isolated-agent", ...command] };
