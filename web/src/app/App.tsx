@@ -1115,17 +1115,22 @@ export function App() {
 
   const warmAgent = useCallback((path: string) => void controller.prewarm(path), [controller]);
 
-  // Let the old chat come back into focus with the closing glass. Replacing
-  // its DOM mid-spring stalls the animation on long chats. The drawer (not a
-  // guessed timeout) owns this hand-off, even when motion is disabled.
   const selectFromDrawer = useCallback((path: string | null, entryId?: string) => {
     if (!isSwitcherOpen()) return;
+    // A row replaces the chat, unlike Back which uncovers it. Start the
+    // socket and mount its saved page in the same commit that drops the
+    // glass. Waiting for a dismiss first painted the wrong chat again.
+    if (path && !entryId && !isDirectorSessionPath(path) && screenRef.current === "chat") {
+      closePanels();
+      handleSwitch(path);
+      return;
+    }
     repairRestore.current = null;
     pendingSwitch.current = { controller, path, entryId };
     closePanels();
-  }, [controller]);
+  }, [controller, handleSwitch]);
   // A saved Director can redraw the entire transcript on the tap. Give
-  // it the same hand-off as any other row, even on a first visit when
+  // it the same hand-off as a first visit from home, even when
   // it has no file yet. The tab and Discuss have no drawer to wait for.
   const selectDirector = useCallback((path: string | null) => {
     if (path) directorSessionPath.current = path;
@@ -1368,6 +1373,7 @@ export function App() {
       testId="session-switcher"
       variant="nova"
       background={inChat ? chatSurfaceRef : homeSurfaceRef}
+      backgroundKey={openPath}
       expanded={switcherSearching}
       // Mounted while closed (hidden), so a swipe never builds the list mid-gesture;
       // SessionSwitcher fetches only while `active`, so this adds no requests.
