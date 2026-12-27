@@ -1,5 +1,5 @@
 /** What the lines under a finished reply share: when to ask the computer, what it said, and how long the room for it is kept. */
-import { useContext, useEffect, useState, type RefObject } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useState, type RefObject } from "react";
 
 import { onDaemonReachable } from "@/runtime/daemon-reachability";
 import { Opening } from "./OpenReveal";
@@ -61,26 +61,41 @@ export function useAnswer<T>(key: string | null, ask: () => Promise<T>): T | nul
   return answer?.key === key ? answer?.value : undefined;
 }
 
+/** Only the room, never the answer. It belongs to one interrupted read. */
+export const HeldRows = createContext<{
+  before: ReadonlyMap<string, number> | undefined;
+  now: Map<string, number>;
+} | null>(null);
+
 /**
- * Whether the room for an answer is kept. It is from the moment something is `waiting` for one, and after the answer until
- * nobody can see it go: before the chat is shown, or once `place` is out of sight, where the viewport keeps what is read.
+ * The space the reader saw when the question was asked. Keep that many rows until nobody can see them go:
+ * before the chat is shown for the first time, or once `place` is out of sight.
  *
  * INVARIANT: what comes in under a reply never changes the height of what is on screen. A reader at the end would see all the
  * text above it move up, and one further up everything below.
  */
-export function useHeld(place: RefObject<Element | null>, waiting: boolean): boolean {
+export function useHeld(place: RefObject<Element | null>, waiting: boolean, key: string, rows: number): number {
   const { revealed } = useContext(Opening);
-  const [held, setHeld] = useState(waiting);
-  if (waiting && !held) setHeld(true);
+  const rooms = useContext(HeldRows);
+  const [restored] = useState(() => rooms?.before?.get(key));
+  const [held, setHeld] = useState(restored ?? (waiting ? rows : 0));
+  if (waiting && !held) setHeld(rows);
+  useLayoutEffect(() => {
+    if (!rooms || !held) return;
+    rooms.now.set(key, held);
+    return () => { rooms.now.delete(key); };
+  }, [rooms, key, held]);
   useEffect(() => {
-    if (!held || waiting) return;
+    // The scroller starts at the end. Until it reaches the saved place,
+    // the observer would release the very rows we need to keep.
+    if (!held || waiting || (restored && !revealed)) return;
     const element = place.current;
-    if (!revealed || !element || typeof IntersectionObserver === "undefined") { setHeld(false); return; }
+    if (!revealed || !element || typeof IntersectionObserver === "undefined") { setHeld(0); return; }
     const observer = new IntersectionObserver((entries) => {
-      if (!entries.at(-1)!.isIntersecting) setHeld(false);
+      if (!entries.at(-1)!.isIntersecting) setHeld(0);
     }, { root: element.closest(".chat-scroll") });
     observer.observe(element);
     return () => observer.disconnect();
-  }, [place, held, waiting, revealed]);
-  return held || waiting;
+  }, [place, held, waiting, revealed, restored]);
+  return held;
 }
