@@ -234,7 +234,7 @@ for (const { suite, first } of [...again, ...alone.map((suite) => ({ suite }))])
   }
   say(suite, result.ok ? "ok " : "FAIL ", secs(result.seconds) + (first && result.ok ? ", after failing beside others:" : ""));
   if (first && result.ok) { nervous.push(suite); console.log(report(first.output).split("\n").filter((line) => /FAIL|Error/.test(line)).slice(0, 3).join("\n")); }
-  if (!result.ok) console.log(report(result.output));
+  if (verbose || !result.ok) console.log(verbose ? result.output : report(result.output));
   await settle(suite, result);
 }
 mkdirSync("target/e2e", { recursive: true });

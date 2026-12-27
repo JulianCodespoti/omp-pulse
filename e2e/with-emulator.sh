@@ -133,16 +133,15 @@ echo "→ copying React UI and building debug shell against $OMP_PULSE_SERVER_UR
   (cd "$ROOT/mobile" && node_exec npm ci --no-audit --no-fund >/dev/null)
 # The suites serve the client built in target/parts. Capacitor looks in
 # public/app instead, which a fresh worktree lacks. It copies symlinks
-# literally, so give it real files for the duration of the copy.
+# literally. On a clean checkout the runtime build below needs them too.
 (
   if [[ ! -e "$ROOT/public/app" && -d ${OMP_PULSE_TEST_CLIENT:-} ]]; then
     mkdir -p "$ROOT/public"
     mkdir "$ROOT/public/app"
-    trap 'rm -rf -- "$ROOT/public/app"' EXIT
     cp -R "$OMP_PULSE_TEST_CLIENT/." "$ROOT/public/app/"
   fi
   cd "$ROOT/mobile"
-  node_exec npx cap sync android
+  node_exec npx cap sync android >/dev/null
 )
 # Gradle refuses to package without the phone-mode runtime library. This
 # harness drives the laptop-mode shell only, so an existing (even older)
