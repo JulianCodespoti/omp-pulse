@@ -258,7 +258,24 @@ try {
   });
   const before = await readPlace();
 
+  // The dismiss animation used to show Alpha again after the reader
+  // chose Beta. Watch the next frame, not how fast the test machine is.
+  await page.evaluate(() => {
+    window.handoff = new Promise(resolve => {
+      const panel = document.querySelector("[data-testid=session-switcher]");
+      const previous = document.querySelector(".chat-scroll");
+      panel.addEventListener("click", () => requestAnimationFrame(() => {
+        resolve({
+          previous: previous.isConnected,
+          dismissing: panel.getAnimations().some(a => a.playState === "running"),
+        });
+      }), { capture: true, once: true });
+    });
+  });
   check("switcher switch lands at the bottom", (await switchViaSwitcher("Landing Beta")) && (await atBottom()) === true);
+  const handoff = await page.evaluate(() => window.handoff);
+  check("the first frame after selecting Beta is free of Alpha and the old list",
+    !handoff.previous && !handoff.dismissing, JSON.stringify(handoff));
   check("the switcher closes after a switch", (await switcherOpen()) === false);
   check("after the switch the jump-to-latest button is hidden (at the live edge)", await jumpHidden());
   check("Beta has its own empty editor", await page.$eval(input, field => field.value === ""));
