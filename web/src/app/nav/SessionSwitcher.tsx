@@ -25,7 +25,7 @@ import { probeLink } from "../../runtime/link-state";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
 import { DaemonApi, type MessageSearch, type SearchHit } from "../../runtime/rpc-client";
 import { useBackLayer } from "../back-layer";
-import { useLinkState, useOnLinkRecovered } from "../link-hooks";
+import { useLinkIndicator, useLinkState, useOnLinkRecovered } from "../link-hooks";
 import {
   activeTime,
   duplicateTitles,
@@ -749,6 +749,10 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     setAttempt((value) => value + 1);
     void controller.loadSessions().catch(() => undefined);
   }, [controller]);
+  // In flight mode asking somebody to wake a computer makes a saved
+  // chat look unusable. Keep the usual diagnosis if the radio is on.
+  const readingOffline = useLinkIndicator().kind === "offline" && savedCount > 0;
+  const savedWork = readingOffline && ([...notes.values()].includes("saved") || others.some(other => [...other.sends.values()].includes("saved")));
   const showWarning = link.kind !== "live" || (!!error && shown.length > 0);
   const warning = useRef<HTMLDivElement>(null);
   // The warning must not change the height of the scroller. At the bottom
@@ -1124,7 +1128,13 @@ export const SessionSwitcher = memo(function SessionSwitcher({
           "absolute inset-x-3.5 z-raised max-h-[35%] overflow-y-auto overscroll-contain rounded-xl",
           searchOpen ? "bottom-[max(0.5rem,env(safe-area-inset-bottom))]" : "bottom-[calc(6rem+env(safe-area-inset-bottom))]",
         )}>
-          {link.kind !== "live" ? (
+          {readingOffline ? (
+            <Notice tone="info" title="You’re offline" testId="link-banner">
+              {savedWork
+                ? "If a chat changes, its message won’t send. Check Needs you when you reconnect."
+                : onlyCopies ? "These are the copies saved on this phone." : "Choose Available offline to see your saved chats."}
+            </Notice>
+          ) : link.kind !== "live" ? (
             <LinkBanner onRetry={refresh} className="[&_button]:min-w-[7.5em]" />
           ) : (
             <Notice tone="warning" action={{ label: "Retry", onClick: retry }}>
