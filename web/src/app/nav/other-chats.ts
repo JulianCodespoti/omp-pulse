@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 
 import type { OmpSessionSummary } from "../../domain/protocol";
-import { readDirectory, shareReadMarkers } from "../../platform/chat-directory";
+import { readDirectory, shareReadMarkers, type SendNote } from "../../platform/chat-directory";
 import { getOmpLocal, isPhoneMode, readLocalState } from "../../platform/local-mode";
 import { track } from "../../platform/telemetry";
 import { startVisibleInterval } from "../../runtime/visible-interval";
@@ -25,6 +25,7 @@ export interface OtherComputer {
   state: "checking" | "online" | "offline" | "unpaired";
   chats: readonly OmpSessionSummary[];
   saved: ReadonlySet<string>;
+  sends: ReadonlyMap<string, SendNote>;
   awaiting: ReadonlySet<string>;
   /** What its own page said its reader had seen: session path to marker. */
   seen: Readonly<Record<string, string>>;
@@ -72,17 +73,19 @@ function readComputer(raw: { url?: unknown; state?: unknown; chats?: unknown; aw
   if (state !== "checking" && state !== "online" && state !== "offline" && state !== "unpaired") return null;
   const listing = parsed(raw.chats) as { sessions?: unknown } | null;
   const waiting = parsed(raw.awaiting) as { sessions?: unknown } | null;
-  const { seen, copies, until } = readDirectory(parsed(raw.seen), state === "unpaired");
+  const { seen, copies, sends, until } = readDirectory(parsed(raw.seen), state === "unpaired");
   earliestExpiry = Math.min(earliestExpiry, until);
+  const remote = state === "online" && Array.isArray(listing?.sessions)
+    ? (listing.sessions as (Partial<OmpSessionSummary> | null)[]).filter((row): row is OmpSessionSummary => typeof row?.path === "string")
+    : null;
   return {
     url: raw.url,
     name: computerName(host),
     state,
     // Another computer can run another version of Pulse: what is no row at all is left out.
     saved: new Set(copies.map(row => row.path)),
-    chats: state === "online" && Array.isArray(listing?.sessions)
-      ? (listing.sessions as (Partial<OmpSessionSummary> | null)[]).filter((row): row is OmpSessionSummary => typeof row?.path === "string")
-      : copies,
+    sends,
+    chats: remote ? [...remote, ...copies.filter(chat => sends.has(chat.path) && !remote.some(row => row.path === chat.path))] : copies,
     awaiting: new Set(Array.isArray(waiting?.sessions) ? (waiting.sessions as string[]) : []),
     seen,
     pinned: pinnedOn(new URL(raw.url).origin),
@@ -239,6 +242,7 @@ export function missingNote(others: readonly OtherComputer[]): string | null {
 
 /** `sessionStatus` for a row of either kind. */
 export function statusOn(session: OmpSessionSummary, computer: OtherComputer | undefined, awaiting: ReadonlySet<string> | undefined): SessionState {
+  if (computer?.sends.get(session.path) === "review") return "needs-you";
   return computer
     ? sessionStatus(session, computer.awaiting, computer.seen[session.path] ?? null)
     : sessionStatus(session, awaiting);
@@ -251,5 +255,5 @@ export function statusOn(session: OmpSessionSummary, computer: OtherComputer | u
  */
 export function chatsBeside(own: readonly OmpSessionSummary[], hasMore: boolean, others: ReadonlyMap<OmpSessionSummary, OtherComputer>): OmpSessionSummary[] {
   const from = hasMore ? Math.min(...own.map(activeTime)) : 0;
-  return [...others.keys()].filter((chat) => activeTime(chat) >= from || others.get(chat)?.pinned.has(chat.path) || statusOn(chat, others.get(chat), undefined) === "needs-you" || statusOn(chat, others.get(chat), undefined) === "working");
+  return [...others.keys()].filter((chat) => activeTime(chat) >= from || others.get(chat)?.pinned.has(chat.path) || others.get(chat)?.sends.has(chat.path) || statusOn(chat, others.get(chat), undefined) === "needs-you" || statusOn(chat, others.get(chat), undefined) === "working");
 }

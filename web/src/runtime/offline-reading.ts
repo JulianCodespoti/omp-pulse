@@ -8,6 +8,7 @@ import type { DaemonRequests } from "./daemon-requests";
 import { HISTORY_PAGE, normalizeOffset } from "./history-window";
 import { usesNativeOutbox } from "./native-outbox";
 import { keptTails, keepUnreadTail, onTailChange, tailOf, TTL_MS } from "./offline-cache";
+import { getSnapshot, subscribeQueue } from "./offline-queue";
 import type { OmpStoreApi } from "./omp-store";
 import { collectMarkers } from "./session-markers";
 import { applyChange, EMPTY_TRANSCRIPT, pageOf } from "./transcript-record";
@@ -22,6 +23,7 @@ const REFRESH_MS = 30_000;
 export class OfflineReading {
   private bridge?: OmpLocalBridge;
   private stopWatching?: () => void;
+  private stopQueue?: () => void;
   private stopAuth?: () => void;
   private stopped = false;
   private rows: readonly OmpSessionSummary[] = [];
@@ -40,6 +42,7 @@ export class OfflineReading {
     this.stop.abort();
     this.stopWatching?.();
     this.stopAuth?.();
+    this.stopQueue?.();
     clearTimeout(this.refresh);
     if (clear) this.tell([], 0);
   }
@@ -152,6 +155,13 @@ export class OfflineReading {
     if (this.published === key) return;
     this.published = key;
     this.store?.setState({ offlineChats: new Set(rows.map(row => row.path)) });
-    if (this.bridge) shareCopies(this.bridge, rows, expires);
+    this.stopQueue?.();
+    const bridge = this.bridge;
+    if (!bridge) return;
+    // The phone may be on the other computer's page when the answer arrives.
+    // A queue change updates only the directory, never the history cache.
+    const share = () => shareCopies(bridge, rows, expires, getSnapshot(this.scope));
+    share();
+    if (rows.length) this.stopQueue = subscribeQueue(share);
   }
 }

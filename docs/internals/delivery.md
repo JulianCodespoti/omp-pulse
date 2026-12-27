@@ -227,7 +227,10 @@ coalesced to at most 4 Hz (a pending trailing flush is cancelled when the
 listener is cleared), and `NativeOutboxBridge` posts `{"event":"outbox-changed"}`
 to each trusted WebView through `OutboxPageRegistry`, so the main and bubble shells
 no longer replace one another's reply proxy (a view is dropped on renderer loss).
-The page lists again only while visible, catches up on its next show, and
+A page behind another computer's page also reads the outbox on a change
+hint while one of its checked sends is outstanding. That lets Chats flag a
+rejected send without opening its conversation. Otherwise the page lists
+again only while visible. It catches up on its next show and
 keeps a 30 s visible-only fallback poll while a row is unfinished or a refresh
 failed or was missed: the 1 Hz
 `list` poll this replaced kept a timer waking the phone with an idle outbox. Every

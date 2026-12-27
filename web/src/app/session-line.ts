@@ -1,4 +1,5 @@
 import type { OmpSessionSummary } from "../domain/protocol";
+import type { SendNote } from "../platform/chat-directory";
 import { replyPreview } from "./reply-ready";
 import { activityText, agentsOnlyActivityText, sessionInterruption } from "./session-format";
 import type { SessionState } from "./session-status";
@@ -19,7 +20,9 @@ export interface SessionLine {
  *
  * `isBrief`: the state alone, for whoever wants no words of a chat in the list.
  */
-export function sessionLine(session: OmpSessionSummary, state: SessionState, isBrief = false): SessionLine | null {
+export function sessionLine(session: OmpSessionSummary, state: SessionState, isBrief = false, send?: SendNote): SessionLine | null {
+  if (send === "review") return { text: "Chat changed. Not sent.", tone: "warning" };
+  if (send === "saved" && state !== "needs-you") return { text: "Saved on this phone", tone: "muted" };
   if (state === "needs-you") {
     if (session.sessionState?.pendingApproval) return { text: "Needs approval", tone: "warning" };
     const dialog = session.sessionState?.pendingInput?.title;

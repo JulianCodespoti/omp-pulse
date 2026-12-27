@@ -1127,7 +1127,10 @@ page writes this under the empty key alongside the existing read markers in
 computer hides its chats even before the copies expire. The
 **Available offline** filter uses what reached storage, not what the phone
 asked to read. Clearing history also clears this index and stops these reads
-until the next start.
+until the next start. The directory can also say a message is still on this
+phone or needs review. A send that stopped because the conversation changed
+puts the chat under **Needs you**. Neither the message nor its receipt goes
+to the other computer's page.
 
 Cached tails also retain the latest context boundary, including an unknown
 post-compaction token count. Generated-image slots survive without inline image

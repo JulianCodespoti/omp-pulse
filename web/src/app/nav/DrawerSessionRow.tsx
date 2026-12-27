@@ -3,6 +3,7 @@ import type { JSX, ReactNode } from "react";
 import { MonitorIcon, PinIcon } from "lucide-react";
 
 import { useAppearance } from "@/platform/appearance";
+import type { SendNote } from "../../platform/chat-directory";
 import { getOmpLocal } from "@/platform/local-mode";
 import { cn } from "@/lib/utils";
 
@@ -69,6 +70,7 @@ function RunningTime({ since }: { since: number }): JSX.Element {
 export const DrawerSessionRow = memo(function DrawerSessionRow({
   session,
   awaiting,
+  send,
   selected,
   pinned,
   ambiguousTitle,
@@ -82,6 +84,7 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
 }: {
   session: OmpSessionSummary;
   awaiting?: ReadonlySet<string>;
+  send?: SendNote;
   selected: boolean;
   pinned: boolean;
   /** Another loaded session has the same title: show a short identity hint. */
@@ -107,7 +110,7 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
   const title = sessionTitle(session);
   const unlinkedDesktop = session.sessionState?.owner.kind === "foreign";
   const awaitingApproval = state === "needs-you" && Boolean(session.sessionState?.pendingApproval);
-  const line = opening ? { text: `Opening on ${elsewhere?.name}…`, tone: "muted" as const, count: undefined } : sessionLine(session, state, !showsLine);
+  const line = opening ? { text: `Opening on ${elsewhere?.name}…`, tone: "muted" as const, count: undefined } : sessionLine(session, state, !showsLine, send);
   const at = activeTime(session);
   const showsMeta = state !== "working" && state !== "needs-you";
   const pluginContext = useMemo(() => ({ session: toPluginSession(session) }), [session]);

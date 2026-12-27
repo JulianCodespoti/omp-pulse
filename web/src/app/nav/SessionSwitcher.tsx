@@ -62,6 +62,7 @@ import { useListedAlone } from "./list-scope";
 import { useNeedsYouElsewhere, useWorkingElsewhere } from "./needs-you";
 import { useOpenElsewhere } from "./open-elsewhere";
 import { chatKey, chatsBeside, compareWorking, missingNote, statusOn, useComputerNames, useKeptSeen, useOtherChats, useOtherComputers, type OtherComputer } from "./other-chats";
+import { sendNotes } from "../../platform/chat-directory";
 import { warmTail } from "../../runtime/offline-cache";
 import { getSnapshot as readOutbox, subscribe as subscribeOutbox } from "../../runtime/offline-queue";
 import { openNewSession, openProjects, openSettings, openSwitcherProject, useSwitcherProject } from "./panels";
@@ -550,10 +551,18 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     ?? scopedGood?.sessions ?? unscopedFallback ?? NO_SESSIONS;
   const deleted = useDeletedPaths();
   const outbox = useSyncExternalStore(subscribeOutbox, readOutbox);
+  const notes = useMemo(() => sendNotes(outbox), [outbox]);
+  const needs = useMemo(() => {
+    const review = [...notes].filter(([, state]) => state === "review");
+    return review.length ? new Set([...liveAwaiting, ...review.map(([path]) => path)]) : liveAwaiting;
+  }, [liveAwaiting, notes]);
   const liveSessions = useMemo(() => {
-    const all = project === null ? withWaitingChats(listed, outbox) : listed;
+    // The answer that overtook the send can be older than the first twelve.
+    const older = notes.size && !activeQuery && !project ? cachedUnscopedSessions.filter(session =>
+      notes.has(session.path) && !listed.some(row => row.path === session.path)) : [];
+    const all = project === null ? withWaitingChats(older.length ? [...listed, ...older] : listed, outbox) : listed;
     return deleted.size ? all.filter((session) => !deleted.has(session.path)) : all;
-  }, [listed, outbox, project, deleted]);
+  }, [listed, outbox, project, deleted, notes, cachedUnscopedSessions, activeQuery]);
   const pinnedVersion = useSyncExternalStore(subscribeLocalState, getLocalStateVersion, getLocalStateVersion);
   const livePins = useMemo(() => getPinnedSet(), [pinnedVersion]);
 
@@ -577,7 +586,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
   // computer moved its chat up a row during a tap and opened it instead.
   // Hold only the list being drawn, not the refresh or the action's data.
   const live = {
-    sessions: liveSessions, projects: liveProjects, awaiting: liveAwaiting, pinnedSet: livePins,
+    sessions: liveSessions, projects: liveProjects, awaiting: needs, notices: notes, pinnedSet: livePins,
     others: useListedAlone() ? NO_COMPUTERS : paired,
     hasMoreLoaded: listed.length > RECENT_LIMIT, hasOlder: nextCursor !== null,
     firstSwipe: preview && !result,
@@ -603,7 +612,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
       window.removeEventListener("pointercancel", lift, true);
     };
   }, [press, request]);
-  const { sessions, projects, awaiting, pinnedSet, others, hasMoreLoaded, hasOlder, firstSwipe } = press?.request === request ? press.rows : live;
+  const { sessions, projects, awaiting, notices, pinnedSet, others, hasMoreLoaded, hasOlder, firstSwipe } = press?.request === request ? press.rows : live;
   const elsewhere = useOtherChats(others);
   const savedCount = (copies?.size ?? 0) + others.reduce((total, other) => total + other.saved.size, 0);
   const onlyCopies = offlineList && savedCount > 0;
@@ -615,7 +624,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     // A path is a chat of this computer: another one can have a chat at the same path.
     const isKept = (session: OmpSessionSummary) => {
       const computer = elsewhere.get(session);
-      return computer ? computer.pinned.has(session.path) : session.path === currentPath || pinnedSet.has(session.path);
+      return computer ? computer.pinned.has(session.path) : session.path === currentPath || notices.has(session.path) || pinnedSet.has(session.path);
     };
     const statusOf = (session: OmpSessionSummary) => statusOn(session, elsewhere.get(session), awaiting);
     const beside = project === null ? chatsBeside(sessions, !onlyCopies && !searching && hasOlder, elsewhere) : [];
@@ -635,7 +644,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
         statusOf(session) === "needs-you" ||
         statusOf(session) === "working",
     );
-  }, [sessions, elsewhere, searching, trimmedQuery, currentPath, pinnedSet, awaiting, project, hasMoreLoaded, hasOlder, firstSwipe, onlyCopies, copies]);
+  }, [sessions, elsewhere, searching, trimmedQuery, currentPath, pinnedSet, notices, awaiting, project, hasMoreLoaded, hasOlder, firstSwipe, onlyCopies, copies]);
 
   const dupTitles = useMemo(() => duplicateTitles(sessions), [sessions]);
 
@@ -1009,6 +1018,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                             key={key}
                             session={session}
                             awaiting={awaiting}
+                            send={(computer ? computer.sends : notices).get(session.path)}
                             selected={!computer && session.path === currentPath}
                             pinned={section.label !== "Pinned" && (computer?.pinned ?? pinnedSet).has(session.path)}
                             ambiguousTitle={!computer && dupTitles.has(sessionTitle(session))}

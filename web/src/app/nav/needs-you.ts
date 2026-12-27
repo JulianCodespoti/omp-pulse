@@ -1,3 +1,6 @@
+import { useSyncExternalStore } from "react";
+import { sendNotes } from "../../platform/chat-directory";
+import { getSnapshot, subscribe } from "../../runtime/offline-queue";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
 import { sessionStatus } from "../session-status";
 import { useStoreValue } from "../store-hooks";
@@ -19,8 +22,9 @@ function useOnOthers(status: "needs-you" | "working"): number {
  * Returns a number so the selector is a stable primitive for the subscription.
  */
 export function useNeedsYouElsewhere(controller: OmpSessionController, currentPath: string | null): number {
+  const notes = sendNotes(useSyncExternalStore(subscribe, getSnapshot));
   return useOnOthers("needs-you") + useStoreValue(controller.getStore(), (state) =>
-    state.sessions.reduce((n, session) => n + (session.path !== currentPath && sessionStatus(session) === "needs-you" ? 1 : 0), 0));
+    state.sessions.reduce((n, session) => n + (session.path !== currentPath && (notes.get(session.path) === "review" || sessionStatus(session) === "needs-you") ? 1 : 0), 0));
 }
 
 /** How many chats other than the open one are actively working right now. */
