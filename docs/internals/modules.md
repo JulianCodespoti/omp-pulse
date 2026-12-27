@@ -129,7 +129,7 @@ Last verified: 2026-12-27
 | `server/http/files/image_embeds/sandbox.rs` | 205 | `sandbox:` images: the references a hosted assistant writes for a file in its own sandbox, such as `![Mockup](sandbox:/mnt/data/rooms/phone.png)`. |
 | `server/http/files/internal_resource.rs` | 266 | Native OMP resources, deliberately confined to the originating journal. |
 | `server/http/files/readable.rs` | 210 | Which file on the computer a read request may open. |
-| `server/http/history.rs` | 787 | Read-side session endpoints: the listing, the command catalogue, history pages, turns, subagents, transcripts and the conversation tree. |
+| `server/http/history.rs` | 797 | Read-side session endpoints: the listing, the command catalogue, history pages, turns, subagents, transcripts and the conversation tree. |
 | `server/http/library.rs` | 293 | Two ways into one notebook: authenticated Control clients manage it; linked omp owners can consult and revise only their own project's live knowledge. |
 | `server/http/library/evidence.rs` | 256 | Reopen a bounded, same-project chat message rather than trusting a summary. |
 | `server/http/local_direct.rs` | 195 | Loopback-direct requests: a client on this machine talking straight to the daemon gets identity bodies and no raw-deflate socket frames. |
@@ -214,7 +214,7 @@ Last verified: 2026-12-27
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1553 | Shared types for the omp-pulse daemon. |
 
-Totals: 205 module files, 116484 lines (test-only files excluded).
+Totals: 205 module files, 116494 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

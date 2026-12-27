@@ -24,6 +24,7 @@ interface SessionListingScope {
 }
 
 interface CachedSessionListingPage {
+  deviceCanSend?: boolean;
   etag: string | null;
   page: OmpSessionListingPage;
 }
@@ -149,6 +150,7 @@ export class SessionListing {
     if (state.sessionsUpdatedAt !== null) return;
     this.store.setState({
       sessions: snapshot.sessions,
+      deviceCanSend: snapshot.deviceCanSend === true,
       sessionProjects: snapshot.projects ?? [],
       sessionsUpdatedAt: snapshot.savedAt,
     });
@@ -291,6 +293,9 @@ export class SessionListing {
     const previous = this.firstPage?.scope.key === scope.key ? this.firstPage.result : null;
     this.firstPage = held;
     this.listingOwed = false;
+    if (this.store.getState().deviceCanSend !== result.deviceCanSend) {
+      this.store.setState({ deviceCanSend: result.deviceCanSend });
+    }
     const current = this.store.getState();
     if (result === previous && current.sessionsUpdatedAt !== null && current.sessions.length > 0) {
       current.touchSessionsUpdatedAt();
@@ -316,7 +321,7 @@ export class SessionListing {
     if (!this.firstPage) return;
     const { scope, result: { page } } = this.firstPage;
     if (scope.query || scope.pinned.length > 0 || !scope.includeLive || scope.project) return;
-    void saveSessionList(page.sessions, this.cacheNamespace, page.projects);
+    void saveSessionList(page.sessions, this.cacheNamespace, page.projects, this.firstPage.result.deviceCanSend);
   }
 
   /** A read that can still change the list on screen is under way. */
@@ -387,7 +392,7 @@ export class SessionListing {
       this.readListingNews();
       return;
     }
-    const result = { etag: frame.etag, page: change.page };
+    const result = { etag: frame.etag, page: change.page, deviceCanSend: held.result.deviceCanSend };
     this.ingestSessionSummaries(change.rows, this.state.nextStateIngressSequence());
     this.rememberSessionPage(sessionListingPageKey(held.asked, null), result);
     this.installFirstPage({ ...held, result });
@@ -484,10 +489,13 @@ export class SessionListing {
     const headers = new Headers();
     if (cached?.etag) headers.set("If-None-Match", cached.etag);
     const response = await this.http.fetchAuthed("/api/sessions?" + query.toString(), { headers, signal: options.signal });
+    const allowed = response.headers.get("X-Pulse-Can-Send");
+    const deviceCanSend = allowed === null ? undefined : allowed === "true";
     if (response.status === 304) {
       if (!cached) throw new Error("Session listing returned 304 without a cached page");
-      if (isCurrent()) this.rememberSessionPage(key, cached, cache);
-      return cached;
+      const result = cached.deviceCanSend === deviceCanSend ? cached : { ...cached, deviceCanSend };
+      if (isCurrent()) this.rememberSessionPage(key, result, cache);
+      return result;
     }
     const body = await readJsonResponse(response);
     if (!response.ok) {
@@ -512,7 +520,7 @@ export class SessionListing {
       nextCursor: typeof data.nextCursor === "string" ? data.nextCursor : null,
       projects: Array.isArray(data.projects) ? data.projects as OmpSessionListingPage["projects"] : undefined,
     };
-    const result = { etag: response.headers.get("ETag"), page };
+    const result = { etag: response.headers.get("ETag"), page, deviceCanSend };
     if (isCurrent()) {
       this.ingestSessionSummaries(page.sessions, ingressSequence, lifetime, isCurrent);
       if (isCurrent()) this.rememberSessionPage(key, result, cache);
