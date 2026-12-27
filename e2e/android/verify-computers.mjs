@@ -19,7 +19,7 @@ const check = (name, ok, detail = "") => {
   if (!ok) failures++;
 };
 
-const second = await startSecondDaemon();
+const second = await startSecondDaemon({ scripted: true });
 const port = new URL(second.base).port;
 adb("reverse", `tcp:${port}`, `tcp:${port}`);
 const other = { ...second, url: `http://localhost:${port}/app/` };
@@ -156,7 +156,7 @@ try {
   await sees("the chats of both", `${ROWS}.length === 2`);
   await second.stop();
   const note = await sees("a word about it", `document.querySelector('[data-testid="switcher-missing-note"]')?.textContent`, 60_000);
-  check("a computer that is off takes its chats with it, and the list says so", /offline/.test(note) && await evaluate(`${ROWS}.join()`) === "Weekly report", note);
+  check("a computer that is off keeps its saved chats in the list", /offline/.test(note) && await evaluate(`${ROWS}.join()`) === "Weekly report,elsewhere: Port the printer driver", note);
 } catch (error) {
   check("the suite runs to its end", false, `${String(error).slice(0, 300)} ${JSON.stringify(await evaluate(ROWS).catch(() => null))}`);
 } finally {

@@ -3,7 +3,7 @@
 // emulator in with-emulator.sh: airplane mode alone cannot cut adb reverse.
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { adb, evaluate, first, hangUp, openList, pageOf, pair, sees } from "../lib/computer-pages.mjs";
+import { adb, evaluate, first, hangUp, openList, pageOf, pair, screenshot, sees, shown, targets } from "../lib/computer-pages.mjs";
 import { chatOn, startSecondDaemon } from "../lib/second-daemon.mjs";
 import { until } from "../lib/wait.mjs";
 
@@ -33,6 +33,11 @@ const flight = (on) => {
   adb("shell", "svc", "wifi", on ? "disable" : "enable");
 };
 
+function capture(name) {
+  const path = process.env.PULSE_FLIGHT_EVIDENCE;
+  if (path) screenshot(join(path, `${name}.png`));
+}
+
 async function checkList(when) {
   await openList();
   const missing = async () => {
@@ -58,8 +63,17 @@ async function prepare(machine) {
 async function read({ title, answer, machine }) {
   await openList();
   await sees(title, `${names}.includes(${JSON.stringify(title)})`);
-  await evaluate(`${rows}.find(row => row.querySelector('[data-testid="session-title"]').textContent === ${JSON.stringify(title)}).click()`);
+  const before = shown;
+  console.log("opening", title);
+  await evaluate(`(() => {
+    const row = ${rows}.find(row => row.querySelector('[data-testid="session-title"]').textContent === ${JSON.stringify(title)});
+    row.scrollIntoView({block: "center", behavior: "instant"});
+    row.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+    row.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }));
+    row.click();
+  })()`);
   await pageOf(machine.url);
+  if (before !== shown) await sees("the last page behind", `document.visibilityState === "hidden"`, 15_000, before);
   await sees(`offline: ${title}`, `document.querySelector('.chat-scroll')?.textContent.includes(${JSON.stringify(answer)})`, 10_000);
 }
 let cut = false;
@@ -71,6 +85,7 @@ try {
   hangUp();
   await prepare(computers[1]);
   await checkList("online");
+  await sees("every chat ready to read offline", `Number(document.querySelector('[data-testid="offline-chats"]')?.dataset.count) === ${jobs.length}`);
   // No visits to individual chats. Stop the whole process, including
   // OtherChats and the background WebView, before removing both routes.
   hangUp();
@@ -80,9 +95,21 @@ try {
   start();
   await pageOf(computers[1].url);
   console.log("cold start", { offline: await evaluate("navigator.onLine === false"), shell: await evaluate("!!navigator.serviceWorker?.controller") });
+  assert.equal(await evaluate("navigator.onLine"), false);
   await checkList("cold, in flight");
+  await sees("every copy still here", `Number(document.querySelector('[data-testid="offline-chats"]')?.dataset.count) === ${jobs.length}`);
+  await evaluate(`document.querySelector('[data-testid="offline-chats"]').click()`);
+  await sees("saved chats only", `document.querySelector('[data-testid="offline-chats"]')?.ariaPressed === 'true' && ${rows}.length === ${jobs.length}`);
+  capture("list");
   for (const job of jobs) await read(job);
+  capture("chat");
   console.log("read", jobs.length);
+} catch (error) {
+  try {
+    console.log("pages", (await targets()).map(t => new URL(t.url).origin));
+    capture("failed");
+  } catch {}
+  throw error;
 } finally {
   hangUp();
   if (cut) {

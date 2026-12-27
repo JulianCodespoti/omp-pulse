@@ -20,7 +20,7 @@ const MAX_TAIL_ROWS = 200;
 const MAX_SESSIONS = 8;
 const MAX_SESSION_LIST_ROWS = 200;
 const MAX_SESSION_LIST_BYTES = 512 * 1024;
-const TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_CACHED_TOOL_TEXT = 16 * 1024;
 const SESSION_LIST_REWRITE_MS = 60 * 1000;
 // Not 1500: cold-link-boot-routing finds the controller's 1500 ms history
@@ -58,10 +58,13 @@ interface StoredRecord {
   place?: TailPlace;
   savedAt: number;
   bytes: number;
+  revision?: string;
 }
 // Everything retention and eviction decide on. Pruning reads this much and
 // leaves the retained message bodies in place instead of rewriting them.
 interface RecordMeta {
+  lastId?: string;
+  revision?: string;
   key: string;
   namespace: string;
   savedAt: number;
@@ -398,6 +401,8 @@ function compact(
 }
 function metaOf(record: StoredRecord): RecordMeta {
   return {
+    lastId: record.messages?.at(-1)?.sourceEntryId,
+    revision: record.revision,
     key: record.key,
     namespace: record.namespace,
     savedAt: record.savedAt,
@@ -414,6 +419,33 @@ function readMetaIndex(value: unknown): RecordMeta[] | null {
     ? records
     : null;
 }
+// A deletion invalidates the index, not every other chat. Reconstruct it on
+// the first read too: in flight mode there might not be a next save.
+function withIndex(store: IDBObjectStore, use: (known: RecordMeta[]) => void, fail: () => void): void {
+  const request = store.get(META_KEY);
+  request.onsuccess = () => {
+    try {
+      const known = readMetaIndex(request.result);
+      if (known) return use(known);
+      const scanned: RecordMeta[] = [];
+      const scan = store.openCursor();
+      scan.onsuccess = () => {
+        try {
+          const cursor = scan.result;
+          if (!cursor) return use(scanned);
+          const record = cursor.value as StoredRecord | undefined;
+          if (record && record.key !== META_KEY) scanned.push(metaOf(record));
+          cursor.continue();
+        } catch {
+          fail();
+        }
+      };
+    } catch {
+      fail();
+    }
+  };
+}
+
 // One transaction writes the new tail and prunes. Readwrite transactions over
 // this store are serialized by IndexedDB, so two views saving different
 // sessions cannot drop each other's rows, and a save never rewrites a retained
@@ -428,6 +460,7 @@ async function saveRecord(
   next: StoredRecord,
   now: number,
   namespace: string,
+  copy?: BackgroundCopy,
 ): Promise<void> {
   const db = await openDb();
   if (!db) throw new Error(STORAGE_UNAVAILABLE);
@@ -443,6 +476,10 @@ async function saveRecord(
       };
       // `stored` is in the store's key order (the index is kept sorted).
       const prune = (stored: readonly RecordMeta[]) => {
+        // A delayed prefetch must never replace a page the reader has
+        // opened since, even when that save came from a different window.
+        if (copy && (!copy.current() || tailWriters.has(next.key) ||
+          stored.find(row => row.key === next.key)?.savedAt !== copy.previous)) return;
         // Newest first, then the store's own key order. Array#sort is stable, so
         // rows sharing a savedAt keep this retention order.
         const scanned = [metaOf(next), ...stored.filter((record) => record.key !== next.key)];
@@ -457,35 +494,11 @@ async function saveRecord(
         const index: StoredMetaIndex = { key: META_KEY, records };
         store.put(index);
       };
-      const request = store.get(META_KEY);
-      request.onsuccess = () => {
-        try {
-          const known = readMetaIndex(request.result);
-          if (known) {
-            prune(known);
-            return;
-          }
-          const scanned: RecordMeta[] = [];
-          const scan = store.openCursor();
-          scan.onsuccess = () => {
-            try {
-              const cursor = scan.result;
-              if (cursor) {
-                const record = cursor.value as StoredRecord | undefined;
-                if (record && record.key !== META_KEY) scanned.push(metaOf(record));
-                cursor.continue();
-                return;
-              }
-              prune(scanned);
-            } catch {
-              fail();
-            }
-          };
-        } catch {
-          fail();
-        }
+      withIndex(store, prune, fail);
+      tx.oncomplete = () => {
+        resolve();
+        for (const listener of listeners) listener(namespace, false);
       };
-      tx.oncomplete = () => resolve();
       tx.onerror = () => reject(new Error(WRITE_FAILED));
       tx.onabort = () => reject(new Error(WRITE_ABORTED));
     } catch {
@@ -521,6 +534,7 @@ async function writeTail(
   scope: string,
   contextBoundary?: UiContextBoundary | null,
   place?: TailPlace,
+  copy?: BackgroundCopy,
 ): Promise<void> {
   try {
     const now = Date.now();
@@ -531,13 +545,58 @@ async function writeTail(
       messages: sanitizeMessages(messages),
       ...(contextBoundary !== undefined ? { contextBoundary } : {}),
       ...(place ? { place } : {}),
+      ...(copy ? { revision: copy.revision } : {}),
       savedAt: now,
     };
-    await saveRecord({ ...partial, bytes: byteSize(partial) }, now, scope);
+    const bytes = byteSize(partial);
+    if (copy) {
+      // A single large tool run must not evict the rest of the trip.
+      if (!bytes || bytes > getPerformance().profile.cacheBytes / 20) return;
+      deleteHotTail(partial.key);
+      warmedTails.delete(partial.key);
+    }
+    await saveRecord({ ...partial, bytes }, now, scope, copy);
   } catch {
     /* history never blocks a live session */
   }
 }
+interface BackgroundCopy {
+  previous?: number;
+  revision?: string;
+  current: () => boolean;
+}
+
+/** Only the chat being read goes into the in-memory cache. */
+export async function keepUnreadTail(scope: string, path: string, messages: UiMessage[], place: TailPlace, copy: BackgroundCopy): Promise<void> {
+  await writeTail(path, messages, scope, undefined, sanitizePlace(place, messages.length), copy);
+}
+
+type IndexListener = (scope: string, cleared: boolean) => void;
+const listeners = new Set<IndexListener>();
+export function onTailChange(listener: IndexListener): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+/** Check what survived pruning without reading twenty conversations into memory. */
+export async function keptTails(scope: string): Promise<Map<string, RecordMeta>> {
+  const now = Date.now(), prefix = `${scope}:`;
+  const db = await openDb();
+  if (!db) return new Map();
+  const records = await new Promise<RecordMeta[]>((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, "readonly");
+    tx.onabort = tx.onerror = () => reject(new Error(STORAGE_UNAVAILABLE));
+    withIndex(tx.objectStore(STORE_NAME), resolve, () => reject(new Error(STORAGE_UNAVAILABLE)));
+  });
+  const kept = new Map<string, RecordMeta>();
+  for (const record of records) {
+    if (record.namespace === scope && record.key.startsWith(prefix) && record.lastId && now - record.savedAt <= TTL_MS) {
+      kept.set(record.key.slice(prefix.length), record);
+    }
+  }
+  return kept;
+}
+
 // The controller saves the tail on every `entries` frame, and each write
 // sanitizes 50 messages, stringifies them to size the record and runs a
 // readwrite transaction. Per tail, a save with no write in the last
@@ -970,9 +1029,11 @@ export async function clearTail(
   warmedTails.delete(key);
   deleteHotTail(key);
   await deleteRecord(key);
+  for (const listener of listeners) listener(scope, false);
 }
 export async function clearAllCachedHistory(namespace?: string): Promise<void> {
   const scope = scopeOf(namespace);
+  for (const listener of listeners) listener(scope, true);
   for (const [key, writer] of tailWriters)
     if (writer.scope === scope) cancelPendingTail(key);
   const prefix = `${scope}:`;

@@ -82,7 +82,7 @@ export class ConnectionUpkeep {
       this.socket.reportVisibility();
       if (this.chat.path) this.recovery.owe();
       this.feed.pause();
-      this.listing.saveFirstPage();
+      void this.listing.saveFirstPage(false);
       this.recovery.pause();
       return;
     }

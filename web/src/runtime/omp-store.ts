@@ -219,6 +219,7 @@ export interface OmpSessionState {
    * ago" freshness note: when the poll stalls, the list must SAY so instead
    * of silently showing yesterday's running flags. */
   sessionsUpdatedAt: number | null;
+  offlineChats: ReadonlySet<string> | null;
   /** Composer choice for a message sent while a turn runs. Device-wide, not per session. */
   sendMode: SendMode;
   sessionPath: string | null;
@@ -680,7 +681,7 @@ export function parseQueuedMessages(source: unknown): QueuedMessages | null {
   };
 }
 
-type SessionScopedState = Omit<OmpSessionState, "sessions" | "sessionProjects" | "sessionsNextCursor" | "sessionsScope" | "sessionsLoadingMore" | "sessionsUpdatedAt" | "sendMode" | "sessionAuthorities" | "legacySessionTurns" | "connection" | "authRejected" | "openGeneration">;
+type SessionScopedState = Omit<OmpSessionState, "sessions" | "sessionProjects" | "sessionsNextCursor" | "sessionsScope" | "sessionsLoadingMore" | "sessionsUpdatedAt" | "offlineChats" | "sendMode" | "sessionAuthorities" | "legacySessionTurns" | "connection" | "authRejected" | "openGeneration">;
 
 type ShownTranscript = Pick<OmpSessionState, "transcript" | "messages" | "streamingMessage" | "historyCursor" | "endOffset" | "evictedBottom" | "evictedBottomAfter">;
 
@@ -888,6 +889,7 @@ export function createOmpStore(): OmpStoreApi {
     legacySessionTurns: {},
     sessionProjects: [],
     sessionsUpdatedAt: null,
+    offlineChats: null,
     sessionsNextCursor: null,
     sessionsScope: "",
     sessionsLoadingMore: false,

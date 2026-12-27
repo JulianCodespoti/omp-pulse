@@ -4,6 +4,7 @@ import {
   ArrowLeftIcon,
   ChevronDownIcon,
   CloudOffIcon,
+  DownloadIcon,
   FolderIcon,
   LayoutGridIcon,
   MessageSquarePlusIcon,
@@ -529,16 +530,25 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     },
     () => NO_SESSIONS,
   );
-  const unscopedFallback =
-    scopedGood === null && activeQuery === "" && project === null && cachedUnscopedSessions.length > 0
-      ? cachedUnscopedSessions
-      : null;
-
+  const link = useLinkState();
+  const copies = useSyncExternalStore(store ? store.subscribe : NOOP_SUBSCRIBE, () => store?.getState().offlineChats ?? null);
+  const [savedOnly, setSavedOnly] = useState(false);
+  const offlineList = savedOnly && project === null && !searchOpen;
   const currentResult = result?.request === request ? result : null;
-  const loaded = scopedGood !== null || unscopedFallback !== null;
   const error = currentResult?.error ?? null;
+  // The drawer asks for twelve. The main page holds all the copies, and
+  // remains searchable when a computer cannot answer the drawer at all.
+  const unscopedFallback = useMemo(() => {
+    if (!cachedUnscopedSessions.length) return null;
+    if (link.kind !== "live" || offlineList) {
+      return project ? cachedUnscopedSessions.filter(row => row.cwd === project) : cachedUnscopedSessions;
+    }
+    return !activeQuery && project === null ? cachedUnscopedSessions : null;
+  }, [link.kind, offlineList, cachedUnscopedSessions, project, activeQuery]);
+  const loaded = scopedGood !== null || unscopedFallback !== null;
+  const listed = (offlineList || link.kind !== "live" ? unscopedFallback : null)
+    ?? scopedGood?.sessions ?? unscopedFallback ?? NO_SESSIONS;
   const deleted = useDeletedPaths();
-  const listed = scopedGood?.sessions ?? unscopedFallback ?? NO_SESSIONS;
   const outbox = useSyncExternalStore(subscribeOutbox, readOutbox);
   const liveSessions = useMemo(() => {
     const all = project === null ? withWaitingChats(listed, outbox) : listed;
@@ -595,6 +605,8 @@ export const SessionSwitcher = memo(function SessionSwitcher({
   }, [press, request]);
   const { sessions, projects, awaiting, pinnedSet, others, hasMoreLoaded, hasOlder, firstSwipe } = press?.request === request ? press.rows : live;
   const elsewhere = useOtherChats(others);
+  const savedCount = (copies?.size ?? 0) + others.reduce((total, other) => total + other.saved.size, 0);
+  const onlyCopies = offlineList && savedCount > 0;
 
   const trimmedQuery = searchOpen ? query.trim() : "";
   const searching = trimmedQuery !== "";
@@ -606,15 +618,16 @@ export const SessionSwitcher = memo(function SessionSwitcher({
       return computer ? computer.pinned.has(session.path) : session.path === currentPath || pinnedSet.has(session.path);
     };
     const statusOf = (session: OmpSessionSummary) => statusOn(session, elsewhere.get(session), awaiting);
-    const beside = project === null ? chatsBeside(sessions, !searching && hasOlder, elsewhere) : [];
+    const beside = project === null ? chatsBeside(sessions, !onlyCopies && !searching && hasOlder, elsewhere) : [];
     const base = [...sessions, ...beside]
       .sort((a, b) => activeTime(b) - activeTime(a))
       .filter(
         (session) =>
+          (!onlyCopies || (elsewhere.get(session)?.saved ?? copies)?.has(session.path)) &&
           (!searching || matchesQuery(session, trimmedQuery)) &&
           (!isUnsentChat(session) || isKept(session) || statusOf(session) !== "idle"),
       );
-    if (searching || project !== null || (!firstSwipe && (hasMoreLoaded || beside.length > 0))) return base;
+    if (onlyCopies || searching || project !== null || (!firstSwipe && (hasMoreLoaded || beside.length > 0))) return base;
     return base.filter(
       (session, index) =>
         index < RECENT_LIMIT ||
@@ -622,7 +635,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
         statusOf(session) === "needs-you" ||
         statusOf(session) === "working",
     );
-  }, [sessions, elsewhere, searching, trimmedQuery, currentPath, pinnedSet, awaiting, project, hasMoreLoaded, hasOlder, firstSwipe]);
+  }, [sessions, elsewhere, searching, trimmedQuery, currentPath, pinnedSet, awaiting, project, hasMoreLoaded, hasOlder, firstSwipe, onlyCopies, copies]);
 
   const dupTitles = useMemo(() => duplicateTitles(sessions), [sessions]);
 
@@ -727,7 +740,6 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     setAttempt((value) => value + 1);
     void controller.loadSessions().catch(() => undefined);
   }, [controller]);
-  const link = useLinkState();
   const showWarning = link.kind !== "live" || (!!error && shown.length > 0);
   const warning = useRef<HTMLDivElement>(null);
   // The warning must not change the height of the scroller. At the bottom
@@ -840,6 +852,21 @@ export const SessionSwitcher = memo(function SessionSwitcher({
         {!searchOpen && project === null ? (
           <nav aria-label="Shortcuts" className="flex flex-col">
             <DrawerComputerRow className={navRow} note={missingNote(others)} />
+            {copies !== null || savedCount > 0 ? (
+              <button
+                type="button"
+                data-testid="offline-chats"
+                data-count={savedCount}
+                aria-pressed={onlyCopies}
+                disabled={!savedCount}
+                className={cn(navRow, onlyCopies && "bg-foreground/[0.08]")}
+                onClick={() => setSavedOnly(!onlyCopies)}
+              >
+                <DownloadIcon aria-hidden className={navIcon} strokeWidth={1.85} />
+                <span className="min-w-0 flex-1 truncate">Available offline</span>
+                <span className="text-note tabular-nums text-muted-foreground">{savedCount}</span>
+              </button>
+            ) : null}
             {director && (
               <button
                 type="button"
@@ -1060,7 +1087,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
               </section>
             ) : null}
 
-            {nextCursor ? (
+            {nextCursor && !onlyCopies && link.kind === "live" ? (
               <div className="flex justify-center pt-3" ref={setMoreSentinel}>
                 <Button
                   type="button"

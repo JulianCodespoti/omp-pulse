@@ -97,6 +97,8 @@ export interface OmpLocalBridge {
   otherChats(known: string): string;
   /** What the reader has seen of this page's chats, for the list on another computer: JSON of session path to marker. */
   keepSeen(markers: string): void;
+  /** Only titles with a saved transcript in this page's own IndexedDB. */
+  keepOffline(namespace: string, rows: string, expiresAt: number): void;
   /** Forget a saved computer. */
   forgetComputer(url: string): void;
   /**

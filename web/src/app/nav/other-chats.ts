@@ -23,6 +23,7 @@ export interface OtherComputer {
   name: string;
   state: "checking" | "online" | "offline" | "unpaired";
   chats: readonly OmpSessionSummary[];
+  saved: ReadonlySet<string>;
   awaiting: ReadonlySet<string>;
   /** What its own page said its reader had seen: session path to marker. */
   seen: Readonly<Record<string, string>>;
@@ -55,7 +56,7 @@ function parsed(text: unknown): unknown {
 }
 
 /** One computer as the app hands it over; anything unreadable in it is left out. */
-function readComputer(raw: { url?: unknown; state?: unknown; chats?: unknown; awaiting?: unknown; seen?: unknown }): OtherComputer | null {
+function readComputer(raw: { url?: unknown; state?: unknown; chats?: unknown; saved?: unknown; awaiting?: unknown; seen?: unknown }): OtherComputer | null {
   if (typeof raw.url !== "string") return null;
   let host: string;
   try {
@@ -66,6 +67,9 @@ function readComputer(raw: { url?: unknown; state?: unknown; chats?: unknown; aw
   const { state } = raw;
   if (state !== "checking" && state !== "online" && state !== "offline" && state !== "unpaired") return null;
   const listing = parsed(raw.chats) as { sessions?: unknown } | null;
+  const saved = parsed(raw.saved);
+  const copies = state !== "unpaired" && Array.isArray(saved)
+    ? (saved as (Partial<OmpSessionSummary> | null)[]).filter((row): row is OmpSessionSummary => typeof row?.path === "string") : [];
   const waiting = parsed(raw.awaiting) as { sessions?: unknown } | null;
   const seen = parsed(raw.seen);
   return {
@@ -73,9 +77,10 @@ function readComputer(raw: { url?: unknown; state?: unknown; chats?: unknown; aw
     name: computerName(host),
     state,
     // Another computer can run another version of Pulse: what is no row at all is left out.
-    chats: Array.isArray(listing?.sessions)
+    saved: new Set(copies.map(row => row.path)),
+    chats: state === "online" && Array.isArray(listing?.sessions)
       ? (listing.sessions as (Partial<OmpSessionSummary> | null)[]).filter((row): row is OmpSessionSummary => typeof row?.path === "string")
-      : [],
+      : copies,
     awaiting: new Set(Array.isArray(waiting?.sessions) ? (waiting.sessions as string[]) : []),
     seen: seen && typeof seen === "object" ? (seen as Record<string, string>) : {},
     pinned: pinnedOn(new URL(raw.url).origin),
@@ -219,9 +224,7 @@ export function compareWorking(a: OmpSessionSummary, b: OmpSessionSummary, elsew
 /** The chats of the computers that answer, each with the computer it is on. */
 export function useOtherChats(others: readonly OtherComputer[]): ReadonlyMap<OmpSessionSummary, OtherComputer> {
   return useMemo(() => new Map(others.flatMap((computer) =>
-    computer.state === "online" || computer.state === "checking"
-      ? computer.chats.map((chat) => [chat, computer] as const)
-      : [])), [others]);
+    computer.chats.map((chat) => [chat, computer] as const))), [others]);
 }
 
 /** Why chats of another computer are missing from the list, or null when none are. */

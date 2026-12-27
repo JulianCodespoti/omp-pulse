@@ -2,6 +2,7 @@ import { isJsonObject, type JsonObject, type OmpSessionListingPage, type OmpSess
 import { errorMessage, type DaemonRequests } from "./daemon-requests";
 import { applyListingChange } from "./listing-change";
 import { loadSessionList, saveSessionList } from "./offline-cache";
+import { OfflineReading } from "./offline-reading";
 import type { OmpStoreApi, SessionStateEvidence } from "./omp-store";
 import type { OpenChat } from "./open-chat";
 import type { OwnerState } from "./owner-state";
@@ -105,6 +106,7 @@ export class SessionListing {
   private pinnedRows: string[] = [];
   private sessionsRefreshGeneration = 0;
   private readonly sessionsInFlight = new Map<string, { generation: number; promise: Promise<void> }>();
+  private copies: OfflineReading;
   private sessionsCacheHydrated = false;
 
   constructor(options: SessionListingDeps) {
@@ -115,6 +117,7 @@ export class SessionListing {
     this.owner = options.owner;
     this.feed = options.feed;
     this.cacheNamespace = options.cacheNamespace;
+    this.copies = new OfflineReading(this.cacheNamespace, this.http, this.store);
   }
 
   retire(): void {
@@ -123,6 +126,8 @@ export class SessionListing {
     ++this.sessionsListingLifetime;
     ++this.sessionsListingGeneration;
     this.sessionsCacheHydrated = false;
+    this.copies.retire();
+    this.copies = new OfflineReading(this.cacheNamespace, this.http, this.store);
   }
 
   /** Nobody follows the listing now: a read that fails from here on is not worth an error on screen. */
@@ -147,6 +152,7 @@ export class SessionListing {
     if (!snapshot || !this.isSessionListingLifetimeCurrent(lifetime)) return;
     const state = this.store.getState();
     if (state.sessionsUpdatedAt !== null) return;
+    void this.copies.keep(snapshot.sessions, false);
     this.store.setState({
       sessions: snapshot.sessions,
       sessionProjects: snapshot.projects ?? [],
@@ -271,7 +277,7 @@ export class SessionListing {
       if (!isCurrent()) return;
       this.store.getState().setError(null);
       if (!isCurrent()) return;
-      this.saveFirstPage();
+      void this.saveFirstPage();
     })();
     await this.trackListingRead(pageKey, generation, run);
   }
@@ -312,11 +318,12 @@ export class SessionListing {
   }
 
   /** What the next start of the app paints before the computer has answered. */
-  saveFirstPage(): void {
+  async saveFirstPage(preload = true): Promise<void> {
     if (!this.firstPage) return;
     const { scope, result: { page } } = this.firstPage;
     if (scope.query || scope.pinned.length > 0 || !scope.includeLive || scope.project) return;
     void saveSessionList(page.sessions, this.cacheNamespace, page.projects);
+    if (preload) await this.copies.keep(page.sessions, true);
   }
 
   /** A read that can still change the list on screen is under way. */
@@ -391,6 +398,9 @@ export class SessionListing {
     this.ingestSessionSummaries(change.rows, this.state.nextStateIngressSequence());
     this.rememberSessionPage(sessionListingPageKey(held.asked, null), result);
     this.installFirstPage({ ...held, result });
+    if (!held.scope.query && !held.scope.project && !held.scope.pinned.length && held.scope.includeLive) {
+      this.copies.schedule(change.page.sessions);
+    }
     this.owner.adoptSessionConfiguration(change.rows.find((row) => row.path === this.chat.path)?.sessionModel);
     const { projects } = change.page;
     if (projects && projects !== held.result.page.projects) this.store.getState().setSessionProjects(projects);

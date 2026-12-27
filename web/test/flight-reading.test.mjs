@@ -6,9 +6,9 @@ import { memoryIndexedDb } from './support/memory-indexeddb.mjs';
 // The list, then a fresh document. Neither has ever opened the chats online.
 const code = await bundleDomFixture(`
   import {SessionListing} from '@/runtime/session-listing';
-  import {loadTail, clearAllCachedHistory, saveTail} from '@/runtime/offline-cache';
+  import {loadTail, clearAllCachedHistory, saveTail, clearTail, keptTails} from '@/runtime/offline-cache';
   import {setPerformanceMode} from '@/platform/performance';
-  window.lab = {SessionListing, loadTail, saveTail, clearAllCachedHistory, setPerformanceMode};
+  window.lab = {SessionListing, loadTail, saveTail, clearTail, keptTails, clearAllCachedHistory, setPerformanceMode};
 `);
 const ns = 'cred-first';
 const rows = Array.from({ length: 26 }, (_, i) => ({ path: `/chat/${i}`, title: `Chat ${i}`, latestEntryId: `a${i}`, revision: '1' }));
@@ -20,6 +20,9 @@ function phone(t, db = memoryIndexedDb()) {
   const reads = [], kept = [];
   w.indexedDB = db.indexedDB;
   w.OmpOutbox = {};
+  const worker = new w.EventTarget();
+  worker.controller = {};
+  w.navigator.serviceWorker = worker;
   w.OmpLocal = {state: () => '{"mode":"laptop"}', keepOffline: (key, list) => kept.push([key, JSON.parse(list)])};
   const http = { token: 'paired', async request(url) {
     const path = new URL(url, 'http://synthetic.invalid').searchParams.get('session');
@@ -33,7 +36,7 @@ function phone(t, db = memoryIndexedDb()) {
     listing.firstPage = {scope:{pinned:[],includeLive:true},result:{page:{sessions}}};
     await listing.saveFirstPage();
   };
-  return { listing, chat, db, http, reads, kept, list, ...w.lab };
+  return { listing, chat, db, worker, Event: w.Event, storage: w.localStorage, http, reads, kept, list, ...w.lab };
 }
 
 test('a phone keeps twenty unopened chats for the next start, without rereading unchanged pages', async t => {
@@ -86,4 +89,38 @@ test('data saver does not start background downloads', async t => {
   f.setPerformanceMode('saver');
   await f.list();
   assert.deepEqual(f.reads,[]);
+});
+
+test('a pinned chat displaces an unpinned chat, never a later live answer', async t => {
+  const f = phone(t);
+  f.storage.setItem('omp-pins', JSON.stringify([rows[24].path]));
+  await f.list();
+  assert.equal(f.reads.length, 20);
+  assert.equal(f.reads[0], rows[24].path);
+  assert.equal((await f.loadTail(rows[24].path, ns)).messages[0].text, rows[24].title);
+  assert.equal(await f.loadTail(rows[19].path, ns), null);
+  await f.clearAllCachedHistory(ns);
+  assert.deepEqual(f.kept.at(-1)[1], []);
+  await f.list();
+  assert.equal(f.reads.length, 20, 'clearing the phone must not immediately fetch all the messages again');
+});
+
+
+test('removing one chat offline still offers the others after a cold start', async t => {
+  const f = phone(t);
+  await f.list(rows.slice(0,3));
+  await f.clearTail(rows[1].path, ns);
+  const next = phone(t, f.db);
+  assert.deepEqual([...(await next.keptTails(ns)).keys()], [rows[0].path, rows[2].path]);
+});
+
+test('Available offline waits for a shell that can open the copy', async t => {
+  const f = phone(t);
+  f.worker.controller = null;
+  await f.list(rows.slice(0,2));
+  assert.deepEqual(f.kept, []);
+  f.worker.controller = {};
+  f.worker.dispatchEvent(new f.Event('controllerchange'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.kept.at(-1)[1].length, 2);
 });

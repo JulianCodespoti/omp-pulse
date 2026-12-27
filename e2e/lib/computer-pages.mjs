@@ -10,6 +10,11 @@ if (!/^emulator-\d+$/.test(SERIAL ?? "") || !APP_URL || !TOKEN || !SESSIONS || !
 const ADB = `${process.env.ANDROID_SDK_ROOT ?? `${process.env.HOME}/Android/Sdk`}/platform-tools/adb`;
 const adb = (...args) => execFileSync(ADB, ["-s", SERIAL, ...args], { encoding: "utf8", timeout: 20_000 });
 
+export function screenshot(path) {
+  execFileSync(ADB, ["-s", SERIAL, "shell", "screencap", "-p", "/data/local/tmp/flight.png"], { timeout: 20_000 });
+  execFileSync(ADB, ["-s", SERIAL, "pull", "/data/local/tmp/flight.png", path], { timeout: 20_000, stdio: "ignore" });
+}
+
 const first = { base: BASE, url: APP_URL, token: TOKEN, sessions: SESSIONS, scratch: SCRATCH };
 
 /** The app's page of each computer, by address: a socket into it. Hidden ones answer too. */

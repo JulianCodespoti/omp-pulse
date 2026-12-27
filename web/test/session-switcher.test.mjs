@@ -551,3 +551,16 @@ test('the app is told what was seen here, and an app from before the one list ch
  const old = await fixture(t, [session(0)], null, { app: { state: () => JSON.stringify({ mode: 'laptop', computers: [DESK] }), computerStatus: () => '{}' } });
  assert.deepEqual(titles(old), ['Conversation 0']);
 });
+
+test('Available offline reaches beyond the first twelve and preserves the computer', async t => {
+ const sessions = Array.from({ length: 20 }, (_, i) => session(i));
+ const app = appWith([], { state: 'offline', saved: [session(26, {path:sessions[17].path})] });
+ const f = await fixture(t, sessions, null, {app});
+ await f.act(async () => f.store.setState({sessionsScope:'', sessions, offlineChats:new Set([sessions[17].path])}));
+ const toggle = f.byId('offline-chats');
+ assert.equal(toggle.dataset.count, '2');
+ await f.act(async () => toggle.click());
+ assert.deepEqual(titles(f), ['Conversation 17','desk: Conversation 26']);
+ await f.act(async () => f.rows()[1].click());
+ assert.deepEqual(app.calls.find(([k])=>k==='openChatOn'),['openChatOn',DESK,sessions[17].path]);
+});

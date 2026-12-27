@@ -1110,10 +1110,21 @@ key. Saving and pruning share one IndexedDB readwrite transaction: retained tail
 stay in place, evicted keys are deleted, and only the saved tail is put. This
 prevents two views from committing stale whole-store snapshots over each other. An
 expired read conditionally deletes the `savedAt` version it observed, not a fresh
-replacement. The persisted format, seven-day TTL, eight-session namespace cap, global
-4 MiB cap and key-order tie behaviour are unchanged. The transaction-owned metadata
+replacement. Tails expire after seven days. Saver keeps four chats and 1 MiB,
+Balanced 24 and 24 MiB, Max 48 and 48 MiB. The chat count applies to one
+credential and the byte budget to the origin. The transaction-owned metadata
 index supplies pruning metadata; a missing index falls back to a cursor scan.
 Idle-writer cleanup does not alter this storage path.
+
+Android saves the newest page of the 20 most recent chats per paired computer,
+putting pins on the first page first. Saver does not fetch unread chats. Each
+page reads with its own credential, one chat at a time. It uses the same branch
+and message rules as opening a chat but does not mark the chat seen. A delayed
+read can replace only the copy it started from. The app shares a small index of
+the saved titles across pages, not the messages or pairing credentials. The
+**Available offline** filter uses what reached storage, not what the phone
+asked to read. Clearing history also clears this index and stops these reads
+until the next start.
 
 Cached tails also retain the latest context boundary, including an unknown
 post-compaction token count. Generated-image slots survive without inline image
