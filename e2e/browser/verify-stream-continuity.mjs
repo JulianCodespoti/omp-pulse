@@ -134,18 +134,19 @@ try {
   // Keep the model paused. A reply that has already rendered here should
   // be readable on its first frame back, not behind a transparent scroller
   // until two more samples agree on its height. A stream may never do that.
-  const firstFrame = await first.$eval(row, (el, expected) => new Promise(resolve => {
+  await first.$eval(row, (el, expected) => {
     el.click();
     requestAnimationFrame(function look() {
       const chat = document.querySelector(".chat-scroll");
       if (!chat?.textContent.includes(expected)) return requestAnimationFrame(look);
-      resolve({
+      window.__firstLive = {
         opacity: getComputedStyle(chat).opacity,
         outline: !!document.querySelector('[data-testid="chat-opening-skeleton"]'),
-      });
+      };
     });
-  }), prefix);
+  }, prefix);
   const before = await find(first, prefix);
+  const firstFrame = await (await first.waitForFunction(() => window.__firstLive)).jsonValue();
   console.log("First frame with the live reply on return:", firstFrame);
   assert.ok(firstFrame.outline || firstFrame.opacity === "1", "a rendered reply is not hidden on a blank screen");
   resume.resolve();
