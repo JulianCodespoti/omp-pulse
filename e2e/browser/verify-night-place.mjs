@@ -72,11 +72,20 @@ try {
     if (await page.$(target)) return true;
     await page.mouse.wheel({ deltaY: -2800 });
   }, { timeout: 35_000, every: 75 });
-  await page.$eval(target, el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+  // A page landed, not necessarily the last wheel event. Park the words
+  // at the reading line, not e.g. the space for files underneath them.
+  await page.waitForFunction(selector => {
+    const row = document.querySelector(selector);
+    if (!row) return false;
+    const { top } = row.getBoundingClientRect();
+    if (top > 340 && top < 365) return true;
+    row.scrollIntoView({ block: "center", behavior: "instant" });
+    return false;
+  }, {}, target);
   await atRest(page);
   const position = () => page.evaluate(selector => document.querySelector(selector)?.getBoundingClientRect().top ?? null, target);
   const before = await position();
-  assert.ok(before > 60 && before < 600);
+  assert.ok(before > 340 && before < 365);
   await choose("West loop");
   appendFileSync(night, JSON.stringify({
     type: "message", id: "arrived", parentId: "a48", timestamp: new Date().toISOString(),
