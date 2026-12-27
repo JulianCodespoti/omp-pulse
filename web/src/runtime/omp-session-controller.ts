@@ -37,7 +37,7 @@ import { LiveReply } from "./live-reply";
 import { loadMessageImages } from "./message-images";
 import { clearNewSessionDraftMemory } from "./new-session-draft";
 import { NotificationInbox, browserInboxStorage } from "./notification-inbox";
-import { clearAllCachedHistory, clearOfflineHistory, setOfflineCacheNamespace } from "./offline-cache";
+import { clearAllCachedHistory, clearOfflineHistory, ReadingPages, setOfflineCacheNamespace } from "./offline-cache";
 import {
   capturePairingRecovery,
   clearAsync as clearOutboxAsync,
@@ -118,6 +118,7 @@ export class OmpSessionController {
   private readonly live: LiveReply;
   private readonly pages: HistoryWindow;
   private readonly opening: HistoryOpening;
+  readonly readingPages: ReadingPages;
   private readonly extensions: ExtensionSurfaces;
   private readonly recovery: HistoryRecovery;
   private readonly events: ChatEvents;
@@ -137,6 +138,7 @@ export class OmpSessionController {
     setLinkOrigin(origin, token);
     const namespace = offlineQueueNamespaceForCredential(token);
     const cacheNamespace = this.cacheNamespace = namespace;
+    this.readingPages = new ReadingPages(namespace);
     const inboxApi = new DaemonApi(token, origin);
     this.notificationInbox = new NotificationInbox({
       api: {
@@ -330,7 +332,7 @@ export class OmpSessionController {
   }
 
   /** `isNew`: the chat began here a moment ago, so it is on screen without waiting for the computer. */
-  async openSession(path: string, { isNew }: { isNew?: boolean } = {}): Promise<void> {
+  async openSession(path: string, { isNew, jumpToEntry }: { isNew?: boolean; jumpToEntry?: string } = {}): Promise<void> {
     this.resume();
     this.opening.cancelOpeningHistoryPage();
     const generation = ++this.chat.generation;
@@ -357,7 +359,8 @@ export class OmpSessionController {
     this.store.getState().setStaleHistory(null);
     this.upkeep.startOfflineTicker();
     this.socket.startLivenessProbe();
-    await this.opening.begin(generation, path);
+    const reading = this.readingPages.take(path);
+    await this.opening.begin(generation, path, isNew || jumpToEntry ? undefined : reading);
   }
 
   closeSession(): void {

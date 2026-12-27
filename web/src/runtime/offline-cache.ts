@@ -41,6 +41,8 @@ export interface TailPlace {
   markers?: readonly TimelineMarkerInput[];
 }
 export interface CachedTail {
+  /** A page kept for an interrupted read may end well before the newest answer. Never written to disk. */
+  more?: boolean;
   messages: UiMessage[];
   savedAt: number;
   stale: boolean;
@@ -285,9 +287,15 @@ export function tailOf(held: TranscriptRecord): { messages: UiMessage[]; place: 
     start = i;
     if (rows >= MAX_TAIL) break;
   }
+  return copyOf(held, start, held.lines.length);
+}
+
+/** Cut only at known page boundaries: a gesture in either direction must still have a cursor. */
+function copyOf(held: TranscriptRecord, start: number, end: number) {
   const messages: UiMessage[] = [];
-  const lines = runFrom(held.lines, start).map(({ row, ...line }) => row ? { ...line, draws: messages.push(row) - 1 } : line);
-  return { messages, place: { from: start === 0 ? held.from : held.lines[start]!.at!, to: held.to, lines } };
+  const to = end === held.lines.length ? held.to : held.lines[end]!.at!;
+  const lines = runFrom(end === held.lines.length ? held.lines : held.lines.slice(0, end), start).map(({ row, ...line }) => row ? { ...line, draws: messages.push(row) - 1 } : line);
+  return { messages, place: { from: start === 0 ? held.from : held.lines[start]!.at!, to, lines } };
 }
 
 /**
@@ -296,10 +304,10 @@ export function tailOf(held: TranscriptRecord): { messages: UiMessage[]; place: 
  * without that, a chat saved by an earlier release opened empty and without a
  * word, as a new one, for as long as the computer was away.
  */
-export function pageOfTail({ messages, place }: CachedTail): TranscriptPage {
+export function pageOfTail({ messages, place, more }: CachedTail): TranscriptPage {
   if (!place) return { from: 0, to: 0, lines: messages.flatMap((row) => row.sourceEntryId ? { id: row.sourceEntryId, type: "message", row } : []) };
   return {
-    from: place.from, to: place.to,
+    from: place.from, to: place.to, ...(more ? { more } : {}),
     lines: place.lines.map(({ draws, ...line }) => ({ ...line, row: draws === undefined ? null : messages[draws] ?? null })),
   };
 }
@@ -596,6 +604,77 @@ function estimateTailBytes(tail: CachedTail): number {
   return bytes;
 }
 
+// An interrupted read belongs to one visit, not to the durable copy of the
+// newest replies. Keep the page around the reader, never the whole run of
+// ids between it and the end (a night's work can be tens of thousands).
+export const MAX_READING_PLACES = 24;
+const READING_ROWS = 10;
+const READING_BYTES = 16 * 1024 * 1024;
+const readingPages = new Map<string, { reader: symbol; copy: CachedTail; bytes: number }>();
+
+export class ReadingPages {
+  private readonly reader = Symbol();
+  private readonly namespace: string;
+
+  constructor(namespace: string) {
+    this.namespace = namespace;
+  }
+
+  keep(path: string, held: TranscriptRecord, entryId: string, markers: readonly TimelineMarkerInput[]): void {
+    const key = recordKey(path, this.namespace);
+    readingPages.delete(key);
+    const { lines, gap } = held;
+    const at = lines.findIndex(line => line.id === entryId && line.row);
+    if (at < 0 || !held.to || held.abandoned.has(entryId)) return;
+    // Take a screen or two on each side. A page of calls can collapse
+    // to a single line, so count rows with words, not just file entries.
+    const limit = gap < 0 ? lines.length : gap;
+    if (at >= limit) return;
+    let start = 0, end = limit;
+    for (let i = at, words = 0; i > 0; i--) {
+      const { row, at: offset } = lines[i]!;
+      if (row?.text) words++;
+      if (offset !== undefined && (words >= READING_ROWS || at - i >= MAX_TAIL_ROWS)) { start = i; break; }
+    }
+    for (let i = at + 1, words = 0; i < limit; i++) {
+      const { row, at: offset } = lines[i]!;
+      if (offset !== undefined && (words >= READING_ROWS || i - at >= MAX_TAIL_ROWS)) { end = i; break; }
+      if (row?.text) words++;
+    }
+    // Only the newest entry decides the branch. Cutting immediately
+    // after a discarded reply would bring its whole branch back to life.
+    while (end < limit && held.abandoned.has(lines[end - 1]?.id ?? "")) {
+      do end++; while (end < limit && lines[end]?.at === undefined);
+    }
+    if (held.abandoned.has(lines[end - 1]?.id ?? "")) return;
+    const { messages, place } = copyOf(held, start, end);
+    const ids = new Set(place.lines.map(line => line.id));
+    const copy: CachedTail = {
+      messages, savedAt: Date.now(), stale: false, more: end < lines.length || held.behind,
+      place: { ...place, markers: markers.filter(marker => marker.entryId && ids.has(marker.entryId)) },
+    };
+    // The file span also accounts for screenshots and arguments. References
+    // into the record are immutable; don't serialise it on the way out.
+    const bytes = Math.max(estimateTailBytes(copy), place.to - (place.from ?? 0)) + place.lines.length * 256;
+    if (bytes > READING_BYTES || place.to <= (place.from ?? 0)) return;
+    readingPages.set(key, { reader: this.reader, copy, bytes });
+    let size = 0;
+    for (const page of readingPages.values()) size += page.bytes;
+    for (const [oldest, page] of readingPages) {
+      if (size <= READING_BYTES && readingPages.size <= MAX_READING_PLACES) break;
+      readingPages.delete(oldest);
+      size -= page.bytes;
+    }
+  }
+
+  take(path: string): CachedTail | undefined {
+    const key = recordKey(path, this.namespace), page = readingPages.get(key);
+    if (!page || page.reader !== this.reader) return;
+    readingPages.delete(key);
+    return page.copy;
+  }
+}
+
 function deleteHotTail(key: string): void {
   const existing = hotTails.get(key);
   if (!existing) return;
@@ -605,6 +684,7 @@ function deleteHotTail(key: string): void {
 
 function clearHotTails(): void {
   hotTails.clear();
+  readingPages.clear();
   hotTailBytes = 0;
 }
 
@@ -612,7 +692,7 @@ if (typeof document !== "undefined") {
   let bgTimer: ReturnType<typeof setTimeout> | null = null;
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") {
-      if (bgTimer === null && (hotTails.size > 0 || warmedTails.size > 0)) {
+      if (bgTimer === null && (hotTails.size > 0 || warmedTails.size > 0 || readingPages.size > 0)) {
         bgTimer = setTimeout(() => {
           bgTimer = null;
           if (document.visibilityState === "hidden") {
@@ -969,6 +1049,7 @@ export async function clearTail(
   cancelPendingTail(key);
   warmedTails.delete(key);
   deleteHotTail(key);
+  readingPages.delete(key);
   await deleteRecord(key);
 }
 export async function clearAllCachedHistory(namespace?: string): Promise<void> {
@@ -976,6 +1057,7 @@ export async function clearAllCachedHistory(namespace?: string): Promise<void> {
   for (const [key, writer] of tailWriters)
     if (writer.scope === scope) cancelPendingTail(key);
   const prefix = `${scope}:`;
+  for (const key of readingPages.keys()) if (key.startsWith(prefix)) readingPages.delete(key);
   for (const key of warmedTails.keys()) if (key.startsWith(prefix)) warmedTails.delete(key);
   for (const key of [...hotTails.keys()]) if (key.startsWith(prefix)) deleteHotTail(key);
   await Promise.all([deleteNamespaceRecords(scope), clearSessionList(scope)]);

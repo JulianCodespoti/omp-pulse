@@ -91,12 +91,14 @@ export class HistoryOpening {
   }
 
   /** Resolves when the chat has its first page, or is known not to get one. */
-  begin(generation: number, path: string): Promise<void> {
+  begin(generation: number, path: string, reading?: CachedTail): Promise<void> {
     // ONE cached-tail read for the whole open. The warm paint and offline
     // fallback await THIS promise: two independent `loadTail` calls raced the
     // same IndexedDB record, and which one the fallback observed decided
     // whether the store was written once or twice.
-    const cachedTail = loadTail(path, this.cacheNamespace).catch(() => null);
+    // The page containing the saved line is already here. Starting from the
+    // tail would have to walk back through every intervening tool result.
+    const cachedTail = reading ? Promise.resolve(reading) : loadTail(path, this.cacheNamespace).catch(() => null);
     // Paint the cached tail WHILE the first bundle is in flight, rather than
     // only after the network fails.
     //
@@ -144,13 +146,14 @@ export class HistoryOpening {
     // earlier in this app lifetime (including active desktop sessions!) paints
     // the cached window at 0 ms before `openSession` yields to React; `/ws`
     // seamlessly appends any new delta/turn that arrived since `savedAt`.
-    const hot = peekHotTail(path, this.cacheNamespace);
+    const hot = reading ?? peekHotTail(path, this.cacheNamespace);
     if (hot && hot.messages.length > 0) {
       applyCachedTail(hot);
     }
     const openStartedAt = Date.now();
     void cachedTail.then((cached) => {
       if (!cached || cached.messages.length === 0 || opening.pageApplied || !this.chat.isCurrent(generation, path)) return;
+      if (cached === hot) return;
       if (opening.painted || isTailCurrent(cached.savedAt)) {
         applyCachedTail(cached);
         return;

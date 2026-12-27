@@ -1,6 +1,9 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { useNavigationOwnership } from "@/components/ai-elements/navigation-ownership";
 import { useTranscriptViewport, type ReadingPlace, type TranscriptViewport } from "@/components/ai-elements/transcript-viewport";
+import { timelineMarkers, type TimelineMarkerInput } from "@/domain/timeline";
+import { MAX_READING_PLACES } from "@/runtime/offline-cache";
+import type { TranscriptRecord } from "@/runtime/transcript-record";
 import type { OmpSessionController } from "@/runtime/omp-session-controller";
 import { OpenReveal } from "./OpenReveal";
 import type { Steps } from "./step-folds";
@@ -12,7 +15,6 @@ interface Left {
 }
 
 const places = new WeakMap<OmpSessionController, Map<string, Left>>();
-const MAX_PLACES = 24;
 // An interrupted read may take several requests. Give it a bounded chance
 // before falling back, but never jump underneath someone reading the fallback.
 const RESTORE_TIMEOUT_MS = 4000;
@@ -62,6 +64,15 @@ export function ReadingPosition({ children, target, sessionPath, controller, dra
     earlier.current = hasEarlier;
   }, [hasEarlier]);
   const canSave = useRef(false);
+  // By layout cleanup the store already belongs to the next chat. Hold
+  // the immutable lines this viewport actually showed until then.
+  const drawnPage = useRef<{ record: TranscriptRecord; markers: TimelineMarkerInput[] } | null>(null);
+  useLayoutEffect(() => {
+    const { sessionPath: current, transcript } = controller.getStore().getState();
+    if (sessionPath === current && drawnPage.current?.record.lines !== transcript.lines) {
+      drawnPage.current = { record: transcript, markers: timelineMarkers(0) };
+    }
+  });
   useLayoutEffect(() => {
     target.current = viewport;
     return () => { target.current = null; };
@@ -80,11 +91,14 @@ export function ReadingPosition({ children, target, sessionPath, controller, dra
       // Left again before it was shown: the place is still where they were.
       const next = place ? { place, steps: drawn.current.steps } : canSave.current ? undefined : left;
       if (!next) return;
+      if (sessionPath && drawnPage.current && controller.getReceiptScope() && chatKey(controller, sessionPath) === key) {
+        controller.readingPages.keep(sessionPath, drawnPage.current.record, next.place.entryId, drawnPage.current.markers);
+      }
       if (!cache) places.set(controller, cache = new Map());
       cache.set(key, next);
-      if (cache.size > MAX_PLACES) cache.delete(cache.keys().next().value!);
+      if (cache.size > MAX_READING_PLACES) cache.delete(cache.keys().next().value!);
     };
-  }, [controller, drawn, key, left, readingPlace]);
+  }, [controller, drawn, key, left, readingPlace, sessionPath]);
 
   // Asked for once, and the viewport does the rest: rows kept from the last visit show the place at once, a page still being
   // read brings it later. Asking again after that read had answered took back readers who had scrolled on meanwhile. Until

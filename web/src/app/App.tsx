@@ -903,7 +903,7 @@ export function App() {
         const isDir = isDirectorSessionPath(path);
         setDirectorMode(isDir);
         if (!isDir) lastRegularPathRef.current = path;
-        void controller.openSession(path, { isNew: started !== undefined });
+        void controller.openSession(path, { isNew: started !== undefined, jumpToEntry: entryId });
         resetPanels();
         setScreen("chat");
       };

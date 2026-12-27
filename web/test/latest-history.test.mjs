@@ -1241,3 +1241,39 @@ test('Edit on the other phone’s identical message does not take back mine', as
   await controller.removeQueuedMessage('followUp', 'Again', 'first');
   assert.deepEqual(store.getState().transcript.waiting.map(m => m.id), ['local:mine']);
 });
+
+test("a reading page has both cursors, never places the stream just after it, and is used once", async () => {
+  const f = fixture({ cap: 80, held: [0, 9] });
+  for (let i = 0; i < 6; i++) f.grow(10);
+  const { readingPages, opening, pages } = f.controller;
+  readingPages.keep(path, f.store.getState().transcript, "u32", []);
+  assert.equal(fixture().controller.readingPages.take(path), undefined, "not on a new pairing");
+  const copy = readingPages.take(path);
+  assert.equal(readingPages.take(path), undefined);
+  f.store.getState().beginSession(path);
+  opening.paintCachedTail({ startedAt: 0, painted: false }, copy);
+  assert.deepEqual(ids(f.store), rows(20, 49));
+  assert.equal(f.store.getState().historyCursor, 200);
+  assert.equal(f.store.getState().evictedBottomAfter, 500);
+  f.store.getState().apply({ type: "reply", reply: { id: "live", role: "assistant", text: "Going on", parts: [] } });
+  assert.equal(f.store.getState().streamingMessage, null);
+  assert.equal(await pages.loadEarlier(), true);
+  assert.equal(await pages.loadLater(), true);
+  assert.deepEqual(ids(f.store), rows(18, 51));
+  assert.equal(await pages.jumpToLatest(), true);
+  assert.deepEqual(ids(f.store), rows(68, 69));
+});
+
+test("twenty readers keep independent places, not the intervening hours of tool results", async () => {
+  const f = fixture();
+  const { readingPages } = f.controller;
+  const held = f.store.getState().transcript;
+  for (let n = 0; n < 20; n++) readingPages.keep(`${path}${n}`, held, "u8", []);
+  for (let n = 0; n < 20; n++) assert.equal(readingPages.take(`${path}${n}`).messages[0].sourceEntryId, "u8");
+  readingPages.keep(path, { ...held, to: 32 * 1024 * 1024 }, "u8", []);
+  assert.equal(readingPages.take(path), undefined, "a page larger than the memory budget is not kept");
+  readingPages.keep(path, held, "u8", []);
+  // No IndexedDB in this fixture. Even a failed disk clear must drop the reading copy.
+  await assert.rejects(f.controller.clearCachedHistory(), /storage is unavailable/);
+  assert.equal(readingPages.take(path), undefined);
+});
