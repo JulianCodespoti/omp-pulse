@@ -470,7 +470,12 @@ export function NewSessionScreen({
   const images = attachmentState.images;
   const [readingFiles, setReadingFiles] = useState(false);
   const intakePending = attachmentState.loading || attachmentState.pending > 0 || readingFiles;
-  const sending = attachmentState.sending || !!savingCommandId;
+  // The view transition takes its picture *after* cleanup. Clearing the
+  // editor in that picture shrank it by five lines and flashed suggestions
+  // over the departing page. Keep only the presentation until it unmounts;
+  // the next visit must read the cleared draft, including after a crash.
+  const [outgoing, setOutgoing] = useState<{ text: string; images: typeof images } | null>(null);
+  const sending = attachmentState.sending || !!savingCommandId || outgoing !== null;
   const attachError = attachmentState.error;
   const [error, setError] = useState<unknown>(null);
   const [projectOpen, setProjectOpen] = useState(false);
@@ -727,6 +732,7 @@ export function NewSessionScreen({
     const lease = attachments.beginSend(() => draft.clearConsumed(submitted.revision));
     if (!lease) return;
     const message = empty ? "" : textRef.current.trim();
+    if (!empty) setOutgoing({ text: submitted.text, images: lease.images });
     pending.current = true;
     // The next chat's name and agent are asked for when somebody writes again.
     setFocused(false);
@@ -734,6 +740,7 @@ export function NewSessionScreen({
     setError(null);
     dictation.discardRetry();
     haptic("light");
+    let sliding = false;
     const transfer = async (path: string) => {
       if (selection || (empty && (submitted.text || lease.images.length))) {
         // Empty chats and commands do not consume the draft left on Home.
@@ -752,7 +759,10 @@ export function NewSessionScreen({
         // instead, so a storage failure releases the guard for cleanup-only Retry.
         if (!await (attachments.retryCleanup() ?? committed)) return;
       }
-      if (isCurrent()) onStarted(path, selection);
+      if (isCurrent()) {
+        onStarted(path, selection);
+        sliding = document.documentElement.dataset.nav === "push";
+      }
     };
     try {
       // Only this branch creates/enqueues. A transferred draft retries cleanup
@@ -787,6 +797,7 @@ export function NewSessionScreen({
         setError(e);
       }
     } finally {
+      if (!sliding) setOutgoing(null);
       pending.current = false;
     }
   };
@@ -864,6 +875,9 @@ export function NewSessionScreen({
   const projectLabel = project !== null ? baseName(project) : "Choose project";
   // Photos stay, and their caption with them.
   const carried = images.length === 0 ? text.trim() : "";
+  const shownImages = outgoing?.images ?? images;
+  const startingPoints = !outgoing && prompt === "" && images.length === 0 && documents.length === 0;
+  const cleanupFailed = transferredSessionPath !== null && !sending;
   return (
     <div data-testid="new-session-screen" className="flex h-full min-h-0 flex-col bg-background">
       <header className="box-content flex h-14 shrink-0 items-center gap-2 px-3 pt-[env(safe-area-inset-top)]">
@@ -907,7 +921,7 @@ export function NewSessionScreen({
             would move it (and the keyboard layout) when the link drops. */}
         <LinkBanner className="w-full shrink-0 text-left" onRetry={() => void controller.loadSessions().catch(() => undefined)} />
         <h1 className="max-w-[16ch] text-balance text-large-title font-semibold text-foreground">What should we work on?</h1>
-        {prompt === "" && images.length === 0 && documents.length === 0 && liveFleet.length > 0 ? (
+        {startingPoints && liveFleet.length > 0 ? (
           <RowGroup testId="home-live-fleet" className="w-full max-w-sm text-left">
             {liveFleet.map((session) => {
               const needs = sessionStatus(session) === "needs-you";
@@ -930,7 +944,7 @@ export function NewSessionScreen({
         ) : null}
         {/* Typing replaces the starting points, as in ChatGPT; a chip never
             has to merge with a draft. When live agents are running, keep focus on them. */}
-        {!dictating && prompt === "" && images.length === 0 && documents.length === 0 && (liveFleet.length === 0 || continueChat) ? (
+        {!dictating && startingPoints && (liveFleet.length === 0 || continueChat) ? (
           <div className="flex w-full flex-wrap justify-center gap-2" role="group" aria-label="Suggestions">
             {continueChat ? (
               <SuggestionPill Icon={MessageSquareTextIcon} testId="new-session-continue" onClick={() => onOpenSession(continueChat.path)}>
@@ -963,7 +977,7 @@ export function NewSessionScreen({
           <VoiceRecovery path={NEW_SESSION_DRAFT_PATH} namespace={draft.namespace} reason={voiceReview} onDismiss={() => setVoiceReview(null)}
             onInsert={words => setText(restoredDraftText(words, draft.getSnapshot().value.text))} />
         ) : null}
-        {needsConversation || refusal || error || attachError || draftState.error || checkFailed || transferredSessionPath || dictationNotice ? (
+        {needsConversation || refusal || error || attachError || draftState.error || checkFailed || cleanupFailed || dictationNotice ? (
           // Opaque page fill behind the tinted notices: the hint may sit under them.
           <div className="absolute inset-x-3 bottom-full z-raised space-y-2 bg-background pb-2">
             {needsConversation ? <Notice tone="warning">Open a chat to ask /next.</Notice> : null}
@@ -989,7 +1003,7 @@ export function NewSessionScreen({
                 {draftState.error}
               </Notice>
             ) : null}
-            {transferredSessionPath ? (
+            {cleanupFailed ? (
               <Notice tone="warning" testId="new-session-cleanup-error" action={{ label: "Retry", onClick: () => void begin(false) }}>
                 Your message is saved. This won’t send it twice.
               </Notice>
@@ -1081,9 +1095,9 @@ export function NewSessionScreen({
           className={COMPOSER_CARD_CLASS}
         >
           {device.chip}
-          {images.length > 0 ? (
+          {shownImages.length > 0 ? (
             <div className="px-3 pt-3">
-              <AttachmentStrip images={images} onRemove={(index) => attachments.removeImage(index)} max={MAX_IMAGES} />
+              <AttachmentStrip images={shownImages} onRemove={(index) => attachments.removeImage(index)} max={MAX_IMAGES} />
             </div>
           ) : null}
           {documents.length > 0 ? (
@@ -1125,7 +1139,7 @@ export function NewSessionScreen({
               data-testid="new-session-input"
               aria-label="Message"
               placeholder="Describe a task"
-              value={dictatedText(text, interim)}
+              value={dictatedText(outgoing?.text ?? text, interim)}
               onChange={(event) => {
                 setVoiceReview(null);
                 if (interim) dictation.cancel();
