@@ -7,7 +7,7 @@ import {bundleDomFixture, createDomFixture, root} from './support/react-dom.mjs'
 const test=(name,fn)=>nodeTest(name,{timeout:5000},fn);
 
 const code = await bundleDomFixture(`
-import {createOmpStore} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
+import {createOmpStore,selectSessionCapability} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
 import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-session-controller.ts'))};
 window.fixture = () => {
  const requests = [], controllers = [], store = createOmpStore();
@@ -20,7 +20,7 @@ window.fixture = () => {
   c.feed.connectSessionsSocket=()=>{};
   controllers.push(c);return c;
  }
- return {requests,controllers,store,controller};
+ return {requests,controllers,store,controller,allows:method=>selectSessionCapability(store.getState(),'/a',method) !== false};
 };
 `, [{
  name:'session-listing-lifetime-cache-boundary',
@@ -207,4 +207,25 @@ for(const transition of ['poll-stop','poll-restart','session-close'])test(`activ
  if(transition==='session-close')c.closeSession();
  await f.reply(0,{sessions:[{path:'/synthetic/current'}],nextCursor:null});await pending;
  assert.equal(f.store.getState().sessions[0].path,'/synthetic/current');assert.equal(f.requests.length,1);
+});
+
+for (const [device,owner,send,control,allowed] of [
+ ['write','none',false,false,true], ['write','child',true,true,true], ['write','foreign',false,false,false],
+ ['read','child',true,true,false], ['read','none',false,false,false], ['unknown','child',true,true,false],
+]) test(`cold send from ${device} with ${owner} on the last listing`,async t=>{
+ const f=await fixture(t);f.w.cacheReads=[];
+ const session=row('/a','previous');session.capabilities={control};
+ Object.assign(session.sessionState,{owner:{kind:owner},confidence:owner==='none'?'inferred':'confirmed',capabilities:{control,send}});
+ const c=f.controller('away'), opening=c.loadSessions();await settle();
+ f.w.cacheReads[0].resolve({sessions:[session],savedAt:1,...(device==='unknown'?{}:{deviceCanSend:device==='write'})});
+ await settle();assert.equal(f.allows('send'),allowed);
+ if(!control) assert.equal(f.allows('stop'),false);
+ assert.equal(Object.keys(f.store.getState().sessionAuthorities).length,0,'yesterday is not live');
+ // A live answer beats both the saved owner and the saved device hint.
+ const now=row('/a','current');now.sessionState.capabilities={send:!allowed};
+ f.requests[0].resolve(new Response(JSON.stringify({sessions:[now]}),{headers:{'X-Pulse-Can-Send':'true'}}));await opening;
+ assert.equal(f.allows('send'),!allowed);
+ const next=c.loadSessions();await settle();
+ f.requests[1].resolve(new Response(null,{status:304,headers:{'X-Pulse-Can-Send':'false'}}));await next;
+ assert.equal(f.allows('send'),false,'a read-only pairing cannot send, even to a willing agent');
 });
