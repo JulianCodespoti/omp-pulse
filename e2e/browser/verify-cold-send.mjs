@@ -79,8 +79,13 @@ async function trip(role) {
     const allowed = !!await phone.$(send + ':enabled');
     console.log(role, { flags, allowed, offline: await phone.evaluate(() => !navigator.onLine) });
     if (role !== 'control' || !allowed) return allowed;
+    const offline = phone.waitForRequest(r => new URL(r.url()).pathname === '/api/version');
     await phone.click(send);
     await phone.waitForFunction(selector => !document.querySelector(selector).value, {}, input);
+    // Closing *during* preflight is a different regression. Finish the
+    // offline attempt before restarting, as if the phone was put away later.
+    await offline;
+    await phone.waitForFunction(async () => !(await navigator.locks.query()).held.some(lock => lock.name.startsWith('omp-pulse-outbox-drain:')));
     assert(!readFileSync(sessionPath, 'utf8').includes('HomeAgain'));
     await phone.reload({waitUntil: 'domcontentloaded'});
     await phone.waitForSelector('[data-entry-id="a0000002"]');
