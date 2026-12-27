@@ -16,6 +16,8 @@ const code = await bundleDomFixture(`
  import {usePanels} from ${JSON.stringify(resolve(root, 'web/src/app/nav/panels.ts'))};
  import {togglePin} from ${JSON.stringify(resolve(root, 'web/src/app/session-format.ts'))};
  import * as queue from ${JSON.stringify(resolve(root, 'web/src/runtime/offline-queue.ts'))};
+ import {reportLinkError} from ${JSON.stringify(resolve(root, 'web/src/runtime/link-state.ts'))};
+ window.remoteSilent = () => reportLinkError(new TypeError('no answer'));
  window.queue = queue;
  const calls={switch:[],switcherProject:null,projects:false};
  function Probe(){const p=usePanels();calls.switcherProject=p.switcherProject;calls.projects=p.projects;return null;}
@@ -595,4 +597,22 @@ test('Chats points to a changed conversation on each computer before either is o
  local.length=0;
  await f.act(async()=>f.w.queue.wakeNativeSender([]));
  assert.deepEqual(info().filter(r=>r[1]==='needs-you').map(r=>r[0]), ['Conversation 20']);
+});
+
+
+test('flight mode offers saved chats and says when sends need review, not to wake the computer', async t => {
+ const saved = [session(1, { path: '/d/1', send:'saved' })];
+ const f = await fixture(t, [session(2)], null, {app:appWith([], {state:'offline', saved})});
+ const radio = on => f.act(async () => {
+  Object.defineProperty(f.w.navigator, 'onLine', {configurable:true,value:on});
+  f.w.dispatchEvent(new f.w.Event(on ? 'online' : 'offline'));
+  if (!on) f.w.remoteSilent();
+ });
+ await radio(false);
+ const notice = () => f.byId('link-banner')?.textContent;
+ assert.match(notice(), /offline/i);
+ assert.doesNotMatch(notice(), /awake|reach/i);
+ assert.match(notice(), /Needs you/);
+ await radio(true);
+ assert.match(notice(), /reach/i, 'loss of the computer with a working radio is different');
 });
