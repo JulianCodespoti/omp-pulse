@@ -2356,3 +2356,25 @@ test('a widget set through an extension\'s own omp 19 facade reaches the phone',
   await f.emit('session_shutdown');
   assert.equal(f.ui.setOwnedWidget, original);
 });
+
+test('an offline send is checked on the desktop before input hooks and again before handoff', async t => {
+  let leaf = 'initial';
+  const f = await fixture(t, ({ context }) => { context.sessionManager.getLeafId = () => leaf; });
+  let runs = 0;
+  f.owner.extensionRunner = {
+    hasHandlers: event => event === 'input',
+    async emitInput() { ++runs; leaf = 'overtook'; return { handled: false }; },
+  };
+  const send = async afterLeaf => (await f.request('prompt', { text: 'offline work', afterLeaf })).json();
+  assert.equal((await send('old')).code, 'chat_changed');
+  assert.equal(runs, 0);
+  assert.equal((await send('initial')).code, 'chat_changed');
+  assert.equal(runs, 1);
+  assert.deepEqual(f.sent, []);
+  assert.equal((await send('overtook')).ok, true);
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.sent[0].streamingBehavior, undefined, 'never steer or queue if a turn starts');
+  await f.emit('agent_start');
+  assert.equal((await send('overtook')).code, 'chat_changed');
+  assert.equal(f.sent.length, 1);
+});

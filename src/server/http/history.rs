@@ -6,7 +6,7 @@ use crate::{sessions::index, sessions::jsonl};
 use axum::{
     Json,
     body::Body,
-    extract::{Query, State},
+    extract::{Extension, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -21,6 +21,7 @@ const TREE_MAX_LIMIT: usize = 200;
 
 pub(super) async fn sessions(
     State(state): State<Arc<AppState>>,
+    Extension(context): Extension<AuthContext>,
     Query(q): Query<SessionsQuery>,
     Query(pairs): Query<Vec<(String, String)>>,
     headers: HeaderMap,
@@ -59,17 +60,26 @@ pub(super) async fn sessions(
             );
         }
     };
+    // The page and ETag are shared between readers. The permission to
+    // compose on the plane belongs to this pairing, even on a 304.
+    let can_send = if context.can_control() {
+        "true"
+    } else {
+        "false"
+    };
     match listing {
         // 304: the client's copy is current — empty body, so the steady-state
         // poll goes from 1.87 MB to ~0 bytes (measured).
         index::Listing::NotModified { etag } => Response::builder()
             .status(StatusCode::NOT_MODIFIED)
+            .header("x-pulse-can-send", can_send)
             .header(header::ETAG, etag)
             .body(Body::empty())
             .unwrap_or_else(|_| not_found()),
         index::Listing::Payload { body, etag } => Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, "application/json")
+            .header("x-pulse-can-send", can_send)
             .header(header::ETAG, etag)
             .body(Body::from(body))
             .unwrap_or_else(|_| not_found()),

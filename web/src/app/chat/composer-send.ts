@@ -39,9 +39,13 @@ export function useComposerSend(
     delivery?: PromptDelivery,
     agentReference?: boolean,
     beforeSave?: BeforeSave,
+    after?: string,
     fromPlugin = false,
   ): Promise<void> => {
     const route = routeComposerText(text, commands, images.length > 0, agentReference);
+    // A slash command with local side effects cannot be checked by the
+    // outbox. Leave the text in the editor, not in a live command handler.
+    if (after !== undefined && (route.kind !== "prompt" || /^\/plan(?:\s|$)/i.test(text.trim()))) throw new Error("This command needs a live chat. Check the latest reply, then clear and retype the command.");
     const pluginRefusal = fromPlugin ? pluginPromptRefusal(text, { kind: "open", commands }) : null;
     if (pluginRefusal !== null) throw new Error(pluginRefusal);
     if (route.kind === "compact-picker") {
@@ -129,7 +133,7 @@ export function useComposerSend(
       return;
     }
     if (sendToDirector) {
-      await sendToDirector(text, images, target, onSaved, delivery, beforeSave);
+      await sendToDirector(text, images, target, onSaved, delivery, beforeSave, after);
       return;
     }
     await controller.sendPrompt(
@@ -139,13 +143,14 @@ export function useComposerSend(
       onSaved,
       delivery,
       beforeSave,
+      after,
     );
   };
   const pluginSend = useRef({ send: sendFromComposer, delivery: undefined as PromptDelivery | undefined });
   pluginSend.current = { send: sendFromComposer, delivery: deliveryForSend(agentWorking, sendMode, canQueue) };
   useEffect(() => {
     if (!sessionPath) return;
-    return setOpenChatSender(sessionPath, (text) => pluginSend.current.send(text, [], sessionPath, async () => true, pluginSend.current.delivery, false, undefined, true));
+    return setOpenChatSender(sessionPath, (text) => pluginSend.current.send(text, [], sessionPath, async () => true, pluginSend.current.delivery, false, undefined, undefined, true));
   }, [sessionPath]);
   const pluginSessionJson = useMemo(() => (summary ? JSON.stringify(toPluginSession(summary)) : null), [summary]);
   useEffect(() => {

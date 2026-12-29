@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { subscribeLink } from "../../runtime/link-state";
 import type { ReceiptIntent } from "../../runtime/api-types";
 import { clearBackgroundRecordings } from "../../runtime/dictation-retry";
 import { readPairingToken } from "../../platform/browser-storage";
@@ -65,6 +66,7 @@ function keyFor(
 }
 type DraftSend = Pick<ReceiptIntent, "sessionPath" | "commandId">;
 type SavedTextDraft = {
+  after?: string;
   saving?: DraftSend;
   format: "omp-recovered-draft-v1"; text: string; recoveries: string[];
   references: readonly DraftImageReference[]; removedImages: string[];
@@ -82,6 +84,7 @@ function readTextDraft(sessionPath: string | null, namespace: string, tolerateUn
         && Array.isArray(value.recoveries) && value.recoveries.every(id => typeof id === "string"))
         return {
           format: value.format, text: value.text, recoveries: value.recoveries,
+          after: typeof value.after === "string" ? value.after : undefined,
           saving: typeof value.saving?.commandId === "string" && typeof value.saving.sessionPath === "string"
             && (value.saving.sessionPath === sessionPath || sessionPath === "__director__") ? value.saving : undefined,
           references: Array.isArray(value.references) ? value.references.filter(reference =>
@@ -114,17 +117,19 @@ function writeDraft(
   references?: readonly DraftImageReference[],
   removedImages: readonly string[] = [],
   saving?: DraftSend,
+  revision?: string | null,
 ): boolean {
   const key = keyFor(sessionPath, namespace);
   if (!key) return false;
   try {
     const saved = readTextDraft(sessionPath, namespace);
+    const after = value && revision !== null ? revision ?? saved.after : undefined;
     const ids = [...new Set([...saved.recoveries, ...recoveries])];
     const owned = references ?? editedImageReferences(saved.text, value, saved.references);
     const removed = [...new Set([...saved.removedImages, ...removedImages])];
     if (!saving && value === "" && !ids.length && !removed.length) localStorage.removeItem(key);
-    else localStorage.setItem(key, saving || ids.length || owned.length || removed.length
-      ? JSON.stringify({ format: "omp-recovered-draft-v1", text: value, recoveries: ids, references: owned, removedImages: removed, saving } satisfies SavedTextDraft)
+    else localStorage.setItem(key, after || saving || ids.length || owned.length || removed.length
+      ? JSON.stringify({ format: "omp-recovered-draft-v1", text: value, recoveries: ids, references: owned, removedImages: removed, saving, after } satisfies SavedTextDraft)
       : value);
     return true;
   } catch {
@@ -175,8 +180,8 @@ export function removeDraft(
  * the copy has a draft of its own.
  */
 export function carryDraft(from: string, to: string, namespace = getDraftNamespace()): void {
-  const { text } = readTextDraft(from, namespace);
-  if (text && !readTextDraft(to, namespace).text && writeDraft(to, text, namespace)) removeDraft(from, namespace, text);
+  const { text, after } = readTextDraft(from, namespace);
+  if (text && !readTextDraft(to, namespace).text && writeDraft(to, text, namespace, [], undefined, [], undefined, after)) removeDraft(from, namespace, text);
 }
 /**
  * Text a refused send must put back. The payload stays first and anything
@@ -235,7 +240,7 @@ export function flushAllDraftWrites(): void {
   for (const [key, state] of failedWrites) {
     if (!state.path || keyFor(state.path, namespace) !== key) continue;
     if (readDraft(state.path, namespace) !== state.observed
-      || !writeDraft(state.path, state.value, namespace, state.recoveries, state.references, state.removedImages)) {
+      || !writeDraft(state.path, state.value, namespace, state.recoveries, state.references, state.removedImages, undefined, state.after ?? null)) {
       throw new Error("A draft is still unsaved. Free up space and try again before leaving.");
     }
     failedWrites.delete(key);
@@ -243,6 +248,7 @@ export function flushAllDraftWrites(): void {
 }
 
 type DraftState = {
+  after?: string;
   path: string | null;
   /** Text in the editor. */
   value: string;
@@ -257,7 +263,7 @@ type DraftState = {
   removedImages: string[];
 };
 
-export function useDraft(sessionPath: string | null) {
+export function useDraft(sessionPath: string | null, revision?: (path: string) => string | undefined) {
   const namespaceRef = useRef(getDraftNamespace());
   const namespace = namespaceRef.current;
   const [initialDraft] = useState(() => readTextDraft(sessionPath, namespace, true));
@@ -271,6 +277,7 @@ export function useDraft(sessionPath: string | null) {
   const stateRef = useRef<DraftState>({
     path: sessionPath,
     value: text,
+    after: initialDraft.after,
     observed: text,
     dirty: false,
     foreign: null,
@@ -297,7 +304,10 @@ export function useDraft(sessionPath: string | null) {
     let saved: SavedTextDraft;
     try { saved = readTextDraft(state.path, namespace); }
     catch { return; } // A blocked read is not a deletion in another window.
-    if (!state.dirty) setSaving(saved.saving);
+    if (!state.dirty) {
+      setSaving(saved.saving);
+      state.after = saved.after;
+    }
     const stored = saved.text;
     if (stored === state.observed) return;
     state.observed = stored;
@@ -326,6 +336,8 @@ export function useDraft(sessionPath: string | null) {
       const previous = state.value;
       const saved = readTextDraft(state.path, namespace, true);
       state.value = restoredDraftText(previous, state.foreign);
+      if (saved.after && state.after && state.after !== saved.after) state.after = "unknown";
+      else state.after ??= saved.after;
       const foreignReferences = saved.text === state.foreign ? saved.references : [];
       state.references = state.value === state.foreign ? foreignReferences : [
         ...state.references,
@@ -335,7 +347,7 @@ export function useDraft(sessionPath: string | null) {
     }
     state.foreign = null;
     const key = keyFor(state.path, namespace)!;
-    if (writeDraft(state.path, state.value, namespace, state.recoveries, state.references, state.removedImages)) {
+    if (writeDraft(state.path, state.value, namespace, state.recoveries, state.references, state.removedImages, undefined, state.after ?? null)) {
       state.observed = state.value;
       state.dirty = false;
       failedWrites.delete(key);
@@ -386,6 +398,7 @@ export function useDraft(sessionPath: string | null) {
     stateRef.current = failed ?? {
       path: sessionPath,
       value,
+      after: saved.after,
       observed: value,
       dirty: false,
       foreign: null,
@@ -450,9 +463,31 @@ export function useDraft(sessionPath: string | null) {
     };
   }, [cancelTimer, flush, namespace, syncFromStorage]);
 
+  // The draft may not be sent until the network is back, or until after
+  // the app has restarted. A fresh read must not move the reply it answers.
+  const after = useCallback(() => {
+    const state = stateRef.current;
+    return state.after ?? (state.path ? revision?.(state.path) : undefined);
+  }, [revision]);
+  useLayoutEffect(() => {
+    const keep = () => {
+      const state = stateRef.current;
+      if (!state.value || state.after || saving) return;
+      const stamp = after();
+      if (!stamp) return;
+      state.after = stamp;
+      state.dirty = true;
+      writePending();
+    };
+    const stop = subscribeLink(keep);
+    window.addEventListener("offline", keep);
+    return () => { stop(); window.removeEventListener("offline", keep); };
+  }, [after, saving, writePending]);
+
   const setText = useCallback(
     (value: string) => {
       const state = stateRef.current;
+      state.after = value ? after() : undefined;
       state.references = editedImageReferences(state.value, value, state.references);
       state.value = value;
       state.dirty = true;
@@ -464,7 +499,7 @@ export function useDraft(sessionPath: string | null) {
         writePending();
       }, DEBOUNCE_MS);
     },
-    [cancelTimer, writePending],
+    [after, cancelTimer, writePending],
   );
 
   const restoreText = useCallback((payload: string, recoveryId: string, current: string, references: readonly DraftImageReference[] = []) => {
@@ -520,6 +555,7 @@ export function useDraft(sessionPath: string | null) {
       stateRef.current = {
         path: state.path,
         value: remaining,
+        after: saved.after,
         observed: remaining,
         dirty: false,
         foreign: null,
@@ -571,7 +607,7 @@ export function useDraft(sessionPath: string | null) {
     return sameDraftAttachments(photos, images) ? "all" : "text";
   }, [namespace, sessionPath]);
 
-  return { text, setText, clearDraft, draftPath, flush, restoreText, remapReferences, storageError,
+  return { text, setText, after, clearDraft, draftPath, flush, restoreText, remapReferences, storageError,
     saving, markSaving, checkSave, releaseSave };
 }
 

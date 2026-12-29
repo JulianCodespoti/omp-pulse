@@ -8,11 +8,11 @@ import { showToast } from "../app/Notices";
 import { UNCERTAIN_SEND_TOAST } from "../app/send-copy";
 import type { CommandReceipt, ReceiptResponse } from "./api-types";
 import { isPendingIntent, madeBetween, shownPrompts, wasWithdrawn } from "./browser-pending-presentation";
-import { retainedReceiptBinding, validateBoundReceiptResponse } from "./command-receipt";
+import { offlineReply } from "./offline-reply";
+import { promptPath, retainedReceiptBinding, validateBoundReceiptResponse, validatePromptResponse } from "./command-receipt";
 import { errorMessage, type DaemonRequests } from "./daemon-requests";
 import { acknowledgeNativeSave, usesNativeOutbox } from "./native-outbox";
 import {
-  UndispatchedError,
   applyReceipt,
   assertDispatchCurrent,
   captureQueueScope,
@@ -224,11 +224,6 @@ export class DurableSends {
     const isCurrent = () => Boolean(scope) && queueCurrent() && scope === this.getReceiptScope();
     await flush(
       async (entry: QueuedPrompt, signal: AbortSignal) => {
-        try {
-          await this.version.ensureReceiptProtocol();
-        } catch (error) {
-          throw new UndispatchedError(error);
-        }
         const images = await getImages(entry.commandId, namespace);
         await assertDispatchCurrent(entry, namespace, isCurrent);
         const data = await this.http.request<JsonObject>("/api/prompt", {
@@ -236,19 +231,20 @@ export class DurableSends {
           signal,
           body: JSON.stringify({
             commandId: entry.commandId,
-            sessionPath: entry.sessionPath,
+            sessionPath: promptPath(entry),
             text: entry.text,
             ...(images.length > 0 ? { images } : {}),
             ...(entry.delivery ? { delivery: entry.delivery } : {}),
           }),
         });
-        const response = validateBoundReceiptResponse(data, entry);
+        const response = validatePromptResponse(data, entry);
         this.timing.receipt(entry.commandId, !["failed", "uncertain"].includes(response.receipt.state));
         return response;
       },
       {
         namespace,
         isCurrent,
+        checkProtocol: () => this.version.ensureReceiptProtocol(),
         isTransient: (error) => isNetworkError(error),
         onDropped: (entry) => {
           // A failed send is shown once, by its "Not sent" bubble; only an
@@ -455,6 +451,7 @@ export class DurableSends {
     onSaved?: () => Promise<boolean> | void,
     delivery?: PromptDelivery,
     beforeSave?: BeforeSave,
+    after?: string,
   ): Promise<CommandReceipt | null> {
     const started = performance.now();
     const sessionPath = target ?? this.chat.path;
@@ -480,6 +477,7 @@ export class DurableSends {
     const entry = await enqueue({
       sessionPath,
       text: trimmed,
+      after: after ?? offlineReply(this.store.getState(), sessionPath),
       images,
       namespace,
       ...(delivery ? { delivery } : {}),

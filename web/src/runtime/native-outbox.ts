@@ -1,3 +1,4 @@
+import { promptPath, UNCHANGED } from "./command-receipt";
 import type { QueuedPrompt } from "./offline-queue";
 
 type MessageBridge = {
@@ -74,6 +75,18 @@ export function usesNativeOutbox(): boolean {
   return !!native.OmpOutbox || native.OmpNative?.senderRequired() === true;
 }
 
+// SQLite owns dispatch even if this page is killed. Translate the checked
+// address at its boundary only. Edit/remove compare the exact stored intent.
+function address(row: QueuedPrompt, writing: boolean): QueuedPrompt {
+  if (!row?.commandId?.startsWith("after1-")) return row;
+  const raw = row.sessionPath;
+  if (!writing && !raw.endsWith(UNCHANGED)) return row;
+  const sessionPath = writing ? promptPath(row) : raw.slice(0, -UNCHANGED.length);
+  const binding = row.receiptBinding as { requestedSessionPath?: unknown } | undefined;
+  return { ...row, sessionPath, ...(binding?.requestedSessionPath === raw
+    ? { receiptBinding: { ...binding, requestedSessionPath: sessionPath } } : {}) };
+}
+
 /** Only persistence/status crosses this bridge. Native delivery never awaits a WebView. */
 export function nativeOutboxRequest<T>(
   op: "enqueue" | "import" | "list" | "get" | "images" | "remove" | "clear" | "wake" | "edit_begin" | "edit_finish",
@@ -92,7 +105,17 @@ export function nativeOutboxRequest<T>(
     // caller retains its draft-attempt ID; a retry cannot create another send.
     reject(new NativeOutboxError("Native storage did not confirm the change. Your draft was kept; retry checks the same message.", "unconfirmed"));
   }, REQUEST_WAIT_MS);
-  pending.set(id, { resolve: (value) => resolve(value as T), reject, timer });
+  for (const field of ["command", "expected"]) {
+    if (args[field]) args = { ...args, [field]: address(args[field] as QueuedPrompt, true) };
+  }
+  pending.set(id, { resolve: value => {
+    if (op === "list" && Array.isArray(value)) value = value.map(row => address(row, false));
+    else if (op === "edit_begin" && value) {
+      const reservation = value as { entry: QueuedPrompt };
+      value = { ...reservation, entry: address(reservation.entry, false) };
+    } else if (op === "get" || op === "enqueue" || op === "import") value = address(value as QueuedPrompt, false);
+    resolve(value as T);
+  }, reject, timer });
   try { bridge.postMessage(JSON.stringify({ ...args, id, op, namespace, deadlineAt })); }
   catch (error) {
     pending.delete(id);
@@ -105,11 +128,11 @@ export function nativeOutboxRequest<T>(
 const ATTEMPT_PREFIX = "omp-native-save-attempt:";
 
 /** Bind retries (including after process death) to the original durable command. */
-export function nativeSaveAttempt(namespace: string, sessionPath: string, fingerprint: string): string {
+export function nativeSaveAttempt(namespace: string, sessionPath: string, fingerprint: string, prefix = ""): string {
   const key = `${ATTEMPT_PREFIX}${namespace}:${sessionPath}:${fingerprint}`;
   const previous = localStorage.getItem(key);
   if (previous) return previous;
-  const commandId = crypto.randomUUID();
+  const commandId = prefix + crypto.randomUUID();
   localStorage.setItem(key, commandId);
   if (localStorage.getItem(key) !== commandId)
     throw new NativeOutboxError("Could not preserve the send identity. Your draft was kept.", "storage");

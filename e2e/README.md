@@ -226,6 +226,8 @@ failures.
 | `verify-restart-held-receipt.mjs` | omp | stop the daemon with two sends waiting for an agent: both are known not to have gone and neither is repeated | scripted |
 | `verify-notify-e2e.mjs` | omp | a finished turn reaches a subscribed phone | scripted |
 | `verify-update-held-order.mjs` | omp | two sends waiting for a free agent go before a third sent after an update, even when one request is repeated | scripted |
+| `verify-held-guard.mjs` | omp | let an offline prompt wait through a daemon update, then change the conversation before a slot opens | scripted |
+| `verify-desktop-guard.mjs` | omp | send twice from one offline copy to a terminal, stopping the outdated instruction | scripted |
 | `verify-lost-admission.mjs` | omp | disconnect while the ledger is busy, then retry or update with two phones away: one saved prompt and one reply per chat | scripted |
 | `verify-swap.mjs` | omp | the daemon changes to another build while three agents work: same processes, whole reply, open question answered, waiting messages sent, everything told once; a build that does not work changes nothing | scripted |
 | `verify-stop.mjs` | omp | Stop interrupts a turn promptly | scripted |
@@ -251,6 +253,7 @@ failures.
 | `verify-sandbox-images.mjs` | browser | a phone-sized chat paints the sandbox mockup's actual pixels; both labelled image links open the matching full-size picture | no |
 | `verify-away-interrupted.mjs` | browser | after a crash, find the saved prompt above the current page but keep the other phone’s identical queued prompt (Linux) | scripted |
 | `verify-crash-shell.mjs` | browser | kill the test writer mid-reply, run a command with its replacement and compare a watching phone with a new reader (Linux) | scripted |
+| `verify-flight-check.mjs` | browser | close during the version check, then open again and see one prompt and one answer | no |
 | `verify-dispatch-twin.mjs` | browser | closing the app before a prompt reaches the daemon keeps its status separate from the same words sent on a second phone | no |
 | `verify-uncertain-twin.mjs` | browser | after omp dies, another phone sending the same words cannot hide an unconfirmed send, and Check does not resend it | no |
 | `verify-double-send.mjs` | browser | a double tap sends once | no |
@@ -278,6 +281,7 @@ failures.
 | `verify-nav.mjs` | browser | the jump control's "latest" gesture lands accurately | no |
 | `verify-open-scroll.mjs` | browser | a long chat opens at the newest message without travelling, and a reader who left the end is not pulled back | no |
 | `verify-omp-surfaces.mjs` | browser | todo lists, desktop `!cmd` runs and other wire data are visible | no |
+| `verify-flight-guard.mjs` | browser | leave work offline, finish one job elsewhere and review only the stale instruction before it runs | scripted |
 | `verify-outbox-storage.mjs` | browser | outbox locks and IndexedDB transactions in real Chromium (no daemon traffic) | no |
 | `verify-owned-session.mjs` | browser | the phone against a session a terminal omp owns | no |
 | `verify-partial.mjs` | browser | a session file's unterminated tail renders as a provisional row | no |
@@ -295,6 +299,7 @@ failures.
 | `verify-reliability-transitions.mjs` | browser | cross-layer reliability transitions | scripted |
 | `verify-resync-turn.mjs` | browser | a turn whose end frames were dropped still ends on screen | scripted |
 | `verify-send-clock.mjs` | browser | a clock correction with the first request held: both phones see the four sends in the right chats and in order | scripted |
+| `verify-cold-send.mjs` | browser | restart offline on read and control devices, then reconnect and check one reply | scripted |
 | `verify-send.mjs` | browser | the primary journey: create a session, send, get a reply | scripted |
 | `verify-session-actions.mjs` | browser | every session-sheet action does its job | no |
 | `verify-shared-drafts.mjs` | browser | two views of one conversation do not overwrite a saved draft | no |

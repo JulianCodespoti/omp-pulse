@@ -400,3 +400,19 @@ for(const mode of ['inspection','reconciliation'])test('404 oversized body fails
  else {await f.sends.reconcileReceipts();assert.equal(f.sends.reconcilingReceipts,false);}
  assert.equal(response.body.locked,false);assertReadOnlyAbsence(f,images,unchanged);
 });
+
+for (const mode of ['controller', 'secondary']) for (const indexedDB of [false, true]) {
+  test(`${mode} close during protocol check keeps the message ready (${indexedDB ? 'IDB' : 'fallback'})`, async t => {
+    const f = fixture(t, undefined, { indexedDB });
+    await f.seed();
+    f.configure(envelope(), { deferVersion: true });
+    const pending = mode === 'controller' ? f.sends.flushQueue() : f.savedSend();
+    await waiting(f);
+    const before = await f.get();
+    f.resolve({protocolVersion:1,minClientProtocolVersion:1,capabilities:['receipt-session-binding-v1']});
+    await pending;
+    assert.equal(before.state, 'saved');
+    assert.equal((await f.get()).state, 'completed');
+    assert.equal(f.calls.filter(call => call.method === 'POST').length, 1);
+  });
+}

@@ -18,6 +18,30 @@ Desktop prompt receipts advance to `forwarded` only after the encrypted socket w
 succeeds. That is terminal for delivery, not agent execution; ambiguous writes remain
 uncertain and are never automatically replayed.
 
+### Replies written offline
+
+The phone keeps the revision of the last message it could read when it
+started the offline draft. History supplies this revision before it shortens
+large entries. A new title doesn't change it. A new message or a rewrite of
+that message does. The list can't supply this evidence: its update can beat
+the actual text to the screen.
+
+The installed Android outbox stores the path, command ID and prompt. It
+sends those same fields even if the app has closed. A checked prompt uses
+`after1-<revision>-<nonce>` for its ID and adds `#unchanged` to the path
+for delivery. An old daemon refuses that address instead of sending the
+message without checking it. The new daemon checks both fields and resolves
+the underlying file as usual. A receipt echoes the exact request path and
+keeps the same canonical file, including for later lookups by the chat's
+ordinary name.
+
+Pulse compares the revision with the file the agent will write, both at
+routing and at handoff. A desktop agent checks its active leaf again after
+input hooks. A checked message may start an idle turn, never steer, interrupt
+or join a running turn. If the phone had a gap, the computer can't verify the
+last reply or the chat changed, `failed/chat_changed` leaves the instruction
+on the phone for review. Editing and sending again makes a new command.
+
 ### Receipt session binding
 
 The complete daemon binding contract is advertised by the additive

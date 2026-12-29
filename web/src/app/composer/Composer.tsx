@@ -1,6 +1,7 @@
 "use client";
 
 import type { JSX, ReactNode, Ref } from "react";
+import { offlineReply } from "../../runtime/offline-reply";
 import { usePerformance } from "../../platform/performance";
 import {
   ArrowUpIcon,
@@ -185,6 +186,7 @@ export interface ComposerProps {
     /** The draft carries a live agent reference: never route it as a command or shell line. */
     agentReference?: boolean,
     beforeSave?: BeforeSave,
+    after?: string,
   ) => Promise<void> | void;
   onStop: () => void;
   /** Offered by the live owner only, never for an unsent local draft. */
@@ -275,8 +277,9 @@ export function Composer({
   // only for an agent, whose draft must not share the main chat's slot.
   const sessionPath = agent?.draftKey ?? sessionPathProp ?? (directorMode ? "__director__" : null);
   const apiPath = sessionPathProp;
-  const { text, setText, clearDraft, draftPath, flush: flushDraft, restoreText, remapReferences, storageError,
-    saving, markSaving, checkSave, releaseSave } = useDraft(sessionPath);
+  const replyAt = useCallback((path: string) => offlineReply(controller?.getStore().getState(), path), [controller]);
+  const { text, setText, after, clearDraft, draftPath, flush: flushDraft, restoreText, remapReferences, storageError,
+    saving, markSaving, checkSave, releaseSave } = useDraft(sessionPath, replyAt);
   const promptKeywords = usePromptKeywords(apiPath);
   const persistenceNamespaceRef = useRef(getDraftNamespace());
   const draftRevision = useRef(0);
@@ -1167,6 +1170,7 @@ export function Composer({
       return;
     }
     const sendPath = attachmentDraft.path;
+    const revision = after();
     const draftGeneration = currentDraftGeneration();
     const namespace = attachmentDraft.namespace;
     // Lock and snapshot the exact tap before any async storage check. Otherwise
@@ -1213,7 +1217,7 @@ export function Composer({
     };
     try {
       const delivery = interrupt ? "interrupt" : deliveryForSend(busy, sendMode, canQueue);
-      await onSend(withDeviceContext(payloadText, device.snapshot), lease.images.map(({ data, mimeType }) => ({ data, mimeType })), sendPath, commit, delivery, !!current?.references.length, beforeSave);
+      await onSend(withDeviceContext(payloadText, device.snapshot), lease.images.map(({ data, mimeType }) => ({ data, mimeType })), sendPath, commit, delivery, !!current?.references.length, beforeSave, revision);
       await commit();
     } catch (error) {
       if (!saved && submitted && !(error instanceof NativeOutboxError && error.code === "unconfirmed")) {
@@ -1226,7 +1230,7 @@ export function Composer({
         focusedEditor.focus({ preventScroll: true });
       }
     }
-  }, [busy, canQueue, checking, markSaving, releaseSave, currentProjection, device.snapshot, device.clear, dictating, discardDictationRetry, getAttachmentOwner, getEditor, onSend, sendAllowed, sendMode, setInlineError, uploading]);
+  }, [after, busy, canQueue, checking, markSaving, releaseSave, currentProjection, device.snapshot, device.clear, dictating, discardDictationRetry, getAttachmentOwner, getEditor, onSend, sendAllowed, sendMode, setInlineError, uploading]);
 
   const handlePromptSubmit = useCallback(
     async (e: React.FormEvent) => {

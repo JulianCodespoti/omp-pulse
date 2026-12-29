@@ -176,6 +176,14 @@ export async function promptSession(
   params: Record<string, unknown>,
 ): Promise<ControlReply> {
   let { text, images, deliverAs } = parsePromptParams(params);
+  const checked = params.afterLeaf !== undefined || params.deliverAs === "ifUnchanged";
+  const check = () => {
+    if (checked && (typeof params.afterLeaf !== "string" || !params.afterLeaf || !context.isIdle()
+      || isStreaming(state, context) || context.hasPendingMessages() || context.sessionManager.getLeafId?.() !== params.afterLeaf)) {
+      throw new BridgeError("This chat changed.", { status: 409, code: "chat_changed" });
+    }
+  };
+  check();
   const streaming = isStreaming(state, context);
   const session = ownerSession(state);
   if (typeof session.prompt !== "function") {
@@ -237,7 +245,8 @@ export async function promptSession(
       }
     }
     assertBoundSession(state, boundPath ?? "");
-    if (deliverAs === "interrupt" && streaming && typeof session.abort === "function") {
+    check();
+    if (!checked && deliverAs === "interrupt" && streaming && typeof session.abort === "function") {
       state.goalController?.controller.stopForHostAbort();
       const reason = ownerHost(state)?.USER_INTERRUPT_LABEL ?? "Interrupted by user";
       await session.abort({ reason, detachTools: true });
@@ -246,7 +255,7 @@ export async function promptSession(
     await admitTurn(state, (admission) => {
       const options = {
         ...(!custom && images.length ? { images } : {}),
-        streamingBehavior: deliverAs === "followUp" ? "followUp" : "steer",
+        ...(!checked ? { streamingBehavior: deliverAs === "followUp" ? "followUp" : "steer" } : {}),
         ...admission,
         onPromptQueued: (messages: Record<string, unknown>[]) => state.queueAccess.queued(params.commandId, messages),
       };
@@ -255,6 +264,7 @@ export async function promptSession(
         : session.prompt!(text, options);
     });
   } catch (error) {
+    if (error instanceof BridgeError && error.code === "chat_changed") throw error;
     throw new BridgeError(
       error instanceof Error && error.message
         ? `desktop rejected the prompt: ${error.message}` : "desktop rejected the prompt",
