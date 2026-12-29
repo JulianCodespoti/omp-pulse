@@ -6,13 +6,13 @@ import { bundleDomFixture, createDomFixture, root } from './support/react-dom.mj
 
 // Removing or editing a failed send must take its optimistic `local:` echo with
 // it, and a removal that did not happen must say so. Real store, real queue and
-// the real composer queue stack; only the network is blocked.
+// the real outgoing previews; only the network is blocked.
 const require = createRequire(resolve(root, 'web/package.json'));
 const source = path => JSON.stringify(resolve(root, 'web/src', path));
 const code = await bundleDomFixture(`
 import {createElement as h,act,useSyncExternalStore} from ${JSON.stringify(require.resolve('react'))};
 import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
-import {QueuedMessagesBar} from ${source('app/chat/QueuedMessagesBar.tsx')};
+import {OutgoingMessages} from ${source('app/chat/OutgoingMessages.tsx')};
 import {ChatMessageRow} from ${source('app/chat/TranscriptRows.tsx')};
 import {TranscriptActionsContext} from ${source('app/parts/TurnNotices.tsx')};
 import {Notices} from ${source('app/Notices.tsx')};
@@ -39,12 +39,12 @@ window.fixture={act,store,queue,namespace,createUserMessage,...tellChat(store),
  // 'turn' draws the transcript turn that owns the send's echo.
  mount(mode='static'){const r=createRoot(document.getElementById('root'));
   const useEntries=()=>useSyncExternalStore(queue.subscribe,queue.getSnapshot,queue.getServerSnapshot);
-  function Live(){return h(QueuedMessagesBar,{controller,pending:useEntries().filter(e=>e.sessionPath===path)});}
+  function Live(){return h(OutgoingMessages,{controller,pending:useEntries().filter(e=>e.sessionPath===path)});}
   function Turn(){const e=useEntries().find(x=>x.commandId==='failed-hello');const state=useSyncExternalStore(store.subscribe,store.getState,store.getState);
    const message=state.messages.find(m=>m.id==='local:failed-hello');
    return e&&message?h(TranscriptActionsContext.Provider,{value:{switchModel(){},editPrompt(){},stopTurn:async()=>{},dropOptimisticEcho:id=>store.getState().apply({type:'withdrawn',id:'local:'+id})}},
     h(ChatMessageRow,{message,animate:false,bindings:{},sessionPath:path,rowStatus:{pills:[e],refused:null},localPendingEntry:e,toolsLive:false,finalReply:false,latestThought:false})):null;}
-  r.render(h('div',null,mode==='turn'?h(Turn):mode==='live'?h(Live):h(QueuedMessagesBar,{controller,pending:[entry]}),h(Notices)));return r;}};
+  r.render(h('div',null,mode==='turn'?h(Turn):mode==='live'?h(Live):h(OutgoingMessages,{controller,pending:[entry]}),h(Notices)));return r;}};
 `);
 
 async function fixture(t, { mode = 'static' } = {}) {

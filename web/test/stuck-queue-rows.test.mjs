@@ -14,7 +14,7 @@ const source = path => JSON.stringify(resolve(root, 'web/src', path));
 const code = await bundleDomFixture(`
 import {createElement as h,act} from ${JSON.stringify(require.resolve('react'))};
 import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
-import {QueuedMessagesBar} from ${source('app/chat/QueuedMessagesBar.tsx')};
+import {OutgoingMessages} from ${source('app/chat/OutgoingMessages.tsx')};
 import {projectPendingIntents} from ${source('runtime/browser-pending-presentation.ts')};
 import {createOmpStore} from ${source('runtime/omp-store.ts')};
 import {withLocalSendOwner} from ${source('domain/local-send-provenance.ts')};
@@ -23,7 +23,8 @@ const store=createOmpStore();store.setState({sessionPath:path});
 const controller={getStore:()=>store};
 window.fixture={act,projectPendingIntents,withLocalSendOwner,store,
  mount(pending){const r=createRoot(document.getElementById('root'));
-  const render=next=>r.render(h(QueuedMessagesBar,{controller,pending:next}));render(pending);return {render,unmount:()=>r.unmount()};}};
+  const onOutboxChange=value=>{window.fixture.outbox=value};
+  const render=next=>r.render(h(OutgoingMessages,{controller,pending:next,onOutboxChange}));render(pending);return {render,unmount:()=>r.unmount()};}};
 `);
 
 const path = '/synthetic/stuck';
@@ -303,14 +304,25 @@ test('a desktop template still waits while the next page and its queue update ar
 });
 
 async function mountBar(t, entries) {
-  const dom = createDomFixture(code), w = dom.window, f = w.fixture;
+  const dom = createDomFixture(code, { standstill: true }), w = dom.window, f = w.fixture;
   w.Element.prototype.getAnimations = () => [];
+  w.HTMLElement.prototype.scrollIntoView = () => {};
+  const observers = new Set();
+  w.IntersectionObserver = class {
+    constructor(cb) { this.cb = cb; }
+    observe() { observers.add(this.cb); this.cb([{ isIntersecting: true }]); }
+    disconnect() { observers.delete(this.cb); }
+  };
   let mounted;
   await f.act(async () => { mounted = f.mount(entries); });
   t.after(async () => { try { await f.act(async () => mounted.unmount()); assert.deepEqual(dom.blocked, []); } finally { dom.close(); } });
   const doc = w.document;
   return {
     w, f,
+    visible: isIntersecting => { for (const cb of observers) cb([{ isIntersecting }]); },
+    pass: ms => f.act(() => dom.clock.pass(ms)),
+    render: next => f.act(async () => mounted.render(next)),
+    remount: next => f.act(async () => { mounted.unmount(); mounted = f.mount(next); }),
     rows: () => [...doc.querySelectorAll('[data-testid="queued-message"]')],
     labels: () => [...doc.querySelectorAll('[data-testid="queued-message"] [role="status"]')].map(s => s.textContent),
     summary: () => doc.querySelector('[data-testid="queued-delivered-summary"]'),
@@ -474,4 +486,147 @@ test('only the acknowledged send that was taken back leaves the bar, even after 
   assert.deepEqual(pending(got, ['b']), ['a']);
   assert.deepEqual(pending([same('b', 'completed', 'queued_message_removed'), same('a', 'completed', 'agent_interrupted')]), ['a']);
   for (const state of ['saved', 'uncertain', 'failed', 'dispatching']) assert.deepEqual(pending([same('b', state)], ['b']), ['b']);
+});
+
+const refused = entry('director', 'completed', { receipt: { code: 'agent_refused', createdAt: NOW, updatedAt: NOW + 500 } });
+const dismissButton = row => row.querySelector('button[aria-label="Dismiss notification"]');
+
+test('a refusal without a bubble stays in history once the next prompt is on file, unlike a delivery failure', t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const sent = [refused, entry('lost', 'failed')];
+  const before = row('earlier', 'Before', NOW - 1000), next = row('later', 'Next question', NOW + 5000);
+  assert.equal(pendingIds(dom.window, [before], sent, 0), 'director,lost');
+  assert.equal(pendingIds(dom.window, [before, next], sent, 0), 'lost');
+  assert.equal(pendingIds(dom.window, [next], sent, 0), 'lost');
+});
+
+test('dismissal survives remount, but does not hide a later failure, another command or another chat', async t => {
+  const first = entry('first', 'received'), second = entry('second', 'failed', { text: first.text });
+  const bar = await mountBar(t, [first, second]);
+  await bar.click(dismissButton(bar.rows()[0]));
+  assert.equal(bar.f.outbox.count, 2);
+  await bar.remount([{ ...first, updatedAt: NOW + 200 }, second]);
+  assert.deepEqual(bar.rows().map(r => r.dataset.commandId), ['second']);
+  await bar.f.act(async () => bar.f.store.setState({ sessionPath: '/another' }));
+  assert.equal(bar.rows().length, 2);
+  await bar.f.act(async () => bar.f.store.setState({ sessionPath: path }));
+  assert.equal(bar.rows().length, 1);
+  await bar.render([{ ...first, state: 'failed' }, second]);
+  assert.deepEqual(bar.labels(), ['Not sent', 'Not sent']);
+  assert.equal(bar.f.outbox.count, 2);
+});
+
+test('a completed refusal clears first, an unsent message can still be recovered from Outbox', async t => {
+  const failed = entry('lost', 'failed');
+  const bar = await mountBar(t, [refused, failed]);
+  assert.deepEqual(bar.labels(), ['Refused', 'Not sent']);
+  await bar.pass(9000);
+  await bar.render([{ ...refused }, failed]); // receipt refresh, not a new timer
+  await bar.pass(1000);
+  assert.deepEqual(bar.labels(), ['Not sent']);
+  await bar.pass(35000);
+  assert.equal(bar.rows().length, 0);
+  await bar.remount([refused, failed]);
+  assert.equal(bar.rows().length, 0);
+  await bar.render([failed]); // the transcript got the refused turn
+  assert.equal(bar.f.outbox.count, 1);
+  await bar.f.act(async () => bar.f.outbox.show());
+  assert.equal(bar.rows().length, 0, 'Outbox does not put dismissed messages back in the conversation');
+  const item = bar.w.document.querySelector('[data-testid="outbox-entry"]');
+  assert.match(item.textContent, /Not sent/);
+  assert.ok(item.querySelector('[aria-label="Edit"]'));
+  await bar.render([]);
+  assert.equal(bar.f.outbox, null);
+});
+
+test('a summary hides only its own sends and cannot hide the next delivery', async t => {
+  const group = [entry('1', 'running'), entry('2', 'received'), entry('3', 'uncertain')];
+  const bar = await mountBar(t, group);
+  await bar.click(dismissButton(bar.summary()));
+  assert.deepEqual(bar.labels(), ['Not confirmed']);
+  await bar.render([...group, entry('4', 'received')]);
+  assert.deepEqual(bar.labels(), ['Not confirmed', 'Queued']);
+  await bar.pass(10000);
+  assert.deepEqual(bar.labels(), ['Not confirmed']);
+  assert.equal(bar.f.outbox.count, 4);
+});
+
+test('swipe in either direction hides one queue item, never edits, promotes or removes it', async t => {
+  const bar = await mountBar(t, []);
+  const queue = { steering: [], followUp: ['same', 'same'], followUpIds: ['a', 'b'], liveSteered: 0 };
+  await bar.f.act(async () => bar.f.store.getState().setQueuedMessages(queue));
+  const drag = (x, y, end = 'pointerup') => bar.f.act(async () => {
+    const target = bar.rows()[0];
+    target.setPointerCapture = () => {};
+    for (const type of ['pointerdown', 'pointermove', end]) {
+      target.dispatchEvent(new bar.w.PointerEvent(type, {
+        pointerId: 1, isPrimary: true, bubbles: true, clientX: type === 'pointerdown' ? 0 : x, clientY: type === 'pointerdown' ? 0 : y,
+      }));
+    }
+  });
+  await drag(30, 0); await drag(60, 90); await drag(-80, 0, 'pointercancel');
+  assert.equal(bar.rows().length, 2);
+  await drag(-60, 5);
+  assert.equal(bar.rows().length, 1);
+  await drag(65, 5);
+  assert.equal(bar.rows().length, 0);
+  assert.equal(bar.f.outbox.count, 2);
+  assert.deepEqual(bar.f.store.getState().queuedMessages, queue);
+  await bar.f.act(async () => bar.f.store.getState().setQueuedMessages({ steering: [], followUp: [], liveSteered: 0 }));
+  assert.equal(bar.f.outbox, null);
+});
+
+test('a notice received in the background gets its full reading time on return', async t => {
+  const bar = await mountBar(t, []);
+  const visibility = hidden => bar.f.act(async () => {
+    Object.defineProperty(bar.w.document, 'hidden', { value: hidden, configurable: true });
+    bar.w.document.dispatchEvent(new bar.w.Event('visibilitychange'));
+  });
+  await visibility(true);
+  await bar.render([refused]);
+  await bar.pass(60000);
+  await visibility(false);
+  await bar.pass(9999);
+  assert.deepEqual(bar.labels(), ['Refused']);
+  await bar.pass(1);
+  assert.equal(bar.rows().length, 0);
+});
+
+test('a queue frame without IDs never persists text or hides another send with the same words', async t => {
+  const bar = await mountBar(t, []);
+  const update = followUp => bar.f.act(async () => bar.f.store.getState().setQueuedMessages({ steering: [], followUp, liveSteered: 0 }));
+  await update(['private text']);
+  await bar.click(dismissButton(bar.rows()[0]));
+  assert.equal(bar.rows().length, 0);
+  assert.doesNotMatch(JSON.stringify(bar.w.localStorage), /private text/);
+  await update([]);
+  await update(['private text']);
+  assert.equal(bar.rows().length, 1);
+});
+
+test('opening a receipt pauses expiry without making a request or removing the send', async t => {
+  const bar = await mountBar(t, [entry('recover', 'failed')]);
+  const preview = bar.rows()[0], details = preview.querySelector('details');
+  assert.equal(details.open, false);
+  await bar.click(details.querySelector('summary'));
+  assert.equal(details.open, true);
+  assert.ok(details.querySelector('button[aria-label="Edit"]'));
+  details.dispatchEvent(new bar.w.Event('toggle'));
+  await bar.pass(60000);
+  assert.equal(bar.rows().length, 1);
+  await bar.click(details.querySelector('summary'));
+  details.dispatchEvent(new bar.w.Event('toggle'));
+  await bar.pass(45000);
+  assert.equal(bar.rows().length, 0);
+  assert.equal(bar.f.outbox.count, 1);
+});
+
+test('a reader looking at an earlier turn does not miss a refusal', async t => {
+  const bar = await mountBar(t, [refused]);
+  bar.visible(false);
+  await bar.pass(60000);
+  assert.deepEqual(bar.labels(), ['Refused']);
+  bar.visible(true);
+  await bar.pass(10000);
+  assert.equal(bar.rows().length, 0);
 });

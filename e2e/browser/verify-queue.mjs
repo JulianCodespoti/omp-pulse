@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Queued messages: while the agent is busy a second message waits in omp's
-// follow-up queue. The phone must show it as a removable chip (omp's own
+// follow-up queue. The phone must show it in the conversation (omp's own
 // queue_update, not a guess), and Remove must take it out again.
 //
 // Runs under e2e/with-test-daemon.sh. Spawns a real omp child, answered by the
@@ -8,7 +8,6 @@
 
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { launchBrowser, startWebApp, testModel } from "../lib/env.mjs";
-
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -144,25 +143,42 @@ try {
       heldFollowUp, queuedText,
     )
     .then(() => true, () => false);
-  check("the held message shows as a queued chip", chip);
+  check("the held message appears in the conversation", chip && await page.$eval(heldFollowUp, el => !!el.closest(".chat-scroll")));
 
-  // 4. Remove takes it out; the chip leaves because omp reports the new queue.
+  // 4. Dismiss is local. Reopen the same held message before actually
+  // removing it: only the latter should be able to change omp's queue.
   if (chip) {
-    const remove = await page.waitForSelector(`${heldFollowUp} button[aria-label='Remove queued message']`, { visible: true, timeout: 5000 });
-    // Moving focus off the draft can collapse the send-mode strip and move
-    // the queued chip. Activate the focused button, not its old coordinates.
-    await remove.focus();
+    await page.locator(`${heldFollowUp} summary`).click();
+    await page.waitForSelector(`${heldFollowUp} [aria-label='Edit']`, { visible: true, timeout: 5000 });
+    await page.locator(`${heldFollowUp} button[aria-label='Dismiss notification']`).click();
+    await page.waitForSelector(heldFollowUp, { hidden: true, timeout: 5000 });
+    await page.locator(`${chat} [data-testid='composer-plus-btn']`).click();
+    await page.locator("[data-testid='composer-outbox']").click();
+    const outboxItem = '[data-testid="outbox-sheet"] [data-testid="outbox-entry"]';
+    const restored = await page.waitForSelector(outboxItem, { visible: true, timeout: 5000 });
+    check("Outbox restores the same held message", await restored.evaluate((row, text) => row.textContent.includes(text), queuedText));
+
+    check("reviewing the Outbox does not resurface the dismissed message", !(await page.$(heldFollowUp)));
+    const remove = await page.waitForSelector(`${outboxItem} button[aria-label='Remove queued message']`, { visible: true, timeout: 5000 });
+
+    // The sheet mounts below the viewport. Wait for the actual hit target,
+    // not the whole page: the agent is still streaming behind the sheet.
+    await page.waitForFunction(button => {
+      const { x, y, width, height } = button.getBoundingClientRect();
+      return !button.closest('[data-testid="outbox-sheet"]').getAnimations().some(a => a.playState === "running")
+        && button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    }, { timeout: 5000 }, remove);
     const [removed] = await Promise.all([
       page.waitForResponse((res) => new URL(res.url()).pathname === "/api/rpc" &&
         JSON.parse(res.request().postData() ?? "null")?.command === "remove_queued_message", { timeout: 10000 }),
-      page.keyboard.press("Enter"),
+      remove.tap(),
     ]);
     const { data } = await removed.json();
     check("omp removed the held follow-up", data?.removed === true);
     const gone = await page
-      .waitForSelector(heldFollowUp, { hidden: true, timeout: 15000 })
+      .waitForSelector(outboxItem, { hidden: true, timeout: 15000 })
       .then(() => true, () => false);
-    check("Remove drops the chip", gone);
+    check("Remove clears the Outbox", gone);
   }
   await page.click(stop).catch(() => { });
 

@@ -115,7 +115,7 @@ function canonicalIntents(
   return matched;
 }
 
-/** Pair only actual file rows, in the same order as the queue bar. A local echo, a live frame and a receipt alone do not count. */
+/** Pair only actual file rows, in the same order as the Outbox. A local echo, a live frame and a receipt alone do not count. */
 export function shownPrompts(
   saved: readonly UiMessage[], entries: readonly QueuedPrompt[], waiting: readonly UiMessage[], clockShift: number,
 ): Map<QueuedPrompt, NonNullable<QueuedPrompt["shownRow"]>> {
@@ -266,7 +266,7 @@ export type PendingSend = QueuedPrompt & { readonly beforeWindow?: true };
  * - omp's own queue holds it: its chip is the message. The echo beside it read
  *   as sent (a plain bubble) and unsent (a chip offering to send it) at once.
  * - A turn that answers something else is running (`busy`), or the transcript
- *   goes on past the time it was sent: the queue bar, where that chip will
+ *   goes on past the time it was sent: the conversation tail, where the preview will
  *   appear. Above the running reply it read as what the reply answers; held
  *   back until the reply ended, it was nowhere at all.
  * - Otherwise the transcript, as what the next reply answers.
@@ -387,8 +387,15 @@ export function projectPendingIntents(
     if (entry && intents.has(entry.commandId)) { owned.add(entry.commandId); localEntries.set(message, entry); }
     filtered?.push(message);
   }
+  // A completed refusal can have no echo at all after reopening Director.
+  // Retire only the orphan notice, not a bubble or an unresolved send.
+  const pastTurn = (entry: QueuedPrompt) => {
+    const outcome = turnOutcome(entry);
+    return outcome && outcome !== "interrupted" && (hasLater || isFurtherUp(entry)
+      || entry.receipt && span.lastPrompt > entry.receipt.updatedAt + clockShift + CLOCK_SLACK_MS);
+  };
   const pending = scoped.filter(entry => inBar.has(entry.commandId) || intents.has(entry.commandId) && !owned.has(entry.commandId)
-    && !canonical.has(`local:${entry.commandId}`) && !heldIds.has(entry.commandId) && !consumed.has(entry.commandId))
+    && !canonical.has(`local:${entry.commandId}`) && !heldIds.has(entry.commandId) && !consumed.has(entry.commandId) && !pastTurn(entry))
     .map((entry): PendingSend => turnOutcome(entry) === "interrupted" && isFurtherUp(entry) ? { ...entry, beforeWindow: true } : entry)
     .sort((a, b) => bySendOrder(a, b) || a.commandId.localeCompare(b.commandId));
   return { messages: filtered ?? messages, pending, localEntries };

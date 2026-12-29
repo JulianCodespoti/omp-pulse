@@ -120,8 +120,8 @@ test('composed read → review draft → Send → one durable row → return',as
  const f=await fixture(t);await f.type('Please check this');await f.open();
  await f.click('[data-testid="agent-prepare-response"]');assert.equal(f.f.sent.length,0);assert.equal(f.input().value,'Please check this');const reference=await f.reference();assert.match(reference,/Research agent/);
  await f.click('[data-testid="composer-send-btn"]');assert.equal(f.f.sent.length,1);assert.equal(f.f.sent[0].text,'Please check this\n\n'+reference);const id=f.f.sent[0].commandId;
- // The saved send has no transcript echo in this fixture, so the queue stack
- // above the composer is its one surface; no receipt detail is fetched.
+ // The saved send has no transcript echo in this fixture, so the preview
+ // at the end of the conversation is its one surface; no receipt detail is fetched.
  assert.equal(f.w.document.querySelectorAll('[data-testid="queued-message"][data-command-id="'+id+'"]').length,1);assert.equal(f.input().value,'');
  assert.equal(f.get('[aria-label="Last send details"]'),null);assert.equal(f.f.receiptReads.length,0);
  await f.open();assert.match(f.get('[data-testid="agent-transcript"]').textContent,/Actual synthetic agent answer/);assert.equal(f.f.sent.length,1);

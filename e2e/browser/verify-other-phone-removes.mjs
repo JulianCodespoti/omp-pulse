@@ -51,6 +51,7 @@ async function send(page, text, queue = false) {
 }
 async function withdraw(page, edit = false, index = 0) {
   const answer = page.waitForResponse(r => new URL(r.url()).pathname === "/api/rpc" && JSON.parse(r.request().postData() ?? "null")?.command === "remove_queued_message");
+  await page.$$eval(`${chip} summary`, (els, i) => { if (!els[i].parentElement.open) els[i].click(); }, index);
   await page.$$eval(`${chip} button[aria-label="${edit ? "Edit" : "Remove queued message"}"]`, (els, i) => els[i].click(), index);
   const { data } = await (await answer).json();
   assert.equal(data?.removed, true);

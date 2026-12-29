@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useContext, useEffect, useReducer, useRef, useState } from "react";
-import { CircleAlertIcon, ClockIcon, PencilIcon, RotateCwIcon, SearchIcon, Trash2Icon, XIcon } from "lucide-react";
+import { useCallback, useContext, useEffect, useReducer, useRef, useState, type ReactNode } from "react";
+import { ChevronDownIcon, CircleAlertIcon, ClockIcon, PencilIcon, RotateCwIcon, SearchIcon, Trash2Icon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -105,7 +105,7 @@ export interface UndoableDiscard {
  * when the page is hidden: a WebView suspended or killed inside the window
  * never runs the timer, and the row came back on the next launch.
  *
- * The owner decides what "hidden" covers: the composer's queue stack hides a
+ * The owner decides what "hidden" covers: the Outbox hides a
  * row, the transcript hides the whole user turn that owns the failed send's
  * echo (a pill-only hide left the bubble reading as a normally sent message
  * for the whole undo window).
@@ -181,6 +181,28 @@ export async function editFailedSend(
   if (notice) showToast(notice);
 }
 
+/** A receipt stays legible with the controls folded. A local preview and
+ * a saved bubble expose the same disclosure, without nesting buttons in it. */
+export function DeliveryReceipt({ preview, receipt, children }: {
+  preview?: ReactNode;
+  receipt: ReactNode;
+  children?: ReactNode;
+}) {
+  if (!children) return <div className="flex justify-end">{receipt}</div>;
+  return (
+    <details className="group/send">
+      <summary className="cursor-pointer list-none rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+        {preview}
+        <span className={`flex min-h-11 items-center justify-end gap-1 ${preview ? "pr-11" : ""}`}>
+          {receipt}
+          <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 text-tertiary group-open/send:rotate-180" />
+        </span>
+      </summary>
+      {children}
+    </details>
+  );
+}
+
 /**
  * Delivery under a user bubble: saved, sending, or unconfirmed. An uncertain
  * handoff may already have reached the agent, so checking it must never look
@@ -236,7 +258,7 @@ export function QueuedMessage({
   const recovery = entry.state === "failed"
     ? errorRecoveryAction({ message: entry.error ?? entry.receipt?.error, code: entry.receipt?.code }, transcriptActions?.switchModel)
     : undefined;
-  // Pill labels stay short; the hint says what to do about them. Failed rows
+  // Receipts stay short; the hint says what to do about them. Failed rows
   // offer no Try again (the command ID is spent): Edit puts the message back in
   // the composer, Discard can be undone. The label already says the message was
   // not sent, so a failed row's paragraph is the computer's own reason and
@@ -245,9 +267,30 @@ export function QueuedMessage({
   const hint = entry.state === "uncertain" ? UNCERTAIN_HINT
     : entry.state === "failed" ? (why || undefined)
       : undefined;
+  const tone = entry.state === "uncertain" ? "text-warning"
+    : entry.state === "failed" || phase === "stalled" ? "text-danger" : "text-muted-foreground";
+  const receipt = (
+    <span className={`flex items-center gap-1.5 font-medium ${tone}`}>
+      {sending || busy ? (
+        <Spinner size={14} label={null} />
+      ) : waiting ? (
+        <ClockIcon aria-hidden className="size-3.5 shrink-0" />
+      ) : (
+        <CircleAlertIcon aria-hidden className="size-3.5 shrink-0" />
+      )}
+      <span>
+        {busy ? "Waiting for an agent"
+          : waiting ? "Waiting"
+            : phase === "retrying" ? "Trying again…"
+              : sending ? "Sending…"
+                : entry.state === "uncertain" ? UNCERTAIN_LABEL
+                  : "Not sent"}
+      </span>
+    </span>
+  );
   return (
     <div
-      className="mt-2 flex min-w-0 flex-wrap items-center gap-1.5 text-meta"
+      className="min-w-0 text-meta"
       role="status"
       aria-live="polite"
       aria-description={hint ?? (why || undefined)}
@@ -256,50 +299,35 @@ export function QueuedMessage({
       data-state={entry.state}
       data-slow={slow ? "true" : undefined}
     >
-      {sending || busy ? (
-        <Spinner size={14} label={null} className="text-muted-foreground" />
-      ) : waiting ? (
-        <ClockIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-      ) : (
-        <CircleAlertIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-      )}
-      <span className="text-muted-foreground">
-        {busy ? "Waiting for an agent"
-          : waiting ? "Waiting"
-            : phase === "retrying" ? "Trying again…"
-              : sending ? "Sending…"
-                : entry.state === "uncertain" ? UNCERTAIN_LABEL
-                  : "Not sent"}
-      </span>
-      {entry.state === "failed" ? (
-        <Button type="button" size="sm" className={pill} aria-label="Edit" onClick={() => void onEdit()}>
-          <PencilIcon aria-hidden strokeWidth={1.75} />
-          Edit
-        </Button>
-      ) : null}
-      {retryable ? (
-        // An uncertain send asks the computer whether it arrived and resends
-        // nothing; only a saved one sends again. The label says which.
-        <Button type="button" size="sm" className={pill} aria-label={entry.state === "uncertain" ? "Check" : "Try again"} onClick={onRetry}>
-          {entry.state === "uncertain" ? <SearchIcon aria-hidden strokeWidth={1.75} /> : <RotateCwIcon aria-hidden strokeWidth={1.75} />}
-          {entry.state === "uncertain" ? "Check" : "Try again"}
-        </Button>
-      ) : null}
-      {recovery ? (
-        <Button type="button" size="sm" className={pill} aria-label={recovery.label} onClick={recovery.onClick}>
-          {recovery.icon ? <recovery.icon aria-hidden strokeWidth={1.75} /> : null}
-          {recovery.label}
-        </Button>
-      ) : null}
-      {entry.state === "failed" ? (
-        <Button type="button" size="sm" className={pill} aria-label="Discard" onClick={onDiscard}>
-          <Trash2Icon aria-hidden strokeWidth={1.75} />
-          Discard
-        </Button>
-      ) : entry.state !== "dispatching" && !busy ? (
-        <IconAction Icon={XIcon} label="Remove" className="-my-1 ml-auto" onClick={() => entry.state === "uncertain" ? setDiscard({ cancel: onCancel }) : onCancel()} />
-      ) : null}
-      {hint ? <p className="basis-full break-words text-muted-foreground">{hint}</p> : null}
+      <DeliveryReceipt key={entry.commandId + entry.state} receipt={receipt}>
+        {entry.state !== "dispatching" && !busy ? (
+          <div className="flex min-h-11 min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 px-1.5">
+            {hint ? <p className="basis-full break-words text-right text-muted-foreground">{hint}</p> : null}
+            {entry.state === "failed" ? (
+              <IconAction Icon={PencilIcon} label="Edit" onClick={() => void onEdit()} />
+            ) : null}
+            {retryable ? (
+              // An uncertain send asks the computer whether it arrived and resends
+              // nothing; only a saved one sends again. The label says which.
+              <Button type="button" size="sm" className={pill} aria-label={entry.state === "uncertain" ? "Check" : "Try again"} onClick={onRetry}>
+                {entry.state === "uncertain" ? <SearchIcon aria-hidden strokeWidth={1.75} /> : <RotateCwIcon aria-hidden strokeWidth={1.75} />}
+                {entry.state === "uncertain" ? "Check" : "Try again"}
+              </Button>
+            ) : null}
+            {recovery ? (
+              <Button type="button" size="sm" className={pill} aria-label={recovery.label} onClick={recovery.onClick}>
+                {recovery.icon ? <recovery.icon aria-hidden strokeWidth={1.75} /> : null}
+                {recovery.label}
+              </Button>
+            ) : null}
+            {entry.state === "failed" ? (
+              <IconAction Icon={Trash2Icon} label="Discard" onClick={onDiscard} />
+            ) : (
+              <IconAction Icon={Trash2Icon} label="Remove" onClick={() => entry.state === "uncertain" ? setDiscard({ cancel: onCancel }) : onCancel()} />
+            )}
+          </div>
+        ) : null}
+      </DeliveryReceipt>
       <ConfirmSheet
         open={discard !== null}
         onOpenChange={(open) => { if (!open) setDiscard(null); }}
