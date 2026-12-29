@@ -340,14 +340,14 @@ try {
       b.click();
       return true;
     });
-    let refusal = "";
-    const deadline = Date.now() + 30_000;
-    while (Date.now() < deadline) {
-      refusal = await page.evaluate(() => document.body.innerText || "");
-      if (REFUSAL.test(refusal)) break;
-      await new Promise((r) => setTimeout(r, 50));
-    }
-        check(
+    // The receipt is visible at rest. Read the reason on this message, so a
+    // stale chat warning or a toast cannot make the assertion pass.
+    const status = ':is([data-testid="send-status"], [data-testid="queued-message"])';
+    await page.waitForFunction(sel => document.querySelector(sel)?.innerText.includes("Not sent"), {}, status);
+    await page.locator(`${status} summary`).click();
+    await page.waitForSelector(`${status} details[open] p`, { visible: true });
+    const refusal = await page.$eval(status, el => el.innerText);
+    check(
       "send to a desktop-owned session is refused with the reason",
       tapped && REFUSAL.test(refusal),
       tapped
