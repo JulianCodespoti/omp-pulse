@@ -12,6 +12,7 @@ const TONES: Readonly<Record<ChecksTone, [LucideIcon, string]>> = {
 const RESULTS: Readonly<Record<CheckResult, ChecksTone>> = { passed: "good", failed: "bad", running: "none", unfinished: "unsure", unknown: "unsure" };
 
 interface TurnProofProps {
+  replyId: string;
   session: string;
   /** Null when only a part of the turn is known, and a part proves nothing. */
   checks: TurnChecks | null;
@@ -23,13 +24,13 @@ interface TurnProofProps {
 }
 
 /** What the turn checked, by what omp recorded and not by what the reply says. */
-export function TurnProof({ session, checks, waiting, place, cutShort }: TurnProofProps) {
+export function TurnProof({ replyId, session, checks, waiting, place, cutShort }: TurnProofProps) {
   const [open, setOpen] = useState(false);
   // The beginning of a turn can leave memory while its end is read. Its checks do not change by that.
   const [known, setKnown] = useState(checks);
   if (checks && checks !== known) setKnown(checks);
   const shown = checks ?? (waiting ? known : null);
-  const held = useHeld(place, waiting);
+  const held = useHeld(place, waiting, `checks:${replyId}`, 1);
   const line = shown && checksLine(shown);
   if (!line || line.tone === "none" && cutShort) return held ? <div aria-hidden className="min-h-11" data-testid="turn-checks-place" /> : null;
   const [Icon, colour] = TONES[line.tone];
