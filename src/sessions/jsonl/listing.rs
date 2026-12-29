@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::types::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -125,10 +125,60 @@ pub fn list_sessions(root: &Path) -> Vec<SessionInfo> {
     out
 }
 
+/// Reviewed evidence for pre-extension sessions, and explicit promotions.
+/// Read once per walk, outside the per-transcript memo: changing the list
+/// must take effect even when none of the sessions themselves changed.
+#[derive(Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Origins {
+    helpers: Vec<HelperOrigin>,
+    visible: HashSet<String>,
+}
+
+impl Origins {
+    fn read(root: &Path) -> Option<Self> {
+        const LIMIT: u64 = 1024 * 1024;
+        let path = root.join(".pulse-origins.json");
+        let meta = path.symlink_metadata().ok()?;
+        if !meta.is_file() || meta.len() > LIMIT {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(path)
+            .ok()?
+            .take(LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        if bytes.len() as u64 > LIMIT {
+            return None;
+        }
+        serde_json::from_slice(&bytes).ok()
+    }
+}
+
 fn list_sessions_with_memo(root: &Path, memo: &mut HeaderMemo) -> Vec<SessionInfo> {
     let mut previous = std::mem::take(memo);
     let mut out: Vec<SessionInfo> = Vec::new();
-    scan_sessions(root, true, &mut out, &mut previous, memo);
+    let origins = Origins::read(root).unwrap_or_default();
+    let helpers: HashSet<_> = origins
+        .helpers
+        .into_iter()
+        .filter(HelperOrigin::valid)
+        .map(|origin| origin.session_id)
+        .collect();
+    let listed = |header: &SessionHeader| {
+        let Some(id) = &header.id else {
+            return false;
+        };
+        // A fork or continuation is a distinct conversation, even if omp
+        // copied custom entries from its source.
+        listed_header(header)
+            && (header.parent_session.is_some()
+                || header.continuation_of.is_some()
+                || origins.visible.contains(id)
+                || (!header.helper && !helpers.contains(id)))
+    };
+    scan_sessions(root, true, &mut out, &mut previous, memo, &listed);
     // A header is file content, not permission to navigate to a path. Check
     // against this walk (including the visibility rules), never stat a path
     // supplied by a session. This also drops links to deleted originals.
@@ -137,7 +187,7 @@ fn list_sessions_with_memo(root: &Path, memo: &mut HeaderMemo) -> Vec<SessionInf
     let unlisted = |parent: &str| {
         !memo
             .get(Path::new(parent))
-            .is_some_and(|(_, _, header, _)| listed_header(header))
+            .is_some_and(|(_, _, header, _)| listed(header))
     };
     let folder = |path: &str| Path::new(path).parent().map(Path::to_path_buf);
     let mut by_id = HashMap::new();
@@ -175,6 +225,7 @@ fn scan_sessions(
     out: &mut Vec<SessionInfo>,
     previous: &mut HeaderMemo,
     next: &mut HeaderMemo,
+    listed: &impl Fn(&SessionHeader) -> bool,
 ) {
     let ents = match fs::read_dir(dir) {
         Ok(e) => e,
@@ -198,7 +249,7 @@ fn scan_sessions(
             // sidecar jsonl, and the dedicated Director store stay hidden from
             // the regular coding chat list.
             if recurse && name != DIRECTOR_SESSION_DIR && name != JOB_RUNS_DIR {
-                scan_sessions(&ent.path(), false, out, previous, next);
+                scan_sessions(&ent.path(), false, out, previous, next, listed);
             }
             continue;
         }
@@ -241,8 +292,8 @@ fn scan_sessions(
         // Only real terminal sessions belong in the phone list. Chrome
         // side-panel sessions share the store but are hidden in omp's own
         // terminal resume picker; headerless sidecars also stay hidden.
-        let listed = listed_header(&hdr);
-        if listed && fresh && prompt.is_none() && hdr.chosen_title().is_none() {
+        // A promotion can make a memoised session visible without a write.
+        if fresh && prompt.is_none() && hdr.chosen_title().is_none() && listed_header(&hdr) {
             prompt = first_prompt_title(&path);
         }
         // A header without an ID may be a read that failed (out of file
@@ -252,7 +303,7 @@ fn scan_sessions(
         if hdr.id.is_some() {
             next.insert(path.clone(), (mtime, st.len(), hdr.clone(), prompt.clone()));
         }
-        if !listed {
+        if !listed(&hdr) {
             continue;
         }
         let title = hdr.chosen_title().map(str::to_string).or(prompt);
@@ -294,6 +345,82 @@ mod tests {
     use super::*;
     use crate::sessions::jsonl::tests::folder_titled;
     use crate::sessions::jsonl::tests::scratch_dir;
+
+    #[test]
+    fn helpers_leave_the_catalogue_not_the_session_store() {
+        let root = scratch_dir("origins");
+        let project = root.join("project");
+        fs::create_dir_all(&project).unwrap();
+        let helper = project.join("helper.jsonl");
+        let copy = project.join("copy.jsonl");
+        let old = project.join("old.jsonl");
+        let origins = root.join(".pulse-origins.json");
+        let marker = serde_json::json!({"type":"custom","customType":"omp-pulse-helper",
+            "data":{"sessionId":"helper","parentId":"parent","toolCallId":"call"}});
+        let header = |id: &str| serde_json::json!({"type":"session","id":id,"cwd":"/w"});
+        fs::write(&helper, format!("{}\n{marker}\n", header("helper"))).unwrap();
+        let mut branch = header("copy");
+        branch["parentSession"] = serde_json::json!(helper);
+        fs::write(&copy, format!("{branch}\n{marker}\n")).unwrap();
+        fs::write(&old, format!("{}\n", header("old"))).unwrap();
+        let mut memo = HeaderMemo::new();
+        let mut listed = || {
+            let mut rows = list_sessions_with_memo(&root, &mut memo);
+            rows.sort_by_key(|row| row.id.clone());
+            rows
+        };
+        let initial = listed();
+        assert_eq!(initial.len(), 2);
+        assert_eq!(initial[0].id, "copy");
+        assert_eq!(initial[0].parent_session, None);
+        assert_eq!(initial[1].id, "old");
+        assert_eq!(parse_header(&helper).id.as_deref(), Some("helper"));
+        // Editing the sidecar, not the session, must change even a warm listing.
+        let old_origin =
+            serde_json::json!({"sessionId":"old","parentId":"parent","toolCallId":"call"});
+        fs::write(
+            &origins,
+            serde_json::json!({"helpers":[old_origin]}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(listed().len(), 1);
+        fs::write(&origins, r#"{"visible":["helper"]}"#).unwrap();
+        let visible = listed();
+        assert_eq!(visible.len(), 3);
+        assert_eq!(visible[0].parent_session.as_deref(), helper.to_str());
+        fs::write(&origins, "{").unwrap();
+        assert_eq!(listed().len(), 2);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn only_an_original_startup_mark_counts(id in "[a-z]{1,16}", other in "[a-z]{1,16}") {
+            let session = serde_json::json!({"type":"session", "id": id});
+            let mark = |child: &str, parent: &str, call: &str| serde_json::json!({
+                "type":"custom","customType":"omp-pulse-helper",
+                "data":{"sessionId":child,"parentId":parent,"toolCallId":call}
+            });
+            let marked = |entry| header_fields(format!("{session}\n{entry}\n").as_bytes()).helper;
+            let valid = mark(&id, "0", "1");
+            proptest::prop_assert!(marked(valid.clone()));
+            proptest::prop_assert_eq!(marked(mark(&other, "0", "1")), id == other);
+            proptest::prop_assert!(!marked(mark(&id, &id, "1")));
+            proptest::prop_assert!(!marked(mark(&id, "0", " ")));
+            let native = |entry: serde_json::Value| {
+                let mut header = session.clone();
+                header["toolOrigin"] = entry["data"].clone();
+                header_fields(header.to_string().as_bytes()).helper
+            };
+            proptest::prop_assert!(native(valid.clone()));
+            proptest::prop_assert_eq!(native(mark(&other, "0", "1")), id == other);
+            proptest::prop_assert!(!native(mark(&id, &id, "1")));
+            proptest::prop_assert!(!native(mark(&id, "0", " ")));
+            let turn = serde_json::json!({"type":"message"});
+            let resumed = header_fields(format!("{session}\n{turn}\n{valid}\n").as_bytes());
+            proptest::prop_assert!(!resumed.helper);
+        }
+    }
 
     #[test]
     fn branch_returns_only_to_a_listed_original() {

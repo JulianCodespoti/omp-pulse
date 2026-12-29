@@ -96,7 +96,7 @@ function how(suite) {
     herdr ??= spawnSync("scripts/test/herdr.sh", { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).stdout.trim();
     return { command: ["env", `PATH=${[herdr, env.PATH].filter(Boolean).join(":")}`, daemon, ...command], alone: true };
   }
-  if (name === "verify-library") return { command: [daemon, "--scripted-model", ...command] };
+  if (name === "verify-library" || name === "verify-helper-origins") return { command: [daemon, "--scripted-model", ...command] };
   // It gives every agent work at once, and six take 2 GB.
   if (name === "verify-new-chat") return { command: ["env", "OMP_PULSE_MAX_CHILDREN=3", daemon, "--scripted-model", ...command] };
   // The scripted model, unless a real one was asked for by name.
