@@ -74,10 +74,7 @@ export const MadeFiles = memo(function MadeFiles({ session, reply, turn, waiting
   }, [fresh, before, answered, key, saved, files]);
 
   const pending = !before && waiting || asksInfo && info === undefined || looks && changed === undefined;
-  const held = useHeld(place, pending);
-  // The rows there is room for. It stays what it was at first: that is what the reader sees kept.
-  const [room, setRoom] = useState(0);
-  if (held !== room > 0) setRoom(held ? Math.min(ROWS, Math.max(1, paths.length)) : 0);
+  const room = useHeld(place, pending, `files:${reply.sourceEntryId ?? reply.id}`, Math.min(ROWS, Math.max(1, paths.length)));
   const [all, setAll] = useState(false);
   const openPage = usePageOpener();
   const shown = all || files.length <= (room || ROWS) ? files : files.slice(0, (room || ROWS) - 1);

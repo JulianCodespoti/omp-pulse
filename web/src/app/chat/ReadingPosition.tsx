@@ -7,11 +7,13 @@ import type { TranscriptRecord } from "@/runtime/transcript-record";
 import type { OmpSessionController } from "@/runtime/omp-session-controller";
 import { OpenReveal } from "./OpenReveal";
 import type { Steps } from "./step-folds";
+import { HeldRows } from "./under-reply";
 
 /** Where a reader left a chat, and which of its steps were in view: the place is not there to come back to behind a fold. */
 interface Left {
   readonly place: ReadingPlace;
   readonly steps: Steps;
+  readonly rooms: ReadonlyMap<string, number>;
 }
 
 const places = new WeakMap<OmpSessionController, Map<string, Left>>();
@@ -46,6 +48,9 @@ export function ReadingPosition({ children, target, sessionPath, controller, dra
     const state = window.history.state;
     return state?.path === sessionPath && typeof state.jumpToEntry === "string" ? undefined : placeLeft(controller, sessionPath);
   });
+  // Snapshot the counts before the rows unmount. Leaving a turn that had
+  // no files used to bring its next question back a row higher.
+  const [rooms] = useState(() => ({ before: left?.rooms, now: new Map<string, number>() }));
   // Null: nowhere to go back to, or no longer trying.
   const [saved, setSaved] = useState(left?.place ?? null);
   const [restoring, setRestoring] = useState(Boolean(saved));
@@ -89,7 +94,7 @@ export function ReadingPosition({ children, target, sessionPath, controller, dra
     return () => {
       const place = canSave.current ? readingPlace() : null;
       // Left again before it was shown: the place is still where they were.
-      const next = place ? { place, steps: drawn.current.steps } : canSave.current ? undefined : left;
+      const next = place ? { place, steps: drawn.current.steps, rooms: new Map(rooms.now) } : canSave.current ? undefined : left;
       if (!next) return;
       if (sessionPath && drawnPage.current && controller.getReceiptScope() && chatKey(controller, sessionPath) === key) {
         controller.readingPages.keep(sessionPath, drawnPage.current.record, next.place.entryId, drawnPage.current.markers);
@@ -98,7 +103,7 @@ export function ReadingPosition({ children, target, sessionPath, controller, dra
       cache.set(key, next);
       if (cache.size > MAX_READING_PLACES) cache.delete(cache.keys().next().value!);
     };
-  }, [controller, drawn, key, left, readingPlace, sessionPath]);
+  }, [controller, drawn, key, left, readingPlace, rooms, sessionPath]);
 
   // Asked for once, and the viewport does the rest: rows kept from the last visit show the place at once, a page still being
   // read brings it later. Asking again after that read had answered took back readers who had scrolled on meanwhile. Until
@@ -143,5 +148,10 @@ export function ReadingPosition({ children, target, sessionPath, controller, dra
     return done;
   }, [controller, giveUp, rowsReady, saved, setActive]);
 
-  return <>{children}<OpenReveal {...reveal} rowsReady={rowsReady} restoring={restoring} /></>;
+  return (
+    <HeldRows.Provider value={rooms}>
+      {children}
+      <OpenReveal {...reveal} rowsReady={rowsReady} restoring={restoring} />
+    </HeldRows.Provider>
+  );
 }

@@ -9,6 +9,7 @@ const code = await bundleDomFixture(`
 import { createElement as h, act } from ${JSON.stringify(require.resolve('react'))};
 import { createRoot } from ${JSON.stringify(require.resolve('react-dom/client'))};
 import { UnderReply } from ${JSON.stringify(resolve(root, 'web/src/app/chat/UnderReply.tsx'))};
+import { HeldRows } from ${JSON.stringify(resolve(root, 'web/src/app/chat/under-reply.ts'))};
 import { Opening } from ${JSON.stringify(resolve(root, 'web/src/app/chat/OpenReveal.tsx'))};
 import { forgetMadeFiles } from ${JSON.stringify(resolve(root, 'web/src/app/chat/made-files-known.ts'))};
 import { entriesToUiMessages } from ${JSON.stringify(resolve(root, 'web/src/domain/messages.ts'))};
@@ -16,8 +17,9 @@ import { noteDaemonReachable } from ${JSON.stringify(resolve(root, 'web/src/runt
 const mounted = createRoot(document.getElementById('root')), onOpen = () => {}, shown = { revealed: true, fade: false, onReveal() {} };
 window.fixture = {
   act, forgetMadeFiles, entriesToUiMessages, noteDaemonReachable,
-  show: (summary, more) => act(async () => mounted.render(h(Opening.Provider, { value: shown },
-    h(UnderReply, { session: '/home/me/.omp/chat.jsonl', summary: { startedAt: 1000, stopped: false, error: false, whole: true, turn: [summary.reply], ...summary }, settled: true, hasEarlier: true, onOpen, ...more }, h('footer'))))),
+  show: (summary, more, rooms, revealed = true) => act(async () => mounted.render(h(HeldRows.Provider, { value: rooms ?? null },
+   h(Opening.Provider, { value: { ...shown, revealed } },
+    h(UnderReply, { session: '/home/me/.omp/chat.jsonl', summary: { startedAt: 1000, stopped: false, error: false, whole: true, turn: [summary.reply], ...summary }, settled: true, hasEarlier: true, onOpen, ...more }, h('footer')))))),
   unmount: () => act(async () => mounted.unmount()),
 };
 `);
@@ -193,4 +195,22 @@ test('a turn that was stopped is not told off for running no checks', async (t) 
   assert.equal(f.checks(), 'No checks ran');
   await f.show({ reply: quiet, turn: [edit, quiet], stopped: true });
   assert.equal(f.checks(), null);
+});
+
+
+test('returning keeps the room for a partial turn until it has actually gone off screen', async (t) => {
+  const first = phone(t), quiet = { ...reply, text: 'Done.' };
+  const visit = { before: undefined, now: new Map() };
+  await first.w.fixture.show({ reply: quiet, whole: false }, {}, visit);
+  assert.equal(visit.now.size, 2, 'room for checks and files');
+  const back = phone(t), rooms = { before: new Map(visit.now), now: new Map() };
+  await back.w.fixture.show({ reply: quiet }, {}, rooms, false);
+  assert.equal(back.checks(), '…');
+  assert.equal(back.rows(), 1);
+  await back.w.fixture.show({ reply: quiet }, {}, rooms, true);
+  assert.equal(rooms.now.size, 2);
+  await back.leave();
+  assert.equal(back.checks(), null);
+  assert.equal(back.rows(), 0);
+  assert.equal(rooms.now.size, 0);
 });

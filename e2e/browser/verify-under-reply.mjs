@@ -117,6 +117,15 @@ chat(4, PAGED, [
   reply("report", `${say("Listed the files.")}\n\n${say("Found the reports.")}`),
 ]);
 
+// Each script might leave a file behind. None of them did. Pulse knows
+// that by the second visit, not when it first has to set the rows out.
+const SCANS = "Empty fixture Cedar";
+chat(5, SCANS, Array.from({ length: 4 }, (_, n) => [
+  user(`ask-${n}`, `Which way to station ${n}?`),
+  ...run(`scan-${n}`, `python scan.py --station ${n}`),
+  reply(`answer-${n}`, `Report for station ${n}. The station is open in both directions. The last train leaves for the city at midnight.`),
+]).flat());
+
 const LIVE = "Live fixture Gentian";
 const live = chat(3, LIVE, [user("u1", "hi"), reply("e1", say("Hello."))]);
 writeFileSync(join(live.cwd, "sum.test.mjs"), 'import test from "node:test"; test("adds", () => {});\n');
@@ -244,6 +253,30 @@ try {
   // A reply asks once it has been near for DWELL_MS, 250 ms (under-reply.ts).
   await wait(600);
   check("the folder is looked through once for each reply", asked.slice(before).every((one) => !one.startsWith(made.path)), asked.join(" "));
+
+  // Leave part way through a page once the computer has said that the
+  // folder is empty. Measure both sides of the space, not just the anchor.
+  await openChat(SCANS);
+  await until("the computer was asked about the script", () => asked.some(one => one.endsWith("#answer-2")));
+  await settled();
+  const spread = () => page.evaluate(() => ["answer-2", "ask-3"].map(id =>
+    Math.round(document.querySelector(`[data-entry-id="${id}"]`).getBoundingClientRect().top)));
+  await page.mouse.move(197, 416);
+  await page.mouse.wheel({ deltaY: -105 });
+  await page.waitForFunction(() => {
+    const s = document.querySelector(".chat-scroll");
+    return s.scrollHeight - s.clientHeight - s.scrollTop > 90;
+  });
+  await atRest(page);
+  const was = await spread();
+  await openChat(MADE);
+  await settled();
+  await openChat(SCANS);
+  await settled();
+  const now = await spread();
+  check("the reply and the next question both keep their places on return",
+    was.every((y, i) => y > 60 && y < 660 && Math.abs(y - now[i]) <= 2), `${was} then ${now} px`);
+  check("an empty folder still claims no file", (await files()).length === 0);
 
   // Only the last few calls fit on the first page. Open a result, then
   // let the phone find the beginning of the same run above it.
