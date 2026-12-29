@@ -95,7 +95,7 @@ export interface OmpLocalBridge {
    * for it: a page asks again while it shows them.
    */
   otherChats(known: string): string;
-  /** What the reader has seen of this page's chats, for the list on another computer: JSON of session path to marker. */
+  /** Directory for other pages: path to marker, and saved titles at the empty key (chat-directory.ts). */
   keepSeen(markers: string): void;
   /** Forget a saved computer. */
   forgetComputer(url: string): void;

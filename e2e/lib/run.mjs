@@ -84,6 +84,11 @@ function how(suite) {
   const command = [suite.endsWith(".py") ? "python3" : process.execPath, suite];
   const daemon = "e2e/with-test-daemon.sh";
   // One emulator, one screen.
+  // These phones send prompts, so isolate the agent before the daemon
+  // starts. Only the emulator tools need their SDK and AVD back.
+  if (suite.startsWith("e2e/android/") && ["verify-computers", "verify-flight"].includes(name)) {
+    return { command: [daemon, "--scripted-model", "env", `HOME=${env.HOME}`, "e2e/with-emulator.sh", ...command], alone: true };
+  }
   if (suite.startsWith("e2e/android/")) return { command: [daemon, "e2e/with-emulator.sh", ...command], alone: true };
   // Exercise a fresh Director child on the same conversation, without waiting a quarter of an hour.
   if (name === "verify-director") return { command: ["env", "OMP_PULSE_CHILD_IDLE_SECS=3", `OMP_BIN=${join(ROOT, "e2e/lib/director-omp.sh")}`, daemon, "--isolated-agent", ...command] };
@@ -229,7 +234,7 @@ for (const { suite, first } of [...again, ...alone.map((suite) => ({ suite }))])
   }
   say(suite, result.ok ? "ok " : "FAIL ", secs(result.seconds) + (first && result.ok ? ", after failing beside others:" : ""));
   if (first && result.ok) { nervous.push(suite); console.log(report(first.output).split("\n").filter((line) => /FAIL|Error/.test(line)).slice(0, 3).join("\n")); }
-  if (!result.ok) console.log(report(result.output));
+  if (verbose || !result.ok) console.log(verbose ? result.output : report(result.output));
   await settle(suite, result);
 }
 mkdirSync("target/e2e", { recursive: true });

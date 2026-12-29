@@ -184,7 +184,7 @@ export async function startScriptedModel() {
       for await (const chunk of req) body += chunk;
       const { model, messages, tools } = JSON.parse(body);
       const reply = answer(messages, tools);
-      console.log(JSON.stringify({ asked: textOf(messages.findLast((m) => m.role === "user")?.content).slice(-200),
+      console.log(JSON.stringify({ at: Date.now(), asked: textOf(messages.findLast((m) => m.role === "user")?.content).slice(-200),
         tools: tools?.length ?? 0, reply: reply.call?.name ?? reply.text.slice(0, 60) }));
       await stream(res, model, reply);
     } catch (error) {

@@ -4,6 +4,7 @@ import {
   ArrowLeftIcon,
   ChevronDownIcon,
   CloudOffIcon,
+  DownloadIcon,
   FolderIcon,
   LayoutGridIcon,
   MessageSquarePlusIcon,
@@ -24,7 +25,7 @@ import { probeLink } from "../../runtime/link-state";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
 import { DaemonApi, type MessageSearch, type SearchHit } from "../../runtime/rpc-client";
 import { useBackLayer } from "../back-layer";
-import { useLinkState, useOnLinkRecovered } from "../link-hooks";
+import { useLinkIndicator, useLinkState, useOnLinkRecovered } from "../link-hooks";
 import {
   activeTime,
   duplicateTitles,
@@ -61,6 +62,7 @@ import { useListedAlone } from "./list-scope";
 import { useNeedsYouElsewhere, useWorkingElsewhere } from "./needs-you";
 import { useOpenElsewhere } from "./open-elsewhere";
 import { chatKey, chatsBeside, compareWorking, missingNote, statusOn, useComputerNames, useKeptSeen, useOtherChats, useOtherComputers, type OtherComputer } from "./other-chats";
+import { sendNotes } from "../../platform/chat-directory";
 import { warmTail } from "../../runtime/offline-cache";
 import { getSnapshot as readOutbox, subscribe as subscribeOutbox } from "../../runtime/offline-queue";
 import { openNewSession, openProjects, openSettings, openSwitcherProject, useSwitcherProject } from "./panels";
@@ -529,21 +531,38 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     },
     () => NO_SESSIONS,
   );
-  const unscopedFallback =
-    scopedGood === null && activeQuery === "" && project === null && cachedUnscopedSessions.length > 0
-      ? cachedUnscopedSessions
-      : null;
-
+  const link = useLinkState();
+  const copies = useSyncExternalStore(store ? store.subscribe : NOOP_SUBSCRIBE, () => store?.getState().offlineChats ?? null);
+  const [savedOnly, setSavedOnly] = useState(false);
+  const offlineList = savedOnly && project === null && !searchOpen;
   const currentResult = result?.request === request ? result : null;
-  const loaded = scopedGood !== null || unscopedFallback !== null;
   const error = currentResult?.error ?? null;
+  // The drawer asks for twelve. The main page holds all the copies, and
+  // remains searchable when a computer cannot answer the drawer at all.
+  const unscopedFallback = useMemo(() => {
+    if (!cachedUnscopedSessions.length) return null;
+    if (link.kind !== "live" || offlineList) {
+      return project ? cachedUnscopedSessions.filter(row => row.cwd === project) : cachedUnscopedSessions;
+    }
+    return !activeQuery && project === null ? cachedUnscopedSessions : null;
+  }, [link.kind, offlineList, cachedUnscopedSessions, project, activeQuery]);
+  const loaded = scopedGood !== null || unscopedFallback !== null;
+  const listed = (offlineList || link.kind !== "live" ? unscopedFallback : null)
+    ?? scopedGood?.sessions ?? unscopedFallback ?? NO_SESSIONS;
   const deleted = useDeletedPaths();
-  const listed = scopedGood?.sessions ?? unscopedFallback ?? NO_SESSIONS;
   const outbox = useSyncExternalStore(subscribeOutbox, readOutbox);
+  const notes = useMemo(() => sendNotes(outbox), [outbox]);
+  const needs = useMemo(() => {
+    const review = [...notes].filter(([, state]) => state === "review");
+    return review.length ? new Set([...liveAwaiting, ...review.map(([path]) => path)]) : liveAwaiting;
+  }, [liveAwaiting, notes]);
   const liveSessions = useMemo(() => {
-    const all = project === null ? withWaitingChats(listed, outbox) : listed;
+    // The answer that overtook the send can be older than the first twelve.
+    const older = notes.size && !activeQuery && !project ? cachedUnscopedSessions.filter(session =>
+      notes.has(session.path) && !listed.some(row => row.path === session.path)) : [];
+    const all = project === null ? withWaitingChats(older.length ? [...listed, ...older] : listed, outbox) : listed;
     return deleted.size ? all.filter((session) => !deleted.has(session.path)) : all;
-  }, [listed, outbox, project, deleted]);
+  }, [listed, outbox, project, deleted, notes, cachedUnscopedSessions, activeQuery]);
   const pinnedVersion = useSyncExternalStore(subscribeLocalState, getLocalStateVersion, getLocalStateVersion);
   const livePins = useMemo(() => getPinnedSet(), [pinnedVersion]);
 
@@ -567,7 +586,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
   // computer moved its chat up a row during a tap and opened it instead.
   // Hold only the list being drawn, not the refresh or the action's data.
   const live = {
-    sessions: liveSessions, projects: liveProjects, awaiting: liveAwaiting, pinnedSet: livePins,
+    sessions: liveSessions, projects: liveProjects, awaiting: needs, notices: notes, pinnedSet: livePins,
     others: useListedAlone() ? NO_COMPUTERS : paired,
     hasMoreLoaded: listed.length > RECENT_LIMIT, hasOlder: nextCursor !== null,
     firstSwipe: preview && !result,
@@ -593,8 +612,10 @@ export const SessionSwitcher = memo(function SessionSwitcher({
       window.removeEventListener("pointercancel", lift, true);
     };
   }, [press, request]);
-  const { sessions, projects, awaiting, pinnedSet, others, hasMoreLoaded, hasOlder, firstSwipe } = press?.request === request ? press.rows : live;
+  const { sessions, projects, awaiting, notices, pinnedSet, others, hasMoreLoaded, hasOlder, firstSwipe } = press?.request === request ? press.rows : live;
   const elsewhere = useOtherChats(others);
+  const savedCount = (copies?.size ?? 0) + others.reduce((total, other) => total + other.saved.size, 0);
+  const onlyCopies = offlineList && savedCount > 0;
 
   const trimmedQuery = searchOpen ? query.trim() : "";
   const searching = trimmedQuery !== "";
@@ -603,18 +624,19 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     // A path is a chat of this computer: another one can have a chat at the same path.
     const isKept = (session: OmpSessionSummary) => {
       const computer = elsewhere.get(session);
-      return computer ? computer.pinned.has(session.path) : session.path === currentPath || pinnedSet.has(session.path);
+      return computer ? computer.pinned.has(session.path) : session.path === currentPath || notices.has(session.path) || pinnedSet.has(session.path);
     };
     const statusOf = (session: OmpSessionSummary) => statusOn(session, elsewhere.get(session), awaiting);
-    const beside = project === null ? chatsBeside(sessions, !searching && hasOlder, elsewhere) : [];
+    const beside = project === null ? chatsBeside(sessions, !onlyCopies && !searching && hasOlder, elsewhere) : [];
     const base = [...sessions, ...beside]
       .sort((a, b) => activeTime(b) - activeTime(a))
       .filter(
         (session) =>
+          (!onlyCopies || (elsewhere.get(session)?.saved ?? copies)?.has(session.path)) &&
           (!searching || matchesQuery(session, trimmedQuery)) &&
           (!isUnsentChat(session) || isKept(session) || statusOf(session) !== "idle"),
       );
-    if (searching || project !== null || (!firstSwipe && (hasMoreLoaded || beside.length > 0))) return base;
+    if (onlyCopies || searching || project !== null || (!firstSwipe && (hasMoreLoaded || beside.length > 0))) return base;
     return base.filter(
       (session, index) =>
         index < RECENT_LIMIT ||
@@ -622,7 +644,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
         statusOf(session) === "needs-you" ||
         statusOf(session) === "working",
     );
-  }, [sessions, elsewhere, searching, trimmedQuery, currentPath, pinnedSet, awaiting, project, hasMoreLoaded, hasOlder, firstSwipe]);
+  }, [sessions, elsewhere, searching, trimmedQuery, currentPath, pinnedSet, notices, awaiting, project, hasMoreLoaded, hasOlder, firstSwipe, onlyCopies, copies]);
 
   const dupTitles = useMemo(() => duplicateTitles(sessions), [sessions]);
 
@@ -727,7 +749,10 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     setAttempt((value) => value + 1);
     void controller.loadSessions().catch(() => undefined);
   }, [controller]);
-  const link = useLinkState();
+  // In flight mode asking somebody to wake a computer makes a saved
+  // chat look unusable. Keep the usual diagnosis if the radio is on.
+  const readingOffline = useLinkIndicator().kind === "offline" && savedCount > 0;
+  const savedWork = readingOffline && ([...notes.values()].includes("saved") || others.some(other => [...other.sends.values()].includes("saved")));
   const showWarning = link.kind !== "live" || (!!error && shown.length > 0);
   const warning = useRef<HTMLDivElement>(null);
   // The warning must not change the height of the scroller. At the bottom
@@ -840,6 +865,21 @@ export const SessionSwitcher = memo(function SessionSwitcher({
         {!searchOpen && project === null ? (
           <nav aria-label="Shortcuts" className="flex flex-col">
             <DrawerComputerRow className={navRow} note={missingNote(others)} />
+            {copies !== null || savedCount > 0 ? (
+              <button
+                type="button"
+                data-testid="offline-chats"
+                data-count={savedCount}
+                aria-pressed={onlyCopies}
+                disabled={!savedCount}
+                className={cn(navRow, onlyCopies && "bg-foreground/[0.08]")}
+                onClick={() => setSavedOnly(!onlyCopies)}
+              >
+                <DownloadIcon aria-hidden className={navIcon} strokeWidth={1.85} />
+                <span className="min-w-0 flex-1 truncate">Available offline</span>
+                <span className="text-note tabular-nums text-muted-foreground">{savedCount}</span>
+              </button>
+            ) : null}
             {director && (
               <button
                 type="button"
@@ -982,6 +1022,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                             key={key}
                             session={session}
                             awaiting={awaiting}
+                            send={(computer ? computer.sends : notices).get(session.path)}
                             selected={!computer && session.path === currentPath}
                             pinned={section.label !== "Pinned" && (computer?.pinned ?? pinnedSet).has(session.path)}
                             ambiguousTitle={!computer && dupTitles.has(sessionTitle(session))}
@@ -1060,7 +1101,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
               </section>
             ) : null}
 
-            {nextCursor ? (
+            {nextCursor && !onlyCopies && link.kind === "live" ? (
               <div className="flex justify-center pt-3" ref={setMoreSentinel}>
                 <Button
                   type="button"
@@ -1087,7 +1128,13 @@ export const SessionSwitcher = memo(function SessionSwitcher({
           "absolute inset-x-3.5 z-raised max-h-[35%] overflow-y-auto overscroll-contain rounded-xl",
           searchOpen ? "bottom-[max(0.5rem,env(safe-area-inset-bottom))]" : "bottom-[calc(6rem+env(safe-area-inset-bottom))]",
         )}>
-          {link.kind !== "live" ? (
+          {readingOffline ? (
+            <Notice tone="info" title="You’re offline" testId="link-banner">
+              {savedWork
+                ? "If a chat changes, its message won’t send. Check Needs you when you reconnect."
+                : onlyCopies ? "These are the copies saved on this phone." : "Choose Available offline to see your saved chats."}
+            </Notice>
+          ) : link.kind !== "live" ? (
             <LinkBanner onRetry={refresh} className="[&_button]:min-w-[7.5em]" />
           ) : (
             <Notice tone="warning" action={{ label: "Retry", onClick: retry }}>

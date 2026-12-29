@@ -15,6 +15,10 @@ const code = await bundleDomFixture(`
  import {ListingSocket} from ${JSON.stringify(resolve(root, 'web/src/runtime/listing-socket.ts'))};
  import {usePanels} from ${JSON.stringify(resolve(root, 'web/src/app/nav/panels.ts'))};
  import {togglePin} from ${JSON.stringify(resolve(root, 'web/src/app/session-format.ts'))};
+ import * as queue from ${JSON.stringify(resolve(root, 'web/src/runtime/offline-queue.ts'))};
+ import {reportLinkError} from ${JSON.stringify(resolve(root, 'web/src/runtime/link-state.ts'))};
+ window.remoteSilent = () => reportLinkError(new TypeError('no answer'));
+ window.queue = queue;
  const calls={switch:[],switcherProject:null,projects:false};
  function Probe(){const p=usePanels();calls.switcherProject=p.switcherProject;calls.projects=p.projects;return null;}
  ListingSocket.prototype.connectSessionsSocket=function(){};
@@ -385,11 +389,11 @@ test('an active drawer follows a socket refresh without copying the main scope o
 
 // The Android app with one other computer, `desk`, whose chats it hands over as desk sent them.
 const DESK = 'https://desk.example-tailnet.ts.net/app/';
-function appWith(chats, { state = 'online', awaiting = [], seen = {}, refusal, shared = {}, computers = [DESK] } = {}) {
+function appWith(chats, { state = 'online', saved, until = Date.now() + 60000, awaiting = [], seen = {}, refusal, shared = {}, computers = [DESK] } = {}) {
  const calls = [];
  return {
   calls, state: () => JSON.stringify({ mode: 'laptop', computers }), computerStatus: () => '{}',
-  otherChats: known => known === '1' ? '' : JSON.stringify({ revision: '1', computers: [{ url: DESK, state, chats: JSON.stringify({ sessions: chats }), awaiting: JSON.stringify({ sessions: awaiting }), seen: JSON.stringify(seen) }] }),
+  otherChats: known => known === '1' ? '' : JSON.stringify({ revision: '1', computers: [{ url: DESK, state, chats: JSON.stringify({ sessions: chats }), awaiting: JSON.stringify({ sessions: awaiting }), seen: JSON.stringify(saved ? {...seen, '': {until, chats:saved}} : seen) }] }),
   keepSeen: markers => calls.push(['keepSeen', JSON.parse(markers)]),
   openChatOn: (url, path) => { calls.push(['openChatOn', url, path]); return JSON.stringify(refusal ? { ok: false, error: refusal } : { ok: true }); },
   openListOn: url => { calls.push(['openListOn', url]); return '{"ok":true}'; },
@@ -498,6 +502,18 @@ test('a refused switch gives the row back', async t => {
  await f.act(async () => f.rows()[0].click());
  assert.equal(f.rows()[0].querySelector('[data-testid="session-line"]') === null, true);
 });
+test('a cold list offers the other computer’s saved chats offline, but not after a refusal', async t => {
+ const saved = [session(1, { path: '/d/1' })];
+ for (const state of ['offline', 'checking', 'unpaired']) {
+  const app = appWith([], { state, saved });
+  const f = await fixture(t, [session(0)], null, { app });
+  assert.deepEqual(titles(f), state === 'unpaired' ? ['Conversation 0'] : ['Conversation 0','desk: Conversation 1']);
+  if (state === 'offline') {
+   await f.act(async()=>f.rows()[1].click());
+   assert.deepEqual(app.calls.find(([k])=>k==='openChatOn'),['openChatOn',DESK,'/d/1']);
+  }
+ }
+});
 test('a computer that cannot be asked takes its chats out of the list, which says why', async t => {
  for (const [state, note] of [['offline', 'desk is offline'], ['unpaired', 'desk needs pairing again'], ['online', undefined]]) {
   const f = await fixture(t, [session(0)], null, { app: appWith([session(1, { path: '/d/1' })], { state }) });
@@ -538,4 +554,65 @@ test('the app is told what was seen here, and an app from before the one list ch
  assert.deepEqual(app.calls.filter(([call]) => call === 'keepSeen').at(-1), ['keepSeen', { '/synthetic/s1.jsonl': 'r:7' }]);
  const old = await fixture(t, [session(0)], null, { app: { state: () => JSON.stringify({ mode: 'laptop', computers: [DESK] }), computerStatus: () => '{}' } });
  assert.deepEqual(titles(old), ['Conversation 0']);
+});
+
+test('Available offline reaches beyond the first twelve and preserves the computer', async t => {
+ const sessions = Array.from({ length: 20 }, (_, i) => session(i));
+ const app = appWith([], { state: 'offline', saved: [session(26, {path:sessions[17].path})] });
+ const f = await fixture(t, sessions, null, {app});
+ await f.act(async () => f.store.setState({sessionsScope:'', sessions, offlineChats:new Set([sessions[17].path])}));
+ const toggle = f.byId('offline-chats');
+ assert.equal(toggle.dataset.count, '2');
+ await f.act(async () => toggle.click());
+ assert.deepEqual(titles(f), ['Conversation 17','desk: Conversation 26']);
+ await f.act(async () => f.rows()[1].click());
+ assert.deepEqual(app.calls.find(([k])=>k==='openChatOn'),['openChatOn',DESK,sessions[17].path]);
+});
+
+test('Chats points to a changed conversation on each computer before either is opened', async t => {
+ const own = Array.from({ length:20 }, (_,i)=>session(i));
+ const away = [session(20, {path:own[1].path}), session(21, {path:own[18].path})];
+ const app = appWith(away, {saved:[{...away[0], send:'review'}, {...away[1], send:'saved'}]});
+ const f = await fixture(t, own, null, {app});
+ const waiting = (i,state,code) => ({commandId:`after1-unknown-${i}`,sessionPath:own[i].path,text:'Not for a list',createdAt:Date.now(),updatedAt:Date.now(),state,receipt:code ? {code} : undefined});
+ const local = [waiting(1, 'saved'), waiting(18, 'failed', 'chat_changed'), waiting(0, 'failed', 'something_else')];
+ f.w.OmpOutbox = {postMessage(data) {
+  const {id,op} = JSON.parse(data);
+  queueMicrotask(()=>this.onmessage({data:JSON.stringify({id, changeEvents:true, ok:true, value:op==='list'?local:undefined})}));
+ }};
+ await f.act(async()=>{
+  f.store.setState({sessionsScope:'',sessions:own});
+  f.w.queue.setOfflineQueueNamespace('cred-for-list');
+  await f.w.queue.wakeNativeSender([]);
+ });
+ const info=()=>f.rows().map(r=>[r.querySelector('[data-testid="session-title"]').textContent,r.dataset.state,r.querySelector('[data-testid="session-line"]')?.textContent]);
+ assert.deepEqual(info().slice(0,2), [
+  ['Conversation 18','needs-you','Chat changed. Not sent.'],
+  ['Conversation 20','needs-you','Chat changed. Not sent.'],
+ ]);
+ assert.equal(f.sections()[0][0], 'Needs you');
+ assert.equal(info().find(([title])=>title==='Conversation 1')[2], 'Saved on this phone');
+ assert.equal(info().find(([title])=>title==='Conversation 21')[2], 'Saved on this phone');
+ assert.equal(f.rows().some(r=>r.textContent.includes('Not for a list')), false);
+ local.length=0;
+ await f.act(async()=>f.w.queue.wakeNativeSender([]));
+ assert.deepEqual(info().filter(r=>r[1]==='needs-you').map(r=>r[0]), ['Conversation 20']);
+});
+
+
+test('flight mode offers saved chats and says when sends need review, not to wake the computer', async t => {
+ const saved = [session(1, { path: '/d/1', send:'saved' })];
+ const f = await fixture(t, [session(2)], null, {app:appWith([], {state:'offline', saved})});
+ const radio = on => f.act(async () => {
+  Object.defineProperty(f.w.navigator, 'onLine', {configurable:true,value:on});
+  f.w.dispatchEvent(new f.w.Event(on ? 'online' : 'offline'));
+  if (!on) f.w.remoteSilent();
+ });
+ await radio(false);
+ const notice = () => f.byId('link-banner')?.textContent;
+ assert.match(notice(), /offline/i);
+ assert.doesNotMatch(notice(), /awake|reach/i);
+ assert.match(notice(), /Needs you/);
+ await radio(true);
+ assert.match(notice(), /reach/i, 'loss of the computer with a working radio is different');
 });
