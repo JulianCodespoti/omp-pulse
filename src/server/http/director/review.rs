@@ -35,7 +35,6 @@ pub(super) fn enable(book: &mut Book, now: u64) -> Result<Job, String> {
                 ..Schedule::default()
             }),
             watch: Some(Watch::Review),
-            acts: Some(false),
         },
         String::new(),
         now,
@@ -405,7 +404,7 @@ mod tests {
         let mut book = Book::default();
         let mut job = enable(&mut book, now).unwrap();
         assert_eq!(enable(&mut book, now).unwrap().id, job.id);
-        assert!(job.next > now && !job.acts && book.kept().count() == 1);
+        assert!(job.next > now && job.shift.is_none() && book.kept().count() == 1);
         let source: Evidence = serde_json::from_str(&look.seen["m1"]).unwrap();
         let mut edited = jsonl::read_story(&source.path).pop().unwrap();
         assert!(source.matches(&edited));

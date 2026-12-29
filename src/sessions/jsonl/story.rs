@@ -462,7 +462,8 @@ impl Story {
         self.since = Since::default();
         self.entries.push(Vec::new());
         self.turns.push(StoryTurn {
-            generated: entry["type"] != "message"
+            generated: text.trim_start().starts_with(super::CHECKPOINT_PREFIX)
+                || entry["type"] != "message"
                 || entry["message"]["synthetic"] == true
                 || [&entry["message"]["attribution"], &entry["attribution"]]
                     .iter()
@@ -728,6 +729,20 @@ mod tests {
         serde_json::json!({"type":"message","id":id,"parentId":parent,"timestamp":"2026-12-16T01:02:00.000Z",
             "message":{"role":"assistant","content":[{"type":"text","text":text},{"type":"toolCall","name":"bash"}]}})
         .to_string()
+    }
+
+    #[test]
+    fn a_director_checkpoint_is_never_a_human_correction() {
+        let words = format!(
+            "{}Check the original failure.",
+            super::super::CHECKPOINT_PREFIX
+        );
+        let story = told(
+            "checkpoint-attribution",
+            &[user("a", "", "Fix the export"), user("b", "a", &words)],
+        );
+        assert!(!story.turns[0].generated);
+        assert!(story.turns[1].generated);
     }
 
     #[test]

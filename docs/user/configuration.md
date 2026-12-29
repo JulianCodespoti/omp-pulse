@@ -105,12 +105,43 @@ and decides whether you need to know. If you do, your phone rings with the reaso
 and what it would say, and the same is in Director's conversation. There,
 "send it" is enough, or tap the arrow.
 
-- A run only reads. It acts in your chats by itself only if you asked for a job
-  that does, and the job then says so.
+- New jobs only watch and draft. If an older job had permission to act, it now
+  watches until you choose its actions on the phone.
 - A job runs on this computer. Asleep or off, it waits, and looks once when the
   computer is back.
 - After three failures in a row a job pauses itself and tells you why.
 - The shortest interval is 5 minutes.
+
+To supervise a project, open **Director → Jobs**. Tap an existing chat job,
+then **Set up supervision**, or tap **New chat job**. Editing a job keeps its
+chats and schedule. A paused job stays paused. Choose a mode:
+
+- **Watch** reports a concrete gap, a blocker or a decision. It can draft a
+  reply. You decide whether to send it.
+- **Supervise** can also ask for proof, redirect work to your request, ask for
+  a rough alternative or resume an interrupted turn. Tick each action you want.
+- **Manage** can also use a model you name or start one worker with a task you
+  write. That worker gets a separate Git worktree. It still has its usual tools
+  and access to the computer.
+
+To allow actions, choose the exact local project folder, a deadline, a budget
+and a maximum number of interventions. The budget covers estimated Director
+usage and the usage recorded in each worker after intervention. It stops new
+reviews and actions, not work that's already started. **This is not a hard
+spending cap.** Extra instructions are guidance. Director can't send a message
+of its own choosing or approve a tool call during a shift.
+
+On an interval job, turn on checkpoints to check a plan, first result, blocker
+or finish before the next scheduled look. A link to the worker lets Pulse spot
+these as they happen. The schedule still covers chats it can only read on disk.
+
+Open the job to see delivery status and its last 12 local reviews. Each keeps
+excerpts of what Director saw, its suggestion and, when available, your next
+message and the worker's answer. Mark what you kept or had to redo. **Compare
+drafts** asks for two text drafts from the same snapshot, without tools or
+later answers. This uses model allowance separately from the shift. You can
+compare the drafts even after the deadline. Your choice never grants permission.
+Replacing the shift starts fresh limits and clears those reviews.
 
 Swipe left in Director, or tap its name and then **Jobs** or **Rules**:
 

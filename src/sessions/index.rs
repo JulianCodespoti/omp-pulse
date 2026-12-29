@@ -35,18 +35,27 @@ pub use discovery::{
 pub use feed::ListingFeed;
 pub(crate) use page::project_cached_authority;
 
+/// A supervisor must not treat an unfinished fold as a free worker.
+pub(crate) fn session_cost(path: &str) -> Option<f64> {
+    session_tally(path).map(|tally| tally.cost_total)
+}
+
 /// A bounded continuation of the listing's existing whole-file fold. History
 /// and passive state can recover controls older than their transcript page
 /// without another unbounded scan or a second metadata cache.
 pub(crate) fn session_configuration(
     path: &str,
 ) -> Option<crate::sessions::jsonl::usage::SessionConfiguration> {
+    session_tally(path).map(|tally| tally.configuration)
+}
+
+fn session_tally(path: &str) -> Option<crate::sessions::jsonl::usage::UsageTally> {
     let mut budget = PAGE_FOLD_BUDGET;
     let tally = usage_at(path, stamp(path), &mut budget);
     if tally.is_none() {
         fold_usage_in_background(path);
     }
-    tally.map(|tally| tally.configuration)
+    tally
 }
 
 use crate::{server::http::AppState, types::SessionInfo};

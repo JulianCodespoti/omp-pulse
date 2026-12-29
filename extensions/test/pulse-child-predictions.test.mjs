@@ -30,6 +30,27 @@ test('a settled main turn uses one metered ephemeral request, never a user messa
   f.emit('agent_end');await wait();assert.equal(f.requests.length,1);
 });
 
+test('only the visible Director conversation can use composer predictions', async t => {
+  const previous = process.env.OMP_PULSE_DIRECTOR_SESSION;
+  t.after(() => {
+    if (previous === undefined) delete process.env.OMP_PULSE_DIRECTOR_SESSION;
+    else process.env.OMP_PULSE_DIRECTOR_SESSION = previous;
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const [session, expected] of [
+    ['/sessions/.pulse-jobs/run.jsonl', 0],
+    ['C:\\sessions\\.pulse-jobs\\run.jsonl', 0],
+    ['/sessions/.pulse-director/chat.jsonl', 1],
+  ]) {
+    process.env.OMP_PULSE_DIRECTOR_SESSION = session;
+    const f = fixture();
+    f.emit('agent_end');
+    t.mock.timers.runAll();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.requests.length, expected);
+  }
+});
+
 test('new input or disposal cancels a pending prediction',async()=>{
   for(const edge of ['agent_start','session_shutdown']){
     const f=fixture();const held=Promise.withResolvers();

@@ -9,8 +9,8 @@ mod knowledge;
 mod review;
 mod settings;
 pub(super) use ahead::before;
-pub use jobs::start as start_director_jobs;
 pub(super) use jobs::{change as change_job, list as get_jobs, own as own_jobs};
+pub use jobs::{checkpoint as director_checkpoint, start as start_director_jobs};
 pub(super) use knowledge::{add_draft, change_memory, get_drafts, get_memory, story};
 pub(super) use settings::settings;
 
