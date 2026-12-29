@@ -513,6 +513,9 @@ Use blocks only where they make the answer quicker to read. Most replies need no
 
 export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettingHandles, loadSpeed = loadModelSpeedApi): void {
   registerLibrary(pi, process.env.OMP_PULSE_LIBRARY_DIR ?? "");
+  // Hidden jobs have no composer. Predicting a reply after each draft sent
+  // the full evidence to the provider twice and doubled replay requests.
+  const jobRun = /[\\/]\.pulse-jobs[\\/]/.test(process.env.OMP_PULSE_DIRECTOR_SESSION ?? "");
   pi.on("retry_fallback_applied", (event, ctx) => {
     // Native OMP records the model switch but not the recovery explanation.
     // Keep a non-prompt journal entry so returning readers can explain it.
@@ -1379,7 +1382,7 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
       }
       return;
     }
-    const predictionSession = ctx.sessionManager.getSessionId?.();
+    const predictionSession = jobRun ? undefined : ctx.sessionManager.getSessionId?.();
     // Dispatch happens before AgentSession fully settles; also fence deferred
     // work against a session/branch change while a dialog or compaction awaits.
     setTimeout(() => {

@@ -611,7 +611,7 @@ const directorDrafts = {
   ],
 };
 const directorJob = (id, title, when, more = {}) => ({
-  id, title, when, task: "Look at the chats at work.", quote: "", acts: false, state: "active", why: "", next: CLOCK + 12 * MIN,
+  id, title, when, task: "Look at the chats at work.", quote: "", watch: { kind: "chats", of: [] }, schedule: { every: 30 }, state: "active", why: "", next: CLOCK + 12 * MIN,
   running: null, looks: 0, runs: 0, cost: 0, log: [], ...more,
 });
 const directorJobs = {
@@ -2073,6 +2073,16 @@ export const RECIPES = [
     id: "director-job", group: "Director", title: "One job: what it looks for, what it cost and what it found",
     setup: env => directorRoom(env),
     run: directorPage("jobs", async ui => { await ui.click("[data-testid='job-row'] button"); await ui.el("[data-testid='job-run-row']"); }),
+  },
+  {
+    id: "director-supervision", group: "Director", title: "Choose a project and the actions Director may take",
+    setup: env => directorRoom(env),
+    run: directorPage("jobs", async ui => {
+      await ui.click("[data-testid='job-row'] button");
+      await ui.click("[data-testid='job-configure']");
+      await ui.click("[data-testid='shift-mode'] [data-value='supervise']");
+      await ui.el("[data-testid='shift-limit']");
+    }),
   },
   {
     id: "director-discuss", group: "Director", title: "Discuss a chat reply inside Director",

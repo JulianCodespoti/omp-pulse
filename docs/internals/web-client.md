@@ -1659,8 +1659,12 @@ once, and sleeps for an hour at a time when there is no job. The rule expiry swe
 2. **The run** is a new session under `<sessions_root>/.pulse-jobs/`, not a turn in
    Director's conversation, which grows for weeks and would have to be read again
    each time. The extension sees from the path that it is in a run: it uses a short
-   prompt of its own in place of omp's, and only tools that read, unless the job
-   `acts`. The first message has what is new, so "nothing to tell" takes one
+   prompt of its own in place of omp's. Ordinary jobs can read and report. Jobs
+   with supervision settings use the review packet instead of global read tools.
+   Only Supervise and Manage get `pulse_intervene`. The daemon reserves an
+   approved action against the current request in `jobs.json` before delivery.
+   It checks again after preflight. An unknown receipt never triggers a retry.
+   The first message has what is new, so "nothing to tell" takes one
    answer. Nobody is told that a run began or ended. Its file is deleted after a
    week.
 3. **The report** (`pulse_report`) waits in `jobs.json` until Director is between
@@ -1668,6 +1672,14 @@ once, and sleeps for an hour at a time when there is no job. The rule expiry swe
    allowed to (`/pulse-job-report`). The phone is told as for a finished turn of
    Director, so **Reply** on the notification answers it. A message in it is a
    draft like any other.
+
+The phone sets supervision in Jobs. `director_jobs/supervision.rs` keeps the
+permission list, estimated spend and the 12 latest local checkpoints. A live
+worker event wakes the scheduler, not a model. The scheduler compares the
+milestone with the last one and keeps the usual interval for its next look.
+A manual comparison runs two isolated sessions with no tools. Both use only the
+saved evidence, never the later answer, feedback or the other draft. Their cost
+appears in the job total but not against the shift budget.
 
 What a failed run was to look at counts as unseen, so the next one gets it again.
 A run that the daemon finds under way when it starts is waited for, or counted as

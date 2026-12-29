@@ -8,13 +8,13 @@ import {
   CheckIcon,
   PauseIcon,
   PlayIcon,
+  PlusIcon,
   RefreshCwIcon,
   RepeatIcon,
   SquareIcon,
   Trash2Icon,
   TriangleAlertIcon,
   Undo2Icon,
-  ZapIcon,
   type LucideIcon,
 } from "lucide-react";
 import { useState, type JSX, type ReactNode } from "react";
@@ -26,7 +26,6 @@ import { haptic } from "@/platform/haptic";
 import { showToast } from "../Notices";
 import { useNow } from "../parts/duration";
 import { relativeTime } from "../session-format";
-import { Chip } from "../ui/Chip";
 import { EmptyState } from "../ui/EmptyState";
 import { IconAction } from "../ui/IconAction";
 import { Row, RowGroup } from "../ui/Row";
@@ -36,6 +35,7 @@ import { useComputerOf } from "./computers";
 import { useDirector } from "./DirectorScope";
 import type { UiToolPart } from "./DotActionCard";
 import { Draft } from "./DraftCard";
+import { ShiftEditor, Supervision } from "./Supervision";
 import { jobStanding, useDirectorJobs, useJobChange, type DirectorJob, type JobReport, type RunOutcome } from "./jobs";
 
 /** Often enough for "in 12m". */
@@ -61,11 +61,15 @@ export function JobsPage({ active }: { active: boolean }): JSX.Element {
   const read = useDirectorJobs(active);
   const now = useNow(active, CLOCK_MS);
   const [open, setOpen] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
   const jobs = read.data?.jobs ?? [];
   const shown = jobs.find((job) => job.id === open);
   return (
     <>
       <Page testId="director-jobs" read={read}>
+        <button type="button" data-testid="job-add" onClick={() => setAdding(true)} className="flex min-h-11 items-center gap-2 self-start text-ui font-medium text-primary-text">
+          <PlusIcon className="size-5" aria-hidden /> New chat job
+        </button>
         {jobs.length === 0 ? <EmptyState testId="director-jobs-empty" icon={<RepeatIcon />} title="No jobs yet" /> : (
           <RowGroup aria-label="Jobs">
             {jobs.map((job) => (
@@ -75,7 +79,7 @@ export function JobsPage({ active }: { active: boolean }): JSX.Element {
                 data-state={job.running ? "running" : job.state}
                 leading={job.running ? <Spinner size={20} label={null} /> : <RepeatIcon className={job.state === "paused" ? "text-tertiary" : job.state === "active" ? "text-primary-text" : undefined} />}
                 title={<span className={job.state === "paused" ? "text-tertiary" : undefined}>{job.title}</span>}
-                subtitle={<span className="tabular-nums">{jobStanding(job, now)}</span>}
+                subtitle={<span className="tabular-nums">{job.policy ? `${job.policy.mode} · ` : ""}{jobStanding(job, now)}</span>}
                 onClick={() => setOpen(job.id)}
                 actions={<PauseAction job={job} />}
               />
@@ -83,6 +87,7 @@ export function JobsPage({ active }: { active: boolean }): JSX.Element {
           </RowGroup>
         )}
       </Page>
+      {adding ? <ShiftEditor onClose={() => setAdding(false)} /> : null}
       {shown ? <JobSheet job={shown} onClose={() => setOpen(null)} /> : null}
     </>
   );
@@ -101,6 +106,7 @@ function JobSheet({ job, onClose }: { job: DirectorJob; onClose: () => void }): 
   const now = useNow(true, CLOCK_MS);
   const [whole, setWhole] = useState(false);
   const cost = formatCost(job.cost);
+  const [editing, setEditing] = useState(false);
   const remove = async () => {
     haptic("warning");
     if (!await change(job.id, "remove")) return;
@@ -109,6 +115,7 @@ function JobSheet({ job, onClose }: { job: DirectorJob; onClose: () => void }): 
     const back = job.state === "paused" ? "pause" : "resume";
     showToast("Removed", "info", { label: "Undo", onClick: () => void change(job.id, back) }, { kind: "undo" });
   };
+  if (editing) return <ShiftEditor job={job} onClose={() => setEditing(false)} />;
   return (
     <BottomSheet
       open
@@ -144,10 +151,8 @@ function JobSheet({ job, onClose }: { job: DirectorJob; onClose: () => void }): 
           <button type="button" aria-expanded={whole} data-testid="job-task" onClick={() => setWhole((is) => !is)} className="rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
             <span className={cn("block whitespace-pre-wrap break-words text-ui text-muted-foreground", !whole && "line-clamp-3")}>{job.task}</span>
           </button>
-          {job.acts ? (
-            <Chip tone="warning" leading={<ZapIcon aria-hidden />} className="self-start">Acts in chats by itself</Chip>
-          ) : null}
         </div>
+        {job.watch?.kind === "chats" ? <Supervision job={job} configure={() => setEditing(true)} /> : null}
         {job.log.length > 0 ? (
           <section>
             <SectionLabel>History</SectionLabel>

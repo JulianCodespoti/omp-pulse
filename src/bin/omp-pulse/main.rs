@@ -1264,6 +1264,7 @@ fn handle_child_event(
             // Authority, activity, turn journal, listing refresh and push
             // notifications still run below.
             let kind = event.get("type").and_then(|t| t.as_str());
+            omp_pulse::server::http::director_checkpoint(&session, kind);
             let grows = matches!(kind, Some("message_update" | "tool_execution_update"));
             let viewers = if grows {
                 hub.visible_count(&session)
