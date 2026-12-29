@@ -26,7 +26,7 @@ pub(super) fn enable(book: &mut Book, now: u64) -> Result<Job, String> {
         title: Some("Review learned knowledge".into()),
         task: Some("When idle, check a sample of completed work against this project's pages. Save only verified, reusable lessons. Never change rules or run commands.".into()),
         schedule: Some(Schedule { at: vec!["03:00".into()], ..Schedule::default() }),
-        watch: Some(Watch::Dream), acts: Some(false)
+        watch: Some(Watch::Dream),
     },String::new(),now)
 }
 

@@ -678,7 +678,7 @@ test('a memory card shows the rule as it is now, and takes back only its own cha
 
 const job = (more) => ({
   id: 'j1', title: 'Check running chats', task: 'Say which need steering', quote: 'every 30 minutes', when: 'Every 30 min',
-  acts: false, state: 'active', why: '', next: Date.now() + 11.5 * 60_000, running: null, looks: 14, runs: 3, cost: 0.06,
+  watch: { kind: "chats", of: [] }, schedule: { every: 30 }, state: 'active', why: '', next: Date.now() + 11.5 * 60_000, running: null, looks: 14, runs: 3, cost: 0.06,
   log: [{ at: Date.now(), outcome: 'told', text: 'Retries waits for you.', cost: 0.02 }], ...more,
 });
 /** A daemon whose one job does what it is told. */
@@ -753,4 +753,56 @@ test('a report says which chat and why, and sends its message there', async (t) 
   await act(async () => view.unmount());
   assert.equal(f.jobReport({ job: 'j1', report: {} }), null);
   assert.equal(f.jobReport(undefined), null);
+});
+
+test('the phone can add event reviews to the same job without granting a send', async t => {
+  const { w, f, act } = await createEnv(t);
+  const { asked } = jobDaemon(w);
+  let view;
+  await act(async () => { view = f.renderJobs(); });
+  await act(async () => seen(w, 'job-row').querySelector('button').click());
+  await act(async () => seen(w,'job-configure').click());
+  await act(async () => seen(w,'shift-save').click());
+  assert.equal(asked().length,1);
+  const {id,action,policy} = asked()[0];
+  assert.deepEqual([id,action,policy.mode,policy.events,policy.moves],['j1','change','watch',true,[]]);
+  await act(async () => view.unmount());
+});
+
+test('moving down from Manage clears the launch permission rather than hiding it', async t => {
+  const { w, f, act } = await createEnv(t);
+  const { asked } = jobDaemon(w);
+  let view;
+  await act(async () => { view = f.renderJobs(); });
+  await act(async () => seen(w, 'job-add').click());
+  const mode = value => act(async () => seen(w, 'shift-mode').querySelector(`[data-value="${value}"]`).click());
+  await mode('manage');
+  await act(async () => seen(w, 'move-launch').click());
+  assert.ok(seen(w, 'shift-save').disabled, 'cannot act without limits and a project');
+  await mode('supervise');
+  assert.equal(seen(w, 'move-launch'), null);
+  await mode('manage');
+  assert.equal(seen(w, 'move-launch').checked, false);
+  await mode('watch');
+  await act(async () => seen(w, 'shift-save').click());
+  const [request] = asked();
+  assert.deepEqual(request.policy.moves, []);
+  assert.deepEqual([request.action, request.schedule.every, request.watch.kind], ['create', 30, 'chats']);
+  await act(async () => view.unmount());
+});
+
+test('a review shows both drafts and can replay without resending a prompt', async t => {
+  const { w, f, act } = await createEnv(t);
+  const { state, asked } = jobDaemon(w);
+  const evidence = {at: 101, path: '/a.jsonl', title:'Export', evidence:'Plan for the export', suggestion:'Check the PDF', next:'Show the index', reply:'Index attached', cost:0.42, elapsed:54000, verdict:null, choice:null};
+  const trial = text => ({text, cost:0.03, elapsed:2000});
+  state.jobs[0].policy = {mode:'watch', moves:[], events:true};
+  state.jobs[0].shift = {base:0,workers:0,comparisons:0.06,actions:[],cases:[{ ...evidence, trials:[trial('PDF draft'),trial('Index draft')] },{...evidence, at:102, trials:[]}]};
+  let view;
+  await act(async () => { view = f.renderJobs(); });
+  await act(async () => seen(w,'job-row').querySelector('button').click());
+  assert.match(seen(w, 'shift-case').textContent, /Check the PDF.*Show the index.*Index attached.*PDF draft.*Index draft/);
+  await act(async () => seen(w, 'shift-replay').click());
+  assert.deepEqual(asked(), [{action:'replay',id:'j1',at:102,chat:'/a.jsonl'}]);
+  await act(async () => view.unmount());
 });

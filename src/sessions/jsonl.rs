@@ -19,6 +19,10 @@ mod page;
 mod refile;
 pub(crate) mod resume;
 mod story;
+
+/// A prompt sent through the normal user channel is not evidence for a
+/// personal rule when Director, rather than the person, was its author.
+pub(crate) const CHECKPOINT_PREFIX: &str = "Director checkpoint (not a user decision): ";
 mod tail;
 mod tree;
 mod turn_work;

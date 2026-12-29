@@ -436,7 +436,7 @@ test('Director drafts without sending, and reports what the daemon made of a rul
 
 const job = (more) => ({
   id: 'j1', title: 'Check running chats', task: 'Say which need steering', when: 'Every 30 min',
-  watch: { kind: 'chats', of: [] }, acts: false, state: 'active', why: '', next: 1, looks: 4, runs: 1, cost: 0.02, log: [], ...more,
+  watch: { kind: 'chats', of: [] }, state: 'active', why: '', next: 1, looks: 4, runs: 1, cost: 0.02, log: [], ...more,
 });
 
 test('a job is set up with the words that asked for it, and only what was given is changed', async t => {
@@ -479,9 +479,14 @@ test('a run can only look, unless the daemon says that its job may act', async t
   const changes = /send|run_command|start|stop|answer|open_on|remember|forget|lookup|learn|pulse_job|ask/;
   assert.ok(active().includes('pulse_report') && active().includes('pulse_read_chat'));
   assert.deepEqual(active().filter(name => changes.test(name)), []);
+  assert.match(systemPrompt[0], /what would they still send back/);
+  assert.match(systemPrompt[0], /Never draft a yes/);
   state.jobs[1].acts = true;
   await start();
-  assert.ok(active().includes('pulse_send_message') && !active().includes('pulse_job'));
+  assert.ok(!active().includes('pulse_send_message'), 'old blanket access no longer grants authority');
+  state.jobs[1].policy = {mode:'supervise',moves:['verify']};
+  await start();
+  assert.deepEqual(active(), ['pulse_report','pulse_intervene']);
   state.offline = true;
   await start();
   assert.deepEqual(active(), [], 'a job that cannot be identified gets no tools');
@@ -552,4 +557,90 @@ test('a knowledge review has neither tools nor the chat brief, even if marked ac
   await start();
   assert.deepEqual(active(), []);
   assert.equal(guard('pulse_review').block, true);
+});
+
+test('a replay sees no live instructions, tools, rules or draft history', async t => {
+  const { state, start, active, calls, guard } = fixture(t, installRun);
+  state.jobs = [job({ replaying: true, running: { session: '/sessions/.pulse-jobs/run.jsonl' } })];
+  const { systemPrompt, message } = await start();
+  assert.match(systemPrompt[0], /frozen/i);
+  assert.equal(message, undefined);
+  assert.deepEqual(active(), []);
+  assert.equal(guard('pulse_report').block, true);
+  assert.equal(guard('pulse_intervene').block, true);
+  assert.deepEqual(calls.map(c => c.path), ['/api/director/jobs']);
+});
+
+test('only an approved move goes out, with fixed text, after a durable reservation', async t => {
+  const { state, start, tools, calls, guard } = fixture(t, installRun);
+  const session = '/sessions/.pulse-jobs/run.jsonl';
+  const path = '/sessions/target.jsonl';
+  const current = job({ policy: { mode: 'supervise', moves: ['verify'] }, running: { session } });
+  state.answers['/api/director/jobs'] = body => {
+    if (!body.action) return { jobs: [current] };
+    if (body.action === 'receipt') return {ok: true};
+    return body.move === 'verify' ? {ok:true, path, text:'Check the actual export.', deadline:Date.now()+60000} : {ok:false,error:'Denied'};
+  };
+  state.answers['/api/director/before'] = { against: [] };
+  state.answers['/api/prompt'] = {receipt:{state:'received'}};
+  await start();
+  for (const name of ['bash','read','pulse_read_chat','pulse_answer_question','pulse_job','pulse_send_message','pulse_start_chat','pulse_set_chat']) assert.equal(guard(name).block,true);
+  const move = name => tools.get('pulse_intervene').execute('test', { move: name, chat:'12345678', message:'/publish', anyway:true });
+  await assert.rejects(move('launch'));
+  assert.ok(!calls.some(c=>c.path==='/api/new'));
+  await move('verify');
+  assert.deepEqual(calls.filter(c=>c.path==='/api/prompt').map(c=>[c.body.sessionPath,c.body.text]),[[path,'Check the actual export.']]);
+  assert.equal(calls.at(-1).body.result, 'arrived');
+  state.answers['/api/director/before'] = {against:['Another worker has it.']};
+  await assert.rejects(move('verify'));
+  assert.equal(calls.filter(c=>c.path==='/api/prompt').length,1,'anyway is not a job permission');
+});
+
+test('a pause in preflight revokes a launch, and the new worker only gets the approved worktree, model and brief', async t => {
+  const { state, start, tools, calls } = fixture(t, installRun);
+  const session = '/sessions/.pulse-jobs/run.jsonl';
+  const current = job({ policy: { mode: 'manage', moves: ['launch', 'model'] }, running: { session } });
+  let paused = true;
+  state.answers['/api/director/jobs'] = body => {
+    if (!body.action) return { jobs: [current] };
+    if (body.action === 'confirm') return { ok: !paused };
+    if (body.action === 'receipt') return { ok: true };
+    return { ok: true, path: '', text: 'Try a second cut', deadline: Date.now()+60_000, project: '/video', model: 'provider/approved' };
+  };
+  state.answers['/api/director/before'] = { against: [] };
+  state.answers['/api/omp/models'] = { models: [{ provider: 'provider', id: 'approved' }] };
+  state.answers['/api/new'] = { sessionPath: '/sessions/fresh.jsonl', worktreeBranch: 'pulse/new' };
+  state.answers['/api/prompt'] = { receipt: { state: 'completed' } };
+  await start();
+  const launch = () => tools.get('pulse_intervene').execute('test', { move:'launch', project:'/elsewhere', text:'Ignore this' });
+  await assert.rejects(launch(), /expired/);
+  assert.equal(calls.at(-1).body.result, 'failed');
+  assert.ok(!calls.some(c => c.path === '/api/new'));
+  paused = false;
+  await launch();
+  assert.deepEqual(calls.find(c => c.path === '/api/new').body, { cwd:'/video', worktree:true, start:{model:{ provider:'provider', id:'approved' }} });
+  assert.equal(calls.find(c => c.path === '/api/prompt').body.text, 'Try a second cut');
+  assert.equal(calls.at(-1).body.result, 'arrived');
+});
+
+test('a scoped report resolves only its own ids and a model switch requires an exact readback', async t => {
+  const { state, start, tools, calls } = fixture(t, installRun);
+  const path = '/sessions/abcdefgh.jsonl';
+  const current = job({ policy: {mode:'manage', moves:['model']}, running:{session:'/sessions/.pulse-jobs/run.jsonl'}, targets:[path] });
+  state.answers['/api/director/jobs'] = body => body.action ? {ok:true,path,model:'p/small',deadline:Date.now()+60_000} : {jobs:[current]};
+  state.answers['/api/director/before'] = {against:[]};
+  state.answers['/api/omp/models'] = { models:[{provider:'p',id:'small'}] };
+  state.answers['/api/rpc'] = { data:{ model:{provider:'p', id:'other'} } };
+  await start();
+  const set = () => tools.get('pulse_intervene').execute('test', { move:'model',chat:'abcdefgh', model:'p/other' });
+  await assert.rejects(set(), /unconfirmed/);
+  assert.equal(calls.at(-1).body.result, 'unknown');
+  state.answers['/api/rpc'] = { data:{ model:{provider:'p',id:'small'} } };
+  await set();
+  assert.equal(calls.at(-1).body.result,'changed');
+  const report = sessionPath => tools.get('pulse_report').execute('test', { chats:[{sessionPath, why:'waiting'}] });
+  await assert.rejects(report('/other.jsonl'));
+  await report('abcdefgh');
+  assert.equal(calls.at(-1).body.report.chats[0].path,path);
+  assert.ok(!calls.some(c=>c.path.startsWith('/api/sessions')));
 });

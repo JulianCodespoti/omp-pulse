@@ -88,7 +88,7 @@ use status::*;
 use telemetry::*;
 
 pub use bootstrap::spawn_admin_warmup;
-pub use director::start_director_jobs;
+pub use director::{director_checkpoint, start_director_jobs};
 pub use export::spawn_export_sweeper;
 pub(crate) use library::agent_request;
 #[cfg(unix)]

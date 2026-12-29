@@ -18,7 +18,7 @@ Last verified: 2026-12-29
 | `authority/receipt_proof.rs` | 608 | Settle `uncertain` command receipts from the session transcript. |
 | `authority/session_state.rs` | 1866 | Canonical session owner, turn, approval and activity state with revisioned projections. |
 | `bin/omp-pulse/director.rs` | 85 | `omp-pulse director`: which other computers' chats this computer's Director looks after. |
-| `bin/omp-pulse/main.rs` | 1881 | Daemon wiring for omp-pulse: CLI dispatch, module construction, the single event serializer (router task), supervision, serving, and graceful shutdown. |
+| `bin/omp-pulse/main.rs` | 1882 | Daemon wiring for omp-pulse: CLI dispatch, module construction, the single event serializer (router task), supervision, serving, and graceful shutdown. |
 | `bin/omp-pulse/native_publish.rs` | 450 | Private, synchronous publication protocol for the Android archive importer. |
 | `bin/omp-pulse/plugin.rs` | 310 | `omp-pulse plugin <verb>`: manage plugin folders from the terminal. |
 | `bin/omp-pulse/setup.rs` | 621 | `omp-pulse setup`, `pair` and `service`: the commands that get Pulse running on this computer and a phone connected to it. |
@@ -94,8 +94,9 @@ Last verified: 2026-12-29
 | `server/device_auth.rs` | 699 | Independent device credentials and one-time enrollment codes. |
 | `server/director_brief.rs` | 1611 | How the person's chats stand, in as few words as answer "check on them". |
 | `server/director_drafts.rs` | 494 | The messages Director drafted, and what the person did with each. |
-| `server/director_jobs.rs` | 862 | Jobs that Director does again and again: when each is due, what it is to look at, and what came of it. |
-| `server/director_jobs/look.rs` | 421 | The look before a run, which asks no model: has anything that the job watches changed since the last one, and what does a run need to know of it? Each thing gets a mark that is the same as long as the |
+| `server/director_jobs.rs` | 864 | Jobs that Director does again and again: when each is due, what it is to look at, and what came of it. |
+| `server/director_jobs/look.rs` | 460 | The look before a run, which asks no model: has anything that the job watches changed since the last one, and what does a run need to know of it? Each thing gets a mark that is the same as long as the |
+| `server/director_jobs/supervision.rs` | 604 | Phone-granted supervision of a chat job, its spending ledger and the evidence available at each decision. |
 | `server/director_memory.rs` | 825 | Approved rules for Director and omp, and proposals with evidence and history. |
 | `server/director_memory/publish.rs` | 259 | Publish only approved instructions into the active omp profile, never the evidence, history, proposals or a copy of any transcript. |
 | `server/director_room.rs` | 124 | What a computer has left for one more agent. |
@@ -114,9 +115,10 @@ Last verified: 2026-12-29
 | `server/http/director.rs` | 568 | Persistent Director conversation endpoints: session lookup/bootstrap, reset, and how all coding chats stand. |
 | `server/http/director/ahead.rs` | 121 | What Director has to know before it starts or sends anything: whether somebody has that job already, whether there is an agent and the memory for one more, and whether the plan that it would run on is |
 | `server/http/director/dream.rs` | 511 | Optional idle consolidation. |
-| `server/http/director/jobs.rs` | 1163 | The jobs Director repeats: their endpoint, and the task that does them. |
+| `server/http/director/jobs.rs` | 1581 | The jobs Director repeats: their endpoint, and the task that does them. |
+| `server/http/director/jobs/intervene.rs` | 225 | Reserve one fixed intervention before the extension uses the normal delivery path. |
 | `server/http/director/knowledge.rs` | 387 | Endpoints for what Director learns: a chat told turn by turn, the rules it remembers, and the messages it drafted. |
-| `server/http/director/review.rs` | 476 | Weekly rule review: a bounded sample of recent user messages, with one-use references for checking quotes. |
+| `server/http/director/review.rs` | 475 | Weekly rule review: a bounded sample of recent user messages, with one-use references for checking quotes. |
 | `server/http/director/settings.rs` | 561 | Settings that Director looks up and changes when the person asks for it: omp's, this daemon's own, and those of the app that they have open. |
 | `server/http/export.rs` | 292 | Session export: omp writes an HTML export into a daemon-named file that is served once and unlinked, and a sweeper removes leftovers. |
 | `server/http/files.rs` | 939 | Confined project-file and read-only session-resource endpoints: listing, search, changes, browsing, previews, raw downloads and project-file saves. |
@@ -172,14 +174,14 @@ Last verified: 2026-12-29
 | `service/task_scheduler.rs` | 346 | Task Scheduler (Windows): a task at this user's own logon. |
 | `sessions.rs` | 10 | omp's session files on disk: parsing and paging them, tailing them as they grow, the listing index built from them, and what can be derived from a file alone (branching, model usage). |
 | `sessions/branch.rs` | 1046 | Branching a conversation from its session file alone. |
-| `sessions/index.rs` | 828 | Incremental session index: one scan per refresh serves every listing query from a pre-serialized, content-addressed payload. |
+| `sessions/index.rs` | 837 | Incremental session index: one scan per refresh serves every listing query from a pre-serialized, content-addressed payload. |
 | `sessions/index/caches.rs` | 268 | Per-file memo caches for listing and reconnect projections (snippet, metadata, approval, activity, model, usage), keyed by file stamp. |
 | `sessions/index/discovery.rs` | 417 | Session discovery: watching the sessions root and its project directories, and turning file events into refresh nudges for the listing. |
 | `sessions/index/feed.rs` | 346 | What one phone holds of the listing, and the frame that brings it up to date. |
 | `sessions/index/memo.rs` | 169 | Bound session memo retention independently of scan completeness or roots. |
 | `sessions/index/page.rs` | 1042 | Serving a listing query: catalogue order, cursors, filters, authority projection, page selection and the serialized payload with project summaries. |
 | `sessions/index/scan.rs` | 650 | The full scan behind a refresh: the directory walk, ONE `/proc` ownership sweep, the enrichment of every row and the total-order sort. |
-| `sessions/jsonl.rs` | 532 | Pure synchronous session-file scanning: header parsing, forward/backward history reads, session listing. |
+| `sessions/jsonl.rs` | 536 | Pure synchronous session-file scanning: header parsing, forward/backward history reads, session listing. |
 | `sessions/jsonl/ask_form.rs` | 491 | Questions out of an `ask` call's `html` form, what the agent wrote around them, and the form data an answer submits. |
 | `sessions/jsonl/ask_form/content.rs` | 340 | What an agent wrote around its questions, as typed blocks. |
 | `sessions/jsonl/ask_form/markup.rs` | 366 | An `ask` form's HTML as a tree. |
@@ -193,7 +195,7 @@ Last verified: 2026-12-29
 | `sessions/jsonl/refile.rs` | 681 | Per-project session directories and the startup refile that moves sessions stranded in the sessions root into their project's directory. |
 | `sessions/jsonl/resume.rs` | 186 | Whole-file folds that resume where they stopped. |
 | `sessions/jsonl/slim.rs` | 673 | What the phone is never sent: fields omp records or reports for itself. |
-| `sessions/jsonl/story.rs` | 1102 | What a chat has been about: each thing the user asked and what the agent said at the end of that turn, without the work in between. |
+| `sessions/jsonl/story.rs` | 1117 | What a chat has been about: each thing the user asked and what the agent said at the end of that turn, without the work in between. |
 | `sessions/jsonl/tail.rs` | 943 | Tail reads: the last snippet, metadata, model, turn outcome and pending `ask`, found by paging backward from the end of a session file. |
 | `sessions/jsonl/tree.rs` | 1486 | The `/api/tree` branch shape: user turns, decisions and completed-answer resume targets with turn stats, in omp `/tree` order, cached by file stamp. |
 | `sessions/jsonl/turn_work.rs` | 343 | What one turn did: its tool calls and how they ended, without what they printed, read or wrote. |
@@ -214,7 +216,7 @@ Last verified: 2026-12-29
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1553 | Shared types for the omp-pulse daemon. |
 
-Totals: 205 module files, 116683 lines (test-only files excluded).
+Totals: 207 module files, 117999 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

@@ -11,6 +11,7 @@
 //! that say "nothing new".
 
 pub mod look;
+pub mod supervision;
 
 use crate::omp::desktop::write_private_atomic;
 use jiff::civil::{Date, Time};
@@ -129,7 +130,7 @@ impl Schedule {
         read(&self.from).zip(read(&self.to))
     }
 
-    fn open(&self, at: &ZonedDateTime) -> bool {
+    pub(crate) fn open(&self, at: &ZonedDateTime) -> bool {
         self.day(at.date())
             && self.hours().is_none_or(|(from, to)| {
                 let now = at.time();
@@ -350,9 +351,9 @@ pub struct Job {
     pub schedule: Schedule,
     #[serde(default)]
     pub watch: Watch,
-    /// It may do things in chats as well as look at them.
-    #[serde(default)]
-    pub acts: bool,
+    /// Old jobs, including `acts: true`, have no unattended authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shift: Option<supervision::Shift>,
     pub state: State,
     /// Why it is paused, when that was not the person's doing.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -419,7 +420,6 @@ pub struct Wish {
     pub task: Option<String>,
     pub schedule: Option<Schedule>,
     pub watch: Option<Watch>,
-    pub acts: Option<bool>,
 }
 
 pub fn file(state_dir: &Path) -> PathBuf {
@@ -514,7 +514,7 @@ impl Book {
             quote,
             schedule: Schedule::default(),
             watch: Watch::default(),
-            acts: false,
+            shift: None,
             state: State::Active,
             why: String::new(),
             made: now,
@@ -585,9 +585,6 @@ impl Job {
             self.seen.clear();
             self.looked = None;
         }
-        if let Some(acts) = wish.acts {
-            self.acts = acts;
-        }
         if let Some(schedule) = wish.schedule {
             self.schedule = schedule.checked()?;
             self.reschedule(now);
@@ -640,12 +637,21 @@ impl Job {
         }
     }
 
-    /// The run is over. What it reported has to be sent on by the caller.
-    pub fn over(&mut self, run: Run) -> Option<Report> {
-        let running = self.running.take()?;
+    /// A comparison counts as usage, but must not mark anything seen, move
+    /// the next scheduled look or reset a streak of failed real runs.
+    pub(crate) fn record(&mut self, run: Run) {
         self.runs += 1;
         self.tokens += run.tokens;
         self.cost += run.cost;
+        while self.log.len() >= LOG {
+            self.log.pop_front();
+        }
+        self.log.push_back(run);
+    }
+
+    /// The run is over. What it reported has to be sent on by the caller.
+    pub fn over(&mut self, run: Run) -> Option<Report> {
+        let running = self.running.take()?;
         let failed = run.outcome == Outcome::Failed;
         if failed {
             // It has not seen what it was to look at, so the next one does.
@@ -662,11 +668,8 @@ impl Job {
             }
             self.looked = Some(running.started);
         }
-        while self.log.len() >= LOG {
-            self.log.pop_front();
-        }
         let tell = run.outcome == Outcome::Told;
-        self.log.push_back(run);
+        self.record(run);
         let report = running.report.filter(|_| tell);
         if report.as_ref().is_some_and(|report| report.finished) {
             self.pause("Finished");
@@ -775,7 +778,6 @@ mod tests {
             task: Some("Say which need steering.".into()),
             schedule: Some(schedule),
             watch: Some(Watch::Chats(Vec::new())),
-            acts: None,
         }
     }
 

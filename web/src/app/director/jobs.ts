@@ -1,7 +1,8 @@
 /** The jobs Director repeats, as the phone reads and changes them. */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { isJsonObject } from "../../domain/protocol";
+import { recentProjects } from "../../domain/recent-projects";
 import { readPairingToken } from "../../platform/browser-storage";
 import { invalidateResourceScopes, resourceKeys, type UseCachedResourceResult } from "../../runtime/resource-cache";
 import { DaemonApi } from "../../runtime/rpc-client";
@@ -9,6 +10,39 @@ import { showErrorToast } from "../Notices";
 import { useDirectorResource } from "./knowledge";
 
 export type RunOutcome = "told" | "quiet" | "failed" | "stopped";
+
+export type Move = "verify" | "redirect" | "alternative" | "recover" | "launch" | "model";
+export type Mode = "watch" | "supervise" | "manage";
+export type Verdict = "kept" | "reworked" | "unnecessary" | "first" | "second" | "neither";
+
+export interface Policy {
+  mode: Mode;
+  project: string;
+  events: boolean;
+  /** Cents. Zero is only available in Watch. */
+  budget: number;
+  deadline: number;
+  limit: number;
+  moves: Move[];
+  restrictions: string;
+  model: string;
+  brief: string;
+}
+
+export interface Checkpoint {
+  at: number;
+  title: string;
+  path: string;
+  evidence: string;
+  suggestion: string;
+  next: string;
+  reply: string;
+  cost: number | null;
+  elapsed: number | null;
+  trials: { text: string; cost: number; elapsed: number }[];
+  verdict: Verdict | null;
+  choice: Verdict | null;
+}
 
 export interface DirectorJob {
   id: string;
@@ -29,8 +63,17 @@ export interface DirectorJob {
   quote: string;
   /** When it is done, in words: "Every 30 min". */
   when: string;
-  /** It may send, stop and answer in chats by itself. */
-  acts: boolean;
+  schedule?: { every?: number };
+  policy?: Policy | null;
+  replaying?: boolean;
+  shift?: {
+    started: number;
+    base: number;
+    workers: number;
+    comparisons: number;
+    actions: { at: number; action: Move; path: string; result: string }[];
+    cases: Checkpoint[];
+  } | null;
   state: "active" | "paused";
   /** Why it is paused, when that was not their doing. */
   why: string;
@@ -52,23 +95,28 @@ export interface JobReport {
   chats: { path: string; title: string; why: string; message: string; draft?: string; rules: string[] }[];
 }
 
-export type JobAction = "dream" | "review" | "pause" | "resume" | "remove" | "run";
+type Details = {
+  policy?: Policy; title?: string; task?: string; schedule?: { every: number }; watch?: { kind: "chats"; of: string[] };
+  at?: number; chat?: string; verdict?: Verdict; revision?: number;
+};
+
+export type JobAction = "create" | "change" | "rate" | "replay" | "dream" | "review" | "pause" | "resume" | "remove" | "run";
 
 export function useDirectorJobs(active = true): UseCachedResourceResult<{ jobs: DirectorJob[] }> {
   return useDirectorResource<{ jobs: DirectorJob[] }>(resourceKeys.directorJobs(), "/api/director/jobs", active);
 }
 
 /** Runs one change and says when it is under way; a refusal is shown, not lost. */
-export function useJobChange(): { busy: boolean; change: (id: string, action: JobAction) => Promise<boolean> } {
+export function useJobChange(): { busy: boolean; change: (id: string, action: JobAction, details?: Details) => Promise<boolean> } {
   const [busy, setBusy] = useState(false);
-  const change = async (id: string, action: JobAction) => {
+  const change = async (id: string, action: JobAction, details?: Details) => {
     const token = readPairingToken() ?? "";
     setBusy(true);
     try {
       await new DaemonApi(token).fetchJson("/api/director/jobs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, id }),
+        body: JSON.stringify({ action, id, ...details }),
       });
       // The daemon tells every device as well; this one should not wait for it.
       invalidateResourceScopes(token, ["director"]);
@@ -83,6 +131,20 @@ export function useJobChange(): { busy: boolean; change: (id: string, action: Jo
   return { busy, change };
 }
 
+/** Suggest local folders without changing the open chat list or its filters. */
+export function useJobProjects(): string[] {
+  const [projects, setProjects] = useState<string[]>([]);
+  useEffect(() => {
+    const abort = new AbortController();
+    const api = new DaemonApi(readPairingToken() ?? "");
+    void api.searchSessions("", 50, abort.signal).then((sessions) => {
+      if (!abort.signal.aborted) setProjects(recentProjects(sessions, 20).map(p => p.cwd));
+    }).catch(() => { /* A folder can always be entered by hand. */ });
+    return () => abort.abort();
+  }, []);
+  return projects;
+}
+
 /** How long until `at`, as briefly as `relativeTime` says how long ago. */
 function untilTime(at: number, now: number): string {
   const minutes = Math.ceil((at - now) / 60_000);
@@ -94,6 +156,7 @@ function untilTime(at: number, now: number): string {
 
 /** When it is done, and how it stands, on one line. */
 export function jobStanding(job: DirectorJob, now: number): string {
+  if (job.replaying) return "Comparing drafts";
   if (job.running) return `${job.when} · looking`;
   return job.state === "paused" ? job.why || "Paused" : `${job.when} · ${untilTime(job.next, now)}`;
 }

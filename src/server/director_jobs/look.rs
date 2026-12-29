@@ -16,7 +16,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, UNIX_EPOCH};
 
 const MINUTE: u64 = 60_000;
-const CHATS_TOLD: usize = 10;
+pub(super) const CHATS_TOLD: usize = 10;
 const FILES_TOLD: usize = 40;
 /// Files looked at under one folder. More is a disk, not something to watch.
 const FILES_SEEN: usize = 20_000;
@@ -92,7 +92,14 @@ fn look_at_chats(
         ..moment
     };
     let before = now.saturating_sub(u64::from(job.schedule.spacing()) * MINUTE);
-    let since = job.looked.unwrap_or(before);
+    // An early look at A must not advance the scheduled window past B's last
+    // reply. Its regular mark still prevents paying twice for the same news.
+    let events = job.shift.as_ref().is_some_and(|s| s.policy.events);
+    let since = if events {
+        job.looked.unwrap_or(before).min(before)
+    } else {
+        job.looked.unwrap_or(before)
+    };
     let mut seen = BTreeMap::new();
     let (mut changed, mut same) = (Vec::new(), Vec::new());
     for chat in chats {
@@ -101,10 +108,38 @@ fn look_at_chats(
         } else {
             named.contains(&chat.path)
         };
-        if !wanted {
+        if !wanted || job.shift.as_ref().is_some_and(|s| !s.contains(chat)) {
             continue;
         }
-        let mark = mark(chat, &moment);
+        let mut mark = mark(chat, &moment);
+        if events && chat.computer.is_empty() {
+            let mut stage = None;
+            story(&chat.path, &mut |story| {
+                stage = super::supervision::checkpoint(chat, story)
+            });
+            let previous = job.seen.get(&chat.path);
+            // An event must neither buy another answer for ordinary churn nor
+            // mark that churn seen before the next scheduled look.
+            if !force
+                && job.next > now
+                && (stage.is_none()
+                    || previous.and_then(|v| v.split_once('|').map(|(_, s)| s)) == stage.as_deref())
+            {
+                if let Some(old) = previous {
+                    seen.insert(chat.path.clone(), old.clone());
+                }
+                continue;
+            }
+            if let Some(stage) = stage {
+                mark.push('|');
+                mark.push_str(&stage);
+            }
+        } else if !force && job.next > now && job.shift.is_some() {
+            if let Some(old) = job.seen.get(&chat.path) {
+                seen.insert(chat.path.clone(), old.clone());
+            }
+            continue;
+        }
         if force || job.seen.get(&chat.path) != Some(&mark) {
             changed.push(chat);
         } else {
@@ -120,6 +155,11 @@ fn look_at_chats(
     });
     let mut news = Vec::new();
     for chat in changed.iter().take(CHATS_TOLD) {
+        // A local checkpoint already carries this chat's story, original
+        // goal and plan. Do not buy it twice or send a different snapshot.
+        if job.shift.is_some() && chat.computer.is_empty() {
+            continue;
+        }
         story(&chat.path, &mut |story| {
             news.push(tell(chat, story, &moment, Depth::Whole));
         });
@@ -151,7 +191,7 @@ fn mark(chat: &Chat, moment: &Moment) -> String {
     format!("{}{}", chat.active_at, flags.collect::<String>())
 }
 
-fn hash(parts: impl IntoIterator<Item = impl AsRef<[u8]>>) -> String {
+pub(super) fn hash(parts: impl IntoIterator<Item = impl AsRef<[u8]>>) -> String {
     let mut hasher = Sha256::new();
     for part in parts {
         hasher.update(part.as_ref());
@@ -305,7 +345,6 @@ mod tests {
                 ..Schedule::default()
             }),
             watch: Some(watch),
-            acts: None,
         };
         Book::default().create(wish, String::new(), NOW).unwrap()
     }

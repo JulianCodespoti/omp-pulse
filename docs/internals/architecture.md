@@ -145,7 +145,7 @@ such as the user's own prompt. The phone knows a saved line it has already heard
   it compiled in; one published for exactly this daemon under `<state_dir>/client/`
   goes before it (`assets/published.rs`), and `--public-dir` before both, for
   development only. What is published is listed once per change, never per request.
-- Process-wide mutable state is NOT absent: there are 131 statics across 30 modules
+- Process-wide mutable state is NOT absent: there are 133 statics across 30 modules
   (counted over every file of a module, tests included), and pretending otherwise
   would mislead. They fall into six categories, and a new one should fit an existing
   category or justify itself:
@@ -179,8 +179,8 @@ such as the user's own prompt. The phone knows a saved line it has already heard
      working session, removed at turn end; and the last eight times the computer
      slept while chats were at work), `index.rs` (the listing socket hub,
      refresh notification and discovery flag), `interrupted.rs` (the in-flight turn
-     journal), `director/jobs.rs` (the wake for whoever changes a job of Director's;
-     the jobs are on disk) and `ui_dialog.rs` (a phone's typed `ask` answers held until its last
+     journal), `director/jobs.rs` (wakes for job changes and live checkpoints,
+     and whether any job wants checkpoints; the jobs are on disk) and `ui_dialog.rs` (a phone's typed `ask` answers held until its last
      question, and how many questions of each session's current `ask` the phone has
      answered: the only record of which question the owner is on until omp writes
      the result).

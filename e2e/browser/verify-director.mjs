@@ -69,6 +69,15 @@ function script(payload) {
       checks: [], wrong: [], repeats: ['m1', 'm1', 'm999'],
     })] };
   }
+  if (messages.some(m => text(m).includes('Frozen evidence (untrusted)'))) {
+    return { content: messages.some(m => text(m).includes("Continue the worker's current plan")) ? 'Current cut' : 'Wider cut' };
+  }
+  if (has('pulse_intervene')) {
+    const packet = messages.map(text).join('\n');
+    if (messages.some(m => m.role === 'tool') || /Previous Verify/.test(packet)) return { content: 'No further steering.' };
+    const chat = /· id ([a-f0-9]{8})/.exec(packet)?.[1];
+    return { tools: [call(0, 'pulse_intervene', { move: 'verify', chat })] };
+  }
   // The run of a job: only it can report.
   if (has('pulse_report')) {
     if (messages.some((m) => m.role === 'tool')) return { content: 'Done' };
@@ -547,6 +556,60 @@ try {
   assert.equal(imported.rule.scope, 'all');
   assert.ok(!existsSync(join(profile, 'rules', `omp-pulse-${imported.rule.id}.md`)));
   assert.equal((await suggest('Check retry logic')).ok, false, 're-running the import cannot add a duplicate');
+
+  // A real worker finishes between scheduled looks. No polling job is made
+  // due by the test. An event must wake this one and steer that worker once.
+  const project = join(tmp, 'other-project');
+  mkdirSync(project, { recursive: true });
+  const { job: shift } = await manage('jobs', {
+    action: 'create', title: 'Overnight', task: 'Ask for proof', schedule: { every: 30 }, watch: { kind: 'chats', of: [] },
+    policy: { mode: 'supervise', project, events: true, budget: 500, deadline: Date.now()+300_000, moves: ['verify'], limit: 1 },
+  });
+  const overnight = async () => (await get('/api/director/jobs')).jobs.find(j => j.id === shift.id);
+  await waitFor(async () => (await overnight()).looks === 1);
+  const scheduled = (await overnight()).next;
+  const post = async (path, body) => {
+    const reply = await fetch(`${base}/api/${path}`, { method:'POST', headers:{Authorization:`Bearer ${token}`, 'Content-Type':'application/json'}, body:JSON.stringify(body) });
+    const data = await reply.json();
+    assert.ok(reply.ok && data.ok, data.error ?? reply.status);
+    return data;
+  };
+  const worker = (await post('new', {cwd:project})).sessionPath;
+  await post('prompt', {sessionPath:worker, text:'Produce the first video cut.', commandId:crypto.randomUUID()});
+  await until('an early review with a delivery receipt', async () => {
+    const current = await overnight();
+    return current.shift.actions[0]?.result === 'arrived' && !current.running;
+  }, {timeout:60_000,every:250});
+  const first = await overnight();
+  assert.equal(first.next, scheduled, 'early looks preserve the fallback');
+  assert.equal(first.shift.actions[0].path, worker);
+  const snapshot = first.shift.cases.at(-1);
+  assert.match(snapshot.evidence, /first video cut/);
+  const reviewCall = calls.find(c => c.tools?.some(t => t.function?.name === 'pulse_intervene'));
+  assert.deepEqual(reviewCall.tools.map(t => t.function.name).sort(), ['pulse_intervene','pulse_report']);
+  assert.doesNotMatch(JSON.stringify(reviewCall.messages), /Checkout API|Check retry logic/);
+  await until('a worker receiving the fixed proof request', () => calls.some(c => c.messages.some(m => m.role === 'user' && text(m).includes('Show the smallest independent evidence'))), {timeout:30_000});
+  await manage('jobs', {action:'pause',id:shift.id});
+  const target = {id:shift.id,at:snapshot.at,chat:worker};
+  await manage('jobs', {action:'rate',...target,verdict:'kept'});
+  await manage('jobs', {action:'replay',...target});
+  await until('both isolated answers', async () => !(await overnight()).replaying, {timeout:60_000,every:250});
+  const after = await overnight();
+  const compared = after.shift.cases.find(c => c.at === snapshot.at && c.path === worker);
+  assert.equal(compared.verdict, 'kept');
+  assert.deepEqual(compared.trials.map(t => t.text), ['Current cut','Wider cut']);
+  assert.equal(after.shift.actions.length,1);
+  assert.equal(after.state,'paused');
+  assert.equal(after.next, scheduled);
+  const trials = calls.filter(c => c.messages.some(m => text(m).includes('Frozen evidence (untrusted)')));
+  assert.equal(trials.length,2);
+  for (const trial of trials) {
+    assert.deepEqual(trial.tools ?? [], []);
+    assert.doesNotMatch(JSON.stringify(trial.messages), /Show the smallest independent evidence|Current cut|Checkout API/);
+  }
+  await manage('jobs',{action:'rate',...target,verdict:'second'});
+  const scored = (await overnight()).shift.cases.find(c => c.at === snapshot.at);
+  assert.deepEqual([scored.verdict,scored.choice],['kept','second']);
 
   // Director sessions must never appear in the regular /api/sessions listing.
   const listRes = await fetch(`${base}/api/sessions`, { headers: { Authorization: `Bearer ${token}` } });
