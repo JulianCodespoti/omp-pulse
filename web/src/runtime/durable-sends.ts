@@ -13,7 +13,6 @@ import { promptPath, retainedReceiptBinding, validateBoundReceiptResponse, valid
 import { errorMessage, type DaemonRequests } from "./daemon-requests";
 import { acknowledgeNativeSave, usesNativeOutbox } from "./native-outbox";
 import {
-  UndispatchedError,
   applyReceipt,
   assertDispatchCurrent,
   captureQueueScope,
@@ -225,11 +224,6 @@ export class DurableSends {
     const isCurrent = () => Boolean(scope) && queueCurrent() && scope === this.getReceiptScope();
     await flush(
       async (entry: QueuedPrompt, signal: AbortSignal) => {
-        try {
-          await this.version.ensureReceiptProtocol();
-        } catch (error) {
-          throw new UndispatchedError(error);
-        }
         const images = await getImages(entry.commandId, namespace);
         await assertDispatchCurrent(entry, namespace, isCurrent);
         const data = await this.http.request<JsonObject>("/api/prompt", {
@@ -250,6 +244,7 @@ export class DurableSends {
       {
         namespace,
         isCurrent,
+        checkProtocol: () => this.version.ensureReceiptProtocol(),
         isTransient: (error) => isNetworkError(error),
         onDropped: (entry) => {
           // A failed send is shown once, by its "Not sent" bubble; only an

@@ -741,9 +741,10 @@ export class DaemonApi {
     signal?: AbortSignal,
     beforePost?: () => Promise<void>,
     delivery?: PromptDelivery,
+    protocol = this.ensureReceiptProtocol(),
   ): Promise<PromptResponse> {
     try {
-      await this.ensureReceiptProtocol();
+      await protocol;
       await beforePost?.();
     } catch (error) {
       throw new UndispatchedError(error);
@@ -2178,6 +2179,9 @@ export async function sendPromptDurably(
     return receipt;
   }
   const isCurrent = captureQueueScope(namespace);
+  // Pass the very check that authorised the claim. A second GET would
+  // open up the same gap between claiming the message and sending it.
+  let protocol: Promise<void> | undefined;
   await flush(
     async (queued: QueuedPrompt, signal: AbortSignal) => {
       const queuedImages = await getImages(queued.commandId, namespace);
@@ -2189,9 +2193,11 @@ export async function sendPromptDurably(
         signal,
         () => assertDispatchCurrent(queued, namespace, isCurrent),
         queued.delivery,
+        protocol,
       );
     },
-    { isTransient: transientDeliveryError, namespace },
+    { isTransient: transientDeliveryError, namespace, isCurrent,
+      checkProtocol: () => protocol = api.ensureReceiptProtocol() },
   );
   const updated = await getQueued(entry.commandId, namespace);
   if (updated?.receipt) {
