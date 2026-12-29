@@ -42,7 +42,7 @@ export function UnderReply({ session, summary, settled, hasEarlier, className, o
     <div ref={place}>
       {reply && session ? (
         <div className={cn("empty:hidden", className)}>
-          <TurnProof key={slotOf(reply)} session={session} checks={checks} waiting={waiting} place={place} cutShort={summary.stopped || summary.error} />
+          <TurnProof key={slotOf(reply)} replyId={entry ?? reply.id} session={session} checks={checks} waiting={waiting} place={place} cutShort={summary.stopped || summary.error} />
         </div>
       ) : null}
       {children}
