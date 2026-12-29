@@ -87,6 +87,7 @@ env.pop('OMP_PULSE_CHILD', None)
 env['TERM'] = 'xterm-256color'
 env['OMP_PULSE_STATE_DIR'] = str(STATE)
 version = subprocess.check_output([OMP, '--version'], env=env, cwd=TMP, text=True, timeout=30)
+omp_version = tuple(map(int, re.search(r'(\d+)\.(\d+)\.(\d+)', version).groups()))
 print(f'ok omp under test: {OMP} ({version.strip()})', flush=True)
 dialog_fixture = REPO / 'e2e/lib/desktop-dialog-fixture.ts'
 master, slave = pty.openpty()
@@ -243,13 +244,16 @@ try:
     btw_hist = rpc('get_btw_history')
     assert isinstance(btw_hist.get('records'), list), btw_hist
 
-    picker = rpc('get_model_picker', {'query': PLAIN})
-    picker_items = picker.get('rows') or []
-    assert any(
-        m.get('id') == PLAIN
-        for m in picker_items
-        if isinstance(m, dict)
-    ), picker
+    # Only unsupported_rpc tells the phone to use the catalogue. The browser
+    # above checks the resulting picker on both sides of the 19.1 boundary.
+    if omp_version < (19, 1, 0):
+        status, reply = request(BASE + '/api/rpc', {
+            'sessionPath': str(session), 'command': 'get_model_picker', 'params': {'query': PLAIN},
+        })
+        assert status == 200 and reply.get('ok') is False and reply.get('code') == 'unsupported_rpc', (status, reply)
+    else:
+        picker = rpc('get_model_picker', {'query': PLAIN})
+        assert any(row['provider'] == PROVIDER and row['id'] == PLAIN for row in picker['rows']), picker
 
     stats = rpc('get_session_stats')
     assert isinstance(stats, dict) and stats, stats

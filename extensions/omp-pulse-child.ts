@@ -1375,7 +1375,9 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
     const generation = lifecycle;
     unwatchRun?.();
     if (event.willContinue === true) {
-      if ((event as { awaitingAsyncWork?: boolean }).awaitingAsyncWork !== true) {
+      // Before omp 18.21 the RPC stream already carries the wait that the
+      // desktop extension hook omits. Only watch owners with the run API.
+      if (session.isRunActive !== undefined && (event as { awaitingAsyncWork?: boolean }).awaitingAsyncWork !== true) {
         // The daemon takes this for the `agent_end` that omp leaves out.
         unwatchRun = watchQuietRun(() => (generation === lifecycle ? session : undefined),
           () => ctx.ui.setStatus("omp-pulse-waiting", "true"));

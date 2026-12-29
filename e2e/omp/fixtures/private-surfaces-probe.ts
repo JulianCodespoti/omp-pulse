@@ -74,10 +74,17 @@ export default function privateSurfacesProbe(pi: ExtensionAPI): void {
 
   // Which of these the running session lacks. A missing one reads as "not
   // waiting", so nothing would fail where it is used.
-  command("probe-run-state", async () => {
+  command("probe-run-state", async (_ctx, args) => {
     const host = pi as unknown as { pi?: { AgentRegistry?: { global(): { get(id: string): { session?: object } | undefined } } } };
     const session = host.pi?.AgentRegistry?.global().get("Main")?.session ?? {};
-    return ["isRunActive", "isStreaming", "isCompacting", "isRetrying", "wakeSources"].filter((key) => !(key in session));
+    const missing = ["isStreaming", "isCompacting", "isRetrying"].filter((key) => !(key in session));
+    if (args.trim() === "legacy") {
+      if (!("hasPendingAsyncWork" in session) || typeof session.hasPendingAsyncWork !== "function" ||
+        typeof session.hasPendingAsyncWork() !== "boolean") missing.push("hasPendingAsyncWork()");
+    } else {
+      missing.push(...["isRunActive", "wakeSources"].filter((key) => !(key in session)));
+    }
+    return missing;
   });
 
   // omp's own writer, called directly: its indexer otherwise runs in a shared
