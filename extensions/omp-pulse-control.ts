@@ -562,6 +562,33 @@ async function stopLink(state: BridgeState): Promise<void> {
   return state.stopping;
 }
 
+// omp puts these two ids in the environment of a tool, not in the header
+// of an independent `omp -p` it starts. Record them before the first turn,
+// while omp itself is the sole writer. A tool can also resume a real chat.
+function recordHelperOrigin(pi: ExtensionAPI, context: ExtensionContext): void {
+  const parentId = process.env.PI_SESSION_ID?.trim();
+  const toolCallId = process.env.PI_TOOL_CALL_ID?.trim();
+  if (!parentId || !toolCallId) return;
+  const manager = context.sessionManager;
+  const sessionId = manager.getSessionId?.();
+  const header = manager.getHeader?.();
+  if (header && "toolOrigin" in header) return; // native omp wrote it at creation
+  if (!sessionId || parentId === sessionId || !manager.getSessionFile?.() ||
+      header?.id !== sessionId || header.parentSession || header.continuationOf) return;
+
+  // At startup omp has applied the initial model settings and activated
+  // this session once. Unknown history is not evidence of a new session.
+  let activations = 0;
+  const entries = manager.getEntries?.();
+  if (!entries) return;
+  for (const entry of entries) {
+    if (entry.type === "custom" && entry.customType === "session_activation") activations++;
+    else if (entry.type !== "model_change" && entry.type !== "thinking_level_change" &&
+             entry.type !== "service_tier_change") return;
+  }
+  if (activations === 1) pi.appendEntry("omp-pulse-helper", { sessionId, parentId, toolCallId });
+}
+
 export default function ompPulseControl(
   pi: ExtensionAPI,
   loadHandles = loadSettingHandles,
@@ -640,6 +667,11 @@ export default function ompPulseControl(
         agent?: { kind?: string; id?: string };
       }
     ).agent;
+    // A helper started by a phone agent inherits OMP_PULSE_CHILD too.
+    if (agent?.kind === "main" && isRecord(event) && event.type === "session_start" &&
+        (context.mode === "print" || context.mode === "json")) {
+      recordHelperOrigin(pi, context);
+    }
     if ((agent && agent.kind !== "main") ||
       (context.mode !== undefined ? context.mode !== "tui" : !context.hasUI)) return;
     if (process.env.OMP_PULSE_CHILD === "1") return;

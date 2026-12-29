@@ -2409,3 +2409,49 @@ test('an offline send is checked on the desktop before input hooks and again bef
   assert.equal((await send('overtook')).code, 'chat_changed');
   assert.equal(f.sent.length, 1);
 });
+
+test('only a new headless main run inside an omp tool records its origin', async (t) => {
+  const saved = process.env;
+  process.env = { ...saved };
+  t.after(() => { process.env = saved; });
+  process.env.PI_SESSION_ID = 'parent';
+  process.env.PI_TOOL_CALL_ID = 'call';
+  const activation = { type: 'custom', customType: 'session_activation' };
+  const f = await fixture(t, ({ context }) => {
+    context.mode = 'print';
+    context.agent = { kind: 'main' };
+    context.sessionManager.getHeader = () => ({ id: 'fixture-session' });
+    context.sessionManager.getEntries = () => [activation];
+    process.env.OMP_PULSE_CHILD = '1'; // inherited from a phone agent
+  });
+  const origin = { sessionId: 'fixture-session', parentId: 'parent', toolCallId: 'call' };
+  assert.deepEqual(f.entries.map(e => [e.customType, e.data]), [['omp-pulse-helper', origin]]);
+  f.context.mode = 'json';
+  await f.emit('session_start');
+  assert.deepEqual(f.entries[1].data, origin);
+  await f.emit('session_switch');
+  for (const mode of ['rpc', 'rpc-ui', 'tui', undefined]) {
+    f.context.mode = mode;
+    await f.emit('session_start');
+  }
+  f.context.mode = 'print';
+  f.context.agent.kind = 'sub';
+  await f.emit('session_start');
+  f.context.agent.kind = 'main';
+  for (const key of ['PI_TOOL_CALL_ID', 'PI_SESSION_ID']) {
+    const value = process.env[key];
+    delete process.env[key];
+    await f.emit('session_start');
+    process.env[key] = value;
+  }
+  for (const entry of [activation, { type: 'message' }, { type: 'title_change' }]) {
+    f.context.sessionManager.getEntries = () => [entry, activation];
+    await f.emit('session_start');
+  }
+  f.context.sessionManager.getEntries = () => [activation];
+  f.context.sessionManager.getHeader = () => ({ id: 'fixture-session', toolOrigin: origin });
+  await f.emit('session_start'); // native omp already stamped the header
+  f.context.sessionManager.getHeader = () => ({ id: 'fixture-session', parentSession: 'source' });
+  await f.emit('session_start');
+  assert.equal(f.entries.length, 2);
+});

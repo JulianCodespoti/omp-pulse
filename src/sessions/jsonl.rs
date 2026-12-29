@@ -53,6 +53,7 @@ pub use tree::{TreeRow, TurnStats, read_tree};
 pub use turn_work::{CallRun, TurnWork, call_runs, entry_ms, read_turn_work};
 pub use turns::{Subagent, UserTurns, read_subagents, read_user_turns};
 
+use serde::Deserialize;
 use serde_json::Value;
 use std::fs;
 use std::io::{BufRead, Read};
@@ -68,11 +69,37 @@ pub struct SessionHeader {
     pub title: Option<String>,
     pub cwd: Option<String>,
     chrome: bool,
+    helper: bool,
     /// The `session` entry's timestamp (epoch ms): when the file was created.
     pub created_ms: Option<f64>,
     /// When the current title was written (epoch ms): the `title` entry's
     /// `updatedAt`, else the newest `title_change` in the header region.
     pub title_written_ms: Option<f64>,
+}
+
+/// Written in the native header or by the control extension at startup. Forks can inherit
+/// entries from its source, so a marker without its original id is useless.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HelperOrigin {
+    session_id: String,
+    parent_id: String,
+    tool_call_id: String,
+}
+
+impl HelperOrigin {
+    fn matches(value: Option<&Value>, id: Option<&str>) -> bool {
+        value
+            .and_then(|data| Self::deserialize(data).ok())
+            .is_some_and(|origin| origin.valid() && Some(origin.session_id.as_str()) == id)
+    }
+
+    fn valid(&self) -> bool {
+        self.session_id != self.parent_id
+            && !self.session_id.trim().is_empty()
+            && !self.parent_id.trim().is_empty()
+            && !self.tool_call_id.trim().is_empty()
+    }
 }
 
 /// How close to creation a cwd-basename title must be written to count as
@@ -234,6 +261,7 @@ fn header_fields(region: &[u8]) -> SessionHeader {
     let mut first_title_at: Option<f64> = None;
     let mut first_session_title: Option<String> = None;
     let mut title_change_at: Option<f64> = None;
+    let mut before_turn = true;
     for line in region.split(|&b| b == b'\n') {
         let text = String::from_utf8_lossy(line);
         if text.trim().is_empty() {
@@ -246,7 +274,15 @@ fn header_fields(region: &[u8]) -> SessionHeader {
         let Some(typ) = obj.get("type").and_then(|v| v.as_str()) else {
             continue;
         };
-        if typ == "title" && first_title.is_none() {
+        if matches!(typ, "message" | "compaction") {
+            before_turn = false;
+        } else if before_turn
+            && typ == "custom"
+            && obj.get("customType").and_then(Value::as_str) == Some("omp-pulse-helper")
+            && HelperOrigin::matches(obj.get("data"), out.id.as_deref())
+        {
+            out.helper = true;
+        } else if typ == "title" && first_title.is_none() {
             // An empty title entry (`"title":""`, which omp writes for
             // untitled sessions) must NOT claim the slot: Some("") would
             // block the session-entry fallback below and the row renders a
@@ -274,6 +310,7 @@ fn header_fields(region: &[u8]) -> SessionHeader {
                 && let Some(i) = obj.get("id").and_then(|v| v.as_str())
             {
                 out.chrome = obj.get("origin").and_then(Value::as_str) == Some("chrome");
+                out.helper = HelperOrigin::matches(obj.get("toolOrigin"), Some(i));
                 out.id = Some(i.to_string());
                 let link = |key: &str| obj.get(key).and_then(Value::as_str).map(str::to_owned);
                 out.parent_session = link("parentSession");

@@ -181,7 +181,7 @@ Last verified: 2026-12-29
 | `sessions/index/memo.rs` | 169 | Bound session memo retention independently of scan completeness or roots. |
 | `sessions/index/page.rs` | 1042 | Serving a listing query: catalogue order, cursors, filters, authority projection, page selection and the serialized payload with project summaries. |
 | `sessions/index/scan.rs` | 650 | The full scan behind a refresh: the directory walk, ONE `/proc` ownership sweep, the enrichment of every row and the total-order sort. |
-| `sessions/jsonl.rs` | 536 | Pure synchronous session-file scanning: header parsing, forward/backward history reads, session listing. |
+| `sessions/jsonl.rs` | 573 | Pure synchronous session-file scanning: header parsing, forward/backward history reads, session listing. |
 | `sessions/jsonl/ask_form.rs` | 491 | Questions out of an `ask` call's `html` form, what the agent wrote around them, and the form data an answer submits. |
 | `sessions/jsonl/ask_form/content.rs` | 340 | What an agent wrote around its questions, as typed blocks. |
 | `sessions/jsonl/ask_form/markup.rs` | 366 | An `ask` form's HTML as a tree. |
@@ -190,7 +190,7 @@ Last verified: 2026-12-29
 | `sessions/jsonl/continuation.rs` | 479 | Copies omp makes of a session it cannot keep writing. |
 | `sessions/jsonl/deeds.rs` | 302 | What an agent's shell script does, in the few words that a person would use, and which of its commands put its work out into the world: a merge, a release, a deploy. |
 | `sessions/jsonl/gist.rs` | 221 | One plain line for what an agent wrote: the first sentence, without its Markdown. |
-| `sessions/jsonl/listing.rs` | 569 | Session listing: walking the sessions root, with a header memo validated by each file's (mtime, length) so a refresh only re-reads changed files. |
+| `sessions/jsonl/listing.rs` | 696 | Session listing: walking the sessions root, with a header memo validated by each file's (mtime, length) so a refresh only re-reads changed files. |
 | `sessions/jsonl/page.rs` | 1029 | Paged history and bounded transcript-tail reads. |
 | `sessions/jsonl/refile.rs` | 681 | Per-project session directories and the startup refile that moves sessions stranded in the sessions root into their project's directory. |
 | `sessions/jsonl/resume.rs` | 186 | Whole-file folds that resume where they stopped. |
@@ -216,7 +216,7 @@ Last verified: 2026-12-29
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1553 | Shared types for the omp-pulse daemon. |
 
-Totals: 207 module files, 117999 lines (test-only files excluded).
+Totals: 207 module files, 118163 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

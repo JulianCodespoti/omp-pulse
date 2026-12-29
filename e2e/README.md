@@ -216,6 +216,7 @@ failures.
 | `verify-session-discovery.mjs` | daemon | real filesystem events reach the listing WebSocket with no polling | no |
 | `verify-catching-up.mjs` | daemon | a phone that was put away or stopped reading is brought up to date once over its socket, and ordered to fetch the chat again only where frames were lost | no |
 | `verify-continued-copy.mjs` | omp | a message for a chat another omp holds lands once in the copy omp makes, and the phone is taken there; deleting, moving or forking a chat touches no other file | scripted |
+| `verify-helper-origins.mjs` | omp | a nested print session stays out of chats, search and Director until promoted | scripted |
 | `verify-library.mjs` | omp | real desktop and phone omps share only active project knowledge; history, stale revisions, withdrawal and off | scripted |
 | `verify-bridge.mjs` | omp | the desktop bridge makes a desktop conversation live on the phone with the desktop omp as the only writer | scripted |
 | `verify-desktop-control.py` | omp | real TUI over the desktop link: model and reasoning changes persist; editor, select and (where supported) whole-form answers reach the same TUI after a phone reload | no |

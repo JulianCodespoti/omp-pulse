@@ -1,0 +1,213 @@
+diff --git a/packages/coding-agent/src/main.ts b/packages/coding-agent/src/main.ts
+--- a/packages/coding-agent/src/main.ts
++++ b/packages/coding-agent/src/main.ts
+@@ -130,6 +130,7 @@
+ import { resolvePrewalkTarget } from "./session/prewalk-target";
+ import type * as ForeignSessionImport from "./session/foreign-session-import";
+ import type { ForeignSessionInfo, ForeignSessionSource, ForeignSessionStore } from "./session/foreign-session-store";
++import type { ToolCaller } from "./session/session-entries";
+ import {
+ 	findSessionContinuation,
+ 	type PickerListing,
+@@ -1355,6 +1356,7 @@
+ 	activeSettings: Settings = settings,
+ 	askToMoveSession: SessionPrompt = promptMoveSession,
+ 	options: {
++		toolCaller?: ToolCaller;
+ 		nativeFlagOwnership?: "preliminary" | "resolved";
+ 		onSessionContinuation?: (continuation: SessionContinuation) => void;
+ 	} = {},
+@@ -1413,6 +1415,7 @@
+ 		forkIfMovedAway(
+ 			await SessionManager.continueRecent(cwd, sessionDir, undefined, {
+ 				onSessionContinuation: options.onSessionContinuation,
++				toolCaller: options.toolCaller,
+ 			}),
+ 			sessionDir,
+ 		);
+@@ -1423,22 +1426,20 @@
+ 		return manager;
+ 	}
+ 	// A named session is new: it never auto-resumes.
+-	if (sessionDir || sessionId !== undefined) {
+-		return SessionManager.create(
+-			cwd,
+-			sessionDir ?? (await SessionManager.getDefaultSessionDirAsync(cwd)),
+-			undefined,
+-			{ sessionId },
+-		);
++	if (!sessionDir && sessionId === undefined) {
++		// An explicit startup goal starts fresh. Auto-resume restores the previous model and thinking.
++		if (parsed.goal === undefined && cfgAutoResume.get(activeSettings)) {
++			const manager = await continueRecent();
++			if (manager.getEntries().length > 0) parsed.continue = true;
++			return manager;
++		}
++		// Otherwise the SDK normally allocates the journal. Supply the caller at creation, not on resume.
++		if (!options.toolCaller) return undefined;
+ 	}
+-	// Auto-resume behaves like --continue (marking it, so the session's model/thinking are restored);
+-	// an explicit startup goal starts fresh.
+-	if (parsed.goal === undefined && cfgAutoResume.get(activeSettings)) {
+-		const manager = await continueRecent();
+-		if (manager.getEntries().length > 0) parsed.continue = true;
+-		return manager;
+-	}
+-	return undefined;
++	return SessionManager.create(cwd, sessionDir ?? (await SessionManager.getDefaultSessionDirAsync(cwd)), undefined, {
++		sessionId,
++		toolCaller: options.toolCaller,
++	});
+ }
+ 
+ /**
+@@ -2079,6 +2080,12 @@
+ 			}
+ 		};
+ 		const foreignSource = await exitOnSessionResolutionError(() => resolveForeignSessionSource(parsedArgs));
++		// Bash and eval export these for each call. An interactive or protocol client launched
++		// in the same environment still owns its own chats, even when extensions are disabled.
++		const parentId = $env.PI_SESSION_ID?.trim();
++		const toolCallId = $env.PI_TOOL_CALL_ID?.trim();
++		const toolCaller =
++			!isInteractive && !isProtocolMode && parentId && toolCallId ? { parentId, toolCallId } : undefined;
+ 		let sessionManager = await exitOnSessionResolutionError(() =>
+ 			foreignSource
+ 				? importForeignSession(foreignSource)
+@@ -2093,6 +2100,7 @@
+ 							: session => promptMoveSession(session, startupNoticeStream(parsedArgs)),
+ 						{
+ 							nativeFlagOwnership: "preliminary",
++							toolCaller,
+ 							onSessionContinuation: continuation => resumedContinuations.push(continuation),
+ 						},
+ 					),
+diff --git a/packages/coding-agent/src/session/session-entries.ts b/packages/coding-agent/src/session/session-entries.ts
+--- a/packages/coding-agent/src/session/session-entries.ts
++++ b/packages/coding-agent/src/session/session-entries.ts
+@@ -83,6 +83,12 @@
+ 	return value === "chrome" ? value : undefined;
+ }
+ 
++/** An independent CLI invocation from an agent tool, not a fork of its conversation. */
++export interface ToolCaller {
++	parentId: string;
++	toolCallId: string;
++}
++
+ export interface SessionHeader {
+ 	type: "session";
+ 	version?: number; // v1 sessions don't have this
+@@ -97,6 +103,8 @@
+ 	 * `--resume <id|path>` still opens it.
+ 	 */
+ 	origin?: SessionOrigin;
++	/** Bound to the original id so copies cannot acquire another session's launch provenance. */
++	toolOrigin?: ToolCaller & { sessionId: string };
+ 	/**
+ 	 * Additional workspace directories beyond `cwd` (multi-root workspace).
+ 	 * Absolute, normalized, deduplicated. Absent on legacy single-cwd sessions.
+@@ -185,6 +193,7 @@
+ }
+ 
+ export interface NewSessionOptions {
++	toolCaller?: ToolCaller;
+ 	parentSession?: string;
+ 	/** What created the session from `parentSession`; defaults to `linked`. Ignored without `parentSession`. */
+ 	forkTrigger?: SessionForkTrigger;
+diff --git a/packages/coding-agent/src/session/session-manager.ts b/packages/coding-agent/src/session/session-manager.ts
+--- a/packages/coding-agent/src/session/session-manager.ts
++++ b/packages/coding-agent/src/session/session-manager.ts
+@@ -2768,6 +2768,7 @@
+ 			timestamp,
+ 			cwd: this.#cwd,
+ 			origin: this.#origin,
++			toolOrigin: options?.toolCaller && { ...options.toolCaller, sessionId: this.#sessionId },
+ 			parentSession: options?.parentSession,
+ 			forkTrigger: options?.parentSession === undefined ? undefined : (options.forkTrigger ?? "linked"),
+ 			...origin,
+@@ -5623,7 +5624,7 @@
+ 		cwd: string,
+ 		sessionDir?: string,
+ 		storage: SessionStorage = new FileSessionStorage(),
+-		options?: Pick<NewSessionOptions, "sessionId">,
++		options?: Pick<NewSessionOptions, "sessionId" | "toolCaller">,
+ 	): SessionManager {
+ 		const dir = sessionDir ?? SessionManager.getDefaultSessionDir(cwd, undefined, storage);
+ 		const manager = new SessionManager(cwd, dir, true, storage);
+@@ -5998,7 +5999,10 @@
+ 		cwd: string,
+ 		sessionDir?: string,
+ 		storage: SessionStorage = new FileSessionStorage(),
+-		options: { onSessionContinuation?: (continuation: SessionContinuation) => void } = {},
++		options: {
++			onSessionContinuation?: (continuation: SessionContinuation) => void;
++			toolCaller?: NewSessionOptions["toolCaller"];
++		} = {},
+ 	): Promise<SessionManager> {
+ 		const dir = sessionDir ?? (await SessionManager.getDefaultSessionDirAsync(cwd, undefined, storage));
+ 		const resolvedCwd = path.resolve(cwd);
+@@ -6019,7 +6023,7 @@
+ 				(!sessionDir || pathIsWithin(dir, path.dirname(breadcrumb.sessionFile)))
+ 			) {
+ 				const manager = new SessionManager(cwd, dir, true, storage);
+-				manager.#resetToNewSession();
++				manager.#resetToNewSession({ toolCaller: options.toolCaller });
+ 				return manager;
+ 			}
+ 		} else if (breadcrumb) {
+@@ -6135,7 +6139,7 @@
+ 
+ 		const manager = new SessionManager(cwd, dir, true, storage);
+ 		if (resumed) await manager.setSessionFile(resumed);
+-		else manager.#resetToNewSession();
++		else manager.#resetToNewSession({ toolCaller: options.toolCaller });
+ 		return manager;
+ 	}
+ 
+diff --git a/packages/coding-agent/test/main-tool-origin.test.ts b/packages/coding-agent/test/main-tool-origin.test.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/coding-agent/test/main-tool-origin.test.ts
+@@ -0,0 +1,41 @@
++import { describe, expect, it } from "bun:test";
++import { parseArgs } from "@oh-my-pi/pi-coding-agent/cli/args";
++import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
++import { createSessionManager } from "@oh-my-pi/pi-coding-agent/main";
++import { TempDir } from "@oh-my-pi/pi-utils";
++import { writeSessionFile } from "./helpers/Ucodingagen27";
++
++const toolCaller = { parentId: "parent", toolCallId: "call" };
++
++async function launch(temp: TempDir, args: string[]) {
++	const parsed = parseArgs(["-p", "--no-extensions", "--session-dir", temp.path(), ...args]);
++	const manager = await createSessionManager(parsed, temp.path(), Settings.isolated(), undefined, { toolCaller });
++	if (!manager) throw new Error("expected session");
++	try {
++		const header = manager.getHeader();
++		if (!header) throw new Error("expected session header");
++		return header;
++	} finally {
++		await manager.close();
++	}
++}
++
++describe("tool-launched print sessions", () => {
++	it("records the caller only when allocating a fresh journal", async () => {
++		using temp = TempDir.createSync("omp-tool-origin-");
++		for (const args of [[], ["--continue"]]) {
++			const header = await launch(temp, args);
++			expect(header.toolOrigin).toEqual({ sessionId: header.id, ...toolCaller });
++			expect(header.parentSession).toBeUndefined();
++		}
++	});
++
++	it("does not reclassify an existing journal or a fork", async () => {
++		using temp = TempDir.createSync("omp-tool-resume-");
++		const file = await writeSessionFile(temp, "019ea530-0000-7000-0000-000000000000");
++		for (const flag of ["--resume", "--fork"]) {
++			const header = await launch(temp, [flag, file]);
++			expect(header.toolOrigin).toBeUndefined();
++		}
++	});
++});

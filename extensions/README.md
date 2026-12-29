@@ -67,6 +67,58 @@ in [docs/internals/desktop-integration.md](../docs/internals/desktop-integration
   state directory as a JSON string literal, which is how the extension finds the
   daemon; an embedded entrypoint with any other count of placeholders is refused.
 
+### Sessions started by tools
+
+A Bash tool that runs `omp -p` starts a separate main session. Unlike a
+`task` transcript, it sits beside ordinary chats. The managed control
+extension records `omp-pulse-helper` at the start of a fresh `print` or
+`json` session when omp supplies both `PI_SESSION_ID` and `PI_TOOL_CALL_ID`.
+The entry names the new session, the calling session and the tool call.
+Pulse omits it from the catalogue that feeds chat lists, history search and
+Director. The file still opens by path. Starting a terminal chat, continuing
+a conversation or forking one does not mark it as a helper.
+
+For `--no-extensions`, apply [the native patch](../scripts/omp/tool-origin-v19.8.14.patch)
+to a checkout of `can1357/oh-my-pi` at `v19.8.14` with `git apply` and build
+omp from that checkout. Pulse does not install or patch omp. Only the child
+needs the change. The CLI passes the two IDs to the allocator of a fresh
+headless session. It writes `toolOrigin` in the session header with the same
+three IDs. The extension skips that session. The field does not change how
+omp resumes or forks a conversation. To test the resulting executable here:
+
+```sh
+OMP_BIN=/absolute/path/to/patched/omp OMP_PULSE_TEST_NATIVE_ORIGIN=1 e2e/run.sh e2e/omp/verify-helper-origins.mjs
+```
+
+An unpatched child without the extension, a cleared environment or a marker
+outside the header window can leave a helper visible. A shell that keeps both
+IDs after a tool finishes can pass them on to a manual print run. Pulse never
+guesses from a title, folder or prompt. To recover older launches, run this offline
+with the paths for the relevant omp profile (the log directory is optional):
+
+```sh
+node scripts/omp/helper-origins.mjs ~/.local/share/omp/sessions ~/.local/state/omp/logs > candidates.json
+```
+
+Review the file before using it. `pid` matches a Bash spawn to omp's start
+log within the tool call. `argv` matches a single session created during
+the call to an expanded print argument. Identical prompts and missing logs
+can make this ambiguous. Check the parent tool calls, especially for
+interactive launches. The script prints IDs and the evidence type only.
+
+Copy the approved entries into `helpers` in `.pulse-origins.json` at the
+root of the sessions directory. To bring back a helper, even one marked by
+the extension, add its ID to `visible`. Preserve any existing entries. Pulse
+reads this file on the next catalogue scan and ignores malformed files and
+files larger than 1 MiB. No transcript needs editing.
+
+```json
+{
+  "helpers": [{"sessionId":"child-id", "parentId":"parent-id", "toolCallId":"call-id"}],
+  "visible": ["another-child-id"]
+}
+```
+
 ## Tern
 
 There is no Tern plugin or helper. The control extension (`omp-pulse-control.ts`)
