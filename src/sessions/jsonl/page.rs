@@ -14,6 +14,18 @@ use std::path::Path;
 /// without ever over-reading — the limit cut-off stops the reads entirely.
 const FORWARD_CHUNK: usize = 256 * 1024;
 
+// Give a reply its revision where we still have the actual bytes. A list
+// refresh can overtake history, including a rewrite under the same entry id.
+fn for_phone(entry: &mut Value, line: &[u8]) {
+    super::slim::slim_entry(entry);
+    if let Some(obj) = entry.as_object_mut() {
+        obj.remove("replyRevision");
+        if obj.get("type").is_some_and(|kind| kind == "message") {
+            entry["replyRevision"] = Value::String(format!("{:016x}", stable_revision(line)));
+        }
+    }
+}
+
 /// Incremental forward read: parse complete newline-terminated JSONL lines
 /// strictly after byte offset `after` through EOF, returning at most `limit`
 /// entries (oldest→newest) plus `end_offset` = the byte offset just past the
@@ -112,7 +124,7 @@ pub fn read_forward(path: &Path, after: u64, limit: usize) -> ForwardRead {
                 let line = &buf[line_start as usize..nl];
                 if !line.is_empty() {
                     if let Ok(mut v) = serde_json::from_slice::<Value>(line) {
-                        super::slim::slim_entry(&mut v);
+                        for_phone(&mut v, line);
                         entries.push(v);
                     }
                     consumed_end = line_end;
@@ -306,7 +318,7 @@ pub fn read_backward(path: &Path, before: Option<u64>, limit: usize) -> Backward
             for &ri in real[real.len() - take..].iter().rev() {
                 match serde_json::from_slice::<Value>(complete[ri].0) {
                     Ok(mut v) => {
-                        super::slim::slim_entry(&mut v);
+                        for_phone(&mut v, complete[ri].0);
                         newest_first.push(v);
                     }
                     Err(_) if torn_tail == Some(lo + ri) => {
@@ -386,6 +398,45 @@ impl RecentLines {
             })
             .filter(|(_, line)| !line.is_empty())
     }
+}
+
+/// A checked prompt may go only to the chat the person read. Its title and
+/// usage records may have changed. Tool results and moves in the tree count
+/// even when they draw no row. On a torn, unreadable or huge tail we have
+/// no witness, so leave the message for review rather than guessing.
+pub(crate) fn reply_leaf(path: &Path, revision: u64) -> Option<String> {
+    let tail = RecentLines::read(path, 2 * 1024 * 1024).ok()?;
+    if !tail.bytes.ends_with(b"\n") {
+        return None;
+    }
+    let mut leaf = None;
+    for (_, line) in tail.newest_first() {
+        let entry = serde_json::from_slice::<Value>(line).ok()?;
+        let kind = entry.get("type")?.as_str()?;
+        if matches!(kind, "title" | "session") {
+            continue;
+        }
+        if leaf.is_none() {
+            leaf = entry
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned);
+        }
+        if entry.get("activeLeafId").is_some() || entry["customType"] == "omp-pulse-goto" {
+            return None;
+        }
+        match kind {
+            "message" => {
+                return (stable_revision(line) == revision)
+                    .then_some(leaf)
+                    .flatten();
+            }
+            "custom_message" | "compaction" | "branch_summary" | "job_result" => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The newest unresolved request recorded near the end of the transcript.
@@ -621,6 +672,42 @@ impl WinBuf {
 mod tests {
     use super::*;
     use crate::sessions::jsonl::tests::scratch;
+
+    #[test]
+    fn the_reply_seen_offline_must_still_be_current() {
+        let line =
+            r#"{"type":"message","id":"one","message":{"role":"assistant","content":"before"}}"#;
+        let path = scratch("offline-reply", &format!("{line}\n"));
+        let page = read_backward(&path, None, 10);
+        let stamp = &page.entries[0]["replyRevision"];
+        let revision = u64::from_str_radix(stamp.as_str().unwrap(), 16).unwrap();
+        assert_eq!(
+            read_forward(&path, 0, 10).entries[0]["replyRevision"],
+            *stamp
+        );
+        assert_eq!(reply_leaf(&path, revision).as_deref(), Some("one"));
+        fs::write(
+            &path,
+            format!(
+                r#"{line}
+{{"type":"title","title":"new"}}
+"#
+            ),
+        )
+        .unwrap();
+        assert_eq!(reply_leaf(&path, revision).as_deref(), Some("one"));
+        for tail in [
+            line.replace("before", "after") + "\n",
+            "{\"type\":\"custom\",\"customType\":\"omp-pulse-goto\"}\n".to_owned(),
+            "{\"type\":\"message\"".to_owned(),
+            "not json\n".to_owned(),
+        ] {
+            fs::write(&path, format!("{line}\n{tail}")).unwrap();
+            assert_eq!(reply_leaf(&path, revision), None);
+        }
+        fs::remove_file(&path).unwrap();
+        assert_eq!(reply_leaf(&path, revision), None);
+    }
 
     #[test]
     fn persisted_approval_only_clears_on_its_resolution_result_or_session_end() {

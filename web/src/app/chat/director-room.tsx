@@ -53,6 +53,7 @@ export function useDirectorRoom(
     onSaved: () => Promise<boolean> | void,
     delivery?: PromptDelivery,
     beforeSave?: BeforeSave,
+    after?: string,
   ): Promise<void> => {
     let promptText = text;
     let promptImages = images;
@@ -91,6 +92,7 @@ export function useDirectorRoom(
       },
       delivery,
       beforeSave,
+      after,
     );
   };
   const quote = isDirector && director?.pendingContext ? (

@@ -1,5 +1,5 @@
 import { saveBlob } from "../platform/native-shell";
-import { ReceiptValidationError, validateBoundReceiptResponse } from "./command-receipt";
+import { ReceiptValidationError, UNCHANGED, validateBoundReceiptResponse } from "./command-receipt";
 import type { CommandReceipt, CommandReceiptState, ReceiptResponse } from "./api-types";
 import { usesNativeOutbox, nativeOutboxRequest, nativeSaveAttempt, NativeOutboxError, subscribeNativeOutboxChanges, nativeChangeEventsSupported } from "./native-outbox";
 import { startVisibleInterval } from "./visible-interval";
@@ -106,6 +106,7 @@ type EnqueueInput = {
   images?: readonly QueuedImage[];
   commandId?: string;
   namespace?: string;
+  after?: string;
   delivery?: PromptDelivery;
 };
 type StoredCommand = QueuedPrompt & {
@@ -1020,10 +1021,11 @@ export function recoverCommand(input: EnqueueInput): Promise<QueuedPrompt> {
 
 async function storeCommand(input: EnqueueInput, state: "saved" | "uncertain", beforeSave?: BeforeSave): Promise<QueuedPrompt> {
   const namespace = scopeOf(input.namespace);
+  const prefix = input.after === undefined ? "" : `after1-${/^[a-f0-9]{16}$/.test(input.after) ? input.after : "unknown"}-`;
   if (usesNativeOutbox()) {
     if (state === "saved") await assertNoPendingEdit(input.sessionPath, namespace);
     const images = input.images ?? [];
-    const commandId = input.commandId ?? nativeSaveAttempt(namespace, input.sessionPath, sha256Hex(JSON.stringify([input.text, images])));
+    const commandId = input.commandId ?? nativeSaveAttempt(namespace, input.sessionPath, sha256Hex(JSON.stringify([input.text, images])), prefix);
     beforeSave?.(input.sessionPath, commandId);
     const command = { ...input, commandId, images, state };
     // A save can commit while its acknowledgement is stuck behind a busy
@@ -1066,7 +1068,7 @@ async function storeCommand(input: EnqueueInput, state: "saved" | "uncertain", b
       (sum, record) => isOld(record, now) ? sum : sum + record.text.length * 2 + record.imageBytes,
       0,
     );
-    const commandId = input.commandId ?? makeId();
+    const commandId = input.commandId ?? prefix + makeId();
     const existing = retained.find((record) => record.commandId === commandId);
     if (existing) {
       if (
@@ -1479,6 +1481,7 @@ export async function clearAsync(
     catch { /* Unavailable display storage must not block clearing the actual outbox. */ }
   }
   if (usesNativeOutbox()) {
+    if (sessionPath) await nativeOutboxRequest("clear", scope, { sessionPath: sessionPath + UNCHANGED });
     await nativeOutboxRequest("clear", scope, { sessionPath });
     await refreshNativeSnapshot(scope);
     return;

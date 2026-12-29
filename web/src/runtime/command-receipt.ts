@@ -38,6 +38,24 @@ export function validateCommandReceipt(
   return value as CommandReceipt;
 }
 
+// A conditional command carries its revision for its whole lifetime. Address
+// it to a non-file so even an older daemon cannot take it unconditionally.
+export const UNCHANGED = "#unchanged";
+export function promptPath({ commandId, sessionPath }: ReceiptIntent): string {
+  return commandId.startsWith("after1-") ? sessionPath + UNCHANGED : sessionPath;
+}
+
+/** Bind the reply to the exact address posted before returning to the chat's
+ * name. A later scoped GET names that same file without a condition. */
+export function validatePromptResponse(value: unknown, intent: ReceiptIntent): ReceiptResponse {
+  const path = promptPath(intent);
+  if (path === intent.sessionPath) return validateBoundReceiptResponse(value, intent);
+  const response = validateBoundReceiptResponse(value, { commandId: intent.commandId, sessionPath: path });
+  return validateBoundReceiptResponse({ ...response,
+    receiptBinding: { ...response.receiptBinding, requestedSessionPath: intent.sessionPath },
+  }, intent);
+}
+
 export const RECEIPT_BINDING_CAPABILITY = "receipt-session-binding-v1";
 
 function validateBinding(value: unknown, receipt: CommandReceipt, sessionPath: string): ReceiptBinding {

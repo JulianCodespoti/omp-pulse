@@ -78,8 +78,14 @@ pub(super) fn receipt_response(
     // Validate before looking up the ID: 404 means absent after a valid scope,
     // never an invalid path or a receipt for a different canonical session.
     let canonical = if let Some(raw) = raw {
-        let resolved =
-            session_under_root(cfg, raw).and_then(|path| path.to_str().map(str::to_owned));
+        let target = if raw.ends_with("#unchanged") {
+            super::prompt::prompt_target(raw, command_id).map(|(target, _)| target)
+        } else {
+            Some(raw)
+        };
+        let resolved = target
+            .and_then(|name| session_under_root(cfg, name))
+            .and_then(|path| path.to_str().map(str::to_owned));
         let Some(canonical) = resolved else {
             return json_response(
                 StatusCode::BAD_REQUEST,

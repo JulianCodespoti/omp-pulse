@@ -647,11 +647,15 @@ export class SimDaemon {
     if (url.pathname === "/api/version")
       return { protocolVersion: 1, minClientProtocolVersion: 1, releaseId: "replay", capabilities: ["receipt-session-binding-v1"] };
     if (url.pathname === "/api/prompt") {
-      this.#sentTo.set(body.commandId, { path: body.sessionPath, text: body.text });
-      if (body.sessionPath !== this.#path) this.inbox.push({ type: "session_follow", from: body.sessionPath });
+      // Let the simulated writer take the message as before, even across a
+      // restart. Its receipt names the file, never the conditional address
+      // the phone had to use for the POST.
+      const path = body.commandId.startsWith("after1-") ? body.sessionPath.replace(/#unchanged$/, "") : body.sessionPath;
+      this.#sentTo.set(body.commandId, { path, text: body.text });
+      if (path !== this.#path) this.inbox.push({ type: "session_follow", from: path });
       if (body.delivery === "interrupt") this.#omp.abort();
       this.#omp.take({ text: body.text, command: body.commandId }, body.delivery);
-      return this.#receipt(body.commandId);
+      return this.#receipt(body.commandId, null, body.sessionPath);
     }
     if (url.pathname.startsWith("/api/receipts/")) return this.#receipt(decodeURIComponent(url.pathname.slice("/api/receipts/".length)), url.searchParams);
     if (url.pathname === "/api/rpc" && body.command === "remove_queued_message") {
@@ -667,7 +671,7 @@ export class SimDaemon {
     }
     return {};
   }
-  #receipt(commandId, query) {
+  #receipt(commandId, query, requested) {
     let progress = this.#omp.progress(commandId);
     const sessionPath = this.#sentTo.get(commandId)?.path;
     // Of a prompt handed to a desktop nobody tells the daemon more than that (src/server/http/prompt.rs send_to_desktop).
@@ -679,7 +683,7 @@ export class SimDaemon {
       ok: true,
       ...written && { written },
       receipt: { commandId, sessionPath, ...progress },
-      receiptBinding: { version: 1, requestedSessionPath: sessionPath, canonicalSessionPath: sessionPath },
+      receiptBinding: { version: 1, requestedSessionPath: requested ?? sessionPath, canonicalSessionPath: sessionPath },
     };
   }
   // src/authority/receipt_proof.rs. Only the POST, receipt times and

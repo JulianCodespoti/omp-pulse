@@ -176,9 +176,28 @@ pub enum PromptDelivery {
     Steer,
     Queue,
     Interrupt,
+    /// An offline reply is never a steer. Preserve the condition even in the
+    /// queue handed to the next daemon during an in-place update.
+    IfUnchanged(Option<u64>),
 }
 
+pub(crate) const CHAT_CHANGED: &str = "This chat changed or is still running. Read the latest reply, then edit or discard this message.";
+
 impl PromptDelivery {
+    pub(crate) async fn reply_leaf(self, file: &str) -> Result<Option<String>, String> {
+        let Self::IfUnchanged(expected) = self else {
+            return Ok(None);
+        };
+        let revision = expected.ok_or_else(|| CHAT_CHANGED.to_owned())?;
+        let path = std::path::PathBuf::from(file);
+        crate::task::spawn_blocking(move || crate::sessions::jsonl::reply_leaf(&path, revision))
+            .await
+            .ok()
+            .flatten()
+            .map(Some)
+            .ok_or_else(|| CHAT_CHANGED.to_owned())
+    }
+
     /// `delivery` from `/api/prompt`. Absent means steer, matching the TUI;
     /// an unknown word is refused rather than guessed, because guessing
     /// wrong either aborts work the user wanted or ignores a redirect.
@@ -195,7 +214,7 @@ impl PromptDelivery {
     /// `abort_and_prompt` aborts and then prompts under the same request id,
     /// so the receipt correlation (`pulse-prompt:<commandId>`) is unchanged.
     ///
-    /// A `prompt` always carries `streamingBehavior`. omp reads it only while
+    /// A normal `prompt` always carries `streamingBehavior`. omp reads it only while
     /// its own turn is streaming (omp 18.8.6: `if (this.isStreaming) { const _
     /// = t?.streamingBehavior; if (!_) throw … }`) and an idle omp ignores it.
     /// Our `streaming` flag lags omp's (it flips on agent_start), so always
@@ -207,6 +226,7 @@ impl PromptDelivery {
             Self::Interrupt if streaming => ("abort_and_prompt", None),
             Self::Steer | Self::Interrupt => ("prompt", Some("steer")),
             Self::Queue => ("prompt", Some("followUp")),
+            Self::IfUnchanged(_) => ("prompt", None),
         }
     }
 
@@ -221,6 +241,7 @@ impl PromptDelivery {
     pub fn bridge_deliver_as_for(self, supports_interrupt: bool) -> &'static str {
         match self {
             Self::Steer => "steer",
+            Self::IfUnchanged(_) => "ifUnchanged",
             Self::Interrupt if supports_interrupt => "interrupt",
             Self::Queue | Self::Interrupt => "followUp",
         }
@@ -1404,6 +1425,14 @@ impl ChildManager {
                 start.elapsed().as_millis() as u64,
             );
             into(&session)?;
+            // Recheck the actual writer's file, not the one first named in
+            // the request. Boot, waiting for a slot and switching can all
+            // have given another device time to finish the work.
+            if delivery.reply_leaf(&session).await?.is_some()
+                && child.streaming.load(Ordering::SeqCst)
+            {
+                return Err(DispatchError::Unsent(CHAT_CHANGED.to_owned()));
+            }
             let events = self.tx.subscribe();
             let sent =
                 Self::prompt_child(&child, &session, command_id, text, images, delivery).await;
@@ -1467,7 +1496,11 @@ impl ChildManager {
         }
         let (command, streaming_behavior) =
             delivery.child_rpc(child.streaming.load(Ordering::SeqCst));
-        if let Some(behavior) = streaming_behavior {
+        if matches!(delivery, PromptDelivery::IfUnchanged(_)) {
+            // A missing mode normally defaults to followUp in rpc_frame.
+            // Tell omp to reject if it has started a turn ahead of us.
+            params.insert("streamingBehavior".to_owned(), Value::Null);
+        } else if let Some(behavior) = streaming_behavior {
             params.insert(
                 "streamingBehavior".to_string(),
                 Value::String(behavior.to_string()),

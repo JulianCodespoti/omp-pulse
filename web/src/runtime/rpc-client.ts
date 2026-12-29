@@ -8,7 +8,7 @@ import {
   type PluginOptionValues,
   type PluginSourceReading,
 } from "../domain/plugins";
-import { ReceiptValidationError, RECEIPT_BINDING_CAPABILITY, validateBoundReceiptResponse, validateCommandReceipt, retainedReceiptBinding } from "./command-receipt";
+import { ReceiptValidationError, RECEIPT_BINDING_CAPABILITY, promptPath, validatePromptResponse, validateBoundReceiptResponse, validateCommandReceipt, retainedReceiptBinding } from "./command-receipt";
 import { parseAskContent, type AskContent } from "./extension-dialogs";
 import { acknowledgeNativeSave, usesNativeOutbox } from "./native-outbox";
 import { newChatName, type NewChatStart } from "./new-chat-name";
@@ -748,7 +748,7 @@ export class DaemonApi {
     } catch (error) {
       throw new UndispatchedError(error);
     }
-    const body: PromptRequest = { commandId, sessionPath, text };
+    const body: PromptRequest = { commandId, sessionPath: promptPath({ commandId, sessionPath }), text };
     if (images.length > 0) body.images = images.map((image) => ({ ...image }));
     if (delivery) body.delivery = delivery;
     const data = await this.fetchJson<PromptResponse>("/api/prompt", {
@@ -756,7 +756,7 @@ export class DaemonApi {
       body: JSON.stringify(body),
       signal,
     });
-    return validateBoundReceiptResponse(data, { commandId, sessionPath });
+    return validatePromptResponse(data, { commandId, sessionPath });
   }
 
   async getReceipts(sessionPath?: string): Promise<CommandReceipt[]> {
