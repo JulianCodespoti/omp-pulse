@@ -299,6 +299,7 @@ failures.
 | `verify-reliability-transitions.mjs` | browser | cross-layer reliability transitions | scripted |
 | `verify-resync-turn.mjs` | browser | a turn whose end frames were dropped still ends on screen | scripted |
 | `verify-send-clock.mjs` | browser | a clock correction with the first request held: both phones see the four sends in the right chats and in order | scripted |
+| `verify-cold-send.mjs` | browser | restart offline on read and control devices, then reconnect and check one reply | scripted |
 | `verify-send.mjs` | browser | the primary journey: create a session, send, get a reply | scripted |
 | `verify-session-actions.mjs` | browser | every session-sheet action does its job | no |
 | `verify-shared-drafts.mjs` | browser | two views of one conversation do not overwrite a saved draft | no |

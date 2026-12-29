@@ -258,6 +258,8 @@ export interface OmpSessionState {
   openGeneration: number;
   /** The daemon rejected our pairing token (401/403); the app must re-pair. */
   authRejected: boolean;
+  /** A pairing-scoped hint for the outbox. Only the computer authorises a POST. */
+  deviceCanSend?: boolean;
   /** Live roster of the desktop-linked session's agents, pushed as `live_agents`. */
   liveAgents: unknown[];
   /** Latest complete host-reported running subagent count; null is unknown. */
@@ -412,6 +414,7 @@ export function selectSessionCapability(
   path: string,
   method: "send" | "stop" | "answer" | "settings" | "bash" | "queue" | "interrupt",
 ): boolean | null {
+  if (method === "send" && (state.deviceCanSend === false || state.authRejected)) return false;
   const authority = selectSessionAuthority(state, path);
   if (authority?.confidence === "confirmed") {
     const specific = authority.capabilities[method];
@@ -420,8 +423,17 @@ export function selectSessionCapability(
   }
   // Inferred owner/capability evidence never narrows an existing write route.
   if (!authority) {
-    const legacy = state.sessions.find((session) => session.path === path)?.capabilities;
-    if (legacy?.control === false) return false;
+    const row = state.sessions.find((session) => session.path === path);
+    // The offline listing is for display, never installed as live authority.
+    // An idle chat often has no agent to control. Like an online send, a
+    // paired writer can leave a message for a new one. Don't infer Stop,
+    // Queue or a right to take over somebody else's session from this.
+    if (method === "send" && state.deviceCanSend) {
+      const listed = parseSessionAuthority(row?.sessionState);
+      if (listed?.confidence === "confirmed" && typeof listed.capabilities.send === "boolean") return listed.capabilities.send;
+      if (listed?.confidence === "inferred" && listed.owner.kind === "none") return null;
+    }
+    if (row?.capabilities?.control === false) return false;
   }
   return null;
 }
@@ -680,7 +692,7 @@ export function parseQueuedMessages(source: unknown): QueuedMessages | null {
   };
 }
 
-type SessionScopedState = Omit<OmpSessionState, "sessions" | "sessionProjects" | "sessionsNextCursor" | "sessionsScope" | "sessionsLoadingMore" | "sessionsUpdatedAt" | "sendMode" | "sessionAuthorities" | "legacySessionTurns" | "connection" | "authRejected" | "openGeneration">;
+type SessionScopedState = Omit<OmpSessionState, "sessions" | "sessionProjects" | "sessionsNextCursor" | "sessionsScope" | "sessionsLoadingMore" | "sessionsUpdatedAt" | "sendMode" | "sessionAuthorities" | "legacySessionTurns" | "connection" | "authRejected" | "deviceCanSend" | "openGeneration">;
 
 type ShownTranscript = Pick<OmpSessionState, "transcript" | "messages" | "streamingMessage" | "historyCursor" | "endOffset" | "evictedBottom" | "evictedBottomAfter">;
 

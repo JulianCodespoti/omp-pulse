@@ -84,6 +84,7 @@ interface StoredMetaIndex {
 // as the listing did not change. The snapshot is paint-only: the first
 // network fetch after a cold start is always a full 200.
 export interface CachedSessionList {
+  deviceCanSend?: boolean;
   sessions: OmpSessionSummary[];
   projects?: OmpProjectSummary[];
   savedAt: number;
@@ -835,6 +836,7 @@ export async function loadTail(
 // A periodic rewrite keeps savedAt (the "refreshed" age shown after a cold
 // open) and the TTL honest while the listing stays unchanged.
 interface SessionListWrite {
+  deviceCanSend?: boolean;
   sessions: readonly OmpSessionSummary[];
   sessionCount: number;
   projects: readonly OmpProjectSummary[] | undefined;
@@ -846,12 +848,14 @@ export async function saveSessionList(
   sessions: readonly OmpSessionSummary[],
   namespace?: string,
   projects?: readonly OmpProjectSummary[],
+  deviceCanSend?: boolean,
 ): Promise<void> {
   const scope = scopeOf(namespace);
   const savedAt = Date.now();
   const last = lastSessionListWrite.get(scope);
   if (
     last &&
+    last.deviceCanSend === deviceCanSend &&
     last.sessions === sessions &&
     last.sessionCount === sessions.length &&
     last.projects === projects &&
@@ -861,6 +865,7 @@ export async function saveSessionList(
     return;
   const remember = () =>
     lastSessionListWrite.set(scope, {
+      deviceCanSend,
       sessions,
       sessionCount: sessions.length,
       projects,
@@ -871,6 +876,7 @@ export async function saveSessionList(
     const bounded = sessions.slice(0, MAX_SESSION_LIST_ROWS);
     const partial: Omit<StoredSessionList, "bytes"> = {
       key: sessionListKey(scope),
+      deviceCanSend,
       namespace: scope,
       sessions: [],
       projects: projects ? [...projects] : undefined,
@@ -935,6 +941,7 @@ export async function loadSessionList(
     }
     return {
       sessions: record.sessions.slice(0, MAX_SESSION_LIST_ROWS),
+      ...(typeof record.deviceCanSend === "boolean" ? { deviceCanSend: record.deviceCanSend } : {}),
       projects: Array.isArray(record.projects) ? record.projects : undefined,
       savedAt: record.savedAt,
     };
