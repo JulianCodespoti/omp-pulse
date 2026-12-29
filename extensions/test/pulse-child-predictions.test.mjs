@@ -98,3 +98,12 @@ test('a run that omp meant to go on with, and that only waits now, is told to th
   }
   assert.deepEqual(found, [['omp-pulse-waiting', 'true']]);
 });
+
+test('older workers already report their async wait over RPC', (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const f = fixture();
+  f.session.hasPendingAsyncWork = () => true;
+  f.ctx.ui.setStatus = () => assert.fail('duplicate pause');
+  f.emit('agent_end', { willContinue: true });
+  t.mock.timers.tick(60_000);
+});

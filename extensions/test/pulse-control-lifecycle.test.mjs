@@ -617,6 +617,37 @@ test('an omp loop waiting on background work stops streaming, survives hello, an
   assert.notEqual((await f.connect()).hello.awaitingAsyncWork, true);
 });
 
+test('an older desktop reports a quiet async wait on binding and after a continuation', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  let pending = true;
+  const f = await fixture(t, ({ owner }) => Object.assign(owner, {
+    isStreaming: false, hasPendingAsyncWork: () => pending,
+  }));
+  const stream = await f.connect();
+  assert.equal(stream.hello.awaitingAsyncWork, true);
+  assert.equal(stream.hello.isStreaming, false);
+  for (const busy of ['isStreaming', 'isRetrying', 'isCompacting']) {
+    f.owner[busy] = true;
+    await f.emit('agent_start');
+    await stream.next();
+    await f.emit('agent_end', { messages: [], willContinue: true });
+    assert.equal((await stream.next()).awaitingAsyncWork, undefined);
+    t.mock.timers.tick(20_000);
+    f.owner[busy] = false;
+    t.mock.timers.tick(5_000);
+    assert.deepEqual(stream.socket.frames, [], busy);
+    t.mock.timers.tick(10_000);
+    assert.deepEqual(stream.socket.frames.splice(0), [
+      { type: 'agent_end', messages: [], isTerminal: false, awaitingAsyncWork: true, yielded: true },
+    ]);
+  }
+  pending = false;
+  await f.emit('agent_start');
+  await f.emit('agent_end', { messages: [], willContinue: true });
+  t.mock.timers.tick(20_000);
+  assert.equal((await (await f.request('get_state')).json()).data.hasPendingAsyncWork, false);
+});
+
 test('a run that omp meant to go on with, and that only waits now, is reported', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const f = await fixture(t);
@@ -648,7 +679,7 @@ test('a run that goes on, ends or has nothing to wait for is not reported as wai
   t.mock.timers.enable({ apis: ['setInterval'] });
   const f = await fixture(t);
   const stream = await f.connect();
-  const quiet = { isRunActive: true, isStreaming: false, wakeSources: { jobs: [{}] } };
+  const quiet = { isRunActive: true, hasPendingAsyncWork: () => true, isStreaming: false, wakeSources: { jobs: [{}] } };
   for (const [state, next] of [
     [{ isStreaming: true }, undefined], [{ isCompacting: true }, undefined], [{ wakeSources: undefined }, undefined],
     [{ isRunActive: false }, undefined], [{}, 'agent_start'], [{}, 'agent_end'],

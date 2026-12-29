@@ -9,7 +9,7 @@ import type {
 } from "@oh-my-pi/pi-coding-agent";
 import { OwnerQueueAccess } from "./pulse-queue.ts";
 import { loadModelSpeedApi } from "./pulse-model-speed.ts";
-import { watchQuietRun } from "./pulse-quiet-run.ts";
+import { runActivity, watchQuietRun } from "./pulse-quiet-run.ts";
 import type {
   BridgeState,
   DesktopLoaders,
@@ -676,9 +676,8 @@ export default function ompPulseControl(
         // Navigation retires a run even if omp abandons it without agent_end.
         resetStreamState(state);
         forgetRun(state);
-        state.runState = session?.isRunActive && session.isStreaming === false && session.wakeSources !== undefined
-          ? "awaiting"
-          : session?.isRunActive || !context.isIdle() ? "running" : "idle";
+        const activity = runActivity(session);
+        state.runState = activity === "idle" && !context.isIdle() ? "running" : activity;
         state.dialogs.clear();
         state.planReview = undefined;
         state.feedback.clear();

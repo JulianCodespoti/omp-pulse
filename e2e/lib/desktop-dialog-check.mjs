@@ -97,6 +97,15 @@ try {
   const receipt = await readReceipt(join(tmp, "desktop-dialog-answers.json"));
   assert.deepEqual(receipt, ["Orchid", "Juniper", expectedForm], "phone answers must reach the desktop callbacks");
   console.log("Desktop dialog replies survived a phone reload and reached the linked TUI.");
+
+  // Before omp 19.1 the phone builds this list from get_available_models.
+  // Look for the other model: the current one can come from the chat header.
+  await page.locator('[data-testid="composer-input"]').click();
+  await page.locator('[data-testid="composer-model"]').click();
+  const picker = '[data-testid="model-picker"][data-open]';
+  await page.locator(`${picker} [data-testid="model-search"]`).fill("desktop-effort");
+  await page.waitForSelector(`${picker} [data-model="pulsefixture/desktop-effort"]`, { visible: true });
+  console.log("The phone found the other desktop model in the picker.");
 } finally {
   await browser.close();
 }

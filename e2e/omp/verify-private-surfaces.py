@@ -844,7 +844,8 @@ def ui_methods(chat):
 
 
 def run_state(chat):
-    missing = chat.probe('probe-run-state')()
+    # omp 18.21 introduced runs and replaced hasPendingAsyncWork() with wakeSources.
+    missing = chat.probe('probe-run-state legacy' if VERSION < (18, 21, 0) else 'probe-run-state')()
     assert not missing, f'a session no longer has {", ".join(missing)}'
 
 

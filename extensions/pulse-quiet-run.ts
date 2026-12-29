@@ -6,9 +6,23 @@ export type RunOwner = {
   readonly isRetrying?: boolean;
   /** What outside the agent can wake it. */
   readonly wakeSources?: object;
+  /** Before omp 18.21, async jobs were the only wake source. */
+  hasPendingAsyncWork?: () => boolean;
 };
 
 const LOOK_EVERY_MS = 5_000;
+
+/** The same pause must look the same on first binding and between loops. */
+export function runActivity(run: RunOwner | undefined): "idle" | "running" | "awaiting" {
+  if (!run) return "idle";
+  // omp 18.10.4 tells extensions only willContinue, even for a background
+  // wait. Its session can still tell us whether a job will wake the agent.
+  // An explicit false from a newer owner's isRunActive always wins.
+  const active = run.isRunActive;
+  if (!(active ?? run.hasPendingAsyncWork?.())) return "idle";
+  if (run.isStreaming !== false || run.isCompacting || run.isRetrying) return "running";
+  return active === undefined || run.wakeSources !== undefined ? "awaiting" : "running";
+}
 
 /**
  * Find out that a run has come to wait for background work when omp does not say so.
@@ -23,12 +37,12 @@ const LOOK_EVERY_MS = 5_000;
 export function watchQuietRun(owner: () => RunOwner | undefined, waits: () => void): () => void {
   let wasQuiet = false;
   const timer = setInterval(() => {
-    const run = owner();
-    if (!run?.isRunActive) {
+    const activity = runActivity(owner());
+    if (activity === "idle") {
       clearInterval(timer);
       return;
     }
-    const isQuiet = run.isStreaming === false && !run.isCompacting && !run.isRetrying && run.wakeSources !== undefined;
+    const isQuiet = activity === "awaiting";
     if (wasQuiet && isQuiet) {
       clearInterval(timer);
       waits();
