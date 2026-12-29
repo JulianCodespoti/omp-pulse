@@ -17,11 +17,11 @@ import { createElement as h, act } from ${JSON.stringify(require.resolve('react'
 import { createRoot } from ${JSON.stringify(require.resolve('react-dom/client'))};
 import { createOmpStore, parseQueuedMessages, NO_QUEUED_MESSAGES } from ${JSON.stringify(resolve(root,'web/src/runtime/omp-store.ts'))};
 import { OmpSessionController } from ${JSON.stringify(resolve(root,'web/src/runtime/omp-session-controller.ts'))};
-import { QueuedMessagesBar } from ${JSON.stringify(resolve(root,'web/src/app/chat/QueuedMessagesBar.tsx'))};
+import { OutgoingMessages } from ${JSON.stringify(resolve(root,'web/src/app/chat/OutgoingMessages.tsx'))};
 import { Notices } from ${JSON.stringify(resolve(root,'web/src/app/Notices.tsx'))};
 import { readDraft } from ${JSON.stringify(resolve(root,'web/src/app/composer/use-draft.ts'))};
 window.fixture={act,createOmpStore,parseQueuedMessages,NO_QUEUED_MESSAGES,OmpSessionController,readDraft,
- mount(controller){const root=createRoot(document.getElementById('root'));root.render(h('div',null,h(QueuedMessagesBar,{controller,pending:[]}),h(Notices)));return root}};
+ mount(controller){const root=createRoot(document.getElementById('root'));root.render(h('div',null,h(OutgoingMessages,{controller,pending:[]}),h(Notices)));return root}};
 `, [{name:'synthetic-import-meta',transform(source,id){
   if(id.endsWith('/server-version.ts'))return source.replaceAll('import.meta',JSON.stringify({env:{VITE_PROTOCOL_VERSION:3,VITE_RELEASE_ID:'synthetic-queue-preparation'}}));
 }}]);
@@ -168,13 +168,13 @@ test('P1 real store identity, notification equality and existing resets',()=>{
 
 test('taken steering immediately loses Edit and Remove while identical held rows retain exact actions',async t=>{
   await withQueue(t,async c=>{
-    await c.update(actionableQueue(0));assert.equal(rows(c.w)[0].querySelectorAll('button').length,2);
+    await c.update(actionableQueue(0));assert.equal(rows(c.w)[0].querySelectorAll('button').length,3);
     await c.update(actionableQueue(1));
-    assert.equal(rows(c.w)[0].querySelectorAll('button').length,0);
+    assert.equal(rows(c.w)[0].querySelectorAll('button').length,1);
     assert.match(rows(c.w)[0].textContent,/Read by omp/);
-    assert.equal(rows(c.w)[1].querySelectorAll('button').length,2);
+    assert.equal(rows(c.w)[1].querySelectorAll('button').length,3);
     await c.update(actionableQueue(null));
-    for(const row of rows(c.w).slice(0,3))assert.equal(row.querySelectorAll('button').length,0);
+    for(const row of rows(c.w).slice(0,3))assert.equal(row.querySelectorAll('button').length,1);
     assert.equal(c.commands().length,0);
   });
 });
@@ -185,11 +185,11 @@ test('taken owner IDs lock steering and follow-up rows but leave identical held 
     const [takenSteering,heldSteering,takenFollowUp,heldFollowUp]=rows(c.w);
     const actions=row=>[...row.querySelectorAll('button')].map(button=>button.getAttribute('aria-label'));
     for(const row of [takenSteering,takenFollowUp]){
-      assert.deepEqual(actions(row),[]);
+      assert.deepEqual(actions(row),['Dismiss notification']);
       assert.match(row.textContent,/Read by omp/);
     }
-    assert.deepEqual(actions(heldSteering),['Edit','Remove queued message']);
-    assert.deepEqual(actions(heldFollowUp),['Edit','Send now','Remove queued message']);
+    assert.deepEqual(actions(heldSteering),['Edit','Remove queued message','Dismiss notification']);
+    assert.deepEqual(actions(heldFollowUp),['Edit','Send now','Remove queued message','Dismiss notification']);
   });
 });
 
@@ -206,7 +206,7 @@ for(const action of ['remove','promote'])for(const outcome of ['true','false','e
     await c.update(actionableQueue(0));const row=rows(c.w)[3];const button=row.querySelector(action==='remove'?'button[aria-label="Remove queued message"]':'button[aria-label="Send now"]');const saved=callback(button),beforeDispatch=c.store.getState().queuedMessages;
     await c.act(()=>button.click());assert.equal(c.pending.length,1);assert.equal(button.disabled,true);assert.equal(c.store.getState().queuedMessages,beforeDispatch);assert.equal(rows(c.w).length,4);
     for(const marker of [1,null]){await c.update(actionableQueue(marker));assert.equal(button.disabled,true);assert.equal(rows(c.w)[3]===row,true);await c.act(()=>saved());assert.equal(c.pending.length,1);assert.equal(c.commands().length,1)}
-    if(action==='promote')assert.ok([...row.querySelectorAll('button')].every(b=>b.disabled));
+    if(action==='promote')assert.ok([...row.querySelectorAll('button')].every(b=>b.disabled || b.ariaLabel==='Dismiss notification'));
     const before=c.store.getState().queuedMessages;
     const payload=c.pending[0].payload;assert.deepEqual(payload,{sessionPath:TARGET,command:action==='remove'?'remove_queued_message':'promote_queued_message',params:action==='remove'?{itemId:'held-follow-up',queue:'followUp',discard:true}:{itemId:'held-follow-up'}});
     await c.act(()=>{if(outcome==='error')c.pending[0].reject(new c.w.Error('synthetic action failure'));else c.pending[0].resolve({[action==='remove'?'removed':'promoted']:outcome==='true'})});

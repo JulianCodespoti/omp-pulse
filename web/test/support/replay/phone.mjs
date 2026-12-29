@@ -302,7 +302,7 @@ export class Phone {
     this.#goesAlong = this.store.getState().evictedBottom > 0;
     return this.controller.sendPrompt(text, [], undefined, undefined, delivery);
   }
-  /** QueuedMessagesBar.tsx: Edit or Remove on one of the messages in the bar. */
+  /** OutgoingMessages.tsx: Edit or Remove a pending message. */
   async takeBack(r, edits) {
     if (!this.open) return;
     const { pending } = this.shown(), { queuedMessages } = this.store.getState();

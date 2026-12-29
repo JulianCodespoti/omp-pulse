@@ -6,7 +6,7 @@ import { bundleDomFixture, createDomFixture, root } from "./support/react-dom.mj
 
 // A message sent while the agent works is held by omp as a follow-up. The chat
 // painted it twice: the optimistic `local:` echo as a sent bubble AND the
-// QueuedMessagesBar chip offering "Send now". The real ChatScreen over a real
+// OutgoingMessages preview offering "Send now". The real ChatScreen over a real
 // store, with a fake controller (no transport).
 const require = createRequire(resolve(root, "web/package.json"));
 const chatCode = await bundleDomFixture(`
@@ -63,6 +63,8 @@ test("a follow-up omp holds shows once, as its queued chip, and once as a bubble
   // ...and omp, holding it as a follow-up, reports it in queue_update.
   await f.change(s => s.setQueuedMessages(f.queue({ steering: [], followUp: [FOLLOW_UP], steeringIds: [], followUpIds: ['held-follow-up'] })));
   assert.equal(f.chips(), 1);
+  assert.ok(f.w.document.querySelector('.chat-scroll [data-testid="queued-message"]'), 'scrolls with the conversation');
+  assert.equal(f.w.document.querySelector('.composer-dock [data-testid="queued-message"]'), null);
   assert.equal(f.sendNow(), true, "the held follow-up keeps its own Send now");
   assert.equal(f.transcriptMentions(), 0, "no sent bubble while omp still holds it");
 

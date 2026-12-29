@@ -88,7 +88,8 @@ try {
   assert.equal(before, 1);
   assert.equal(after, 1, "the other phone's message is not my receipt");
   const lost = await first.waitForSelector(`[data-testid="queued-message"][data-command-id="${posts[0]}"]`);
-  assert.match(await lost.evaluate(el => el.textContent), /Continue.*Not confirmed.*Check/);
+  await lost.evaluate(el => el.querySelector("summary").click());
+  assert.match(await lost.evaluate(el => el.innerText), /Continue.*Not confirmed.*Check/s);
   const checked = first.waitForResponse(res => new URL(res.url()).pathname === `/api/receipts/${posts[0]}`);
   await lost.evaluate(el => [...el.querySelectorAll("button")].find(button => button.textContent === "Check").click());
   assert.equal((await (await checked).json()).receipt.state, "uncertain");

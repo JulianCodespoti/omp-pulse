@@ -1,4 +1,6 @@
 import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { InboxIcon } from "lucide-react";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Conversation } from "@/components/ai-elements/conversation";
 import type { TranscriptViewport } from "@/components/ai-elements/transcript-viewport";
 import { cn } from "@/lib/utils";
@@ -33,6 +35,7 @@ import { useJumpToEntry } from "./chat/jump-to-entry";
 import { useLaptopHandoff } from "./chat/laptop-handoff";
 import { LoopChip } from "./chat/LoopChip";
 import { useOpenChat } from "./chat/open-chat";
+import { OutgoingMessages, type OutboxAccess } from "./chat/OutgoingMessages";
 import { usePendingSends } from "./chat/pending-sends";
 import { usePlanMode } from "./chat/plan-mode";
 import { PlanChip } from "./chat/PlanChip";
@@ -119,6 +122,7 @@ export const ChatScreen = memo(function ChatScreen({
   const loadLater = useCallback(() => controller.loadLater(), [controller]);
 
   const sends = usePendingSends(chat);
+  const [outbox, setOutbox] = useState<OutboxAccess | null>(null);
   const { shownMessages, queued: queuedMessages } = sends;
   const replyOffer = useStoreValue(store, s => s.replyOffer);
   const savedCount = useStoreValue(store, (s) => s.transcript.saved.length);
@@ -431,6 +435,14 @@ export const ChatScreen = memo(function ChatScreen({
                       ) : null}
                     </>
                   )}
+                  {/* Next to the turn, never pinned to the editor. These are local
+                      previews, not saved history or targets for SendAnchor. */}
+                  <OutgoingMessages
+                    controller={controller}
+                    pending={sends.pending}
+                    onChooseModel={openModelPicker}
+                    onOutboxChange={setOutbox}
+                  />
                   {/* After the rows, inside the transcript: the send scroll (chat/SendAnchor.tsx). */}
                   <SendAnchor
                     sentId={tailEchoId}
@@ -510,7 +522,15 @@ export const ChatScreen = memo(function ChatScreen({
 
                   {activity}
                 </>}
-                menuActions={<ChatFeedback menu store={store} messages={messages} reader={extensionReader} />}
+                menuActions={<>
+                  {outbox ? (
+                    <DropdownMenuItem data-testid="composer-outbox" onClick={outbox.show}>
+                      <InboxIcon aria-hidden />Outbox
+                      <span className="ml-auto text-muted-foreground">{outbox.count}</span>
+                    </DropdownMenuItem>
+                  ) : null}
+                  <ChatFeedback menu store={store} messages={messages} reader={extensionReader} />
+                </>}
                 onPrewarm={() => void controller.prewarm()}
                 // Forward the composer's tap-time session: the POST/abort must hit the
                 // conversation the user was looking at, not whatever is active when the

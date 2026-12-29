@@ -11,7 +11,7 @@ import {createElement as h,act} from ${JSON.stringify(require.resolve('react'))}
 import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
 import {ErrorNotice} from ${source('app/ui/ErrorNotice.tsx')};
 import {QueuedMessage} from ${source('app/parts/QueuedMessage.tsx')};
-import {QueuedMessagesBar} from ${source('app/chat/QueuedMessagesBar.tsx')};
+import {OutgoingMessages} from ${source('app/chat/OutgoingMessages.tsx')};
 import {TranscriptActionsContext} from ${source('app/parts/TurnNotices.tsx')};
 import {Notices,showErrorToast} from ${source('app/Notices.tsx')};
 import {daemonErrorCause,humanizeDaemonError} from ${source('app/ui/OwnedBySession.tsx')};
@@ -30,7 +30,7 @@ let entry,draft,setDraft;
 const choose=()=>{calls.choose++};
 function App({surface,contextual}) {
  const panels=usePanels(),owner=useDraft(path);draft=owner.text;setDraft=owner.setText;
- const child=surface==='bar'?h(QueuedMessagesBar,{controller,pending:[entry],onChooseModel:contextual?choose:undefined})
+ const child=surface==='bar'?h(OutgoingMessages,{controller,pending:[entry],onChooseModel:contextual?choose:undefined})
   :surface==='notice'?h(ErrorNotice,{message:'Setup required',onRetry:()=>calls.retry++,onDismiss:()=>calls.dismiss++,action:errorRecoveryAction(entry.error)})
   :h(QueuedMessage,{entry,onRetry:()=>calls.retry++,onCancel:()=>calls.cancel++,onEdit:()=>calls.edit++});
  return h('div',null,h('textarea',{'aria-label':'Draft',value:owner.text,onChange:()=>{}}),

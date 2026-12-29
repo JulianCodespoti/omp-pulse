@@ -50,9 +50,13 @@ test('failed messages carry the full reason and offer Edit and Discard',async t=
   const f=await fixture(t,'failed',{},reason);
   assert.equal(f.status().getAttribute('data-state'),'failed');
   assert.match(f.status().textContent,/^Not sent/);
+  const disclosure=f.status().querySelector('details');
+  assert.equal(disclosure.open,false);
+  await f.w.fixture.act(async()=>disclosure.querySelector('summary').click());
+  assert.equal(disclosure.open,true);
   assertReason(f,reason);
   assert.deepEqual(f.labels(),['Edit','Discard']);
-  assert.equal(f.button('Discard').textContent.trim(),'Discard');
+  for (const label of ['Edit','Discard']) assert.ok(f.button(label).querySelector('svg'), 'icon with accessible name');
   await f.click('Edit');assert.deepEqual(Array.from(f.calls.edit),['fixture-command']);
   // Discard is the owner's undoable removal: the pill only asks for it.
   await f.click('Discard');assert.deepEqual(Array.from(f.calls.discard),['fixture-command']);assert.equal(f.calls.cancel.length,0);

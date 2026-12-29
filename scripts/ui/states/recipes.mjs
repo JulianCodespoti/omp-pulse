@@ -26,6 +26,7 @@
 // with every origin store wiped) and end on a condition — a selector or
 // text — never a sleep.
 
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname } from "node:path";
@@ -154,6 +155,39 @@ async function previewFrameShows(ui, selector) {
   }
   throw new Error(`preview frame never showed ${selector}`);
 }
+// A receipt left on the phone after a restart, without an optimistic echo.
+// Write only the camera's isolated outbox, then notify the real queue reader.
+async function retainedSend(ui, refused) {
+  await ui.chat();
+  await ui.settle();
+  const height = () => ui.page.$eval(".composer-dock", el => el.getBoundingClientRect().height);
+  const before = await height();
+  const namespace = `cred-${createHash("sha256").update(ui.env.token).digest("hex")}`;
+  await ui.page.evaluate(async ({ namespace, refused, now }) => {
+    const commandId = "camera-send", sessionPath = decodeURIComponent(location.hash.slice(3));
+    const state = refused ? "completed" : "failed";
+    const text = refused ? "Review the release plan and tell me which tasks need approval." : "Run the checks again with the new timeout.";
+    const error = refused ? undefined : "The agent could not start.";
+    const receipt = { commandId, state, sessionPath, createdAt: now, updatedAt: now, code: refused ? "agent_refused" : "agent_rejected", error };
+    await new Promise((resolve, reject) => {
+      const request = indexedDB.open("omp-pulse-outbox");
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result;
+        const tx = db.transaction("commands-v3", "readwrite");
+        tx.objectStore("commands-v3").put({ ...receipt, namespace, storageKey: `${namespace}:${commandId}`, id: commandId,
+          text, images: [], imageCount: 0, imageBytes: 0, droppedImages: false, receipt });
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onabort = () => reject(tx.error);
+      };
+    });
+    window.dispatchEvent(new StorageEvent("storage", { key: `omp-pulse-queue-v3:${namespace}` }));
+  }, { namespace, refused, now: CLOCK });
+  await ui.el('.chat-scroll [data-command-id="camera-send"]');
+  await ui.settle();
+  if (Math.abs(await height() - before) > 1) throw Error("A delivery notice resized the composer");
+}
+
 /** A short turn that ran and ended: only then does the chat ask how full its context is. */
 async function finishedTurn(ui) {
   const message = { role: "assistant", responseId: "cap-done", stopReason: "stop", content: [{ type: "text", text: "Done." }] };
@@ -2500,6 +2534,62 @@ export const RECIPES = [
   {
     id: "composer-commands-sheet", group: "Composer", title: "Command palette sheet", setup: (env) => ({ hash: env.chatHash("tsconfig") }),
     run: async (ui) => { await ui.chat(); await ui.click("[data-testid='composer-plus-btn']"); await ui.click("[data-testid='composer-plus-sheet'] [data-testid='composer-commands']"); await ui.el("[data-testid='command-palette']"); }
+  },
+  ...[false, true].map(dismiss => ({
+    id: dismiss ? "delivery-director-dismissed" : "delivery-director-refused", group: "Director",
+    title: dismiss ? "Director after swiping the notice away" : "Director refused a message with no matching bubble",
+    setup: env => directorRoom(env, directorKnows(), directorSettledFile),
+    run: async ui => {
+      await ui.el("[data-testid='director-header']");
+      await retainedSend(ui, true);
+      if (!dismiss) return;
+      const target = await ui.page.$('[data-command-id="camera-send"]');
+      const box = await target.boundingBox();
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      const finger = await ui.page.touchscreen.touchStart(x, y);
+      await finger.move(x - 30, y);
+      await finger.move(x - 100, y);
+      await finger.end();
+      await ui.page.waitForSelector('[data-testid="queued-messages"]', { hidden: true });
+      await ui.el("[data-testid='director-header']");
+    },
+  })),
+  ...["failed", "details", "outbox", "review"].map(state => ({
+    id: `delivery-chat-${state}`, group: "Composer", title: `Unsent message: ${state}`,
+    setup: env => ({ hash: env.chatHash("tsconfig") }),
+    run: async ui => {
+      await retainedSend(ui, false);
+      if (state === "failed") return;
+      if (state === "details") {
+        await ui.click('[data-command-id="camera-send"] summary');
+        await ui.el('[data-command-id="camera-send"] details[open] [aria-label="Edit"]');
+        return;
+      }
+      await ui.click('[data-command-id="camera-send"] [aria-label="Dismiss notification"]');
+      if (state === "review") {
+        await ui.socket("chat");
+        await ui.frames("chat", [ev({ type: "queue_update", steering: [], followUp: ["Check the retry limit as well."], followUpIds: ["held-camera"] })]);
+        await ui.click('[data-kind="followUp"] [aria-label="Dismiss notification"]');
+      }
+      await ui.click('[data-testid="composer-plus-btn"]');
+      await ui.el('[data-testid="composer-outbox"]');
+      if (state === "review") {
+        await ui.click('[data-testid="composer-outbox"]');
+        await ui.el('[data-testid="outbox-sheet"] [aria-label="Edit"]');
+        await ui.el('[data-testid="outbox-sheet"] [aria-label="Remove queued message"]');
+        if (await ui.page.$('.chat-scroll [data-testid="queued-message"]')) throw Error("Review restored a dismissed preview");
+      }
+    },
+  })),
+  {
+    id: "delivery-chat-queued", group: "Composer", title: "Queued follow-up during a reply",
+    setup: env => ({ hash: env.chatHash("tsconfig") }),
+    run: async ui => {
+      await ui.chat(); await ui.socket("chat");
+      await ui.frames("chat", [...streamingFrames([{ type: "text", text: "I'm checking the timeout now." }]),
+        ev({ type: "queue_update", steering: [], followUp: ["Check the retry limit as well."], followUpIds: ["held-camera"] })]);
+      await ui.el('[data-testid="queued-message"][data-kind="followUp"]');
+    },
   },
   {
     id: "composer-sending", group: "Composer", title: "Sent, awaiting receipt", note: "optimistic echo with its delivery state",

@@ -11,6 +11,7 @@ const require = createRequire(resolve(root, 'web/package.json'));
 const code = await bundleDomFixture(`
 import {createElement as h,act,useState,useSyncExternalStore} from ${JSON.stringify(require.resolve('react'))};
 import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
+import {OutgoingMessages} from ${JSON.stringify(resolve(root,'web/src/app/chat/OutgoingMessages.tsx'))};
 import {Composer} from ${JSON.stringify(resolve(root,'web/src/app/composer/Composer.tsx'))};
 import {Notices} from ${JSON.stringify(resolve(root,'web/src/app/Notices.tsx'))};
 import {OmpSessionController} from ${JSON.stringify(resolve(root,'web/src/runtime/omp-session-controller.ts'))};
@@ -44,7 +45,7 @@ const entries=useSyncExternalStore(queue.subscribe,queue.getSnapshot,queue.getSe
 const state=useSyncExternalStore(store.subscribe,store.getState,store.getState);
 const projection=projectPendingIntents(state.messages,entries,view.path,view.namespace,controller,{queued:state.queuedMessages,waiting:state.transcript.waiting,busy:state.transcript.asked||state.transcript.live!==null});
 const statuses=bindUserRowStatus(projection.messages,entries,view.path,!usesNativeOutbox());
-return h('div',null,h(TranscriptActionsContext.Provider,{value:{switchModel(){},editPrompt(){},stopTurn:async()=>{},dropOptimisticEcho:id=>store.getState().apply({type:'withdrawn',id:'local:'+id})}},h('section',{'data-testid':'projected-transcript'},projection.messages.map(message=>h(MessageParts,{key:message.id,message,sessionPath:view.path,rowStatus:statuses.get(message.id),localPendingEntry:projection.localEntries.get(message)})))),h(Composer,{key:view.namespace+view.path,sessionPath:view.path,controller,pendingSends:projection.pending,busy:true,
+return h('div',null,h(TranscriptActionsContext.Provider,{value:{switchModel(){},editPrompt(){},stopTurn:async()=>{},dropOptimisticEcho:id=>store.getState().apply({type:'withdrawn',id:'local:'+id})}},h('section',{'data-testid':'projected-transcript'},projection.messages.map(message=>h(MessageParts,{key:message.id,message,sessionPath:view.path,rowStatus:statuses.get(message.id),localPendingEntry:projection.localEntries.get(message)})))),h(OutgoingMessages,{controller,pending:projection.pending}),h(Composer,{key:view.namespace+view.path,sessionPath:view.path,controller,pendingSends:projection.pending,busy:true,
 commands:[{name:'compact',description:'Compact conversation',source:'builtin',shape:'immediate'},{name:'model',description:'Choose model',source:'builtin',shape:'pick',picker:'model'}],
 onRunCommand:command=>commands.push(command.name),onOpenPicker:picker=>pickers.push(picker),
 onSend:async(...args)=>{sends.push(args);if(window.fixture.nativeSave){const [text,images,sessionPath,onSaved,delivery,,beforeSave]=args;const entry=await queue.enqueue({text,images,sessionPath,delivery,namespace:getDraftNamespace()},beforeSave);if(window.fixture.missAck)await new Promise(()=>{});if(await onSaved())acknowledgeNativeSave(entry,getDraftNamespace());}},onStop:()=>{}}),h(Notices));}
@@ -626,6 +627,11 @@ test('native uncertain/refused retained status, canonical reconciliation and cre
   await c.act(async()=>{const row=c.nativeRows.get(entry.commandId);row.state='completed';row.receipt={state:'completed',code:'agent_refused',error:'Refused this request'};await c.f.queue.flush(()=>{throw Error('No browser dispatch')},{namespace:c.namespace,isTransient:()=>false})});
   assert.equal(c.w.document.querySelector('[data-command-id="uncertain-native"]'),null);
   await c.act(()=>c.f.read([]));assert.match(c.w.document.body.textContent,/Refused/);
+  await c.click('Dismiss notification');
+  await c.remount();
+  assert.equal(c.w.document.querySelector('[data-command-id="uncertain-native"]'),null);
+  assert.equal(c.bridgeCalls.some(call=>call.op==='remove'),false);
+  assert.deepEqual(c.nativeRows.get(entry.commandId).images,[PHOTO]);
   await c.act(()=>c.f.switch('/a','another-native-credential'));
   const before=c.bridgeCalls.length;
   assert.equal(c.w.document.querySelector('[data-command-id="uncertain-native"]'),null);

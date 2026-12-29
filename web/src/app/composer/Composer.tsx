@@ -65,7 +65,6 @@ import { useLinkIndicator } from "../link-hooks";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
 import { errorRecoveryAction } from "../ui/error-recovery";
 import { Segmented } from "../ui/Segmented";
-import { QueuedMessagesBar } from "../chat/QueuedMessagesBar";
 import { useLongPress } from "../hooks/use-long-press";
 import type { OmpCommand } from "../commands/command-registry";
 import { openPalette } from "../commands/palette";
@@ -203,7 +202,7 @@ export interface ComposerProps {
   onOpenPicker?: (picker: NonNullable<OmpCommand["picker"]>) => void;
   /** Whether the slash palette is showing, so ChatScreen can hide overlays under it. */
   onSlashOpenChange?: (open: boolean) => void;
-  /** Opens the model picker (the model on the composer's row, the queue stack's "choose a model" recovery). */
+  /** Opens the model picker (the model on the composer's row, a failed send's "choose a model" recovery). */
   onOpenModelPicker?: () => void;
   /** Context window fill (0-100) for the ring; null or absent hides it. */
   contextPercent?: number | null;
@@ -211,7 +210,6 @@ export interface ComposerProps {
   above?: ReactNode;
   /** Session-specific actions inside the + menu, not beneath the input. */
   menuActions?: ReactNode;
-  /** With a controller the composer hosts the queue stack above its card. */
   controller?: OmpSessionController;
   /** Durable sends for this session that have no transcript bubble. */
   pendingSends?: readonly PendingSend[];
@@ -1767,9 +1765,6 @@ export function Composer({
         />
 
         <div className="flex flex-wrap gap-x-2">
-          {controller ? (
-            <QueuedMessagesBar controller={controller} pending={pendingSends} onChooseModel={onOpenModelPicker} />
-          ) : null}
           {sendBlockedReason ? (
             <p data-testid="composer-send-blocked" className="mb-1.5 flex w-full items-start gap-1.5 px-2 text-meta text-muted-foreground">
               <InfoIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />

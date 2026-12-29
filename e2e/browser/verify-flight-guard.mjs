@@ -74,9 +74,11 @@ async function scenario(changed) {
   if (changed) {
     assert.equal(receipt.code, 'chat_changed');
     assert(!messages(path).includes(asked(task)));
-    await page.waitForFunction(() => /chat changed/i.test(document.body.innerText) && document.body.innerText.includes('SolvedDone'));
-    const status = '[data-testid="send-status"], [data-testid="queued-message"]';
-    await page.$$eval(status, els => els.find(el => el.textContent.includes('Not sent')).querySelector('[aria-label="Edit"]').click());
+    const status = ':is([data-testid="send-status"], [data-testid="queued-message"])';
+    await page.waitForFunction(sel => document.querySelector(sel)?.innerText.includes('Not sent') && document.body.innerText.includes('SolvedDone'), {}, status);
+    await page.locator(`${status} summary`).click();
+    await page.waitForFunction(sel => /chat changed/i.test(document.querySelector(sel)?.innerText), {}, status);
+    await page.locator(`${status} [aria-label="Edit"]`).click();
     await page.waitForFunction((sel,text) => document.querySelector(sel).value === text, {}, input, asked(task));
     await page.click(input);
     await page.keyboard.down('Control'); await page.keyboard.press('a'); await page.keyboard.up('Control');
