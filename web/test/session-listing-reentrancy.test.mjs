@@ -26,6 +26,7 @@ window.fixture = () => {
 },resolveId(id,importer){
  if(id==='./offline-cache' && importer?.startsWith(resolve(root, 'web/src/runtime')))return '\0review-cache';
 },load(id){if(id==='\0review-cache')return `
+ export { ReadingPages } from ${JSON.stringify(resolve(root,'web/src/runtime/offline-cache.ts'))};
  export const clearAllCachedHistory=async()=>{},clearOfflineHistory=async()=>{},loadSessionList=async()=>null,loadTail=async()=>null,peekHotTail=()=>null,pageOfTail=()=>null,tailOf=()=>null,saveTail=async()=>{},setOfflineCacheNamespace=()=>{};
  export const saveSessionList=async(...args)=>{window.cacheWrites.push(args)};
 `;}}]);
