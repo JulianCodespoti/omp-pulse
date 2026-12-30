@@ -18,6 +18,8 @@ const MAX_LENGTH = 2048;
 const LOOPBACK_URL_RE = /^https?:\/\/(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1?\])(?::(\d{1,5}))?([/?#][^\s]*)?$/i;
 const HTML_RE = /\.html?$/i;
 const SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
+// Only an empty authority and one root separator name a local file, not a network share.
+const LOCAL_FILE_RE = /^file:\/\/\/(?![\/\\]|%2f|%5c)/i;
 const DRIVE_RE = /^[a-z]:[\\/]/i;
 // eslint-disable-next-line no-control-regex
 const CONTROL_RE = /[\u0000-\u001f\u007f\s]/;
@@ -69,7 +71,7 @@ function htmlFile(reference: string): PageLink | null {
 export function pageLinkFromHref(href: string): PageLink | null {
   if (!href || href.length > MAX_LENGTH || CONTROL_RE.test(href) || href.startsWith("#")) return null;
   if (/^https?:/i.test(href)) return loopbackLink(href);
-  if (/^file:\/\//i.test(href)) return htmlFile(href);
+  if (LOCAL_FILE_RE.test(href)) return htmlFile(href);
   if (SCHEME_RE.test(href) && !DRIVE_RE.test(href)) return null;
   return htmlFile(href);
 }
@@ -85,7 +87,7 @@ const FILE_ROOT_RE = /^(?:~|\/(?:home|Users|tmp|etc|usr|var|opt|mnt|srv|root|pri
  */
 export function filePathFromHref(href: string): string | null {
   if (!href || href.length > MAX_LENGTH || CONTROL_RE.test(href) || /^(?:[#?]|\/\/|www\.)/i.test(href)) return null;
-  const local = href.replace(/^file:\/\/(?=\/)/i, "").replace(/^\/(?=[a-z]:\/)/i, "");
+  const local = href.replace(LOCAL_FILE_RE, "/").replace(/^\/(?=[a-z]:\/)/i, "");
   if (SCHEME_RE.test(local) && !DRIVE_RE.test(local)) return null;
   const path = local.replace(/[?#].*$/, "").replace(/(?::\d+){1,2}$/, "");
   const name = path.split(/[\\/]/).pop()!;
