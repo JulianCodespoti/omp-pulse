@@ -18,13 +18,13 @@ import { warmTail } from "../../runtime/offline-cache";
 import { useNow } from "../parts/duration";
 import { activeTime, identityHint, markSeen, relativeTime, runningTime, sessionTitle } from "../session-format";
 import { sessionLine } from "../session-line";
-import { STATUS_LABEL } from "../session-status";
+import { STATUS_LABEL, type SessionState } from "../session-status";
 import { Chip } from "../ui/Chip";
 import { StatusDot, StatusRing } from "../ui/Status";
 import { PluginNodeView } from "../plugins/NodeView";
 import { toPluginSession } from "../plugins/session-info";
 import { usePluginKey } from "../plugins/use-plugin-host";
-import { chatKey, statusOn, type OtherComputer } from "./other-chats";
+import { chatKey, type OtherComputer } from "./other-chats";
 
 /**
  * A left-to-right wash behind a chat that is working (purple) or needs you
@@ -73,7 +73,7 @@ function RunningTime({ since }: { since: number }): JSX.Element {
 export const DrawerSessionRow = memo(function DrawerSessionRow({
   session,
   workedHere,
-  awaiting,
+  state,
   selected,
   pinned,
   ambiguousTitle,
@@ -92,7 +92,7 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
 }: {
   session: OmpSessionSummary;
   workedHere: boolean;
-  awaiting?: ReadonlySet<string>;
+  state: SessionState;
   selected: boolean;
   pinned: boolean;
   /** Another loaded session has the same title: show a short identity hint. */
@@ -119,7 +119,6 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
   const longPress = useLongPress();
   const rowMenu = useRowActionsTrigger(longPress, (row) => onActions(session, row));
   const hintId = useId();
-  const state = statusOn(session, elsewhere, awaiting);
   const title = sessionTitle(session);
   const unlinkedDesktop = session.sessionState?.owner.kind === "foreign";
   const awaitingApproval = state === "needs-you" && Boolean(session.sessionState?.pendingApproval);
@@ -161,7 +160,7 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
           return;
         }
         preloadChat();
-        warmTail(session.path);
+        warmTail(session.path, undefined, session.activeAt);
         const row = hasPluginChips ? (event.currentTarget.parentElement ?? event.currentTarget) : event.currentTarget;
         longPress.onPointerDown(event, () => onActions(session, row));
       }}

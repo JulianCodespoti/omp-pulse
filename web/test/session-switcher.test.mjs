@@ -74,6 +74,24 @@ async function fixture(t, sessions, currentPath = null, options = {}) {
  const visibility = value => act(async () => { Object.defineProperty(w.document, 'visibilityState', { configurable: true, value }); w.document.dispatchEvent(new w.Event('visibilitychange')) });
  return { ...mounted, w, act, calls, rows, reply, visibility, press, sections, togglePin: w.fixture.togglePin, paths: () => rows().map(r => r.dataset.sessionPath), byId: id => w.document.querySelector(`[data-testid="${id}"]`) };
 }
+for (const count of [12, 50]) test(`the drawer reads each of ${count} local markers once and updates unread on tap`, async t => {
+ const sessions = Array.from({length:count}, (_, i) => session(i, {revision:'2'}));
+ const first = sessions[0].path;
+ const f = await fixture(t, [], null, {manual:true, storage:{['omp-seen:'+first]:'r:1'}});
+ const reads = new Map();
+ const get = f.w.Storage.prototype.getItem;
+ f.w.Storage.prototype.getItem = function (key) {
+  if (key.startsWith('omp-seen:')) reads.set(key, (reads.get(key) ?? 0) + 1);
+  return get.call(this, key);
+ };
+ await f.reply(0, {sessions, nextCursor:null});
+ assert.equal(f.rows().length, count);
+ assert.equal(reads.size, count);
+ assert.equal(Math.max(...reads.values()), 1);
+ assert.equal(f.rows()[0].dataset.state, 'unread');
+ await f.act(async () => f.rows()[0].click());
+ assert.equal(f.rows()[0].dataset.state, 'idle');
+});
 test('recents use independent newest-first bounded listing, not the main list filter', async t => {
  const corpus = Array.from({ length: 14 }, (_, i) => session(i)).reverse();
  const f = await fixture(t, corpus, null, { main: [session(99, { title: 'Alpha only' })] });

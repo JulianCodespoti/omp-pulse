@@ -37,6 +37,10 @@ interface PendingDelta {
  * flushes the remainder at once.
  */
 const HIDDEN_FLUSH_MS = 1_000;
+// A stalled frame or a throttled timer must not retain an object per token.
+// Fold into the reply in progress, without waking the UI ahead of the frame.
+const MAX_PENDING_EDITS = 1024;
+const MAX_PENDING_CODE_UNITS = 128 * 1024; // 256 KiB of UTF-16, including thinking.
 /** Visible but without requestAnimationFrame (non-browser hosts): one frame. */
 const FRAME_FALLBACK_FLUSH_MS = 64;
 
@@ -67,6 +71,8 @@ export class LiveReply {
   // Exact comparison proof; raw coordinates and display boundaries live together.
   private streamRawText: string | null = null;
   private pendingDeltas: PendingDelta[] = [];
+  private pendingUnits = 0;
+  private folded: { display: StreamDisplay; thinking: string | null; generated?: number } | null = null;
   private flushHandle: number | null = null;
   private flushKind: "raf" | "timer" | null = null;
 
@@ -112,6 +118,10 @@ export class LiveReply {
         : undefined,
       generated: typeof frame.g === "number" ? frame.g : undefined,
     });
+    this.pendingUnits += frame.a.length + (th?.a?.length ?? 0);
+    if (this.pendingDeltas.length >= MAX_PENDING_EDITS || this.pendingUnits >= MAX_PENDING_CODE_UNITS) {
+      this.foldPendingDeltas();
+    }
     this.scheduleStreamFlush(generation, path);
   }
 
@@ -127,7 +137,7 @@ export class LiveReply {
     uiMessage.id = heldReply(this.store.getState().transcript, uiMessage, phase === "begins")?.id ?? `live:${uiMessage.responseKey ?? ++this.unnamedReplies}`;
     this.timing.reply(uiMessage, phase !== undefined);
     this.responseChain = message.responseId ?? message.id ?? "live";
-    this.pendingDeltas = [];
+    this.clearPendingDeltas();
     const reply = withRawAssistantText(uiMessage, this.streamRawText, boundaries);
     this.store.getState().apply(phase === "ends" ? { type: "reply-end", reply } : { type: "reply", reply, begins: phase === "begins" });
   }
@@ -152,7 +162,6 @@ export class LiveReply {
     this.responseChain = null;
     this.streamRawText = null;
     this.streamDisplay = null;
-    this.pendingDeltas = [];
   }
 
   private scheduleStreamFlush(generation: number, path: string): void {
@@ -178,6 +187,16 @@ export class LiveReply {
     }
   }
 
+  /** Chromium can suspend an already requested frame on hide. Move its work
+   * to the hidden cadence even if the socket sends no more deltas. */
+  hide(): void {
+    const { generation, path } = this.chat;
+    if (this.flushKind !== "raf" || this.flushHandle === null || !path) return;
+    cancelAnimationFrame(this.flushHandle);
+    this.flushHandle = null;
+    this.scheduleStreamFlush(generation, path);
+  }
+
   /** Resume paints the live reply now instead of waiting out the hidden cadence. */
   flushHiddenStreamNow(): void {
     if (this.flushHandle === null || this.flushKind !== "timer") return;
@@ -187,21 +206,25 @@ export class LiveReply {
     this.flushPendingStreamDeltas();
   }
 
-  private flushPendingStreamDeltas(): void {
+  private clearPendingDeltas(): void {
+    this.pendingDeltas = [];
+    this.pendingUnits = 0;
+    this.folded = null;
+  }
+
+  private foldPendingDeltas(): void {
     const deltas = this.pendingDeltas;
     this.pendingDeltas = [];
+    this.pendingUnits = 0;
     if (deltas.length === 0) return;
     // INVARIANT: Rejoining the whole prefix for every delta caused quadratic
     // work (an 80KB turn over ~500 flushes copied ~20MB). Batch ordinary
     // appends without re-normalizing the response. Raw-coordinate replacements
     // may reconstruct display boundaries, including cuts into buffered text.
-    const initialDisplay = this.streamDisplay;
+    const initialDisplay = this.folded?.display ?? this.streamDisplay;
     const current = this.store.getState().transcript.live;
     if (!initialDisplay || !current) return;
     let display = initialDisplay;
-    // External prose replacement cannot reuse the controller's old proof.
-    // The transport accumulator still owns its exact raw coordinate base.
-    const hasSource = this.streamRawText !== null && getRawAssistantText(current) === this.streamRawText;
     let buffer: string[] = [];
     const flushBuffer = () => {
       if (buffer.length === 0) return;
@@ -209,10 +232,10 @@ export class LiveReply {
       display = appendStreamDisplay(display, add);
       buffer = [];
     };
-    let generated: number | undefined;
+    let generated = this.folded?.generated;
     // Thinking text lives only in the parts, so it is read out of them on the
     // first `th` of a flush and edited as a string from there.
-    let thinking: string | null = null;
+    let thinking = this.folded?.thinking ?? null;
     for (const delta of deltas) {
       if (delta.generated !== undefined) generated = delta.generated;
       if (delta.thinking) {
@@ -229,6 +252,19 @@ export class LiveReply {
       }
     }
     flushBuffer();
+    this.folded = { display, thinking, generated };
+  }
+
+  private flushPendingStreamDeltas(): void {
+    this.foldPendingDeltas();
+    const folded = this.folded;
+    this.folded = null;
+    const current = this.store.getState().transcript.live;
+    if (!folded || !current) return;
+    const { display, thinking, generated } = folded;
+    // External prose replacement cannot reuse the controller's old proof.
+    // The transport accumulator still owns its exact raw coordinate base.
+    const hasSource = this.streamRawText !== null && getRawAssistantText(current) === this.streamRawText;
     // Publish coherent raw/boundary/display state once per flush, including terminal drain.
     this.streamDisplay = display;
     this.streamRawText = hasSource ? display.raw : null;
@@ -250,7 +286,7 @@ export class LiveReply {
     }
     this.flushHandle = null;
     this.flushKind = null;
-    this.pendingDeltas = [];
+    this.clearPendingDeltas();
   }
 
   /** Take the reply being written and the running tools, as the daemon last heard them. */

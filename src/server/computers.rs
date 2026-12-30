@@ -438,6 +438,29 @@ impl Computers {
         Some((self.get(id)?, path))
     }
 
+    /// Draft polling needs only a few stories, not a copy of every linked chat.
+    pub fn known_story(&self, path: &str) -> Option<Arc<Story>> {
+        let (computer, local) = self.of(path)?;
+        let read = lock(&computer.read);
+        if Computer::reach(&read) == Reach::Refused {
+            return None;
+        }
+        read.stories
+            .get(local)
+            .map(|known| Arc::clone(&known.story))
+    }
+
+    /// Share an overlapping read with the roster; don't make the drawer wait.
+    pub fn refresh_for_draft(&self, id: &str) {
+        let Some(computer) = self.get(id) else { return };
+        match lock(&computer.read).trouble {
+            Some(Trouble::Refused) => return,
+            Some(Trouble::Away(at)) if at.elapsed() < AWAY => return,
+            _ => {}
+        }
+        crate::task::spawn(computer.bring_up_to_date(Instant::now()));
+    }
+
     /// The other computers' chats as they are now, or as they were when a computer
     /// takes too long.
     pub async fn chats(&self) -> Others {
@@ -834,6 +857,10 @@ mod tests {
 
         let first = computers.chats().await;
         let path = on(&id, "/s/a.jsonl");
+        assert_eq!(
+            computers.known_story(&path).unwrap().turns[0].request,
+            "Fix the spooler"
+        );
         assert_eq!(first.chats[0].path, path);
         assert_eq!(first.chats[0].computer, computers.all()[0].name());
         assert_eq!(first.places[0].asleep, [(1, 2)]);
@@ -864,6 +891,7 @@ mod tests {
         assert!(!computers.view()[0].to_string().contains("secret"));
         let after = computers.known();
         assert_eq!(after.places[0].reach, Reach::Refused);
+        assert!(computers.known_story(&path).is_none());
         assert!(after.chats.is_empty());
 
         let asked = served.join().unwrap();

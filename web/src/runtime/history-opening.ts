@@ -19,6 +19,7 @@ export interface OpeningHistoryPage {
   pageApplied: boolean;
   bundleSeen: boolean;
   fallbackStarted: boolean;
+  fallbackAbort?: AbortController;
   startedAt: number;
   settled: boolean;
   warmTimer: number | null;
@@ -96,7 +97,12 @@ export class HistoryOpening {
     // fallback await THIS promise: two independent `loadTail` calls raced the
     // same IndexedDB record, and which one the fallback observed decided
     // whether the store was written once or twice.
-    const cachedTail = loadTail(path, this.cacheNamespace).catch(() => null);
+    const hot = peekHotTail(path, this.cacheNamespace);
+    const activeAt = this.store.getState().sessions.find((row) => row.path === path)?.activeAt ?? Infinity;
+    const cachedTail = hot && hot.savedAt >= activeAt
+      ? Promise.resolve(hot)
+      : loadTail(path, this.cacheNamespace).catch(() => null).then((disk) =>
+          hot && (!disk?.messages.length || disk.savedAt <= hot.savedAt) ? hot : disk);
     // Paint the cached tail WHILE the first bundle is in flight, rather than
     // only after the network fails.
     //
@@ -134,24 +140,18 @@ export class HistoryOpening {
     const applyCachedTail = (cached: CachedTail) => {
       if (!opening.pageApplied && this.chat.isCurrent(generation, path)) this.paintCachedTail(opening, cached);
     };
-    const summary = this.store.getState().sessions.find((row) => row.path === path);
-    const listingActiveAt = typeof summary?.activeAt === "number" && Number.isFinite(summary.activeAt)
-      ? summary.activeAt
-      : null;
-    const isTailCurrent = (savedAt: number): boolean =>
-      listingActiveAt !== null && savedAt >= listingActiveAt;
     // Synchronous hot-memory hit: switching back into a conversation visited
     // earlier in this app lifetime (including active desktop sessions!) paints
     // the cached window at 0 ms before `openSession` yields to React; `/ws`
     // seamlessly appends any new delta/turn that arrived since `savedAt`.
-    const hot = peekHotTail(path, this.cacheNamespace);
-    if (hot && hot.messages.length > 0) {
-      applyCachedTail(hot);
-    }
+    if (hot) applyCachedTail(hot);
     const openStartedAt = Date.now();
     void cachedTail.then((cached) => {
-      if (!cached || cached.messages.length === 0 || opening.pageApplied || !this.chat.isCurrent(generation, path)) return;
-      if (opening.painted || isTailCurrent(cached.savedAt)) {
+      // A pointer-down can finish warming the same object just before the tap.
+      // A slower disk read may also predate an in-memory save.
+      if (!cached?.messages.length || cached === hot || opening.pageApplied || opening.settled ||
+          !this.chat.isCurrent(generation, path)) return;
+      if (opening.painted || cached.savedAt >= activeAt) {
         applyCachedTail(cached);
         return;
       }
@@ -211,6 +211,7 @@ export class HistoryOpening {
   }
 
   finishOpeningHistoryPage(opening: OpeningHistoryPage): void {
+    opening.fallbackAbort?.abort();
     if (opening.warmTimer !== null) {
       window.clearTimeout(opening.warmTimer);
       opening.warmTimer = null;
@@ -273,6 +274,9 @@ export class HistoryOpening {
     )
       return;
     opening.fallbackStarted = true;
+    // Cancel just this race, not pagination or recovery reads for the same chat.
+    const abort = new AbortController();
+    opening.fallbackAbort = abort;
     if (opening.fallbackTimer !== null) {
       window.clearTimeout(opening.fallbackTimer);
       opening.fallbackTimer = null;
@@ -282,8 +286,10 @@ export class HistoryOpening {
       try {
         const page = await this.pages.fetchHistory(opening.path, {
           limit: FIRST_HISTORY_PAGE,
-        });
+        }, abort.signal);
+        opening.fallbackAbort = undefined;
         if (
+          abort.signal.aborted ||
           !this.chat.isCurrent(opening.generation, opening.path) ||
           opening.pageApplied
         )
@@ -307,6 +313,8 @@ export class HistoryOpening {
         }
         return;
       } catch (cause) {
+        if (abort.signal.aborted) return;
+        opening.fallbackAbort = undefined;
         error = cause;
       }
       if (

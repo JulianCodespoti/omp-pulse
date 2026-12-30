@@ -250,12 +250,14 @@ pub fn add(
 /// The recent drafts, newest first, with what came of each. `story` reads a
 /// chat; one is read only while a draft for it is not settled. `None`: it is on a
 /// computer that has not answered, so what came of the draft is not known.
+/// Also return the computers whose stories could still change the answer.
 pub fn review(
     state_dir: &Path,
     now: u64,
     mut story: impl FnMut(&str) -> Option<Vec<StoryTurn>>,
-) -> (Vec<Draft>, Score) {
+) -> (Vec<Draft>, Score, HashSet<String>) {
     let mut drafts = read(state_dir);
+    let mut refresh = HashSet::new();
     let mut chats: HashMap<String, Option<Vec<StoryTurn>>> = HashMap::new();
     let mut settled = Vec::new();
     for at in 0..drafts.len() {
@@ -284,6 +286,8 @@ pub fn review(
                 id: draft.id.clone(),
                 outcome: outcome.clone(),
             });
+        } else if let Some((id, _)) = super::computers::elsewhere(&draft.session) {
+            refresh.insert(id.to_owned());
         }
         drafts[at].outcome = Some(outcome);
         drafts[at].open = open;
@@ -302,7 +306,7 @@ pub fn review(
     }
     let score = score(&drafts);
     drafts.reverse();
-    (drafts, score)
+    (drafts, score, refresh)
 }
 
 /// What came of `draft`, and whether that is all there will be to say.
@@ -454,7 +458,7 @@ mod tests {
             self
         }
         fn fates(&self, now: u64, turns: &[StoryTurn]) -> (Vec<Fate>, Score) {
-            let (drafts, score) = review(&self.0, now, |_| Some(turns.to_vec()));
+            let (drafts, score, _) = review(&self.0, now, |_| Some(turns.to_vec()));
             let fates = drafts.iter().rev();
             (
                 fates.map(|d| d.outcome.as_ref().unwrap().fate).collect(),
@@ -491,13 +495,13 @@ mod tests {
             })));
         }
         fs::write(&path, &text).unwrap();
-        let (drafts, score) = review(&dir.0, 100, |_| None);
+        let (drafts, score, _) = review(&dir.0, 100, |_| None);
         assert_eq!(drafts.len(), RECENT);
         assert_eq!(drafts.last().unwrap().id, "d2");
         assert_eq!(score, Score { asked: 1, first: 1 });
         let added = add(&dir.0, "/next".into(), String::new(), "Go", vec![], None).unwrap();
         assert_eq!(added.id, format!("d{}", RECENT + 2));
-        let (drafts, score) = review(&dir.0, 101, |_| None);
+        let (drafts, score, _) = review(&dir.0, 101, |_| None);
         assert_eq!(score, Score::default());
         assert_eq!(drafts[0].id, added.id);
         assert_eq!(drafts.last().unwrap().id, "d3");
@@ -600,6 +604,38 @@ mod tests {
     }
 
     #[test]
+    fn only_unresolved_remote_chats_need_another_read_of_their_computer() {
+        let dir = Dir::new("refresh");
+        assert!(review(&dir.0, 400, |_| panic!("empty")).2.is_empty());
+        let dir = dir.with(&[
+            (100, "/local", "Here"),
+            (100, "pulse://desk/a", "Prove it"),
+            (100, "pulse://desk/b", "Prove it"),
+            (100, "pulse://other/c", "Proof"),
+        ]);
+        let review_at = |desk: Option<Vec<StoryTurn>>| {
+            review(&dir.0, 400, |path| match path {
+                "/local" => Some(vec![]),
+                "pulse://other/c" => Some(vec![turn(200, "Proof", "Done"), turn(300, "Next", "")]),
+                _ => desk.clone(),
+            })
+            .2
+        };
+        let only_desk = HashSet::from(["desk".to_owned()]);
+        assert_eq!(review_at(None), only_desk);
+        // Sent is not settled: the reply and follow-up are still to come.
+        assert_eq!(review_at(Some(vec![turn(200, "Prove it", "")])), only_desk);
+        assert!(
+            review_at(Some(vec![
+                turn(200, "Prove it", "Done"),
+                turn(300, "Next", "")
+            ]))
+            .is_empty()
+        );
+        assert!(review_at(None).is_empty());
+    }
+
+    #[test]
     fn a_settled_draft_is_kept_and_its_chat_not_read_again() {
         let dir = Dir::new("settled").with(&[(100, "/a", "Prove it")]);
         let turns = [
@@ -607,7 +643,7 @@ mod tests {
             turn(300, "Great, ship it", ""),
         ];
         assert_eq!(dir.fates(400, &turns).1, Score { asked: 1, first: 1 });
-        let (drafts, _) = review(&dir.0, 500, |_| panic!("read again"));
+        let (drafts, _, _) = review(&dir.0, 500, |_| panic!("read again"));
         let outcome = drafts[0].outcome.as_ref().unwrap();
         assert_eq!(outcome.reply, "Here are the numbers.");
         assert_eq!(outcome.next, "Great, ship it");

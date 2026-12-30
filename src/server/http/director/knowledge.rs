@@ -289,23 +289,25 @@ pub(in crate::server::http) async fn get_drafts(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Response {
-    // One that was sent to another computer shows as sent only when that is read. The
-    // app asks often, and has the answer now: what is read for it is told next time.
-    let computers = Arc::clone(&state.computers);
-    crate::task::spawn(async move { computers.chats().await });
     let read = off_runtime(move || {
-        let others = state.computers.known();
         let turns_of = |session: &str| {
             if computers::elsewhere(session).is_some() {
-                return others.story(session).map(|story| story.turns.clone());
+                return state
+                    .computers
+                    .known_story(session)
+                    .map(|story| story.turns.clone());
             }
             let path = resolve_session_path(&state, session);
             Some(path.map_or_else(Vec::new, |path| jsonl::read_story(&path)))
         };
         // A chat can answer or a draft expire without a ledger write. Validate
         // the reviewed result, not the file stamp, and hash it off the runtime.
-        let (drafts, score) =
+        let (drafts, score, refresh) =
             drafts::review(&state.cfg.state_dir, crate::telemetry::now_ms(), turns_of);
+        // The next poll sees the reply. Even a 304 may still need that read.
+        for id in refresh {
+            state.computers.refresh_for_draft(&id);
+        }
         etag_json_response(
             &headers,
             &json!({ "ok": true, "drafts": drafts, "score": score }),

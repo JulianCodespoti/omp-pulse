@@ -319,6 +319,7 @@ test('5 & 9. Markdown table renders inside a bordered surface card with edge-fad
 
   await act(async () => {
     reactRoot.render(f.h(f.DrawerSessionRow, {
+      state: 'idle',
       session: { path: '/s.jsonl', cwd: '/home/u/RSM', title: 'Review RSM', activeAt: Date.now() },
       selected: false,
       pinned: false,

@@ -766,11 +766,13 @@ export async function saveTail(
 /**
  * Start reading a session's cached tail on `pointerdown` (~60–100 ms before
  * `click` calls `openSession`), so IndexedDB is already settled in memory when
- * `ChatScreen` mounts. Bounded to 4 entries and consumed on the first `loadTail`.
+ * `ChatScreen` mounts. Bounded to 6 entries and consumed on the first `loadTail`.
  */
-export function warmTail(sessionPath: string, namespace?: string): void {
+export function warmTail(sessionPath: string, namespace?: string, activeAt?: number): void {
   const scope = scopeOf(namespace);
   if (!sessionPath) return;
+  const hot = peekHotTail(sessionPath, scope);
+  if (hot && typeof activeAt === "number" && hot.savedAt >= activeAt) return;
   const key = recordKey(sessionPath, scope);
   const now = Date.now();
   const existing = warmedTails.get(key);
@@ -780,10 +782,7 @@ export function warmTail(sessionPath: string, namespace?: string): void {
     if (oldest === undefined) break;
     warmedTails.delete(oldest);
   }
-  const read = readTailFromStore(sessionPath, scope).then((tail) => {
-    if (tail) rememberHotTail(key, tail);
-    return tail;
-  });
+  const read = readTailFromStore(sessionPath, scope);
   warmedTails.set(key, { at: now, read });
 }
 
@@ -810,7 +809,9 @@ async function readTailFromStore(sessionPath: string, scope: string): Promise<Ca
       ...(contextBoundary !== undefined ? { contextBoundary } : {}),
       ...(place ? { place } : {}),
     };
-    rememberHotTail(key, tail);
+    // An in-memory save can overtake this read before the writer reaches disk.
+    const current = peekHotTail(sessionPath, scope);
+    if (!current || current.savedAt < tail.savedAt) rememberHotTail(key, tail);
     return tail;
   } catch {
     return null;
