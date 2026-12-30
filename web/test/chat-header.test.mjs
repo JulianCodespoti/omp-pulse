@@ -88,6 +88,27 @@ test("the menu button shows an accent dot only while ANOTHER chat needs you", ()
   assert.ok(!render().includes('data-testid="needs-you-dot"'), "the open chat waiting on you is not elsewhere");
 });
 
+test("activity badges count work and approvals without looking up read markers", (t) => {
+  const { store, ...rest } = props();
+  const render = () => header({ ...rest, store, controller: { getStore: () => store } });
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  let reads = 0;
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem(key) { if (key.startsWith("omp-seen:")) reads++; return null; },
+  } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else delete globalThis.localStorage;
+  });
+  const idle = Array.from({ length: 50 }, (_, i) => ({ path: `/idle/${i}`, live: true }));
+  const working = { path: "/agent", sessionState: { activeAgents: 1 } };
+  store.setState({ sessions: [...idle, working, { path: PATH, status: "waiting" }] });
+  assert.match(render(), /Another agent is working/);
+  store.setState({ sessions: [...idle, working, { path: "/approval", sessionState: { pendingApproval: {} } }] });
+  assert.match(render(), /Another chat needs you/);
+  assert.equal(reads, 0);
+});
+
 test("the header never states turn or connection state", () => {
   for (const connection of ["open", "offline", "connecting", "reconnecting", "closed", "error"]) {
     for (const working of [false, true]) {

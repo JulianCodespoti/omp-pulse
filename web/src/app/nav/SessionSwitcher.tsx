@@ -64,7 +64,7 @@ import { useCheckIns } from "./check-ins";
 import { draftOn, fingerprint, type Checkpoint } from "./control-room";
 import { DrawerSessionRow, markMatches } from "./DrawerSessionRow";
 import { useListedAlone } from "./list-scope";
-import { useNeedsYouElsewhere, useWorkingElsewhere } from "./needs-you";
+import { useActivityElsewhere } from "./needs-you";
 import { useOpenElsewhere } from "./open-elsewhere";
 import { chatKey, chatsBeside, compareWorking, missingNote, statusOn, useComputerNames, useKeptSeen, useOtherChats, useOtherComputers, type OtherComputer } from "./other-chats";
 import { warmTail } from "../../runtime/offline-cache";
@@ -182,7 +182,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
   onSearchOpenChange?: (open: boolean) => void;
 }): JSX.Element {
   const director = useDirector();
-  const needYou = useNeedsYouElsewhere(controller, null), running = useWorkingElsewhere(controller, null);
+  const { needYou, running } = useActivityElsewhere(controller, null);
   const { pollScale, lean } = usePerformance().profile;
   const project = useSwitcherProject();
   const [visible, setVisible] = useState(() => document.visibilityState !== "hidden");

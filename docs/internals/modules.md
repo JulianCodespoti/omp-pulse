@@ -119,7 +119,7 @@ Last verified: 2026-12-30
 | `server/http/director/jobs.rs` | 1644 | The jobs Director repeats: their endpoint, and the task that does them. |
 | `server/http/director/jobs/intervene.rs` | 225 | Reserve one fixed intervention before the extension uses the normal delivery path. |
 | `server/http/director/jobs/push.rs` | 161 | Settle one local checkpoint without buying a model review or waiting on other jobs. |
-| `server/http/director/knowledge.rs` | 387 | Endpoints for what Director learns: a chat told turn by turn, the rules it remembers, and the messages it drafted. |
+| `server/http/director/knowledge.rs` | 396 | Endpoints for what Director learns: a chat told turn by turn, the rules it remembers, and the messages it drafted. |
 | `server/http/director/review.rs` | 475 | Weekly rule review: a bounded sample of recent user messages, with one-use references for checking quotes. |
 | `server/http/director/settings.rs` | 561 | Settings that Director looks up and changes when the person asks for it: omp's, this daemon's own, and those of the app that they have open. |
 | `server/http/export.rs` | 292 | Session export: omp writes an HTML export into a daemon-named file that is served once and unlinked, and a sweeper removes leftovers. |
@@ -218,7 +218,7 @@ Last verified: 2026-12-30
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1553 | Shared types for the omp-pulse daemon. |
 
-Totals: 209 module files, 119442 lines (test-only files excluded).
+Totals: 209 module files, 119451 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

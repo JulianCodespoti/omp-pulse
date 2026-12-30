@@ -15,7 +15,7 @@ const scope = `${origin}/app/`;
 const href = value => new URL(typeof value === 'string' ? value : value.url, scope).href;
 const releasePlugin = config.plugins.flat(Infinity).find(plugin => plugin?.name === 'release-identity');
 
-function release(t, name) {
+function release(t, name, extraAssets = []) {
   const directory = mkdtempSync(join(tmpdir(), 'pulse-worker-release-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const assets = new Map([
@@ -24,6 +24,7 @@ function release(t, name) {
     [`assets/chat-${name}.js`, `export const message=${JSON.stringify(`Chat ${name}`)};`],
     [`assets/style-${name}.css`, `@font-face{font-family:pulse;src:url('./font-${name}.woff2')} body{color:red}`],
     [`assets/font-${name}.woff2`, `font-${name}`],
+    ...extraAssets,
   ]);
   const html = `<!doctype html><link rel="stylesheet" href="./assets/style-${name}.css"><link rel="modulepreload" href="./assets/dep-${name}.js"><div id="root"></div><script type="module" src="./assets/entry-${name}.js"></script>`;
   writeFileSync(join(directory, 'index.html'), html);
@@ -207,6 +208,49 @@ for (const failure of ['missing dynamic chunk', 'HTML instead of CSS', 'mismatch
     assert.deepEqual(await launch(active), { screen: 'Sessions old', chat: 'Chat old' });
   });
 }
+
+test('updates copy only immutable assets from the active release into the new offline cache', async t => {
+  const shared = 'assets/pdf.worker-A_bC123-.js';
+  const mutable = 'assets/settings.js';
+  const env = environment();
+  const old = release(t, 'old', [[shared, 'shared'], [mutable, 'old']]);
+  env.deploy(old);
+  const active = env.worker(old.source);
+  await active.install(); await active.activate();
+  const oldCache = `omp-pulse-release-${old.source.match(/SHELL_HASH = "(\w+)"/)[1]}`;
+  const next = release(t, 'next', [[shared, 'shared'], [mutable, 'new'], ['assets/new-Abcd1234.js', 'new']]);
+  env.deploy(next);
+  env.requests.length = 0;
+  const waiting = env.worker(next.source);
+  await waiting.install();
+  const fetched = env.requests.map(({ url }) => url);
+  assert.ok(!fetched.includes(href(shared)));
+  for (const path of [scope, 'manifest.webmanifest', mutable, 'assets/new-Abcd1234.js']) {
+    assert.ok(fetched.includes(href(path)), path);
+  }
+  assert.equal(await (await active.request(mutable)).text(), 'old');
+  await waiting.activate();
+  await env.caches.delete(oldCache);
+  env.offline();
+  assert.equal(await (await waiting.request(shared)).text(), 'shared');
+  assert.equal(await (await waiting.request(mutable)).text(), 'new');
+  assert.deepEqual(await launch(waiting), { screen: 'Sessions next', chat: 'Chat next' });
+});
+
+test('an uncommitted staging cache cannot supply an asset, even if its name matches', async t => {
+  const shared = 'assets/lazy-Abcd1234.js';
+  const env = environment();
+  const staging = `omp-pulse-release-${'a'.repeat(64)}`;
+  const partial = await env.caches.open(staging);
+  await partial.put(href(shared), new Response('partial'));
+  const state = await env.caches.open('omp-pulse-release-state');
+  await state.put(href('__worker_release_state__'), Response.json({ current: staging }));
+  const built = release(t, 'complete', [[shared, 'complete']]);
+  env.deploy(built);
+  const active = env.worker(built.source);
+  await active.install(); await active.activate(); env.offline();
+  assert.equal(await (await active.request(shared)).text(), 'complete');
+});
 
 test('activation retains only the previous activated release and its lazy chunks', async t => {
   const env = environment();
