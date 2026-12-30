@@ -18,9 +18,6 @@ export interface MainTabBarProps {
   onSelectDirector: () => void;
 }
 
-/** The bar's whole height: its row, its top border and the home indicator's space. */
-export const MAIN_TAB_BAR_HEIGHT = "calc(55px + env(safe-area-inset-bottom))";
-
 /** Bottom navigation bar: Chats and Director, hidden while the keyboard is up. */
 export function MainTabBar({
   activeTab,
