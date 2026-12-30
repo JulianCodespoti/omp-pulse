@@ -2170,9 +2170,12 @@ export const RECIPES = [
       await ui.el("[data-testid='shift-limit']");
     }),
   },
-  ...[false, true].map(edit => ({
-    id: edit ? "director-push-editor" : "director-push-board", group: "Director",
-    title: edit ? "Coding push: choose checks and an integration worker" : "Coding push: checks and the integration barrier",
+  ...[
+    ["board", "Checks and the integration barrier"],
+    ["editor", "Choose checks and an integration worker"],
+    ["picker", "Add another chat to the push"],
+  ].map(([view, title]) => ({
+    id: `director-push-${view}`, group: "Director", title: `Coding push: ${title}`,
     setup: env => directorRoom(env, [
       ...directorKnows(directorMemory, directorDrafts, { ok: true, jobs: [pushJob] }),
       { method: "GET", path: "/api/sessions", query: "q=", body: { sessions: pushWorkers, projects: [] } },
@@ -2180,9 +2183,16 @@ export const RECIPES = [
     run: directorPage("jobs", async ui => {
       await ui.click("[data-testid='job-row'] button");
       await ui.el("[data-testid='push-board']");
-      if (edit) {
-        await ui.click("[data-testid='job-configure']");
-        await ui.el("[data-testid='push-lanes']");
+      if (view === "board") return;
+      await ui.click("[data-testid='job-configure']");
+      await ui.el("[data-testid='push-lanes']");
+      if (view === "picker") {
+        await ui.click("[aria-label='Remove Checkout integration']");
+        await ui.click("[aria-label='Remove Payment receipts']");
+        await ui.el("[data-testid='push-add']:enabled");
+        await ui.page.$eval("[data-testid='push-add']", button => button.scrollIntoView({ block: "center" }));
+        await ui.click("[data-testid='push-add']");
+        await ui.el("[data-slot='dropdown-menu-item'][data-value='/fixture/worker-1.jsonl']");
       }
     }),
   })),

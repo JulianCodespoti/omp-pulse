@@ -6,6 +6,7 @@ import { useState, type JSX } from "react";
 import { formatCost } from "@/domain/usage-meter";
 import { cn } from "@/lib/utils";
 import { Segmented } from "../ui/Segmented";
+import { ChoiceChip } from "../ui/SelectRow";
 import { BottomSheet, SectionLabel } from "../ui/Sheet";
 import { useDirector } from "./DirectorScope";
 import { PROGRESS, type Lane, useJobChange, useJobProjects, type Checkpoint, type DirectorJob, type Mode, type Move, type Policy, type Verdict } from "./jobs";
@@ -48,6 +49,7 @@ export function ShiftEditor({ job, onClose }: { job?: DirectorJob; onClose: () =
   const update = (patch: Partial<Policy>) => setPolicy(previous => ({ ...previous, ...patch }));
   const lanes = policy.push;
   const workers = sessions.filter(s => s.cwd === policy.project && !s.continuedIn);
+  const available = lanes ? workers.filter(w => !lanes.some(l => l.path === w.path)) : [];
   const editLane = (path: string, patch: Partial<Lane>) => update({
     push: lanes?.map(l => l.path === path ? { ...l, ...patch } : patch.integration ? { ...l, integration: false } : l),
   });
@@ -112,11 +114,13 @@ export function ShiftEditor({ job, onClose }: { job?: DirectorJob; onClose: () =
               <label className={ROW}><input type="checkbox" checked={lane.integration} className="size-5 accent-primary" onChange={e => editLane(lane.path, { integration: e.target.checked })} />Run last</label>
             </div>;
           })}
-          {lanes.length < 10 ? <select aria-label="Add worker" data-testid="push-add" value="" className={FIELD} disabled={!workers.length}
-            onChange={e => update({ push: [...lanes, { path: e.target.value, check: "", integration: false }] })}>
-            <option value="" disabled>{workers.length ? "Add worker…" : "Choose a project with recent chats"}</option>
-            {workers.filter(w => !lanes.some(l => l.path === w.path)).map(w => <option value={w.path} key={w.path}>{w.title || w.path}</option>)}
-          </select> : null}
+          {lanes.length < 10 && (!workers.length || available.length > 0) ? (
+            <ChoiceChip testId="push-add" ariaLabel="Add worker" value="" disabled={!available.length}
+              placeholder={workers.length ? "Add worker…" : "Choose a project with recent chats"}
+              className="min-h-11 justify-between rounded-xl bg-card"
+              options={available.map(w => ({ value: w.path, label: w.title || w.path }))}
+              onChange={path => update({ push: [...lanes, { path, check: "", integration: false }] })} />
+          ) : null}
         </section> : null}
         {active ? <section>
           <SectionLabel>Allowed actions</SectionLabel>

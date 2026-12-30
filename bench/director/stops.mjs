@@ -64,10 +64,11 @@ async function createFromPhone() {
   await page.locator('[data-testid="shift-mode"] [data-value="supervise"]').click();
   await el('push-enable').click();
   await el('shift-project').fill(cwd);
-  const dropdown='[data-testid="push-add"]';
-  await page.waitForFunction(sel=>document.querySelector(sel)?.options.length===11,{},dropdown);
   for(const [i,lane] of push.entries()){
-    await page.select(dropdown,lane.path);
+    await el('push-add').click();
+    const item=`[data-slot="dropdown-menu-item"][data-value=${JSON.stringify(lane.path)}]`;
+    await page.locator(item).click();
+    await page.waitForSelector(item,{hidden:true});
     await page.waitForFunction(n=>document.querySelectorAll('[data-testid="push-lanes"] input[aria-label]').length===n,{},i+1);
     await page.locator('[data-testid="push-lanes"] div.rounded-xl:last-of-type input[aria-label]').fill(command);
   }

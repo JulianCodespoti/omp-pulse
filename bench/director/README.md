@@ -2,7 +2,7 @@
 
 **13 of 13 pushes finished without another human message, up from 0 of 13.** The new path uses the test commands and dependency you specify on the phone. It does not ask a model to infer them from conversation. This result applies to existing chats with checkable work in one local folder, not to arbitrary coding tasks.
 
-[Phone setup](results/director-push-editor.webp) · [Worker board](results/director-push-board.webp) · [Supervision](results/director-supervision.webp) · [Per-run timings and actions](results/verified.txt)
+[Phone setup](results/director-push-editor.webp) · [Worker picker](results/director-push-picker.webp) · [Worker board](results/director-push-board.webp) · [Supervision](results/director-supervision.webp) · [Per-run timings and actions](results/verified.txt)
 
 ## What you do on the phone
 
