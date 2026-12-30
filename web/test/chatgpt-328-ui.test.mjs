@@ -14,9 +14,10 @@ const code = await bundleDomFixture(`
   import { WorkFold } from ${JSON.stringify(resolve(root, 'web/src/app/parts/WorkFold.tsx'))};
   import { resetStretchStates, workCategories } from ${JSON.stringify(resolve(root, 'web/src/app/parts/work-fold.ts'))};
   import { DrawerSessionRow } from ${JSON.stringify(resolve(root, 'web/src/app/nav/DrawerSessionRow.tsx'))};
+  import { sessionStatus } from ${JSON.stringify(resolve(root, 'web/src/app/session-status.ts'))};
   import * as drawerMotion from ${JSON.stringify(resolve(root, 'web/src/app/nav/drawer-motion.ts'))};
 
-  window.ui328 = { act, h, createRoot, EffortGaugeSlider, effortRatio, DictationBar, WorkFold, resetStretchStates, workCategories, DrawerSessionRow, drawerMotion };
+  window.ui328 = { act, h, createRoot, EffortGaugeSlider, effortRatio, DictationBar, WorkFold, resetStretchStates, workCategories, DrawerSessionRow, sessionStatus, drawerMotion };
 `);
 
 function mount(t) {
@@ -148,9 +149,9 @@ test('DrawerSessionRow applies deep-purple wash on working sessions and stays fl
   };
   await f.act(async () => {
     r.render(f.h('div', null,
-      f.h(f.DrawerSessionRow, { session: workingSession, selected: false, pinned: false, ambiguousTitle: false, raised: false, onOpen() {}, onActions() {} }),
-      f.h(f.DrawerSessionRow, { session: workingSession, selected: true, pinned: false, ambiguousTitle: false, raised: false, onOpen() {}, onActions() {} }),
-      f.h(f.DrawerSessionRow, { session: idleSession, selected: false, pinned: false, ambiguousTitle: false, raised: false, onOpen() {}, onActions() {} }),
+      f.h(f.DrawerSessionRow, { session: workingSession, state: f.sessionStatus(workingSession), selected: false, pinned: false, ambiguousTitle: false, raised: false, onOpen() {}, onActions() {} }),
+      f.h(f.DrawerSessionRow, { session: workingSession, state: f.sessionStatus(workingSession), selected: true, pinned: false, ambiguousTitle: false, raised: false, onOpen() {}, onActions() {} }),
+      f.h(f.DrawerSessionRow, { session: idleSession, state: f.sessionStatus(idleSession), selected: false, pinned: false, ambiguousTitle: false, raised: false, onOpen() {}, onActions() {} }),
     ));
   });
   const rows = host.querySelectorAll('[data-testid="session-row"]');
