@@ -644,3 +644,24 @@ test('a scoped report resolves only its own ids and a model switch requires an e
   assert.equal(calls.at(-1).body.report.chats[0].path,path);
   assert.ok(!calls.some(c=>c.path.startsWith('/api/sessions')));
 });
+
+test('a first draft can use the id just returned by start, before an empty chat is listed', async t => {
+  const { tools, state, calls, start } = fixture(t);
+  const run = (name, args) => tools.get(name).execute('id', args, new AbortController().signal);
+  state.answers['/api/sessions'] = { sessions: [] };
+  state.answers['/api/director/drafts'] = { ok: true, draft: { id: 'd1' } };
+  const paths = ['/s/first-abcde123.jsonl', '/s/second-fedcba98.jsonl'];
+  for (const path of paths) {
+    state.answers['/api/new'] = { sessionPath: path, cwd: '/w/web' };
+    await run('pulse_start_chat', { cwd: '/w/web' });
+  }
+  const offer = sessionPath => run('pulse_draft_message', { sessionPath, message: 'Ship it' });
+  for (const id of ['abcde123', 'fedcba98']) await offer(id);
+  assert.deepEqual(calls.filter(c => c.path === '/api/director/drafts' && c.body).map(c => c.body.sessionPath), paths);
+  await assert.rejects(offer('abcde124'), /no chat/);
+  state.answers['/api/new'] = { sessionPath: '/s/other-abcde123.jsonl', cwd: '/w/other' };
+  await run('pulse_start_chat', { cwd: '/w/other' });
+  await assert.rejects(offer('abcde123'), /More than one/);
+  await start();
+  await assert.rejects(offer('abcde123'), /no chat/, 'not an alias in another turn');
+});

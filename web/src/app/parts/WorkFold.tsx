@@ -774,8 +774,9 @@ export const WorkFold = memo(function WorkFold({
         thinking,
         summary,
         failedOverride,
+        inlineDirector: foldWork,
       }),
-    [messages, toolsLive, continued, reply, thinking, summary, failedOverride],
+    [messages, toolsLive, continued, reply, thinking, summary, failedOverride, foldWork],
   );
   const end = sessionPath && !live ? plan.steps.at(-1) : undefined;
   const uiState = readStretchState(
@@ -930,9 +931,6 @@ export const WorkFold = memo(function WorkFold({
       );
     }
     if (isDirectorToolPart(step.part)) {
-      // Already above the fold's thread. Drawn here as well, a draft had two
-      // Send buttons, each unaware of the other.
-      if (insideFold) return null;
       return (
         <DotActionCard
           key={step.key}
@@ -958,14 +956,12 @@ export const WorkFold = memo(function WorkFold({
     );
   };
 
-  // Director's pulse_* cross-chat tools always surface inline as Dot Action
-  // Cards (ChatGPT DotsComputerActivityBubble style) so sent messages, chat
-  // reads, and jump buttons are immediately visible without opening a fold.
-  const directorSteps = visibleSteps.filter(
-    (step): step is WorkToolStep => step.kind === "tool" && isDirectorToolPart(step.part),
-  );
-  const onlyDirectorSteps =
-    directorSteps.length > 0 && directorSteps.length === visibleSteps.length;
+  // One owner per draft, independent of whether the thought is open.
+  const directorCards = plan.director.map(step => (
+    <DotActionCard key={step.key} part={step.part} live={callIsLive(step.messageId)} />
+  ));
+
+  const onlyDirectorSteps = directorCards.length > 0 && !visibleSteps.length;
 
   // Tern's run gallery: every picture the run looked at, as boxes of one size over its head; the
   // first PHOTO_CAP show and a "+N" box opens the rest. Each opens whole on tap, and the others,
@@ -1048,13 +1044,7 @@ export const WorkFold = memo(function WorkFold({
           data-entry-id={messages[0]?.sourceEntryId}
           data-reading-id={messages.at(-1)?.sourceEntryId}
         >
-          {directorSteps.map((step) => (
-            <DotActionCard
-              key={step.key}
-              part={step.part}
-              live={callIsLive(step.messageId)}
-            />
-          ))}
+          {directorCards}
           {photosStrip}
         </div>
         {extras}
@@ -1111,17 +1101,7 @@ export const WorkFold = memo(function WorkFold({
             <span>Reasoning hidden</span>
           </span>
           {photosStrip}
-        {directorSteps.length > 0 ? (
-          <div className="mt-1 flex min-w-0 flex-col">
-            {directorSteps.map((step) => (
-              <DotActionCard
-                key={step.key}
-                part={step.part}
-                live={callIsLive(step.messageId)}
-              />
-            ))}
-          </div>
-        ) : null}
+          {directorCards}
         </div>
         {extras}
       </>
@@ -1225,17 +1205,6 @@ export const WorkFold = memo(function WorkFold({
         </div>
 
         {photosStrip}
-        {directorSteps.length > 0 ? (
-          <div className="mt-1 flex min-w-0 flex-col">
-            {directorSteps.map((step) => (
-              <DotActionCard
-                key={step.key}
-                part={step.part}
-                live={callIsLive(step.messageId)}
-              />
-            ))}
-          </div>
-        ) : null}
 
         {singleThought ? (
           <FluidCollapse
@@ -1283,6 +1252,7 @@ export const WorkFold = memo(function WorkFold({
             </ToolCardsSuppressed.Provider>
           </FluidCollapse>
         )}
+        {directorCards}
       </div>
       {extras}
     </>

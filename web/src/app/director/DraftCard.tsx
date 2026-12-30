@@ -11,12 +11,13 @@ import { IconAction } from "../ui/IconAction";
 import { useComputerOf } from "./computers";
 import { DirectorMark } from "./DirectorMark";
 import { useDirector } from "./DirectorScope";
+import { draftReceipt } from "./transcript";
 import type { UiToolPart } from "./DotActionCard";
 import { refreshDirectorDrafts, useDirectorDrafts, useDirectorMemory, type DraftFate } from "./knowledge";
 
-/** What came of a draft once it is no longer waiting. `accent`: it was right as written. */
-const FATE: Record<Exclude<DraftFate, "waiting">, { Icon: LucideIcon; label: string; accent?: true }> = {
-  sent: { Icon: CheckIcon, label: "Sent as written", accent: true },
+/** What came of a draft once it is no longer waiting. */
+export const FATE: Record<Exclude<DraftFate, "waiting">, { Icon: LucideIcon; label: string }> = {
+  sent: { Icon: CheckIcon, label: "Sent as written" },
   reworded: { Icon: PencilLineIcon, label: "Sent with changes" },
   other: { Icon: XIcon, label: "You sent something else" },
   redrafted: { Icon: XIcon, label: "Replaced by a newer draft" },
@@ -31,16 +32,6 @@ const SAYS: Record<Exclude<DraftFate, "waiting">, string> = {
   redrafted: "Draft replaced by a newer one",
   unused: "Draft not sent",
 };
-
-/** What came of a draft, as a mark. */
-export function FateMark({ fate }: { fate: Exclude<DraftFate, "waiting"> }): JSX.Element {
-  const { Icon, label, accent } = FATE[fate];
-  return (
-    <span role="img" aria-label={label} title={label} className={cn("shrink-0", accent ? "text-primary-text" : "text-tertiary")}>
-      <Icon aria-hidden className="size-4" strokeWidth={accent ? 2.25 : 1.75} />
-    </span>
-  );
-}
 
 /**
  * Have the agent of the chat at `path` started while the message for it is on screen, as that chat's own message box does
@@ -77,27 +68,28 @@ function useAgentReady(place: RefObject<Element | null>, path: string | undefine
  */
 export function DraftCard({ part, live }: { part: UiToolPart; live: boolean }): JSX.Element {
   const args = (part.args ?? {}) as { message?: unknown; chatTitle?: unknown; rules?: unknown };
+  const { id, path, title } = draftReceipt(part.output);
   return (
     <Draft
-      id={/as draft (d\d+) for/.exec(part.output ?? "")?.[1]}
-      path={/^path: (\S.*\.jsonl)$/m.exec(part.output ?? "")?.[1]}
+      id={id}
+      path={path}
       text={typeof args.message === "string" ? args.message : ""}
-      title={typeof args.chatTitle === "string" ? args.chatTitle : ""}
+      title={title || (typeof args.chatTitle === "string" ? args.chatTitle : "")}
       rules={Array.isArray(args.rules) ? args.rules : []}
-      failed={part.state === "error"}
-      pending={live && !part.output}
+      failure={part.state === "error" ? part.output?.trim() || "No draft was saved." : undefined}
+      pending={live && part.state === "running"}
     />
   );
 }
 
 /** The draft itself: `id` in the ledger, for the chat at `path`. */
-export function Draft({ id, path, text: written, title: called, rules, failed = false, pending = false, reported = false }: {
+export function Draft({ id, path, text: written, title: called, rules, failure, pending = false, reported = false }: {
   id?: string;
   path?: string;
   text: string;
   title: string;
   rules: readonly unknown[];
-  failed?: boolean;
+  failure?: string;
   /** It is still being written. */
   pending?: boolean;
   /** In a job's report, which has named its chat. */
@@ -118,8 +110,9 @@ export function Draft({ id, path, text: written, title: called, rules, failed = 
   const text = known?.text ?? written;
   const title = known?.title || called || "chat";
   const fate = known?.outcome?.fate ?? "waiting";
-  const open = known ? known.open === true : true;
-  const ready = Boolean(path) && open && state !== "sent" && !failed;
+  const open = (fate === "waiting" || fate === "other") && (!known || known.open === true);
+  const failed = !!failure && !known;
+  const ready = !!path && !!text && (reported || !!id) && open && state !== "sent" && !pending && !failed;
   const followed = rules
     .map((rule) => memory.data?.rules.find((known) => known.id === rule && known.state === "active"))
     .filter((rule) => rule !== undefined);
@@ -155,13 +148,25 @@ export function Draft({ id, path, text: written, title: called, rules, failed = 
   };
 
   const gone = state === "sent" || fate === "sent" || fate === "reworded";
-  const over = !failed && !gone && !open && fate !== "waiting";
+  const over = !gone && !open && fate !== "waiting";
   const settled = gone || over;
   const shown = state === "sent" && fate !== "reworded" ? "sent" : fate;
-  const at = gone ? clockTime(known?.outcome?.sentAt ?? wentAt) : "";
-  const says = failed ? "Couldn’t show the draft" : shown === "waiting" || !settled ? "Draft" : SAYS[shown];
+  const sentAt = known?.outcome?.sentAt ?? wentAt;
+  const at = gone && sentAt ? clockTime(sentAt) : "";
+  // Don't offer an unsendable second copy of the message on a failed
+  // lookup. A confirmed ledger entry wins over a stale tool error.
+  if (failed && !gone) {
+    return (
+      <details data-testid="director-draft-error" className="my-1 text-note text-muted-foreground [overflow-wrap:anywhere]">
+        <summary className="cursor-pointer py-2 text-danger">Draft not saved for {title}</summary>
+        <p>{failure}</p>
+        {text ? <p className="mt-2 select-text whitespace-pre-wrap border-l-2 border-border-strong pl-3">{text}</p> : null}
+      </details>
+    );
+  }
+  const says = shown === "waiting" || !settled ? (ready || pending ? "Draft" : "Draft unavailable") : SAYS[shown];
   // In a job's report its chat is named above it.
-  const named = !reported && !failed && (!settled || gone || shown === "unused");
+  const named = !reported && (!settled || gone || shown === "unused");
   return (
     <section
       ref={place}
@@ -179,7 +184,7 @@ export function Draft({ id, path, text: written, title: called, rules, failed = 
         className="relative flex min-w-0 max-w-full items-start gap-2 self-start rounded-sm text-left text-note text-tertiary outline-none after:absolute after:inset-x-0 after:inset-y-[calc((100%-44px)/2)] after:content-[''] active:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
       >
         <DirectorMark className={cn("mt-[5px] w-[18px]", ready ? "text-primary-text" : "text-tertiary")} />
-        <span role={settled || failed ? "status" : undefined} className={cn("min-w-0 break-words", failed && "text-danger")}>
+        <span role={settled ? "status" : undefined} className="min-w-0 break-words">
           {says}
           {named ? <>{settled ? " to " : " for "}<span className="text-foreground">{title}</span></> : null}
           {named && computer ? ` · ${computer}` : null}
@@ -191,7 +196,7 @@ export function Draft({ id, path, text: written, title: called, rules, failed = 
           "min-w-0 transition-colors duration-[var(--dur-slow)] ease-[var(--ease-smooth)] motion-reduce:transition-none",
           // The words keep their place when the outline goes.
           settled ? "border-l-2 border-border-strong pl-3.5"
-            : cn("min-w-[min(100%,15rem)] rounded-[calc(1.125rem*var(--radius-scale,1))] rounded-tl-[calc(0.375rem*var(--radius-scale,1))] px-4 pb-2 pt-2.5 ring-1 ring-inset", failed ? "ring-danger/40" : "ring-border-strong"),
+            : "min-w-[min(100%,15rem)] rounded-[calc(1.125rem*var(--radius-scale,1))] rounded-tl-[calc(0.375rem*var(--radius-scale,1))] px-4 pb-2 pt-2.5 ring-1 ring-inset ring-border-strong",
         )}
       >
         {settled ? (
@@ -201,7 +206,7 @@ export function Draft({ id, path, text: written, title: called, rules, failed = 
         ) : (
           <p data-testid="director-draft-text" className="select-text whitespace-pre-wrap break-words text-body text-foreground [overflow-wrap:anywhere]">{text}</p>
         )}
-        {ready || pending ? (
+        {ready || (pending && !settled) ? (
           <footer className="mt-1 flex min-h-8 min-w-0 items-center gap-3 text-note text-tertiary">
             {fate === "other" ? <p data-testid="director-draft-since" className="min-w-0">You’ve written there since</p> : null}
             {pending ? <Spinner size={14} label={null} className="ml-auto" /> : (

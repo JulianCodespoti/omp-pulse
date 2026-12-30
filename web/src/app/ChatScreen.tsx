@@ -135,7 +135,7 @@ export const ChatScreen = memo(function ChatScreen({
   // Compacting aborts a running turn, so the offer waits for an idle one.
   const compactOffer = useCompactOffer(store, sessionPath, agentWorking || compaction.phase !== null);
   const compacting = compaction.phase?.kind === "running" || compaction.phase?.kind === "uncertain";
-  const view = useChatTimeline(store, messages, shownMessages);
+  const view = useChatTimeline(store, messages, shownMessages, sessionPath);
   const { timeline } = view;
   const compactionEvidence = useCompactionJournal(controller, compaction, timeline);
 

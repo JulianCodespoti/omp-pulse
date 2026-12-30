@@ -5,18 +5,21 @@ import type { UiMessage } from "../../domain/messages";
 import { repliesToRead } from "../../domain/reply-actions";
 import { buildTimeline } from "../../domain/timeline";
 import type { OmpStoreApi } from "../../runtime/omp-store";
+import { isDirectorSessionPath } from "../director/director-state";
+import { directorTranscript } from "../director/transcript";
 import { useStoreValue } from "../store-hooks";
 import { TIMELINE_NAMES } from "./TranscriptRows";
 
 export type ChatTimeline = ReturnType<typeof useChatTimeline>;
 
 /** @param shownMessages `messages`, and what was sent from here and is in no file yet */
-export function useChatTimeline(store: OmpStoreApi, messages: UiMessage[], shownMessages: UiMessage[]) {
+export function useChatTimeline(store: OmpStoreApi, messages: UiMessage[], shownMessages: UiMessage[], sessionPath: string | null) {
   // Keep unchanged runs memoized while the streaming tail changes every token.
   const previousTimeline = useRef<ReturnType<typeof buildTimeline>>([]);
   const timelineRevision = useStoreValue(store, (state) => state.timelineRevision);
   return useMemo(() => {
-    const tl = buildTimeline(shownMessages, previousTimeline.current, TIMELINE_NAMES);
+    const visible = isDirectorSessionPath(sessionPath) ? directorTranscript(shownMessages) : shownMessages;
+    const tl = buildTimeline(visible, previousTimeline.current, TIMELINE_NAMES);
     previousTimeline.current = tl;
     const lastId = messages.findLast((message) => message.role === "assistant")?.id ?? null;
     // Thinking → "latest": the one message holding the newest thought of the
@@ -39,5 +42,5 @@ export function useChatTimeline(store: OmpStoreApi, messages: UiMessage[], shown
       plainRows++;
     }
     return { timeline: tl, lastAssistantId: lastId, toRead: repliesToRead(messages), latestThoughtId, plainRows };
-  }, [messages, shownMessages, timelineRevision]);
+  }, [messages, shownMessages, timelineRevision, sessionPath]);
 }

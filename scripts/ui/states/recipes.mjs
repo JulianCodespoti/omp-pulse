@@ -31,7 +31,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname } from "node:path";
 
-import { CAPTURE_SVG, CLOCK, directorFile, directorJobsFile, directorOpenFile, directorSettledFile, directorWaitingFile, gradientPng, LOOK } from "./fixtures.mjs";
+import { CAPTURE_SVG, CLOCK, directorFile, directorJobsFile, directorOpenFile, directorRetryFile, directorSettledFile, directorWaitingFile, gradientPng, LOOK } from "./fixtures.mjs";
 
 const MAIN = "Fix double retries";
 const PARTS = "Capture: part variants";
@@ -2029,6 +2029,34 @@ export const RECIPES = [
     run: async ui => { await ui.el("[data-testid='director-draft'][data-fate='sent']"); await ui.chat(); }
   },
   {
+    id: "director-retry", group: "Director", title: "One sent draft after a short ID lookup failed and a retry by path succeeded",
+    setup: env => directorRoom(env, directorKnows(directorMemory, { ...directorDrafts, drafts: [{ ...SETTLED[0], session: "/work/checkout/019ff500-0000-7000-0000-0000abcde123.jsonl" }] }), directorRetryFile),
+    run: async ui => {
+      await ui.el("[data-testid='director-draft'][data-fate='sent']");
+      await ui.chat();
+      const clean = await ui.page.evaluate(() =>
+        document.querySelectorAll('[data-testid="director-draft"]').length === 1 &&
+        !document.querySelector('[data-testid="director-draft-error"], [data-testid="director-draft-send"]') &&
+        !document.querySelector('[data-testid="turn-work-title"]')?.textContent.includes("error"));
+      if (!clean) throw new Error("A recovered draft left a duplicate card, Send action or error");
+    },
+  },
+  {
+    id: "director-library-activity", group: "Director", title: "Changes to project knowledge",
+    setup: env => directorRoom(env), run: directorPage("library", async ui => {
+      await ui.click("[data-testid='library-tab-Activity']");
+      await ui.el("[data-testid='library-tab-Activity'][aria-pressed='true']");
+    }),
+  },
+  {
+    id: "director-library-detail", group: "Director", title: "A lesson and its revision history",
+    setup: env => {
+      const page = { ...learned[0], basedOn: [], text: "Build the client first. Check its release ID against the running daemon before switching the checkout workers.", expires: CLOCK + 90 * 24 * MIN * 60 };
+      return directorRoom(env, [{ method: "GET", path: "/api/director/library", query: "id=1", body: { ok: true, page, versions: [page], state: "active", helpful: false } }, ...directorKnows()]);
+    },
+    run: directorPage("library", async ui => { await ui.click("[data-testid='library-row']"); await ui.el("[data-testid='library-text']"); }),
+  },
+  {
     id: "director-library", group: "Director", title: "Project knowledge, lookup mode and optional idle review",
     setup: env => directorRoom(env), run: directorPage("library", ui => ui.el("[data-testid='library-settings']")),
   },
@@ -2081,6 +2109,13 @@ export const RECIPES = [
   {
     id: "director-history", group: "Director", title: "Every change to what Director knows, with undo",
     setup: env => directorRoom(env), run: directorPage("history", ui => ui.el("[data-testid='memory-undo']")),
+  },
+  {
+    id: "director-drafts-open", group: "Director", title: "Sent draft and the reply it received",
+    setup: env => directorRoom(env), run: directorPage("drafts", async ui => {
+      await ui.click("[data-testid='draft-row'][data-fate='sent'] button");
+      await ui.el("[data-testid='draft-row'] [aria-expanded='true']");
+    }),
   },
   {
     id: "director-drafts", group: "Director", title: "What came of each draft, and how many went out as first written",

@@ -2,18 +2,18 @@
  * Director's side of the drawer: the rules it works by, how they changed, and
  * what came of the messages it wrote.
  */
-import { ArrowUpRightIcon, BookmarkIcon, HistoryIcon, PencilLineIcon, PlusIcon, Undo2Icon, XIcon } from "lucide-react";
+import { ArrowUpRightIcon, BookmarkIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, Clock3Icon, HistoryIcon, PencilLineIcon, PlusIcon, Undo2Icon, XIcon } from "lucide-react";
 import { useState, type JSX } from "react";
 
+import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { haptic } from "@/platform/haptic";
 import { relativeTime } from "../session-format";
 import { EmptyState } from "../ui/EmptyState";
 import { IconAction } from "../ui/IconAction";
-import { SectionLabel } from "../ui/Sheet";
-import { Page } from "./DirectorPage";
+import { EventRow, Meter, Page, SectionTitle } from "./DirectorPage";
 import { useDirector } from "./DirectorScope";
-import { FateMark } from "./DraftCard";
+import { FATE } from "./DraftCard";
 import { Suggestion } from "./MemoryCard";
 import { RuleSheet } from "./RuleSheet";
 import { jobStanding, useDirectorJobs, useJobChange, type DirectorJob } from "./jobs";
@@ -39,7 +39,7 @@ export function AddRule(): JSX.Element {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <IconAction Icon={PlusIcon} label="Add a rule" className="mr-1.5 text-muted-foreground" data-testid="rule-add" onClick={() => { haptic("light"); setOpen(true); }} />
+      <IconAction Icon={PlusIcon} label="Add a rule" className="mr-1.5 bg-primary-tint text-primary-text hover:bg-primary-text/25" data-testid="rule-add" onClick={() => { haptic("light"); setOpen(true); }} />
       {open ? <RuleSheet onClose={() => setOpen(false)} /> : null}
     </>
   );
@@ -50,19 +50,18 @@ function WeeklyReview({ job }: { job?: DirectorJob }): JSX.Element {
   const action = !job ? "review" : job.state === "paused" ? "resume" : "pause";
   const score = job?.lastReview;
   return (
-    <section data-testid="rule-review" className="flex flex-col gap-1">
+    <section data-testid="rule-review" className="director-panel flex flex-col gap-3 p-4">
       <div className="flex items-center justify-between gap-3">
         <div>
-          <h3 className="text-ui text-foreground">Weekly review</h3>
+          <h3 className="text-row font-medium">Weekly review</h3>
           <p className="text-meta text-tertiary">{job ? jobStanding(job, Date.now()) : "Off · Mondays at 09:00"}</p>
         </div>
-        <button type="button" data-testid="rule-review-toggle" disabled={busy} className="min-h-11 shrink-0 px-2 text-ui text-foreground disabled:opacity-50" onClick={() => void change(job?.id ?? "", action)}>
-          {!job ? "Turn on" : action === "pause" ? "Pause" : "Resume"}
-        </button>
+        <Switch aria-label="Weekly review" data-testid="rule-review-toggle" disabled={busy} checked={action === "pause"}
+          onCheckedChange={() => void change(job?.id ?? "", action)} />
       </div>
-      <p className="text-meta text-muted-foreground">Director’s model checks a sample of your messages from the last seven days. It can suggest rules, never approve them. Uses model allowance.</p>
+      <p className="text-note text-tertiary">Director samples the last seven days of messages to suggest rules. You decide which to keep. Uses your model allowance.</p>
       {score ? (
-        <div data-testid="rule-score" className="mt-1 text-meta tabular-nums text-muted-foreground">
+        <div data-testid="rule-score" className="space-y-1 border-t border-hairline pt-3 text-note tabular-nums text-muted-foreground">
           <p>{relativeTime(score.at)} · {score.messages} messages{score.partial ? " (limited sample)" : ""} · {score.suggestions} suggested</p>
           <p>Possible repeats: {score.repeats} · Wrong recalls: {score.wrong}</p>
           <p className="text-tertiary">Reported in your messages, not an accuracy score.</p>
@@ -90,43 +89,49 @@ export function RulesPage({ active }: PageProps): JSX.Element {
         {syncError ? <p role="alert" className="break-words text-ui text-danger">{syncError}</p> : null}
         {needsReview.length > 0 ? (
           <section>
-            <SectionLabel>Check these</SectionLabel>
-            {needsReview.map((rule) => (
-              <button key={rule.id} type="button" data-testid="rule-check" onClick={() => setOpen(rule)} className="block min-h-11 w-full break-words py-2 text-left text-ui text-foreground">
-                {rule.text}
-                <span className="mt-0.5 block text-meta text-muted-foreground">{scopeLabel(rule)} · {rule.needsCheck ? "Paused after 90 days. Still true?" : `Still active. Possible conflict: “${conflict(rule)?.quote}”`}</span>
-              </button>
-            ))}
+            <SectionTitle count={needsReview.length}>Needs review</SectionTitle>
+            <div className="director-panel divide-y divide-hairline overflow-hidden">
+              {needsReview.map((rule) => (
+                <button key={rule.id} type="button" data-testid="rule-check" onClick={() => setOpen(rule)} className="director-row block w-full p-4 text-left text-ui font-medium">
+                  {rule.text}
+                  <span className="mt-1.5 block text-note font-normal text-warning">{scopeLabel(rule)} · {rule.needsCheck ? "Paused after 90 days. Still true?" : `Still active. Possible conflict: “${conflict(rule)?.quote}”`}</span>
+                </button>
+              ))}
+            </div>
           </section>
         ) : null}
         {waiting.length > 0 ? (
           <section>
-            <SectionLabel>Suggested</SectionLabel>
-            <div className="divide-y divide-hairline rounded-xl bg-card px-4 [&>*]:py-3.5">
+            <SectionTitle count={waiting.length}>Suggested</SectionTitle>
+            <div className="director-panel director-emphasis divide-y divide-hairline px-4 [&>*]:py-4">
               {waiting.map((rule) => <Suggestion key={rule.id} rule={rule} onEdit={() => setOpen(rule)} />)}
             </div>
           </section>
         ) : null}
-        {inForce.length === 0 && waiting.length === 0 ? <EmptyState testId="director-rules-empty" icon={<BookmarkIcon />} title="No rules yet" /> : null}
+        {inForce.length === 0 && waiting.length === 0 ? <EmptyState testId="director-rules-empty" icon={<BookmarkIcon />} title="No rules yet" description="Tap + to add a rule or tell Director what to remember." className="director-panel" /> : null}
         {KINDS.map((kind) => {
           const of = inForce.filter((rule) => rule.kind === kind && !needsReview.includes(rule));
           return of.length > 0 ? (
             <section key={kind}>
-              <SectionLabel>{KIND_LABEL[kind]}</SectionLabel>
-              <div className="divide-y divide-hairline rounded-xl bg-card px-4">
+              <SectionTitle count={of.length}>{KIND_LABEL[kind]}</SectionTitle>
+              <div className="director-panel divide-y divide-hairline overflow-hidden">
                 {of.map((rule) => (
-                  <button key={rule.id} type="button" data-testid="rule-row" onClick={() => setOpen(rule)} className="block min-h-11 w-full break-words py-3.5 text-left text-ui text-foreground outline-none active:opacity-70 focus-visible:ring-2 focus-visible:ring-ring">
-                    {rule.text}
-                    <span className="mt-0.5 block text-meta text-tertiary">{scopeLabel(rule)}{rule.when ? ` · ${rule.when}` : ""}</span>
+                  <button key={rule.id} type="button" data-testid="rule-row" onClick={() => setOpen(rule)} className="director-row flex w-full items-center gap-3 p-4 text-left">
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-ui font-medium leading-snug">{rule.text}</span>
+                      <span className="mt-1.5 block text-note text-tertiary">{scopeLabel(rule)}{rule.when ? ` · ${rule.when}` : ""}</span>
+                    </span>
+                    <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-tertiary" />
                   </button>
                 ))}
               </div>
             </section>
           ) : null;
         })}
-        <div data-testid="rule-budget" className="px-4 text-meta tabular-nums text-tertiary">
+        <div data-testid="rule-budget" className="space-y-2.5 px-1 text-meta tabular-nums text-tertiary">
           <p>{inForce.length}/{maxRules} rules · {used.toLocaleString()}/{limit.toLocaleString()} characters</p>
-          <p>Shared in every new omp chat: ~{Math.ceil(sharedChars / 4).toLocaleString()} tokens of rule text.</p>
+          <Meter value={used} max={limit} />
+          <p>Shared rules use about {Math.ceil(sharedChars / 4).toLocaleString()} tokens per new omp chat.</p>
         </div>
         {jobs.data ? <WeeklyReview job={review} /> : jobs.error ? <p className="text-meta text-danger">Could not load the weekly review.</p> : null}
       </Page>
@@ -141,8 +146,8 @@ export function HistoryPage({ active }: PageProps): JSX.Element {
   const changes = (memory.data?.changes ?? []).toReversed();
   return (
     <Page testId="director-history" read={memory}>
-      {changes.length === 0 ? <EmptyState icon={<HistoryIcon />} title="No changes yet" /> : (
-        <ol className="-mt-3 divide-y divide-hairline">
+      {changes.length === 0 ? <EmptyState className="director-panel" icon={<HistoryIcon />} title="No rule changes yet" /> : (
+        <ol aria-label="Rule changes" className="px-1">
           {changes.map((version) => {
             const before = versionBefore(memory.data, version.id, version.seq);
             const newest = memory.data?.rules.some((rule) => rule.seq === version.seq);
@@ -150,22 +155,21 @@ export function HistoryPage({ active }: PageProps): JSX.Element {
             const Icon = gone ? XIcon : version.state === "suggested" ? BookmarkIcon : before && before.state === "active" ? PencilLineIcon : PlusIcon;
             const verb = changeVerb(version, before);
             return (
-              <li key={version.seq} data-testid="memory-change" className="flex items-start gap-3 py-3.5">
-                {/* Director's own changes stand out from yours. */}
-                <span role="img" aria-label={verb} title={verb} className={cn("mt-0.5 shrink-0", version.by === "director" ? "text-primary-text" : "text-tertiary")}>
-                  <Icon aria-hidden className="size-4" strokeWidth={1.75} />
-                </span>
-                <div className="min-w-0 flex-1">
-                  {before && before.text !== version.text ? <p className="break-words text-ui text-tertiary line-through">{before.text}</p> : null}
-                  <p className={cn("break-words text-ui", gone ? "text-tertiary line-through" : "text-foreground")}>{version.text}</p>
-                  <p className="mt-0.5 break-words text-meta text-tertiary">{scopeLabel(version)}</p>
-                  {before && (before.when ?? "") !== (version.when ?? "") ? <p className="mt-0.5 break-words text-meta text-tertiary">{version.when || "Always"}</p> : null}
+              <EventRow key={version.seq} testId="memory-change" marker={
+                <Icon className={gone ? "text-tertiary" : version.by === "director" ? "text-primary-text" : "text-success"} />
+              }>
+                <div className="flex min-h-8 items-center gap-2">
+                  <span className="text-ui font-semibold">{verb}</span>
+                  <span className="text-meta tabular-nums text-tertiary">{relativeTime(version.changed)}</span>
+                  {newest ? (
+                    <IconAction Icon={Undo2Icon} label="Undo" className="ml-auto hover:bg-foreground/5" data-testid="memory-undo" disabled={busy} onClick={() => { haptic("light"); void change(undoChange(memory.data, version)); }} />
+                  ) : null}
                 </div>
-                <span className="pt-0.5 text-meta tabular-nums text-tertiary">{relativeTime(version.changed)}</span>
-                {newest ? (
-                  <IconAction Icon={Undo2Icon} label="Undo" className="-my-1.5 -mr-1.5" data-testid="memory-undo" disabled={busy} onClick={() => { haptic("light"); void change(undoChange(memory.data, version)); }} />
-                ) : <span aria-hidden className="-mr-1.5 w-8 shrink-0" />}
-              </li>
+                {before && before.text !== version.text ? <p className="mb-1 text-note text-tertiary line-through">{before.text}</p> : null}
+                <p className={cn("text-ui", gone ? "text-tertiary line-through" : "text-foreground")}>{version.text}</p>
+                <p className="mt-1.5 text-meta text-tertiary">{KIND_LABEL[version.kind]} · {scopeLabel(version)}</p>
+                {before && (before.when ?? "") !== (version.when ?? "") ? <p className="mt-0.5 text-note text-muted-foreground">{version.when || "Always"}</p> : null}
+              </EventRow>
             );
           })}
         </ol>
@@ -181,17 +185,27 @@ export function DraftsPage({ active }: PageProps): JSX.Element {
   const shown = drafts.filter((draft) => draft.outcome?.fate !== "redrafted");
   return (
     <Page testId="director-drafts" read={read}>
-      {shown.length === 0 ? <EmptyState icon={<PencilLineIcon />} title="No drafts yet" /> : (
+      {shown.length === 0 ? <EmptyState icon={<PencilLineIcon />} title="No drafts yet" className="director-panel" description="Ask Director to draft a message for one of your chats." /> : (
         <>
           {score.asked > 0 ? (
-            <p data-testid="director-score" className="flex items-baseline gap-2 tabular-nums text-tertiary">
-              <span className="text-[2.75rem] font-medium leading-none tracking-tight">
-                <span className="text-primary-text">{score.first}</span>/{score.asked}
+            <div data-testid="director-score" className="director-panel director-emphasis flex items-center gap-4 p-4">
+              <span className="relative grid size-14 shrink-0 place-items-center text-primary-text">
+                <svg viewBox="0 0 40 40" aria-hidden className="absolute inset-0 -rotate-90 fill-none stroke-current" strokeWidth="3">
+                  <circle cx="20" cy="20" r="18" opacity=".16" />
+                  <circle cx="20" cy="20" r="18" pathLength="1" strokeDasharray={`${score.first / score.asked} 1`} />
+                </svg>
+                <CheckIcon className="size-5" aria-hidden />
               </span>
-              <span className="text-ui">first try</span>
-            </p>
+              <div>
+                <p className="text-large-title font-semibold tracking-tight tabular-nums">{score.first}<span className="text-tertiary">/{score.asked}</span></p>
+                <p className="text-note text-muted-foreground">Sent on the first try</p>
+              </div>
+            </div>
           ) : null}
-          <div className="-mt-3 divide-y divide-hairline">{shown.map((draft) => <DraftRow key={draft.id} draft={draft} />)}</div>
+          <section>
+            <SectionTitle count={shown.length}>Recent drafts</SectionTitle>
+            <div className="space-y-3">{shown.map((draft) => <DraftRow key={draft.id} draft={draft} />)}</div>
+          </section>
         </>
       )}
     </Page>
@@ -202,20 +216,25 @@ function DraftRow({ draft }: { draft: DirectorDraft }): JSX.Element {
   const director = useDirector();
   const [open, setOpen] = useState(false);
   const { fate = "waiting", sent, reply, next } = draft.outcome ?? {};
-  const waits = fate === "waiting" || (fate === "other" && draft.open);
+  const waits = fate === "waiting" || (fate === "other" && draft.open === true);
+  const { Icon, label } = waits ? { Icon: Clock3Icon, label: "Waiting for you" } : FATE[fate];
   return (
-    <article data-testid="draft-row" data-fate={fate} className="py-3.5">
-      <button type="button" aria-expanded={open} onClick={() => setOpen((is) => !is)} className="flex min-h-11 w-full flex-col justify-center gap-1 rounded-sm text-left outline-none active:opacity-70 focus-visible:ring-2 focus-visible:ring-ring">
-        <span className="flex w-full items-center gap-3 text-meta text-tertiary">
-          <span className="min-w-0 flex-1 truncate">{draft.title || "Chat"} · {relativeTime(draft.at)}</span>
-          {waits ? <span role="img" aria-label="Waiting for you" title="Waiting for you" className="mx-1 size-2 rounded-full bg-warning" /> : <FateMark fate={fate} />}
+    <article data-testid="draft-row" data-fate={fate} className="director-panel overflow-hidden">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="director-row flex min-h-11 w-full flex-col gap-2 p-4 text-left">
+        <span className="flex w-full items-center gap-2 text-meta tabular-nums text-tertiary">
+          <span className={cn("mr-auto flex items-center gap-1.5 font-medium", waits ? "text-warning" : fate === "sent" ? "text-success" : "text-muted-foreground")}>
+            <Icon aria-hidden className="size-4 shrink-0" />{label}
+          </span>
+          {relativeTime(draft.at)}
+          <ChevronDownIcon aria-hidden className={cn("size-4 shrink-0 motion-safe:transition-transform", open && "rotate-180")} />
         </span>
-        <span className={cn("whitespace-pre-wrap break-words text-ui", !waits && (fate === "unused" || fate === "other") ? "text-tertiary" : "text-foreground", !open && "line-clamp-2")}>{draft.text}</span>
+        <span className="text-row font-medium">{draft.title || "Chat"}</span>
+        <span className={cn("w-full whitespace-pre-wrap text-ui leading-relaxed text-muted-foreground", !open && "line-clamp-3")}>{draft.text}</span>
       </button>
       {open ? (
         // How it went on, as the chat itself would show it.
-        <div className="mt-3 flex flex-col gap-2.5 text-ui">
-          {sent ? <Said>{sent}</Said> : null}
+        <div className="mx-4 flex flex-col gap-3 border-t border-hairline py-4 text-ui">
+          {sent && sent !== draft.text ? <Said>{sent}</Said> : null}
           {reply ? <p className="whitespace-pre-wrap break-words text-muted-foreground">{reply}</p> : null}
           {next ? <Said>{next}</Said> : null}
           <IconAction Icon={ArrowUpRightIcon} label="Open chat" className="-mb-1.5 -mr-1.5 self-end" onClick={() => director?.openChat(draft.session)} />
@@ -228,6 +247,6 @@ function DraftRow({ draft }: { draft: DirectorDraft }): JSX.Element {
 /** Something the reader said, as their own bubble. */
 function Said({ children }: { children: string }): JSX.Element {
   return (
-    <p className="ml-auto w-fit max-w-[85%] whitespace-pre-wrap break-words rounded-[calc(1.125rem*var(--radius-scale,1))] rounded-br-md bg-surface-1 px-3.5 py-2 text-foreground">{children}</p>
+    <p className="ml-auto w-fit max-w-[85%] whitespace-pre-wrap break-words rounded-[calc(1.125rem*var(--radius-scale,1))] rounded-br-md bg-primary-tint px-3.5 py-2 text-foreground">{children}</p>
   );
 }

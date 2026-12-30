@@ -89,7 +89,9 @@ function script(payload) {
   const asked = messages.findLastIndex((m) => m.role === 'user' && /What chats are open|What has changed|Remember to keep|What do you know|Save the tested checkout|Find my saved checkout|Check my chats every/.test(text(m)));
   const done = messages.slice(asked + 1).filter((m) => m.role === 'tool').length;
   if (messages[asked] && text(messages[asked]).includes(REMEMBER)) {
-    if (done === 0) return { thinking: thought('Check the release plan again', 54), tools: [
+    // Inline drafts leave one thought, set in the smaller Markdown type.
+    // Give it more than a screen even on machines with narrow fonts.
+    if (done === 0) return { thinking: thought('Check the release plan again', 90), tools: [
       call(0, 'pulse_remember', { kind: 'prompting', text: RULE, when: 'Any message to an agent', quote: 'keep my messages short' }),
       call(1, 'pulse_draft_message', { sessionPath: 'Checkout API', message: 'Please consider adding a test for the retry limit.' }),
     ] };
@@ -305,8 +307,6 @@ try {
   const started = page.waitForRequest((request) => request.url().endsWith('/api/prewarm') && request.postData()?.includes(id));
   await say(`${REMEMBER} What should I say next in Checkout API?`);
   await page.waitForSelector('[data-testid="director-memory-card"][data-state="suggested"]');
-  await page.locator('[data-testid="director-memory-card"] [data-testid="rule-keep"]').click();
-  await page.waitForSelector('[data-testid="director-memory-card"][data-state="active"]');
   await page.waitForSelector('[data-testid="director-draft"][data-fate="waiting"]');
   // Follow to the very end of the first thought. Its first line is above
   // the screen. When it folds, the new, shorter one already fits: the view
@@ -326,6 +326,10 @@ try {
   const gaps = (await takePainted(page)).filter(f => f.shown).map(f => f.distance);
   console.log('End below the screen as the next thought starts (px):', gaps.join(', '));
   assert.ok(gaps.length && Math.max(...gaps) <= 2, 'the shorter thought never leaves the screen');
+  // Keeping the rule shrinks its card. Do that after measuring the fold:
+  // the viewport keeps the space it freed for the next lines to fill.
+  await page.locator('[data-testid="director-memory-card"] [data-testid="rule-keep"]').click();
+  await page.waitForSelector('[data-testid="director-memory-card"][data-state="active"]');
   replace.resolve();
   await page.waitForSelector('[data-testid="director-draft"][data-fate="redrafted"]');
   assert.equal((await page.$$('[data-testid="director-draft-send"]')).length, 1, 'only the newest draft can be sent');
@@ -336,6 +340,9 @@ try {
   await page.locator('[data-testid="director-draft-send"]').click();
   await page.waitForSelector('[data-testid="director-draft"][data-fate="sent"]');
   await waitFor(() => calls.some((c) => c.messages.some((m) => m.role === 'user' && text(m).includes(DRAFT))));
+
+  assert.equal((await page.$$('[data-testid="director-draft-error"], [data-testid="dot-action-card"][data-status="error"], [data-testid="director-draft-send"]')).length, 0);
+  assert.equal((await page.$$('[data-testid="director-draft"][data-fate="sent"]')).length, 1);
 
   // A new conversation starts with the rule.
   await page.locator('[data-testid="director-header-pill"]').click();

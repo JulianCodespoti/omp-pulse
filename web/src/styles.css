@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./app/director/director.css";
 /* No katex stylesheet. Maths renders lazily (components/markdown.tsx loads
    math-plugin.ts only when a message contains maths) as MathML, which needs no
    CSS; the 19,206-byte stylesheet (9.4% of the shipped CSS) would be

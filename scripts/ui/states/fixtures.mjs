@@ -91,6 +91,7 @@ function write(sessionsRoot, slug, title, cwd, entries, ageMinutes) {
 
 /** Director's conversations, which no listing names: where `seedExtras` writes them. */
 const directorAt = (id) => (sessionsRoot) => `${sessionsRoot}/.pulse-director/2026-09-01T00-00-00-000Z_${id}.jsonl`;
+export const directorRetryFile = directorAt("019ff500-0000-7000-0000-000000118809");
 export const directorFile = directorAt("019ff500-0000-7000-0000-000000118793");
 export const directorJobsFile = directorAt("019ff500-0000-7000-0000-000000118798");
 export const directorOpenFile = directorAt("019ff500-0000-7000-0000-000000118803");
@@ -328,6 +329,20 @@ function seedDirectorLook(sessionsRoot) {
     const file = write(sessionsRoot, ".pulse-director", title, `${SANDBOX}/empty`, entries, 1);
     if (file !== expected(sessionsRoot)) throw new Error(`${title} is at ${file}`);
   };
+  // A newly created chat isn't listed yet. The same turn retries by path.
+  const path = "/work/checkout/019ff500-0000-7000-0000-0000abcde123.jsonl";
+  const title = "Fix double retries";
+  const message = "Go ahead and fix it, then ship it to test. No customer should ever be charged twice.";
+  clock = CLOCK - 8 * 60_000;
+  place("Director recovered draft", directorRetryFile, [
+    user("Start a chat for the checkout fix and draft the first message.", 0),
+    ...tool("started", "pulse_start_chat", { cwd: "/work/checkout" }, `Started a new chat in checkout, id abcde123.\nIt is empty, and begins on their default model. Show them its first message with pulse_draft_message.\npath: ${path}`),
+    assistant([{ type: "thinking", thinking: "Keep the brief focused on preventing a second charge." },
+      { type: "toolCall", id: "short", name: "pulse_draft_message", arguments: { sessionPath: "abcde123", chatTitle: title, message } }], { stopReason: "toolUse" }),
+    result("short", 'There is no chat "abcde123". pulse_search_chats finds one by what was said in it.', true),
+    ...draft("d22", path, title, message),
+    said("The checkout chat is ready. I kept the brief to one outcome."),
+  ]);
   clock = CLOCK - 40 * 60_000;
   place("Director look open", directorOpenFile, [
     user("Keep an eye on my chats", 0),

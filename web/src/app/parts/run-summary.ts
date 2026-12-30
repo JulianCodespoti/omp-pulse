@@ -1,5 +1,6 @@
 import { landedEdits, type UiMessage, type UiPart, type UiToolEdit, type UiTodoPhase } from "@/domain/messages";
 import { isJsonObject, type OmpSessionSummary } from "@/domain/protocol";
+import { isDirectorToolPart } from "../director/transcript";
 import { spokenDuration } from "./duration";
 import { toolSummary } from "./tool-summary";
 import { delegatedTasks, deviceName, filePathsForTool, todoProgress } from "./tools/describe";
@@ -126,7 +127,9 @@ interface Tally {
  * run once stacked 19 full-width screenshots (14,000 px) above its reply, so
  * they stay thumbnails; a tap opens the full picture.
  */
-export function summarizeRun(messages: readonly UiMessage[], { continued = false, live = false, reply = "" }: { continued?: boolean; live?: boolean; reply?: string } = {}): {
+export function summarizeRun(messages: readonly UiMessage[], { continued = false, live = false, reply = "", inlineDirector = false }: {
+  continued?: boolean; live?: boolean; reply?: string; inlineDirector?: boolean;
+} = {}): {
   /** Past tense with counts: "Read 3 files, ran 5 commands"; a lone named call is spelled out ("Ran git status"). */
   label: string;
   /** The first kind named in the label (its icon leads the row); null for a run of thought only. */
@@ -163,6 +166,14 @@ export function summarizeRun(messages: readonly UiMessage[], { continued = false
       }
       if (part.kind !== "tool") continue;
       caption = toolSummary(part.name, part.args, part.intent) || part.name;
+      const generated = shortName(part.name) === "generate_image";
+      // Tern puts every picture a run looked at over the run's head, small: an agent that takes
+      // screenshots (Freehand's bash `images`) looks at a dozen, and only the newest was showing.
+      for (let imageIndex = 0; imageIndex < (part.images?.length ?? 0); imageIndex++) {
+        const image = part.images![imageIndex]!;
+        addPhoto({ key: `${part.callId}:${imageIndex}`, ...image, caption: image.caption ?? caption, callId: part.callId, inline: true }, !generated);
+      }
+      if (inlineDirector && isDirectorToolPart(part)) continue;
       lastTool = part;
       if (part.state === "error") failed++;
       else if (part.state === "running" && !live) interrupted++;
@@ -174,13 +185,6 @@ export function summarizeRun(messages: readonly UiMessage[], { continued = false
       tally.total++;
       const name = kind === "steps" || kind === "planned" || kind === "delegated" ? "" : finishedName(part, kind);
       if (name && !tally.names.includes(name)) tally.names.push(name);
-      const generated = shortName(part.name) === "generate_image";
-      // Tern puts every picture a run looked at over the run's head, small: an agent that takes
-      // screenshots (Freehand's bash `images`) looks at a dozen, and only the newest was showing.
-      for (let imageIndex = 0; imageIndex < (part.images?.length ?? 0); imageIndex++) {
-        const image = part.images![imageIndex]!;
-        addPhoto({ key: `${part.callId}:${imageIndex}`, ...image, caption: image.caption ?? caption, callId: part.callId, inline: true }, !generated);
-      }
     }
   }
   const labels: string[] = [];
