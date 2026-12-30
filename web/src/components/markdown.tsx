@@ -908,12 +908,10 @@ async function buildHeavyMarkdown() {
           node.tagName = "span";
           internalLinks.push(node);
         }
-        // Sanitize admits the `sandbox` protocol for the references above, so
-        // any other `sandbox:` link must lose its address here: harden would
-        // let it through as a navigable anchor.
+        // Only the internal links above are now spans. Never let another
+        // file: or sandbox: address reach a navigable browser anchor.
         if (node.type === "element" && node.tagName === "a"
-          && typeof node.properties.href === "string" && /^sandbox:/i.test(node.properties.href)
-          && !isSandboxImagePath(node.properties.href)) {
+          && typeof node.properties.href === "string" && /^(?:file|sandbox):/i.test(node.properties.href)) {
           delete node.properties.href;
         }
         // Harden would resolve a workspace path against a dummy origin, reject
@@ -944,7 +942,7 @@ async function buildHeavyMarkdown() {
           ...sanitizeEntry[1].protocols,
           src: [...(sanitizeEntry[1].protocols?.src ?? []), "blob", "sandbox"],
           // Only our non-navigating link renderer consumes these protocols.
-          href: [...(sanitizeEntry[1].protocols?.href ?? []), "local", "artifact", "sandbox"],
+          href: [...(sanitizeEntry[1].protocols?.href ?? []), "local", "artifact", "sandbox", "file"],
         } }],
         hardenWebResources,
       ] as React.ComponentProps<typeof Streamdown>["rehypePlugins"])
