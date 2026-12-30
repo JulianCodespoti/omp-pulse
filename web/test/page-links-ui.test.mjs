@@ -8,6 +8,15 @@ const require = createRequire(resolve(root, 'web/package.json'));
 const react = JSON.stringify(require.resolve('react'));
 // The real Markdown, links, chips and provider; the sheet records what it was asked to open.
 const stubs = [{
+  name: 'file-viewer-stub',
+  resolveId: (id) => id === '@/app/tools/FileViewer' ? '\0file-viewer' : null,
+  load: (id) => id === '\0file-viewer'
+    ? `export function FileViewer({ open, path, sessionPath }) {
+         if (open) window.viewed = { path, sessionPath };
+         return null;
+       }`
+    : null,
+}, {
   name: 'page-preview-stub',
   resolveId: (id) => id === '@/app/chat/PagePreviewSheet' ? '\0page-sheet' : null,
   load: (id) => id === '\0page-sheet'
@@ -39,12 +48,12 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const REPLY = 'Running at http://localhost:5173/app. Report: [the report](/tmp/report.html), API on `http://127.0.0.1:8000`, '
   + 'page out/index.html, source src/main.ts and [docs](https://example.com/guide). See [the figures](out/figures.csv).';
 
-async function mount(t, session = '/s/session.jsonl') {
+async function mount(t, session = '/s/session.jsonl', text = REPLY) {
   const dom = createDomFixture(code), w = dom.window, { act } = w.fixture;
   w.console.error = () => {};
   let r;
   await w.fixture.ready();
-  await act(async () => { r = w.fixture.mount(REPLY, session); });
+  await act(async () => { r = w.fixture.mount(text, session); });
   await act(async () => { await sleep(100); });
   t.after(async () => { try { await act(async () => r.unmount()); assert.deepEqual(dom.blocked, []); } finally { dom.close(); } });
   const q = (selector) => [...w.document.querySelectorAll(selector)];
@@ -79,6 +88,27 @@ test('localhost URLs and HTML paths an agent sends open as page previews of its 
   // An ordinary link to another host stays an anchor.
   assert.equal(q('a[href="https://example.com/guide"]').length, 1);
   assert.equal(q('a[href^="http://localhost"]').length, 0);
+});
+
+test('local file URLs open in the conversation file viewer without the fragment', async (t) => {
+  const sessionPath = '/s/session.jsonl';
+  const { w, q, openFrom } = await mount(t, sessionPath,
+    '[notes](file:///home/me/notes.md) and [section](file:///tmp/report.md#summary)');
+  assert.doesNotMatch(w.document.body.textContent, /\[blocked\]/);
+  assert.equal(q('a[href]').length, 0);
+  for (const [label, path] of [['notes', '/home/me/notes.md'], ['section', '/tmp/report.md']]) {
+    const button = q(`button[title="${path}"]`)[0];
+    assert.equal(button?.textContent, label);
+    await openFrom(button);
+    assert.deepEqual({ ...w.viewed }, { path, sessionPath });
+  }
+});
+
+test('remote and malformed file URLs never become buttons or browser links', async (t) => {
+  const { q } = await mount(t, '/s/session.jsonl',
+    '[host](file://server/share.md) [share](file:////server/share.md) [page](file://server/a.html) '
+    + '[relative](file:notes.md) [script](javascript:alert) ![image](file:///tmp/pic.png)');
+  assert.equal(q('button, a[href], img[src]').length, 0);
 });
 
 test('outside a conversation the links stay as they were', async (t) => {
