@@ -1,7 +1,7 @@
 /** The jobs Director repeats, as the phone reads and changes them. */
 import { useEffect, useState } from "react";
 
-import { isJsonObject } from "../../domain/protocol";
+import { isJsonObject, type OmpSessionSummary } from "../../domain/protocol";
 import { recentProjects } from "../../domain/recent-projects";
 import { readPairingToken } from "../../platform/browser-storage";
 import { invalidateResourceScopes, resourceKeys, type UseCachedResourceResult } from "../../runtime/resource-cache";
@@ -15,7 +15,20 @@ export type Move = "verify" | "redirect" | "alternative" | "recover" | "launch" 
 export type Mode = "watch" | "supervise" | "manage";
 export type Verdict = "kept" | "reworked" | "unnecessary" | "first" | "second" | "neither";
 
+export interface Lane {
+  path: string;
+  check: string;
+  integration: boolean;
+}
+
+export const PROGRESS = {
+  pending: "Not checked", working: "Working", waiting: "Waiting for checks", sent: "Sent", passed: "Passed",
+  failed: "Failed", drift: "Different command", missing: "No result", decision: "Needs you", stalled: "No recent activity",
+  changed: "Request changed", unknown: "Delivery unclear", interrupted: "Interrupted", review: "Check reply", unavailable: "Unavailable",
+} as const;
+
 export interface Policy {
+  push?: Lane[];
   mode: Mode;
   project: string;
   events: boolean;
@@ -73,6 +86,7 @@ export interface DirectorJob {
     comparisons: number;
     actions: { at: number; action: Move; path: string; result: string }[];
     cases: Checkpoint[];
+    board?: { path: string; title: string; state: keyof typeof PROGRESS; proof?: number }[];
   } | null;
   state: "active" | "paused";
   /** Why it is paused, when that was not their doing. */
@@ -132,17 +146,17 @@ export function useJobChange(): { busy: boolean; change: (id: string, action: Jo
 }
 
 /** Suggest local folders without changing the open chat list or its filters. */
-export function useJobProjects(): string[] {
-  const [projects, setProjects] = useState<string[]>([]);
+export function useJobProjects(): { projects: string[]; sessions: OmpSessionSummary[] } {
+  const [sessions, setSessions] = useState<OmpSessionSummary[]>([]);
   useEffect(() => {
     const abort = new AbortController();
     const api = new DaemonApi(readPairingToken() ?? "");
     void api.searchSessions("", 50, abort.signal).then((sessions) => {
-      if (!abort.signal.aborted) setProjects(recentProjects(sessions, 20).map(p => p.cwd));
+      if (!abort.signal.aborted) setSessions(sessions);
     }).catch(() => { /* A folder can always be entered by hand. */ });
     return () => abort.abort();
   }, []);
-  return projects;
+  return { projects: recentProjects(sessions, 20).map(p => p.cwd), sessions };
 }
 
 /** How long until `at`, as briefly as `relativeTime` says how long ago. */
@@ -157,6 +171,8 @@ function untilTime(at: number, now: number): string {
 /** When it is done, and how it stands, on one line. */
 export function jobStanding(job: DirectorJob, now: number): string {
   if (job.replaying) return "Comparing drafts";
+  const board = job.shift?.board;
+  if (board?.length && job.state === "active") return `${board.filter(row => row.state === "passed").length}/${board.length} checks passed`;
   if (job.running) return `${job.when} · looking`;
   return job.state === "paused" ? job.why || "Paused" : `${job.when} · ${untilTime(job.next, now)}`;
 }

@@ -84,13 +84,28 @@ pub(in crate::server::http) async fn before(
         Ok(wish) => wish,
         Err(error) => return err_status(StatusCode::BAD_REQUEST, &error.to_string()),
     };
-    let Some(all) = chats_now(&state).await else {
-        return err_status(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "the chats could not be read",
-        );
-    };
-    let plans = plans(&state);
+    match against(&state, wish).await {
+        Some(against) => ok(json!({ "ok": true, "against": against })),
+        None => err_status(StatusCode::INTERNAL_SERVER_ERROR, "nothing was looked up"),
+    }
+}
+
+pub(super) async fn clear(state: &Arc<AppState>, session_path: String, text: String) -> bool {
+    against(
+        state,
+        Wish {
+            session_path: Some(session_path),
+            text,
+            ..Default::default()
+        },
+    )
+    .await
+    .is_some_and(|reasons| reasons.is_empty())
+}
+
+async fn against(state: &Arc<AppState>, wish: Wish) -> Option<Vec<String>> {
+    let all = chats_now(state).await?;
+    let plans = plans(state);
     let against = off_runtime(move || {
         let moment = all.moment(None);
         let recent =
@@ -114,8 +129,5 @@ pub(in crate::server::http) async fn before(
         against.extend(plan.and_then(|plans| usage::nearly_used(plans, &wish.provider, clock)));
         against
     });
-    match against.await {
-        Some(against) => ok(json!({ "ok": true, "against": against })),
-        None => err_status(StatusCode::INTERNAL_SERVER_ERROR, "nothing was looked up"),
-    }
+    against.await
 }

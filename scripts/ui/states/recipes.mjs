@@ -665,6 +665,23 @@ const directorJobs = {
     directorJob("j4", "Tell me when the build is done", "Every 10 min", { state: "paused", why: "Finished" }),
   ],
 };
+const pushProject = "/work/checkout";
+const pushWorkers = ["Retry policy", "Payment receipts", "Checkout integration"].map((title, i) => ({
+  path: `/fixture/worker-${i}.jsonl`, title, cwd: pushProject,
+}));
+const pushPolicy = {
+  mode: "supervise", events: true, project: pushProject, moves: ["verify", "redirect"], budget: 500,
+  deadline: CLOCK + 60 * MIN, limit: 3, restrictions: "", model: "", brief: "",
+  push: pushWorkers.map(({ path }, i) => ({ path, check: `npm test -- ${["retries", "receipts", "checkout"][i]}`, integration: i === 2 })),
+};
+const pushJob = directorJob("j5", "Finish checkout", "Every 30 min", {
+  task: "Check the selected workers. Hold integration until the other checks pass.",
+  policy: pushPolicy, looks: 5,
+  shift: { started: CLOCK - 3 * MIN, base: 0, workers: 0.08, comparisons: 0, cases: [],
+    actions: [{ at: CLOCK - MIN, path: pushWorkers[1].path, action: "verify", result: "arrived" }],
+    board: pushWorkers.map(({ path, title }, i) => ({ path, title, state: ["passed", "working", "waiting"][i] })),
+  },
+});
 const learned = [
   { title: "Release / Verify the client before switching", project: "/work/checkout", author: "agent", state: "active" },
   { title: "Checks / Reproduce duplicate retries", project: "/work/billing", author: "you", locked: true, state: "active" },
@@ -2153,6 +2170,32 @@ export const RECIPES = [
       await ui.el("[data-testid='shift-limit']");
     }),
   },
+  ...[
+    ["board", "Checks and the integration barrier"],
+    ["editor", "Choose checks and an integration worker"],
+    ["picker", "Add another chat to the push"],
+  ].map(([view, title]) => ({
+    id: `director-push-${view}`, group: "Director", title: `Coding push: ${title}`,
+    setup: env => directorRoom(env, [
+      ...directorKnows(directorMemory, directorDrafts, { ok: true, jobs: [pushJob] }),
+      { method: "GET", path: "/api/sessions", query: "q=", body: { sessions: pushWorkers, projects: [] } },
+    ]),
+    run: directorPage("jobs", async ui => {
+      await ui.click("[data-testid='job-row'] button");
+      await ui.el("[data-testid='push-board']");
+      if (view === "board") return;
+      await ui.click("[data-testid='job-configure']");
+      await ui.el("[data-testid='push-lanes']");
+      if (view === "picker") {
+        await ui.click("[aria-label='Remove Checkout integration']");
+        await ui.click("[aria-label='Remove Payment receipts']");
+        await ui.el("[data-testid='push-add']:enabled");
+        await ui.page.$eval("[data-testid='push-add']", button => button.scrollIntoView({ block: "center" }));
+        await ui.click("[data-testid='push-add']");
+        await ui.el("[data-slot='dropdown-menu-item'][data-value='/fixture/worker-1.jsonl']");
+      }
+    }),
+  })),
   {
     id: "director-discuss", group: "Director", title: "Discuss a chat reply inside Director",
     setup: env => directorSetup(env),

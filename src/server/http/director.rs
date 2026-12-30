@@ -106,13 +106,13 @@ fn in_a_repository(row: &Value) -> bool {
 }
 
 /// The listing of the most recent chats and of every one at work.
-async fn recent_chats(state: &Arc<AppState>) -> Option<Value> {
+async fn listing_with(state: &Arc<AppState>, pinned: Vec<String>) -> Option<Value> {
     let request = index::ListingRequest {
         q: String::new(),
         project: None,
         limit: index::DEFAULT_PAGE_SIZE,
         cursor: None,
-        pinned: Vec::new(),
+        pinned,
         include_live: true,
     };
     match index::listing(state, request, None).await {
@@ -124,9 +124,13 @@ async fn recent_chats(state: &Arc<AppState>) -> Option<Value> {
 /// The recent chats of this computer and every one at work, each with how it stands
 /// this moment: the listing is built ahead of time, and a turn can have ended since.
 async fn chats_here(state: &Arc<AppState>) -> Option<Vec<Chat>> {
-    let listing = recent_chats(state).await?;
+    local_chats(state, vec![]).await
+}
+
+async fn local_chats(state: &Arc<AppState>, paths: Vec<String>) -> Option<Vec<Chat>> {
+    let listing = listing_with(state, paths.clone()).await?;
     let state = Arc::clone(state);
-    off_runtime(move || chats_of(&state, &listing)).await
+    off_runtime(move || chats_of(&state, &listing, &paths)).await
 }
 
 /// The chats that Director knows, on this computer and on the others.
@@ -258,7 +262,7 @@ const ON_ITS_WAY_MS: u64 = 15_000;
 /// By then they have sent it again, or no longer care.
 const DAY_MS: u64 = 24 * 60 * 60_000;
 
-fn chats_of(state: &Arc<AppState>, listing: &Value) -> Vec<Chat> {
+fn chats_of(state: &Arc<AppState>, listing: &Value, paths: &[String]) -> Vec<Chat> {
     let awaiting = awaiting_set(state);
     let now = now_ms();
     let undelivered = state.commands.undelivered().into_iter();
@@ -275,7 +279,10 @@ fn chats_of(state: &Arc<AppState>, listing: &Value) -> Vec<Chat> {
         stuck.then_some((path, unsent))
     });
     let mut undelivered: HashMap<String, Unsent> = undelivered.collect();
-    let chats = coding_chats(listing).map(|(path, row)| {
+    // A checkpoint wakes much more often than a full Director review. Only
+    // ask about writer ownership for the workers on this push.
+    let selected = |(path, _): &(&str, &Value)| paths.is_empty() || paths.iter().any(|p| p == path);
+    let chats = coding_chats(listing).filter(selected).map(|(path, row)| {
         let (title, project) = title_and_project(row);
         let authority = session_authority(state, path);
         let awaiting = awaiting.contains(path);

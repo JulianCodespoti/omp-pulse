@@ -115,7 +115,10 @@ fn look_at_chats(
         if events && chat.computer.is_empty() {
             let mut stage = None;
             story(&chat.path, &mut |story| {
-                stage = super::supervision::checkpoint(chat, story)
+                stage = super::supervision::checkpoint(chat, story);
+                if super::supervision::silent(chat, story, &moment) {
+                    stage = Some(format!("silent:{}", story.alive_at.unwrap_or_default()));
+                }
             });
             let previous = job.seen.get(&chat.path);
             // An event must neither buy another answer for ordinary churn nor
@@ -165,6 +168,13 @@ fn look_at_chats(
         });
     }
     if let Some(more) = changed.get(CHATS_TOLD..).filter(|more| !more.is_empty()) {
+        // A name alone is not a review. Leave these eligible for the next
+        // look and out of this run's permitted targets.
+        if job.shift.is_some() {
+            for chat in more {
+                seen.remove(&chat.path);
+            }
+        }
         let more: Vec<_> = more.iter().map(|chat| chat.heading()).collect();
         news.push(format!("Changed as well:\n{}", more.join("\n")));
     }

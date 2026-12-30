@@ -156,7 +156,7 @@ function JobSheet({ job, onClose }: { job: DirectorJob; onClose: () => void }): 
       headerActions={
         <span className="mr-1.5 flex items-center gap-3">
           <IconAction Icon={Trash2Icon} label="Remove" data-testid="job-remove" disabled={busy} onClick={() => void remove()} />
-          <IconAction Icon={RefreshCwIcon} label="Look now" data-testid="job-run" disabled={busy || job.running !== null} onClick={() => { haptic("light"); void change(job.id, "run"); }} />
+          <IconAction Icon={RefreshCwIcon} label="Look now" data-testid="job-run" disabled={busy || job.running !== null || (!!job.policy?.push && job.state === "paused")} onClick={() => { haptic("light"); void change(job.id, "run"); }} />
           <PauseAction job={job} />
         </span>
       }

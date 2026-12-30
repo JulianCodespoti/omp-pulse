@@ -30,7 +30,9 @@ pub(super) async fn send(
 ) -> Result<Sent, DispatchError> {
     let chat = Chat::act(manager, session).await;
     manager
-        .prompt(&chat, id, "hello", &[], PromptDelivery::Steer, |_| Ok(()))
+        .prompt(&chat, id, "hello", &[], PromptDelivery::Steer, |_| {
+            std::future::ready(Ok(()))
+        })
         .await
 }
 

@@ -211,6 +211,16 @@ impl RunsOn {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Story {
+    // Only the local supervisor can consume receipts. The display gist has
+    // lost arguments and a remote story is not evidence for a local action.
+    #[serde(skip)]
+    pub(crate) check: Option<Check>,
+    #[serde(skip)]
+    pub(crate) pending_check: Option<(u64, String, i64)>,
+    #[serde(skip)]
+    pub(crate) revision: Option<u64>,
+    #[serde(skip)]
+    pub(crate) human_mark: Option<u64>,
     pub turns: Vec<StoryTurn>,
     /// What the agent said, in short and newest last. Not only in the last turn:
     /// right after "continue" it has said nothing yet.
@@ -290,8 +300,43 @@ struct Job {
     status: String,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct Check {
+    command: String,
+    pub(crate) started: i64,
+    pub(crate) finished: i64,
+    pub(crate) passed: bool,
+}
+
+impl Check {
+    pub(crate) fn matches(&self, command: &str) -> bool {
+        self.command == command
+    }
+}
+
+// A concurrent edit, a background job or a working-directory override
+// would all make a successful exit ambiguous. Keep only one short command.
+fn foreground(parts: Option<&Vec<Value>>, at: Option<i64>) -> Option<(u64, String, i64)> {
+    let call = parts?
+        .iter()
+        .find(|p| p["type"] == "toolCall" && p["name"] == "bash")?;
+    let id = call["id"].as_str().filter(|id| !id.is_empty())?;
+    let args = call["arguments"].as_object()?;
+    if args
+        .keys()
+        .any(|key| !matches!(key.as_str(), "command" | "timeout" | "i" | "description"))
+    {
+        return None;
+    }
+    let command = args.get("command")?.as_str()?;
+    (command.len() <= 200).then_some((stable_revision(id.as_bytes()), command.into(), at?))
+}
+
 impl Story {
     fn line(&mut self, line: &[u8]) {
+        // The resumable fold includes the newline. The conditional send's
+        // reply_leaf and the transcript page hash only the JSON bytes.
+        let line = line.strip_suffix(b"\n").unwrap_or(line);
         let Ok(head) = serde_json::from_slice::<Head>(line) else {
             return;
         };
@@ -304,7 +349,13 @@ impl Story {
                     return;
                 };
                 if let Some(request) = user_turn_text(&entry) {
+                    self.check = None;
+                    self.pending_check = None;
+                    self.revision = None;
                     self.request(&entry, &request);
+                    if self.turns.last().is_some_and(|t| !t.generated) {
+                        self.human_mark = Some(stable_revision(line));
+                    }
                 } else if head.custom.as_deref() == Some("async-result") {
                     let at = written(&entry);
                     if let Ok(jobs) = serde_json::from_value(entry["details"].take()) {
@@ -315,6 +366,8 @@ impl Story {
             ("message", Some("assistant")) => {
                 if let Ok(entry) = serde_json::from_slice::<Value>(line) {
                     self.reply(&entry);
+                    self.revision =
+                        (self.standing == Standing::Ended).then(|| stable_revision(line));
                 }
             }
             // omp writes it when it is told to go, before the turn that it leaves.
@@ -339,6 +392,28 @@ impl Story {
                 let call = call.map(|call| stable_revision(call.as_bytes()));
                 let back = self.open.iter().position(|open| Some(open.id) == call);
                 let call = back.map(|back| self.open.remove(back));
+                let wrong = std::cell::LazyCell::new(|| wrong(line));
+                self.check = self
+                    .pending_check
+                    .take()
+                    .and_then(|(id, command, started)| {
+                        let m = message?;
+                        let finished = at?;
+                        if call.as_ref()?.id != id
+                            || m.tool.as_deref()? != "bash"
+                            || details.is_some()
+                            || finished < started
+                            || !self.jobs.is_empty()
+                        {
+                            return None;
+                        }
+                        Some(Check {
+                            command,
+                            started,
+                            finished,
+                            passed: !m.is_error? && !*wrong,
+                        })
+                    });
                 let words = self.said.back().and_then(|said| said.at);
                 if let Some(call) = call.as_ref().filter(|call| call.at > words) {
                     self.since.made(call);
@@ -352,7 +427,7 @@ impl Story {
                         }
                         self.jobs.push(call);
                     }
-                    (Some(call), None) if !failed && !call.deeds.is_empty() && !wrong(line) => {
+                    (Some(call), None) if !failed && !call.deeds.is_empty() && !*wrong => {
                         self.did(call.deeds, at);
                     }
                     _ => {}
@@ -374,6 +449,7 @@ impl Story {
             }
             // Another process has it now. What the last one was running is gone.
             ("custom", _) if head.custom.as_deref() == Some("session_activation") => {
+                self.pending_check = None;
                 self.open.clear();
                 self.jobs.clear();
             }
@@ -513,6 +589,20 @@ impl Story {
         let Some(turn) = self.turns.last_mut() else {
             return;
         };
+        if calls.is_empty() {
+            self.pending_check = None;
+            if self.standing != Standing::Ended {
+                self.check = None;
+            }
+        } else {
+            self.check = None;
+            self.pending_check = if calls.len() == 1 && self.open.is_empty() && self.jobs.is_empty()
+            {
+                foreground(parts, at)
+            } else {
+                None
+            };
+        }
         let count = u32::try_from(calls.len()).unwrap_or(u32::MAX);
         turn.tool_calls = turn.tool_calls.saturating_add(count);
         let text = super::concat_text_blocks(content).unwrap_or_default();
@@ -636,6 +726,13 @@ const STAND_IN: &str = "omp-pulse-model-fallback";
 /// calls that ship something.
 fn wrong(line: &[u8]) -> bool {
     let entry = serde_json::from_slice::<Value>(line).unwrap_or_default();
+    if let Some(details) = entry.pointer("/message/details")
+        && ["/exitCode", "/trace/status"]
+            .iter()
+            .any(|key| details.pointer(key).is_some_and(|value| value != 0))
+    {
+        return true;
+    }
     let output = entry.pointer("/message/content").or(entry.get("content"));
     super::concat_text_blocks(output).is_some_and(|output| super::deeds::went_wrong(&output))
 }
@@ -792,6 +889,64 @@ mod tests {
             "timestamp":format!("2026-12-16T01:{minute:02}:00.000Z"),
             "message":{"role":"assistant","stopReason":stop,"content":content}})
         .to_string()
+    }
+
+    #[test]
+    fn a_folded_reply_can_be_addressed_by_a_conditional_send() {
+        let path = scratch(
+            "story-leaf",
+            &format!("{}\n{}\n", user("a", "", "Fix"), step(4, "Done", &[])),
+        );
+        let revision = with_story(&path, |s| s.revision.unwrap());
+        assert_eq!(
+            super::super::reply_leaf(&path, revision).as_deref(),
+            Some("m4")
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn proof_needs_a_single_matching_foreground_result_and_expires_on_another_call() {
+        let mut story = Story::default();
+        let begin = step(2, "Running tests", &[("c1", "bash")]);
+        let result = serde_json::json!({"type":"message","timestamp":"2026-12-16T01:03:00.000Z",
+            "message":{"role":"toolResult","toolName":"bash","toolCallId":"c1","isError":false,"content":[]}});
+        for edit in [
+            serde_json::json!({"toolCallId":"other"}),
+            serde_json::json!({"isError":null}),
+            serde_json::json!({"details":{"async":{"id":"still running"}}}),
+        ] {
+            let mut sample = story.clone();
+            sample.line(user("a", "", "Fix").as_bytes());
+            sample.line(begin.as_bytes());
+            let mut bad = result.clone();
+            bad["message"]
+                .as_object_mut()
+                .unwrap()
+                .extend(edit.as_object().unwrap().clone());
+            sample.line(bad.to_string().as_bytes());
+            assert!(sample.check.is_none());
+        }
+        for details in [
+            serde_json::json!({"trace":{"status":2}}),
+            serde_json::json!({"exitCode":1}),
+        ] {
+            let mut sample = story.clone();
+            sample.line(user("a", "", "Fix").as_bytes());
+            sample.line(begin.as_bytes());
+            let mut bad = result.clone();
+            bad["message"]["details"] = details;
+            sample.line(bad.to_string().as_bytes());
+            assert!(!sample.check.unwrap().passed);
+        }
+        story.line(user("a", "", "Fix").as_bytes());
+        story.line(begin.as_bytes());
+        story.line(result.to_string().as_bytes());
+        story.line(step(4, "Done", &[]).as_bytes());
+        let check = story.check.as_ref().unwrap();
+        assert!(check.passed && check.matches("make test") && !check.matches("make test-all"));
+        story.line(step(5, "Updating code", &[("c2", "edit")]).as_bytes());
+        assert!(story.check.is_none());
     }
 
     #[test]
