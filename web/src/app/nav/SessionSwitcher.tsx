@@ -641,6 +641,22 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     );
   }, [sessions, elsewhere, searching, trimmedQuery, currentPath, pinnedSet, awaiting, project, hasMoreLoaded, hasOlder, firstSwipe]);
 
+  // A result arriving in the open drawer keeps the one-line gist until
+  // the next visit. Track it here: moving from Working to Recent remounts
+  // the row. Growing it by two lines would push the next chat out of reach.
+  const [workedHere, setWorkedHere] = useState(() => new Set<string>());
+  useEffect(() => {
+    const next = new Set<string>();
+    if (active && visible) {
+      for (const session of shown) {
+        const computer = elsewhere.get(session);
+        const key = chatKey(session, computer);
+        if (workedHere.has(key) || statusOn(session, computer, awaiting) === "working") next.add(key);
+      }
+    }
+    if (next.size !== workedHere.size || [...next].some(key => !workedHere.has(key))) setWorkedHere(next);
+  }, [active, visible, shown, elsewhere, awaiting, workedHere]);
+
   // Passive checks have no click. Count only rows that actually reach the
   // viewport, once per change category per visit, not every roster refresh.
   const exposed = useRef(new Set<string>());
@@ -1024,6 +1040,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                         return (
                           <DrawerSessionRow
                             key={key}
+                            workedHere={workedHere.has(key)}
                             session={session}
                             awaiting={awaiting}
                             selected={!computer && session.path === currentPath}

@@ -72,6 +72,7 @@ function RunningTime({ since }: { since: number }): JSX.Element {
  */
 export const DrawerSessionRow = memo(function DrawerSessionRow({
   session,
+  workedHere,
   awaiting,
   selected,
   pinned,
@@ -90,6 +91,7 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
   onActions,
 }: {
   session: OmpSessionSummary;
+  workedHere: boolean;
   awaiting?: ReadonlySet<string>;
   selected: boolean;
   pinned: boolean;
@@ -127,7 +129,8 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
   const canInspect = inspect && (draft || showsLine && (assistant || state === "working" || state === "needs-you" || change === "stopped" || change === "ended" || change === "stale"));
   const label = showsLine && !opening && before && change !== "first" && change !== "stale" && change !== "stopped" ? changeLabel(change, state) : null;
   const hasResult = change === "reply" || (change === "first" && state !== "working") || change === "update";
-  const brief = showsLine && canInspect && assistant && hasResult && !expanded && !opening ? replyPreview(assistant) : "";
+  const keepGist = workedHere && state === "unread" && session.snippet?.gist;
+  const brief = showsLine && canInspect && assistant && hasResult && !keepGist && !expanded && !opening ? replyPreview(assistant) : "";
   const line = opening ? { text: `Opening on ${elsewhere?.name}…`, tone: "muted" as const, count: undefined }
     : change === "stale" ? { text: "Checking for updates", tone: "muted", count: undefined }
     : change === "stopped" ? { text: "Stopped early", tone: "danger", count: undefined }
