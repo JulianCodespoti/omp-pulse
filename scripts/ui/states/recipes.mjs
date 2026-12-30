@@ -376,7 +376,7 @@ async function openDrawer(ui) {
 }
 /** Pins the nth chat of the list, as a person does: pairing forgets the pins that storage held. */
 async function pinRow(ui, nth) {
-  await ui.longPress(`[data-testid='switcher-sessions'] section[aria-label='Recent'] [data-testid='session-row']:nth-of-type(${nth})`);
+  await ui.longPress(`[data-testid='switcher-sessions'] section[aria-label='Recent'] [data-slot='chat-entry']:nth-of-type(${nth}) [data-testid='session-row']`);
   await ui.click("[data-testid='drawer-action-pin']");
   await ui.settle();
 }
@@ -1104,7 +1104,49 @@ const systemdTimersReadings = (t) => {
     ]),
   };
 };
+function controlRoom(env) {
+  const room = lookRoom(env, { drafts: WAITING });
+  const rows = room.stubs.find(s => s.path === "/api/sessions").body.sessions;
+  Object.assign(rows[2], { lastTurnOutcome: "failed", snippet: { role: "assistant", text: "Starting the export" } });
+  return room;
+}
+
+async function review(ui, path) {
+  await openDrawer(ui);
+  const selector = `[data-testid=inspect-chat][data-session-path="${path}"]`;
+  await ui.el(selector);
+  await ui.page.evaluate(selector => document.querySelector(selector).scrollIntoView({ block: "center" }), selector);
+  await ui.click(selector);
+  await ui.el("[data-testid=chat-detail]");
+}
+
 export const RECIPES = [
+  { id: "control-chat", group: "Sessions", title: "Active chats under the conversation", setup: controlRoom,
+    run: async ui => { await ui.chat(); await ui.el("[data-testid=working-chat]"); } },
+  { id: "control-home", group: "Sessions", title: "Working set on a new chat", setup: env => ({ ...controlRoom(env), hash: "" }),
+    run: async ui => { await ui.newSession(); await ui.el("[data-testid=working-chat]"); } },
+  { id: "control-director", group: "Sessions", title: "Return to an agent from Director",
+    setup: env => lookRoom(env, { file: directorWaitingFile, answered: true, drafts: WAITING }),
+    run: async ui => { await ui.chat(); await ui.el("[data-testid=working-chat]"); } },
+  { id: "control-inbox", group: "Sessions", title: "Needs you, working, replies and a stopped agent", setup: controlRoom,
+    run: async ui => { await openDrawer(ui); await ui.text("Comparing the two spoolers"); await ui.text("Draft"); } },
+  { id: "control-result", group: "Sessions", title: "Latest result and message time", setup: controlRoom,
+    run: async ui => review(ui, "/here/1.jsonl") },
+  { id: "control-return", group: "Sessions", title: "Same step on the next inspection", setup: controlRoom,
+    run: async ui => {
+      await review(ui, "C:/there/1.jsonl");
+      await ui.settle();
+      const selector = "[data-testid=inspect-chat][data-session-path='C:/there/1.jsonl']";
+      await ui.click(selector); await ui.click(selector); await ui.text("Same step");
+    } },
+  { id: "control-draft", group: "Sessions", title: "A draft beside the question it answers", setup: controlRoom,
+    run: async ui => { await review(ui, LOOK.retries); await ui.el("[data-testid=chat-detail] [data-testid=director-draft-send]"); } },
+  { id: "control-edit", group: "Sessions", title: "Edit without leaving the inbox", setup: controlRoom,
+    run: async ui => { await review(ui, LOOK.retries); await ui.click("[data-testid=chat-detail] [data-testid=director-draft-edit]"); await ui.el("[data-testid=inline-draft-input]"); } },
+  { id: "control-stopped", group: "Sessions", title: "Failed turn, not the previous reply", setup: controlRoom,
+    run: async ui => review(ui, "/here/2.jsonl") },
+  { id: "control-remote", group: "Sessions", title: "Opening a chat on the second computer", setup: controlRoom,
+    run: async ui => { await openDrawer(ui); await ui.click("[data-testid=session-row][data-session-path='C:/there/1.jsonl']"); await ui.text("Opening on desk-pc"); } },
   // ── Pairing ───────────────────────────────────────────────────────────────
   {
     id: "pair-default", group: "Pairing", title: "Pairing screen", setup: { unpaired: true },

@@ -1,6 +1,10 @@
 import { memo, useId, useMemo } from "react";
 import type { JSX, ReactNode } from "react";
-import { MonitorIcon, PinIcon } from "lucide-react";
+import type { DirectorDraft } from "../director/knowledge";
+import { replyPreview } from "../reply-ready";
+import { ChatDetail, changeLabel } from "./ChatDetail";
+import { difference, fingerprint, type Checkpoint } from "./control-room";
+import { ChevronDownIcon, MonitorIcon, PinIcon } from "lucide-react";
 
 import { useAppearance } from "@/platform/appearance";
 import { getOmpLocal } from "@/platform/local-mode";
@@ -20,7 +24,7 @@ import { StatusDot, StatusRing } from "../ui/Status";
 import { PluginNodeView } from "../plugins/NodeView";
 import { toPluginSession } from "../plugins/session-info";
 import { usePluginKey } from "../plugins/use-plugin-host";
-import { statusOn, type OtherComputer } from "./other-chats";
+import { chatKey, statusOn, type OtherComputer } from "./other-chats";
 
 /**
  * A left-to-right wash behind a chat that is working (purple) or needs you
@@ -68,6 +72,7 @@ function RunningTime({ since }: { since: number }): JSX.Element {
  */
 export const DrawerSessionRow = memo(function DrawerSessionRow({
   session,
+  workedHere,
   awaiting,
   selected,
   pinned,
@@ -76,11 +81,17 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
   raised,
   elsewhere,
   computer,
+  pending = false,
   opening = false,
+  draft,
+  before,
+  expanded,
+  inspect,
   onOpen,
   onActions,
 }: {
   session: OmpSessionSummary;
+  workedHere: boolean;
   awaiting?: ReadonlySet<string>;
   selected: boolean;
   pinned: boolean;
@@ -96,6 +107,11 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
   computer?: string;
   /** The app is on its way to that computer. */
   opening?: boolean;
+  pending?: boolean;
+  draft?: DirectorDraft;
+  before?: Checkpoint;
+  expanded?: boolean;
+  inspect?: (key: string, before?: Checkpoint) => void;
   onOpen: (session: OmpSessionSummary, elsewhere?: OtherComputer) => void;
   onActions: (session: OmpSessionSummary, row: HTMLElement) => void;
 }): JSX.Element {
@@ -107,7 +123,18 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
   const title = sessionTitle(session);
   const unlinkedDesktop = session.sessionState?.owner.kind === "foreign";
   const awaitingApproval = state === "needs-you" && Boolean(session.sessionState?.pendingApproval);
-  const line = opening ? { text: `Opening on ${elsewhere?.name}…`, tone: "muted" as const, count: undefined } : sessionLine(session, state, !showsLine);
+  const id = fingerprint(elsewhere ? new URL(elsewhere.url).origin : window.location.origin, session.path);
+  const change = difference(session, state, before);
+  const assistant = session.snippet?.role === "assistant" && (session.snippet.text || session.snippet.gist);
+  const canInspect = inspect && (draft || showsLine && (assistant || state === "working" || state === "needs-you" || change === "stopped" || change === "ended" || change === "stale"));
+  const label = showsLine && !opening && before && change !== "first" && change !== "stale" && change !== "stopped" ? changeLabel(change, state) : null;
+  const hasResult = change === "reply" || (change === "first" && state !== "working") || change === "update";
+  const keepGist = workedHere && state === "unread" && session.snippet?.gist;
+  const brief = showsLine && canInspect && assistant && hasResult && !keepGist && !expanded && !opening ? replyPreview(assistant) : "";
+  const line = opening ? { text: `Opening on ${elsewhere?.name}…`, tone: "muted" as const, count: undefined }
+    : change === "stale" ? { text: "Checking for updates", tone: "muted", count: undefined }
+    : change === "stopped" ? { text: "Stopped early", tone: "danger", count: undefined }
+    : sessionLine(session, state, !showsLine);
   const at = activeTime(session);
   const showsMeta = state !== "working" && state !== "needs-you";
   const pluginContext = useMemo(() => ({ session: toPluginSession(session) }), [session]);
@@ -119,9 +146,11 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
       data-testid="session-row"
       data-session-path={session.path}
       data-state={state}
+      data-change={canInspect ? change : undefined}
       data-computer={elsewhere?.name}
+      aria-busy={pending}
       aria-current={selected ? "true" : undefined}
-      aria-label={[title, computer ? `on ${computer}` : null, unlinkedDesktop ? "Desktop chat not linked" : state === "idle" ? null : STATUS_LABEL[state], line?.text, line?.count].filter(Boolean).join(", ")}
+      aria-label={[title, computer ? `on ${computer}` : null, unlinkedDesktop ? "Desktop chat not linked" : state === "idle" ? null : STATUS_LABEL[state], label, brief || line?.text, line?.count].filter(Boolean).join(", ")}
       aria-haspopup={elsewhere ? undefined : "menu"}
       aria-describedby={elsewhere ? undefined : hintId}
       onContextMenu={elsewhere ? undefined : rowMenu.onContextMenu}
@@ -154,6 +183,7 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
           ? "min-w-0 flex-1 py-2 text-left outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-ring"
           : cn(
               "pressable mx-3.5 flex min-h-12 w-[calc(100%-1.75rem)] items-center gap-3 rounded-lg px-3.5 py-2 text-left outline-none transition-colors duration-[var(--dur-fast)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+              pending && "ring-1 ring-inset ring-primary-text bg-primary/10",
               selected ? "bg-foreground/[0.08]" : "active:bg-foreground/[0.07]",
               stateWash(state),
               raised && "relative z-20 bg-surface-2/90",
@@ -171,7 +201,7 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
         >
           {markMatches(title, highlight)}
         </span>
-        {line ? (
+        {canInspect && expanded && !opening ? null : brief ? <span data-testid="session-line" className="line-clamp-3 text-note text-muted-foreground">{label ? `${label} · ` : ""}{brief}</span> : line ? (
           <span
             data-testid="session-line"
             className={cn(
@@ -179,10 +209,10 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
               line.tone === "warning" ? "text-warning" : line.tone === "danger" ? "text-danger" : "text-tertiary",
             )}
           >
-            <span className="min-w-0 truncate">{line.text}</span>
+            <span className="min-w-0 truncate">{label ? `${label} · ` : ""}{line.text}</span>
             {line.count ? <span className="shrink-0 whitespace-pre tabular-nums"> · {line.count}</span> : null}
           </span>
-        ) : null}
+        ) : label && change !== "same" ? <span className="text-note text-tertiary">{label}</span> : null}
       </span>
       {!hasPluginChips ? (
         <>
@@ -221,8 +251,7 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
       ) : null}
     </button>
   );
-  if (!hasPluginChips) return rowButton;
-  return (
+  const row = !hasPluginChips ? rowButton : (
     <div
       className={cn(
         "pressable relative mx-3.5 flex min-h-12 w-[calc(100%-1.75rem)] items-center gap-3 rounded-lg px-3.5 text-left transition-colors duration-[var(--dur-fast)]",
@@ -259,6 +288,22 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
       ) : state === "idle" ? null : (
         <MonitorIcon aria-hidden data-testid="session-on-computer" data-slot="session-status" data-state="on-computer" className="size-4 shrink-0 text-tertiary" strokeWidth={1.75} />
       )}
+    </div>
+  );
+  return (
+    <div data-slot="chat-entry">
+      <div className={cn(canInspect && "flex items-stretch pr-2 [&>:first-child]:mr-0 [&>:first-child]:min-w-0 [&>:first-child]:flex-1 [&>:first-child]:gap-1.5 [&>:first-child]:pr-2")}>
+        {row}
+        {canInspect ? (
+          <button type="button" aria-expanded={!!expanded} aria-label={`${expanded ? "Collapse" : draft ? "Review draft for" : "Inspect"} ${title}${computer ? ` on ${computer}` : ""}`}
+            data-testid="inspect-chat" data-session-path={session.path} onClick={() => inspect(chatKey(session, elsewhere), before)}
+            className={cn("flex min-h-11 w-11 shrink-0 flex-col items-center justify-center rounded-xl text-tertiary outline-none hover:bg-foreground/5 active:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring", (draft || expanded) && "text-primary-text")}>
+            {draft ? <span className="text-xs font-medium">Draft</span> : null}
+            <ChevronDownIcon aria-hidden className={cn("size-4", expanded && "rotate-180")} />
+          </button>
+        ) : null}
+      </div>
+      {canInspect && expanded ? <ChatDetail session={session} id={id} before={before} state={state} draft={draft} remote={!!elsewhere} /> : null}
     </div>
   );
 });

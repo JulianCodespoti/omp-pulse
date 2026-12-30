@@ -12,6 +12,7 @@
 // WHY: fixes used to start from a remembered description. This starts from what
 // happened: problems ranked by how often they came up times how much each one
 // disrupts, with the moments to look at. Rows: docs/internals/telemetry.md.
+import { quickCheck } from "./working-set.mjs";
 import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -34,6 +35,15 @@ export function readRows(dir) {
         if (seen.has(key)) continue;
         seen.add(key);
       }
+      // Old segments stay on disk until expiry. Never print the encoded
+      // chat fragment an older recorder kept as a script attribution.
+      const location = /^[\w-]{1,96}(?:\.min)?\.[cm]?js(?::\d{1,10}){0,2}$/;
+      if (row.k === "error" && !location.test(row.at)) delete row.at;
+      if (row.k === "freeze") row.by = Array.isArray(row.by) ? row.by.map(item => {
+        if (!item || typeof item !== "object") return {};
+        if (!location.test(item.at)) delete item.at;
+        return item;
+      }) : [];
       rows.push(row);
     }
   }
@@ -279,7 +289,7 @@ function timings(rows, name, value) {
   const groups = new Map();
   for (const row of rows) {
     const ms = value(row);
-    if (typeof ms !== "number") continue;
+    if (!Number.isFinite(ms) || ms < 0) continue;
     const key = name(row);
     (groups.get(key) ?? groups.set(key, []).get(key)).push(ms);
   }
@@ -289,7 +299,96 @@ function timings(rows, name, value) {
   }).sort((a, b) => b.p95 - a.p95);
 }
 
-export function analyse(rows) {
+// A switch is one trip, not two unrelated launches. Never subtract timestamps
+// from different computers. An absent destination remains in the denominator.
+export function controlRoom(rows, peers = []) {
+  const personal = rows.filter(r => r.src === "phone" && !r.automated && r.surface);
+  const select = kind => personal.filter(r => r.k === kind);
+  const distinct = values => new Set(values.filter(Boolean)).size;
+  const countBy = (list, field) => {
+    const counts = new Map();
+    for (const row of list) counts.set(row[field], (counts.get(row[field]) ?? 0) + 1);
+    return Object.fromEntries(counts);
+  };
+  const trips = new Set(select("open.elsewhere").map(r => r.trip).filter(Boolean));
+  const arrived = new Map();
+  for (const r of [...select("transition.ready"), ...peers]) {
+    if (r.k === "transition.ready" && !r.automated && trips.has(r.trip) && r.ms >= 0 && r.ms <= 60_000) arrived.set(r.trip, r);
+  }
+  const attempts = new Map();
+  const timing = select("send.timing");
+  for (const r of timing) if (r.stage === "press" && r.cmd && r.eligible) attempts.set(r.cmd, new Set());
+  for (const r of timing) attempts.get(r.cmd)?.add(r.stage);
+  const outcomes = [...attempts.values()].map(stages => ({ outcome: ["visible", "refused", "aborted", "failed", "errored", "interrupted",
+    "unconfirmed", "unattributed", "unseen", "still_running", "switched", "hidden", "completed"].find(stage => stages.has(stage)) ?? "incomplete" }));
+  const drafts = select("draft.action"), exposed = new Set(drafts.filter(r => r.stage === "shown").map(r => r.draft));
+  const accepted = drafts.filter(r => r.stage === "accepted" && exposed.has(r.draft));
+  const attention = select("attention");
+  const sum = field => attention.reduce((ms, r) => ms + (r[field] || 0), 0);
+  const ready = select("nav.ready");
+  const local = select("nav.select").filter(r => r.remote === false);
+  const last = new Map();
+  let reversals = 0;
+  for (const r of local) {
+    const prev = last.get(r.run);
+    if (prev && r.target && r.target === prev.chat && r.chat === prev.target && r.t >= prev.t && r.t - prev.t < 5000) reversals++;
+    last.set(r.run, r);
+  }
+  // A missing frame, another selection, or a different destination breaks
+  // attribution. The bar has no drawer-choice interval: do not invent one.
+  const choices = [];
+  const loop = { matched: 0, viaBar: 0, quickChecks: 0, checkMs: 0, drawerChoiceMs: 0, barScrolls: select("nav.scroll").length };
+  for (const run of byRun(personal)) {
+    run.sort((a, b) => a.n - b.n);
+    let entered, pick;
+    for (const [i, r] of run.entries()) {
+      if ((i && r.n !== run[i - 1].n + 1) || ["shown", "close", "open.elsewhere"].includes(r.k)) {
+        entered = pick = undefined;
+      }
+      if (r.k === "view") entered = r.screen === "chats" ? r.t : undefined;
+      if (r.k === "nav.select") {
+        const choice = r.via === "drawer" && entered !== undefined && r.t >= entered && r.t - entered <= 10000 ? r.t - entered : null;
+        if (choice !== null) choices.push(choice);
+        pick = r.remote === false && r.target && (choice !== null || r.via === "bar") ? { r, choice } : undefined;
+        entered = undefined;
+      }
+      if (r.k !== "open" || !pick) continue;
+      if (pick.r.target === r.chat && r.t >= pick.r.t && r.t - pick.r.t < 2000) {
+        loop.matched++;
+        if (pick.choice === null) loop.viaBar++;
+        else loop.drawerChoiceMs += pick.choice;
+        const check = quickCheck(run, i, null, true);
+        if (check) { loop.quickChecks++; loop.checkMs += check.dwell; }
+      }
+      pick = undefined;
+    }
+  }
+  const drawers = select("drawer").filter(r => r.side === "left" && r.action === "open");
+  return {
+    surfaces: countBy(personal.filter(r => r.k === "app.start"), "surface"),
+    excludedAutomation: rows.filter(r => r.automated).length,
+    focusedMs: sum("focusedMs"), activeMs: sum("activeMs"), shortScrolls: select("scroll").filter(r => r.short).length,
+    drawerOpens: countBy(drawers.filter(r => r.open), "method"), cancelledOpens: drawers.filter(r => !r.open).length,
+    selections: countBy(select("nav.select"), "via"),
+    loop,
+    choice: timings(choices, () => "drawer to selection", ms => ms)[0],
+    savedReplies: distinct(timing.filter(r => r.stage === "visible" && r.via === "saved" && attempts.has(r.cmd)).map(r => r.cmd)),
+    local: { picks: local.length, ready: ready.length, reversals, slots: countBy(local.filter(r => r.via === "bar"), "slot") },
+    summaries: countBy(select("nav.summary"), "change"),
+    inspections: countBy(select("nav.preview"), "change"),
+    destinations: { attempts: trips.size, ready: arrived.size, failed: distinct(select("transition.failed").filter(r => trips.has(r.trip)).map(r => r.trip)),
+      repeats: select("transition.repeat").length },
+    foreground: { eligible: attempts.size, outcomes: countBy(outcomes, "outcome"),
+      visibleOnReturn: distinct(timing.filter(r => r.stage === "visible" && r.returned && attempts.has(r.cmd)).map(r => r.cmd)) },
+    reconciled: rows.filter(r => r.src === "daemon" && r.k === "prompt" && r.via === "transcript").length,
+    draftFates: countBy([...new Map(drafts.filter(r => r.stage === "outcome" && exposed.has(r.draft)).map(r => [r.draft, r])).values()], "fate"),
+    drafts: { exposed: exposed.size, accepted: distinct(accepted.map(r => r.draft)), edited: distinct(accepted.filter(r => r.edited).map(r => r.draft)),
+      refused: drafts.filter(r => r.stage === "refused").length },
+    timings: timings([...ready, ...arrived.values()], r => r.k === "nav.ready" ? `local ${r.via}` : "remote", r => r.ms),
+  };
+}
+
+export function analyse(rows, peers = []) {
   const runs = byRun(rows);
   const context = { rows, runs };
   const release = new Map(rows.filter((r) => r.k === "app.start").map((r) => [r.run, r.release]));
@@ -328,7 +427,7 @@ export function analyse(rows) {
     "Sending": [
       ...timings(sends(rows), () => "reached the agent", (r) => r.ms),
       ...timings(pick("send"), (r) => (r.stage === "saved" ? "kept on the phone" : `phone heard ${r.stage}`), (r) => r.ms),
-      ...timings(pick("send.timing"), (r) => ({ ack: "accepted", text: "first words received", commit: "first words on screen" })[r.stage] ?? r.stage, (r) => r.ms),
+      ...timings(pick("send.timing"), (r) => ({ ack: "accepted", text: "first words received", commit: "first words committed", visible: "first visible words" })[r.stage] ?? r.stage, (r) => r.ms),
     ],
     "Agent": timings(rows.filter((r) => r.k === "omp" && r.event === "message_end"), (r) => `first token, ${r.model ?? "?"}`, (r) => r.ttft),
     "Requests, as the phone felt them": timings(pick("api"), (r) => `${r.path}${r.op ? ` ${r.op}` : ""}`, (r) => r.ms).slice(0, 12),
@@ -348,7 +447,7 @@ export function analyse(rows) {
       releases: [...new Set(release.values())],
       lost: rows.reduce((all, r) => all + (r.k === "lost" ? r.rows : r.k === "record.dropped" ? r.n : 0), 0),
     },
-    problems, latency, looks: looks(context),
+    problems, latency, looks: looks(context), controlRoom: controlRoom(rows, peers),
     smoothness: {
       scrolling: frames ? `${percent(scrolls.reduce((all, r) => all + r.slow, 0), frames)}% of ${frames} frames were late` : null,
       replies: replies.length ? `${replies.length} watched; longest silence inside one ${Math.max(...replies.map((r) => r.longestGapMs))} ms` : null,
@@ -383,6 +482,19 @@ function print(report) {
     for (const row of table) console.log(`  ${String(row.p50).padStart(6)} ${String(row.p95).padStart(6)} ${String(row.worst).padStart(6)}  ${row.what}  (${row.times})`);
   }
   if (looks.all) console.log(`\nLOOKS INTO A CHAT\n  ${looks.all}, ${looks.atWork} with its agent at work; ${looks.quick} of those (${percent(looks.quick, looks.all)}% of all) were over within 10 s`);
+  const room = report.controlRoom;
+  if (Object.keys(room.surfaces).length || room.destinations.attempts || room.foreground.eligible) {
+    console.log("\nCONTROL ROOM (instrumented clients, automation excluded)");
+    console.log(`  ${room.destinations.ready}/${room.destinations.attempts} remote destinations observed, ${room.destinations.repeats} repeated selections`);
+    console.log(`  ${room.foreground.outcomes.visible ?? 0}/${room.foreground.eligible} foreground sends with visible prose, ${room.foreground.visibleOnReturn} on return`);
+    console.log(`  ${room.savedReplies} visible via saved transcript; ${room.reconciled} reconciled ledger events`);
+    console.log(`  ${room.drafts.accepted}/${room.drafts.exposed} exposed drafts accepted for delivery, ${room.drafts.edited} edited`);
+    console.log(`  ${Math.round(room.activeMs / 1000)} s recently active, ${Math.round(room.focusedMs / 1000)} s focused (not gaze)`);
+    for (const key of ["surfaces", "drawerOpens", "selections", "loop", "summaries", "inspections", "draftFates"]) console.log(`  ${key}: ${JSON.stringify(room[key])}`);
+    if (room.choice) console.log(`  Drawer to selection: ${room.choice.p50} ms median, ${room.choice.p95} ms p95 (${room.choice.times})`);
+    console.log(`  ${room.local.picks} local selections, ${room.local.reversals} reversed within 5 s; ${room.selections.bar ?? 0} working set selections across machines`);
+    for (const row of room.timings) console.log(`  ${row.what} ready: ${row.p50} ms median, ${row.p95} ms p95 (${row.times})`);
+  }
   console.log("\nSMOOTHNESS");
   for (const [name, value] of Object.entries(smoothness)) if (value) console.log(`  ${name}: ${value}`);
 }
@@ -399,7 +511,8 @@ function main(argv) {
   const flags = {};
   for (let at = 0; at < argv.length; at++) {
     const name = argv[at].replace(/^--/, "");
-    if (!["since", "chat", "around", "minutes", "json", "dir"].includes(name)) throw new Error(`unknown option ${argv[at]}`);
+    if (!["since", "chat", "around", "minutes", "json", "dir", "peer"].includes(name)) throw new Error(`unknown option ${argv[at]}`);
+    if (name === "peer") { (flags.peer ??= []).push(argv[++at]); continue; }
     flags[name] = name === "json" ? true : argv[++at];
   }
   const state = process.env.OMP_PULSE_STATE_DIR ?? join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "omp-pulse");
@@ -414,7 +527,8 @@ function main(argv) {
     return;
   }
   const since = parseSince(flags.since ?? "24h", Date.now());
-  const report = analyse(rows.filter((row) => row.t >= since));
+  const peers = (flags.peer ?? []).flatMap(dir => readRows(dir).filter(r => r.k === "transition.ready"));
+  const report = analyse(rows.filter((row) => row.t >= since), peers);
   if (flags.json) console.log(JSON.stringify(report, null, 2));
   else print(report);
 }

@@ -18,11 +18,12 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::sync::{LazyLock, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use regex::Regex;
 use serde_json::{Map, Value, json};
 
 /// A segment is closed at this size, so the oldest can be deleted whole.
@@ -107,10 +108,23 @@ pub fn record(kind: &str, fields: impl FnOnce() -> Value) {
 
 /// Append one row under any source and time (a phone's rows carry their own).
 pub fn push_row(at: u64, source: &str, kind: &str, fields: Value) {
+    // A batch can have waited for a blocking worker across an opt-out.
+    if !on() {
+        return;
+    }
     let Some(recorder) = RECORDER.get() else {
         return;
     };
+    let line = event_row(at, source, kind, fields).to_string();
+    if let Err(TrySendError::Full(_)) = recorder.tx.try_send(Job::Row(line)) {
+        DROPPED.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn event_row(at: u64, source: &str, kind: &str, fields: Value) -> Value {
     let mut row = Map::new();
+    // The receiving binary, even for an upload queued before a daemon swap.
+    row.insert("daemonId".into(), crate::server::assets::DAEMON_ID.into());
     row.insert("t".into(), at.into());
     row.insert("src".into(), source.into());
     row.insert("k".into(), kind.into());
@@ -121,10 +135,73 @@ pub fn push_row(at: u64, source: &str, kind: &str, fields: Value) {
             }
         }
     }
-    let line = Value::Object(row).to_string();
-    if let Err(TrySendError::Full(_)) = recorder.tx.try_send(Job::Row(line)) {
-        DROPPED.fetch_add(1, Ordering::Relaxed);
+    if source == "phone" {
+        sanitise_client_fields(kind, &mut row);
     }
+    Value::Object(row)
+}
+
+// Older WebViews sent the page fragment (including an encoded session path)
+// as a script location. Never trust an upload to have run the local filter.
+fn sanitise_client_fields(kind: &str, row: &mut Map<String, Value>) {
+    static SCRIPT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,95}(?:\.min)?\.[cm]?js(?::[0-9]{1,10}){0,2}$")
+            .expect("literal script location pattern")
+    });
+    static NAME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^[a-zA-Z_$][a-zA-Z0-9_$]*(?:\.[a-zA-Z_$][a-zA-Z0-9_$]*)*$")
+            .expect("literal script name pattern")
+    });
+    static BUILD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[a-zA-Z0-9_-]{1,64}$").expect("literal build id pattern"));
+    static PATH: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)%(?:25)*(?:2f|5c)|[?#]s=|://|(?:^|[\s("':=])[\\/]"#)
+            .expect("literal path pattern")
+    });
+    row.retain(|key, value| match key.as_str() {
+        "release" | "apkId" => value.as_str().is_some_and(|s| BUILD.is_match(s)),
+        "surface" => matches!(
+            value.as_str(),
+            Some("android-app" | "desktop-web" | "mobile-web")
+        ),
+        "automated" => value.is_boolean(),
+        "chat" => value
+            .as_str()
+            .is_some_and(|s| !s.contains(['/', '\\', '%', '?', '#'])),
+        "text" | "error" => value.as_str().is_some_and(|s| !PATH.is_match(s)),
+        "at" if kind == "error" => value.as_str().is_some_and(|s| SCRIPT.is_match(s)),
+        "stack" if kind == "error" => {
+            let Some(stack) = value.as_array_mut() else {
+                return false;
+            };
+            stack.truncate(6);
+            stack.retain(|frame| frame.as_str().is_some_and(|s| SCRIPT.is_match(s)));
+            !stack.is_empty()
+        }
+        _ => true,
+    });
+    if kind != "freeze" {
+        return;
+    }
+    let Some(Value::Array(scripts)) = row.get_mut("by") else {
+        row.remove("by");
+        return;
+    };
+    scripts.truncate(3);
+    scripts.retain_mut(|script| {
+        let Some(fields) = script.as_object_mut() else {
+            return false;
+        };
+        fields.retain(|key, value| match key.as_str() {
+            "ms" | "layoutMs" => value.is_number(),
+            "at" => value.as_str().is_some_and(|s| SCRIPT.is_match(s)),
+            "fn" | "what" => value.as_str().is_some_and(|s| {
+                s.len() <= 100 && NAME.is_match(s) && !s.to_ascii_lowercase().contains(".jsonl")
+            }),
+            _ => false,
+        });
+        !fields.is_empty()
+    });
 }
 
 /// Put everything queued on disk, waiting at most two seconds. Used at shutdown.
@@ -510,7 +587,8 @@ fn write_rows(mut store: Store, rx: &Receiver<Job>) {
             Some(Job::Row(line)) => {
                 let dropped = DROPPED.swap(0, Ordering::Relaxed);
                 if dropped > 0 {
-                    let lost = json!({"t": now_ms(), "src": "daemon", "k": "record.dropped", "n": dropped});
+                    let lost =
+                        event_row(now_ms(), "daemon", "record.dropped", json!({"n": dropped}));
                     let _ = store.append(&lost.to_string());
                 }
                 // A full disk loses the row. The next append starts a new
@@ -647,6 +725,65 @@ mod tests {
         assert!(read_choice(&dir));
         save_choice(&dir, false).unwrap();
         assert!(!read_choice(&dir));
+    }
+
+    #[test]
+    fn the_receiving_daemon_stamps_every_row() {
+        for source in ["daemon", "phone"] {
+            let row = event_row(1, source, "sample", json!({"daemonId": "stale"}));
+            assert_eq!(row["daemonId"], crate::server::assets::DAEMON_ID);
+        }
+    }
+
+    #[test]
+    fn old_or_malformed_freeze_uploads_cannot_supply_paths_as_script_locations() {
+        for bad in [
+            json!("#s=%2Fhome%2FSecret%2Fsessions%2F-x%2Fchat.jsonl:42"),
+            json!("bundle.js?session=/home/Secret/chat.jsonl"),
+            json!("/home/Secret/index.js:1"),
+            json!("Secret%252Ffile.js:42"),
+            json!("Secret.jsonl:1"),
+            json!({"at": "Secret"}),
+            json!(["Secret"]),
+        ] {
+            let fields = json!({"apkId": "app-123", "by": [
+                {"ms": 104, "at": bad, "fn": "/Secret", "what": "%2FSecret", "url": "Secret"},
+                {"at": "chunk-7_A.js:42", "fn": "run", "what": "Window.setTimeout"},
+                bad,
+            ]});
+            let row = event_row(1, "phone", "freeze", fields);
+            assert_eq!(row["apkId"], "app-123");
+            assert_eq!(
+                row["by"],
+                json!([
+                    {"ms": 104},
+                    {"at": "chunk-7_A.js:42", "fn": "run", "what": "Window.setTimeout"},
+                ])
+            );
+            let row = event_row(1, "phone", "freeze", json!({"by": bad, "apkId": "/Secret"}));
+            assert!(!row.to_string().contains("Secret"));
+        }
+    }
+
+    #[test]
+    fn old_error_rows_cannot_store_page_urls_or_paths_in_build_fields() {
+        let fields = json!({
+            "at": "chunk.js?chat=/Secret/file.jsonl",
+            "text": "failed #s=%252FSecret%252Fmessage",
+            "stack": ["at https://host/Secret/index.js:1:2", "bundle.min.js:1:2"],
+            "release": "/Secret", "surface": "Secret", "automated": ["Secret"],
+        });
+        let row = event_row(1, "phone", "error", fields);
+        assert!(!row.to_string().contains("Secret"));
+        assert_eq!(row["stack"], json!(["bundle.min.js:1:2"]));
+        let fields = json!({
+            "at": "chunk.mjs:1:2", "release": "web-123", "surface": "mobile-web", "automated": false,
+        });
+        let row = event_row(1, "phone", "error", fields);
+        assert_eq!(row["at"], "chunk.mjs:1:2");
+        assert_eq!(row["release"], "web-123");
+        assert_eq!(row["surface"], "mobile-web");
+        assert_eq!(row["automated"], false);
     }
 
     #[test]

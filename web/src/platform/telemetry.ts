@@ -26,6 +26,7 @@ export interface Row extends Fields {
 }
 
 const FLAG_KEY = "omp-telemetry";
+export const KEPT_KEY = "omp-telemetry-unsent";
 /** A few minutes of heavy use with the computer out of reach. The oldest go first. */
 export const MAX_ROWS = 5_000;
 
@@ -57,6 +58,21 @@ export function track(kind: string, fields?: Fields | (() => Fields), at = Date.
   rows.push(Object.assign(row, typeof fields === "function" ? fields() : fields));
 }
 
+// React can commit after the click handler returns. Associate only changes in
+// that task with the click, not a later Back or a programmatic open.
+let click: number | undefined;
+export function trackClick(fields: Fields): void {
+  if (!on) return;
+  const n = next;
+  track("tap", fields);
+  click = n;
+  window.setTimeout(() => { if (click === n) click = undefined; }, 0);
+}
+
+export function currentClick(): number | undefined {
+  return click;
+}
+
 /** Count something too frequent for a row each; the totals go out once a minute. */
 export function tally(name: string): void {
   if (on) tallies[name] = (tallies[name] ?? 0) + 1;
@@ -70,13 +86,18 @@ export function takeTallies(): Record<string, number> {
 
 /** The id a chat's file is named after, without the folder it sits in. */
 export function chatId(path: string): string {
-  const name = path.slice(path.lastIndexOf("/") + 1).replace(/\.jsonl$/, "");
-  return name.slice(name.lastIndexOf("_") + 1);
+  const name = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1).replace(/\.jsonl$/, "");
+  const id = name.slice(name.lastIndexOf("_") + 1);
+  return /[%?#]/.test(id) ? "unknown" : id;
 }
 
 /** Wording Pulse or omp showed, as a row keeps it: a chat's file named by its id, without its folder, and no essay. */
 export function noticeText(text: string): string {
-  return text.replace(/[^\s"'“”]*\.jsonl/g, chatId).slice(0, 300);
+  return text.replace(/[^\s"'“”]+/g, (word) => {
+    if (/%(?:25)*(?:2f|5c)|[?#]s=|:\/\//i.test(word)) return "[path]";
+    if (word.includes(".jsonl")) return word.replace(/^.*\.jsonl/, chatId);
+    return /(?:^|[(:=])[\\/]/.test(word) ? "[path]" : word;
+  }).slice(0, 300);
 }
 
 /** The chat rows belong to from here on. */
@@ -119,11 +140,20 @@ export function setTelemetry(enabled: boolean): void {
   on = enabled;
   try {
     if (enabled) localStorage.setItem(FLAG_KEY, "1");
-    else localStorage.removeItem(FLAG_KEY);
+    else {
+      localStorage.removeItem(FLAG_KEY);
+      localStorage.removeItem(KEPT_KEY);
+    }
   } catch { /* asked again at the next heartbeat */ }
-  if (enabled) return startTelemetry();
+  if (enabled) {
+    startTelemetry();
+    // A new destination may paint before the daemon's first heartbeat.
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("pulse:recording-on"));
+    return;
+  }
   stop?.(false);
   stop = null;
+  click = undefined;
   rows = [];
   tallies = {};
   lost = 0;

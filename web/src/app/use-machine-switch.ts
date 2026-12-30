@@ -1,3 +1,5 @@
+import { departing, type Trip } from "./nav/transition";
+import { track } from "../platform/telemetry";
 import { useCallback, useLayoutEffect, useRef } from "react";
 import { currentDraftGeneration, getDraftNamespace } from "./composer/use-draft";
 import { prepareForReload } from "../runtime/prepare-for-reload";
@@ -15,19 +17,24 @@ export function useMachineSwitch() {
   const cancel = useRef<(() => void) | null>(null);
   useLayoutEffect(() => () => cancel.current?.(), []);
 
-  return useCallback((switchNow: () => string | null | void, failed: (message: string) => void, left?: () => void) => {
-    if (cancel.current) return;
+  return useCallback((switchNow: () => string | null | void, failed: (message: string) => void, left?: () => void, trip?: Trip) => {
+    if (cancel.current) {
+      track("transition.repeat");
+      return;
+    }
     if (active) {
       failed("Another switch is in progress.");
       return;
     }
     const ticket = {};
     active = ticket;
+    const abandon = trip && departing(trip);
     const namespace = getDraftNamespace();
     const generation = currentDraftGeneration();
     const refuse = (message: string) => {
       if (active !== ticket) return;
       cancel.current?.();
+      abandon?.();
       failed(message);
     };
     const timeout = window.setTimeout(() => {

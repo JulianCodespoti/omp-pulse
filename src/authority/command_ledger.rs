@@ -558,7 +558,7 @@ impl CommandLedger {
                 inner.receipts.insert(id, old);
                 return Err(SubmitError::Persistence(e));
             }
-            note_receipt(&receipt);
+            note_receipt(&receipt, "ledger");
             return Ok(Submission::New(receipt));
         }
         inner.receipts.insert(command_id.into(), item);
@@ -566,7 +566,7 @@ impl CommandLedger {
             inner.receipts.remove(command_id);
             return Err(SubmitError::Persistence(e));
         }
-        note_receipt(&receipt);
+        note_receipt(&receipt, "ledger");
         Ok(Submission::New(receipt))
     }
 
@@ -587,6 +587,7 @@ impl CommandLedger {
             archived.receipt.code = code.map(str::to_owned);
             archived.receipt.error = error.map(str::to_owned);
             self.persist_archived(&archived)?;
+            note_receipt(&archived.receipt, "archive");
             return Ok(archived.receipt);
         };
         // A repeated report (a second `agent_start` re-marking Running) changes
@@ -613,7 +614,7 @@ impl CommandLedger {
         if matches!(receipt.state, ReceiptState::Uncertain) {
             self.uncertain_wake.notify_one();
         }
-        note_receipt(&receipt);
+        note_receipt(&receipt, "ledger");
         Ok(receipt)
     }
 
@@ -763,7 +764,7 @@ impl CommandLedger {
     pub(crate) fn settle_delivered(&self, command_ids: &[String]) -> Result<usize, String> {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let now = now_ms();
-        let mut settled = 0;
+        let mut previous = Vec::new();
         for id in command_ids {
             let Some(stored) = inner.receipts.get_mut(id) else {
                 continue;
@@ -771,16 +772,29 @@ impl CommandLedger {
             if !matches!(stored.receipt.state, ReceiptState::Uncertain) {
                 continue;
             }
+            previous.push(stored.receipt.clone());
             stored.receipt.state = ReceiptState::Forwarded;
             stored.receipt.code = Some(ACCEPTED_OUTCOME_UNTRACKED.into());
             stored.receipt.error = None;
             stored.receipt.updated_at = now;
-            settled += 1;
         }
-        if settled > 0 {
-            self.persist_locked_inner(&inner)?;
+        if previous.is_empty() {
+            return Ok(0);
         }
-        Ok(settled)
+        // A failed batch must still look uncertain on the next pass. Report
+        // only the transitions this write committed, not the proof candidates.
+        if let Err(error) = self.persist_locked_inner(&inner) {
+            for receipt in previous {
+                if let Some(stored) = inner.receipts.get_mut(&receipt.command_id) {
+                    stored.receipt = receipt;
+                }
+            }
+            return Err(error);
+        }
+        for old in &previous {
+            note_receipt(&inner.receipts[&old.command_id].receipt, "transcript");
+        }
+        Ok(previous.len())
     }
 
     fn persist_locked(&self) -> Result<(), String> {
@@ -880,10 +894,11 @@ fn now_ms() -> u64 {
 }
 
 /// Where a message sent from a phone has got to, under the id the phone gave it.
-fn note_receipt(receipt: &CommandReceipt) {
+fn note_receipt(receipt: &CommandReceipt, via: &str) {
     crate::telemetry::record("prompt", || {
         serde_json::json!({
             "cmd": receipt.command_id,
+            "via": via,
             "chat": crate::telemetry::chat_id(&receipt.session_path),
             "state": receipt.state.as_str(),
             "code": receipt.code,

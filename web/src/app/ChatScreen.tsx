@@ -1,3 +1,4 @@
+import { useArrival } from "./nav/transition";
 import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { InboxIcon } from "lucide-react";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
@@ -107,6 +108,7 @@ export const ChatScreen = memo(function ChatScreen({
     store, sessionPath, summary, messages, isOpening, openGeneration, agentWorking, sendAllowed, stopAllowed,
     streamingPresent, streamingVisible, partialText, historyCursor, bottomDropped, staleHistory, connection, ownerKind, canQueue,
   } = chat;
+  useArrival(director?.active ? "director" : sessionPath, !isOpening || messages.length > 0);
   const readOnlyDevice = useSyncExternalStore(
     controller.notificationInbox.subscribe, () => controller.notificationInbox.getSnapshot().canMutate === false,
   );

@@ -53,6 +53,8 @@ import { DictationScope } from "./composer/DictationScope";
 import { CallReturnBar } from "./call/CallReturnBar";
 import { CallScope } from "./call/CallScope";
 import { startCall } from "./call/start-call";
+import { useArrival } from "./nav/transition";
+import { useVisit } from "./nav/check-ins";
 import { MainTabBar, type MainTabBarProps } from "./nav/MainTabBar";
 import { useKeyboardInset, useTabsHidden } from "./hooks/use-keyboard-inset";
 import { Notices, showToast } from "./Notices";
@@ -1079,7 +1081,7 @@ export function App() {
     try {
       const { home } = await readDirectorComputers();
       if (home) {
-        changeMachine(() => goToChat(home, DIRECTOR_LINK, { call: true }, true), (refusal) => showToast(refusal, "error"));
+        changeMachine(() => goToChat(home, DIRECTOR_LINK, { call: true }, true), (refusal) => showToast(refusal, "error"), undefined, { url: home.url, path: DIRECTOR_LINK, via: "director" });
         return;
       }
       const { sessionPath } = await ensureDirectorSession(token);
@@ -1104,9 +1106,12 @@ export function App() {
   // Stable: a new element here redraws the whole chat (memo) on every App
   // render, such as each step of the drawer opening.
   const callElsewhere = screen === "chat" ? openPath : null;
+  useVisit(callElsewhere);
+  useArrival("new", screen === "home");
   const mainTabBar = useMemo(() => (
     <BottomBars
       call={<CallReturnBar store={store} openPath={callElsewhere} onReturn={handleSwitch} />}
+      workspace={{ store, current: callElsewhere, select: handleSwitch }}
       activeTab={inDirector ? "director" : "chats"}
       onSelectChats={handleSelectChatsTab}
       onSelectDirector={() => handleEnterDirector(directorSessionPath.current)}

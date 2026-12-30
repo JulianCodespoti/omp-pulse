@@ -56,6 +56,7 @@ export class ConnectionUpkeep {
   private hiddenAt: number | null = null;
   private networkChangedWhileHidden = false;
   private revalidatedWhileHidden = false;
+  private stopTiming?: () => void;
 
   constructor(options: ConnectionUpkeepOptions) {
     this.store = options.store;
@@ -72,13 +73,13 @@ export class ConnectionUpkeep {
   }
 
   private readonly onVisible = () => {
+    this.timing.view(this.chat.path);
     if (document.visibilityState === "hidden") {
       if (this.hiddenAt === null) {
         this.hiddenAt = Date.now();
         this.networkChangedWhileHidden = false;
         this.revalidatedWhileHidden = false;
       }
-      this.timing.reset();
       this.socket.reportVisibility();
       if (this.chat.path) this.recovery.owe();
       this.feed.pause();
@@ -151,6 +152,7 @@ export class ConnectionUpkeep {
   bindVisibility(): void {
     if (this.visibilityBound) return;
     this.visibilityBound = true;
+    this.stopTiming = this.sends.watchTiming();
     document.addEventListener("visibilitychange", this.onVisible);
     window.addEventListener("focus", this.onVisible);
     window.addEventListener("online", this.onOnline);
@@ -196,6 +198,8 @@ export class ConnectionUpkeep {
   unbindVisibility(): void {
     if (!this.visibilityBound) return;
     this.visibilityBound = false;
+    this.stopTiming?.();
+    this.stopTiming = undefined;
     this.unsubscribeLink?.();
     this.unsubscribeLink = null;
     this.unsubscribePerformance?.();
@@ -216,6 +220,7 @@ export class ConnectionUpkeep {
     let tick = 0;
     this.offlineTicker = startVisibleInterval(() => {
       tick += 1;
+      this.timing.expire();
       void this.sends.maintainLocalPendingSends();
       const offline = this.socket.platformOffline() && !this.socket.socketOpen();
       if (!offline) this.sends.checkReceipts(tick);

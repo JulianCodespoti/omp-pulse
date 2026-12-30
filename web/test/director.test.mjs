@@ -15,6 +15,9 @@ const code = await bundleDomFixture(`
     directorSubtitle,
     isDirectorSessionPath,
   } from ${src('app/director/director-state.ts')};
+  import { exposedDraft, useDirectorDrafts } from ${src('app/director/knowledge.ts')};
+  import { takeRows } from ${src('platform/telemetry.ts')};
+  import { ChatDetail } from ${src('app/nav/ChatDetail.tsx')};
   import { DotActionCard, isDirectorToolPart } from ${src('app/director/DotActionCard.tsx')};
   import { directorTranscript } from ${src('app/director/transcript.ts')};
   import { JobsPage, JobReportCard } from ${src('app/director/DirectorJobs.tsx')};
@@ -58,6 +61,21 @@ const code = await bundleDomFixture(`
         );
       render();
       return { render, unmount: () => view.unmount() };
+    },
+    takeRows,
+    exposedDraft,
+    readDrafts() {
+      const view = createRoot(document.getElementById('root'));
+      function List() { useDirectorDrafts(); return null; }
+      view.render(h(List));
+      return view;
+    },
+    renderInline(draft, { onSend, onOpenChat }) {
+      const view = createRoot(document.getElementById('root'));
+      view.render(h(DirectorScope, { onSend, onOpenChat }, h(ChatDetail, {
+        id: 'row', draft, state: 'idle', session: { path: draft.session, activeAt: 1 }, remote: false,
+      })));
+      return view;
     },
     renderActionCard(part, { live = false, onOpenChat, onSend, onWarm } = {}) {
       const view = createRoot(document.getElementById('root'));
@@ -895,4 +913,54 @@ test('a streaming draft is not yet sendable and a sent receipt overrides stale o
   assert.equal(seen(w, 'director-draft-error'), null);
   assert.equal(seen(w, 'director-draft-send'), null);
   await act(async () => view.unmount());
+});
+
+test('reviewing and editing in Chats needs explicit approval, uses the right chat and cannot double-send on reopen', async (t) => {
+  const { w, f, act } = await createEnv(t, { standstill: true });
+  const draft = { id: 'd12', session: '/sessions/--repo--/billing.jsonl', at: 1, title: 'Billing', text: 'Check retries.', open: true, rules: [] };
+  const state = structuredClone(daemon);
+  state.drafts.drafts = [draft];
+  mockFetch(w, answer(state));
+  const sent = [], opened = [];
+  let finish, view;
+  const render = async () => act(async () => {
+    view = f.renderInline(draft, { onSend: (...args) => { sent.push(args); return new Promise(done => { finish = done; }); }, onOpenChat: path => opened.push(path) });
+  });
+  await render();
+  const click = name => act(async () => seen(w, 'director-draft-' + name).click());
+  await click('edit');
+  await click('edit');
+  assert.equal(seen(w, 'director-draft-text').textContent, draft.text);
+  await click('edit');
+  const input = seen(w, 'inline-draft-input');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, 'value').set.call(input, 'Check two retries.');
+    input.dispatchEvent(new w.Event('input', { bubbles: true }));
+  });
+  assert.deepEqual(sent, []);
+  await click('send');
+  await act(async () => view.unmount());
+  await render();
+  await click('send');
+  assert.deepEqual(sent, [[draft.session, 'Check two retries.']]);
+  assert.deepEqual(opened, []);
+  await act(async () => finish());
+  await act(async () => view.unmount());
+});
+
+test('the next ledger read can reconcile a draft after its card has gone, without recording its text', async t => {
+  const { w, f, act } = await createEnv(t, { standstill: true, before: 'localStorage.setItem("omp-telemetry","1")' });
+  const state = structuredClone(daemon);
+  const draft = { id:'d5', session:'/private/billing.jsonl', at:5, text:'Confidential', open:true };
+  f.exposedDraft(draft, 'drawer');
+  f.exposedDraft({ ...draft, id:'d2' }, 'director');
+  const closed = { ...draft, open:false, outcome:{ fate:'reworded', sent:'Confidential' } };
+  state.drafts.drafts = [closed, { ...closed, id:'d2', at:8 }, { ...closed, id:'d3' }];
+  mockFetch(w, answer(state));
+  let list;
+  await act(async () => { list = f.readDrafts(); });
+  const events = Array.from(f.takeRows().rows).filter(r => r.k === 'draft.action');
+  assert.deepEqual(events.map(r => [r.stage, r.draft, r.fate, r.via]), [['outcome','d5','reworded','drawer']]);
+  assert.doesNotMatch(JSON.stringify(events), /private|Confidential/);
+  await act(async () => list.unmount());
 });

@@ -56,6 +56,12 @@ import { useDirector } from "../director/DirectorScope";
 import { DirectorMark } from "../director/DirectorMark";
 import { directorSubtitle } from "../director/director-state";
 import { DrawerRowActions, type RowActionsTarget } from "./DrawerRowActions";
+import { useDirectorDrafts } from "../director/knowledge";
+import { useDirectorComputers } from "../director/computers";
+import { chatId, telemetryOn, track } from "../../platform/telemetry";
+import { selected, useArrival } from "./transition";
+import { useCheckIns } from "./check-ins";
+import { draftOn, fingerprint, type Checkpoint } from "./control-room";
 import { DrawerSessionRow, markMatches } from "./DrawerSessionRow";
 import { useListedAlone } from "./list-scope";
 import { useNeedsYouElsewhere, useWorkingElsewhere } from "./needs-you";
@@ -94,8 +100,8 @@ interface MessageHitRow {
 const rowShape =
   "pressable mx-3.5 flex w-[calc(100%-1.75rem)] items-center rounded-lg px-3.5 py-2 text-left text-foreground outline-none transition-colors duration-[var(--dur-fast)] active:bg-foreground/[0.07] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
 const navRow = cn(rowShape, "min-h-[52px] gap-4 text-[1.25rem] font-medium tracking-[-0.015em]");
-const navIcon = "size-[22px] shrink-0 text-foreground";
-const heading = "m-0 mt-7 mb-1 flex min-h-8 items-center px-7 text-[0.9375rem] font-semibold tracking-[-0.01em] text-foreground";
+const navIcon = "size-[18px] shrink-0 text-foreground";
+const heading = "m-0 mt-3 mb-1 flex min-h-8 items-center px-7 text-[0.9375rem] font-semibold tracking-[-0.01em] text-foreground";
 
 interface ChatListScrollProps {
   rows: readonly OmpSessionSummary[];
@@ -180,6 +186,17 @@ export const SessionSwitcher = memo(function SessionSwitcher({
   const { pollScale, lean } = usePerformance().profile;
   const project = useSwitcherProject();
   const [visible, setVisible] = useState(() => document.visibilityState !== "hidden");
+  useArrival("list", active);
+  const { seen } = useCheckIns();
+  const [previewed, setPreviewed] = useState<{ key: string; before?: Checkpoint } | null>(null);
+  const watching = !!director && active && visible;
+  const machines = useDirectorComputers(watching).data;
+  const drafts = useDirectorDrafts(watching && !machines?.home).data?.drafts;
+  const inspect = useCallback((key: string, before?: Checkpoint) => {
+    setPreviewed(previous => previous?.key === key ? null : { key, before });
+  }, []);
+  const [pinnedOpen, setPinnedOpen] = useState(false);
+  const roster = useRef<HTMLDivElement>(null);
   const [attempt, setAttempt] = useState(0);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -624,6 +641,44 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     );
   }, [sessions, elsewhere, searching, trimmedQuery, currentPath, pinnedSet, awaiting, project, hasMoreLoaded, hasOlder, firstSwipe]);
 
+  // A result arriving in the open drawer keeps the one-line gist until
+  // the next visit. Track it here: moving from Working to Recent remounts
+  // the row. Growing it by two lines would push the next chat out of reach.
+  const [workedHere, setWorkedHere] = useState(() => new Set<string>());
+  useEffect(() => {
+    const next = new Set<string>();
+    if (active && visible) {
+      for (const session of shown) {
+        const computer = elsewhere.get(session);
+        const key = chatKey(session, computer);
+        if (workedHere.has(key) || statusOn(session, computer, awaiting) === "working") next.add(key);
+      }
+    }
+    if (next.size !== workedHere.size || [...next].some(key => !workedHere.has(key))) setWorkedHere(next);
+  }, [active, visible, shown, elsewhere, awaiting, workedHere]);
+
+  // Passive checks have no click. Count only rows that actually reach the
+  // viewport, once per change category per visit, not every roster refresh.
+  const exposed = useRef(new Set<string>());
+  useEffect(() => {
+    if (!active) exposed.current.clear();
+    if (!active || !visible || !telemetryOn() || !roster.current || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(entries => {
+      for (const { target, intersectionRatio } of entries) {
+        if (intersectionRatio < 0.75 || document.hidden || !(target instanceof HTMLElement)) continue;
+        const { sessionPath, computer, change, state } = target.dataset;
+        if (!sessionPath || !change) continue;
+        observer.unobserve(target);
+        const key = JSON.stringify([sessionPath, computer, change]);
+        if (exposed.current.has(key) || exposed.current.size >= 200) continue;
+        exposed.current.add(key);
+        track("nav.summary", { target: chatId(sessionPath), remote: !!computer, state, change });
+      }
+    }, { threshold: 0.75 });
+    for (const node of roster.current.querySelectorAll("[data-change][data-session-path]")) observer.observe(node);
+    return () => observer.disconnect();
+  }, [active, visible, shown, drafts, previewed, pinnedOpen]);
+
   const dupTitles = useMemo(() => duplicateTitles(sessions), [sessions]);
 
   const sections = useMemo(() => {
@@ -688,7 +743,6 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     failed: Boolean(error) || messageSearchFailed,
   });
 
-  const [pinnedOpen, setPinnedOpen] = useState(false);
   const [actionTarget, setActionTarget] = useState<RowActionsTarget | null>(null);
   const [answerSession, setAnswerSession] = useState<OmpSessionSummary | null>(null);
   const openActions = useCallback(
@@ -701,12 +755,13 @@ export const SessionSwitcher = memo(function SessionSwitcher({
   const openContext = { sessions: liveSessions, awaiting: liveAwaiting, onSwitch };
   const openContextRef = useRef(openContext);
   openContextRef.current = openContext;
-  const { opening, openElsewhere } = useOpenElsewhere();
+  const { opening, pending, openElsewhere } = useOpenElsewhere();
   const nameOf = useComputerNames(elsewhere);
   const handleOpenRow = useCallback((session: OmpSessionSummary, computer?: OtherComputer) => {
     const { sessions: list, awaiting: wait, onSwitch: open } = openContextRef.current;
     if (computer) {
-      openElsewhere(session, computer);
+      selected(session.path, "drawer", true, { state: statusOn(session, computer, wait) });
+      openElsewhere(session, computer, "drawer");
       return;
     }
     const hit = list.find((s) => s.path === session.path);
@@ -714,11 +769,13 @@ export const SessionSwitcher = memo(function SessionSwitcher({
       setAnswerSession(hit);
       return;
     }
+    selected(session.path, "drawer", false, { state: statusOn(session, undefined, wait) });
     open(session.path);
   }, [openElsewhere]);
   useEffect(() => {
     if (!active) {
       setActionTarget(null);
+      setPreviewed(null);
       setAnswerSession(null);
     }
   }, [active]);
@@ -856,14 +913,14 @@ export const SessionSwitcher = memo(function SessionSwitcher({
               </button>
             )}
             {projects.length > 0 ? (
-              <section aria-label="Projects" className="flex flex-col">
+              <section aria-label="Projects" className="mx-3.5 flex items-center gap-1">
                 {projects.map((item) => (
                   <button
                     key={item.cwd}
                     type="button"
                     data-testid="switcher-project"
                     data-cwd={item.cwd}
-                    className={navRow}
+                    className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-lg px-3 text-note hover:bg-foreground/5 active:bg-foreground/10"
                     onClick={() => openSwitcherProject(item.cwd)}
                   >
                     <FolderIcon aria-hidden className={navIcon} strokeWidth={1.85} />
@@ -874,11 +931,10 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                   type="button"
                   data-testid="switcher-projects"
                   aria-label="All projects"
-                  className={navRow}
+                  className="flex size-11 shrink-0 items-center justify-center rounded-lg hover:bg-foreground/5 active:bg-foreground/10"
                   onClick={openProjects}
                 >
                   <LayoutGridIcon aria-hidden className={navIcon} strokeWidth={1.85} />
-                  <span className="min-w-0 truncate">All projects</span>
                 </button>
               </section>
             ) : null}
@@ -925,12 +981,13 @@ export const SessionSwitcher = memo(function SessionSwitcher({
           />
         ) : (
           <div
+            ref={roster}
             data-testid="switcher-sessions"
             role="group"
             aria-label="Chats"
             onPointerDownCapture={(event) => {
               if (event.pointerType !== "touch" || !event.isPrimary || !(event.target instanceof Element)) return;
-              if (event.target.closest('[data-testid="session-row"]')) setPress({ id: event.pointerId, request, rows: live });
+              if (event.target.closest('[data-slot=chat-entry]')) setPress({ id: event.pointerId, request, rows: live });
             }}
           >
             {searchState.titlesPending ? (
@@ -977,9 +1034,13 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                     ? section.sessions.map((session) => {
                         const computer = elsewhere.get(session);
                         const key = chatKey(session, computer);
+                        const origin = computer ? new URL(computer.url).origin : null;
+                        const expanded = active && previewed?.key === key;
+                        const draft = director && !machines?.home ? drafts?.find(item => draftOn(item, session.path, origin, machines?.computers ?? [])) : undefined;
                         return (
                           <DrawerSessionRow
                             key={key}
+                            workedHere={workedHere.has(key)}
                             session={session}
                             awaiting={awaiting}
                             selected={!computer && session.path === currentPath}
@@ -989,7 +1050,12 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                             raised={!computer && actionTarget?.session.path === session.path}
                             elsewhere={computer}
                             computer={project === null ? nameOf(computer) : undefined}
+                            pending={pending === key}
                             opening={computer !== undefined && opening === key}
+                            draft={draft}
+                            expanded={expanded}
+                            before={expanded ? previewed.before : seen[fingerprint(origin ?? window.location.origin, session.path)]}
+                            inspect={inspect}
                             onOpen={handleOpenRow}
                             onActions={openActions}
                           />

@@ -539,3 +539,34 @@ test('the app is told what was seen here, and an app from before the one list ch
  const old = await fixture(t, [session(0)], null, { app: { state: () => JSON.stringify({ mode: 'laptop', computers: [DESK] }), computerStatus: () => '{}' } });
  assert.deepEqual(titles(old), ['Conversation 0']);
 });
+
+test('a live result keeps its gist across sections, with the full preview on the next visit', async t => {
+ const sessions = [session(0, { sessionState: { ...authority, turn: 'running' } })];
+ const f = await fixture(t, sessions, null, { active: false, storage: { 'omp-seen:/synthetic/s0.jsonl': 'r:1' } });
+ const interval = f.w.setInterval.bind(f.w), ticks = [];
+ f.w.setInterval = (run, ms) => ms === 5000 ? -ticks.push(run) : interval(run, ms);
+ await f.act(async () => f.setActive(true));
+ assert.equal(f.rows()[0].dataset.state, 'working');
+ const snippet = { role: 'assistant', text: 'Tests passed. Keep both retries.', gist: 'Tests passed.' };
+ sessions[0] = session(0, { revision: '2', snippet });
+ await f.act(async () => { for (const tick of ticks) tick(); });
+ assert.equal(f.rows()[0].dataset.state, 'unread');
+ assert.equal(f.byId('session-line').textContent, snippet.gist);
+ await f.act(async () => f.setActive(false));
+ await f.act(async () => f.setActive(true));
+ assert.equal(f.byId('session-line').textContent, snippet.text);
+ assert.equal(f.calls.switch.length, 0);
+});
+
+test('inspection neither opens nor marks a chat read and never shows a stopped turn as a result', async t => {
+ const snippet = {role:'assistant', text:'First sentence. Detailed finding.', gist:'First sentence.'};
+ const f = await fixture(t, [session(0, {snippet, revision:'2'}), session(1, {snippet, lastTurnOutcome:'failed'})]);
+ const buttons = () => f.w.document.querySelectorAll('[data-testid=inspect-chat]');
+ await f.act(async () => buttons()[0].click());
+ assert.match(f.byId('chat-detail').textContent, /Detailed finding/);
+ assert.equal(f.w.localStorage.getItem('omp-seen:/synthetic/s0.jsonl'), null);
+ await f.act(async () => buttons()[1].click());
+ assert.match(f.byId('chat-detail').textContent, /turn failed/);
+ assert.doesNotMatch(f.byId('chat-detail').textContent, /Detailed finding/);
+ assert.equal(f.calls.switch.length, 0);
+});

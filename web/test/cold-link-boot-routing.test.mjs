@@ -165,6 +165,12 @@ async function runColdBoot(strict, options={}) {
     if(method==='GET'&&url.pathname==='/api/sessions')body={sessions:options.listing??[],nextCursor:null,total:0};
     else if(method==='GET'&&url.pathname==='/api/version')body={releaseId:'synthetic-cold-link',protocolVersion:3,minClientProtocolVersion:3};
     else if(method==='GET'&&url.pathname==='/api/awaiting')body={sessions:[]};
+    // Chats reads the draft ledger and the machine each draft targets, never a send.
+    else if(method==='GET'&&['/api/computers','/api/director/drafts'].includes(url.pathname)){
+      const auth=new w.Headers(init.headers).get('Authorization');
+      if(!auth||!/^Bearer \S/.test(auth))return deny('drawer data without a paired token');
+      body=url.pathname==='/api/computers'?{here:'synthetic',home:null,computers:[]}:{drafts:[],score:{asked:0,first:0}};
+    }
     // The notification inbox reads this daemon's list once the app is paired and ready.
     else if(method==='GET'&&url.pathname==='/api/notifications')body={daemonId:'synthetic',cursor:'c',notifications:[]};
     // The new-chat home lists folders for its project picker and reads the model catalogue for its chip.
@@ -534,7 +540,11 @@ test('current list handshake failure remains recorded and schedules existing rec
 
 test('opening and closing the drawer over a chat keeps the one listing socket', {timeout:10_000},async()=>{
   const result=await runColdBoot(false,{listing:[{path:TARGET,title:'Synthetic bridged session',bridge:true,status:'idle'}],scenario:async c=>{
-    await c.act(()=>c.f.openSwitcher());await c.settle();await c.act(()=>c.hash(OTHER));await c.settle();
+    const drawerReads=()=>c.requests.map(r=>r.path).filter(path=>path==='/api/computers'||path==='/api/director/drafts').sort();
+    assert.deepEqual(drawerReads(),[],'the chat itself does not poll Director');
+    await c.act(()=>c.f.openSwitcher());await c.settle();
+    assert.deepEqual(drawerReads(),['/api/computers','/api/director/drafts']);
+    await c.act(()=>c.hash(OTHER));await c.settle();
   }});safety(result);
   assert.equal(result.listConstructors,1);assert.equal(result.liveLists,1);
 });

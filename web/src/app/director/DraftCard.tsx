@@ -3,6 +3,8 @@ import { useEffect, useRef, useState, type JSX, type RefObject } from "react";
 
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
+import { telemetryOn, track } from "../../platform/telemetry";
+import { getDraftNamespace } from "../composer/use-draft";
 import { haptic } from "@/platform/haptic";
 import { clockTime } from "../clock-time";
 import { showErrorToast } from "../Notices";
@@ -13,7 +15,7 @@ import { DirectorMark } from "./DirectorMark";
 import { useDirector } from "./DirectorScope";
 import { draftReceipt } from "./transcript";
 import type { UiToolPart } from "./DotActionCard";
-import { refreshDirectorDrafts, useDirectorDrafts, useDirectorMemory, type DraftFate } from "./knowledge";
+import { exposedDraft, refreshDirectorDrafts, useDirectorDrafts, useDirectorMemory, type DraftFate } from "./knowledge";
 
 /** What came of a draft once it is no longer waiting. */
 export const FATE: Record<Exclude<DraftFate, "waiting">, { Icon: LucideIcon; label: string }> = {
@@ -82,8 +84,12 @@ export function DraftCard({ part, live }: { part: UiToolPart; live: boolean }): 
   );
 }
 
+// The drawer and the Director transcript can both hold the same card. A ref
+// prevents a double tap but not a second send after a collapse and reopen.
+const dispatched = new Set<string>();
+
 /** The draft itself: `id` in the ledger, for the chat at `path`. */
-export function Draft({ id, path, text: written, title: called, rules, failure, pending = false, reported = false }: {
+export function Draft({ id, path, text: written, title: called, rules, failure, pending = false, reported = false, inline = false }: {
   id?: string;
   path?: string;
   text: string;
@@ -94,6 +100,7 @@ export function Draft({ id, path, text: written, title: called, rules, failure, 
   pending?: boolean;
   /** In a job's report, which has named its chat. */
   reported?: boolean;
+  inline?: boolean;
 }): JSX.Element {
   const director = useDirector();
   const drafts = useDirectorDrafts();
@@ -107,12 +114,19 @@ export function Draft({ id, path, text: written, title: called, rules, failure, 
   const [whole, setWhole] = useState(false);
 
   const known = drafts.data?.drafts.find((draft) => draft.id === id);
-  const text = known?.text ?? written;
+  const original = known?.text ?? written;
+  const [editing, setEditing] = useState<string | null>(null);
+  const text = editing ?? original;
+  const key = id && JSON.stringify([getDraftNamespace(), id, path, known?.at]);
   const title = known?.title || called || "chat";
   const fate = known?.outcome?.fate ?? "waiting";
   const open = (fate === "waiting" || fate === "other") && (!known || known.open === true);
   const failed = !!failure && !known;
-  const ready = !!path && !!text && (reported || !!id) && open && state !== "sent" && !pending && !failed;
+  const ready = !!path && !!original && (reported || !!id) && open && state !== "sent" && !pending && !failed
+    && (!known || known.session === path) && (!inline || !!known);
+  const note = (stage: string) => {
+    if (id && /^d\d{1,12}$/.test(id)) track("draft.action", { draft: id, via: inline ? "drawer" : "director", stage, fate, edited: editing !== null && editing !== original });
+  };
   const followed = rules
     .map((rule) => memory.data?.rules.find((known) => known.id === rule && known.state === "active"))
     .filter((rule) => rule !== undefined);
@@ -121,17 +135,42 @@ export function Draft({ id, path, text: written, title: called, rules, failure, 
   const place = useRef<HTMLElement | null>(null);
   useAgentReady(place, ready && known && known === next ? path : undefined);
 
+  useEffect(() => {
+    const element = place.current;
+    if (!telemetryOn() || !element || !ready || !id || typeof IntersectionObserver === "undefined") return;
+    let shown = false;
+    const expose = () => {
+      if (!shown || document.hidden || element.closest("[inert]")) return;
+      if (known) exposedDraft(known, inline ? "drawer" : "director");
+      note("shown");
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", expose);
+    };
+    const observer = new IntersectionObserver(([entry]) => { shown = entry.isIntersecting; expose(); });
+    observer.observe(element);
+    document.addEventListener("visibilitychange", expose);
+    return () => { observer.disconnect(); document.removeEventListener("visibilitychange", expose); };
+  }, [id, ready, known?.at]);
+  useEffect(() => {
+    if (key && known && !open) dispatched.delete(key);
+  }, [key, open]);
   const send = async () => {
-    if (!director || !path || sending.current) return;
+    if (!director || !path || !ready || !text.trim() || sending.current || (key && dispatched.has(key))) return;
+    if (key) dispatched.add(key);
+    note("send");
     sending.current = true;
     haptic("light");
     setState("sending");
     try {
       await director.send(path, text);
+      note("accepted");
+      if (key) window.setTimeout(() => dispatched.delete(key), 60_000);
       setWentAt(Date.now());
       setState("sent");
       refreshDirectorDrafts();
     } catch (error) {
+      if (key) dispatched.delete(key);
+      note("refused");
       sending.current = false;
       setState("idle");
       showErrorToast(error);
@@ -141,7 +180,9 @@ export function Draft({ id, path, text: written, title: called, rules, failure, 
     if (!director || !path) return;
     haptic("light");
     try {
-      director.edit(path, text);
+      note(editing === null ? "edit" : "cancel");
+      if (inline) setEditing(editing === null ? text : null);
+      else director.edit(path, text);
     } catch (error) {
       showErrorToast(error);
     }
@@ -173,7 +214,7 @@ export function Draft({ id, path, text: written, title: called, rules, failure, 
       data-testid="director-draft"
       data-fate={shown}
       aria-label={`Director’s draft for ${title}`}
-      className={cn("flex w-fit max-w-[88%] flex-col gap-1.5", reported ? "mt-2" : "my-3")}
+      className={cn("flex w-fit max-w-[88%] flex-col gap-1.5", inline ? "mt-3 w-full max-w-full" : reported ? "mt-2" : "my-3")}
     >
       <button
         type="button"
@@ -203,6 +244,10 @@ export function Draft({ id, path, text: written, title: called, rules, failure, 
           <button type="button" aria-expanded={whole} onClick={() => setWhole((is) => !is)} className="relative block max-w-full rounded-sm text-left outline-none after:absolute after:inset-x-0 after:inset-y-[calc((100%-44px)/2)] after:content-[''] focus-visible:ring-2 focus-visible:ring-ring">
             <span data-testid="director-draft-text" className={cn("block whitespace-pre-wrap break-words text-ui [overflow-wrap:anywhere]", gone ? "text-muted-foreground" : "text-tertiary", !whole && (gone ? "line-clamp-3" : "line-clamp-1"))}>{text}</span>
           </button>
+        ) : editing !== null ? (
+          <textarea autoFocus rows={4} aria-label={`Draft for ${title}`} data-testid="inline-draft-input" disabled={state === "sending"}
+            value={editing} onChange={event => setEditing(event.target.value)}
+            className="block w-full resize-y bg-transparent text-base leading-6 outline-none" />
         ) : (
           <p data-testid="director-draft-text" className="select-text whitespace-pre-wrap break-words text-body text-foreground [overflow-wrap:anywhere]">{text}</p>
         )}
@@ -223,14 +268,14 @@ export function Draft({ id, path, text: written, title: called, rules, failure, 
                     {followed.length}
                   </button>
                 ) : null}
-                <IconAction Icon={PencilLineIcon} label="Edit in chat" data-testid="director-draft-edit" onClick={edit} />
+                <IconAction Icon={editing === null ? PencilLineIcon : XIcon} disabled={state !== "idle"} label={!inline ? "Edit in chat" : editing === null ? "Edit draft" : "Discard changes"} data-testid="director-draft-edit" onClick={edit} />
                 <button
                   type="button"
                   data-testid="director-draft-send"
                   aria-label={`Send to ${title}`}
                   title="Send"
                   aria-busy={state === "sending"}
-                  disabled={state !== "idle"}
+                  disabled={state !== "idle" || !text.trim()}
                   onClick={() => void send()}
                   className="pressable relative flex size-8 items-center justify-center rounded-full bg-primary text-primary-foreground outline-none after:absolute after:-inset-1.5 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring"
                 >

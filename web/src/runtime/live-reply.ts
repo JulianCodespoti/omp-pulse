@@ -95,6 +95,7 @@ export class LiveReply {
       this.cancelStreamFlush();
       // Every later delta of this response lands here too. A manual reload
       // skips the cooldown, so each one started another history read.
+      this.timing.gap();
       this.onLost();
       return;
     }
@@ -102,7 +103,7 @@ export class LiveReply {
     // The file can be ahead of the stream: the reply is there, whole.
     if (!live) return;
     const th = frame.th;
-    this.timing.text(live.responseKey ?? live.id, frame.a);
+    this.timing.delta(live, frame.a, typeof th?.a === "string" ? th.a : undefined);
     this.pendingDeltas.push({
       keep: typeof frame.k === "number" ? frame.k : null,
       text: frame.a,
@@ -124,7 +125,7 @@ export class LiveReply {
     // message was `entry:0`, so a second commit in one turn overwrote the
     // first. It is given once: the provider's own id can come at any point.
     uiMessage.id = heldReply(this.store.getState().transcript, uiMessage, phase === "begins")?.id ?? `live:${uiMessage.responseKey ?? ++this.unnamedReplies}`;
-    this.timing.text(uiMessage.responseKey ?? uiMessage.id, uiMessage.text);
+    this.timing.reply(uiMessage, phase !== undefined);
     this.responseChain = message.responseId ?? message.id ?? "live";
     this.pendingDeltas = [];
     const reply = withRawAssistantText(uiMessage, this.streamRawText, boundaries);
@@ -139,6 +140,7 @@ export class LiveReply {
       // Without a final snapshot, queued deltas are the latest received output.
       this.flushPendingStreamDeltas();
       if (!isCurrent()) return;
+      this.timing.gap();
       this.store.getState().apply({ type: "idle" });
     }
     // Listing-driven idle commits can synchronously notify a subscriber that

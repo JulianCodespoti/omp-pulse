@@ -14,7 +14,7 @@ import { openSettingsPage } from "./panels";
  * "All computers ⌄" or "studio   ● Connected": whose chats the list below holds. The state is
  * the app's one connection truth, `useLinkIndicator()` (the same indicator Settings shows), so the
  * drawer never disagrees with it. With the chats of several computers it is about the one whose
- * page this is only when that one does not answer; `note` says which others are missing.
+ * page receives input, even when all are connected; `note` says which others are missing.
  *
  * Tapping opens the switcher whenever another machine is configured — even while this computer is
  * down, with Connection details in the menu, so troubleshooting stays one tap away without
@@ -40,7 +40,7 @@ export function DrawerComputerRow({ className, note = null }: { className: strin
       ) : undefined}
       trigger={(switchable, _current, all) => {
         const name = all ? "All computers" : own;
-        const state = all && down ? `${own}: ${LINK_INDICATOR_LABEL[connection]}` : LINK_INDICATOR_LABEL[connection];
+        const state = all ? down ? `${own}: ${LINK_INDICATOR_LABEL[connection]}` : `Here: ${own}` : LINK_INDICATOR_LABEL[connection];
         const Icon = all ? MonitorSmartphoneIcon : phone ? SmartphoneIcon : MonitorIcon;
         return (
           <button
@@ -58,9 +58,9 @@ export function DrawerComputerRow({ className, note = null }: { className: strin
           >
             <Icon className="size-[22px] shrink-0 text-foreground" strokeWidth={1.85} aria-hidden />
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="flex min-w-0 items-baseline gap-2.5">
-                <span className="min-w-0 truncate">{name}</span>
-                <span className="inline-flex shrink-0 items-center gap-1.5 text-note font-normal tracking-normal text-muted-foreground">
+              <span className={all ? "flex min-w-0 flex-col" : "flex min-w-0 items-baseline gap-2.5"}>
+                <span className="min-w-0 max-w-[65%] shrink-0 truncate">{name}</span>
+                <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-note font-normal tracking-normal text-muted-foreground">
                   <StatusDot tone={connection === "ok" ? "success" : connection === "connecting" ? "warning" : "danger"} size={6} />
                   <span className="truncate">{state}</span>
                 </span>

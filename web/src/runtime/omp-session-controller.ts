@@ -167,13 +167,17 @@ export class OmpSessionController {
       hooks: {
         awaitsFirstPage: (generation, path) => this.opening.isAwaited(generation, path),
         opened: (generation, path) => {
+          timing.gap();
           void this.sends.reconcileReceipts(path);
           void this.sends.flushQueue();
           this.owner.oweSeed();
           void this.sends.recoverWithdrawnQueue(path);
           if (!this.opening.isAwaited(generation, path)) void this.recovery.catchUp("ws-open");
         },
-        frame: (frame, generation, path) => this.frames.handleFrame(frame, generation, path),
+        frame: (frame, generation, path) => {
+          if (frame.type === "resync" || frame.type === "live" || frame.type === "bundle") timing.gap();
+          this.frames.handleFrame(frame, generation, path);
+        },
         down: (generation, path) => {
           if (this.opening.isAwaited(generation, path)) this.opening.fallBack();
         },
@@ -202,7 +206,7 @@ export class OmpSessionController {
     const extensions = this.extensions = new ExtensionSurfaces({ store, chat, http, sends });
     const recovery = this.recovery = new HistoryRecovery({ store, chat, pages, opening, owner, extensions, socket });
     const events = this.events = new ChatEvents({
-      store, chat, state, owner, sends, live, recovery, extensions,
+      store, chat, state, owner, sends, live, recovery, extensions, timing,
       openSession: (path) => this.openSession(path),
     });
     this.frames = new ChatFrames({
@@ -334,7 +338,7 @@ export class OmpSessionController {
     this.resume();
     this.opening.cancelOpeningHistoryPage();
     const generation = ++this.chat.generation;
-    this.promptTiming.reset();
+    this.promptTiming.view(path);
     this.pages.open();
     this.socket.cancelReconnect();
     this.socket.closeSocket();
@@ -362,7 +366,7 @@ export class OmpSessionController {
 
   closeSession(): void {
     ++this.chat.generation;
-    this.promptTiming.reset();
+    this.promptTiming.view(null);
     this.pages.close();
     this.opening.cancelOpeningHistoryPage();
     this.socket.cancelReconnect();
@@ -734,6 +738,7 @@ export class OmpSessionController {
   }
   dispose(): void {
     this.chat.disposed = true;
+    this.promptTiming.reset();
     this.http.retire();
     this.listing.retire();
     this.stopSessionsPolling();

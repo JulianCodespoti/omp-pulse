@@ -1,9 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import { resolve } from "node:path";
 
 import { bundleDomFixture, createDomFixture, root } from "./support/react-dom.mjs";
 
+const require = createRequire(resolve(root, "web/package.json"));
 const at = (path) => JSON.stringify(resolve(root, path));
 const code = await bundleDomFixture(`
 import * as telemetry from ${at("web/src/platform/telemetry.ts")};
@@ -11,7 +13,21 @@ import * as recorder from ${at("web/src/platform/telemetry-recorder.ts")};
 import { createOmpStore } from ${at("web/src/runtime/omp-store.ts")};
 import { showToast } from ${at("web/src/app/Notices.tsx")};
 import { tellChat } from ${at("web/test/support/transcript.mjs")};
-Object.assign(window, { telemetry, recorder, createOmpStore, showToast, tellChat });
+import { createElement as h, act, useState } from ${at(require.resolve("react"))};
+import { createRoot } from ${at(require.resolve("react-dom/client"))};
+import { SidePanel } from ${at("web/src/app/nav/SidePanel.tsx")};
+function Drawer() {
+  const [open, setOpen] = useState(false);
+  window.setOpen = setOpen;
+  return h("div", null, h("button", { onClick: () => setOpen(true) }, "Open"),
+    h(SidePanel, { open, onOpenChange: setOpen, label: "Chats", swipeOpen: true, keepMounted: true }, "Chats"));
+}
+function mountDrawer() {
+  const root = createRoot(document.getElementById("root"));
+  root.render(h(Drawer));
+  return root;
+}
+Object.assign(window, { telemetry, recorder, createOmpStore, showToast, tellChat, act, mountDrawer });
 `);
 
 /** A page with its uploads answered by `answer(body)`: a status, or an object for a 200. */
@@ -75,7 +91,7 @@ test("rows left by the last launch are sent under its name, then forgotten", asy
   t.after(() => stop(false));
   await p.settle();
   assert.equal(p.sent[0].run, "earlier");
-  assert.equal(p.sent[0].rows[0].k, "tap");
+  assert.deepEqual(p.sent[0].rows[0], { t: 1, n: 0, k: "tap" }, "never label an earlier launch with the current build");
   assert.equal(p.w.localStorage.getItem("omp-telemetry-unsent"), null);
   const start = p.rows().find((row) => row.k === "app.start");
   assert.equal(start.before, "shown", "the last launch never closed: it crashed or was killed on screen");
@@ -219,4 +235,180 @@ test("a control that answers is not a dead tap; one that does nothing is", async
   assert.deepEqual(of("tap.dead"), ["dead button"]);
   assert.deepEqual(of("tap.repeated"), ["dead button"]);
   assert.deepEqual(of("tap.disabled"), ["off button"]);
+});
+
+test("each upload, including the parting one, describes this client, not the published APK", async (t) => {
+  for (const [surface, agent, webdriver, installed, automated] of [
+    ["desktop-web", "HeadlessChrome", false, undefined, true],
+    ["mobile-web", "Android", false, undefined, false],
+    ["android-app", "Android", true, "installed-123", true],
+    ["android-app", "Android", false, "/Secret/app", false],
+  ]) {
+    const p = phone(t, { standstill: true });
+    let calls = 0;
+    p.w.Capacitor = { isNativePlatform: () => !!installed, Plugins: { OmpNotify: {
+      async getStatus() { calls++; return { releaseId: installed, versionName: "Secret" }; },
+    } } };
+    Object.defineProperties(p.w.navigator, { webdriver: { value: webdriver }, userAgent: { value: agent } });
+    p.track("before.start");
+    const stop = p.w.recorder.startRecorder();
+    t.after(() => stop(false));
+    await p.clock.pass(0);
+    p.track("after.start");
+    p.show(false);
+    assert.equal(calls, Number(!!installed));
+    assert.equal(p.sent.length, 2);
+    assert.ok(p.sent[1].keepalive);
+    for (const row of p.rows()) {
+      assert.equal(row.release, "unit");
+      assert.equal(row.surface, surface);
+      assert.equal(row.automated, automated);
+      assert.equal(row.apkId, installed === "/Secret/app" ? "unknown" : installed);
+    }
+    assert.doesNotMatch(JSON.stringify(p.sent), /Secret/);
+  }
+});
+
+test("queued script details are scrubbed before retry, even when still offline", async (t) => {
+  const bad = "#s=%252Fhome%252FSecret%252Fchat.jsonl:1";
+  const rows = [
+    JSON.stringify({ k: "freeze", t: 1, n: 1, release: "old", apkId: "/Secret", by: [
+      { at: bad, fn: "/Secret", what: "https://Secret", ms: 12, url: "Secret" },
+      { at: "bundle.js:3", fn: "run", what: "Window.setTimeout" },
+    ] }),
+    JSON.stringify({ k: "error", t: 2, n: 2, at: bad, text: `Failed ${bad}`, stack: [`at ${bad}`] }),
+    "broken Secret",
+  ];
+  const stored = { "omp-telemetry-unsent": JSON.stringify([{ run: "old", rows }]) };
+  let request;
+  const p = phone(t, { stored, answer: (body) => { request = body; return "unreachable"; } });
+  const stop = p.w.recorder.startRecorder();
+  t.after(() => stop(false));
+  await p.settle();
+  const saved = p.w.localStorage.getItem(p.KEPT_KEY);
+  assert.doesNotMatch(saved, /Secret/);
+  assert.deepEqual(JSON.parse(saved)[0].rows.map(JSON.parse), request.rows);
+  assert.equal(request.rows.length, 2);
+  assert.equal(request.rows[0].release, "old");
+  assert.deepEqual(request.rows[0].by, [{ ms: 12 }, { at: "bundle.js:3", fn: "run", what: "Window.setTimeout" }]);
+  p.setTelemetry(false);
+  assert.equal(p.w.localStorage.getItem(p.KEPT_KEY), null);
+});
+
+test("performance and page errors name JS basenames only, without page, query or fragment paths", (t) => {
+  const p = phone(t);
+  let observe;
+  p.w.PerformanceObserver = class {
+    static supportedEntryTypes = ["long-animation-frame"];
+    constructor(callback) { observe = callback; }
+    observe() {}
+    disconnect() {}
+  };
+  const stop = p.w.recorder.startRecorder();
+  t.after(() => stop(false));
+  const url = "https://pulse.test/app/assets/bundle-X.js?path=/Secret/other.js#s=%2FSecret";
+  observe({ getEntries: () => [{ duration: 140, startTime: 1, scripts: [
+    { duration: 90, sourceURL: url, sourceFunctionName: "render", sourceCharPosition: 42, invoker: "Window.setTimeout" },
+    { duration: 50, sourceURL: "https://pulse.test/app/#s=%2FSecret", invoker: url, sourceFunctionName: "Secret.jsonl" },
+    { duration: 30, sourceURL: "Secret%2Fbundle.js" },
+  ] }] });
+  p.w.dispatchEvent(new p.w.ErrorEvent("error", { message: "failure", filename: url, lineno: 3, colno: 4 }));
+  const rows = JSON.parse(JSON.stringify(p.bufferedRows()));
+  assert.doesNotMatch(JSON.stringify(rows), /Secret/);
+  assert.deepEqual(rows.find(r => r.k === "freeze").by, [
+    { ms: 90, at: "bundle-X.js:42", fn: "render", what: "Window.setTimeout" }, { ms: 50 }, { ms: 30 },
+  ]);
+  assert.equal(rows.find(r => r.k === "error").at, "bundle-X.js:3:4");
+});
+
+test("attention counts the union of trusted input windows only while focused and visible", async (t) => {
+  const p = phone(t, { standstill: true });
+  p.w.document.hasFocus = () => true;
+  // jsdom cannot manufacture a trusted key event. Exercise the same listener
+  // with just isTrusted: no key or text is needed to measure interaction.
+  const document = p.w.document;
+  const add = document.addEventListener.bind(document);
+  let key;
+  document.addEventListener = (type, listener, options) => {
+    if (type === "keydown") key = listener;
+    add(type, listener, options);
+  };
+  const stop = p.w.recorder.startRecorder();
+  t.after(() => stop(false));
+  document.dispatchEvent(new p.w.KeyboardEvent("keydown", { key: "Secret" }));
+  await p.clock.pass(5_000);
+  key({ isTrusted: true });
+  await p.clock.pass(10_000);
+  key({ isTrusted: true });
+  await p.clock.pass(45_000);
+  p.w.dispatchEvent(new p.w.Event("blur"));
+  await p.clock.pass(1_000);
+  key({ isTrusted: true });
+  p.w.dispatchEvent(new p.w.Event("focus"));
+  key({ isTrusted: true });
+  await p.clock.pass(2_000);
+  p.show(false);
+  await p.clock.pass(5_000);
+  p.show(true);
+  await p.clock.pass(1_000);
+  p.show(false);
+  assert.deepEqual(p.rows().filter(r => r.k === "attention").map(r => [r.reason, r.visible, r.focused, r.focusedMs, r.activeMs]), [
+    ["start", true, true, 0, 0], ["sample", true, true, 60_000, 40_000],
+    ["blur", true, false, 0, 0], ["focus", true, true, 0, 0],
+    ["visibility", false, false, 2_000, 2_000], ["visibility", true, true, 0, 0], ["visibility", false, false, 1_000, 0],
+  ]);
+  assert.doesNotMatch(JSON.stringify(p.sent), /Secret/);
+});
+
+test("short scrolls include touch and wheel attribution, and hiding flushes before the next frame", async (t) => {
+  const p = phone(t, { standstill: true });
+  const stop = p.w.recorder.startRecorder();
+  t.after(() => stop(false));
+  const fire = type => p.w.document.dispatchEvent(new p.w.Event(type));
+  fire("scroll");
+  await p.clock.pass(200);
+  fire("touchmove");
+  fire("scroll");
+  await p.clock.pass(200);
+  fire("wheel");
+  for (let i = 0; i < 4; i++) { fire("scroll"); await p.clock.pass(100); }
+  await p.clock.pass(100);
+  fire("scroll");
+  p.show(false);
+  const scroll = p.rows().filter(r => r.k === "scroll");
+  assert.deepEqual(scroll.map(r => [r.short, r.finger, r.wheel]), [
+    [true, false, false], [true, true, false], [false, false, true], [true, false, false],
+  ]);
+  assert.equal(scroll.at(-1).frames, 0);
+});
+
+test("drawer distinguishes a claimed swipe that sprang back, a click, Back and a later programmatic open", async (t) => {
+  const p = phone(t, { standstill: true });
+  const { w } = p;
+  const stop = w.recorder.startRecorder();
+  let root;
+  try {
+    await w.act(async () => { root = w.mountDrawer(); });
+    const button = w.document.querySelector("button");
+    await w.act(async () => {
+      for (const [type, clientX] of [["touchstart", 0], ["touchmove", 40], ["touchend", 40]]) {
+        const event = new w.Event(type, { bubbles: true });
+        event.touches = type === "touchend" ? [] : [{ clientX, clientY: 100 }];
+        button.dispatchEvent(event);
+      }
+    });
+    await w.act(async () => button.click());
+    await w.act(async () => { await p.clock.pass(1); });
+    await w.act(async () => { w.__ompNativeBack("start"); w.__ompNativeBack("cancel"); w.__ompNativeBack("commit"); });
+    await w.act(async () => w.setOpen(true));
+    const drawer = Array.from(p.bufferedRows()).filter(r => r.k === "drawer");
+    assert.deepEqual(drawer.map(r => [r.side, r.action, r.method, r.open]), [
+      ["left", "open", "swipe", false], ["left", "open", "click", true], ["left", "close", "back", true],
+      ["left", "close", "back", false], ["left", "open", "other", true],
+    ]);
+    assert.equal(drawer[1].tap, p.bufferedRows().find(r => r.k === "tap").n);
+  } finally {
+    await w.act(async () => root?.unmount());
+    stop(false);
+  }
 });

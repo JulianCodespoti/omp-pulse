@@ -18,6 +18,7 @@ import { parseQueuedMessages, selectActivity, type OmpStoreApi } from "./omp-sto
 import type { OpenChat } from "./open-chat";
 import type { OwnerState } from "./owner-state";
 import { prepareForReload } from "./prepare-for-reload";
+import type { PromptTiming } from "./prompt-timing";
 import { invalidatePromptConfig } from "./prompt-config";
 import { addMarkers } from "./session-markers";
 import type { StateIngress } from "./state-ingress";
@@ -42,6 +43,7 @@ export interface ChatEventsOptions {
   owner: OwnerState;
   sends: DurableSends;
   live: LiveReply;
+  timing: PromptTiming;
   recovery: HistoryRecovery;
   extensions: ExtensionSurfaces;
   /** omp went on in another conversation, and the phone goes with it. */
@@ -59,6 +61,7 @@ export class ChatEvents {
   private readonly owner: OwnerState;
   private readonly sends: DurableSends;
   private readonly live: LiveReply;
+  private readonly timing: PromptTiming;
   private readonly recovery: HistoryRecovery;
   private readonly extensions: ExtensionSurfaces;
   private readonly openSession: (path: string) => Promise<void>;
@@ -72,6 +75,7 @@ export class ChatEvents {
     this.owner = options.owner;
     this.sends = options.sends;
     this.live = options.live;
+    this.timing = options.timing;
     this.recovery = options.recovery;
     this.extensions = options.extensions;
     this.openSession = options.openSession;
@@ -162,6 +166,7 @@ export class ChatEvents {
     if (!this.chat.isCurrent(generation, path) || this.store.getState().sessionPath !== path
       || this.store.getState().authRejected || this.sends.namespace !== getOfflineQueueNamespace()) return;
     const message = eventMessage(event);
+    this.timing.event(path, event, message?.role);
     const toldAt = typeof frame.at === "number" ? frame.at + this.state.clockShift : Date.now();
     const closesDialogs = event.type === "session_binding_retired" || event.type === "session_settled"
       || event.type === "agent_end" && event.isTerminal !== false && event.bridgeLost !== true

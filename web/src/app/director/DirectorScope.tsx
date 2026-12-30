@@ -241,7 +241,7 @@ export function DirectorScope({
       showToast(`${computer.name} is offline.`, "error");
       return;
     }
-    changeMachine(() => goToChat(computer, path, bring, needed), (refusal) => showToast(refusal, "error"), closePanels);
+    changeMachine(() => goToChat(computer, path, bring, needed), (refusal) => showToast(refusal, "error"), closePanels, { url: computer.url, path, via: "director" });
   }, [changeMachine, known]);
 
   /** Where Director was opened from, if that was another computer's page. */

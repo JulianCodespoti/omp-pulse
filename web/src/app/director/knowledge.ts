@@ -2,8 +2,9 @@
  * What Director has learned, as the phone reads and changes it: the rules it
  * works by, every change to them, and the messages it drafted.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
+import { telemetryOn, track } from "../../platform/telemetry";
 import { readPairingToken } from "../../platform/browser-storage";
 import {
   conditionalFetchJson,
@@ -80,8 +81,28 @@ export function useDirectorMemory(active = true): UseCachedResourceResult<Direct
   return useDirectorResource<DirectorMemory>(resourceKeys.directorMemory(), "/api/director/memory", active);
 }
 
+// An inline card disappears as soon as its draft closes. Observe the next
+// ledger snapshot instead of depending on the card still being mounted.
+const exposed = new Map<string, { at: number; via: string }>();
+export function exposedDraft(draft: DirectorDraft, via: "drawer" | "director") {
+  if (!telemetryOn() || !/^d\d{1,12}$/.test(draft.id)) return;
+  exposed.set(draft.id, { at: draft.at, via });
+  if (exposed.size > 128) exposed.delete(exposed.keys().next().value!);
+}
+
 export function useDirectorDrafts(active = true): UseCachedResourceResult<DirectorDrafts> {
-  return useDirectorResource<DirectorDrafts>(resourceKeys.directorDrafts(), "/api/director/drafts", active);
+  const ledger = useDirectorResource<DirectorDrafts>(resourceKeys.directorDrafts(), "/api/director/drafts", active);
+  useEffect(() => {
+    if (!telemetryOn()) { exposed.clear(); return; }
+    if (!exposed.size) return;
+    for (const { id, at, outcome, open } of ledger.data?.drafts ?? []) {
+      const shown = exposed.get(id);
+      if (!shown || at !== shown.at || open || !outcome) continue;
+      track("draft.action", { draft: id, via: shown.via, stage: "outcome", fate: outcome.fate });
+      exposed.delete(id);
+    }
+  }, [ledger.data]);
+  return ledger;
 }
 
 export function useDirectorResource<T>(key: string, path: string, enabled: boolean): UseCachedResourceResult<T> {

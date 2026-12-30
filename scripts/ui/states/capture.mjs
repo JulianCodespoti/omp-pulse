@@ -92,7 +92,7 @@ async function runRecipe(context, recipe, env, opts, baseline, marks = null) {
     const setup = typeof recipe.setup === "function" ? recipe.setup(env) : (recipe.setup ?? {});
     if (!setup.enforceCsp) await page.setBypassCSP(true);
     if (setup.userAgent) await page.setUserAgent(setup.userAgent);
-    await page.setViewport({ width: opts.width, height: opts.height, deviceScaleFactor: opts.scale, isMobile: true, hasTouch: true });
+    await page.setViewport({ width: opts.width, height: opts.height, deviceScaleFactor: opts.scale, isMobile: !opts.desktop, hasTouch: !opts.desktop });
     await page.emulateMediaFeatures([
       { name: "prefers-reduced-motion", value: "reduce" },
       { name: "prefers-color-scheme", value: "dark" },
@@ -350,7 +350,7 @@ function parseArgs(argv) {
     baselineDir: value("baseline"),
     only: value("only")?.split(",").filter(Boolean),
     concurrency: value("concurrency") ? Number(value("concurrency")) : undefined,
-    viewport: { width: w, height: h, scale: s || 2 },
+    viewport: { width: w, height: h, scale: s || 2, desktop: flag("desktop") },
   };
 }
 

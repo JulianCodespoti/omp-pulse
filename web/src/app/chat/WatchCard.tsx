@@ -2,7 +2,6 @@ import { XIcon } from "lucide-react";
 import { useEffect, useRef, useState, type CSSProperties, type JSX, type PointerEvent as ReactPointerEvent } from "react";
 
 import { useTabsHidden } from "@/app/hooks/use-keyboard-inset";
-import { MAIN_TAB_BAR_HEIGHT } from "@/app/nav/MainTabBar";
 import { useNow } from "@/app/parts/duration";
 import { replyPreview } from "@/app/reply-ready";
 import { activityDuration, relativeTime, sessionTitle } from "@/app/session-format";
@@ -16,6 +15,10 @@ import { haptic } from "@/platform/haptic";
 import type { OmpSessionController } from "@/runtime/omp-session-controller";
 import { HiddenUnderPanels } from "./HiddenUnderPanels";
 import { moveWatched, stopWatching, useWatchedChat, type Corner, type WatchedChat } from "./watched-chat";
+
+// The 54px tab row, border and home indicator. Importing MainTabBar here for
+// this inset pulls in the working set, which preloads this very chat chunk.
+const MAIN_TAB_BAR_HEIGHT = "calc(55px + env(safe-area-inset-bottom))";
 
 /** A finger that travels less than this tapped the card; it did not drag it. */
 const TAP_SLOP_PX = 8;
