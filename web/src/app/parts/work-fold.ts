@@ -7,6 +7,7 @@ import {
 } from "@/domain/messages";
 import type { Thinking } from "@/platform/appearance";
 
+import { isDirectorToolPart } from "../director/transcript";
 import { spokenDuration } from "./duration";
 import { summarizeRun, thoughtLabel, type RunPhoto, type ThinkingUiPart } from "./run-summary";
 import { toolSummary } from "./tool-summary";
@@ -64,6 +65,7 @@ export interface WorkTimingSummary {
 
 export interface WorkFoldPlan {
   steps: WorkStep[];
+  director: WorkToolStep[];
   toolCount: number;
   categories: WorkCategory[];
   totalDiff: DiffStat | null;
@@ -284,6 +286,7 @@ export function planWorkFold(
     thinking = "collapsed",
     summary,
     failedOverride = false,
+    inlineDirector = false,
   }: {
     live?: boolean;
     continued?: boolean;
@@ -291,9 +294,11 @@ export function planWorkFold(
     thinking?: Thinking;
     summary?: WorkTimingSummary;
     failedOverride?: boolean;
+    inlineDirector?: boolean;
   } = {},
 ): WorkFoldPlan {
-  const runSummary = summarizeRun(messages, { continued, live, reply });
+  const runSummary = summarizeRun(messages, { continued, live, reply, inlineDirector });
+  const director: WorkToolStep[] = [];
   const steps: WorkStep[] = [];
   const seenCallIds = new Set<string>();
   const categories: WorkCategory[] = [];
@@ -355,8 +360,6 @@ export function planWorkFold(
         lastPartKind = "tool";
         if (seenCallIds.has(part.callId)) continue;
         seenCallIds.add(part.callId);
-        toolCount++;
-
         if (part.startedAt !== undefined && Number.isFinite(part.startedAt)) {
           if (summary?.startedAt === undefined) {
             startedAt = startedAt === undefined ? part.startedAt : Math.min(startedAt, part.startedAt);
@@ -374,12 +377,19 @@ export function planWorkFold(
           }
         }
 
+        // Inline cards are not hidden steps. Counting them in the fold hid
+        // real reasoning behind a second tap and created empty “earlier” rows.
+        const step = toolStep(part, message.id);
+        if (inlineDirector && isDirectorToolPart(part)) {
+          director.push(step);
+          continue;
+        }
+        toolCount++;
         if (part.state === "running") {
           hasRunningTool = true;
           lastRunningTool = part;
         }
 
-        const step = toolStep(part, message.id);
         const { category, diffStat } = step;
         if (!seenCategories.has(category)) {
           seenCategories.add(category);
@@ -456,6 +466,7 @@ export function planWorkFold(
 
   return {
     steps,
+    director,
     toolCount,
     categories,
     totalDiff: totalAdded > 0 || totalRemoved > 0 ? { added: totalAdded, removed: totalRemoved } : null,

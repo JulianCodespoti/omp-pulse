@@ -1,11 +1,13 @@
 import {
   ArrowUpRightIcon,
+  BookOpenIcon,
   EyeIcon,
   GitCompareArrowsIcon,
   LayersIcon,
   MessageSquarePlusIcon,
   MessageSquareReplyIcon,
   MonitorIcon,
+  NotebookPenIcon,
   RepeatIcon,
   SearchIcon,
   SendIcon,
@@ -32,9 +34,7 @@ export type UiToolPart = Extract<UiPart, { kind: "tool" }>;
 
 const PULSE_TOOL_PREFIX = "pulse_";
 
-export function isDirectorToolPart(part: { kind: string; name?: string }): boolean {
-  return part.kind === "tool" && typeof part.name === "string" && part.name.startsWith(PULSE_TOOL_PREFIX);
-}
+export { isDirectorToolPart } from "./transcript";
 
 interface ActionMeta {
   Icon: LucideIcon;
@@ -75,7 +75,19 @@ function titleFromOutput(output: string): string {
   return /^Chat: (.+)$/m.exec(output)?.[1] ?? "";
 }
 
-const WAITS = "waits for an agent";
+function deliveryNote(output: string): string | null {
+  if (output.includes("NOT THERE YET")) return "waits for an agent";
+  if (output.includes("NOBODY KNOWS")) return "may not have arrived";
+  return null;
+}
+
+const LOOKUP_LABEL: Readonly<Record<string, string>> = {
+  history: "Searched chat history",
+  search: "Searched knowledge",
+  read: "Read lesson",
+  source: "Checked source",
+  evidence: "Read chat excerpt",
+};
 
 function describeDirectorTool(part: UiToolPart): ActionMeta {
   const args = asRecord(part.args);
@@ -97,12 +109,32 @@ function describeDirectorTool(part: UiToolPart): ActionMeta {
       return {
         Icon: SendIcon,
         runningLabel: "Sending to",
-        doneLabel: "Sent to",
+        doneLabel: deliveryNote(output) ? "Message to" : "Sent to",
         targetTitle: title || "chat",
         sessionPath,
         preview: asString(args.message),
         // "Sent" is not "arrived": its agent has to say that it has it.
-        delivery: /NOT THERE YET/.test(output) ? WAITS : /NOBODY KNOWS/.test(output) ? "may not have arrived" : delivery,
+        delivery: deliveryNote(output) ?? delivery,
+      };
+    case "pulse_lookup":
+      return {
+        Icon: BookOpenIcon,
+        runningLabel: "Looking up knowledge",
+        doneLabel: LOOKUP_LABEL[asString(args.action)] ?? "Looked up knowledge",
+        targetTitle: "",
+        sessionPath: null,
+        preview: asString(args.query) ? `“${asString(args.query)}”` : "",
+        delivery: null,
+      };
+    case "pulse_learn":
+      return {
+        Icon: NotebookPenIcon,
+        runningLabel: "Updating knowledge",
+        doneLabel: args.action === "retire" ? "Withdrew lesson" : "Saved lesson",
+        targetTitle: asString(args.title),
+        sessionPath: null,
+        preview: "",
+        delivery: null,
       };
     case "pulse_read_chat":
       return {
@@ -152,7 +184,7 @@ function describeDirectorTool(part: UiToolPart): ActionMeta {
         targetTitle: title || "project",
         sessionPath,
         preview: asString(args.initialMessage),
-        delivery: [/NOT THERE YET/.test(output) ? WAITS : "", args.worktree ? "worktree" : ""].filter(Boolean).join(" · ") || null,
+        delivery: [deliveryNote(output), args.worktree ? "worktree" : ""].filter(Boolean).join(" · ") || null,
         runsOn: toldRunsOn(/^It (?:runs|is empty, and begins) on (.+?)\.(?:$| Show)/m, output) ?? asString(args.model),
       };
     case "pulse_set_chat":
@@ -264,6 +296,9 @@ export const DotActionCard = memo(function DotActionCard({
   part: UiToolPart;
   live?: boolean;
 }): JSX.Element {
+  // An interrupted call has no result. A success verb, editable draft or a
+  // spinner on a settled transcript all misrepresent that state.
+  if (!live && part.state === "running") return <ActivityCard part={part} live={false} />;
   if (part.name === "pulse_draft_message") return <DraftCard part={part} live={live} />;
   if (part.name === "pulse_remember") return <MemoryCard part={part} live={live} />;
   if (part.name === "pulse_job" && asRecord(part.args).action !== "list") return <JobCard part={part} live={live} />;
@@ -273,6 +308,14 @@ export const DotActionCard = memo(function DotActionCard({
 /** What stands in the line when it did not come off: "Sent to" beside a warning sign was read as sent. */
 const NOT_DONE: Readonly<Record<string, string>> = {
   pulse_send_message: "Not sent to",
+  pulse_read_chat: "Couldn’t read",
+  pulse_lookup: "Couldn’t look up knowledge",
+  pulse_learn: "Couldn’t update knowledge",
+  pulse_list_chats: "Couldn’t list chats",
+  pulse_search_chats: "Search failed",
+  pulse_check_changes: "Couldn’t check changes in",
+  pulse_open_on_computer: "Couldn’t open",
+  pulse_job: "Couldn’t load jobs",
   pulse_start_chat: "Not started in",
   pulse_set_chat: "Not changed:",
   pulse_settings: "Setting not changed",
@@ -289,26 +332,28 @@ function ActivityCard({ part, live }: { part: UiToolPart; live: boolean }): JSX.
   const meta = describeDirectorTool(part);
   const computer = useComputerOf(meta.sessionPath);
 
-  const running = (live && part.state === "running") || (live && part.output === undefined && part.state !== "error");
+  const running = live && part.state === "running";
+  const unknown = !live && part.state === "running";
   const failed = part.state === "error";
   const Icon = failed ? TriangleAlertIcon : meta.Icon;
   const hasDetails = Boolean(part.output && part.output.trim());
-  const verb = running ? meta.runningLabel : failed ? NOT_DONE[part.name] ?? meta.doneLabel : meta.doneLabel;
+  const verb = unknown ? `Unconfirmed: ${part.name.slice(PULSE_TOOL_PREFIX.length).replace(/_/g, " ")}`
+    : running ? meta.runningLabel : failed ? NOT_DONE[part.name] ?? "Action failed" : meta.doneLabel;
   // Why it was not done matters more than what was to be done.
-  const preview = (failed && NOT_DONE[part.name] && part.output?.trim().split("\n", 1)[0]) || meta.preview;
+  const preview = failed ? part.output?.trim().split("\n", 1)[0] : meta.preview;
   // Looking changes nothing: the picture and what was looked at say it. What
   // Director did to a chat keeps its word.
-  const quiet = LOOKS.has(part.name) && meta.targetTitle !== "";
+  const quiet = !failed && !unknown && LOOKS.has(part.name) && meta.targetTitle !== "";
 
   return (
-    <div data-testid="dot-action-card" data-tool={part.name} data-status={running ? "running" : failed ? "error" : "done"} className="flex min-w-0 flex-col">
+    <div data-testid="dot-action-card" data-tool={part.name} data-status={unknown ? "unknown" : running ? "running" : failed ? "error" : "done"} className="flex min-w-0 flex-col">
       <div className="flex min-h-8 min-w-0 items-center gap-1">
         <button
           type="button"
           disabled={!hasDetails}
           aria-expanded={hasDetails ? expanded : undefined}
           onClick={() => setExpanded((is) => !is)}
-          className="relative flex min-w-0 items-center gap-2 rounded-sm text-left text-[13.5px] leading-5 text-muted-foreground outline-none after:absolute after:inset-x-0 after:-inset-y-3 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring"
+          className="relative flex min-w-0 items-center gap-2 rounded-sm text-left text-[13.5px] leading-5 text-muted-foreground outline-none after:absolute after:inset-x-0 after:inset-y-[calc((100%-44px)/2)] after:content-[''] focus-visible:ring-2 focus-visible:ring-ring"
         >
           <span aria-hidden className={cn("grid size-3.5 shrink-0 place-items-center", failed ? "text-danger" : "text-tertiary")}>
             {running ? <Spinner size={14} label={null} /> : <Icon className="size-3.5" />}
@@ -317,7 +362,7 @@ function ActivityCard({ part, live }: { part: UiToolPart; live: boolean }): JSX.
             {quiet ? <span className="sr-only">{verb} </span> : verb}
             {meta.targetTitle ? <span className="text-foreground/90"> {meta.targetTitle}</span> : null}
             {computer ? <span className="text-tertiary"> · {computer}</span> : null}
-            {meta.delivery ? <span className="text-tertiary"> · {meta.delivery}</span> : null}
+            {meta.delivery && part.state === "ok" ? <span className="text-tertiary"> · {meta.delivery}</span> : null}
           </span>
         </button>
         {meta.sessionPath && director ? (
@@ -335,7 +380,7 @@ function ActivityCard({ part, live }: { part: UiToolPart; live: boolean }): JSX.
           </button>
         ) : null}
       </div>
-      {meta.runsOn && !failed ? <p className="mb-1.5 truncate pl-[22px] text-[13px] leading-5 text-tertiary">{meta.runsOn}</p> : null}
+      {meta.runsOn && part.state === "ok" ? <p className="mb-1.5 truncate pl-[22px] text-[13px] leading-5 text-tertiary">{meta.runsOn}</p> : null}
       {/* A margin: in a padding below, the tops of the line that is cut off showed. */}
       {preview ? <p className="mb-1.5 line-clamp-2 break-words pl-[22px] text-[13px] leading-5 text-tertiary">{preview}</p> : null}
       {expanded && hasDetails ? (

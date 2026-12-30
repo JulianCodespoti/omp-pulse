@@ -248,3 +248,19 @@ test("Director's draft is offered once, whether the work is open or folded", asy
   await f.click('[data-testid="turn-work-title"]');
   assert.equal(f.all('[data-testid="director-draft-send"]').length, 1);
 });
+
+test('a folded Director thought opens in one tap and does not count inline cards or offer a second Send', async t => {
+  const draft = { kind: 'tool', callId: 'd1', name: 'pulse_draft_message', args: { message: 'Ship it' }, state: 'ok',
+    output: 'Shown to the user as draft d1 for "Payments". Not sent.\npath: /sessions/payments.jsonl' };
+  const thought = { kind: 'thinking', text: 'one message is enough' };
+  const props = parts => ({ stretchKey: 'run:m1', live: false, messages: [message(parts)] });
+  const f = await fixture(t, props([thought, draft]));
+  assert.match(f.q('[data-testid="turn-work-title"]').textContent, /Thought/);
+  await f.click('[data-testid="turn-work-title"]');
+  assert.match(f.q('[data-testid="thought-text"]').textContent, /one message/);
+  assert.equal(f.all('[data-testid="director-draft-send"]').length, 1);
+  await f.update(props([{ ...thought, redacted: true, text: '' }, draft]));
+  assert.equal(f.q('[data-testid="turn-work-title"]').textContent, 'Reasoning hidden');
+  assert.equal(f.q('[data-testid="work-steps"]'), null);
+  assert.equal(f.all('[data-testid="director-draft-send"]').length, 1);
+});

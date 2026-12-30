@@ -1,4 +1,4 @@
-import { BookOpenIcon, BookmarkIcon, RepeatIcon, RotateCcwIcon, SparklesIcon } from "lucide-react";
+import { BookOpenIcon, BookmarkIcon, HistoryIcon, PencilLineIcon, RepeatIcon, RotateCcwIcon, SparklesIcon } from "lucide-react";
 import { useState, type JSX } from "react";
 
 import { showErrorToast, showToast } from "../Notices";
@@ -55,8 +55,8 @@ export function DirectorProfileSheet({
         title="Director"
         testId="director-profile-sheet"
       >
-        <div className="pb-4">
-          <RowGroup>
+        <div className="director-sheet space-y-4 pb-4 [&_[data-slot=row-group-list]]:rounded-lg [&_[data-slot=row-group-list]]:ring-1 [&_[data-slot=row-group-list]]:ring-inset [&_[data-slot=row-group-list]]:ring-hairline">
+          <RowGroup className="[&_[data-slot=row-leading]]:text-primary-text">
             <Row
               leading={<RepeatIcon />}
               title="Jobs"
@@ -94,6 +94,12 @@ export function DirectorProfileSheet({
                 openWorkspace("rules");
               }}
             />
+            <Row leading={<HistoryIcon />} title="History" chevron data-testid="director-history-row"
+              onClick={() => { onOpenChange(false); openWorkspace("history"); }} />
+            <Row leading={<PencilLineIcon />} title="Drafts" chevron data-testid="director-drafts-row"
+              onClick={() => { onOpenChange(false); openWorkspace("drafts"); }} />
+          </RowGroup>
+          <RowGroup>
             <Row
               leading={<SparklesIcon />}
               title="Model"

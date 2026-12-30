@@ -16,6 +16,7 @@ const code = await bundleDomFixture(`
     isDirectorSessionPath,
   } from ${src('app/director/director-state.ts')};
   import { DotActionCard, isDirectorToolPart } from ${src('app/director/DotActionCard.tsx')};
+  import { directorTranscript } from ${src('app/director/transcript.ts')};
   import { JobsPage, JobReportCard } from ${src('app/director/DirectorJobs.tsx')};
   import { jobReport } from ${src('app/director/jobs.ts')};
   import { MainTabBar } from ${src('app/nav/MainTabBar.tsx')};
@@ -32,6 +33,7 @@ const code = await bundleDomFixture(`
 
   window.fixture = {
     act,
+    directorTranscript,
     directorSubtitle,
     isDirectorSessionPath,
     isDirectorToolPart,
@@ -446,6 +448,9 @@ test('what Director did stands in one line with how it came off, and "sent" is n
   assert.match(await line('pulse_start_chat', { cwd: '/w/web', model: 'astra', worktree: true }, 'Started a new chat in web, id 1.\nIt runs on codex/gpt-6.3-astra, thinking xhigh, fast.\n'),
     /^Started chat in web · worktreegpt-6\.3-astra, thinking xhigh, fast$/);
   assert.match(await line('pulse_set_chat', { ...chat, model: 'opus' }, 'Web: It ran on a/b. Now it runs on anthropic/claude-opus-5-6, thinking high.\n'), /^Changed Webclaude-opus-5-6, thinking high$/);
+  assert.equal(await line('pulse_lookup', { action: 'history', query: 'retry' }, '{}'), 'Searched chat history“retry”');
+  assert.equal(await line('pulse_learn', { action: 'save', title: 'Retry checks' }, '{}'), 'Saved lesson Retry checks');
+  assert.match(await line('pulse_learn', { action: 'save', title: 'Retry checks' }, 'Offline', 'error'), /^Couldn’t update knowledge.*Offline/);
   assert.equal(await line('pulse_settings', { key: 'app.textSize', value: 'large' }, 'Text size: default → large\nSettings › Appearance'), 'Text size: default → large');
   assert.match(await line('pulse_settings', { key: 'x', value: '1' }, 'Only they decide on settings.', 'error'), /^Setting not changed.*Only they decide/);
 });
@@ -804,5 +809,90 @@ test('a review shows both drafts and can replay without resending a prompt', asy
   assert.match(seen(w, 'shift-case').textContent, /Check the PDF.*Show the index.*Index attached.*PDF draft.*Index draft/);
   await act(async () => seen(w, 'shift-replay').click());
   assert.deepEqual(asked(), [{action:'replay',id:'j1',at:102,chat:'/a.jsonl'}]);
+  await act(async () => view.unmount());
+});
+
+test('only the failed attempt of a confirmed same-turn retry disappears, including parallel drafts retried in reverse', async t => {
+  const { f } = await createEnv(t);
+  const call = (target, message, state, output = 'There is no chat') => ({ kind: 'tool', name: 'pulse_draft_message', state,
+    args: { sessionPath: target, message, chatTitle: 'Web' }, output });
+  const failed = id => call(id, 'Ship it', 'error');
+  const receipt = id => `Shown to the user as draft d1 for "Web". Not sent.\npath: /s/checkout-${id}.jsonl`;
+  const done = id => call(`/s/checkout-${id}.jsonl`, 'Ship it', 'ok', receipt(id));
+  const assistant = (...parts) => ({ role: 'assistant', parts });
+  const thought = { kind: 'thinking', text: 'one target per message' };
+  const a = failed('abcdef12'), b = failed('abcdef13');
+  const retry = assistant(done('abcdef13'), done('abcdef12'));
+  const wrong = failed('aaaaaa12');
+  const source = [assistant(a), assistant(thought, b, wrong), retry];
+  const visible = f.directorTranscript(source);
+  assert.deepEqual([...visible[0].parts], [thought, wrong]);
+  assert.equal(visible[1], retry);
+  assert.equal(visible.length, 2);
+  assert.equal(source[1].parts.length, 3, 'the transcript stays intact');
+  for (const next of [
+    [{ role: 'user', parts: [] }, retry], [assistant(done('abcdef13'))],
+    [assistant(call('abcdef12', 'Ship it', 'ok', receipt('abcdef13')))],
+    [assistant(call('abcdef12', 'Hold', 'ok', receipt('abcdef12')))],
+    [assistant(call('abcdef12', 'Ship it', 'running'))], [assistant(call('abcdef12', 'Ship it', 'ok', ''))],
+  ]) {
+    const original = [assistant(a), ...next];
+    assert.equal(f.directorTranscript(original), original);
+  }
+});
+
+test('a real draft failure has a reason and no send; missing results cannot claim success', async t => {
+  const { w, f, act } = await createEnv(t);
+  mockFetch(w, answer(daemon));
+  const args = { sessionPath: '/s/a.jsonl', chatTitle: 'Checkout', message: 'Ship it' };
+  for (const [name, state, output, reason] of [
+    ['pulse_draft_message', 'error', 'There is no chat', /There is no chat/],
+    ['pulse_draft_message', 'running', undefined, /unconfirmed/i],
+    ['pulse_send_message', 'running', undefined, /unconfirmed/i],
+    ['pulse_check_changes', 'error', 'Offline', /Offline/],
+    ['pulse_job', 'error', 'Schedule missing', /Schedule missing/],
+    ['pulse_remember', 'error', 'Limit exceeded', /Limit exceeded/],
+  ]) {
+    let view;
+    await act(async () => { view = f.renderActionCard({ kind: 'tool', name, args, state, output }); });
+    assert.match(w.document.body.textContent, reason);
+    assert.doesNotMatch(w.document.body.textContent, /Sent to|Checked changes in/);
+    assert.equal(seen(w, 'director-draft-send'), null);
+    await act(async () => view.unmount());
+  }
+});
+
+test('a corrected model or rule source supersedes only the lookup failure, not a delivery failure', async t => {
+  const { f } = await createEnv(t);
+  const step = (name, args, state, output) => ({ role: 'assistant', parts: [{ kind: 'tool', name, args, state, output }] });
+  const model = { cwd: '/w/web', model: 'unavailable', initialMessage: 'Check this' };
+  const rejected = step('pulse_start_chat', model, 'error', 'There is no model with that name');
+  const delivery = step('pulse_start_chat', model, 'error', 'Could not confirm delivery');
+  const started = step('pulse_start_chat', { ...model, model: 'available' }, 'ok', 'Started a new chat in web');
+  const rule = { quote: 'check before sending', kind: 'prompting', text: 'Check first' };
+  const unknown = step('pulse_remember', { ...rule, sessionPath: 'missing' }, 'error', 'There is no chat with that name');
+  const kept = step('pulse_remember', rule, 'ok', 'r3 suggested (version 4)');
+  const visible = f.directorTranscript([rejected, delivery, unknown, started, kept]);
+  assert.deepEqual([...visible], [delivery, started, kept]);
+});
+
+test('a streaming draft is not yet sendable and a sent receipt overrides stale open and error flags', async t => {
+  const { w, f, act } = await createEnv(t);
+  const session = '/s/checkout.jsonl';
+  const draft = { id: 'd5', session, title: 'Web', text: 'Ship it', at: 10, outcome: { fate: 'sent' }, open: true, rules: [] };
+  mockFetch(w, answer({ ...daemon, drafts: { drafts: [draft] } }));
+  const part = { kind: 'tool', name: 'pulse_draft_message', args: { sessionPath: 'Web', message: 'Ship' } };
+  let view;
+  await act(async () => { view = f.renderActionCard({ ...part, state: 'running' }, { live: true }); });
+  assert.equal(seen(w, 'director-draft-text').textContent, 'Ship');
+  assert.equal(seen(w, 'director-draft-send'), null);
+  assert.equal(seen(w, 'director-draft-error'), null);
+  await act(async () => view.unmount());
+  await act(async () => { view = f.renderActionCard({ ...part, state: 'error',
+    output: `Shown to the user as draft d5 for "Web". Not sent.\npath: ${session}` }); });
+  assert.equal(seen(w, 'director-draft-text').textContent, draft.text);
+  assert.equal(seen(w, 'director-draft').dataset.fate, 'sent');
+  assert.equal(seen(w, 'director-draft-error'), null);
+  assert.equal(seen(w, 'director-draft-send'), null);
   await act(async () => view.unmount());
 });

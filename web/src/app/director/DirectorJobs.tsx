@@ -6,6 +6,8 @@ import {
   ArrowUpRightIcon,
   BellIcon,
   CheckIcon,
+  Clock3Icon,
+  CirclePauseIcon,
   PauseIcon,
   PlayIcon,
   PlusIcon,
@@ -15,6 +17,7 @@ import {
   Trash2Icon,
   TriangleAlertIcon,
   Undo2Icon,
+  ZapIcon,
   type LucideIcon,
 } from "lucide-react";
 import { useState, type JSX, type ReactNode } from "react";
@@ -28,9 +31,8 @@ import { useNow } from "../parts/duration";
 import { relativeTime } from "../session-format";
 import { EmptyState } from "../ui/EmptyState";
 import { IconAction } from "../ui/IconAction";
-import { Row, RowGroup } from "../ui/Row";
-import { BottomSheet, SectionLabel } from "../ui/Sheet";
-import { Page } from "./DirectorPage";
+import { BottomSheet } from "../ui/Sheet";
+import { Meter, Page, SectionTitle } from "./DirectorPage";
 import { useComputerOf } from "./computers";
 import { useDirector } from "./DirectorScope";
 import type { UiToolPart } from "./DotActionCard";
@@ -67,25 +69,25 @@ export function JobsPage({ active }: { active: boolean }): JSX.Element {
   return (
     <>
       <Page testId="director-jobs" read={read}>
-        <button type="button" data-testid="job-add" onClick={() => setAdding(true)} className="flex min-h-11 items-center gap-2 self-start text-ui font-medium text-primary-text">
-          <PlusIcon className="size-5" aria-hidden /> New chat job
+        <button type="button" data-testid="job-add" onClick={() => setAdding(true)} className="flex min-h-11 items-center gap-2 self-start rounded-full bg-primary-tint px-4 text-ui font-medium text-primary-text hover:bg-primary-text/25">
+          <PlusIcon className="size-4" aria-hidden /> New chat job
         </button>
-        {jobs.length === 0 ? <EmptyState testId="director-jobs-empty" icon={<RepeatIcon />} title="No jobs yet" /> : (
-          <RowGroup aria-label="Jobs">
-            {jobs.map((job) => (
-              <Row
-                key={job.id}
-                testId="job-row"
-                data-state={job.running ? "running" : job.state}
-                leading={job.running ? <Spinner size={20} label={null} /> : <RepeatIcon className={job.state === "paused" ? "text-tertiary" : job.state === "active" ? "text-primary-text" : undefined} />}
-                title={<span className={job.state === "paused" ? "text-tertiary" : undefined}>{job.title}</span>}
-                subtitle={<span className="tabular-nums">{job.policy ? `${job.policy.mode} · ` : ""}{jobStanding(job, now)}</span>}
-                onClick={() => setOpen(job.id)}
-                actions={<PauseAction job={job} />}
-              />
-            ))}
-          </RowGroup>
-        )}
+        {jobs.length === 0 ? (
+          <EmptyState testId="director-jobs-empty" className="director-panel" icon={<RepeatIcon className="text-primary-text" />} title="No jobs yet"
+            description="Ask Director to check your chats on a schedule, for example, every morning at 9." />
+        ) : null}
+        {(["active", "paused"] as const).map(state => {
+          const group = jobs.filter(job => job.state === state);
+          if (!group.length) return null;
+          return (
+            <section key={state}>
+              <SectionTitle count={group.length}>{state === "active" ? "Active" : "Paused"}</SectionTitle>
+              <div className="director-panel divide-y divide-hairline overflow-hidden">
+                {group.map(job => <JobRow key={job.id} job={job} now={now} open={() => setOpen(job.id)} />)}
+              </div>
+            </section>
+          );
+        })}
       </Page>
       {adding ? <ShiftEditor onClose={() => setAdding(false)} /> : null}
       {shown ? <JobSheet job={shown} onClose={() => setOpen(null)} /> : null}
@@ -99,6 +101,35 @@ const OUTCOME: Record<RunOutcome, { Icon: LucideIcon; label: string }> = {
   failed: { Icon: TriangleAlertIcon, label: "Failed" },
   stopped: { Icon: SquareIcon, label: "Stopped" },
 };
+
+function JobRow({ job, now, open }: { job: DirectorJob; now: number; open: () => void }): JSX.Element {
+  const paused = job.state === "paused";
+  const last = job.log[0];
+  const Icon = paused ? CirclePauseIcon : Clock3Icon;
+  const result = last && OUTCOME[last.outcome];
+  return (
+    <div data-testid="job-row" data-state={job.running ? "running" : job.state} className="flex items-center gap-3 pr-4">
+      <button type="button" onClick={open} className="director-row flex min-w-0 flex-1 items-start gap-3 py-4 pl-4 text-left">
+        <span className={cn("mt-0.5 grid size-9 shrink-0 place-items-center rounded-md", paused ? "bg-foreground/5 text-tertiary" : job.running ? "bg-success/10 text-success" : "bg-primary-tint text-primary-text")}>
+          {job.running ? <Spinner size={20} label="Running" /> : <Icon aria-hidden className="size-[18px]" />}
+        </span>
+        <span className="flex min-w-0 flex-col gap-1">
+          <span className={cn("text-row font-medium", paused && "text-muted-foreground")}>{job.title}</span>
+          <span className={cn("text-note tabular-nums", job.running ? "text-success" : "text-tertiary")}>
+            {job.policy ? `${job.policy.mode} · ` : ""}{paused && job.why ? "Paused · " : null}{jobStanding(job, now)}
+          </span>
+          {result && !job.running && !paused ? (
+            <span className={cn("mt-1 flex items-center gap-1.5 text-meta tabular-nums", last.outcome === "failed" ? "text-danger" : "text-tertiary")}>
+              <result.Icon aria-hidden className="size-3.5 shrink-0" />{result.label} · {relativeTime(last.at, now)}
+            </span>
+          ) : null}
+          {job.policy?.moves.length ? <span className="flex items-center gap-1.5 text-meta text-warning"><ZapIcon aria-hidden className="size-3.5" />Can act in chats</span> : null}
+        </span>
+      </button>
+      <PauseAction job={job} className={cn("bg-foreground/5 hover:bg-foreground/10 [&_svg]:size-4", paused && "text-primary-text")} />
+    </div>
+  );
+}
 
 /** One job: when, what it cost, what it does and what it found. */
 function JobSheet({ job, onClose }: { job: DirectorJob; onClose: () => void }): JSX.Element {
@@ -130,33 +161,40 @@ function JobSheet({ job, onClose }: { job: DirectorJob; onClose: () => void }): 
         </span>
       }
     >
-      <div className="flex flex-col gap-5 pb-6">
+      <div className="director-sheet flex flex-col gap-5 pb-4 [overflow-wrap:anywhere]">
         <div>
-          <h3 className="break-words text-title font-semibold text-foreground">{job.title}</h3>
-          <p data-testid="job-standing" className="mt-0.5 flex items-center gap-2 break-words text-ui tabular-nums text-tertiary">
+          <h3 className="text-large-title font-semibold tracking-tight">{job.title}</h3>
+          <p data-testid="job-standing" className="mt-1.5 flex items-center gap-2 text-ui tabular-nums text-primary-text">
             {jobStanding(job, now)}
             {job.running ? <Spinner size={14} label={null} /> : null}
           </p>
         </div>
         {job.looks > 0 ? (
-          <p data-testid="job-looks" className="flex items-baseline gap-2 rounded-xl bg-card px-4 py-3.5 tabular-nums text-tertiary">
-            <span className="text-[2.75rem] font-medium leading-none tracking-tight">
-              <span className="text-primary-text">{job.runs}</span>/{job.looks}
-            </span>
-            <span className="min-w-0 flex-1 text-ui">looks used AI</span>
-            {cost ? <span className="text-ui text-muted-foreground">{cost}</span> : null}
-          </p>
+          <div data-testid="job-looks" className="director-panel director-emphasis grid grid-cols-2 gap-3 p-4 tabular-nums">
+            <div>
+              <p className="text-note text-tertiary">Checks using AI</p>
+              <p className="mt-1 text-large-title font-semibold tracking-tight"><span className="text-primary-text">{job.runs}</span>/{job.looks}</p>
+            </div>
+            {cost ? <div className="border-l border-hairline pl-4">
+              <p className="text-note text-tertiary">Total cost</p>
+              <p className="mt-1 text-large-title font-semibold tracking-tight">{cost}</p>
+            </div> : null}
+            <div className="col-span-2"><Meter value={job.runs} max={job.looks} /></div>
+          </div>
         ) : null}
-        <div className="flex flex-col gap-1.5 rounded-xl bg-card px-4 py-3">
-          <button type="button" aria-expanded={whole} data-testid="job-task" onClick={() => setWhole((is) => !is)} className="rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
-            <span className={cn("block whitespace-pre-wrap break-words text-ui text-muted-foreground", !whole && "line-clamp-3")}>{job.task}</span>
-          </button>
-        </div>
+        <section>
+          <SectionTitle>Instructions</SectionTitle>
+          <div className="director-panel flex flex-col gap-2 px-4 py-3.5">
+            <button type="button" aria-expanded={whole} data-testid="job-task" onClick={() => setWhole((is) => !is)} className="min-h-11 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              <span className={cn("block whitespace-pre-wrap break-words text-ui text-muted-foreground", !whole && "line-clamp-3")}>{job.task}</span>
+            </button>
+            </div>
+        </section>
         {job.watch?.kind === "chats" ? <Supervision job={job} configure={() => setEditing(true)} /> : null}
         {job.log.length > 0 ? (
           <section>
-            <SectionLabel>History</SectionLabel>
-            <ol className="divide-y divide-hairline rounded-xl bg-card px-4">
+            <SectionTitle>Recent checks</SectionTitle>
+            <ol className="director-panel divide-y divide-hairline px-4">
               {job.log.map((run) => <RunRow key={run.at} run={run} now={now} />)}
             </ol>
           </section>
@@ -178,7 +216,7 @@ function RunRow({ run, now }: { run: DirectorJob["log"][number]; now: number }):
       <button type="button" aria-expanded={whole} onClick={() => setWhole((is) => !is)} className="-my-3 min-h-11 min-w-0 flex-1 rounded-sm py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <span className={cn("block whitespace-pre-line break-words text-ui", run.outcome === "told" ? "text-foreground" : "text-tertiary", !whole && "line-clamp-2")}>{run.text || label}</span>
       </button>
-      <span className="pt-0.5 text-meta tabular-nums text-tertiary">{relativeTime(run.at, now)}</span>
+      <span className="shrink-0 pt-0.5 text-meta tabular-nums text-tertiary">{relativeTime(run.at, now)}</span>
     </li>
   );
 }
@@ -207,18 +245,18 @@ export function JobCard({ part, live }: { part: UiToolPart; live: boolean }): JS
   const args = (part.args ?? {}) as { title?: unknown };
   const failed = part.state === "error";
   // Not in the list, it was removed, here or since.
-  const gone = !job && (state === "removed" || (id !== undefined && jobs.data !== undefined));
+  const gone = !job && (state === "removed" || (!live && id !== undefined && jobs.data !== undefined));
   const name = job?.title ?? title ?? (typeof args.title === "string" ? args.title : "Job");
   return (
     <section data-testid="director-job-card" data-state={failed ? "error" : gone ? "removed" : job?.state} aria-label={name} className="my-3 flex min-w-0 items-start gap-2.5">
       <RepeatIcon aria-hidden className={cn("mt-0.5 size-4 shrink-0", failed ? "text-danger" : job?.state === "active" ? "text-primary-text" : "text-tertiary")} strokeWidth={1.75} />
       <JobName id={id} className="flex flex-1 flex-col gap-0.5">
         <span className={cn("w-full break-words text-ui text-foreground", (gone || failed) && "text-tertiary", gone && "line-through")}>{name}</span>
-        <span className="w-full break-words text-meta tabular-nums text-tertiary">{failed ? "Not saved" : job ? jobStanding(job, now) : when}</span>
+        <span className="w-full break-words text-meta tabular-nums text-tertiary">{failed ? part.output?.trim() || "Not saved" : job ? jobStanding(job, now) : when}</span>
       </JobName>
       {job ? <PauseAction job={job} className="-mr-1.5 -mt-1.5" />
         : gone && state === "removed" ? <IconAction Icon={Undo2Icon} label="Undo" className="-mr-1.5 -mt-1.5" data-testid="job-undo" disabled={busy} onClick={() => { haptic("light"); void change(id, "resume"); }} />
-          : live && !part.output ? <Spinner size={14} label={null} className="mt-1" /> : null}
+          : live && part.state === "running" ? <Spinner size={14} label={null} className="mt-1" /> : null}
     </section>
   );
 }

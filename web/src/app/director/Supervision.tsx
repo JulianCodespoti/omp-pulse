@@ -74,7 +74,7 @@ export function ShiftEditor({ job, onClose }: { job?: DirectorJob; onClose: () =
       footer={<button type="button" data-testid="shift-save" disabled={busy || invalid} className={cn(BUTTON, "w-full bg-card")} onClick={() => void save()}>
         {busy ? "Saving…" : job?.shift ? "Replace shift" : active ? "Allow selected actions" : "Save watch"}
       </button>}>
-      <div className="flex flex-col gap-4 pb-4">
+      <div className="director-sheet flex flex-col gap-4 pb-4">
         <Segmented<Mode> aria-label="Supervision" testId="shift-mode" options={MODES} value={policy.mode} onChange={select} />
         <p className="text-ui text-muted-foreground">{active ? "Only the actions you tick. Director can’t answer approvals or write its own instructions to a worker." : "Director reports gaps and drafts replies. You decide what to send."}</p>
         <label className={LABEL}>Job name<input className={FIELD} value={title} maxLength={60} onChange={e => setTitle(e.target.value)} /></label>

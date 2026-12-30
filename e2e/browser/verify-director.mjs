@@ -337,6 +337,9 @@ try {
   await page.waitForSelector('[data-testid="director-draft"][data-fate="sent"]');
   await waitFor(() => calls.some((c) => c.messages.some((m) => m.role === 'user' && text(m).includes(DRAFT))));
 
+  assert.equal((await page.$$('[data-testid="director-draft-error"], [data-testid="dot-action-card"][data-status="error"], [data-testid="director-draft-send"]')).length, 0);
+  assert.equal((await page.$$('[data-testid="director-draft"][data-fate="sent"]')).length, 1);
+
   // A new conversation starts with the rule.
   await page.locator('[data-testid="director-header-pill"]').click();
   await page.waitForFunction(() => document.querySelector('[data-testid="director-rules-row"]')?.textContent.includes('Rules1'));

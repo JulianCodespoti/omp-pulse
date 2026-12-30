@@ -438,7 +438,7 @@ function shortId(path: string): string {
 }
 
 /** The chat meant by a path, either end of an id, or words of its title. */
-async function resolveChatTarget(
+async function findChatTarget(
   input: string,
   signal?: AbortSignal,
 ): Promise<{ path: string; title: string; summary: SessionSummary | null }> {
@@ -1036,6 +1036,18 @@ export default function ompPulseDirector(pi: ExtensionAPI): void {
   if (!T) return;
 
   let reportTargets: string[] | undefined;
+
+  // A new, empty chat isn't in /sessions until its first message. The next
+  // call often drafts that very message using the id we just gave the model.
+  // Keep only this turn's creations, including their computer, not a second
+  // index of chats that can go stale after a reset or a move.
+  const createdHere = new Map<string, string | null>();
+  const resolveChatTarget = (input: string, signal?: AbortSignal) => {
+    const path = createdHere.get(input?.trim().toLowerCase());
+    if (path === null) throw new Error("More than one new chat has that id. Pass its full path.");
+    return findChatTarget(path ?? input, signal);
+  };
+
   if (JOB_RUN) {
     // The active tool list describes what the provider should offer. Also
     // enforce it at execution: special tools can be added outside that list.
@@ -1050,6 +1062,7 @@ export default function ompPulseDirector(pi: ExtensionAPI): void {
 
     // omp's own prompt is for writing code. A look is over in a page.
     pi.on("before_agent_start", async (event) => {
+      createdHere.clear();
       allowed = [];
       reportTargets = undefined;
       const job = await ownJob().catch(() => undefined);
@@ -1092,6 +1105,7 @@ export default function ompPulseDirector(pi: ExtensionAPI): void {
     });
 
     pi.on("before_agent_start", async (event) => {
+      createdHere.clear();
       activateTools(pi, tools);
       const base = event.systemPrompt;
       // What moves with every message is in the note. This is cached as it is, and
@@ -1723,6 +1737,11 @@ export default function ompPulseDirector(pi: ExtensionAPI): void {
         typeof created.worktreeBranch === "string" ? `branch ${created.worktreeBranch}` : "",
         computer ? `on ${computer.name}` : "",
       ].filter(Boolean).join(", ");
+      const id = shortId(path).toLowerCase();
+      if (/^[\da-f]{8}$/.test(id)) {
+        if (createdHere.size >= 64 && !createdHere.has(id)) createdHere.delete(createdHere.keys().next().value!);
+        createdHere.set(id, createdHere.has(id) && createdHere.get(id) !== path ? null : path);
+      }
       const head = `Started a new chat in ${title}${place ? ` (${place})` : ""}, id ${shortId(path)}.`;
       if (!text) {
         const on = model ? runsOn({ model, thinkingLevel: thinking, modelSpeed: { configured: speed } }) : "their default model";
