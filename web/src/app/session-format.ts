@@ -388,6 +388,8 @@ export function togglePin(path: string): boolean {
 // ---------------------------------------------------------------------------
 
 let localStateVersion = 0;
+let lastSeenPath: string | undefined;
+let beforeLastSeen = 0;
 const localStateListeners = new Set<() => void>();
 
 /** Subscribe to pin/seen mutations. Returns an unsubscribe function. */
@@ -401,6 +403,13 @@ export function getLocalStateVersion(): number {
   return localStateVersion;
 }
 
+/** The bottom strip excludes the open chat. Advancing its read marker on
+ * every reply must not invalidate all the other chats. Keep just the start
+ * of the latest run of writes, not a revision table of every path visited. */
+export function otherChatsVersion(current: string | null): number {
+  return current === lastSeenPath ? beforeLastSeen : localStateVersion;
+}
+
 /** This phone is no longer paired with the computer these chats are on. */
 export function forgetPinsAndSeen(): void {
   try {
@@ -412,7 +421,11 @@ export function forgetPinsAndSeen(): void {
   notifyLocalState();
 }
 
-function notifyLocalState(): void {
+function notifyLocalState(seenPath?: string): void {
+  if (seenPath !== lastSeenPath) {
+    lastSeenPath = seenPath;
+    beforeLastSeen = localStateVersion;
+  }
   localStateVersion += 1;
   for (const listener of localStateListeners) listener();
 }
@@ -501,7 +514,7 @@ export function markSeen(path: string, revision: string | undefined, shownEntryI
   } catch {
     // ignore
   }
-  notifyLocalState();
+  notifyLocalState(path);
 }
 
 // ---------------------------------------------------------------------------

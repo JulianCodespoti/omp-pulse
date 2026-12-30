@@ -24,6 +24,19 @@ async function releaseState() {
   return response ? response.json() : {};
 }
 
+// Never borrow from a staging cache or from a legacy mutable shell. If
+// Android evicted the active release, the update is a normal cold install.
+async function activeRelease() {
+  const { current } = await releaseState();
+  if (current === CACHE_NAME || !/^omp-pulse-release-[a-f0-9]{64}$/.test(current)) return null;
+  const cache = await caches.open(current);
+  return await cache.match(BASE) ? cache : null;
+}
+
+function usableAsset(response) {
+  return response?.ok && !response.headers.get("content-type")?.includes("text/html");
+}
+
 async function installRelease() {
   // The source worker is intentionally not installable: dev uses Vite/HMR.
   if (!/^[a-f0-9]{64}$/.test(SHELL_HASH) || RELEASE_ASSETS.length === 0) {
@@ -40,6 +53,7 @@ async function installRelease() {
     const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
     // A deploy racing installation can serve another release's HTML.
     if (hash !== SHELL_HASH) throw new Error("shell release changed");
+    const active = await activeRelease().catch(() => null);
     const urls = [...SHELL_URLS, ...RELEASE_ASSETS.map((asset) => BASE + asset)];
     let next = 0;
     let failure = null;
@@ -49,8 +63,12 @@ async function installRelease() {
       while (!failure && next < urls.length) {
         const url = urls[next++];
         try {
-          const response = await fetch(url, options);
-          if (!response.ok || response.headers.get("content-type")?.includes("text/html")) {
+          // Only Vite's immutable name-HASH.ext assets (server/assets.rs).
+          // Copy into this release so pruning the old one cannot break offline use.
+          const immutable = url.startsWith(BASE + "assets/") && /\/[^/]+-[\w-]{8}\.[\w]+$/.test(url);
+          const prior = active && immutable ? await active.match(url).catch(() => null) : null;
+          const response = usableAsset(prior) ? prior : await fetch(url, options);
+          if (!usableAsset(response)) {
             throw new Error("release asset fetch failed");
           }
           await cache.put(url, response);

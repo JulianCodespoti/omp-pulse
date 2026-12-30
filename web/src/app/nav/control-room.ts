@@ -51,22 +51,41 @@ export function difference(row: OmpSessionSummary, state: SessionState, before?:
   return before.phase !== phase ? "ended" : "same";
 }
 
+const STRIP_LIMIT = 12;
+const VISIBLE_RECENTS = 3;
+
 export function visit(recent: readonly string[], id: string): string[] {
-  return [id, ...recent.filter(item => item !== id)].slice(0, 12);
+  return [id, ...recent.filter(item => item !== id)].slice(0, STRIP_LIMIT);
 }
 
 /** The first three fit on a phone. Fill empty slots even on a cold start. */
 export function workingSet<T extends { id: string; state: SessionState }>(rows: T[], recent: readonly string[], current: string | null): T[] {
-  const available = recent.filter(id => id !== current && rows.some(item => item.id === id));
-  const rank = (item: T) => {
+  const present = new Set<string>();
+  if (recent.length) for (const row of rows) present.add(row.id);
+  const available = recent.filter(id => id !== current && present.has(id));
+  // Preserve listing order within each priority without sorting hundreds
+  // of rows or repeating the recent lookup on every comparison.
+  const needs = VISIBLE_RECENTS, working = needs + 1, unread = working + 1;
+  const last = unread + 1 + available.length;
+  const groups: T[][] = Array.from({ length: last + 1 }, () => []);
+  for (const item of rows) {
+    if (item.id === current) continue;
     const index = available.indexOf(item.id);
-    if (index >= 0 && index < 3) return index;
-    if (item.state === "needs-you") return 4;
-    if (item.state === "working") return 5;
-    if (item.state === "unread") return 6;
-    return index < 0 ? 20 : 7 + index;
-  };
-  return rows.filter(item => item.id !== current).sort((a, b) => rank(a) - rank(b)).slice(0, 12);
+    const group = index >= 0 && index < VISIBLE_RECENTS ? index
+      : item.state === "needs-you" ? needs
+      : item.state === "working" ? working
+      : item.state === "unread" ? unread
+      : index >= 0 ? unread + 1 + index : last;
+    if (groups[group].length < STRIP_LIMIT) groups[group].push(item);
+  }
+  const result: T[] = [];
+  for (const group of groups) {
+    for (const item of group) {
+      result.push(item);
+      if (result.length === STRIP_LIMIT) return result;
+    }
+  }
+  return result;
 }
 
 /** An identical path on the wrong computer must never gain a Send button. */

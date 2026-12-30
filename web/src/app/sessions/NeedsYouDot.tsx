@@ -1,7 +1,7 @@
 import type { JSX } from "react";
 
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
-import { useNeedsYouElsewhere, useWorkingElsewhere } from "../nav/needs-you";
+import { useActivityElsewhere } from "../nav/needs-you";
 
 /**
  * Live fleet indicator on a ≡ button: an amber count badge while OTHER chats
@@ -9,8 +9,7 @@ import { useNeedsYouElsewhere, useWorkingElsewhere } from "../nav/needs-you";
  * inside the (relative) button; `aria-describedby` points at `hintId`.
  */
 export function NeedsYouDot({ controller, currentPath, hintId }: { controller: OmpSessionController; currentPath: string | null; hintId: string }): JSX.Element | null {
-  const needsCount = useNeedsYouElsewhere(controller, currentPath);
-  const workingCount = useWorkingElsewhere(controller, currentPath);
+  const { needYou: needsCount, running: workingCount } = useActivityElsewhere(controller, currentPath);
   if (needsCount > 0) {
     return (
       <>

@@ -35,6 +35,7 @@ import {
   sessionTitle,
   subscribeLocalState,
 } from "../session-format";
+import type { SessionState } from "../session-status";
 import { resolveAnswerSession } from "../sessions/answer-session";
 import { appendPage, firstPageOnly, refreshPages, withKnownOlder, type DrawerPages } from "../sessions/drawer-pages";
 import { useDeletedPaths } from "../sessions/pending-delete";
@@ -64,7 +65,7 @@ import { useCheckIns } from "./check-ins";
 import { draftOn, fingerprint, type Checkpoint } from "./control-room";
 import { DrawerSessionRow, markMatches } from "./DrawerSessionRow";
 import { useListedAlone } from "./list-scope";
-import { useNeedsYouElsewhere, useWorkingElsewhere } from "./needs-you";
+import { useActivityElsewhere } from "./needs-you";
 import { useOpenElsewhere } from "./open-elsewhere";
 import { chatKey, chatsBeside, compareWorking, missingNote, statusOn, useComputerNames, useKeptSeen, useOtherChats, useOtherComputers, type OtherComputer } from "./other-chats";
 import { warmTail } from "../../runtime/offline-cache";
@@ -182,7 +183,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
   onSearchOpenChange?: (open: boolean) => void;
 }): JSX.Element {
   const director = useDirector();
-  const needYou = useNeedsYouElsewhere(controller, null), running = useWorkingElsewhere(controller, null);
+  const { needYou, running } = useActivityElsewhere(controller, null);
   const { pollScale, lean } = usePerformance().profile;
   const project = useSwitcherProject();
   const [visible, setVisible] = useState(() => document.visibilityState !== "hidden");
@@ -287,7 +288,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     let warmed = 0;
     for (const session of switcherSessions) {
       if (session.path === currentPath) continue;
-      warmTail(session.path);
+      warmTail(session.path, undefined, session.activeAt);
       if (++warmed >= 5) break;
     }
   }, [active, visible, switcherSessions, currentPath, lean]);
@@ -441,10 +442,12 @@ export const SessionSwitcher = memo(function SessionSwitcher({
   const [messageSearchError, setMessageSearchError] = useState<unknown>(null);
   const [messageNonce, setMessageNonce] = useState(0);
 
-  useLayoutEffect(() => () => transcriptRequest.reset(), [transcriptRequest]);
+  // Stop the old scan on the first edit, not when the next debounce expires.
+  // Including the project also retires a same-text search in a different folder.
+  const readyQuery = active && query.trim() === activeQuery ? activeQuery : "";
+  useLayoutEffect(() => () => transcriptRequest.reset(), [transcriptRequest, readyQuery, project, messageNonce]);
   useEffect(() => {
-    if (!active || !searchOpen || activeQuery.length < 2 || typeof DaemonApi.prototype.searchMessages !== "function") {
-      transcriptRequest.reset();
+    if (readyQuery.length < 2 || typeof DaemonApi.prototype.searchMessages !== "function") {
       setSearchingTranscripts(false);
       setMessageSearchFailed(false);
       setTranscript(null);
@@ -453,10 +456,10 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     setSearchingTranscripts(true);
     setMessageSearchFailed(false);
     void transcriptRequest
-      .run(activeQuery, async () => {
+      .run(readyQuery, async (signal) => {
         const token = readPairingToken();
         if (!token) throw new Error("Not paired");
-        return new DaemonApi(token).searchMessages(activeQuery, 40, project);
+        return new DaemonApi(token).searchMessages(readyQuery, 40, project, signal);
       })
       .then((res) => {
         if (!res) return;
@@ -467,7 +470,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
         }
         setSearchingTranscripts(false);
       });
-  }, [active, searchOpen, activeQuery, project, messageNonce, transcriptRequest]);
+  }, [readyQuery, project, messageNonce, transcriptRequest]);
 
   const loadMore = useCallback(() => {
     if (!good || good.scopeKey !== scopeKey || !good.nextCursor || loadingMore || typeof controller.querySwitcherSessionsPage !== "function") return;
@@ -616,14 +619,27 @@ export const SessionSwitcher = memo(function SessionSwitcher({
   const trimmedQuery = searchOpen ? query.trim() : "";
   const searching = trimmedQuery !== "";
 
+  // Grouping, filtering, tracking work and drawing the row all need the same
+  // answer. Read each local marker once, invalidating on pin/seen mutations.
+  // Use row identity: different computers can have identical paths.
+  const statusOf = useMemo(() => {
+    const statuses = new WeakMap<OmpSessionSummary, SessionState>();
+    return (session: OmpSessionSummary) => {
+      const cached = statuses.get(session);
+      if (cached) return cached;
+      const status = statusOn(session, elsewhere.get(session), awaiting);
+      statuses.set(session, status);
+      return status;
+    };
+  }, [elsewhere, awaiting, pinnedVersion]);
+
   const shown = useMemo(() => {
     // A path is a chat of this computer: another one can have a chat at the same path.
     const isKept = (session: OmpSessionSummary) => {
       const computer = elsewhere.get(session);
       return computer ? computer.pinned.has(session.path) : session.path === currentPath || pinnedSet.has(session.path);
     };
-    const statusOf = (session: OmpSessionSummary) => statusOn(session, elsewhere.get(session), awaiting);
-    const beside = project === null ? chatsBeside(sessions, !searching && hasOlder, elsewhere) : [];
+    const beside = project === null ? chatsBeside(sessions, !searching && hasOlder, elsewhere, statusOf) : [];
     const base = [...sessions, ...beside]
       .sort((a, b) => activeTime(b) - activeTime(a))
       .filter(
@@ -639,7 +655,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
         statusOf(session) === "needs-you" ||
         statusOf(session) === "working",
     );
-  }, [sessions, elsewhere, searching, trimmedQuery, currentPath, pinnedSet, awaiting, project, hasMoreLoaded, hasOlder, firstSwipe]);
+  }, [sessions, elsewhere, searching, trimmedQuery, currentPath, pinnedSet, statusOf, project, hasMoreLoaded, hasOlder, firstSwipe]);
 
   // A result arriving in the open drawer keeps the one-line gist until
   // the next visit. Track it here: moving from Working to Recent remounts
@@ -651,11 +667,11 @@ export const SessionSwitcher = memo(function SessionSwitcher({
       for (const session of shown) {
         const computer = elsewhere.get(session);
         const key = chatKey(session, computer);
-        if (workedHere.has(key) || statusOn(session, computer, awaiting) === "working") next.add(key);
+        if (workedHere.has(key) || statusOf(session) === "working") next.add(key);
       }
     }
     if (next.size !== workedHere.size || [...next].some(key => !workedHere.has(key))) setWorkedHere(next);
-  }, [active, visible, shown, elsewhere, awaiting, workedHere]);
+  }, [active, visible, shown, elsewhere, statusOf, workedHere]);
 
   // Passive checks have no click. Count only rows that actually reach the
   // viewport, once per change category per visit, not every roster refresh.
@@ -691,7 +707,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     const recent: OmpSessionSummary[] = [];
     for (const session of shown) {
       const computer = elsewhere.get(session);
-      const status = statusOn(session, computer, awaiting);
+      const status = statusOf(session);
       if (status === "needs-you") needs.push(session);
       else if (status === "working") working.push(session);
       else if ((computer?.pinned ?? pinnedSet).has(session.path)) pinned.push(session);
@@ -704,7 +720,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
       { label: "Pinned", sessions: pinned },
       { label: project ? projectName(project) : "Recent", sessions: recent },
     ].filter((section) => section.sessions.length > 0);
-  }, [searching, shown, elsewhere, awaiting, pinnedSet, project]);
+  }, [searching, shown, elsewhere, statusOf, pinnedSet, project]);
 
   const messageRows = useMemo((): MessageHitRow[] => {
     if (!searching || !transcript || transcript.q !== activeQuery || transcript.project !== project) return [];
@@ -1042,7 +1058,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                             key={key}
                             workedHere={workedHere.has(key)}
                             session={session}
-                            awaiting={awaiting}
+                            state={statusOf(session)}
                             selected={!computer && session.path === currentPath}
                             pinned={section.label !== "Pinned" && (computer?.pinned ?? pinnedSet).has(session.path)}
                             ambiguousTitle={!computer && dupTitles.has(sessionTitle(session))}

@@ -3,8 +3,9 @@
 
 use super::super::auth::AuthContext;
 use super::super::{
-    AppState, body_value, bootstrap::broadcast_invalidate, err, err_status, off_runtime, ok,
-    resolve_session_path, session_under_root,
+    AppState, body_value,
+    bootstrap::{broadcast_invalidate, etag_json_response},
+    err, err_status, off_runtime, ok, resolve_session_path, session_under_root,
 };
 use super::{current_director_session, is_known};
 use crate::server::computers;
@@ -16,7 +17,7 @@ use crate::sessions::jsonl;
 use axum::{
     Extension, Json,
     extract::{Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::Response,
 };
 use serde::Deserialize;
@@ -284,26 +285,36 @@ pub(in crate::server::http) async fn add_draft(
 }
 
 /// `GET /api/director/drafts`: the recent drafts and what came of each.
-pub(in crate::server::http) async fn get_drafts(State(state): State<Arc<AppState>>) -> Response {
-    // One that was sent to another computer shows as sent only when that is read. The
-    // app asks often, and has the answer now: what is read for it is told next time.
-    let computers = Arc::clone(&state.computers);
-    crate::task::spawn(async move { computers.chats().await });
+pub(in crate::server::http) async fn get_drafts(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
     let read = off_runtime(move || {
-        let others = state.computers.known();
         let turns_of = |session: &str| {
             if computers::elsewhere(session).is_some() {
-                return others.story(session).map(|story| story.turns.clone());
+                return state
+                    .computers
+                    .known_story(session)
+                    .map(|story| story.turns.clone());
             }
             let path = resolve_session_path(&state, session);
             Some(path.map_or_else(Vec::new, |path| jsonl::read_story(&path)))
         };
-        drafts::review(&state.cfg.state_dir, crate::telemetry::now_ms(), turns_of)
+        // A chat can answer or a draft expire without a ledger write. Validate
+        // the reviewed result, not the file stamp, and hash it off the runtime.
+        let (drafts, score, refresh) =
+            drafts::review(&state.cfg.state_dir, crate::telemetry::now_ms(), turns_of);
+        // The next poll sees the reply. Even a 304 may still need that read.
+        for id in refresh {
+            state.computers.refresh_for_draft(&id);
+        }
+        etag_json_response(
+            &headers,
+            &json!({ "ok": true, "drafts": drafts, "score": score }),
+        )
     });
-    match read.await {
-        Some((drafts, score)) => ok(json!({ "ok": true, "drafts": drafts, "score": score })),
-        None => err_status(StatusCode::INTERNAL_SERVER_ERROR, "drafts read failed"),
-    }
+    read.await
+        .unwrap_or_else(|| err_status(StatusCode::INTERNAL_SERVER_ERROR, "drafts read failed"))
 }
 
 #[cfg(test)]

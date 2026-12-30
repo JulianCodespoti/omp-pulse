@@ -1,24 +1,24 @@
 type SearchResult<T> = { ok: true; query: string; value: T } | { ok: false; query: string; error: unknown };
 
-/** Owns visible results, not the lifetime of the server's search request. */
+/** Abort the transport, but also ignore late completions from one that didn't stop. */
 export class TranscriptSearch<T> {
-  private generation = 0;
-  private pendingQuery: string | null = null;
+  private pending: { query: string; controller: AbortController } | null = null;
 
   reset(): void {
-    this.generation++;
-    this.pendingQuery = null;
+    this.pending?.controller.abort();
+    this.pending = null;
   }
 
-  async run(query: string, search: () => Promise<T>): Promise<SearchResult<T> | null> {
-    if (this.pendingQuery === query) return null;
-    this.pendingQuery = query;
-    const generation = ++this.generation;
+  async run(query: string, search: (signal: AbortSignal) => Promise<T>): Promise<SearchResult<T> | null> {
+    if (this.pending?.query === query) return null;
+    this.reset();
+    const controller = new AbortController();
+    this.pending = { query, controller };
     let result: SearchResult<T>;
-    try { result = { ok: true, query, value: await search() }; }
+    try { result = { ok: true, query, value: await search(controller.signal) }; }
     catch (error) { result = { ok: false, query, error }; }
-    if (generation !== this.generation) return null;
-    this.pendingQuery = null;
+    if (controller.signal.aborted) return null;
+    this.pending = null;
     return result;
   }
 }

@@ -8,10 +8,12 @@
 use super::director_memory::plain;
 use crate::sessions::jsonl::StoryTurn;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::SystemTime;
 
 /// Drafts looked at. Older ones are history nobody opens.
 const RECENT: usize = 60;
@@ -24,7 +26,9 @@ const UNUSED_AFTER_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// draft with changes, not another message.
 const REWORDED: f64 = 0.5;
 
-static WRITES: Mutex<()> = Mutex::new(());
+// One ledger per daemon, under the same lock as id allocation and settlement.
+// The file remains authoritative across restarts and restores.
+static LEDGER: LazyLock<Mutex<Ledger>> = LazyLock::new(|| Mutex::new(Ledger::default()));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -103,23 +107,103 @@ pub fn file(state_dir: &Path) -> PathBuf {
     state_dir.join("director").join("drafts.jsonl")
 }
 
-fn read(state_dir: &Path) -> Vec<Draft> {
-    let Ok(text) = fs::read_to_string(file(state_dir)) else {
-        return Vec::new();
-    };
-    let mut drafts: Vec<Draft> = Vec::new();
-    for line in text.lines() {
-        match serde_json::from_str(line) {
-            Ok(Row::Drafted(draft)) => drafts.push(draft),
-            Ok(Row::Settled { id, outcome }) => {
-                if let Some(draft) = drafts.iter_mut().rev().find(|draft| draft.id == id) {
+#[derive(Default)]
+struct Ledger {
+    path: PathBuf,
+    stamp: Option<(u64, SystemTime)>,
+    complete: bool,
+    total: usize,
+    recent: VecDeque<Draft>,
+}
+
+impl Ledger {
+    fn apply(&mut self, row: Row) {
+        match row {
+            Row::Drafted(draft) => {
+                self.total += 1;
+                if self.recent.len() == RECENT {
+                    self.recent.pop_front();
+                }
+                self.recent.push_back(draft);
+            }
+            Row::Settled { id, outcome } => {
+                // A settlement never brings an older draft back into the window.
+                if let Some(draft) = self.recent.iter_mut().rev().find(|draft| draft.id == id) {
                     draft.outcome = Some(outcome);
                 }
             }
-            Err(_) => {}
         }
     }
-    drafts
+
+    fn load(&mut self, path: PathBuf) -> io::Result<()> {
+        let meta = match fs::metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                *self = Self {
+                    path,
+                    complete: true,
+                    ..Self::default()
+                };
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        let stamp = meta.modified().ok().map(|time| (meta.len(), time));
+        if self.path == path && stamp.is_some() && self.stamp == stamp {
+            return Ok(());
+        }
+        // Only our own writes are known appends. A larger replacement can
+        // change the very first draft, so replay unknown changes from scratch.
+        let mut input = BufReader::new(fs::File::open(&path)?);
+        let mut next = Self {
+            path,
+            stamp,
+            complete: true,
+            ..Self::default()
+        };
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if input.read_line(&mut line)? == 0 {
+                break;
+            }
+            next.complete = line.ends_with('\n');
+            if let Ok(row) = serde_json::from_str(&line) {
+                next.apply(row);
+            }
+        }
+        *self = next;
+        Ok(())
+    }
+
+    fn append(&mut self, row: Row) -> Result<(), String> {
+        if !self.complete {
+            return Err(
+                "The last draft record is incomplete. Check drafts.jsonl before saving.".into(),
+            );
+        }
+        // Never publish an uncommitted outcome. A partial write or unexpected
+        // length forces a fresh read next time rather than guessing the next id.
+        let before = self.stamp.take().map_or(0, |(len, _)| len);
+        let written = super::director_memory::append(&self.path, &row)?;
+        self.apply(row);
+        if let Ok(meta) = fs::metadata(&self.path)
+            && meta.len() == before + written
+        {
+            self.stamp = meta.modified().ok().map(|time| (meta.len(), time));
+        }
+        Ok(())
+    }
+}
+
+fn read(state_dir: &Path) -> Vec<Draft> {
+    let mut ledger = LEDGER.lock().unwrap_or_else(PoisonError::into_inner);
+    if ledger.load(file(state_dir)).is_err() {
+        return Vec::new();
+    }
+    // Only durable rows are cached. Re-evaluate open drafts against the
+    // clock and chat outside the lock, even when the file hasn't changed.
+    ledger.recent.iter().cloned().collect()
 }
 
 /// Record a draft before the person sees it.
@@ -144,9 +228,12 @@ pub fn add(
             "The message is longer than {DRAFT_CHARS} characters."
         ));
     }
-    let _one_at_a_time = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut ledger = LEDGER.lock().unwrap_or_else(PoisonError::into_inner);
+    ledger
+        .load(file(state_dir))
+        .map_err(|error| format!("Drafts could not be read: {error}"))?;
     let draft = Draft {
-        id: format!("d{}", read(state_dir).len() + 1),
+        id: format!("d{}", ledger.total + 1),
         at: crate::telemetry::now_ms(),
         session,
         title,
@@ -156,21 +243,21 @@ pub fn add(
         outcome: None,
         open: false,
     };
-    super::director_memory::append(&file(state_dir), &Row::Drafted(draft.clone()))?;
+    ledger.append(Row::Drafted(draft.clone()))?;
     Ok(draft)
 }
 
 /// The recent drafts, newest first, with what came of each. `story` reads a
 /// chat; one is read only while a draft for it is not settled. `None`: it is on a
 /// computer that has not answered, so what came of the draft is not known.
+/// Also return the computers whose stories could still change the answer.
 pub fn review(
     state_dir: &Path,
     now: u64,
     mut story: impl FnMut(&str) -> Option<Vec<StoryTurn>>,
-) -> (Vec<Draft>, Score) {
+) -> (Vec<Draft>, Score, HashSet<String>) {
     let mut drafts = read(state_dir);
-    let older = drafts.len().saturating_sub(RECENT);
-    drafts.drain(..older);
+    let mut refresh = HashSet::new();
     let mut chats: HashMap<String, Option<Vec<StoryTurn>>> = HashMap::new();
     let mut settled = Vec::new();
     for at in 0..drafts.len() {
@@ -199,20 +286,27 @@ pub fn review(
                 id: draft.id.clone(),
                 outcome: outcome.clone(),
             });
+        } else if let Some((id, _)) = super::computers::elsewhere(&draft.session) {
+            refresh.insert(id.to_owned());
         }
         drafts[at].outcome = Some(outcome);
         drafts[at].open = open;
     }
     if !settled.is_empty() {
-        let _one_at_a_time = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
-        for row in settled {
-            // Not saved, it is worked out again next time.
-            let _ = super::director_memory::append(&file(state_dir), &row);
+        let mut ledger = LEDGER.lock().unwrap_or_else(PoisonError::into_inner);
+        if ledger.load(file(state_dir)).is_ok() {
+            for row in settled {
+                // Not saved, it is worked out again next time. Don't append
+                // anything else after a potentially torn write.
+                if ledger.append(row).is_err() {
+                    break;
+                }
+            }
         }
     }
     let score = score(&drafts);
     drafts.reverse();
-    (drafts, score)
+    (drafts, score, refresh)
 }
 
 /// What came of `draft`, and whether that is all there will be to say.
@@ -364,7 +458,7 @@ mod tests {
             self
         }
         fn fates(&self, now: u64, turns: &[StoryTurn]) -> (Vec<Fate>, Score) {
-            let (drafts, score) = review(&self.0, now, |_| Some(turns.to_vec()));
+            let (drafts, score, _) = review(&self.0, now, |_| Some(turns.to_vec()));
             let fates = drafts.iter().rev();
             (
                 fates.map(|d| d.outcome.as_ref().unwrap().fate).collect(),
@@ -376,6 +470,73 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn the_window_counts_older_drafts_but_only_scores_recent_ones() {
+        let dir = Dir::new("window");
+        let path = file(&dir.0);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let row = |id| {
+            let session = format!("/chat/{id}");
+            json_line(serde_json::json!({
+                "id":format!("d{id}"), "at":id, "session": session,
+                "title":"fixture", "text":"Send it"
+            }))
+        };
+        fn json_line(row: serde_json::Value) -> String {
+            format!("{row}\n")
+        }
+        let mut text: String = (1..=RECENT + 1).map(row).collect();
+        text.push_str("not json\n");
+        for id in [1, 2] {
+            text.push_str(&json_line(serde_json::json!({
+                "id":format!("d{id}"), "outcome":{"fate":"sent"}
+            })));
+        }
+        fs::write(&path, &text).unwrap();
+        let (drafts, score, _) = review(&dir.0, 100, |_| None);
+        assert_eq!(drafts.len(), RECENT);
+        assert_eq!(drafts.last().unwrap().id, "d2");
+        assert_eq!(score, Score { asked: 1, first: 1 });
+        let added = add(&dir.0, "/next".into(), String::new(), "Go", vec![], None).unwrap();
+        assert_eq!(added.id, format!("d{}", RECENT + 2));
+        let (drafts, score, _) = review(&dir.0, 101, |_| None);
+        assert_eq!(score, Score::default());
+        assert_eq!(drafts[0].id, added.id);
+        assert_eq!(drafts.last().unwrap().id, "d3");
+
+        // An external restore must replace the projection, even if the file grew.
+        fs::write(&path, row(7) + &"\n".repeat(text.len() + 1000)).unwrap();
+        let restored = review(&dir.0, 102, |_| None).0;
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].id, "d7");
+        fs::remove_file(path).unwrap();
+        assert!(review(&dir.0, 103, |_| None).0.is_empty());
+    }
+
+    #[test]
+    fn a_torn_row_can_finish_without_being_lost_or_counted_twice() {
+        let dir = Dir::new("partial");
+        let path = file(&dir.0);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let line = r#"{"id":"d1","at":20,"session":"chat","title":"","text":"Hello"}"#;
+        fs::write(&path, &line[..20]).unwrap();
+        assert!(review(&dir.0, 30, |_| None).0.is_empty());
+        assert!(
+            add(
+                &dir.0,
+                "chat".into(),
+                String::new(),
+                "Another",
+                vec![],
+                None
+            )
+            .is_err()
+        );
+        fs::write(&path, format!("{line}\n")).unwrap();
+        assert_eq!(review(&dir.0, 40, |_| None).0.len(), 1);
+        assert_eq!(review(&dir.0, 50, |_| None).0[0].text, "Hello");
     }
 
     #[test]
@@ -443,6 +604,38 @@ mod tests {
     }
 
     #[test]
+    fn only_unresolved_remote_chats_need_another_read_of_their_computer() {
+        let dir = Dir::new("refresh");
+        assert!(review(&dir.0, 400, |_| panic!("empty")).2.is_empty());
+        let dir = dir.with(&[
+            (100, "/local", "Here"),
+            (100, "pulse://desk/a", "Prove it"),
+            (100, "pulse://desk/b", "Prove it"),
+            (100, "pulse://other/c", "Proof"),
+        ]);
+        let review_at = |desk: Option<Vec<StoryTurn>>| {
+            review(&dir.0, 400, |path| match path {
+                "/local" => Some(vec![]),
+                "pulse://other/c" => Some(vec![turn(200, "Proof", "Done"), turn(300, "Next", "")]),
+                _ => desk.clone(),
+            })
+            .2
+        };
+        let only_desk = HashSet::from(["desk".to_owned()]);
+        assert_eq!(review_at(None), only_desk);
+        // Sent is not settled: the reply and follow-up are still to come.
+        assert_eq!(review_at(Some(vec![turn(200, "Prove it", "")])), only_desk);
+        assert!(
+            review_at(Some(vec![
+                turn(200, "Prove it", "Done"),
+                turn(300, "Next", "")
+            ]))
+            .is_empty()
+        );
+        assert!(review_at(None).is_empty());
+    }
+
+    #[test]
     fn a_settled_draft_is_kept_and_its_chat_not_read_again() {
         let dir = Dir::new("settled").with(&[(100, "/a", "Prove it")]);
         let turns = [
@@ -450,7 +643,7 @@ mod tests {
             turn(300, "Great, ship it", ""),
         ];
         assert_eq!(dir.fates(400, &turns).1, Score { asked: 1, first: 1 });
-        let (drafts, _) = review(&dir.0, 500, |_| panic!("read again"));
+        let (drafts, _, _) = review(&dir.0, 500, |_| panic!("read again"));
         let outcome = drafts[0].outcome.as_ref().unwrap();
         assert_eq!(outcome.reply, "Here are the numbers.");
         assert_eq!(outcome.next, "Great, ship it");

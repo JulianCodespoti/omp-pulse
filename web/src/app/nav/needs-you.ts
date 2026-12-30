@@ -1,30 +1,42 @@
+import { useMemo } from "react";
+
+import type { OmpSessionSummary } from "../../domain/protocol";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
 import { sessionStatus } from "../session-status";
 import { useStoreValue } from "../store-hooks";
 import { useListedAlone } from "./list-scope";
-import { statusOn, useKnownComputers } from "./other-chats";
+import { useKnownComputers } from "./other-chats";
 
-/** The chats of the other computers in this state, where the list holds those as well. */
-function useOnOthers(status: "needs-you" | "working"): number {
+/** Count both badges together. A new token in the open chat wakes the store
+ * subscription too, but it doesn't usually change the listing. */
+export function useActivityElsewhere(controller: OmpSessionController, currentPath: string | null) {
   const computers = useKnownComputers();
-  if (useListedAlone()) return 0;
-  return computers.reduce((n, computer) => computer.state === "online" || computer.state === "checking"
-    ? n + computer.chats.filter((chat) => statusOn(chat, computer, undefined) === status).length : n, 0);
-}
-
-/**
- * How many chats other than the open one are waiting on the user. Counted from
- * the store's session listing with the same status the drawer rows and the
- * Sessions list use, so the ≡ badge and the drawer's "Needs you" never disagree.
- * Returns a number so the selector is a stable primitive for the subscription.
- */
-export function useNeedsYouElsewhere(controller: OmpSessionController, currentPath: string | null): number {
-  return useOnOthers("needs-you") + useStoreValue(controller.getStore(), (state) =>
-    state.sessions.reduce((n, session) => n + (session.path !== currentPath && sessionStatus(session) === "needs-you" ? 1 : 0), 0));
-}
-
-/** How many chats other than the open one are actively working right now. */
-export function useWorkingElsewhere(controller: OmpSessionController, currentPath: string | null): number {
-  return useOnOthers("working") + useStoreValue(controller.getStore(), (state) =>
-    state.sessions.reduce((n, session) => n + (session.path !== currentPath && sessionStatus(session) === "working" ? 1 : 0), 0));
+  const alone = useListedAlone();
+  const select = useMemo(() => {
+    let previous: readonly OmpSessionSummary[] | undefined;
+    let counts = { needYou: 0, running: 0 };
+    return ({ sessions }: { sessions: readonly OmpSessionSummary[] }) => {
+      if (sessions === previous) return counts;
+      let needYou = 0, running = 0;
+      function count(chat: OmpSessionSummary, awaiting?: ReadonlySet<string>) {
+        // Both badges outrank unread. Explicitly pass no seen marker so idle
+        // rows don't read localStorage, even when the drawer is closed.
+        const status = sessionStatus(chat, awaiting, null);
+        if (status === "needs-you") needYou++;
+        if (status === "working") running++;
+      }
+      for (const chat of sessions) if (chat.path !== currentPath) count(chat);
+      if (!alone) {
+        for (const computer of computers) {
+          if (computer.state !== "online" && computer.state !== "checking") continue;
+          for (const chat of computer.chats) count(chat, computer.awaiting);
+        }
+      }
+      previous = sessions;
+      // useSyncExternalStore needs the same snapshot while both totals stand.
+      if (needYou !== counts.needYou || running !== counts.running) counts = { needYou, running };
+      return counts;
+    };
+  }, [currentPath, computers, alone]);
+  return useStoreValue(controller.getStore(), select);
 }

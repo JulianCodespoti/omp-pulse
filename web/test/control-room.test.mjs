@@ -35,6 +35,16 @@ test('answers, failures and requests supersede progress; repeated inspections ar
   assert.equal(difference({ ...asked, pendingAsk: { question: 'Rollback?' } }, 'needs-you', checkpoint(asked, 'needs-you')), 'ask');
 });
 
+test('the strip prioritises three available recents, then activity, other visits and stable listing order', () => {
+  const states = ['working', 'idle', 'on-computer', 'idle', 'needs-you', 'unread', 'working', 'idle', 'idle'];
+  const rows = Array.from({ length: 500 }, (_, i) => ({ id: String(i), state: states[i] ?? 'idle' }));
+  const recent = ['gone', '1', '3', '8', '7', '100', '99'];
+  assert.deepEqual(workingSet(rows, recent, '3').map(row => row.id),
+    ['1', '8', '7', '4', '0', '6', '5', '100', '99', '2', '9', '10']);
+  assert.deepEqual(workingSet(rows, [], null).map(row => row.id),
+    ['4', '0', '6', '5', '1', '2', '3', '7', '8', '9', '10', '11']);
+});
+
 test('the previous three distinct chats lead, even with equal paths, without resurrecting a removed chat', () => {
   const ids = [key('a'), key('b'), key('a', there), key('c'), key('d'), key('e')];
   let recent = [];

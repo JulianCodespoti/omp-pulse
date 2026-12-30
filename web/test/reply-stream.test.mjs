@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {resolve} from 'node:path';
 import {bundleDomFixture, createDomFixture, root} from './support/react-dom.mjs';
+import {memoryIndexedDb} from './support/memory-indexeddb.mjs';
 
 const test = (name, fn) => nodeTest(name, {timeout: 10000}, fn);
 // Real controller, store, selector, Markdown and Copy controls; network-blocked
@@ -17,6 +18,8 @@ import {tellChat} from ${JSON.stringify(resolve(root, 'web/test/support/transcri
 import {getRawAssistantText, getAssistantDisplayBoundaries} from ${JSON.stringify(resolve(root, 'web/src/domain/message-provenance.ts'))};
 import {createOmpStore} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
 import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-session-controller.ts'))};
+import * as cache from ${JSON.stringify(resolve(root, 'web/src/runtime/offline-cache.ts'))};
+window.cache = cache;
 const store = createOmpStore();
 store.getState().beginSession('/synthetic');
 const controller = new OmpSessionController(store, '', 'http://synthetic.invalid');
@@ -432,6 +435,69 @@ for (const terminal of ['agent_end', 'legacy idle', 'authoritative idle']) {
  });
 }
 
+test('a burst folds bounded batches without painting or losing suffix edits before the frame', async t => {
+ const f = await fixture(t);
+ await f.event({type: 'message_start', message: wire('r1', 'base')});
+ const {live, chat} = f.controller;
+ const send = delta => live.handleDeltaFrame({type:'md', id:'r1', ...delta}, chat.generation, chat.path);
+ let updates = 0;
+ const stop = f.store.subscribe(() => updates++);
+ await f.change(() => {
+  for (let i = 0; i < 10000; i++) send({a:'a', g:i});
+  assert.ok(live.pendingDeltas.length < 1024);
+  send({k:6, a:'b', th:{a:'x'.repeat(300000)}});
+  assert.equal(live.pendingDeltas.length, 0);
+  send({a:'c', th:{k:1,a:'y'}});
+ });
+ assert.equal(updates, 0);
+ await f.flush();
+ stop();
+ assert.equal(updates, 1);
+ assert.equal(f.live().text, 'baseaabc');
+ assert.equal(f.live().generated, 9999);
+ assert.equal(f.live().parts.some(p => p.text === 'xy'), true);
+});
+
+test('a terminal event drains a folded batch even with no loose deltas', async t => {
+ const f = await fixture(t);
+ await f.event({type:'message_start', message:wire('r1', 'go')});
+ const big = 'q'.repeat(300000);
+ await f.frame({type:'md', id:'r1', a:big});
+ assert.equal(f.controller.live.pendingDeltas.length, 0);
+ await f.event({type:'agent_end'});
+ assert.equal(f.store.getState().messages.at(-1).text === 'go' + big, true);
+ assert.equal(f.frames.size, 0);
+});
+
+test('opening a warmed chat applies its cached page once and reads disk only when needed', async t => {
+ const f = await fixture(t);
+ const {cache} = f.w, {opening, socket, cacheNamespace:scope, chat} = f.controller;
+ const db = memoryIndexedDb();
+ f.w.indexedDB = db.indexedDB;
+ socket.connectSocket = () => {};
+ const path = chat.path;
+ const last = {role:'user', sourceEntryId:'m', id:'m', text:'hello', parts:[]};
+ await cache.saveTail(path, [last], scope);
+ const saved = cache.peekHotTail(path, scope);
+ const paint = opening.paintCachedTail.bind(opening);
+ let paints = 0;
+ opening.paintCachedTail = (...args) => { paints++; paint(...args) };
+ for (const current of [true, false]) {
+  paints = 0;
+  const activeAt = saved.savedAt + (current ? 0 : 10000);
+  f.store.setState({sessions:[{path, activeAt}]});
+  db.calls.length = 0;
+  cache.warmTail(path, scope, activeAt);
+  await new Promise(resolve => setImmediate(resolve));
+  await f.change(async () => {
+   void opening.begin(chat.generation, path);
+   await opening.openingHistory.cachedTail;
+  });
+  assert.equal(paints, 1);
+  assert.equal(db.calls.filter(c => c.type === 'get').length, current ? 0 : 1);
+  opening.cancelOpeningHistoryPage();
+ }
+});
 test('hidden-page terminal completion drains and cancels the queued timer', async t => {
  const f = await fixture(t), timers = new Map();
  const originalSet = f.w.setTimeout.bind(f.w), originalClear = f.w.clearTimeout.bind(f.w);

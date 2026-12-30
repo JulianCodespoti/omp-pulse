@@ -144,6 +144,14 @@ try {
 
   const draft = await page.waitForSelector("[data-testid='director-draft'][data-fate='waiting']");
   check("a draft says which computer its chat is on", (await draft.evaluate((node) => node.textContent)).includes("Port the printer driver · desk"));
+  const ledger = (etag) => fetch(`${BASE}/api/director/drafts`, {
+    headers: { authorization: `Bearer ${TOKEN}`, ...(etag && { "If-None-Match": etag }) },
+  });
+  const waiting = await ledger();
+  const tag = waiting.headers.get("etag");
+  check("the open draft has a validator", tag && (await waiting.json()).drafts[0]?.open);
+  const same = await ledger(tag);
+  check("an unchanged drawer needs no draft history", same.status === 304 && (await same.text()) === "");
   await page.locator("[data-testid='director-draft-send']").click();
   await until("the draft to be in that chat", () => written().includes(DRAFT));
   await page.waitForSelector("[data-testid='director-draft'][data-fate='sent']");
@@ -152,6 +160,8 @@ try {
     return drafts[0]?.outcome?.fate === "sent" && drafts;
   });
   check("and is known to have been sent, once", drafts.length === 1 && written().split(DRAFT).length === 2);
+  const changed = await ledger(tag);
+  check("a sent draft invalidates the drawer's copy", changed.status === 200 && changed.headers.get("etag") !== tag && (await changed.json()).drafts[0]?.outcome?.fate === "sent");
 
   await page.locator("[data-testid='director-draft-open']").click();
   let went = await gone("the app to be asked for that chat");

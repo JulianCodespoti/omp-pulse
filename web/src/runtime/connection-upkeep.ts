@@ -80,6 +80,7 @@ export class ConnectionUpkeep {
         this.networkChangedWhileHidden = false;
         this.revalidatedWhileHidden = false;
       }
+      this.live.hide();
       this.socket.reportVisibility();
       if (this.chat.path) this.recovery.owe();
       this.feed.pause();

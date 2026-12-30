@@ -5,7 +5,9 @@ import { sessionStatus } from "../session-status";
 
 /** What a plugin may know about a conversation: title, folder, model, a coarse status and when it last moved. */
 export function toPluginSession(summary: OmpSessionSummary): PluginSessionInfo {
-  const state = sessionStatus(summary);
+  // Plugins never see read markers. Don't fetch them for every row, or
+  // confuse a remote session with a local chat at the same path.
+  const state = sessionStatus(summary, undefined, null);
   const at = activeTime(summary);
   return {
     id: summary.path,

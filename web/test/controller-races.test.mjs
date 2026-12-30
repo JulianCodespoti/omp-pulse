@@ -126,6 +126,7 @@ globalThis.fetch = async (input, init = {}) => {
     new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   if (url.pathname === "/api/history") {
     daemon.historyCalls.push(url.search);
+    daemon.historySignal = init.signal;
     const scripted = daemon.pages?.(url.searchParams);
     if (scripted) return scripted instanceof Response ? scripted : json({ nextBefore: null, ...scripted });
     const body = {
@@ -224,6 +225,38 @@ try {
     const state = () => store.getState();
     const activity = () => selectActivity(store.getState(), path);
     return { path, store, controller, ws, opened, state, activity };
+  }
+
+  {
+    const chat = await openChat({ running: false, deliverBundle: false });
+    daemon.hold = deferred();
+    await sleep(1501);
+    const signal = daemon.historySignal;
+    check("slow socket starts a cancellable fallback", daemon.historyCalls.length === 1 && signal && !signal.aborted);
+    chat.ws.text(bundle(chat.path, false));
+    await chat.opened;
+    await sleep(1);
+    check("a winning socket retires only the first-page HTTP read", signal.aborted && !chat.state().error && chat.state().messages.length > 0);
+    daemon.hold.resolve();
+    daemon.hold = null;
+    chat.controller.dispose();
+  }
+
+  {
+    const chat = await openChat({ running: true });
+    chat.controller.live.setStreamingMessage({ role: "assistant", responseId: "mid", content: [{type:"text", text:"before"}] }, "begins");
+    chat.ws.text({ type: "md", id: "mid", a: " after" });
+    check("first delta waits for paint", chat.controller.live.flushKind === "raf");
+    document.visibilityState = "hidden";
+    document.dispatchEvent({ type: "visibilitychange" });
+    check("hiding between frames moves the pending paint to a timer", chat.controller.live.flushKind === "timer");
+    for (let i = 0; i < 9999; i++) chat.ws.text({ type: "md", id: "mid", a: "." });
+    check("a background burst can't strand an object per edit", chat.controller.live.pendingDeltas.length < 1024);
+    await sleep(1001);
+    check("the whole burst drains without a visible frame or resume",
+      chat.controller.live.pendingDeltas.length === 0 && chat.state().streamingMessage?.text === "before after" + ".".repeat(9999));
+    chat.controller.dispose();
+    document.visibilityState = "visible";
   }
 
   {

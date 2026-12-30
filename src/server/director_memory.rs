@@ -452,9 +452,9 @@ fn reword(rule: &mut Rule, wording: Wording) -> Result<(), String> {
     Ok(())
 }
 
-/// Add one line to a private file, whole or not at all as far as the disk allows.
-pub(super) fn append(path: &Path, row: &impl Serialize) -> Result<(), String> {
-    let write = || -> io::Result<()> {
+/// Add one line to a private file, returning the byte count including the newline.
+pub(super) fn append(path: &Path, row: &impl Serialize) -> Result<u64, String> {
+    let write = || -> io::Result<u64> {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
@@ -469,7 +469,8 @@ pub(super) fn append(path: &Path, row: &impl Serialize) -> Result<(), String> {
         line.push(b'\n');
         let mut file = options.open(path)?;
         file.write_all(&line)?;
-        file.sync_all()
+        file.sync_all()?;
+        Ok(line.len() as u64)
     };
     write().map_err(|error| format!("That could not be saved: {error}"))
 }

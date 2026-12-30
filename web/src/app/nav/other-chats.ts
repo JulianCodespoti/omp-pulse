@@ -246,7 +246,14 @@ export function statusOn(session: OmpSessionSummary, computer: OtherComputer | u
  * loaded ends somewhere: an older chat of another computer would stand right under that, and the
  * chats loaded next above it.
  */
-export function chatsBeside(own: readonly OmpSessionSummary[], hasMore: boolean, others: ReadonlyMap<OmpSessionSummary, OtherComputer>): OmpSessionSummary[] {
+export function chatsBeside(
+  own: readonly OmpSessionSummary[], hasMore: boolean,
+  others: ReadonlyMap<OmpSessionSummary, OtherComputer>, statusOf: (chat: OmpSessionSummary) => SessionState,
+): OmpSessionSummary[] {
   const from = hasMore ? Math.min(...own.map(activeTime)) : 0;
-  return [...others.keys()].filter((chat) => activeTime(chat) >= from || others.get(chat)?.pinned.has(chat.path) || statusOn(chat, others.get(chat), undefined) === "needs-you" || statusOn(chat, others.get(chat), undefined) === "working");
+  return [...others.keys()].filter((chat) => {
+    if (activeTime(chat) >= from || others.get(chat)?.pinned.has(chat.path)) return true;
+    const state = statusOf(chat);
+    return state === "needs-you" || state === "working";
+  });
 }
