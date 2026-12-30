@@ -13,7 +13,7 @@ const code = await bundleDomFixture(`
   import { DaemonApi } from ${JSON.stringify(resolve(root, "web/src/runtime/rpc-client.ts"))};
   const pending = [], opened = [];
   DaemonApi.prototype.awaiting = async () => [];
-  DaemonApi.prototype.searchMessages = (q) => new Promise((resolve, reject) => pending.push({ q, resolve, reject }));
+  DaemonApi.prototype.searchMessages = (q, limit, project, signal) => new Promise((resolve, reject) => pending.push({ q, signal, resolve, reject }));
   const store = createOmpStore();
   let allSessions = [];
 const emptyInbox = { phase: 'ready', daemonId: null, items: [], pending: new Map(), canMutate: false };
@@ -74,12 +74,12 @@ async function fixture(t, sessions = []) {
   const click = (id) => act(async () => { assert.ok(el(id), id); el(id).click(); });
   const settle = () => act(() => dom.clock.pass(300));
   await click("switcher-search-toggle");
-  const type = async (text) => {
+  const type = async (text, debounce = true) => {
     await act(async () => {
       Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype, "value").set.call(el("session-search"), text);
       el("session-search").dispatchEvent(new w.Event("input", { bubbles: true }));
     });
-    await settle();
+    if (debounce) await settle();
   };
   const finish = (index, hits = [], fail = false, truncated = false) => act(async () => {
     if (fail) pending[index].reject(new Error("Synthetic failure"));
@@ -118,6 +118,22 @@ test("title matches and message matches show together", async (t) => {
   assert.equal(f.el("empty-no-search"), null);
 });
 
+test("the next keystroke cancels the scan before debounce, even if the edit is undone", async (t) => {
+  const f = await fixture(t);
+  const first = f.pending[0].signal;
+  assert.equal(first.aborted, false);
+  await f.type("alphab", false);
+  assert.equal(first.aborted, true);
+  assert.equal(f.pending.length, 1);
+  await f.type("alpha");
+  assert.equal(f.pending.length, 2);
+  assert.equal(f.pending[1].signal.aborted, false);
+  await f.finish(0, [], true);
+  assert.equal(f.el("message-search-error"), null);
+  await f.finish(1, [hit("/synthetic/a.jsonl", "alpha line")]);
+  assert.match(f.el("message-hit").textContent, /alpha line/);
+});
+
 test("typing a new query discards the previous message search response", async (t) => {
   const f = await fixture(t);
   await f.type("beta");
@@ -138,6 +154,7 @@ test("a previous query failure cannot show an error against a newer query", asyn
 test("clearing the search invalidates pending message results", async (t) => {
   const f = await fixture(t, [{ path: "/synthetic/z.jsonl", title: "Zeta", cwd: "/synthetic/p", activeAt: Date.now(), running: false }]);
   await f.click("clear-search");
+  assert.equal(f.pending[0].signal.aborted, true);
   await f.finish(0, [hit("/synthetic/a.jsonl", "alpha line")]);
   assert.equal(f.el("session-search").value, "");
   assert.equal(f.el("message-results"), null);

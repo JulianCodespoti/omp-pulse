@@ -441,10 +441,12 @@ export const SessionSwitcher = memo(function SessionSwitcher({
   const [messageSearchError, setMessageSearchError] = useState<unknown>(null);
   const [messageNonce, setMessageNonce] = useState(0);
 
-  useLayoutEffect(() => () => transcriptRequest.reset(), [transcriptRequest]);
+  // Stop the old scan on the first edit, not when the next debounce expires.
+  // Including the project also retires a same-text search in a different folder.
+  const readyQuery = active && query.trim() === activeQuery ? activeQuery : "";
+  useLayoutEffect(() => () => transcriptRequest.reset(), [transcriptRequest, readyQuery, project, messageNonce]);
   useEffect(() => {
-    if (!active || !searchOpen || activeQuery.length < 2 || typeof DaemonApi.prototype.searchMessages !== "function") {
-      transcriptRequest.reset();
+    if (readyQuery.length < 2 || typeof DaemonApi.prototype.searchMessages !== "function") {
       setSearchingTranscripts(false);
       setMessageSearchFailed(false);
       setTranscript(null);
@@ -453,10 +455,10 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     setSearchingTranscripts(true);
     setMessageSearchFailed(false);
     void transcriptRequest
-      .run(activeQuery, async () => {
+      .run(readyQuery, async (signal) => {
         const token = readPairingToken();
         if (!token) throw new Error("Not paired");
-        return new DaemonApi(token).searchMessages(activeQuery, 40, project);
+        return new DaemonApi(token).searchMessages(readyQuery, 40, project, signal);
       })
       .then((res) => {
         if (!res) return;
@@ -467,7 +469,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
         }
         setSearchingTranscripts(false);
       });
-  }, [active, searchOpen, activeQuery, project, messageNonce, transcriptRequest]);
+  }, [readyQuery, project, messageNonce, transcriptRequest]);
 
   const loadMore = useCallback(() => {
     if (!good || good.scopeKey !== scopeKey || !good.nextCursor || loadingMore || typeof controller.querySwitcherSessionsPage !== "function") return;

@@ -93,12 +93,12 @@ Last verified: 2026-12-30
 | `server/delta.rs` | 1415 | Prefix-delta encoding for the assistant message stream. |
 | `server/device_auth.rs` | 699 | Independent device credentials and one-time enrollment codes. |
 | `server/director_brief.rs` | 1611 | How the person's chats stand, in as few words as answer "check on them". |
-| `server/director_drafts.rs` | 494 | The messages Director drafted, and what the person did with each. |
+| `server/director_drafts.rs` | 651 | The messages Director drafted, and what the person did with each. |
 | `server/director_jobs.rs` | 864 | Jobs that Director does again and again: when each is due, what it is to look at, and what came of it. |
 | `server/director_jobs/look.rs` | 470 | The look before a run, which asks no model: has anything that the job watches changed since the last one, and what does a run need to know of it? Each thing gets a mark that is the same as long as the |
 | `server/director_jobs/supervision.rs` | 717 | Phone-granted supervision of a chat job, its spending ledger and the evidence available at each decision. |
 | `server/director_jobs/supervision/push.rs` | 532 | A phone-approved set of checks on existing workers, with one optional integration barrier. |
-| `server/director_memory.rs` | 825 | Approved rules for Director and omp, and proposals with evidence and history. |
+| `server/director_memory.rs` | 826 | Approved rules for Director and omp, and proposals with evidence and history. |
 | `server/director_memory/publish.rs` | 259 | Publish only approved instructions into the active omp profile, never the evidence, history, proposals or a copy of any transcript. |
 | `server/director_room.rs` | 124 | What a computer has left for one more agent. |
 | `server/director_talk.rs` | 479 | What was said about something, in all of the chats. |
@@ -151,7 +151,7 @@ Last verified: 2026-12-30
 | `server/http/receipts.rs` | 815 | Command receipts: the receipt endpoints, prompt admission responses and the watcher that settles a prompt's receipt from its child's events. |
 | `server/http/rpc.rs` | 1644 | Phone-callable omp RPCs: command/ownership gates, live settings and run controls, and file/managed-child branch and fork. |
 | `server/http/saved_image.rs` | 215 | `GET`/`POST /api/saved-image`: durable copies of remote images a conversation embeds. |
-| `server/http/search.rs` | 874 | `/api/search`: bounded, byte-addressable full-text search over session files. |
+| `server/http/search.rs` | 921 | `/api/search`: bounded, byte-addressable full-text search over session files. |
 | `server/http/socket.rs` | 1097 | The WebSocket endpoints: the per-session `/ws` stream and the sessions-list socket. |
 | `server/http/status.rs` | 313 | Daemon status endpoints: version, health, model usage, status, the busy long-poll and diagnostics. |
 | `server/http/telemetry.rs` | 249 | `/api/telemetry`: the recording's switch, the rows a phone uploads, and the middleware that records every API request. |
@@ -218,7 +218,7 @@ Last verified: 2026-12-30
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1553 | Shared types for the omp-pulse daemon. |
 
-Totals: 209 module files, 119451 lines (test-only files excluded).
+Totals: 209 module files, 119656 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

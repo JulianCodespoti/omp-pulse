@@ -142,6 +142,10 @@ pub(super) async fn search(
     let sessions_root = state.cfg.sessions_root.clone();
     let archive_db = crate::paths::omp_transcript_db(&state.cfg.home);
     let project = q.get("project").filter(|value| !value.is_empty()).cloned();
+    // Dropping the HTTP future on disconnect doesn't stop spawn_blocking.
+    // Only this request owns the receiver; identical searches on other phones
+    // and Director's library scans must keep going.
+    let (request, _lifetime) = tokio::sync::oneshot::channel::<()>();
     let Some((hits, scanned, truncated)) = off_runtime(move || {
         search_sessions(
             &sessions_root,
@@ -149,6 +153,7 @@ pub(super) async fn search(
             project.as_deref(),
             &needle,
             Room { limit, each },
+            &|| request.is_closed(),
         )
     })
     .await
@@ -164,6 +169,7 @@ fn search_sessions(
     project: Option<&str>,
     needle: &Needle,
     room: Room,
+    cancelled: &dyn Fn() -> bool,
 ) -> (Vec<Value>, usize, bool) {
     scan_sessions(
         root,
@@ -171,6 +177,7 @@ fn search_sessions(
         |cwd| project.is_none_or(|name| in_project(cwd, name)),
         needle,
         room,
+        cancelled,
     )
 }
 
@@ -189,6 +196,7 @@ pub(super) fn search_history(
         |cwd| crate::server::library::same_project(cwd, folder),
         &Needle(vec![phrase.clone()]),
         Room { limit, each: limit },
+        &|| false,
     )
 }
 
@@ -198,8 +206,12 @@ fn scan_sessions(
     in_scope: impl Fn(&str) -> bool,
     needle: &Needle,
     Room { limit, each }: Room,
+    cancelled: &dyn Fn() -> bool,
 ) -> (Vec<Value>, usize, bool) {
     let mut hits = Vec::new();
+    if cancelled() {
+        return (hits, 0, true);
+    }
     let mut sessions = jsonl::list_sessions(root);
     sessions.retain(|session| in_scope(&session.cwd));
     let total = sessions.len();
@@ -208,7 +220,7 @@ fn scan_sessions(
     let (recent, older) = sessions.split_at(total.min(SEARCH_MAX_FILES));
     for session in recent {
         let budget = limit - hits.len();
-        if budget == 0 {
+        if budget == 0 || cancelled() {
             break;
         }
         window_cut |= search_file(
@@ -222,11 +234,13 @@ fn scan_sessions(
     }
     if hits.len() < limit
         && !older.is_empty()
-        && let Some(candidates) = archive_db.and_then(|db| archive_candidates(db, older, needle))
+        && !cancelled()
+        && let Some(candidates) =
+            archive_db.and_then(|db| archive_candidates(db, older, needle, cancelled))
     {
         for index in candidates {
             let budget = limit - hits.len();
-            if budget == 0 {
+            if budget == 0 || cancelled() {
                 break;
             }
             let session = &older[index];
@@ -262,6 +276,7 @@ fn archive_candidates(
     db_path: &FsPath,
     sessions: &[SessionInfo],
     needle: &Needle,
+    cancelled: &dyn Fn() -> bool,
 ) -> Option<Vec<usize>> {
     let needle = needle.0.first()?;
     let before = fs::metadata(db_path).ok()?;
@@ -283,9 +298,9 @@ fn archive_candidates(
         {
             targets.insert(rowid, index);
         }
-        true
+        !cancelled()
     });
-    if targets.is_empty() {
+    if targets.is_empty() || cancelled() {
         return None;
     }
     // omp joins content blocks with newlines; Pulse joins them with spaces.
@@ -318,7 +333,7 @@ fn archive_candidates(
         {
             candidates.insert(index);
         }
-        candidates.len() < SEARCH_ARCHIVE_FILES
+        candidates.len() < SEARCH_ARCHIVE_FILES && !cancelled()
     });
     let after = file.metadata().ok()?;
     if before.len() != after.len() || before.modified().ok()? != after.modified().ok()? {
@@ -490,6 +505,38 @@ mod tests {
     };
 
     #[test]
+    fn dropping_a_search_stops_before_the_next_file_but_not_another_request() {
+        let dir = crate::paths::testenv::scratch("search-disconnect");
+        let files = dir.join("project");
+        fs::create_dir_all(&files).unwrap();
+        for id in ["first", "second", "third"] {
+            let header = json!({"type":"session","id":id,"title":id,"cwd":"/work/pulse"});
+            fs::write(files.join(format!("{id}.jsonl")), format!("{header}\n")).unwrap();
+        }
+        let query = needle("no match");
+        let run = |cancelled: &dyn Fn() -> bool| {
+            let (_, scanned, cut) = search_sessions(&dir, None, None, &query, ALL, cancelled);
+            (scanned, cut)
+        };
+        let (request, lifetime) = tokio::sync::oneshot::channel::<()>();
+        let lifetime = std::cell::Cell::new(Some(lifetime));
+        let checks = std::cell::Cell::new(0);
+        assert_eq!(
+            run(&|| {
+                if checks.get() == 2 {
+                    drop(lifetime.take());
+                }
+                checks.set(checks.get() + 1);
+                request.is_closed()
+            }),
+            (1, true)
+        );
+        assert_eq!(run(&|| request.is_closed()), (0, true));
+        assert_eq!(run(&|| false), (3, false));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn search_only_opens_terminal_sessions_in_the_exact_project() {
         let dir = crate::paths::testenv::scratch("search-project-origin");
         let files = dir.join("project");
@@ -509,7 +556,7 @@ mod tests {
         }
         let query = needle("needle");
         let (hits, scanned, truncated) =
-            search_sessions(&dir, None, Some("/work/pulse"), &query, ALL);
+            search_sessions(&dir, None, Some("/work/pulse"), &query, ALL, &|| false);
         assert_eq!(scanned, 1);
         assert!(!truncated);
         assert_eq!(hits.len(), 1);
@@ -547,7 +594,7 @@ mod tests {
         let found = |query: &str, by_word, each| {
             let query = Needle::new(query, by_word).unwrap();
             let room = Room { limit: 50, each };
-            let (hits, ..) = search_sessions(&dir, None, Some("shop"), &query, room);
+            let (hits, ..) = search_sessions(&dir, None, Some("shop"), &query, room, &|| false);
             let mut titles: Vec<String> = hits
                 .iter()
                 .map(|hit| hit["title"].as_str().unwrap().to_owned())
@@ -653,7 +700,7 @@ mod tests {
 
         let query = needle("chapter marker");
         let (hits, scanned, truncated) =
-            search_sessions(&root, Some(&db_path), Some("/work"), &query, ALL);
+            search_sessions(&root, Some(&db_path), Some("/work"), &query, ALL, &|| false);
         assert_eq!(scanned, SEARCH_MAX_FILES + 2);
         assert!(truncated, "the unindexed file was not searched");
         assert_eq!(hits.len(), 1, "an old index row alone is not a result");
@@ -663,7 +710,7 @@ mod tests {
 
         fs::write(&db_path, b"truncated checkpoint").unwrap();
         let (hits, scanned, truncated) =
-            search_sessions(&root, Some(&db_path), Some("/work"), &query, ALL);
+            search_sessions(&root, Some(&db_path), Some("/work"), &query, ALL, &|| false);
         assert!(hits.is_empty());
         assert_eq!(scanned, SEARCH_MAX_FILES);
         assert!(truncated);

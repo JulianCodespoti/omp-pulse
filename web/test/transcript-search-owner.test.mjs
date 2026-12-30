@@ -11,7 +11,10 @@ function deferred() {
 test("reset on unmount invalidates both successful and failed completions", async () => {
   for (const failed of [false, true]) {
     const owner = new TranscriptSearch(), request = deferred();
-    const result = owner.run("alpha", () => request.promise); owner.reset();
+    let signal;
+    const result = owner.run("alpha", s => { signal = s; return request.promise; });
+    owner.reset();
+    assert.equal(signal.aborted, true);
     if (failed) request.reject(new Error("synthetic")); else request.resolve([]);
     assert.equal(await result, null);
   }

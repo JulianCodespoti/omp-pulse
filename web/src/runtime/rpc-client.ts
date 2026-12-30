@@ -568,11 +568,13 @@ export class DaemonApi {
   }
 
   /** `search` plus whether the daemon's scan caps left older text unsearched. */
-  async searchMessages(q: string, limit?: number, project?: string | null): Promise<MessageSearch> {
+  async searchMessages(q: string, limit?: number, project?: string | null, signal?: AbortSignal): Promise<MessageSearch> {
     const params = new URLSearchParams({ q });
     if (limit !== undefined) params.set("limit", String(limit));
     if (project) params.set("project", project);
-    const data = await this.dedupedFetch<SearchResponse>(`/api/search?${params}`);
+    // An abort belongs to this drawer, not to anyone else asking the same question.
+    const url = `/api/search?${params}`;
+    const data = await (signal ? this.fetchJson<SearchResponse>(url, { signal }) : this.dedupedFetch<SearchResponse>(url));
     return {
       hits: Array.isArray(data.hits) ? data.hits : [],
       truncated: data.truncated === true,
