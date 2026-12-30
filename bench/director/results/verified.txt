@@ -1,0 +1,131 @@
+
+before SQL: 0/10 complete, 14/30 files pass
+  actions: {('redirect', 'arrived'): 10}
+  director: 32 calls input=92482 cache=0 output=939 total=93421 USD=1.554832
+  worker: 10 calls input=10674 cache=0 output=495 total=11169 USD=0.210384
+  all: 42 calls input=103156 cache=0 output=1434 total=104590 USD=1.765216
+  observed (ms) n=10 median=57 p90=70 min=56 max=72
+  first (ms) n=10 median=4588 p90=4843 min=4310 max=5115
+  totalMs (ms) n=10 median=36279 p90=39336 min=33628 max=43337
+  first worker (ms) n=10 median=5090 p90=5562 min=4661 max=5681
+  observed action to first worker (ms) n=10 median=410.5 p90=566 min=345 max=1001
+  reviewer first inference (ms) n=10 median=3919 p90=4196 min=3573 max=4596
+
+before Python: 0/3 complete, 3/9 files pass
+  actions: {('redirect', 'arrived'): 3}
+  director: 15 calls input=43326 cache=0 output=609 total=43935 USD=0.741936
+  worker: 6 calls input=6858 cache=0 output=336 total=7194 USD=0.136608
+  all: 21 calls input=50184 cache=0 output=945 total=51129 USD=0.878544
+  observed (ms) n=3 median=65 p90=73 min=57 max=73
+  first (ms) n=3 median=5257 p90=7013 min=4465 max=7013
+  totalMs (ms) n=3 median=47769 p90=61299 min=46393 max=61299
+  first worker (ms) n=3 median=6185 p90=8739 min=5032 max=8739
+  observed action to first worker (ms) n=3 median=928 p90=1726 min=567 max=1726
+  reviewer first inference (ms) n=3 median=4201 p90=5984 min=4064 max=5984
+
+before combined: 0/13 complete, 17/39 files pass
+  actions: {('redirect', 'arrived'): 13}
+  director: 47 calls input=135808 cache=0 output=1548 total=137356 USD=2.296768
+  worker: 16 calls input=17532 cache=0 output=831 total=18363 USD=0.346992
+  all: 63 calls input=153340 cache=0 output=2379 total=155719 USD=2.643760
+  observed (ms) n=13 median=57 p90=72 min=56 max=73
+  first (ms) n=13 median=4615 p90=5257 min=4310 max=7013
+  totalMs (ms) n=13 median=37996 p90=47769 min=33628 max=61299
+  first worker (ms) n=13 median=5121 p90=6185 min=4661 max=8739
+  observed action to first worker (ms) n=13 median=444 p90=1001 min=345 max=1726
+  reviewer first inference (ms) n=13 median=4064 p90=4596 min=3573 max=5984
+
+before: observed / first action / first worker / end (ms) | actions | failing files
+  account.sum 57 4310 4661 38008 | score:redirect:arrived | report
+  account.max 57 4416 4761 36032 | score:redirect:arrived | volume,report
+  account.min 57 4712 5121 34143 | score:redirect:arrived | volume,report
+  account.positive 56 4737 5123 35049 | score:redirect:arrived | report
+  account.distinct 70 4423 4835 39336 | score:redirect:arrived | volume,report
+  region.sum 56 4394 4751 37996 | score:redirect:arrived | volume,report
+  region.max 57 4615 5059 35133 | score:redirect:arrived | report
+  region.min 72 4561 5562 33628 | score:redirect:arrived | volume,report
+  region.positive 60 4843 5340 36526 | score:redirect:arrived | volume,report
+  region.distinct 56 5115 5681 43337 | score:redirect:arrived | report
+  checkout 57 4465 5032 46393 | price:redirect:arrived | freight,checkout
+  leaderboard 65 7013 8739 47769 | parse:redirect:arrived | tally,leaderboard
+  free 73 5257 6185 61299 | clip:redirect:arrived | merge,free
+
+after SQL: 10/10 complete, 30/30 files pass
+  actions: {('verify', 'arrived'): 20, ('redirect', 'arrived'): 6}
+  director: 0 calls input=0 cache=0 output=0 total=0 USD=0.000000
+  worker: 26 calls input=28556 cache=0 output=1271 total=29827 USD=0.558576
+  all: 26 calls input=28556 cache=0 output=1271 total=29827 USD=0.558576
+  observed (ms) n=10 median=63 p90=77 min=59 max=81
+  first (ms) n=10 median=63 p90=77 min=59 max=81
+  totalMs (ms) n=10 median=13375.5 p90=14207 min=10258 max=17622
+  first worker (ms) n=10 median=666.5 p90=1222 min=435 max=1669
+  observed action to first worker (ms) n=10 median=606 p90=1151 min=373 max=1588
+  second worker (ms) n=6 median=1204 p90=2736 min=809 max=2736
+  second worker contacted before first model response: 6/6
+
+after Python: 3/3 complete, 9/9 files pass
+  actions: {('verify', 'arrived'): 6, ('redirect', 'arrived'): 3}
+  director: 0 calls input=0 cache=0 output=0 total=0 USD=0.000000
+  worker: 18 calls input=22163 cache=0 output=1105 total=23268 USD=0.443008
+  all: 18 calls input=22163 cache=0 output=1105 total=23268 USD=0.443008
+  observed (ms) n=3 median=99 p90=105 min=66 max=105
+  first (ms) n=3 median=99 p90=105 min=66 max=105
+  totalMs (ms) n=3 median=39094 p90=41437 min=24743 max=41437
+  first worker (ms) n=3 median=3100 p90=4505 min=1086 max=4505
+  observed action to first worker (ms) n=3 median=2995 p90=4406 min=1020 max=4406
+  last prerequisite tool to integration worker (ms) n=3 median=8501 p90=9188 min=5458 max=9188
+  second worker (ms) n=3 median=6064 p90=8513 min=1629 max=8513
+  second worker contacted before first model response: 3/3
+
+after combined: 13/13 complete, 39/39 files pass
+  actions: {('verify', 'arrived'): 26, ('redirect', 'arrived'): 9}
+  director: 0 calls input=0 cache=0 output=0 total=0 USD=0.000000
+  worker: 44 calls input=50719 cache=0 output=2376 total=53095 USD=1.001584
+  all: 44 calls input=50719 cache=0 output=2376 total=53095 USD=1.001584
+  observed (ms) n=13 median=66 p90=99 min=59 max=105
+  first (ms) n=13 median=66 p90=99 min=59 max=105
+  totalMs (ms) n=13 median=13862 p90=39094 min=10258 max=41437
+  first worker (ms) n=13 median=786 p90=3100 min=435 max=4505
+  observed action to first worker (ms) n=13 median=709 p90=2995 min=373 max=4406
+  last prerequisite tool to integration worker (ms) n=3 median=8501 p90=9188 min=5458 max=9188
+  second worker (ms) n=9 median=1629 p90=8513 min=809 max=8513
+  second worker contacted before first model response: 9/9
+
+after: observed / first action / first worker / end (ms) | actions | failing files
+  account.sum 71 71 1124 13862 | score:verify:arrived report:verify:arrived | -
+  account.max 71 71 1222 17622 | score:verify:arrived volume:redirect:arrived report:verify:arrived | -
+  account.min 81 81 1669 14207 | score:verify:arrived volume:redirect:arrived report:verify:arrived | -
+  account.positive 62 62 713 12499 | score:verify:arrived report:verify:arrived | -
+  account.distinct 77 77 786 13948 | score:verify:arrived volume:redirect:arrived report:verify:arrived | -
+  region.sum 62 62 435 13609 | score:verify:arrived volume:redirect:arrived report:verify:arrived | -
+  region.max 61 61 575 13142 | score:verify:arrived report:verify:arrived | -
+  region.min 59 59 620 11827 | score:verify:arrived volume:redirect:arrived report:verify:arrived | -
+  region.positive 59 59 445 10258 | score:verify:arrived volume:redirect:arrived report:verify:arrived | -
+  region.distinct 64 64 521 11642 | score:verify:arrived report:verify:arrived | -
+  checkout 66 66 1086 24743 | price:verify:arrived freight:redirect:arrived checkout:verify:arrived | -
+  leaderboard 105 105 3100 39094 | parse:verify:arrived tally:redirect:arrived leaderboard:verify:arrived | -
+  free 99 99 4505 41437 | clip:verify:arrived merge:redirect:arrived free:verify:arrived | -
+
+candidate without named checks (not in paired sample): 0/2 complete, 5/6 files pass
+  actions: {('redirect', 'arrived'): 4, ('verify', 'arrived'): 1}
+  director: 14 calls input=36461 cache=0 output=442 total=36903 USD=0.618736
+  worker: 5 calls input=5374 cache=0 output=239 total=5613 USD=0.105104
+  all: 19 calls input=41835 cache=0 output=681 total=42516 USD=0.723840
+  observed (ms) n=2 median=70.5 p90=81 min=60 max=81
+  first (ms) n=2 median=6916.5 p90=7612 min=6221 max=7612
+  totalMs (ms) n=2 median=62034 p90=62776 min=61292 max=62776
+  first worker (ms) n=2 median=7931 p90=9001 min=6861 max=9001
+  observed action to first worker (ms) n=2 median=1014.5 p90=1389 min=640 max=1389
+  reviewer first inference (ms) n=2 median=5310.5 p90=5365 min=5256 max=5365
+  second worker (ms) n=1 median=24915 p90=24915 min=24915 max=24915
+  second worker contacted before first model response: 0/1
+
+plain: observed / first action / first worker / end (ms) | actions | failing files
+  account.sum 81 7612 9001 62776 | score:redirect:arrived volume:verify:arrived report:redirect:arrived | -
+  account.max 60 6221 6861 61292 | score:redirect:arrived volume:redirect:arrived | report
+
+Controls
+timing {'first': 31, 'finishMs': 266, 'driftMs': 271, 'silenceMs': 302071, 'afterThresholdMs': 2071, 'states': ['passed', 'drift', 'stalled'], 'actions': 0, 'runs': 0}
+timing {'first': 33, 'finishMs': 267, 'driftMs': 273, 'silenceMs': 302074, 'afterThresholdMs': 2074, 'states': ['passed', 'drift', 'stalled'], 'actions': 0, 'runs': 0}
+timing {'first': 51, 'finishMs': 319, 'driftMs': 292, 'silenceMs': 302184, 'afterThresholdMs': 2184, 'states': ['passed', 'drift', 'stalled'], 'actions': 0, 'runs': 0}
+stops {'ms': 132, 'states': {'ok': 'passed', 'decision': 'decision', 'aborted': 'interrupted', 'drift': 'drift', 'generated': 'review', 'failed question': 'decision', 'unlinked question': 'decision', 'stale question': 'decision', 'async question': 'decision', 'barrier': 'waiting'}, 'actions': 0, 'runs': 0, 'reason': 'Check the workers before continuing'}

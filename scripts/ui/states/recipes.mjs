@@ -665,6 +665,23 @@ const directorJobs = {
     directorJob("j4", "Tell me when the build is done", "Every 10 min", { state: "paused", why: "Finished" }),
   ],
 };
+const pushProject = "/work/checkout";
+const pushWorkers = ["Retry policy", "Payment receipts", "Checkout integration"].map((title, i) => ({
+  path: `/fixture/worker-${i}.jsonl`, title, cwd: pushProject,
+}));
+const pushPolicy = {
+  mode: "supervise", events: true, project: pushProject, moves: ["verify", "redirect"], budget: 500,
+  deadline: CLOCK + 60 * MIN, limit: 3, restrictions: "", model: "", brief: "",
+  push: pushWorkers.map(({ path }, i) => ({ path, check: `npm test -- ${["retries", "receipts", "checkout"][i]}`, integration: i === 2 })),
+};
+const pushJob = directorJob("j5", "Finish checkout", "Every 30 min", {
+  task: "Check the selected workers. Hold integration until the other checks pass.",
+  policy: pushPolicy, looks: 5,
+  shift: { started: CLOCK - 3 * MIN, base: 0, workers: 0.08, comparisons: 0, cases: [],
+    actions: [{ at: CLOCK - MIN, path: pushWorkers[1].path, action: "verify", result: "arrived" }],
+    board: pushWorkers.map(({ path, title }, i) => ({ path, title, state: ["passed", "working", "waiting"][i] })),
+  },
+});
 const learned = [
   { title: "Release / Verify the client before switching", project: "/work/checkout", author: "agent", state: "active" },
   { title: "Checks / Reproduce duplicate retries", project: "/work/billing", author: "you", locked: true, state: "active" },
@@ -2153,6 +2170,22 @@ export const RECIPES = [
       await ui.el("[data-testid='shift-limit']");
     }),
   },
+  ...[false, true].map(edit => ({
+    id: edit ? "director-push-editor" : "director-push-board", group: "Director",
+    title: edit ? "Coding push: choose checks and an integration worker" : "Coding push: checks and the integration barrier",
+    setup: env => directorRoom(env, [
+      ...directorKnows(directorMemory, directorDrafts, { ok: true, jobs: [pushJob] }),
+      { method: "GET", path: "/api/sessions", query: "q=", body: { sessions: pushWorkers, projects: [] } },
+    ]),
+    run: directorPage("jobs", async ui => {
+      await ui.click("[data-testid='job-row'] button");
+      await ui.el("[data-testid='push-board']");
+      if (edit) {
+        await ui.click("[data-testid='job-configure']");
+        await ui.el("[data-testid='push-lanes']");
+      }
+    }),
+  })),
   {
     id: "director-discuss", group: "Director", title: "Discuss a chat reply inside Director",
     setup: env => directorSetup(env),

@@ -465,7 +465,7 @@ mod tests {
         lock_poisoned(&manager.children).insert(path.clone(), child.clone());
         let chat = Chat::row(&path);
         let send = manager.prompt(&chat, "warm", "hello", &[], PromptDelivery::Steer, |_| {
-            Ok(())
+            std::future::ready(Ok(()))
         });
         tokio::pin!(send);
         assert!(futures_util::poll!(&mut send).is_pending());

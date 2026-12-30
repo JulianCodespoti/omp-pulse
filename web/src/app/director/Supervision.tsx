@@ -1,5 +1,6 @@
 /** A chat job's permissions belong to the person using the phone, not to
  * Director or to a chat it reads. Keep them next to the evidence of each use. */
+import { XIcon } from "lucide-react";
 import { useState, type JSX } from "react";
 
 import { formatCost } from "@/domain/usage-meter";
@@ -7,7 +8,7 @@ import { cn } from "@/lib/utils";
 import { Segmented } from "../ui/Segmented";
 import { BottomSheet, SectionLabel } from "../ui/Sheet";
 import { useDirector } from "./DirectorScope";
-import { useJobChange, useJobProjects, type Checkpoint, type DirectorJob, type Mode, type Move, type Policy, type Verdict } from "./jobs";
+import { PROGRESS, type Lane, useJobChange, useJobProjects, type Checkpoint, type DirectorJob, type Mode, type Move, type Policy, type Verdict } from "./jobs";
 
 const MODES = [
   { value: "watch", label: "Watch" },
@@ -33,7 +34,7 @@ const money = (amount: number) => formatCost(amount) || "$0";
 
 export function ShiftEditor({ job, onClose }: { job?: DirectorJob; onClose: () => void }): JSX.Element {
   const { busy, change } = useJobChange();
-  const projects = useJobProjects();
+  const { projects, sessions } = useJobProjects();
   const interval = !job || !!job.schedule?.every;
   const [revision] = useState(job?.shift?.started ?? 0);
   const [title, setTitle] = useState(job?.title ?? "Check running chats");
@@ -45,26 +46,33 @@ export function ShiftEditor({ job, onClose }: { job?: DirectorJob; onClose: () =
   const [budget, setBudget] = useState(policy.budget ? String(policy.budget / 100) : "");
   const [deadline, setDeadline] = useState(localDate(policy.deadline));
   const update = (patch: Partial<Policy>) => setPolicy(previous => ({ ...previous, ...patch }));
+  const lanes = policy.push;
+  const workers = sessions.filter(s => s.cwd === policy.project && !s.continuedIn);
+  const editLane = (path: string, patch: Partial<Lane>) => update({
+    push: lanes?.map(l => l.path === path ? { ...l, ...patch } : patch.integration ? { ...l, integration: false } : l),
+  });
   const active = policy.mode !== "watch";
   const allowed = (move: Move) => policy.moves.includes(move);
   const select = (mode: Mode) => {
     // Switching away revokes, rather than hides, more powerful permissions.
     const moves = policy.moves.filter(key => mode === "manage" || (mode === "supervise" && key !== "launch" && key !== "model"));
-    update({ mode, moves, limit: mode === "watch" ? 0 : policy.limit || 1 });
+    update({ mode, moves, push: undefined, limit: mode === "watch" ? 0 : policy.limit || 1 });
   };
   const cents = Math.round(Number(budget) * 100);
   const end = deadline ? new Date(deadline).getTime() : 0;
-  const invalid = !title.trim() || !task.trim() || minutes < 5 || minutes > 10080 || !Number.isInteger(minutes)
+  const invalid = !title.trim() || (!lanes && !task.trim())
+    || (lanes && (lanes.length < 2 || lanes.some(l => !l.check.trim() || !workers.some(w => w.path === l.path)))) || minutes < 5 || minutes > 10080 || !Number.isInteger(minutes)
     || (budget !== "" && !(cents > 0)) || (deadline !== "" && !(end > Date.now()))
     || (active && (!policy.project.trim() || !cents || !end || policy.limit < 1 || policy.limit > 12 || !Number.isInteger(policy.limit) || !policy.moves.length))
     || (allowed("launch") && !policy.brief.trim()) || (allowed("model") && !policy.model.includes("/"));
   const save = async () => {
     if (invalid || busy) return;
     const saved = await change(job?.id ?? "", job ? "change" : "create", {
-      title, task,
+      title, task: lanes ? "Check the selected workers. Hold integration until the other checks pass." : task,
       // Editing an existing job must preserve its days, hours and named chats.
       ...(job ? { revision } : { schedule: { every: minutes }, watch: { kind: "chats", of: [] } }),
-      policy: { ...policy, project: policy.project.trim(), deadline: end, budget: cents,
+      ...(lanes ? { watch: { kind: "chats" as const, of: lanes.map(l => l.path) } } : {}),
+      policy: { ...policy, push: lanes?.map(l => ({ ...l, check: l.check.trim() })), project: policy.project.trim(), deadline: end, budget: cents,
         model: allowed("model") ? policy.model.trim() : "", brief: allowed("launch") ? policy.brief.trim() : "" },
     });
     if (saved) onClose();
@@ -76,18 +84,45 @@ export function ShiftEditor({ job, onClose }: { job?: DirectorJob; onClose: () =
       </button>}>
       <div className="director-sheet flex flex-col gap-4 pb-4">
         <Segmented<Mode> aria-label="Supervision" testId="shift-mode" options={MODES} value={policy.mode} onChange={select} />
-        <p className="text-ui text-muted-foreground">{active ? "Only the actions you tick. Director can’t answer approvals or write its own instructions to a worker." : "Director reports gaps and drafts replies. You decide what to send."}</p>
+        {policy.mode === "supervise" && interval ? <label className={ROW}>
+          <input type="checkbox" data-testid="push-enable" className="size-5 accent-primary" checked={!!lanes}
+            onChange={e => update({ push: e.target.checked ? [] : undefined, events: true, moves: [], limit: e.target.checked ? 3 : 1 })} />
+          Coordinate a coding push
+        </label> : null}
+        <p className="text-ui text-muted-foreground">{lanes ? "Director checks the last foreground bash result locally. It can ask each worker once to finish its task and run your command. It can’t approve anything." : active ? "Only the actions you tick. Director can’t answer approvals or write its own instructions to a worker." : "Director reports gaps and drafts replies. You decide what to send."}</p>
         <label className={LABEL}>Job name<input className={FIELD} value={title} maxLength={60} onChange={e => setTitle(e.target.value)} /></label>
-        <label className={LABEL}>What should be ready?<textarea rows={2} className={cn(FIELD, "field-sizing-content resize-none")} value={task} maxLength={4000} onChange={e => setTask(e.target.value)} /></label>
+        {!lanes ? <label className={LABEL}>What should be ready?<textarea rows={2} className={cn(FIELD, "field-sizing-content resize-none")} value={task} maxLength={4000} onChange={e => setTask(e.target.value)} /></label> : null}
         <label className={LABEL}>Project on this computer
-          <input data-testid="shift-project" className={FIELD} placeholder={active ? "Full folder path" : "All watched chats"} list="shift-folders" value={policy.project} onChange={e => update({ project: e.target.value })} />
+          <input data-testid="shift-project" className={FIELD} placeholder={active ? "Full folder path" : "All watched chats"} list="shift-folders" value={policy.project} onChange={e => update({ project: e.target.value, push: lanes ? [] : undefined })} />
           <datalist id="shift-folders">{projects.map(path => <option key={path} value={path} />)}</datalist>
         </label>
+        {lanes ? <section className="flex flex-col gap-3" data-testid="push-lanes">
+          <SectionLabel>Workers · {lanes.length} of 10</SectionLabel>
+          <p className="text-meta text-muted-foreground">Choose at least two chats. Mark one to run last if it depends on all the others. Use the exact test command, without shell operators.</p>
+          {lanes.map(lane => {
+            const worker = workers.find(w => w.path === lane.path);
+            const name = worker?.title || job?.shift?.board?.find(r => r.path === lane.path)?.title || lane.path;
+            return <div key={lane.path} className="rounded-xl bg-card px-3 py-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate text-ui font-medium">{name}</span>
+                <button type="button" aria-label={`Remove ${name}`} className={cn(BUTTON, "flex min-w-11 shrink-0 items-center justify-center")} onClick={() => update({ push: lanes.filter(l => l !== lane) })}><XIcon className="size-4" /></button>
+              </div>
+              {!worker ? <p className="text-meta text-muted-foreground">Not in recent project chats</p> : null}
+              <input aria-label={`Check for ${name}`} className={cn(FIELD, "bg-background font-mono")} placeholder="npm test" maxLength={200} value={lane.check} onChange={e => editLane(lane.path, { check: e.target.value })} />
+              <label className={ROW}><input type="checkbox" checked={lane.integration} className="size-5 accent-primary" onChange={e => editLane(lane.path, { integration: e.target.checked })} />Run last</label>
+            </div>;
+          })}
+          {lanes.length < 10 ? <select aria-label="Add worker" data-testid="push-add" value="" className={FIELD} disabled={!workers.length}
+            onChange={e => update({ push: [...lanes, { path: e.target.value, check: "", integration: false }] })}>
+            <option value="" disabled>{workers.length ? "Add worker…" : "Choose a project with recent chats"}</option>
+            {workers.filter(w => !lanes.some(l => l.path === w.path)).map(w => <option value={w.path} key={w.path}>{w.title || w.path}</option>)}
+          </select> : null}
+        </section> : null}
         {active ? <section>
           <SectionLabel>Allowed actions</SectionLabel>
-          {MOVES.filter(m => !m.manage || policy.mode === "manage").map(({ key, label }) => (
+          {MOVES.filter(m => lanes ? m.key === "verify" || m.key === "redirect" : !m.manage || policy.mode === "manage").map(({ key, label }) => (
             <label className={ROW} key={key}><input className="size-5 shrink-0 accent-primary" type="checkbox" checked={allowed(key)} data-testid={`move-${key}`}
-              onChange={e => update({ moves: e.target.checked ? [...policy.moves, key] : policy.moves.filter(move => move !== key) })} />{label}</label>
+              onChange={e => update({ moves: e.target.checked ? [...policy.moves, key] : policy.moves.filter(move => move !== key) })} />{lanes ? key === "verify" ? "Ask for missing or failed checks" : "Redirect a worker that ran another command" : label}</label>
           ))}
           {allowed("launch") ? <label className={LABEL}>Exact first task<textarea className={FIELD} maxLength={2000} value={policy.brief} onChange={e => update({ brief: e.target.value })} /></label> : null}
           {allowed("model") ? <label className={LABEL}>Model for new or idle workers<input className={FIELD} placeholder="provider/id" value={policy.model} onChange={e => update({ model: e.target.value })} /></label> : null}
@@ -98,9 +133,9 @@ export function ShiftEditor({ job, onClose }: { job?: DirectorJob; onClose: () =
         <label className={LABEL}>Budget in USD{active ? "" : " (optional)"}<input type="number" data-testid="shift-budget" inputMode="decimal" min="0.01" step="0.01" className={FIELD} value={budget} onChange={e => setBudget(e.target.value)} /></label>
         <label className={LABEL}>Deadline on this phone{active ? "" : " (optional)"}<input className={FIELD} data-testid="shift-end" type="datetime-local" value={deadline} onChange={e => setDeadline(e.target.value)} /></label>
         <p className="text-meta text-muted-foreground">Limits stop new reviews and actions, not work in progress. Estimates include Director and worker usage after intervention. Costs can go over.</p>
-        {job ? <p className="text-ui text-foreground">{job.when} · same chats{job.state === "paused" ? " · stays paused" : ""}</p>
+        {job ? <p className="text-ui text-foreground">{job.when}{lanes ? "" : " · same chats"}{job.state === "paused" ? " · stays paused" : ""}</p>
           : <label className={LABEL}>Check every (minutes)<input type="number" className={FIELD} min={5} max={10080} value={minutes || ""} onChange={e => setMinutes(Number(e.target.value))} /></label>}
-        {interval ? <label className={ROW}><input className="size-5 shrink-0 accent-primary" type="checkbox" checked={policy.events} onChange={e => update({ events: e.target.checked })} />Also check plans, first results, blockers and finishes as they happen</label> : null}
+        {interval && !lanes ? <label className={ROW}><input className="size-5 shrink-0 accent-primary" type="checkbox" checked={policy.events} onChange={e => update({ events: e.target.checked })} />Also check plans, first results, blockers and finishes as they happen</label> : null}
         <p className="text-meta text-muted-foreground">Keeps the last 12 local reviews, including excerpts from chats. {job?.shift ? "Replacing this shift resets its limits and clears its reviews and actions." : ""}</p>
       </div>
     </BottomSheet>
@@ -149,10 +184,22 @@ export function Supervision({ job, configure }: { job: DirectorJob; configure: (
   return (
     <section className="flex flex-col gap-2">
       <div className="flex items-center justify-between">
-        <h3 className="font-medium">{mode}{policy?.events ? " · checkpoints on" : ""}</h3>
+        <h3 className="font-medium">{policy?.push ? "Coding push" : `${mode}${policy?.events ? " · checkpoints on" : ""}`}</h3>
         <button type="button" className={BUTTON} data-testid="job-configure" disabled={!!job.running || job.replaying} onClick={configure}>{shift ? "Edit shift" : "Set up supervision"}</button>
       </div>
       {policy && shift ? <>
+        {shift.board?.length ? <div className="divide-y divide-hairline rounded-xl bg-card px-4" data-testid="push-board">
+          {shift.board.map(row => {
+            const lane = policy.push?.find(l => l.path === row.path);
+            return <button key={row.path} type="button" disabled={!director} onClick={() => director?.openChat(row.path)} className="block w-full py-3 text-left">
+              <span className="flex flex-wrap items-baseline justify-between gap-x-2 text-ui">
+                <span className="min-w-0 truncate font-medium">{row.title || "Worker"}</span>
+                <span className={row.state === "passed" ? "text-primary-text" : "text-muted-foreground"}>{PROGRESS[row.state]}</span>
+              </span>
+              <span className="block break-all text-meta text-muted-foreground">{lane?.integration ? "Run last · " : ""}{lane?.check}</span>
+            </button>;
+          })}
+        </div> : null}
         <div className="flex flex-col gap-1 break-words rounded-xl bg-card px-4 py-3 text-ui tabular-nums text-muted-foreground">
           <p>{policy.project || "All watched chats"}</p>
           <p>{money(Math.max(0, job.cost - shift.base - shift.comparisons) + shift.workers)}{policy.budget ? ` of $${(policy.budget / 100).toFixed(2)}` : ""} estimated{policy.deadline ? ` · until ${when(policy.deadline)}` : ""}</p>

@@ -3,6 +3,7 @@
 //! A worker is more powerful than its reviewer. Never send model prose to it
 //! unattended, even from a job whose owner has approved steering.
 
+pub(crate) mod push;
 use super::{Job, State, Watch};
 use crate::server::director_brief::{Chat, Depth, Moment, clip, tell};
 use crate::server::library::sensitive;
@@ -10,6 +11,7 @@ use crate::sessions::{
     index,
     jsonl::{self, CHECKPOINT_PREFIX as PREFIX, Story},
 };
+use push::Lane;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -80,6 +82,8 @@ pub struct Policy {
     pub restrictions: String,
     pub model: String,
     pub brief: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) push: Vec<Lane>,
 }
 
 impl Policy {
@@ -167,6 +171,8 @@ pub struct Shift {
     pub comparisons: f64,
     pub actions: Vec<Intervention>,
     pub cases: Vec<Case>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) board: Vec<push::Row>,
     /// The selected case, indexed only while the list is frozen.
     pub replay: Option<usize>,
 }
@@ -228,7 +234,12 @@ fn intent(story: &Story) -> String {
     let Some(turn) = human(story) else {
         return String::new();
     };
-    super::look::hash(std::iter::once(&turn.request).chain(turn.answers.iter().map(|a| &a.text)))
+    let mark = story.human_mark.unwrap_or_default().to_string();
+    super::look::hash(
+        [&mark, &turn.request]
+            .into_iter()
+            .chain(turn.answers.iter().map(|a| &a.text)),
+    )
 }
 
 /// A milestone is stable across token updates, tool output and repeated test runs.
@@ -258,7 +269,28 @@ pub(super) fn checkpoint(chat: &Chat, story: &Story) -> Option<String> {
     } else {
         return None;
     };
-    Some(format!("{}:{stage}", turn.at?))
+    // A correction can keep the timestamp. A terminal answer can also
+    // change without a new request. Ignore ordinary tool and token churn.
+    let change = match stage {
+        "finished" => story.revision.unwrap_or_default().to_string(),
+        "blocked" => super::look::hash([&chat.question, &chat.approval]),
+        _ => String::new(),
+    };
+    Some(format!("{}:{stage}:{}:{change}", turn.at?, intent(story)))
+}
+
+pub(super) fn silent(chat: &Chat, story: &Story, moment: &Moment) -> bool {
+    let alive = chat
+        .active_at
+        .max(crate::server::director_brief::time(story.alive_at).unwrap_or_default());
+    alive != 0
+        && chat.running
+        && chat.agents == 0
+        && !chat.waits_for_itself
+        && story.jobs.is_empty()
+        // A compiler or a test runner may have nothing to say for minutes.
+        // Report prolonged silence, but never send into a running tool.
+        && moment.silence(chat, alive) >= if story.open.is_empty() { 300_000 } else { crate::server::director_brief::SILENT_MS }
 }
 
 impl Case {
@@ -272,6 +304,37 @@ impl Case {
         let plan = latest
             .and_then(|t| t.first.as_ref())
             .map_or("", |first| first.text.as_str());
+        let mut lines = vec![excerpt(packet, 1100)];
+        let request = latest.map_or("", |t| t.request.as_str());
+        if goal != request {
+            lines.push(format!("Original: {}", excerpt(goal, 500)));
+        }
+        lines.push(format!("Latest request: {}", excerpt(request, 750)));
+        for answer in latest
+            .into_iter()
+            .flat_map(|t| t.answers.iter().rev().take(3))
+        {
+            lines.push(format!(
+                "Human answer (newest first): {}",
+                excerpt(&answer.text, 240)
+            ));
+        }
+        if let Some(turn) = story.turns.last() {
+            if !plan.is_empty() && turn.reply != plan {
+                lines.push(format!("Plan: {}", excerpt(plan, 400)));
+            }
+            if let Some(report) = &turn.report
+                && report.text != turn.reply
+            {
+                lines.push(format!("Earlier stop: {}", excerpt(&report.text, 400)));
+            }
+            lines.push(format!(
+                "{} tool errors / {} calls. Latest: {}",
+                turn.tool_errors,
+                turn.tool_calls,
+                excerpt(&turn.reply, 850)
+            ));
+        }
         Self {
             at,
             path: chat.path.clone(),
@@ -279,13 +342,7 @@ impl Case {
             decision: chat.awaiting || !chat.approval.is_empty(),
             title: excerpt(&chat.title, 120),
             turn: latest.and_then(|t| t.at),
-            evidence: format!(
-                "Original: {}\nLatest request: {}\nPlan: {}\n{}",
-                excerpt(goal, 700),
-                excerpt(latest.map_or("", |t| &t.request), 700),
-                excerpt(plan, 600),
-                excerpt(packet, 2600)
-            ),
+            evidence: lines.join("\n"),
             baseline: None,
             cost: None,
             elapsed: None,
@@ -425,7 +482,7 @@ impl Shift {
                         moment.now,
                         chat,
                         story,
-                        &tell(chat, story, moment, Depth::Whole),
+                        &tell(chat, story, moment, Depth::State),
                     )
                 });
                 case.baseline = index::session_cost(&chat.path);
@@ -500,6 +557,7 @@ impl Job {
             return Err("Stop the run before editing a chat job.".into());
         }
         policy.check(now)?;
+        policy.check_push(&self.watch)?;
         if policy.events && self.schedule.every.is_none() {
             return Err("Choose an interval for checkpoint reviews.".into());
         }
@@ -509,7 +567,12 @@ impl Job {
         self.seen.clear();
         self.looked = None;
         self.asked = false;
+        let board = policy.pin()?;
+        if !board.is_empty() && self.schedule.open(&super::local(now)) {
+            self.next = now;
+        }
         self.shift = Some(Shift {
+            board,
             policy,
             started: now,
             base: self.cost,
@@ -520,6 +583,38 @@ impl Job {
             replay: None,
         });
         Ok(())
+    }
+
+    /// One intervention spends this review's grant, not every other worker's
+    /// checkpoint. Only a delivered move can buy a follow-up: a deliberate
+    /// quiet review must not start a loop.
+    pub(crate) fn more_workers(&mut self) -> bool {
+        let (Some(s), Some(run)) = (&self.shift, &mut self.running) else {
+            return false;
+        };
+        if !s.policy.events
+            || s.actions.len() >= usize::from(s.policy.limit)
+            || !s.actions.iter().any(|a| {
+                a.at == run.started && matches!(a.result, Delivery::Arrived | Delivery::Forwarded)
+            })
+        {
+            return false;
+        }
+        let mut more = false;
+        for case in s
+            .cases
+            .iter()
+            .filter(|c| c.at == run.started && !c.decision)
+        {
+            if !s
+                .actions
+                .iter()
+                .any(|a| a.path == case.path && Some(a.turn) == case.turn)
+            {
+                more |= run.seen.remove(&case.path).is_some();
+            }
+        }
+        more
     }
 
     pub fn limit(&self, now: u64) -> Option<&'static str> {
@@ -545,7 +640,25 @@ impl Job {
         now: u64,
     ) -> Result<Permit, String> {
         let run = self.running.as_ref().ok_or("This run is over.")?;
-        if self.state != State::Active || self.limit(now).is_some() || run.report.is_some() {
+        if run.report.is_some()
+            || self
+                .shift
+                .as_ref()
+                .is_some_and(|s| !s.policy.push.is_empty())
+        {
+            return Err("This run cannot steer a worker.".into());
+        }
+        self.reserve_at(action, target, run.started, now)
+    }
+
+    fn reserve_at(
+        &mut self,
+        action: Move,
+        target: Option<(&Chat, &Story)>,
+        at: u64,
+        now: u64,
+    ) -> Result<Permit, String> {
+        if self.state != State::Active || self.limit(now).is_some() {
             return Err("This job cannot intervene now.".into());
         }
         let s = self.shift.as_mut().ok_or("Watch only.")?;
@@ -553,7 +666,7 @@ impl Job {
         if !p.permits(action)
             || s.replay.is_some()
             || s.actions.len() >= usize::from(p.limit)
-            || s.actions.iter().any(|a| a.at == run.started)
+            || s.actions.iter().any(|a| a.at == at)
         {
             return Err("This intervention is not available.".into());
         }
@@ -563,7 +676,7 @@ impl Job {
                 let case = s
                     .cases
                     .iter()
-                    .find(|c| c.at == run.started && c.path == chat.path)
+                    .find(|c| c.at == at && c.path == chat.path)
                     .ok_or("Not in this review.")?;
                 let turn = case.turn.ok_or("No human request.")?;
                 if s.actions
@@ -582,7 +695,7 @@ impl Job {
             _ => return Err("Name one eligible chat, or launch once without a target.".into()),
         };
         s.actions.push(Intervention {
-            at: run.started,
+            at,
             action,
             path: path.clone(),
             turn,

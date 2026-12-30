@@ -1402,14 +1402,14 @@ impl ChildManager {
     /// `into` is told which session file the message is about to be written to.
     /// Nothing is sent when it fails: only that file can prove a delivery whose
     /// answer is lost.
-    pub async fn prompt(
+    pub async fn prompt<F: Future<Output = Result<(), String>> + Send>(
         &self,
         chat: &Chat,
         command_id: &str,
         text: &str,
         images: &[Value],
         delivery: PromptDelivery,
-        into: impl Fn(&str) -> Result<(), String>,
+        into: impl Fn(String) -> F,
     ) -> Result<Sent, DispatchError> {
         let mut retried = false;
         loop {
@@ -1424,7 +1424,7 @@ impl ChildManager {
                 },
                 start.elapsed().as_millis() as u64,
             );
-            into(&session)?;
+            into(session.clone()).await?;
             // Recheck the actual writer's file, not the one first named in
             // the request. Boot, waiting for a slot and switching can all
             // have given another device time to finish the work.

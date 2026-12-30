@@ -20,6 +20,10 @@ pub(in crate::server::http) struct Sending {
     pub text: String,
     pub images: Vec<Value>,
     pub delivery: PromptDelivery,
+    /// A supervisor send must still have a grant when it reaches the writer.
+    /// It never waits in, or migrates with, the phone outbox.
+    #[serde(skip)]
+    pub grant: Option<Grant>,
     /// It waits for its turn or for a free agent, and nobody has been given it.
     #[serde(skip)]
     held: AtomicBool,
@@ -50,6 +54,7 @@ impl Sending {
             text: text.to_owned(),
             images,
             delivery,
+            grant: None,
             held: AtomicBool::new(false),
             changed: Arc::default(),
         }
@@ -86,7 +91,7 @@ impl Sending {
     // Wait for the earlier sends to name their files, but only those to
     // this chat to finish. Subscribe while holding both the lock and the
     // earlier send, then release both before waiting for it to go away.
-    fn previous(&self, file: &str) -> Option<tokio::sync::futures::OwnedNotified> {
+    pub(super) fn previous(&self, file: &str) -> Option<tokio::sync::futures::OwnedNotified> {
         let mut sends = SENDS.lock().unwrap_or_else(|p| p.into_inner());
         let here = sends
             .iter()

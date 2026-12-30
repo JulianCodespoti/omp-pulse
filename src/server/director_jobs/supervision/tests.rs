@@ -303,3 +303,130 @@ fn an_event_matches_the_same_checkpoint_until_the_worker_has_a_result() {
     story.turns[0].pictures += 1;
     assert!(check(&job, &chat, &story, 500).news.is_some());
 }
+
+#[test]
+fn push_is_a_bounded_named_grant_not_a_project_wildcard() {
+    let mut p = policy(Mode::Supervise);
+    p.moves = vec![Move::Verify];
+    let lane = |path: &str, integration| Lane {
+        path: path.into(),
+        check: "cargo test".into(),
+        integration,
+    };
+    p.push = vec![lane("a", false), lane("b", true)];
+    let named = Watch::Chats(vec!["a".into(), "b".into()]);
+    assert!(p.check_push(&named).is_ok());
+    assert!(p.check_push(&Watch::Chats(vec![])).is_err());
+    p.push[0].integration = true;
+    assert!(p.check_push(&named).is_err());
+    p.push[0] = lane("b", false);
+    assert!(p.check_push(&named).is_err());
+    p.push[0] = lane("a", false);
+    p.push[0].check = "cargo test\nmake deploy".into();
+    assert!(p.check_push(&named).is_err());
+    p.push[0] = lane("a", false);
+    p.mode = Mode::Watch;
+    assert!(p.check_push(&named).is_err());
+}
+
+proptest! {
+    #[test]
+    fn release_only_after_every_current_receipt(times in prop::collection::vec(1u64..1_000_000, 1..9), at in 1u64..1_000_000) {
+        use push::Progress;
+        let proved:Vec<_>=times.iter().map(|t|Progress::Passed(*t)).collect();
+        let expected=if times.iter().all(|t|*t<at){Progress::Passed(at)}else{Progress::Missing};
+        prop_assert_eq!(push::integration(Progress::Passed(at),proved.iter().copied()),expected);
+        for blocker in [Progress::Working,Progress::Stalled,Progress::Decision,Progress::Failed,Progress::Changed,Progress::Unknown] {
+            prop_assert_eq!(push::integration(Progress::Missing,proved.iter().copied().chain([blocker])),Progress::Waiting);
+        }
+    }
+}
+
+#[test]
+fn silence_does_not_need_another_worker_event_and_sleep_does_not_count() {
+    let chat = Chat {
+        running: true,
+        active_at: 1,
+        ..Default::default()
+    };
+    let mut moment = Moment {
+        now: 300_001,
+        ..Default::default()
+    };
+    assert!(silent(&chat, &Story::default(), &moment));
+    let tool = Story {
+        open: vec![jsonl::OpenCall::default()],
+        ..Default::default()
+    };
+    assert!(!silent(&chat, &tool, &moment));
+    assert!(silent(
+        &chat,
+        &tool,
+        &Moment {
+            now: 1_800_001,
+            ..Default::default()
+        }
+    ));
+    moment.here.asleep = vec![(50, 5000)];
+    assert!(!silent(&chat, &Story::default(), &moment));
+    moment.here.asleep.clear();
+    assert!(!silent(
+        &chat,
+        &Story {
+            alive_at: Some(290_000),
+            ..Default::default()
+        },
+        &moment
+    ));
+    assert!(!silent(
+        &Chat { agents: 1, ..chat },
+        &Story::default(),
+        &moment
+    ));
+}
+
+#[test]
+fn only_a_delivered_move_reopens_the_other_unanswered_checkpoints() {
+    let mut job = running();
+    let story = Story {
+        turns: vec![StoryTurn {
+            at: Some(21),
+            request: "Implement".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    for path in ["one", "two", "decision"] {
+        let chat = Chat {
+            path: path.into(),
+            awaiting: path == "decision",
+            ..Default::default()
+        };
+        job.running
+            .as_mut()
+            .unwrap()
+            .seen
+            .insert(path.into(), "stage".into());
+        job.shift
+            .as_mut()
+            .unwrap()
+            .cases
+            .push(Case::capture(200, &chat, &story, "packet"));
+    }
+    assert!(!job.more_workers());
+    job.shift.as_mut().unwrap().actions.push(Intervention {
+        at: 200,
+        action: Move::Verify,
+        path: "one".into(),
+        turn: 21,
+        result: Delivery::Unknown,
+        baseline: 1.0,
+    });
+    assert!(!job.more_workers());
+    job.shift.as_mut().unwrap().actions[0].result = Delivery::Arrived;
+    assert!(job.more_workers());
+    assert!(!job.more_workers());
+    let seen = &job.running.as_ref().unwrap().seen;
+    assert!(seen.contains_key("one") && seen.contains_key("decision"));
+    assert!(!seen.contains_key("two"));
+}

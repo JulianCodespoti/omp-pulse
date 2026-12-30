@@ -198,7 +198,55 @@ pub(super) async fn prompt(
     State(state): State<Arc<AppState>>,
     body: Option<Json<Value>>,
 ) -> Response {
-    let body = body_value(body);
+    send(state, body_value(body), None).await
+}
+
+/// Never deserialised from a phone. The writer can take seconds to boot, so
+/// recheck the limits and every prerequisite at handoff, not only at enqueue.
+#[derive(Clone)]
+pub(super) struct Grant {
+    pub id: String,
+    pub at: u64,
+    pub dir: PathBuf,
+    pub inputs: Vec<(String, u64)>,
+}
+
+impl Sending {
+    async fn permitted(&self, file: &str) -> bool {
+        let Some(grant) = self.grant.clone() else {
+            return true;
+        };
+        if self.session != file {
+            return false;
+        }
+        let path = self.session.clone();
+        off_runtime(move || {
+            use crate::server::director_jobs::{self as jobs, supervision::Delivery};
+            let mut book = jobs::read(&grant.dir).ok()?;
+            let job = book.job(&grant.id).ok()?;
+            let shift = job.shift.as_mut()?;
+            shift.refresh_cost(None).ok()?;
+            let a = shift.actions.last()?;
+            let now = crate::telemetry::now_ms();
+            Some(
+                a.path == path
+                    && a.at == grant.at
+                    && a.result == Delivery::Unknown
+                    && job.local_push()
+                    && job.state == jobs::State::Active
+                    && job.limit(now).is_none()
+                    && job.schedule.open(&jobs::local(now))
+                    && grant.inputs.iter().all(|(path, revision)| {
+                        jsonl::reply_leaf(FsPath::new(path), *revision).is_some()
+                    }),
+            )
+        })
+        .await
+            == Some(Some(true))
+    }
+}
+
+pub(super) async fn send(state: Arc<AppState>, body: Value, grant: Option<Grant>) -> Response {
     let Some(raw) = session_path_from_body(&body) else {
         return err_status(StatusCode::BAD_REQUEST, "sessionPath required");
     };
@@ -251,7 +299,9 @@ pub(super) async fn prompt(
     let witness = CommandLedger::transcript_witness(&session, text, images.len());
     // Before the ledger knows of it: what it knows of and nobody is sending was
     // cut off.
-    let sending = Sending::new([raw, &session, command_id, text], images, delivery).begin();
+    let mut sending = Sending::new([raw, &session, command_id, text], images, delivery);
+    sending.grant = grant;
+    let sending = sending.begin();
     // A blocking write can finish even after hyper drops this handler. Start
     // the independent task *before* that write: losing the link as it committed
     // used to leave a dispatching receipt with nobody to send the message.
@@ -338,16 +388,26 @@ async fn prompt_route(
     }
     // The receipt stays bound to the chat the phone sent it for. Everything else
     // is about the file its conversation goes on in, whoever has that one.
-    let chat = sending
-        .wait_for_turn(|| Chat::act(&state.children, &sending.session))
-        .await;
     let command_id = sending.command_id.as_str();
+    let chat = if sending.grant.is_some() {
+        let chat = Chat::act(&state.children, &sending.session).await;
+        if chat.file() != sending.session || sending.previous(chat.file()).is_some() {
+            return changed(&state.commands, command_id);
+        }
+        chat
+    } else {
+        sending
+            .wait_for_turn(|| Chat::act(&state.children, &sending.session))
+            .await
+    };
+
     // Refuse an already outdated send before starting an agent. Check
     // again at handoff: it may have waited behind another turn.
     if sending.delivery.reply_leaf(chat.file()).await.is_err() {
         return changed(&state.commands, command_id);
     }
-    match write_path(state, chat.file()).await {
+    let writer = write_path(state, chat.file()).await;
+    match writer {
         WritePath::Refused(reason) => {
             return state.commands.update(
                 command_id,
@@ -466,6 +526,9 @@ async fn send_to_desktop(
         Ok(Some(leaf)) if supports("prompt_if_unchanged") => params["afterLeaf"] = json!(leaf),
         _ => return changed(commands, command_id),
     }
+    if !sending.permitted(session).await {
+        return changed(commands, command_id);
+    }
     let outcome = crate::omp::desktop::send_prompt(session, pid, params).await;
     // The owner answers only after omp accepted the message into its
     // prompt flow, so a success is a real hand-off, not a socket
@@ -552,7 +615,7 @@ pub(super) async fn dispatch_child_prompt(
             .entry(session.to_string())
             .or_default(),
     );
-    sending.is_held(true);
+    sending.is_held(sending.grant.is_none());
     let order = gate.lock().await;
     sending.is_held(false);
     let started = Instant::now();
@@ -565,7 +628,12 @@ pub(super) async fn dispatch_child_prompt(
             if wake.is_some() && sending.delivery.reply_leaf(session).await.is_err() {
                 break Err(DispatchError::Unsent(CHAT_CHANGED.to_owned()));
             }
-            let into = |file: &str| ledger.written_in(command_id, file);
+            let into = |file: String| async move {
+                if !sending.permitted(&file).await {
+                    return Err(CHAT_CHANGED.to_owned());
+                }
+                ledger.written_in(command_id, &file)
+            };
             match children
                 .prompt(
                     chat,
@@ -578,7 +646,8 @@ pub(super) async fn dispatch_child_prompt(
                 .await
             {
                 Err(DispatchError::Unsent(e))
-                    if crate::omp::child::agents_busy_message(&e).is_some() => {}
+                    if sending.grant.is_none()
+                        && crate::omp::child::agents_busy_message(&e).is_some() => {}
                 other => break other,
             }
             if let Err(e) = sending.record_wait(ledger, children.cap()) {

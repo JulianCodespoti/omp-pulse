@@ -11,6 +11,7 @@
 //! at any point is picked up where it was.
 
 mod intervene;
+mod push;
 
 use super::super::auth::AuthContext;
 use super::super::{
@@ -228,6 +229,21 @@ pub(in crate::server::http) async fn change(
             err("Only a run reports.")
         };
     }
+    if let Some(policy) = request.policy.as_ref().filter(|p| !p.push.is_empty()) {
+        if by_director || policy.push.len() > 10 {
+            return err("Only the phone can select up to ten workers.");
+        }
+        let Some(chats) = chats_here(&state).await else {
+            return err("Could not read the local chats.");
+        };
+        if policy
+            .push
+            .iter()
+            .any(|lane| !chats.iter().any(|c| c.path == lane.path) || !is_known(&state, &lane.path))
+        {
+            return err("Choose existing local coding chats.");
+        }
+    }
     let talk = current_director_session(&state);
     let dir = state.cfg.state_dir.clone();
     let changed = off_runtime(move || {
@@ -376,7 +392,15 @@ fn apply(
                 job.asked = true;
             }
         }
-        Action::Resume => job.resume(now),
+        Action::Resume => {
+            job.resume(now);
+            if job.local_push() && job.schedule.open(&jobs::local(now)) {
+                job.next = now;
+            }
+        }
+        Action::Run if job.local_push() && job.state != JobState::Active => {
+            return Err("Resume the push first.".into());
+        }
         Action::Run => job.asked = true,
         Action::Pause => job.pause(""),
         Action::Remove => {
@@ -557,15 +581,16 @@ pub fn start(state: &Arc<AppState>) {
     crate::task::spawn(async move {
         let mut pending = BTreeSet::new();
         let mut batch = false;
+        let mut watchdog = 0;
         loop {
-            let nap = step(&state, &mut pending, &mut batch).await;
+            let nap = step(&state, &mut pending, &mut batch, &mut watchdog).await;
             tokio::select! {
                 _=tokio::time::sleep(nap)=>{},
                 _=WAKE.notified()=>{},
-                _=EVENTS.notified(), if nap>WATCHING => {
+                _=EVENTS.notified(), if !nap.is_zero() => {
                     // Let the writer flush and coalesce the end of a tool with
                     // the next assistant message. A pause still wakes at once.
-                    let _=tokio::time::timeout(Duration::from_secs(5),WAKE.notified()).await;
+                    let _=tokio::time::timeout(Duration::from_millis(250),WAKE.notified()).await;
                     batch=true;
                 }
             }
@@ -574,7 +599,12 @@ pub fn start(state: &Arc<AppState>) {
 }
 
 /// Move on what is under way, begin what is due, and say when to look again.
-async fn step(state: &Arc<AppState>, pending: &mut BTreeSet<String>, batch: &mut bool) -> Duration {
+async fn step(
+    state: &Arc<AppState>,
+    pending: &mut BTreeSet<String>,
+    batch: &mut bool,
+    watchdog: &mut u64,
+) -> Duration {
     let dir = state.cfg.state_dir.clone();
     let book = match off_runtime(move || jobs::read(&dir)).await {
         Some(Ok(book)) => book,
@@ -607,6 +637,33 @@ async fn step(state: &Arc<AppState>, pending: &mut BTreeSet<String>, batch: &mut
         }
         watching = true;
     }
+    // A local check needs no reviewer slot. A long model review or an
+    // undelivered report must not mask a finish on a different push.
+    let now = now_ms();
+    let active = |j: &Job| j.local_push() && j.state == JobState::Active && j.running.is_none();
+    let mut nap = NAP;
+    if book.kept().any(active) {
+        if *watchdog <= now {
+            pending.extend(book.kept().filter(|j| active(j)).map(|j| j.id.clone()));
+            *watchdog = now + 5000;
+        }
+        nap = Duration::from_millis(watchdog.saturating_sub(now));
+        if let Some(job) = book
+            .kept()
+            .find(|j| active(j) && (j.asked || j.next <= now || pending.contains(&j.id)))
+        {
+            pending.remove(&job.id);
+            if super::super::computers::home(state).await.is_some() {
+                return nap;
+            }
+            return push::step(state, job, pending).await;
+        }
+    }
+    // Do not start a model for a local job via a stale event after pause.
+    pending.retain(|id| {
+        book.kept()
+            .any(|j| j.id == *id && wants_events(j) && !j.local_push())
+    });
     // One at a time: each run takes an agent, and they are the person's.
     if watching {
         return WATCHING;
@@ -635,7 +692,7 @@ async fn step(state: &Arc<AppState>, pending: &mut BTreeSet<String>, batch: &mut
             }
         }
         let Some(early) = early else {
-            return Duration::from_millis(at - now).min(NAP);
+            return Duration::from_millis(at - now).min(nap);
         };
         early
     } else {
@@ -646,6 +703,9 @@ async fn step(state: &Arc<AppState>, pending: &mut BTreeSet<String>, batch: &mut
     // both would report the same. They go on when the two part.
     if !job.asked && super::super::computers::home(state).await.is_some() {
         return NAP;
+    }
+    if job.local_push() {
+        return nap;
     }
     begin(state, job, now).await;
     Duration::ZERO
@@ -887,7 +947,7 @@ async fn begin(state: &Arc<AppState>, job: &Job, now: u64) {
     let sent = state
         .children
         .prompt(&chat, &command, &text, &[], PromptDelivery::Steer, |_| {
-            Ok(())
+            std::future::ready(Ok(()))
         })
         .await;
     match sent {
@@ -1234,6 +1294,9 @@ async fn finish(state: &Arc<AppState>, job: &Job, session: &str, outcome: Outcom
         } else {
             (outcome, text)
         };
+        if matches!(outcome, Outcome::Quiet | Outcome::Told) && job.more_workers() {
+            EVENTS.notify_one();
+        }
         let was = job.state;
         let report = job.over(end.run(now, outcome, text));
         info!(job = %id, ?outcome, "a run is over");
