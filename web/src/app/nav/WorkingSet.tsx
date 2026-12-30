@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { cn } from "@/lib/utils";
 import { haptic } from "../../platform/haptic";
 import { getOmpLocal } from "../../platform/local-mode";
@@ -7,8 +7,8 @@ import { track } from "../../platform/telemetry";
 import { warmTail } from "../../runtime/offline-cache";
 import type { OmpStoreApi } from "../../runtime/omp-store";
 import { isDirectorSessionPath } from "../director/director-state";
-import { isUnsentChat, sessionTitle } from "../session-format";
-import { STATUS_LABEL } from "../session-status";
+import { isUnsentChat, otherChatsVersion, sessionTitle, subscribeLocalState } from "../session-format";
+import { STATUS_LABEL, type SessionState } from "../session-status";
 import { useDeletedPaths } from "../sessions/pending-delete";
 import { useStoreValue } from "../store-hooks";
 import { preloadChat } from "../chat-chunk";
@@ -25,8 +25,14 @@ export interface Workspace {
   select: (path: string) => void;
 }
 
-function destination(row: OmpSessionSummary, computer?: OtherComputer) {
-  const origin = computer ? new URL(computer.url).origin : window.location.origin;
+interface Destination {
+  row: OmpSessionSummary;
+  computer?: OtherComputer;
+  id: string;
+  state: SessionState;
+}
+
+function destination(row: OmpSessionSummary, origin: string, computer?: OtherComputer): Destination {
   return { row, computer, id: fingerprint(origin, row.path), state: statusOn(row, computer, undefined) };
 }
 
@@ -42,17 +48,37 @@ export function WorkingSet({ store, current, select }: Workspace) {
   // Count one move per touch or wheel burst, not one per frame.
   const gesture = useRef<{ start: number; via: "wheel" | "touch" } | null>(null);
   const wheel = useRef(-Infinity);
-  const items = useMemo(() => {
-    const local = sessions.filter(row => !deleted.has(row.path) && !isDirectorSessionPath(row.path) && !isUnsentChat(row));
-    const all = local.map(row => destination(row));
+  const version = useSyncExternalStore(subscribeLocalState, () => otherChatsVersion(current));
+  // Local summaries are immutable. A change to one agent replaces its row,
+  // not its neighbours; keep their fingerprints and read markers. A switch
+  // must drop the cache too: the previously excluded chat is visible again.
+  const localRows = useMemo(() => new WeakMap<OmpSessionSummary, Destination>(), [version, current]);
+  const local = useMemo(() => {
+    const rows: Destination[] = [];
+    for (const row of sessions) {
+      if (row.path === current || deleted.has(row.path) || isDirectorSessionPath(row.path) || isUnsentChat(row)) continue;
+      let item = localRows.get(row);
+      if (!item) {
+        item = destination(row, window.location.origin);
+        localRows.set(row, item);
+      }
+      rows.push(item);
+    }
+    return rows;
+  }, [sessions, deleted, current, localRows]);
+  const remote = useMemo(() => {
+    const rows: Destination[] = [];
     for (const computer of others) {
       if (computer.state !== "online") continue;
+      const origin = new URL(computer.url).origin;
       for (const row of computer.chats) {
-        if (!isDirectorSessionPath(row.path) && !isUnsentChat(row)) all.push(destination(row, computer));
+        if (!isDirectorSessionPath(row.path) && !isUnsentChat(row)) rows.push(destination(row, origin, computer));
       }
     }
-    return workingSet(all, recent, current ? fingerprint(window.location.origin, current) : null);
-  }, [sessions, others, deleted, recent, current]);
+    return rows;
+  }, [others]);
+  const items = useMemo(() => workingSet(local.concat(remote), recent,
+    current ? fingerprint(window.location.origin, current) : null), [local, remote, recent, current]);
   // A change in a worker's status can move its slot between touch and click.
   const [held, hold] = useState<typeof items | null>(null);
   useLayoutEffect(() => {
@@ -106,7 +132,7 @@ export function WorkingSet({ store, current, select }: Workspace) {
             className={cn("flex h-12 min-w-0 grow shrink-0 basis-[calc((100%-0.5rem)/3)] snap-start flex-col justify-center rounded-lg px-1.5 text-left outline-none hover:bg-foreground/[0.05] active:bg-foreground/[0.09] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:basis-32", index === 0 && "bg-foreground/[0.05]")}
             onPointerDown={() => {
               if (computer) getOmpLocal()?.expectChatOn?.(computer.url, row.path);
-              else { preloadChat(); warmTail(row.path); }
+              else { preloadChat(); warmTail(row.path, undefined, row.activeAt); }
             }}
             onClick={() => {
               if (opening) { track("transition.repeat"); return; }
