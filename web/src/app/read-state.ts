@@ -1,3 +1,7 @@
+import { usePanels } from "./nav/panels";
+import { inspected } from "./nav/check-ins";
+import { checkpoint, difference, fingerprint } from "./nav/control-room";
+import { sessionStatus } from "./session-status";
 import { useEffect, useSyncExternalStore } from "react";
 
 import type { UiMessage } from "../domain/messages";
@@ -34,14 +38,21 @@ const subscribeVisibility = (listener: () => void) => {
  */
 export function useOpenChatReadState(store: OmpStoreApi, open: boolean): void {
   const path = useStoreValue(store, (s) => s.sessionPath);
-  const revision = useStoreValue(store, (s) =>
-    s.sessionPath ? s.sessions.find((session) => session.path === s.sessionPath)?.revision : undefined);
+  const row = useStoreValue(store, (s) => s.sessions.find((session) => session.path === s.sessionPath));
+  const revision = row?.revision;
+  const panels = usePanels();
   const shown = useStoreValue(store, (s) => shownEntryKey(s.messages));
   const visible = useSyncExternalStore(
     subscribeVisibility,
     () => document.visibilityState === "visible",
     () => true,
   );
+  useEffect(() => {
+    if (!row || !open || !visible || panels.switcher || panels.workspace) return;
+    const state = sessionStatus(row);
+    if (difference(row, state) === "stale") return;
+    inspected(fingerprint(window.location.origin, row.path), checkpoint(row, state));
+  }, [row, open, visible, panels]);
   useEffect(() => {
     if (!open || !path || !visible) return;
     markSeen(path, revision, shown ? shown.split("\n") : []);

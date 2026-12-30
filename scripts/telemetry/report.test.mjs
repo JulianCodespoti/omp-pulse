@@ -111,3 +111,54 @@ test("a time can be a span or a date", () => {
   assert.equal(parseSince("2026-12-22T09:00:00Z", 0), T);
   assert.throws(() => parseSince("soon", T), /neither/);
 });
+
+test("control room matches only the requested trips, exposures and commands across device clocks", () => {
+  const event = (k, fields) => phone(1, k, { surface: "android-app", ...fields });
+  const send = (cmd, stage, extra) => event("send.timing", { cmd, stage, eligible: true, ...extra });
+  const rows = [event("open.elsewhere", { trip: "one" }), event("open.elsewhere", { trip: "two" }),
+    event("transition.ready", { trip: "two", ms: -1 }), event("transition.ready", { trip: "other", ms: 11 }),
+    send("a", "press"), send("a", "waiting"), send("a", "visible", { returned: true }), send("b", "press"), send("b", "refused"),
+    send("c", "press"), send("d", "visible"), send("e", "press", { automated: true }),
+    event("draft.action", { stage: "shown", draft: "d1" }), event("draft.action", { stage: "shown", draft: "d1" }),
+    event("draft.action", { stage: "accepted", draft: "d1", edited: true }), event("draft.action", { stage: "accepted", draft: "d0" }),
+    event("drawer", { side: "left", open: false, action: "open", method: "swipe" })];
+  const remote = phone(-900, "transition.ready", { trip: "one", ms: 512 });
+  const r = analyse(rows, [remote, remote]).controlRoom;
+  assert.equal(r.timings[0].p50, 512);
+  assert.deepEqual(r.destinations, { attempts: 2, ready: 1, failed: 0, repeats: 0 });
+  assert.deepEqual(r.foreground, { eligible: 3, outcomes: { visible: 1, refused: 1, incomplete: 1 }, visibleOnReturn: 1 });
+  assert.deepEqual(r.drafts, { exposed: 1, accepted: 1, edited: 1, refused: 0 });
+  assert.equal(r.cancelledOpens, 1);
+});
+
+test("historical --around rows never print a script's encoded chat location", t => {
+  const dir = mkdtempSync(join(tmpdir(), "pulse-legacy-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const at = "https://pulse.test/app/#s=%2Fprivate%2Fsecret.jsonl:1";
+  writeFileSync(join(dir, "events-123.jsonl"), [phone(1, "freeze", { by: [{at}, {at:"client-v3.js:20"}] }), phone(2, "error", {at})].map(r => JSON.stringify(r)).join("\n"));
+  const read = JSON.stringify(readRows(dir));
+  assert.doesNotMatch(read, /secret/);
+  assert.match(read, /client-v3.js:20/);
+});
+
+test("selection excludes the bar, interrupted choices and automated cameras", () => {
+  const event = (s, k, fields) => phone(s, k, { surface: "android-app", ...fields });
+  const drawer = s => event(s, "view", { screen: "chats" });
+  const choose = (s, via, automated) => event(s, "nav.select", { via, remote:false, automated });
+  const { choice, selections } = analyse([drawer(0), choose(1, "drawer"), drawer(3), event(4, "shown", {}),
+    choose(6, "drawer"), drawer(7), choose(8, "bar"), drawer(9), choose(11, "drawer", true)]).controlRoom;
+  assert.equal(choice.times,1);
+  assert.equal(choice.p50,1000);
+  assert.deepEqual(selections, {drawer:2,bar:1});
+});
+
+test('local loop charges choice and short check once, without treating bar taps as zero-time choices', () => {
+  const event = (s, k, fields = {}) => phone(s, k, { surface: 'android-app', ...fields });
+  const enter = s => event(s, 'view', { screen: 'chats' });
+  const pick = (s, via) => event(s, 'nav.select', { via, target: 'c1', remote: false, chat: 'c2' });
+  const {loop} = analyse([enter(0), pick(1,'drawer'), event(1.2,'open'), event(2,'tap',{el:'tab-chats button'}),
+    enter(3), event(3.2,'view',{screen:'chat'}), event(4,'nav.scroll'), pick(5,'bar'), event(5.1,'open'),
+    event(6,'scroll',{finger:true}), enter(7), pick(8,'drawer'), event(8.2,'open',{chat:'wrong'}),
+    pick(10,'bar'), event(14,'open')]).controlRoom;
+  assert.deepEqual(loop, {matched:2, viaBar:1, quickChecks:1, checkMs:1800, drawerChoiceMs:1000, barScrolls:1});
+});

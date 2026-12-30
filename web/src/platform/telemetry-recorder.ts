@@ -13,17 +13,22 @@ import { slotOf, type UiMessage } from "../domain/messages";
 import type { OmpSessionState } from "../runtime/omp-store";
 import { startVisibleInterval } from "../runtime/visible-interval";
 import { readPairingToken } from "./browser-storage";
+import { isNativeShell } from "./native-shell";
 import { getPerformance } from "./performance";
 import {
+  KEPT_KEY,
   bufferedRows,
-  returnRows,
+  chatId,
   noticeText,
+  returnRows,
   setTelemetry,
   takeRows,
   takeTallies,
   tally,
+  telemetryOn,
   telemetryStore,
   track,
+  trackClick,
   type Fields,
   type Row,
 } from "./telemetry";
@@ -37,7 +42,6 @@ const BATCH_ROWS = 2_000;
 const PARTING_CHARS = 60_000;
 /** What waits in storage for the next launch when it could not be sent. */
 const KEPT_CHARS = 200_000;
-const KEPT_KEY = "omp-telemetry-unsent";
 const RUN_KEY = "omp-telemetry-run";
 
 type Stop = () => void;
@@ -45,6 +49,7 @@ type Stop = () => void;
 interface Unsent { run: string; rows: string[] }
 
 export function startRecorder(): (keep: boolean) => void {
+  if (!telemetryOn()) return () => {};
   const run = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
   const stops: Stop[] = [recordLaunch(run), watchPage(), watchTaps(), watchScrolling(), watchPerformance(), watchErrors()];
   const store = telemetryStore();
@@ -99,15 +104,78 @@ function limited(perMinute: number): (kind: string, fields: Fields, at?: number)
   };
 }
 
+// Strip the suffix first: slashes in a query or in a chat's #s= fragment
+// are not part of the URL path. Never decode an encoded path into a filename.
+const LOCATION = /^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,95}(?:\.min)?\.[cm]?js(?::[0-9]{1,10}){0,2}$/;
+function scriptLocation(url: string | undefined, ...position: (number | undefined)[]): string | undefined {
+  if (!url || /^(?!https?:)[a-z]+:/i.test(url)) return;
+  const path = url.split(/[?#]/, 1)[0];
+  const file = path.slice(path.lastIndexOf("/") + 1);
+  if (path.includes("%") || file.includes(":")) return;
+  const at = [file, ...position.filter((n) => Number.isSafeInteger(n))].join(":");
+  return LOCATION.test(at) ? at : undefined;
+}
+
+function scriptName(name: unknown): string | undefined {
+  return typeof name === "string" && name.length <= 100 && /^[a-zA-Z_$][\w$]*(?:\.[a-zA-Z_$][\w$]*)*$/.test(name)
+    && !/\.jsonl/i.test(name) ? name : undefined;
+}
+
+const BUILD = /^[a-zA-Z0-9_-]{1,64}$/;
+const buildId = (value: unknown) => typeof value === "string" && BUILD.test(value);
+
+// Recheck both live and retained rows at the boundary. Old WebViews kept
+// the page's #s= fragment as a script location and raw URLs in stack traces.
+function serialise(row: Fields): string {
+  if (row.k === "freeze") {
+    row.by = Array.isArray(row.by) ? row.by.slice(0, 3).map((item: Fields | null) => ({
+      ms: typeof item?.ms === "number" ? item.ms : undefined,
+      layoutMs: typeof item?.layoutMs === "number" ? item.layoutMs : undefined,
+      at: typeof item?.at === "string" && LOCATION.test(item.at) ? item.at : undefined,
+      what: scriptName(item?.what), fn: scriptName(item?.fn),
+    })) : [];
+  }
+  if (row.k === "error") {
+    if (typeof row.at !== "string" || !LOCATION.test(row.at)) delete row.at;
+    if (Array.isArray(row.stack)) row.stack = row.stack.filter(line => typeof line === "string" && LOCATION.test(line)).slice(0, 6);
+    else delete row.stack;
+  }
+  if (typeof row.chat === "string" && /[\\/%?#]/.test(row.chat)) row.chat = chatId(row.chat);
+  for (const field of ["text", "error"]) {
+    const value = row[field];
+    if (typeof value === "string") row[field] = noticeText(value);
+    else if (value != null) delete row[field];
+  }
+  return JSON.stringify(row);
+}
+
+function restoreRow(line: string): string[] {
+  try {
+    const row = JSON.parse(line);
+    if (typeof row?.k !== "string" || !Number.isSafeInteger(row.t)) return [];
+    if (!buildId(row.apkId)) delete row.apkId;
+    if (!buildId(row.release)) delete row.release;
+    if (!["android-app", "mobile-web", "desktop-web"].includes(row.surface)) delete row.surface;
+    if (typeof row.automated !== "boolean") delete row.automated;
+    return [serialise(row)];
+  } catch { return []; }
+}
+
 // ---- sending ------------------------------------------------------------------
 
 function readUnsent(): Unsent[] {
   try {
-    const kept: unknown = JSON.parse(localStorage.getItem(KEPT_KEY) ?? "[]");
-    return Array.isArray(kept)
-      ? kept.filter((one): one is Unsent => typeof one?.run === "string" && Array.isArray(one.rows) && one.rows.every((row: unknown) => typeof row === "string"))
-      : [];
-  } catch { return []; }
+    const raw = localStorage.getItem(KEPT_KEY);
+    if (raw === null) return [];
+    const kept: unknown = JSON.parse(raw);
+    const clean = Array.isArray(kept) ? kept.flatMap((one) => {
+      if (!buildId(one?.run) || !Array.isArray(one.rows)) return [];
+      const rows = one.rows.flatMap((row: unknown) => typeof row === "string" ? restoreRow(row) : []);
+      return rows.length ? [{ run: one.run, rows }] : [];
+    }) : [];
+    keepUnsent(clean);
+    return clean;
+  } catch { keepUnsent([]); return []; }
 }
 
 function keepUnsent(unsent: readonly Unsent[]): void {
@@ -123,7 +191,11 @@ function keepUnsent(unsent: readonly Unsent[]): void {
   try {
     if (kept.length) localStorage.setItem(KEPT_KEY, JSON.stringify(kept));
     else localStorage.removeItem(KEPT_KEY);
-  } catch { /* full storage loses rows, never the reader's drafts */ }
+  } catch {
+    // A quota failure while replacing a legacy queue must not leave its
+    // unfiltered contents there. Never evict the reader's drafts.
+    try { localStorage.removeItem(KEPT_KEY); } catch { /* storage refused */ }
+  }
 }
 
 /** Where a batch of at most `chars` ends. Always at least one row. */
@@ -170,14 +242,37 @@ function position(shownAt: number, openedAt: number): Fields | null {
     : null;
 }
 
+// getStatus describes the installed shell. The daemon can already be
+// advertising a different APK by the time the phone reconnects.
+async function installedApk(): Promise<string> {
+  type Shell = Window & { Capacitor?: { Plugins?: { OmpNotify?: { getStatus(): Promise<{ releaseId?: string }> } } } };
+  try {
+    const status = await (window as Shell).Capacitor?.Plugins?.OmpNotify?.getStatus();
+    const id = status?.releaseId;
+    return id && buildId(id) ? id : "unknown";
+  } catch { return "unknown"; }
+}
+
 function startUploader(run: string): (keep: boolean) => void {
   const earlier = readUnsent();
+  const native = isNativeShell();
+  const mobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+  const release = import.meta.env?.VITE_RELEASE_ID || "dev";
+  const stamp = {
+    release: buildId(release) ? release : "unknown",
+    surface: native ? "android-app" : mobile ? "mobile-web" : "desktop-web",
+    automated: navigator.webdriver === true || /HeadlessChrome/i.test(navigator.userAgent),
+    apkId: native ? "unknown" : undefined,
+  };
+  const line = (row: Row) => serialise({ ...row, ...stamp });
+  let stopped = false;
   let sending: Row[] = [];
   let busy = false;
   let shownAt = Date.now();
   let opened = { generation: -1, at: 0 };
 
   const upload = async () => {
+    if (stopped || !telemetryOn()) return;
     const generation = telemetryStore()?.getState().openGeneration ?? -1;
     if (generation !== opened.generation) opened = { generation, at: Date.now() };
     if (busy) return;
@@ -187,7 +282,7 @@ function startUploader(run: string): (keep: boolean) => void {
         const [{ run: past, rows }] = earlier;
         const end = batchEnd(rows, 0, BATCH_CHARS);
         const outcome = await send(past, rows.slice(0, end));
-        if (outcome !== "sent") return;
+        if (stopped || !telemetryOn() || outcome !== "sent") return;
         rows.splice(0, end);
         if (!rows.length) earlier.shift();
         keepUnsent(earlier);
@@ -195,12 +290,12 @@ function startUploader(run: string): (keep: boolean) => void {
       const { rows, lost } = takeRows();
       if (lost) track("lost", { rows: lost });
       sending = rows;
-      const lines = rows.map((row) => JSON.stringify(row));
+      const lines = rows.map(line);
       for (let from = 0; from < lines.length;) {
         const end = batchEnd(lines, from, BATCH_CHARS);
         const last = end === lines.length;
         const outcome = await send(run, lines.slice(from, end), { position: last ? position(shownAt, opened.at) : null });
-        if (outcome === "off") return;
+        if (stopped || !telemetryOn() || outcome === "off") return;
         if (outcome === "later") { returnRows(rows.slice(from)); return; }
         from = end;
         sending = rows.slice(from);
@@ -214,17 +309,18 @@ function startUploader(run: string): (keep: boolean) => void {
   // Android may end a hidden page without another word, so what it holds is
   // sent now if it fits and kept for the next launch until that is confirmed.
   const part = () => {
+    if (!telemetryOn()) return;
     const held = [...sending, ...takeRows().rows];
     if (!held.length) return;
-    const lines = held.map((row) => JSON.stringify(row));
+    const lines = held.map(line);
     keepUnsent([...earlier, { run, rows: lines }]);
     const end = batchEnd(lines, 0, PARTING_CHARS);
     const inFlight = sending.length;
     void send(run, lines.slice(0, end), { parting: true }).then((outcome) => {
-      if (outcome === "off") return;
+      if (stopped || !telemetryOn() || outcome === "off") return;
       const rest = outcome === "sent" ? held.slice(end) : held.slice(inFlight);
       returnRows(rest);
-      if (document.visibilityState === "hidden") keepUnsent([...earlier, { run, rows: rest.map((row) => JSON.stringify(row)) }]);
+      if (document.visibilityState === "hidden") keepUnsent([...earlier, { run, rows: rest.map(line) }]);
     });
   };
 
@@ -236,8 +332,20 @@ function startUploader(run: string): (keep: boolean) => void {
   };
   document.addEventListener("visibilitychange", onVisibility);
   const stopTimer = startVisibleInterval(() => void upload(), UPLOAD_MS);
-  void upload();
+  // Wait only for the first normal upload. Never make page hide or a
+  // subsequent upload wait for a stalled bridge.
+  let deadline: number | undefined;
+  if (native) {
+    deadline = window.setTimeout(() => void upload(), 1_000);
+    void installedApk().then((id) => {
+      stamp.apkId = id;
+      window.clearTimeout(deadline);
+      void upload();
+    });
+  } else void upload();
   return (keep) => {
+    stopped = true;
+    window.clearTimeout(deadline);
     stopTimer();
     document.removeEventListener("visibilitychange", onVisibility);
     if (!keep) try { localStorage.removeItem(KEPT_KEY); } catch { /* nothing kept */ }
@@ -262,8 +370,7 @@ function recordLaunch(run: string): Stop {
   const { mode, level } = getPerformance();
   const device = navigator as Navigator & { deviceMemory?: number };
   track("app.start", {
-    release: import.meta.env?.VITE_RELEASE_ID || "dev",
-    before: before.state ?? null,
+    before: before.state === "shown" || before.state === "hidden" || before.state === "closed" ? before.state : null,
     beforeMs: typeof before.at === "number" ? Date.now() - before.at : null,
     how: page?.type,
     paintMs: painted === undefined ? undefined : Math.round(painted),
@@ -295,9 +402,49 @@ function recordLaunch(run: string): Stop {
 type Connection = EventTarget & { effectiveType?: string; type?: string; rtt?: number; downlink?: number };
 type Battery = { level: number; charging: boolean };
 
+// Interaction is a proxy, not gaze. Close the preceding span before
+// changing focus, and never carry an input window through a blur or sleep.
+function watchAttention(signal: AbortSignal): () => void {
+  let focused = false;
+  let since = performance.now();
+  let until = 0;
+  let active = 0;
+  let counted = since;
+  const accrue = (now: number) => {
+    active += Math.max(0, Math.min(now, until) - counted);
+    counted = now;
+  };
+  const input = (event: Event) => {
+    if (!focused || !event.isTrusted) return;
+    const now = performance.now();
+    accrue(now);
+    until = now + 30_000;
+  };
+  const report = (reason: "start" | "focus" | "blur" | "visibility" | "sample") => {
+    const now = performance.now();
+    accrue(now);
+    const focusedMs = focused ? Math.round(now - since) : 0;
+    const visible = document.visibilityState === "visible";
+    focused = visible && reason !== "blur" && (reason === "focus" || document.hasFocus());
+    if (!focused) until = 0;
+    track("attention", { reason, visible, focused, focusedMs, activeMs: Math.round(active) });
+    since = now;
+    active = 0;
+  };
+  for (const type of ["pointerdown", "wheel", "keydown"]) {
+    document.addEventListener(type, input, { signal, passive: true, capture: true });
+  }
+  window.addEventListener("focus", () => report("focus"), { signal });
+  window.addEventListener("blur", () => report("blur"), { signal });
+  document.addEventListener("visibilitychange", () => report("visibility"), { signal });
+  report("start");
+  return () => report("sample");
+}
+
 function watchPage(): Stop {
   const events = new AbortController();
   const { signal } = events;
+  const sampleAttention = watchAttention(signal);
   const connection = (navigator as Navigator & { connection?: Connection }).connection;
   const network = () => track("net", { online: navigator.onLine, type: connection?.type ?? connection?.effectiveType, rtt: connection?.rtt });
   let since = Date.now();
@@ -325,6 +472,7 @@ function watchPage(): Stop {
   let battery: Battery | null = null;
   void (navigator as Navigator & { getBattery?: () => Promise<Battery> }).getBattery?.().then((found) => { battery = found; }, () => undefined);
   const sample = startVisibleInterval(() => {
+    sampleAttention();
     const heap = (performance as Performance & { memory?: { usedJSHeapSize: number; jsHeapSizeLimit: number } }).memory;
     track("sample", {
       heapMb: heap ? Math.round(heap.usedJSHeapSize / 1_048_576) : undefined,
@@ -344,7 +492,11 @@ function watchErrors(): Stop {
   const events = new AbortController();
   const note = limited(30);
   const report = (where: string, error: unknown, extra: Fields = {}) => {
-    const stack = error instanceof Error ? error.stack?.split("\n").filter((line) => /^\s*at /.test(line)).slice(0, 6).map((line) => noticeText(line.trim()).slice(0, 160)) : undefined;
+    const stack = error instanceof Error ? error.stack?.split("\n").slice(1, 7).flatMap((line) => {
+      const frame = /(?:^\s*at |\()([^\s()]+):(\d+):(\d+)\)?$/.exec(line);
+      const at = frame && scriptLocation(frame[1], Number(frame[2]), Number(frame[3]));
+      return at ? [at] : [];
+    }) : undefined;
     note("error", { where, text: errorText(error), stack, ...extra });
   };
   window.addEventListener("error", (event) => {
@@ -354,8 +506,7 @@ function watchErrors(): Stop {
     if (!event.error && !event.message) return;
     // Without a script to name, this is the page's own address, and the part
     // after # is the open chat's file.
-    const script = event.filename?.split("#")[0]!.split("/").pop();
-    report("page", event.error ?? event.message, { at: script ? `${script}:${event.lineno}:${event.colno}` : undefined });
+    report("page", event.error ?? event.message, { at: scriptLocation(event.filename, event.lineno, event.colno) });
   }, { signal: events.signal });
   window.addEventListener("unhandledrejection", (event) => report("promise", event.reason), { signal: events.signal });
   // React reports what a boundary caught here, and so do libraries.
@@ -411,7 +562,7 @@ function watchTaps(): Stop {
     const control = target.closest(CONTROL);
     const el = describe(target);
     const at = Date.now();
-    track("tap", { el, x: Math.round(event.clientX), y: Math.round(event.clientY), plain: control ? undefined : true });
+    trackClick({ el, x: Math.round(event.clientX), y: Math.round(event.clientY), plain: control ? undefined : true });
     recent = [...recent.filter((tap) => at - tap.at < 1_500 && tap.el === el), { el, at }];
     if (recent.length === 3) track("tap.repeated", { el });
     if (control && !control.matches("input,textarea,select,label")) awaitAnswer(el, at);
@@ -429,31 +580,36 @@ function watchScrolling(): Stop {
   const note = limited(40);
   let frame = 0;
   let last = 0;
-  let touched = 0;
+  let touched = -Infinity;
+  let wheeled = -Infinity;
+  let finish: Stop | undefined;
   const started = (target: EventTarget | null) => {
     const el = describe(target instanceof Document ? target.documentElement : target as Node | null);
     const begun = performance.now();
     const gaps: number[] = [];
     let previous = begun;
-    const finish = () => {
+    finish = () => {
+      cancelAnimationFrame(frame);
       frame = 0;
-      if (gaps.length < 15) return;
+      finish = undefined;
       const sorted = gaps.toSorted((a, b) => a - b);
       note("scroll", {
         el,
         ms: Math.round(previous - begun),
         frames: gaps.length,
         slow: gaps.filter((gap) => gap > 25).length,
-        worst: Math.round(sorted[sorted.length - 1]),
-        usual: Math.round(sorted[sorted.length >> 1] * 10) / 10,
+        worst: sorted.length ? Math.round(sorted[sorted.length - 1]) : undefined,
+        usual: sorted.length ? Math.round(sorted[sorted.length >> 1] * 10) / 10 : undefined,
+        short: gaps.length < 15,
         finger: touched >= begun - 100,
+        wheel: wheeled >= begun - 100,
       }, wallClock(begun));
     };
     const tick = (now: number) => {
       gaps.push(Math.max(0, now - previous));
       previous = now;
       // Ten seconds at most, so a long reply is several rows and not one average.
-      if (document.hidden || now - last > 120 || now - begun > 10_000) return finish();
+      if (document.hidden || now - last > 120 || now - begun > 10_000) return finish?.();
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame((now) => { previous = now; frame = requestAnimationFrame(tick); });
@@ -463,13 +619,20 @@ function watchScrolling(): Stop {
     if (!frame && !document.hidden) started(event.target);
   };
   const onTouch = () => { touched = performance.now(); };
-  const options = { passive: true, capture: true };
+  const events = new AbortController();
+  const options = { passive: true, capture: true, signal: events.signal };
   document.addEventListener("scroll", onScroll, options);
   document.addEventListener("touchmove", onTouch, options);
+  document.addEventListener("wheel", () => { wheeled = performance.now(); }, options);
+  document.addEventListener("visibilitychange", () => {
+    // A hidden WebView may never draw another frame. Finish before upload.
+    if (!document.hidden) return;
+    finish?.();
+    touched = wheeled = -Infinity;
+  }, { signal: events.signal });
   return () => {
     cancelAnimationFrame(frame);
-    document.removeEventListener("scroll", onScroll, options);
-    document.removeEventListener("touchmove", onTouch, options);
+    events.abort();
   };
 }
 
@@ -525,9 +688,9 @@ function watchPerformance(): Stop {
       layoutMs: styleAndLayoutStart ? Math.round(startTime + duration - styleAndLayoutStart) : undefined,
       by: scripts.toSorted((a, b) => b.duration - a.duration).slice(0, 3).map((script) => ({
         ms: Math.round(script.duration),
-        what: script.invoker?.replace(/https?:\/\/[^/]+/, "").slice(0, 120),
-        fn: script.sourceFunctionName || undefined,
-        at: script.sourceURL ? `${script.sourceURL.split("/").pop()}:${script.sourceCharPosition ?? ""}` : undefined,
+        what: scriptName(script.invoker),
+        fn: scriptName(script.sourceFunctionName),
+        at: scriptLocation(script.sourceURL, script.sourceCharPosition),
         layoutMs: Math.round(script.forcedStyleAndLayoutDuration ?? 0) || undefined,
       })),
     }, wallClock(startTime));

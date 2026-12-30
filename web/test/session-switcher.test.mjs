@@ -539,3 +539,16 @@ test('the app is told what was seen here, and an app from before the one list ch
  const old = await fixture(t, [session(0)], null, { app: { state: () => JSON.stringify({ mode: 'laptop', computers: [DESK] }), computerStatus: () => '{}' } });
  assert.deepEqual(titles(old), ['Conversation 0']);
 });
+
+test('inspection neither opens nor marks a chat read and never shows a stopped turn as a result', async t => {
+ const snippet = {role:'assistant', text:'First sentence. Detailed finding.', gist:'First sentence.'};
+ const f = await fixture(t, [session(0, {snippet, revision:'2'}), session(1, {snippet, lastTurnOutcome:'failed'})]);
+ const buttons = () => f.w.document.querySelectorAll('[data-testid=inspect-chat]');
+ await f.act(async () => buttons()[0].click());
+ assert.match(f.byId('chat-detail').textContent, /Detailed finding/);
+ assert.equal(f.w.localStorage.getItem('omp-seen:/synthetic/s0.jsonl'), null);
+ await f.act(async () => buttons()[1].click());
+ assert.match(f.byId('chat-detail').textContent, /turn failed/);
+ assert.doesNotMatch(f.byId('chat-detail').textContent, /Detailed finding/);
+ assert.equal(f.calls.switch.length, 0);
+});

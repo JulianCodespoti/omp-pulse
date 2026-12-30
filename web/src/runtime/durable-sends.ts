@@ -158,6 +158,7 @@ export class DurableSends {
       const { sessionPath, queuedMessages, historyCursor, transcript: { saved, waiting } } = this.store.getState();
       if (!saved.length || sessionPath !== path || !this.getReceiptScope()) return;
       const entries = this.getSavedPrompts().filter(entry => entry.sessionPath === path && !wasWithdrawn(entry, queuedMessages));
+      if (this.timing.pending) this.timing.transcript(path, saved, entries);
       const shown = shownPrompts(saved, entries, waiting, this.state.clockShift);
       if (shown.size) return rememberShown(this.namespace, shown); // notifies this subscription
       // A late receipt can describe an echo newer than this entire page.
@@ -209,6 +210,16 @@ export class DurableSends {
     rememberShown(this.namespace, new Map([[entry, { id, at }]]));
   }
 
+  /** This subscription belongs to the pairing, not the chat's row watcher. */
+  watchTiming(): () => void {
+    const current = captureQueueScope(this.namespace);
+    return subscribeQueue(() => {
+      if (!this.timing.pending) return;
+      if (!current() || !this.getReceiptScope()) return this.timing.reset();
+      for (const entry of this.getSavedPrompts()) this.timing.receipt(entry);
+    });
+  }
+
   syncQueuedCount(): void {
     const path = this.chat.path;
     const count = path
@@ -238,7 +249,7 @@ export class DurableSends {
           }),
         });
         const response = validatePromptResponse(data, entry);
-        this.timing.receipt(entry.commandId, !["failed", "uncertain"].includes(response.receipt.state));
+        if (isCurrent()) this.timing.receipt({ ...entry, ...response, state: response.receipt.state });
         return response;
       },
       {
@@ -474,6 +485,10 @@ export class DurableSends {
     const echoScope = this.getReceiptScope();
     const echoQueueCurrent = captureQueueScope(namespace);
     const echoCurrent = () => echoQueueCurrent() && this.chat.isCurrent(gen, sessionPath) && echoScope === this.getReceiptScope();
+    const { agentWorking, streamingMessage } = this.store.getState();
+    const eligible = echoCurrent() && document.visibilityState === "visible" && !delivery && !agentWorking && !streamingMessage && !trimmed.startsWith("/");
+    this.timing.view(this.chat.path);
+    let saving: string | undefined;
     const entry = await enqueue({
       sessionPath,
       text: trimmed,
@@ -481,16 +496,18 @@ export class DurableSends {
       images,
       namespace,
       ...(delivery ? { delivery } : {}),
-    }, beforeSave);
-    // A steer, concurrent send or queued retry has no unambiguous first reply.
-    if (echoCurrent()) {
-      this.timing.reset();
-      const state = this.store.getState();
-      if (!delivery && !state.agentWorking && !state.streamingMessage && entry.state === "saved" &&
-        document.visibilityState === "visible" && !trimmed.startsWith("/")) {
-        this.timing.start(entry.commandId, started);
+    }, (path, id) => {
+      beforeSave?.(path, id);
+      // Native delivery can beat even the save acknowledgement.
+      if (echoQueueCurrent() && this.getReceiptScope()) {
+        saving = id;
+        this.timing.start(id, started, path, eligible);
       }
-    }
+    }).catch(error => {
+      if (saving) this.timing.interrupted(saving);
+      throw error;
+    });
+    this.timing.saved(entry);
     track("send", {
       cmd: entry.commandId, stage: "saved", ms: Math.round(performance.now() - started),
       chars: trimmed.length, images: images.length, delivery, working: this.store.getState().agentWorking,
@@ -531,11 +548,11 @@ export class DurableSends {
       ms: Math.round(performance.now() - started),
     });
     if (!delivered?.receipt) {
-      this.timing.receipt(entry.commandId, false);
+      this.timing.waiting(entry.commandId);
       return savedReceipt;
     }
     // Native delivery can return its bound receipt without our HTTP callback.
-    this.timing.receipt(entry.commandId, !["saved", "failed", "uncertain"].includes(delivered.receipt.state));
+    if (echoQueueCurrent()) this.timing.receipt(delivered);
     if (this.chat.isCurrent(gen, sessionPath)) {
       if (delivered.state === "uncertain") {
         this.store.getState().setError(UNCERTAIN_SEND_TOAST);

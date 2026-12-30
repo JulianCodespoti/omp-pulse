@@ -20,7 +20,9 @@ export type SharedName =
   /** The text of a new chat on its way to another computer. */
   | "new-chat"
   /** What goes along to or from Director, on another computer (handover.ts). */
-  | "handover";
+  | "handover"
+  | "check-ins"
+  | "transition";
 
 /** "" when it is unset, or when there is nobody to share with. */
 export function readShared(name: SharedName): string {

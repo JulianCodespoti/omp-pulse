@@ -2,7 +2,7 @@
  * The rows that follow the reply as it is written. Only these subscribe to the live message: a streamed frame repaints one of
  * them, and nothing else of the screen.
  */
-import { memo, useLayoutEffect, useMemo, useSyncExternalStore, type ComponentProps } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ComponentProps } from "react";
 import { useAppearance } from "@/platform/appearance";
 
 import { slotOf, type UiMessage } from "../../domain/messages";
@@ -76,10 +76,19 @@ export const TranscriptMessage = memo(function TranscriptMessage({
 }: ComponentProps<typeof ChatMessageRow> & { stream?: OmpStoreApi; timing?: OmpSessionController["promptTiming"] }) {
   const live = useSyncExternalStore(stream?.subscribe ?? noUpdates, () => stream?.getState().streamingMessage ?? null);
   const message = live ?? base;
-  const response = message.role === "assistant" && message.text ? message.responseKey ?? message.id : null;
-  // React commit of the matching text row, not an estimate of screen paint.
-  useLayoutEffect(() => { if (response) timing?.rendered(response); }, [timing, response]);
-  return <ChatMessageRow {...props} message={message} isStreaming={!!stream} />;
+  const root = useRef<HTMLDivElement>(null);
+  const { id, responseKey, startKey, sourceEntryId } = message;
+  const { bindings, sessionPath } = props;
+  const bound = useMemo(() => timing && message.role === "assistant" ? { ...bindings, ref: root } : bindings,
+    [bindings, timing, message.role]);
+  const prose = message.role === "assistant" && !message.errorMessage && !message.refused && message.stopReason !== "error"
+    && message.stopReason !== "aborted" && /\S/.test(message.text);
+  // The live row may become a saved row without remounting. Keep the observer
+  // across token updates, but recheck the identity at that handoff.
+  useLayoutEffect(() => {
+    if (prose) return timing?.rendered(sessionPath, { id, responseKey, startKey, sourceEntryId }, root.current);
+  }, [timing, sessionPath, prose, id, responseKey, startKey, sourceEntryId, stream]);
+  return <ChatMessageRow {...props} bindings={bound} message={message} isStreaming={!!stream} />;
 });
 
 /** Tool-only steps continue to join their preceding run as they arrive. */

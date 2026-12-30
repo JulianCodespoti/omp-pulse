@@ -29,6 +29,62 @@ left within ten seconds: 166 of 492 looks in the 42 hours before the list had a 
 An empty ranking with zero hours on screen means that nothing was recorded, not
 that nothing went wrong: check `coverage` first.
 
+## Measuring the working set
+
+`node scripts/telemetry/working-set.mjs --from <ISO> --to <ISO>` replays historical
+Android choices on one computer. It uses sequence numbers within each launch,
+not gaps between uploads. A quick check means returning to Chats within five
+seconds without another tap, send or observed finger scroll. That does not
+mean the check was pointless. The scenarios are upper bounds for those matched
+choices, not observed time saved. Keep the byte count and pass `--bytes` to
+repeat a comparison before the oldest segment expires.
+
+The control room section of `report.mjs` uses tagged clients only. It excludes
+browser automation. The surface distinguishes the Android app, mobile web and
+desktop web, not use of a terminal on the computer. `release` and `apkId` describe
+the page and installed app. `daemonId` identifies the receiving build, which can
+change while an upload waits. Old rows stay untagged.
+
+- `drawer` records the gesture or button, intent and resulting state. Count a
+  swipe that springs back separately. Short scrolls now count too. `attention`
+  sums focused time and time within 30 seconds of input. Neither measures gaze.
+- `nav.select` records the route and, for the working set, the slot. `nav.ready`
+  measures local selection to a foreground paint, not time spent choosing.
+  `nav.scroll` counts moves along the strip, not snap frames. `loop` joins local
+  choices to the right open within two seconds. It counts quick returns to
+  Chats by tap as well as swipe (older rows cannot reliably separate them).
+  `drawerChoiceMs` excludes the bar: deciding before a tap has no start event.
+  Compare quick checks per matched selection and drawer opens, picks and strip
+  moves per active hour. Never treat missing think time as a saving.
+  A reversal is a local selection back to the source within five seconds. It
+  might be intentional. `nav.summary` counts rows at least three quarters in
+  view, once per change category per drawer visit. `nav.preview` records an
+  expanded update. Neither is proof of reading. Only expanding or viewing the
+  latest messages advances the comparison point. The device keeps up to 128
+  such fingerprints and 12 recent chat keys, not their text.
+- `open.elsewhere` and `transition.ready` share a random trip ID. Run
+  `node scripts/telemetry/report.mjs --peer <directory>` with a local copy of
+  each destination's telemetry directory (repeat the flag). Only matching
+  arrivals count. The elapsed time uses the same device clock. A source
+  disappearing, a refusal, an arrival over a minute later or a destination with
+  recording off is not a success. Unmatched trips remain in the denominator.
+- `draft.action` identifies a numbered draft, route, action, edit flag and known
+  outcome. Acceptance means the send path accepted it, not that the worker
+  finished. A later draft list can settle the outcome even if the card has
+  closed. An app restart or no further list update can leave it unknown.
+- `send.timing` follows a command across Android's initial `waiting`, switches
+  and returns. An eligible press is an ordinary foreground send to an idle chat.
+  `ack` requires a bound receipt. `progress` includes tools or thinking, `text`
+  requires attributable prose, `commit` is a React commit and `visible` requires
+  prose in the foreground viewport. A return has its own flag. A completed
+  receipt alone never identifies a reply. `via: saved` means a single matching
+  user row and its reply fell inside that successful receipt’s time window on
+  the daemon. It measures when the client observed the saved text, not when the
+  agent first produced it. The client tracks at most 64 samples
+  for 15 minutes. Unattributed, aborted, refused and incomplete samples still
+  count. `prompt.via` distinguishes reconciliation from ordinary ledger updates.
+  Latency tables exclude negative clock differences.
+
 ## What is never in it
 
 What anyone wrote, what an agent replied, tool input or output, chat titles,
@@ -38,7 +94,10 @@ Three things are kept that someone may not expect: what was typed into the
 the daemon's own log lines at debug level. An error or a log line can quote a
 file's path; the folders chats are kept in, which are named after projects, are
 cut out. `e2e/browser/verify-recording.mjs` puts a marker in a chat's title,
-folder and messages and fails if it reaches a row.
+folder and messages and fails if it reaches a row. Script locations accept only
+JavaScript filenames with numeric positions. The recorder checks stored retries,
+the daemon checks incoming rows and the report hides old unsafe locations. Old
+segments on disk are not rewritten.
 
 ## Where it is and how much
 

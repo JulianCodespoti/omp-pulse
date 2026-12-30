@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 
 import { prefersReducedMotion } from "../../platform/appearance";
 import { isArriving } from "../../platform/arrival";
+import { currentClick, track } from "../../platform/telemetry";
 import {
   NOVA_BG_SCALE,
   NOVA_CONTENT_SHIFT,
@@ -308,7 +309,7 @@ export function SidePanel({
   // `enter` is a swipe-open still waiting for React to open (it holds the open
   // position until it has); `abort` is one that fell back closed, so the popup
   // is hidden again at the end and React never hears of it.
-  const settle = useCallback((to: number, velocity = 0, mode: "plain" | "enter" | "abort" | "dismiss" = "plain") => {
+  const settle = useCallback((to: number, velocity = 0, mode: "plain" | "enter" | "abort" | "tap" = "plain") => {
     cancelAnimationFrame(raf.current);
     raf.current = 0;
     shown.current = to === 0;
@@ -331,8 +332,9 @@ export function SidePanel({
     // After choosing a session, the near-invisible spring tail intercepted
     // composer taps for 460ms on Android. A tap has no velocity to preserve;
     // drags, interrupted swipes and predictive Back still get their spring.
-    const dismiss = nova && mode === "dismiss";
-    const frames = dismiss ? novaTapFrames(from, to)
+    // In either direction a tap has no release velocity. Waiting for the
+    // opening spring's tail cost more than reading a short result.
+    const frames = nova && mode === "tap" && (side === "left" || to !== 0) ? novaTapFrames(from, to)
       : nova ? novaSpringFrames(from, to, velocity) : springFrames(from, to, velocity);
     const total = frames[frames.length - 1].ms;
     const w = width();
@@ -366,24 +368,28 @@ export function SidePanel({
       rest();
       if (mode === "abort") reveal(false);
     };
-  }, [paint, position, stop, rest, reveal, sign, width, push, pushAt, background, nova, novaPanelAt]);
+  }, [side, paint, position, stop, rest, reveal, sign, width, push, pushAt, background, nova, novaPanelAt]);
 
   const previousKey = useRef(backgroundKey);
   useLayoutEffect(() => {
     const replaced = previousKey.current !== backgroundKey;
     previousKey.current = backgroundKey;
     if (open === shown.current) return;
+    track("drawer", () => {
+      const tap = currentClick();
+      return { side, action: open ? "open" : "close", open, method: tap === undefined ? "other" : "click", tap };
+    });
     if (!open && replaced) {
       // Also release the scale on the screen when a tap interrupts the
       // opening spring. Base UI still owns hiding the modal and its focus.
       shown.current = false;
       rest();
-    } else if (popupRef.current) settle(open ? 0 : width(), 0, open ? "plain" : "dismiss");
+    } else if (popupRef.current) settle(open ? 0 : width(), 0, "tap");
     else {
       shown.current = open;
       entering.current = open;
     }
-  }, [open, backgroundKey, rest, settle, width]);
+  }, [open, backgroundKey, rest, settle, side, width]);
 
   useEffect(() => () => {
     stop();
@@ -506,6 +512,8 @@ export function SidePanel({
       // Panel offset grows toward closed, which is closeSign along x.
       const velocity = releaseVelocity(g.samples, performance.now()) * closeSign;
       const to = (nova ? novaDrawerTarget : drawerTarget)(motion.current ?? 0, width(), velocity);
+      // A claimed drag can spring back without ever changing React state.
+      track("drawer", { side, action: g.kind, open: to === 0, method: "swipe" });
       if (g.deferred) {
         if (to === 0) {
           settle(0, velocity, "enter");
@@ -531,9 +539,15 @@ export function SidePanel({
       motion.current = progress * BACK_PREVIEW * width();
       paint();
     },
-    onCancel: () => settle(0),
+    onCancel: () => {
+      track("drawer", { side, action: "close", open: true, method: "back" });
+      settle(0);
+    },
     // The dialog closes itself right after this; leave from the preview.
-    onCommit: () => settle(width()),
+    onCommit: () => {
+      track("drawer", { side, action: "close", open: false, method: "back" });
+      settle(width());
+    },
   };
 
   // The spring can overshoot the open position by a sub-pixel; a
@@ -558,7 +572,7 @@ export function SidePanel({
     // A programmatic open of a popup that mounts late springs in from closed.
     if (entering.current) {
       entering.current = false;
-      settle(0);
+      settle(0, 0, "tap");
     } else paint();
   }, [paint, settle]);
   const setBackdrop = useCallback((node: HTMLDivElement | null) => {

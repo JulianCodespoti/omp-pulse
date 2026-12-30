@@ -10,7 +10,7 @@ Last verified: 2026-12-30
 |---|---|---|
 | `authority.rs` | 12 | Who may write each session and what it is doing: ownership detection (one writer per session file), the canonical owner, turn and activity state, turns cut off by a restart, and durable delivery recei |
 | `authority/activity.rs` | 688 | Live per-session activity: what each agent is doing RIGHT NOW. |
-| `authority/command_ledger.rs` | 1479 | Durable command receipts and request-ID deduplication. |
+| `authority/command_ledger.rs` | 1494 | Durable command receipts and request-ID deduplication. |
 | `authority/guard.rs` | 809 | Foreign-owner guard for session files. |
 | `authority/interrupted.rs` | 602 | Turns the daemon's own agents never finished. |
 | `authority/lease.rs` | 146 | omp's own ownership lease, the fourth layer of [`super::guard`]. |
@@ -210,7 +210,7 @@ Last verified: 2026-12-30
 | `swap.rs` | 600 | Replacing the running daemon with another build, without ending what it runs. |
 | `tailscale.rs` | 704 | Tailscale's HTTPS front door: find the one that serves this daemon, say what stands in the way when there is none, and create it on request. |
 | `task.rs` | 34 | Spawning work, in a shape that compiles in pieces. |
-| `telemetry.rs` | 706 | Opt-in recording of how Pulse behaves, for finding and fixing problems later. |
+| `telemetry.rs` | 843 | Opt-in recording of how Pulse behaves, for finding and fixing problems later. |
 | `terminal.rs` | 5 | The laptop's terminals: opening a conversation in a new herdr or Tern tab and closing an idle desktop owner through its link. |
 | `terminal/handoff.rs` | 1089 | Phone → laptop handoff: open a conversation in a new herdr or Tern tab on the laptop, and close an idle one. |
 | `terminal/handoff/queue.rs` | 184 | Bounded desktop handoffs that outlive the HTTP request, not the daemon. |
@@ -218,7 +218,7 @@ Last verified: 2026-12-30
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1553 | Shared types for the omp-pulse daemon. |
 
-Totals: 209 module files, 119290 lines (test-only files excluded).
+Totals: 209 module files, 119442 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

@@ -148,7 +148,7 @@ export function RunOnSwitcher({ trigger, footer, to, beforeLeaving, onLeft }: {
       // so the normal exit would play over the next chat opened here.
       setVisit((n) => n + 1);
       onLeft?.();
-    });
+    }, target.url && to ? { url: target.url, path: to, via: to } : undefined);
   };
 
   const button = trigger ? trigger(true, current.name, listsAll && !alone) : (

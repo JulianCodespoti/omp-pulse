@@ -1,3 +1,5 @@
+import { WorkingSet, type Workspace } from "./WorkingSet";
+import { track } from "../../platform/telemetry";
 import { MessageSquareIcon } from "lucide-react";
 import type { JSX } from "react";
 import { cn } from "@/lib/utils";
@@ -9,6 +11,7 @@ export type MainTab = "chats" | "director";
 
 export interface MainTabBarProps {
   activeTab: MainTab;
+  workspace?: Workspace;
   /** Hide completely while virtual keyboard is open so typing keeps full height. */
   hidden?: boolean;
   onSelectChats: () => void;
@@ -21,6 +24,7 @@ export const MAIN_TAB_BAR_HEIGHT = "calc(55px + env(safe-area-inset-bottom))";
 /** Bottom navigation bar: Chats and Director, hidden while the keyboard is up. */
 export function MainTabBar({
   activeTab,
+  workspace,
   hidden = false,
   onSelectChats,
   onSelectDirector,
@@ -40,7 +44,7 @@ export function MainTabBar({
       data-testid="main-tab-bar"
       className="relative z-raised shrink-0 border-t border-hairline/70 bg-background/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)]"
     >
-      <div className="mx-auto flex h-[54px] max-w-[22rem] items-center justify-around px-3">
+      <div className="mx-auto flex h-[54px] max-w-5xl items-center justify-around gap-1 px-1 [&:has([data-testid=working-set])>button]:flex-none">
         <button
           type="button"
           data-testid="tab-chats"
@@ -62,6 +66,7 @@ export function MainTabBar({
           </span>
         </button>
 
+        {workspace ? <WorkingSet {...workspace} /> : null}
         <button
           type="button"
           data-testid="tab-director"
@@ -69,6 +74,7 @@ export function MainTabBar({
           className={tabClass(activeTab === "director")}
           onClick={() => {
             haptic("light");
+            track("nav.select", { via: "director-tab" });
             if (director) director.open();
             else onSelectDirector();
           }}
