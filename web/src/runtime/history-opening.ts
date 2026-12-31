@@ -92,14 +92,14 @@ export class HistoryOpening {
   }
 
   /** Resolves when the chat has its first page, or is known not to get one. */
-  begin(generation: number, path: string): Promise<void> {
+  begin(generation: number, path: string, reading?: CachedTail): Promise<void> {
     // ONE cached-tail read for the whole open. The warm paint and offline
     // fallback await THIS promise: two independent `loadTail` calls raced the
     // same IndexedDB record, and which one the fallback observed decided
     // whether the store was written once or twice.
-    const hot = peekHotTail(path, this.cacheNamespace);
+    const hot = reading ?? peekHotTail(path, this.cacheNamespace);
     const activeAt = this.store.getState().sessions.find((row) => row.path === path)?.activeAt ?? Infinity;
-    const cachedTail = hot && hot.savedAt >= activeAt
+    const cachedTail = reading || (hot && hot.savedAt >= activeAt)
       ? Promise.resolve(hot)
       : loadTail(path, this.cacheNamespace).catch(() => null).then((disk) =>
           hot && (!disk?.messages.length || disk.savedAt <= hot.savedAt) ? hot : disk);

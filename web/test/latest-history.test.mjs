@@ -1241,3 +1241,61 @@ test('Edit on the other phone’s identical message does not take back mine', as
   await controller.removeQueuedMessage('followUp', 'Again', 'first');
   assert.deepEqual(store.getState().transcript.waiting.map(m => m.id), ['local:mine']);
 });
+
+test("a reading page has both cursors, never places the stream just after it, and is used once", async () => {
+  const f = fixture({ cap: 80, held: [0, 9] });
+  for (let i = 0; i < 6; i++) f.grow(10);
+  const { readingPages, opening, pages } = f.controller;
+  readingPages.keep(path, f.store.getState().transcript, "u32", []);
+  assert.equal(fixture().controller.readingPages.take(path), undefined, "not on a new pairing");
+  const copy = readingPages.take(path);
+  assert.equal(readingPages.take(path), undefined);
+  f.store.getState().beginSession(path);
+  opening.paintCachedTail({ startedAt: 0, painted: false }, copy);
+  assert.deepEqual(ids(f.store), rows(20, 49));
+  assert.equal(f.store.getState().historyCursor, 200);
+  assert.equal(f.store.getState().evictedBottomAfter, 500);
+  f.store.getState().apply({ type: "reply", reply: { id: "live", role: "assistant", text: "Going on", parts: [] } });
+  assert.equal(f.store.getState().streamingMessage, null);
+  assert.equal(await pages.loadEarlier(), true);
+  assert.equal(await pages.loadLater(), true);
+  assert.deepEqual(ids(f.store), rows(18, 51));
+  assert.equal(await pages.jumpToLatest(), true);
+  assert.deepEqual(ids(f.store), rows(68, 69));
+});
+
+test("twenty readers keep independent places, not the intervening hours of tool results", async () => {
+  const f = fixture();
+  const { readingPages } = f.controller;
+  const held = f.store.getState().transcript;
+  for (let n = 0; n < 20; n++) readingPages.keep(`${path}${n}`, held, "u8", []);
+  for (let n = 0; n < 20; n++) assert.equal(readingPages.take(`${path}${n}`).messages[0].sourceEntryId, "u8");
+  readingPages.keep(path, { ...held, to: 32 * 1024 * 1024 }, "u8", []);
+  assert.equal(readingPages.take(path), undefined, "a page larger than the memory budget is not kept");
+  readingPages.keep(path, held, "u8", []);
+  // No IndexedDB in this fixture. Even a failed disk clear must drop the reading copy.
+  await assert.rejects(f.controller.clearCachedHistory(), /storage is unavailable/);
+  assert.equal(readingPages.take(path), undefined);
+});
+
+test("twenty image-heavy chats can keep the reading line without retaining every screenshot", () => {
+  const { controller, grow, store } = fixture({ cap: 60, held: [0, 4], last: 4 });
+  for (let i = 0; i < 5; i++) grow(5);
+  // The daemon supplies a cursor every five rows. Each page spans 200 KiB
+  // of the file, as with a few screenshots and their tool results.
+  const page = 200 * 1024;
+  const held = store.getState().transcript;
+  const lines = held.lines.map(line => line.at === undefined ? line : { ...line, at: line.at * page / 50 });
+  const { readingPages } = controller;
+  for (let i = 0; i < 20; i++) readingPages.keep(`${path}${i}`, { ...held, lines, to: 6 * page }, `u${13 + i % 4}`, []);
+  for (let i = 0; i < 20; i++) {
+    const copy = readingPages.take(`${path}${i}`);
+    assert.ok(copy, `chat ${i + 1} kept its place`);
+    const { from, to } = copy.place;
+    assert.ok(from > 0 && from % page === 0 && to < 6 * page && to % page === 0);
+    assert.ok(copy.more);
+    const saved = copy.messages.map(row => row.sourceEntryId);
+    assert.deepEqual(saved, rows(from * 5 / page, to * 5 / page - 1));
+    assert.ok(saved.includes(`u${13 + i % 4}`));
+  }
+});

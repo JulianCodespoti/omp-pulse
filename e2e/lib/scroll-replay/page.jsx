@@ -212,6 +212,7 @@ const latency = () => config.latency;
 const controller = {
   getStore: () => store,
   getReceiptScope: () => "replay",
+  readingPages: { keep() {} }, // The replay supplies its own pages on return.
   releaseRevealedEntry: () => {},
   loadEarlier: () => loadEarlier(),
   /** The remembered row is not in the window this visit opened with: read the span around it. */
@@ -943,6 +944,7 @@ window.replay = {
     const from = Math.max(0, rows - held);
     sized.clear();
     state = {
+      transcript: { lines: [] },
       visit: `v${seed}`, newest: rows, from, to: rows, rows: rowsOf(from, rows), messages: [], evictedBottom: 0, hasEarlier: from > 0,
       loadingEarlier: false, streaming: false, live: false, sentId: null, composer, keyboard: false, ready: arrive === 0, sessionPath: `/replay/${++opened}`,
     };
