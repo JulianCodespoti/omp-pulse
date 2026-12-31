@@ -68,30 +68,34 @@ try {
   await shown("Night line");
   const target = '.chat-scroll [data-entry-id="a7"]';
   await page.mouse.move(185, 410);
-  await until("station seven, over 4,600 entries ago", async () => {
-    if (await page.$(target)) return true;
-    await page.mouse.wheel({ deltaY: -2800 });
+  // A wheel event can still be in flight when station seven first appears.
+  // Keep steering towards it even if that event takes it out of the window.
+  // Other rows can still change height when the words here are steady.
+  const before = await until("station seven centred, over 4,600 entries ago", async () => {
+    const place = await page.evaluate(async selector => {
+      const scroller = document.querySelector(".chat-scroll");
+      let first;
+      for (let i = 0; i < 6; i++) {
+        await new Promise(requestAnimationFrame);
+        const row = document.querySelector(selector);
+        if (!row) {
+          const latest = Array.from(scroller.querySelectorAll("[data-entry-id]"))
+            .map(el => /^[aq](\d+)$/.exec(el.dataset.entryId)?.[1]).filter(Boolean).at(-1);
+          const direction = latest && Number(latest) <= 7 ? 1 : -1;
+          return { wheel: direction * scroller.clientHeight };
+        }
+        const { top, height } = row.getBoundingClientRect();
+        const middle = scroller.getBoundingClientRect().top + scroller.clientHeight / 2;
+        const delta = top + height / 2 - middle;
+        if (Math.abs(delta) > 2) return { wheel: Math.round(delta) };
+        first ??= top;
+        if (Math.abs(first - top) > 1) return {};
+      }
+      return { top: first };
+    }, target);
+    if (place.wheel) await page.mouse.wheel({ deltaY: place.wheel });
+    return place.top;
   }, { timeout: 35_000, every: 75 });
-  // A page landed, not necessarily the last wheel event. Park the words
-  // at the reading line, not e.g. the space for files underneath them.
-  await atRest(page);
-  const before = await page.evaluate(async selector => {
-    let lastHeight = -1, still = 0;
-    for (let i = 0; i < 180; i++) {
-      await new Promise(requestAnimationFrame);
-      const row = document.querySelector(selector);
-      const scroller = row?.closest(".chat-scroll");
-      if (!scroller) break;
-      const { top, height } = row.getBoundingClientRect();
-      const middle = scroller.getBoundingClientRect().top + scroller.clientHeight / 2;
-      const centred = Math.abs(top + height / 2 - middle) <= 2;
-      still = centred && scroller.scrollHeight === lastHeight ? still + 1 : 0;
-      if (still === 6) return top;
-      lastHeight = scroller.scrollHeight;
-      if (!centred) scroller.scrollTop += top + height / 2 - middle;
-    }
-    throw new Error("could not centre the line");
-  }, target);
   await choose("West loop");
   appendFileSync(night, JSON.stringify({
     type: "message", id: "arrived", parentId: "a48", timestamp: new Date().toISOString(),
