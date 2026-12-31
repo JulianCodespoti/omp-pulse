@@ -39,9 +39,9 @@ export function MainTabBar({
     <nav
       aria-label="Primary navigation"
       data-testid="main-tab-bar"
-      className="relative z-raised shrink-0 border-t border-hairline/70 bg-background/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)]"
+      className="relative z-raised shrink-0 bg-background pb-[env(safe-area-inset-bottom)]"
     >
-      <div className="mx-auto flex h-[54px] max-w-5xl items-center justify-around gap-1 px-1 [&:has([data-testid=working-set])>button]:flex-none">
+      <div className="mx-auto flex h-[54px] max-w-2xl items-center justify-around gap-1 px-1 [&:has(.session-pill)>button]:max-w-16 [&:has(.session-pill)>button>span]:sr-only">
         <button
           type="button"
           data-testid="tab-chats"

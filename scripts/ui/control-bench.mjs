@@ -186,6 +186,7 @@ const read = (chat, inline = false) => ({ name: chat.title, words: chat.answer,
   selector: inline ? drawer + id('chat-detail') : '.chat-scroll' });
 const chats = tap('tab-chats');
 const row = chat => tap('session-row', chat);
+const recent = tap('session-pill');
 const fast = chat => tap('working-chat', chat);
 const inspect = chat => tap('inspect-chat', chat);
 const before = side === 'before';
@@ -225,12 +226,12 @@ async function trial(device, task, origin) {
     };
     if (task === 'swap') {
       await run([chats, row(home), read(home)]);
-      await record('swap', [...(before ? [chats, row(previous)] : [fast(previous)]), read(previous)]);
+      await record('swap', [...(before ? [chats, row(previous)] : [recent, fast(previous)]), read(previous)]);
       // Require both sentences to be readable, even on the no-click path.
       await record('three checks', before ? [c, b, a].flatMap(chat => [chats, row(chat), read(chat)]) :
         [chats, ...[c, b, a].map(chat => ({ ...read(chat, true), selector: row(chat).selector }))]);
     } else if (task === 'remote') {
-      await record(task, [...(before ? [chats, row(remote)] : [fast(remote)]), { bridge: true }]);
+      await record(task, [...(before ? [chats, row(remote)] : [recent, fast(remote)]), { bridge: true }]);
     } else {
       const viaTab = task === 'direct tab';
       const card = (viaTab || before ? '.chat-scroll ' : drawer + id('chat-detail') + ' ') + id('director-draft');
@@ -279,7 +280,7 @@ async function handoff(device) {
     const source = await target(app, other);
     const pick = before ? row(a) : fast(a);
     pick.selector += '[data-computer]';
-    const sample = await source.evaluate(steps => window.runSteps(steps), [...(before ? [chats] : []), pick, { bridge: true }]);
+    const sample = await source.evaluate(steps => window.runSteps(steps), [before ? chats : recent, pick, { bridge: true }]);
     const ticket = await source.evaluate(() => window.mail.transition);
     if (!before) assert(ticket && !ticket.includes('jsonl') && !ticket.includes('localhost'));
     await dest.bringToFront();
