@@ -1,5 +1,4 @@
-import { useMemo, useState, useSyncExternalStore } from "react";
-import { ChevronRightIcon } from "lucide-react";
+import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { cn } from "@/lib/utils";
 import { haptic } from "../../platform/haptic";
 import { getOmpLocal } from "../../platform/local-mode";
@@ -8,17 +7,14 @@ import { track } from "../../platform/telemetry";
 import { warmTail } from "../../runtime/offline-cache";
 import type { OmpStoreApi } from "../../runtime/omp-store";
 import { isDirectorSessionPath } from "../director/director-state";
-import { duplicateTitles, identityHint, isUnsentChat, otherChatsVersion, sessionTitle, subscribeLocalState } from "../session-format";
+import { isUnsentChat, otherChatsVersion, sessionTitle, subscribeLocalState } from "../session-format";
 import { STATUS_LABEL, type SessionState } from "../session-status";
 import { useDeletedPaths } from "../sessions/pending-delete";
 import { useStoreValue } from "../store-hooks";
 import { preloadChat } from "../chat-chunk";
-import { BottomSheet } from "../ui/Sheet";
-import { SessionPill, signalStyles, type Signal } from "./SessionPill";
-import { assignIcons, chatBadge } from "./chat-icons";
-import { ChatGlyph } from "./ChatGlyph";
+import { SessionStatusGlyph } from "../ui/Status";
 import { useCheckIns } from "./check-ins";
-import { difference, fingerprint, workingSet, type Checkpoint } from "./control-room";
+import { difference, fingerprint, workingSet } from "./control-room";
 import { useOpenElsewhere } from "./open-elsewhere";
 import { chatKey, statusOn, useOtherComputers, type OtherComputer } from "./other-chats";
 import type { OmpSessionSummary } from "../../domain/protocol";
@@ -40,13 +36,18 @@ function destination(row: OmpSessionSummary, origin: string, computer?: OtherCom
   return { row, computer, id: fingerprint(origin, row.path), state: statusOn(row, computer, undefined) };
 }
 
-/** Keep the same local/remote ranking on the chat, home and Director screens. */
+/** Three immediately under a thumb. The same row scrolls through the rest of the working set. */
 export function WorkingSet({ store, current, select }: Workspace) {
   const { recent, seen } = useCheckIns();
   const sessions = useStoreValue(store, s => s.sessions);
   const others = useOtherComputers(true, true);
   const deleted = useDeletedPaths();
   const { pending: opening, openElsewhere } = useOpenElsewhere();
+  const list = useRef<HTMLDivElement>(null);
+  // scroll events also fire for snapping and after a switch resets the strip.
+  // Count one move per touch or wheel burst, not one per frame.
+  const gesture = useRef<{ start: number; via: "wheel" | "touch" } | null>(null);
+  const wheel = useRef(-Infinity);
   const version = useSyncExternalStore(subscribeLocalState, () => otherChatsVersion(current));
   // Local summaries are immutable. A change to one agent replaces its row,
   // not its neighbours; keep their fingerprints and read markers. A switch
@@ -78,92 +79,77 @@ export function WorkingSet({ store, current, select }: Workspace) {
   }, [others]);
   const items = useMemo(() => workingSet(local.concat(remote), recent,
     current ? fingerprint(window.location.origin, current) : null), [local, remote, recent, current]);
-  // A preview belongs to a particular conversation. Even if the next chat
-  // has the same neighbours, return to its first recent and close the sheet.
-  if (!items.length) return null;
-  return <RecentSessions key={current} items={items} seen={seen} select={select} opening={opening} openElsewhere={openElsewhere} />;
-}
-
-interface RecentProps {
-  items: Destination[];
-  seen: Record<string, Checkpoint>;
-  select: Workspace["select"];
-  opening: string | null;
-  openElsewhere: (row: OmpSessionSummary, computer: OtherComputer, via: "bar") => void;
-}
-
-function RecentSessions({ items, seen, select, opening, openElsewhere }: RecentProps) {
-  const { icons } = useCheckIns();
-  const [preview, setPreview] = useState<string | null>(null);
-  // Freeze slot identities, not status. A worker finishing while the sheet
-  // is open must never move a different chat under an approaching finger.
-  const [order, setOrder] = useState<Destination[] | null>(null);
-  const shown = useMemo(() => order && assignIcons(order, icons, []), [order, icons]);
-  const open = order !== null;
-  const index = Math.max(0, items.findIndex(item => chatKey(item.row, item.computer) === (opening ?? preview)));
-  const focus = items[index];
-
-  function describe({ row, computer, id, state }: Destination) {
-    const change = difference(row, state, seen[id]);
-    const busy = opening === chatKey(row, computer);
-    const status = busy ? "Opening" : change === "stale" ? "Checking" : change === "stopped" ? "Stopped"
-      : change === "step" ? "New step" : change === "update" ? "Update" : change === "reply" ? "New reply"
-      : state === "idle" ? "" : STATUS_LABEL[state];
-    const signal: Signal = state === "needs-you" ? "ask" : change === "stopped" ? "stopped"
-      : state === "working" ? "working" : state === "unread" || change === "reply" ? "reply" : "quiet";
-    return { title: sessionTitle(row), status, signal, busy, change } as const;
-  }
-
-  const previewInfo = describe(focus);
-  const duplicates = open ? duplicateTitles(order.map(item => item.row)) : null;
+  // A change in a worker's status can move its slot between touch and click.
+  const [held, hold] = useState<typeof items | null>(null);
+  useLayoutEffect(() => {
+    gesture.current = null;
+    if (list.current) list.current.scrollLeft = 0;
+    hold(null);
+  }, [current]);
+  useLayoutEffect(() => {
+    if (!held) return;
+    let frame = 0;
+    const release = () => { frame = requestAnimationFrame(() => hold(null)); };
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+    document.addEventListener("visibilitychange", release);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+      document.removeEventListener("visibilitychange", release);
+    };
+  }, [held]);
+  const shown = held ?? items;
+  if (!shown.length) return null;
   return (
-    <>
-      <SessionPill {...previewInfo} computer={focus.computer?.name} index={index} count={items.length}
-        open={open}
-        onPreview={slot => setPreview(chatKey(items[slot].row, items[slot].computer))}
-        onOpen={() => setOrder([focus, ...items.filter(item => item !== focus)])}
-      />
-      <BottomSheet open={open} title="Recent sessions" testId="recent-sessions" keepRowsOnExit
-        onOpenChange={next => { if (!next) setOrder(null); }}>
-        <div className="space-y-1 px-3 pb-2">
-          {shown?.map((saved, slot) => {
-            if (!saved) return null;
-            const key = chatKey(saved.row, saved.computer);
-            const live = items.find(item => chatKey(item.row, item.computer) === key);
-            const { row, computer, state } = live ?? saved;
-            const { title, busy, status, change, signal } = describe(live ?? saved);
-            const detail = [computer?.name, duplicates?.has(title) && identityHint(row), live ? status : "Unavailable"].filter(Boolean).join(" · ");
-            return (
-              <button key={key} type="button" data-testid="working-chat" data-session-path={row.path}
-                data-state={state} data-computer={computer?.name} aria-busy={busy} disabled={!live}
-                className={cn("flex min-h-14 w-full items-center gap-3 rounded-lg px-3 py-2 text-left outline-none hover:bg-foreground/5 active:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
-                  slot === 0 && "bg-foreground/5")}
-                onPointerDown={() => {
-                  if (computer) getOmpLocal()?.expectChatOn?.(computer.url, row.path);
-                  else { preloadChat(); warmTail(row.path, undefined, row.activeAt); }
-                }}
-                onClick={() => {
-                  if (!live) return;
-                  if (opening) { track("transition.repeat"); return; }
-                  haptic("light");
-                  selected(row.path, "bar", !!computer, { slot: slot + 1, state, change });
-                  setOrder(null);
-                  if (computer) openElsewhere(row, computer, "bar");
-                  else select(row.path);
-                }}>
-                <span aria-hidden className={cn("grid size-9 shrink-0 place-items-center rounded-full bg-foreground/[0.07] text-sm font-medium text-muted-foreground", signalStyles[signal])}>
-                  <ChatGlyph name={saved.icon.name} badge={live ? chatBadge(row, state, change) : null} />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[15px] font-medium">{title}</span>
-                  {detail && <span className="block truncate text-[13px] text-muted-foreground">{detail}</span>}
-                </span>
-                <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-tertiary" />
-              </button>
-            );
-          })}
-        </div>
-      </BottomSheet>
-    </>
+    <div ref={list} data-testid="working-set" data-swipe-ignore role="group" aria-label="Active and recent chats"
+      className="flex min-w-0 flex-1 snap-x snap-mandatory gap-1 overflow-x-auto overscroll-x-contain [scrollbar-width:none]"
+      onPointerDownCapture={event => {
+        hold(items);
+        gesture.current = { start: event.currentTarget.scrollLeft, via: "touch" };
+      }}
+      onPointerUp={() => { gesture.current = null; }}
+      onWheel={event => {
+        if (event.timeStamp - wheel.current > 250) gesture.current = { start: event.currentTarget.scrollLeft, via: "wheel" };
+        wheel.current = event.timeStamp;
+      }}
+      onScroll={event => {
+        const g = gesture.current;
+        if (!g || Math.abs(event.currentTarget.scrollLeft - g.start) < 8) return;
+        track("nav.scroll", { via: g.via });
+        gesture.current = null;
+      }}>
+      {shown.map(({ row, state, computer, id }, index) => {
+        const title = sessionTitle(row);
+        const change = difference(row, state, seen[id]);
+        const busy = opening === chatKey(row, computer);
+        const status = busy ? "Opening" : change === "stale" ? "Checking" : change === "stopped" ? "Stopped" : change === "step" ? "New step" : change === "update" ? "Update" : change === "reply" ? "New reply" : STATUS_LABEL[state];
+        const label = [title, computer?.name, status].filter(Boolean).join(", ");
+        return (
+          <button key={chatKey(row, computer)} type="button" data-testid="working-chat" data-session-path={row.path}
+            data-state={state} data-computer={computer?.name} aria-busy={busy} aria-label={label} title={label}
+            className={cn("flex h-12 min-w-0 grow shrink-0 basis-[calc((100%-0.5rem)/3)] snap-start flex-col justify-center rounded-lg px-1.5 text-left outline-none hover:bg-foreground/[0.05] active:bg-foreground/[0.09] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:basis-32", index === 0 && "bg-foreground/[0.05]")}
+            onPointerDown={() => {
+              if (computer) getOmpLocal()?.expectChatOn?.(computer.url, row.path);
+              else { preloadChat(); warmTail(row.path, undefined, row.activeAt); }
+            }}
+            onClick={() => {
+              if (opening) { track("transition.repeat"); return; }
+              if (!items.some(item => chatKey(item.row, item.computer) === chatKey(row, computer))) return;
+              haptic("light");
+              selected(row.path, "bar", !!computer, { slot: index + 1, state, change });
+              if (computer) openElsewhere(row, computer, "bar");
+              else select(row.path);
+            }}>
+            <span className="w-full truncate text-[13px] font-medium leading-5 text-foreground">{title}</span>
+            <span className={cn("flex w-full items-center gap-1 text-[11px] leading-4 text-muted-foreground", state === "needs-you" && "text-warning", status === "Stopped" && "text-danger")}>
+              <SessionStatusGlyph state={state} decorative />
+              <span className="truncate">{busy ? status : computer?.name ?? status}</span>
+            </span>
+          </button>
+        );
+      })}
+    </div>
   );
 }

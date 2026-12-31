@@ -1123,24 +1123,13 @@ async function review(ui, path) {
 }
 
 export const RECIPES = [
-  { id: "control-chat", group: "Sessions", title: "Session pill under the conversation", setup: controlRoom,
-    run: async ui => { await ui.chat(); await ui.el("[data-testid=session-pill]"); } },
-  { id: "control-recent", group: "Sessions", title: "Recent sessions on this and other computers", setup: controlRoom,
-    run: async ui => { await ui.chat(); await ui.click("[data-testid=session-pill]"); await ui.el("[data-testid=working-chat]"); } },
-  { id: "control-reply", group: "Sessions", title: "Unread reply in the session pill",
-    setup: env => {
-      const room = lookRoom(env);
-      const listing = room.stubs.find(s => s.path === "/api/sessions").body;
-      room.ompLocal.otherChats = [];
-      listing.sessions = listing.sessions.filter(row => !row.pendingAsk);
-      return room;
-    },
-    run: async ui => { await ui.chat(); await ui.el("[data-testid=session-pill][data-signal=reply]"); } },
-  { id: "control-home", group: "Sessions", title: "Recent session on a new chat", setup: env => ({ ...controlRoom(env), hash: "" }),
-    run: async ui => { await ui.newSession(); await ui.el("[data-testid=session-pill]"); } },
+  { id: "control-chat", group: "Sessions", title: "Active chats under the conversation", setup: controlRoom,
+    run: async ui => { await ui.chat(); await ui.el("[data-testid=working-chat]"); } },
+  { id: "control-home", group: "Sessions", title: "Working set on a new chat", setup: env => ({ ...controlRoom(env), hash: "" }),
+    run: async ui => { await ui.newSession(); await ui.el("[data-testid=working-chat]"); } },
   { id: "control-director", group: "Sessions", title: "Return to an agent from Director",
     setup: env => lookRoom(env, { file: directorWaitingFile, answered: true, drafts: WAITING }),
-    run: async ui => { await ui.chat(); await ui.el("[data-testid=session-pill]"); } },
+    run: async ui => { await ui.chat(); await ui.el("[data-testid=working-chat]"); } },
   { id: "control-inbox", group: "Sessions", title: "Needs you, working, replies and a stopped agent", setup: controlRoom,
     run: async ui => { await openDrawer(ui); await ui.text("Comparing the two spoolers"); await ui.text("Draft"); } },
   { id: "control-result", group: "Sessions", title: "Latest result and message time", setup: controlRoom,
