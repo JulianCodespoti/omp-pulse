@@ -987,7 +987,7 @@ mod tests {
         ));
         let calls = [("c", "bash")];
         lines.extend((0..200).map(|n| step(2, &format!("Step {n}."), &calls)));
-        let story = told("story-long", &lines);
+        let story = told("story-long-run", &lines);
         assert_eq!(story.said.len(), SAID_KEPT);
         assert_eq!(story.said[0].text, "The first 18 reviews all replayed.");
         assert_eq!(story.said[SAID_KEPT - 1].text, "Step 199.");
