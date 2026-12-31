@@ -35,6 +35,7 @@ const viewportCode = await bundleDomFixture(`
         plainRows: state.plainRows,
         liveReply: state.liveReply,
         restoring: state.restoring,
+        restored: state.restored,
         hasEarlier: state.hasEarlier,
         revealed: state.revealed,
         onReveal: (opts) => setState((cur) => ({ ...cur, revealed: true, fade: opts?.fade === true })),
@@ -156,6 +157,31 @@ for (const [condition, overrides] of [
     assert.equal(f.w.fixture.state().revealed, false);
   });
 }
+
+test('a line put back at its saved offset is shown without waiting for the stream below it', async t => {
+  const f = await mountViewport(t, { scrollHeight: 2000, clientHeight: 600 });
+  const { act, state, setState } = f.w.fixture;
+  await act(async () => setState({ rows: 10, rowsReady: true, restoring: true }));
+  await act(async () => f.viewport().release());
+  await f.stepFrame();
+  assert.equal(state().revealed, false);
+  f.geometry.scrollHeight = 2300;
+  await act(async () => setState({ restoring: false, restored: true }));
+  assert.equal(state().revealed, true);
+  assert.equal(state().fade, false);
+});
+
+test('giving up on a missing line leaves the ordinary reveal checks in force', async t => {
+  const f = await mountViewport(t, { scrollHeight: 2000, clientHeight: 600 });
+  const { act, state, setState } = f.w.fixture;
+  await act(async () => setState({ rows: 10, rowsReady: true, restoring: true }));
+  await act(async () => f.viewport().release());
+  await act(async () => setState({ restoring: false }));
+  await f.stepFrame();
+  assert.equal(state().revealed, false);
+  await f.stepFrame();
+  assert.equal(state().revealed, true);
+});
 
 test('OpenReveal waits until scrollHeight and clientHeight stop shifting across two consecutive frames before revealing', async (t) => {
   const f = await mountViewport(t, { scrollHeight: 2000, clientHeight: 600 });

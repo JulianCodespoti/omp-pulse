@@ -43,6 +43,7 @@ const PINNED_PX = 16;
 export function OpenReveal({
   rowsReady,
   restoring = false,
+  restored = false,
   plainRows = 0,
   liveReply = false,
   hasEarlier = false,
@@ -53,6 +54,8 @@ export function OpenReveal({
   rowsReady: boolean;
   /** ReadingPosition owns the timeout until the requested entry lands. */
   restoring?: boolean;
+  /** The viewport has laid out the interrupted line at its saved offset, not merely found the entry. */
+  restored?: boolean;
   /** Number of single text rows on a settled visit. Zero for mixed content. */
   plainRows?: number;
   /** The opening bundle has brought back the reply in progress, not just the saved rows above it. */
@@ -86,6 +89,16 @@ export function OpenReveal({
       onReveal({ fade: false });
     }
   }, [revealed, plainRows, liveReply, hasEarlier, rowsReady, restoring, viewport, onReveal]);
+
+  useLayoutEffect(() => {
+    // A reply arriving below the reader can change scrollHeight every frame.
+    // Once the viewport has put the line back, that height says nothing
+    // about its position. Waiting for it to settle left the screen blank.
+    if (revealed || restoring || !restored || !rowsReady || !markdown || skeletonShownRef.current || viewport.isFollowing()) return;
+    const el = viewport.scrollRef.current;
+    if (!el?.clientHeight || (hasEarlier && el.scrollHeight <= el.clientHeight + 4)) return;
+    onReveal({ fade: false });
+  }, [revealed, restoring, restored, rowsReady, markdown, viewport, hasEarlier, onReveal]);
 
   useEffect(() => {
     if (revealed) return;

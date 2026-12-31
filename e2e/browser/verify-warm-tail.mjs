@@ -61,7 +61,7 @@ const check = (name, ok, detail = "") => {
   if (!ok) failures++;
 };
 
-// --- fixture: 30 turns, 60 entries: more than the 20-entry first page of an
+// --- fixture: 30 turns, 61 entries: more than the 20-entry first page of an
 // open (FIRST_HISTORY_PAGE), so the idle prefetch of the page above has work.
 // Fixture timestamps are shifted to be recent: the Sessions screen hides conversations whose
 // newest message is older than 7 days (RECENT_WINDOW_MS), so fixed dates aged this fixture out.
@@ -93,6 +93,14 @@ for (let i = 1; i <= TURNS; i++) {
     type: "message",
     timestamp: shiftTs(`2026-08-20T12:${mm}:${ss}.000Z`),
     message: { id: `m-u-${t}`, role: "user", content: [{ type: "text", text: `WARM TURN ${t}` }] },
+  });
+  // The first saved turn starts a page earlier. Hiding its reserved
+  // check row until the computer replies moved the text below by 44 px.
+  if (i === 21) entries.push({
+    id: "e-step-21",
+    type: "message",
+    timestamp: shiftTs(`2026-08-20T12:${mm}:${String(+ss + 1).padStart(2, "0")}.000Z`),
+    message: { id: "m-step-21", role: "assistant", content: [{ type: "text", text: "Checking the result." }] },
   });
   entries.push({
     id: `e-a-${t}`,
@@ -343,6 +351,8 @@ try {
   await until("the read of the authoritative page", () => held.tail.length > 0);
   await atRest(page);
   const parked = await viewState();
+  const reserved = () => page.evaluate(() => document.querySelector('[data-testid="turn-checks-place"]')?.getBoundingClientRect().height ?? 0);
+  const height = await reserved();
   const savedBefore = (await readCache())?.savedAt;
   release("tail");
   await until("the authoritative page", () => tailResponses > resBefore).catch(() => undefined);
@@ -352,6 +362,9 @@ try {
   await sleep(700);
   check("the delayed authoritative page landed", tailResponses > resBefore);
   const after = await viewState();
+  const liveHeight = await reserved();
+  check("a turn cut by the page has room for checks on the first paint too", height > 0 && height === liveHeight,
+    `check row before and after refresh: ${height}, ${liveHeight} px`);
   check(
     "the parked reader keeps the same content in view",
     !!parked &&

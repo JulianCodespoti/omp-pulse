@@ -25,7 +25,7 @@ const chatKey = (controller: OmpSessionController, sessionPath: string): string 
 export const placeLeft = (controller: OmpSessionController, sessionPath: string | null): Left | undefined =>
   sessionPath ? places.get(controller)?.get(chatKey(controller, sessionPath)) : undefined;
 
-type Props = ComponentProps<typeof OpenReveal> & {
+type Props = Omit<ComponentProps<typeof OpenReveal>, "restoring" | "restored"> & {
   children: ReactNode;
   target: RefObject<TranscriptViewport | null>;
   sessionPath: string | null;
@@ -51,10 +51,11 @@ export function ReadingPosition({ children, target, sessionPath, controller, dra
   const [rooms] = useState(() => ({ before: left?.rooms, now: new Map<string, number>() }));
   // Null: nowhere to go back to, or no longer trying.
   const [saved, setSaved] = useState(left?.place ?? null);
-  const [restoring, setRestoring] = useState(Boolean(saved));
+  const [restore, setRestore] = useState<"looking" | "placed" | null>(saved ? "looking" : null);
+  const restoring = restore === "looking";
   const giveUp = useCallback(() => {
     setSaved(null);
-    setRestoring(false);
+    setRestore(null);
   }, []);
   useLayoutEffect(() => {
     if (!restoring) return;
@@ -100,7 +101,7 @@ export function ReadingPosition({ children, target, sessionPath, controller, dra
   useLayoutEffect(() => saved && !reveal.revealed ? resume(saved, (now) => {
     found.current = true;
     there.current = now;
-    setRestoring(!now && !(looked.current && !earlier.current));
+    setRestore(now ? "placed" : looked.current && !earlier.current ? null : "looking");
   }) : undefined, [resume, reveal.revealed, saved]);
 
   useLayoutEffect(() => {
@@ -137,7 +138,7 @@ export function ReadingPosition({ children, target, sessionPath, controller, dra
   return (
     <HeldRows.Provider value={rooms}>
       {children}
-      <OpenReveal {...reveal} rowsReady={rowsReady} restoring={restoring} />
+      <OpenReveal {...reveal} rowsReady={rowsReady} restoring={restoring} restored={restore === "placed"} />
     </HeldRows.Provider>
   );
 }

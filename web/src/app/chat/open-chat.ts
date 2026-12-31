@@ -133,6 +133,10 @@ export function useOpenChat(controller: OmpSessionController) {
         sessionPath: s.sessionPath,
         // The controller keeps the open chat in the listing, however old it is.
         summary,
+        // The page can start mid-turn even when we cannot page back yet.
+        // Saying it was complete took the check row away for one frame on
+        // return, moving the restored line by 44 px as the socket opened.
+        hasEarlier: s.historyCursor !== null,
         // A saved copy shorter than the screen is shown as it is. Reading further back at once kept it hidden for
         // 800 ms, and held up the computer's answer, which says what is new.
         historyCursor: s.awaitsComputer && !s.staleHistory ? null : s.historyCursor,
@@ -145,6 +149,7 @@ export function useOpenChat(controller: OmpSessionController) {
     (a, b) =>
       a.sessionPath === b.sessionPath &&
       a.summary === b.summary &&
+      a.hasEarlier === b.hasEarlier &&
       a.historyCursor === b.historyCursor &&
       a.loadingEarlier === b.loadingEarlier &&
       a.evictedBottomAfter === b.evictedBottomAfter &&

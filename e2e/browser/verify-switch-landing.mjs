@@ -290,6 +290,27 @@ try {
   await page.bringToFront();
   await background.close();
   await page.waitForFunction(() => !document.hidden && navigator.onLine);
+  // The viewport puts the line back in a resize observer. Look after it
+  // has done that, not at a guessed scrollTop before layout. Busy chats
+  // can change height below this line on every frame.
+  await page.evaluate(({ id, offset }) => {
+    window.returnPaint = [];
+    const sample = () => {
+      const scroll = document.querySelector(".chat-scroll");
+      const row = scroll && Array.from(scroll.querySelectorAll("[data-entry-id]"))
+        .find(item => (item.dataset.readingId ?? item.dataset.entryId) === id);
+      if (row) {
+        const observer = new IntersectionObserver(([seen]) => {
+          observer.disconnect();
+          const drift = seen.boundingClientRect.top - seen.rootBounds.top - offset;
+          window.returnPaint.push({ time: seen.time, drift, visible: getComputedStyle(scroll).opacity !== "0" });
+        }, { root: scroll });
+        observer.observe(row);
+      }
+      window.returnFrame = requestAnimationFrame(sample);
+    };
+    sample();
+  }, before);
   check("can return after an interruption", await switchViaSwitcher("Landing Alpha"));
   // Measure the original entry, not the first row now visible. Earlier pages
   // fill the blank gap above it. Keep watching through that second layout.
@@ -306,6 +327,16 @@ try {
     }
     return worst;
   }, before);
+  const paints = await page.evaluate(() => {
+    cancelAnimationFrame(window.returnFrame);
+    return window.returnPaint.sort((a, b) => a.time - b.time);
+  });
+  const visible = paints.findIndex(p => p.visible);
+  const ready = paints.slice(0, visible).filter(p => Math.abs(p.drift) <= 2);
+  check("a restored line is shown by the next frame", visible >= 0 && ready.length <= 1,
+    `frames hidden at its reading position: ${ready.length}`);
+  check("the line stays put from the first visible frame", visible >= 0 && paints.slice(visible).every(p => Math.abs(p.drift) <= 2),
+    paints.slice(0, 8).map(p => `${p.visible ? "shown" : "hidden"} ${p.drift.toFixed(1)}px`).join(", "));
   check("same entry at the same offset on return", drift !== null && drift <= 2, drift === null ? "missing row" : `worst drift: ${drift}px`);
   check("draft, range and direction survive", await page.$eval(input, (field, draft) =>
     field.value === draft && field.selectionStart === 2 && field.selectionEnd === 8 && field.selectionDirection === "backward", draft));
