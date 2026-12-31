@@ -111,7 +111,7 @@ function RecentSessions({ items, seen, select, opening, openElsewhere }: RecentP
       : state === "idle" ? "" : STATUS_LABEL[state];
     const signal: Signal = state === "needs-you" ? "ask" : change === "stopped" ? "stopped"
       : state === "working" ? "working" : state === "unread" || change === "reply" ? "reply" : "quiet";
-    return { title: sessionTitle(row), status, signal, busy, change };
+    return { title: sessionTitle(row), status, signal, busy, change } as const;
   }
 
   const previewInfo = describe(focus);

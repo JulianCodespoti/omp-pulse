@@ -78,6 +78,7 @@ const STEPS = [
   // The website is made of the docs, the changelog and the brand.
   { name: "website build and tests", groups: ["web-core"], uses: ["website", "docs", "brand", "*.md", "LICENSE", "Cargo.toml", "web/public", "web/package.json", "web/package-lock.json", "audit"], run: sh("node website/build.mjs && node --test website/site.test.mjs") },
   { name: "extension and tooling tests", groups: ["web-core"], uses: ["extensions", "scripts", "README.md", "install.sh", "install.ps1", ".github", "src", "web/src", "web/package-lock.json", "mobile", "e2e", "Cargo.toml", "Cargo.lock", "protocol-version.json"], run: ["node", "--test", "extensions/test/*.test.mjs", "scripts/**/*.test.mjs"] },
+  { name: "combined change fixture", groups: ["web-core"], uses: ["scripts/test/night", "scripts/release"], run: sh("scripts/test/night/interaction.test.sh") },
   { name: "deploy scripts", timed: true, groups: ["web-core"], uses: ["scripts/deploy", "scripts/release", "scripts/test/packages.sh"], run: sh("scripts/deploy/pulse-restart.test.sh && scripts/deploy/deploy-parts.test.sh && scripts/deploy/pulse-mirror.test.sh") },
   // Each harness is a folder with a run.py; a new one is picked up by adding it.
   {

@@ -339,7 +339,10 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(answer, Some(json!({"removed":true,"commandId":"first"})));
-        assert_eq!(replay(&root, "s", "s").unwrap()["recoveries"], json!([]));
+        assert_eq!(
+            replay(&root, "s", "s", None).unwrap()["recoveries"],
+            json!([])
+        );
     }
 
     #[tokio::test]

@@ -725,13 +725,13 @@ mod tests {
                 })
             })
         };
-        let (before, score) = see();
+        let (before, score, _) = see();
         assert!(before.iter().all(|d| d.open));
         assert!(set_dismissed(&dir.0, "d1", 111, true).is_err());
         assert!(set_dismissed(&dir.0, "d3", 100, true).is_err());
         for dismissed in [true, true, false, false, true] {
             set_dismissed(&dir.0, "d1", 100, dismissed).unwrap();
-            let (after, actual) = see();
+            let (after, actual, _) = see();
             assert_eq!(actual, score);
             assert_eq!(after[1].outcome, before[1].outcome);
             assert_eq!(after[1].dismissed, dismissed);
@@ -744,7 +744,7 @@ mod tests {
         assert_eq!(next.id, "d3");
         assert!(see().0[0].open);
         set_dismissed(&dir.0, "d1", 100, false).unwrap();
-        let (after, _) = see();
+        let (after, _, _) = see();
         assert!(!after[2].open, "undo cannot revive a superseded draft");
         assert!(after[0].open);
     }

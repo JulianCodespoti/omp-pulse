@@ -16,11 +16,11 @@ export function ChatIconRow({ path, open }: { path: string; open: () => void }) 
 
 /** Selection is a preference on this device, never a change to the session file. */
 export function ChatIconPicker({ path, back }: { path: string; back: () => void }) {
-  const { icons, slots } = useCheckIns();
+  const { icons, recent } = useCheckIns();
   const [query, setQuery] = useState("");
   const id = fingerprint(window.location.origin, path);
   const current = icons[id];
-  const taken = new Set(slots.flatMap(slot => slot && slot !== id && icons[slot] ? [icons[slot].name] : []));
+  const taken = new Set(recent.flatMap(key => key !== id && icons[key] ? [icons[key].name] : []));
   const matches = findIcons(query);
   function choose(name: IconName | null) {
     setChatIcon(id, name);

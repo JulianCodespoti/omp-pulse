@@ -1051,7 +1051,6 @@ export async function saveSessionList(
       sessionCount: sessions.length,
       projects,
       projectCount: projects?.length,
-      ...(copy ? { revision: copy.revision } : {}),
       savedAt,
     });
   try {
@@ -1062,7 +1061,6 @@ export async function saveSessionList(
       namespace: scope,
       sessions: [],
       projects: projects ? [...projects] : undefined,
-      ...(copy ? { revision: copy.revision } : {}),
       savedAt,
     };
     // Size the record once: the serialized list is the empty record plus each
