@@ -29,8 +29,9 @@ Two one-line claim/rearm delegators are represented by counting wrappers that ca
 the exact extracted `changePostingAuthority` implementation. The runner verifies
 that each original delegator still has precisely that forwarding body. This permits
 explicit claim/rearm invocation counts, including unsuccessful attempts, without
-rewriting the production transaction logic. Version-request, POST, global-wake,
-job-schedule and notification counts are captured at their synthetic boundaries. The fake global wake counts entry only; actual wake internals are not executed (production wake also schedules a job).
+rewriting the production transaction logic. The fixture runs `initialize`, page and
+network wakes, the delivery queue and `NativeOutboxJob` against the deterministic
+executor and the Android job API fixture shared with `native-lifecycle`.
 
 ## Coverage
 
@@ -55,6 +56,13 @@ job-schedule and notification counts are captured at their synthetic boundaries.
 - Delivery follow-up starts at its floor and backs off with command age to a cap.
   Handed-off work older than the daemon's receipt watch stops polling and is left
   uncertain (never resent or settled); unsent saved work keeps retrying.
+- Idle startup, page and network events leave no job. Repeated events while a receipt
+  is pending keep the same deadline. New sends run immediately, with a persisted
+  job for process loss. An early run preserves the remaining wait. A failed send
+  brings the retry forward and a network wake can send it sooner.
+- A successor job uses a different ID so Android can finish the active job normally.
+  Acknowledged messages back off after two minutes. Notification replies keep their
+  original cadence and named news still triggers an immediate check.
 - Whole passes of the sender (`drain`) with the production `ReceiptLookups`: a message is
   asked about for news of it, a lost answer or a due follow-up, and not by the guard job or
   for another message's news; the follow-up survives a pass that asks nothing; at most 28

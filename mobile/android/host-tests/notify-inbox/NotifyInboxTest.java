@@ -13,6 +13,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -51,6 +52,7 @@ public final class NotifyInboxTest {
         NotifyScope serving;
         final List<String> log = new ArrayList<>();
         int rejected;
+        int shadeScans;
 
         @Override public boolean current(NotifyScope scope) { return scope.equals(serving); }
         Runnable duringPost;
@@ -58,8 +60,9 @@ public final class NotifyInboxTest {
             if (duringPost != null) duringPost.run();
             log.add("post " + name(scope) + " " + (payload.opt("notificationId") instanceof String ? payload.optString("notificationId") : "legacy:" + payload.optString("tag", "")));
         }
-        @Override public void cancel(NotifyScope scope, String daemonId, String notificationId) {
-            log.add("cancel " + name(scope) + " " + notificationId);
+        @Override public void cancel(NotifyScope scope, String daemonId, Set<String> ids) {
+            shadeScans++;
+            for (String id : ids) log.add("cancel " + name(scope) + " " + id);
         }
         @Override public void progress(NotifyScope scope, JSONObject payload) {
             log.add("progress " + name(scope) + " " + payload.optString("kind", ""));
@@ -189,10 +192,12 @@ public final class NotifyInboxTest {
         check(session.cursor() == null, "a first connection has no position and asks for a snapshot");
         boolean valid = session.accept(null, "snapshot", snapshot("dA", "v1.dA.10",
                 unread("dA", "n1"), notification("dA", "n2", true, false), notification("dA", "n3", false, true),
+                notification("dA", "n2", true, true),
                 notification("dOther", "n4", true, false)));
         check(valid, "a snapshot is a valid event");
         same(Arrays.asList("cancel A n2", "cancel A n3"), host.take(),
                 "a snapshot posts nothing; it clears what the inbox already has read or dismissed, for its own computer only");
+        same(1, host.shadeScans, "all handled entries are reconciled in one pass, even with duplicate IDs");
         same("v1.dA.10", store.load(A).cursor, "its cursor is the one in its data");
         check(store.load(A).seen.contains("n2") && store.load(A).seen.contains("n3") && !store.load(A).seen.contains("n1"),
                 "read and dismissed are remembered, unread is not claimed as handled");
@@ -235,6 +240,8 @@ public final class NotifyInboxTest {
         same("c9", restarted.cursor(), "after a restart the stream resumes from the stored cursor");
         restarted.accept("c1", "notify", unread("dA", "n1"));
         check(fresh.take().isEmpty(), "and a replay after a restart does not announce what was already delivered");
+        restarted.accept("c10", "notify", unread("dA", "n10"));
+        same(List.of("post A n10"), fresh.take(), "a new turn's identical final text and tag still alert after replay");
     }
 
     static void foreignComputerAtTheSameAddress() {

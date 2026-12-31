@@ -3,6 +3,7 @@ package com.omppulse.app;
 import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
+import android.database.SQLException;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.os.SystemClock;
@@ -35,7 +36,6 @@ import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -67,6 +67,9 @@ public final class NativeOutbox {
     // Background follow-up of unfinished work backs off with the command's age
     // up to this interval, so a stuck command costs a few requests an hour.
     private static final long FOLLOW_UP_CAP_MS = 15 * 60_000L;
+    private static final long RECEIPT_CAP_MS = 60 * 60_000L;
+    private static final long FOLLOW_UP_MS = 30_000;
+    private static final long RETRY_MS = 8_000;
     // The daemon stops watching a receipt 24 h after accepting it (RECEIPT_WATCH_MAX
     // in src/server/http.rs); past that a poll cannot observe progress, so polling stops.
     private static final long FOLLOW_UP_GIVE_UP_MS = 25L * 60 * 60 * 1000;
@@ -96,10 +99,8 @@ public final class NativeOutbox {
         return () -> future.cancel(false);
     });
     private static final ReceiptLookups LOOKUPS = new ReceiptLookups();
-    private static final AtomicBoolean DRAIN_ACTIVE = new AtomicBoolean();
-    private static final AtomicBoolean DRAIN_AGAIN = new AtomicBoolean();
+    private static volatile boolean drainQueued;
     private static final AtomicBoolean MIGRATING_NOTIFICATION_REPLIES = new AtomicBoolean();
-    private static final ConcurrentLinkedQueue<Runnable> JOB_COMPLETIONS = new ConcurrentLinkedQueue<>();
 
     private static final long VERSION_CACHE_MS = 5 * 60_000L;
     private static volatile String versionVerifiedOrigin;
@@ -393,7 +394,7 @@ public final class NativeOutbox {
         }
         changed();
         if (files != null) deleteFiles(files);
-        else wake();
+        else wakeSaved(context);
         return true;
     }
 
@@ -462,11 +463,11 @@ public final class NativeOutbox {
             if (intent == null || intent.editToken != null || isTerminal(intent.state)) return;
             if (result.inserted) {
                 if (!reconcileOnly && "saved".equals(intent.state) && intent.mayPost && !intent.legacy
-                        && intent.receipt == null && intent.binding == null) wake();
+                        && intent.receipt == null && intent.binding == null) wakeSaved(context);
                 else requestStatus(context, intent);
             } else if ("saved".equals(intent.state) && intent.mayPost && !intent.legacy
                     && intent.receipt == null && intent.binding == null) {
-                wake();
+                wakeSaved(context);
             } else {
                 // Existing handed-off intent is Check status, never a new send.
                 requestStatus(context, intent);
@@ -553,6 +554,7 @@ public final class NativeOutbox {
         final long revision;
         final boolean mayPost;
         final boolean legacy;
+        final boolean notificationReply;
         final long createdAt;
 
         StoredIntent(Cursor row) {
@@ -569,6 +571,7 @@ public final class NativeOutbox {
             revision = row.getLong(row.getColumnIndexOrThrow("receipt_revision"));
             mayPost = row.getInt(row.getColumnIndexOrThrow("may_post")) != 0;
             legacy = row.getInt(row.getColumnIndexOrThrow("legacy")) != 0;
+            notificationReply = row.getInt(row.getColumnIndexOrThrow("notification_reply")) != 0;
             createdAt = row.getLong(row.getColumnIndexOrThrow("created_at"));
         }
 
@@ -1010,72 +1013,38 @@ public final class NativeOutbox {
         wake();
     }
 
-    /** There may be something to send, or a way to send it. What is with an agent already waits for its follow-up. */
+    // A send may be queued behind a slow HTTP request. Protect it before the save
+    // acknowledgement, not when the worker eventually reaches it. The worker still
+    // runs now; the persisted job is for process loss, not a second immediate send.
+    private static void wakeSaved(Context context) {
+        NativeOutboxJob.schedule(context, FOLLOW_UP_MS);
+        wake();
+    }
+
+    /** Network, page and lifecycle hints aren't new work. Let the sender decide what is due. */
     public static void wake() {
         Context context = app;
-        if (context == null) return;
-        if (!DRAIN_ACTIVE.compareAndSet(false, true)) {
-            // The running drain passes again, but this process may die first.
-            scheduleIfPending(context);
-            DRAIN_AGAIN.set(true);
-            return;
-        }
-        // The check reads SQLite, so it runs on the delivery thread rather than
-        // on whichever thread (often main) asked for delivery.
-        DELIVERY.execute(() -> {
-            scheduleIfPending(context);
-            runDrains(context);
-        });
+        if (context != null) requestDrain(context, null);
     }
 
-    /**
-     * Persist a wake as a network-constrained job only when a paired computer
-     * has unfinished commands, so delivery survives process death without an
-     * idle outbox scheduling persisted work on every wake.
-     * Job-started drains never call this: their follow-ups come from delivery's
-     * backoff, and a guard at delay 0 would rerun the job back to back.
-     */
-    private static void scheduleIfPending(Context context) {
-        boolean pending;
-        try {
-            pending = hasPendingWork(context);
-        } catch (Exception error) {
-            // Unknown counts as pending: a spare job is cheaper than a stranded send.
-            Log.w(TAG, "Could not check for unfinished native commands", error);
-            pending = true;
+    // Serialize admission, not the work. One pass can wait behind the current one.
+    // The same FIFO puts a job's completion after its requested pass, even if it
+    // joins another wake. No caller has to read SQLite to signal an active sender.
+    private static synchronized void requestDrain(Context context, Runnable finished) {
+        if (!drainQueued) {
+            drainQueued = true;
+            DELIVERY.execute(() -> {
+                drainQueued = false;
+                try {
+                    drain(context);
+                } catch (SQLException error) {
+                    // An unreadable queue isn't an empty queue.
+                    Log.w(TAG, "Cannot read native outbox; retrying", error);
+                    NativeOutboxJob.schedule(context, RETRY_MS);
+                }
+            });
         }
-        if (pending) NativeOutboxJob.schedule(context, 0);
-    }
-
-    static boolean hasPendingWork(Context context) throws Exception {
-        for (String endpoint : NativeConfig.daemons(context)) {
-            String token = TokenStore.getTokenAt(context, endpoint);
-            if (token == null || token.isEmpty()) continue;
-            try (Cursor row = database(context).getReadableDatabase().query("commands",
-                    new String[]{"command_id"},
-                    "namespace=? AND origin=? AND edit_token IS NULL AND state NOT IN ('completed','forwarded','failed')",
-                    new String[]{namespace(token), origin(endpoint)},
-                    null, null, null, "1")) {
-                if (row.moveToFirst()) return true;
-            }
-        }
-        return false;
-    }
-
-    private static void runDrains(Context context) {
-        try {
-            do {
-                DRAIN_AGAIN.set(false);
-                drain(context);
-            } while (DRAIN_AGAIN.getAndSet(false));
-        } finally {
-            DRAIN_ACTIVE.set(false);
-            Runnable completion;
-            while ((completion = JOB_COMPLETIONS.poll()) != null) {
-                try { completion.run(); } catch (RuntimeException error) { Log.w(TAG, "Job completion callback failed", error); }
-            }
-            if (DRAIN_AGAIN.getAndSet(false)) wake();
-        }
+        if (finished != null) DELIVERY.execute(finished);
     }
 
     static void runJob(Context context, Runnable finished) {
@@ -1083,12 +1052,7 @@ public final class NativeOutbox {
         app = application;
         database(application);
         migrateNotificationReplies(application);
-        JOB_COMPLETIONS.add(finished);
-        if (!DRAIN_ACTIVE.compareAndSet(false, true)) {
-            DRAIN_AGAIN.set(true);
-            return;
-        }
-        DELIVERY.execute(() -> runDrains(application));
+        requestDrain(application, finished);
     }
 
     /**
@@ -1096,11 +1060,13 @@ public final class NativeOutbox {
      * chat on another computer is one tap away, sooner than a send is through.
      */
     private static void drain(Context context) {
+        long generation = NativeOutboxJob.beginPass();
         Set<String> unfinished = new HashSet<>();
         for (String endpoint : NativeConfig.daemons(context)) drain(context, endpoint, unfinished);
         // Once all of them are known: a pass over one computer's messages knows nothing of another's.
         LOOKUPS.keep(unfinished, SystemClock.elapsedRealtime());
         prune(context);
+        NativeOutboxJob.finishPass(context, generation);
     }
 
     private static void drain(Context context, String endpoint, Set<String> unfinished) {
@@ -1122,16 +1088,24 @@ public final class NativeOutbox {
         // a slow link is exactly the stretch the user watched "Saved offline".
         List<String> commandIds = new ArrayList<>();
         List<String> reconcileIds = new ArrayList<>();
+        Set<String> replies = null;
         try (Cursor rows = database(context).getReadableDatabase().query(
-                "commands", new String[]{"command_id", "state"}, "namespace=? AND origin=? AND edit_token IS NULL",
+                "commands", new String[]{"command_id", "state", "notification_reply"},
+                "namespace=? AND origin=? AND edit_token IS NULL AND state NOT IN ('completed','forwarded','failed')",
                 new String[]{namespace, origin}, null, null, "rowid ASC")) {
             while (rows.moveToNext()) {
-                ("saved".equals(rows.getString(1)) ? commandIds : reconcileIds).add(rows.getString(0));
+                String id = rows.getString(0);
+                ("saved".equals(rows.getString(1)) ? commandIds : reconcileIds).add(id);
+                if (rows.getInt(2) != 0) {
+                    if (replies == null) replies = new HashSet<>();
+                    replies.add(id);
+                }
             }
         }
         Collections.sort(reconcileIds, (a, b) -> Long.compare(LOOKUPS.askedAt(a), LOOKUPS.askedAt(b)));
         commandIds.addAll(reconcileIds);
         unfinished.addAll(commandIds);
+        boolean unreachable = false;
         for (String commandId : commandIds) {
             JSONObject command = null;
             try {
@@ -1141,15 +1115,24 @@ public final class NativeOutbox {
                 if (isTerminal(state)) continue;
                 boolean unsent = "saved".equals(state);
                 long createdAt = command.getLong("createdAt");
+                boolean retryable = unsent || System.currentTimeMillis() - createdAt < FOLLOW_UP_GIVE_UP_MS;
+                if (unreachable) {
+                    // The command that timed out had aged out of polling. Find the
+                    // next one still owed a retry without making another request.
+                    if (!retryable) continue;
+                    NativeOutboxJob.schedule(context, followUpDelay(createdAt, RETRY_MS));
+                    return;
+                }
+                long followUp = receiptDelay(createdAt, !unsent && command.has("receipt")
+                        && (replies == null || !replies.contains(commandId)));
                 long wait = LOOKUPS.take(commandId, command.getString("sessionPath"), unsent,
-                        SystemClock.elapsedRealtime(), followUpDelay(createdAt, 30_000));
+                        SystemClock.elapsedRealtime(), followUp);
                 if (wait > 0) {
-                    // This pass can be the job that guarded the last one, so what that one
-                    // had scheduled is gone: the follow-up is this pass's to schedule.
-                    if (unsent || System.currentTimeMillis() - createdAt < FOLLOW_UP_GIVE_UP_MS)
-                        NativeOutboxJob.schedule(context, wait);
+                    // A job may have consumed the previous follow-up before it was due.
+                    if (retryable) NativeOutboxJob.schedule(context, wait);
                     continue;
                 }
+                if (retryable) NativeOutboxJob.guard(context, followUp);
                 deliver(context, token, endpoint, namespace, command);
             } catch (Exception error) {
                 Log.w(TAG, "Native command delivery deferred: " + commandId, error);
@@ -1161,11 +1144,12 @@ public final class NativeOutbox {
                 long now = System.currentTimeMillis();
                 long createdAt = command == null ? now : command.optLong("createdAt", now);
                 boolean handedOff = command != null && !"saved".equals(command.optString("state"));
-                if (!handedOff || now - createdAt < FOLLOW_UP_GIVE_UP_MS)
-                    NativeOutboxJob.schedule(context, followUpDelay(createdAt, 8_000));
-                // It does not answer: the rest would wait out the same silence, and the next
-                // computer's messages with it.
-                if (error instanceof java.net.SocketTimeoutException || error instanceof java.net.ConnectException) return;
+                boolean retryable = !handedOff || now - createdAt < FOLLOW_UP_GIVE_UP_MS;
+                if (retryable) NativeOutboxJob.schedule(context, followUpDelay(createdAt, RETRY_MS));
+                if (error instanceof java.net.SocketTimeoutException || error instanceof java.net.ConnectException) {
+                    if (retryable) return;
+                    unreachable = true;
+                }
             }
         }
     }
@@ -1502,11 +1486,22 @@ public final class NativeOutbox {
         // keeps retrying at the capped interval and never gives up.
         if ("saved".equals(current.state)
                 || System.currentTimeMillis() - current.createdAt < FOLLOW_UP_GIVE_UP_MS) {
-            NativeOutboxJob.schedule(context, followUpDelay(current.createdAt, 30_000));
+            NativeOutboxJob.schedule(context, receiptDelay(current.createdAt, !"saved".equals(current.state)
+                    && current.receipt != null && !current.notificationReply));
         } else if (!"uncertain".equals(current.state)) {
             markIfCurrent(context, token, endpoint, current, "uncertain",
                     "Still unconfirmed after a day; check status before sending again");
         }
+    }
+
+    // Once the daemon has acknowledged an ordinary send, polling is a safety
+    // net. Keep the first two minutes fast, then back off to one check an hour.
+    // Named news still asks immediately. Inline replies need the original
+    // cadence to finish their notification, as do sends without evidence.
+    private static long receiptDelay(long createdAt, boolean acknowledged) {
+        if (!acknowledged) return followUpDelay(createdAt, FOLLOW_UP_MS);
+        long age = Math.max(0, System.currentTimeMillis() - createdAt);
+        return Math.min(RECEIPT_CAP_MS, Math.max(FOLLOW_UP_MS, (age - 60_000) / 2));
     }
 
     /** Retry interval for unfinished work: an eighth of its age, within floor and cap. */

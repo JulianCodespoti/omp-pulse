@@ -4,37 +4,185 @@ import org.json.JSONObject;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
-/**
- * NotificationHelper's progress code, extracted verbatim, over a shade that is
- * a map from tag to notification.
- */
+/** The production progress listener and shade methods over a recording notification manager. */
 public final class ProgressFixture {
-    // EXACT_SOURCE_METHODS
+    static final class NotificationHelper {
+        static final int FG_ID = 1001;
+        static Notification buildForegroundNotification(Context ctx) { return new Notification(); }
+        // EXACT_SOURCE_METHODS
+    }
+
+    static final class NotifyService extends Context {
+        final AtomicBoolean shouldRun = new AtomicBoolean(true);
+        final Handler mainHandler = new Handler();
+        NotifyScope activeScope = new NotifyScope("first");
+        int promotions;
+        static String sLastError;
+        void stopSelf() { throw new AssertionError("service stopped"); }
+        void startForeground(int id, Notification notice) {
+            promotions++;
+            notice.id = id;
+            notice.flags |= Notification.FLAG_FOREGROUND_SERVICE;
+            shade.put(null, notice);
+        }
+        void progress(JSONObject payload) { onProgressEvent(activeScope, payload); }
+        // EXACT_SERVICE
+    }
 
     public static void main(String[] args) throws Exception {
         JSONObject payloads = new JSONObject(Files.readString(Path.of(args[0])));
         JSONObject running = payloads.optJSONObject("running");
         JSONObject ended = payloads.optJSONObject("ended");
         String tag = running.optString("tag");
-        Context phone = new Context();
-
-        postProgress(phone, running, null);
+        NotifyService phone = new NotifyService();
+        phone.onStreamOpened();
+        phone.progress(running);
         check(phone.shade.keySet().equals(Set.of(tag)), "a running turn is shown", phone);
         check(phone.shade.get(tag).text.equals("Running the tests"), "with its live line", phone);
-        postProgress(phone, new JSONObject(running.toString()).put("body", "Writing"), null);
+        Notification original = phone.shade.get(tag);
+        for (int i = 1; i <= 10; i++) {
+            SystemClock.ms += 1000;
+            phone.progress(new JSONObject(running.toString()).put("at", 4000 + 1000 * i));
+        }
+        phone.onStreamOpened();
+        phone.progress(running);
+        check(phone.posts == 1 && phone.cancels == 0 && phone.shade.get(tag) == original,
+                "ticks and a reconnect keep the same row and chronometer", phone);
+        check(phone.refreshes == 1 && phone.mainHandler.pending == null, "no false widget restart", phone);
+        SystemClock.ms += TimeUnit.MINUTES.toMillis(1);
+        phone.progress(running);
+        check(phone.posts == 2 && phone.shade.get(tag).timeout == TimeUnit.MINUTES.toMillis(15),
+                "identical activity renews the timeout from the actual post", phone);
+        phone.progress(new JSONObject(running.toString()).put("body", "Writing"));
         check(phone.shade.keySet().equals(Set.of(tag)), "an update replaces it", phone);
         check(phone.shade.get(tag).text.equals("Writing"), "with the newer line", phone);
 
         String other = "omp-progress-1";
-        postProgress(phone, new JSONObject(running.toString())
-                .put("sessionPath", "/sessions/other.jsonl").put("tag", other), null);
-        postProgress(phone, ended, null);
+        JSONObject second = new JSONObject(running.toString())
+                .put("sessionPath", "/sessions/other.jsonl").put("tag", other);
+        phone.progress(second);
+        phone.progress(ended);
+        phone.progress(running);
+        check(phone.shade.get(tag).text.equals("Running the tests"), "an ended slot can post the same turn again", phone);
+        phone.progress(ended);
         check(phone.shade.keySet().equals(Set.of(other)), "the end clears that turn and no other", phone);
-        System.out.println("PASS notify-progress: a turn's end clears its own notification");
+        phone.progress(running);
+        int before = phone.posts;
+        phone.onStreamOpened();
+        phone.progress(running);
+        phone.finishProgressSnapshot();
+        check(phone.posts == before && phone.shade.keySet().equals(Set.of(tag)),
+                "a partial reconnect snapshot prunes only the turn whose end was missed", phone);
+        phone.onStreamOpened();
+        Runnable stale = phone.mainHandler.pending;
+        phone.onStreamOpened();
+        stale.run();
+        check(phone.shade.containsKey(tag), "a late fallback cannot clean the next connection", phone);
+        phone.mainHandler.pending.run();
+        check(phone.shade.isEmpty(), "even an idle reconnect clears missing progress without waiting for a ping", phone);
+        phone.progress(running);
+        phone.shade.clear();
+        phone.progress(running);
+        check(phone.shade.containsKey(tag), "a duplicate repairs a system-cleared row", phone);
+        phone.shade.put(tag, new Notification());
+        phone.progress(running);
+        check(phone.shade.get(tag).stop != null, "a same-tag action result is not mistaken for progress", phone);
+        phone.enabled = false;
+        phone.onStreamOpened();
+        phone.progress(running);
+        check(phone.shade.isEmpty(), "muted progress is not kept across a reconnect", phone);
+        phone.enabled = true;
+        phone.progress(running);
+        check(phone.shade.containsKey(tag), "unmuting can restore identical progress", phone);
+        phone.activeScope = new NotifyScope("other pairing");
+        phone.onStreamOpened();
+        check(phone.shade.isEmpty(), "switching computers clears the old Stop target immediately", phone);
+        phone.progress(running);
+        check("other pairing".equals(phone.shade.get(tag).stop.scope), "new Stop acts on its own computer", phone);
+        JSONObject updated = new JSONObject(running.toString()).put("sessionPath", "/sessions/changed.jsonl");
+        phone.progress(updated);
+        check("/sessions/changed.jsonl".equals(phone.shade.get(tag).stop.path), "same tag, new Stop path", phone);
+        phone.progress(updated.put("title", "New title"));
+        check("New title".equals(phone.shade.get(tag).title), "title-only change posts immediately", phone);
+        before = phone.posts;
+        phone.progress(updated.put("startedAt", 3000));
+        check(phone.posts == before + 1, "a new turn with identical text starts its own timer", phone);
+        phone.drop = true;
+        phone.progress(updated.put("body", "New action"));
+        phone.drop = false;
+        phone.progress(updated);
+        check("New action".equals(phone.shade.get(tag).text), "a dropped replacement is retried", phone);
+        phone.enabled = false;
+        phone.progress(ended);
+        check(phone.shade.isEmpty(), "the end always cancels, even after muting", phone);
+        phone.enabled = true;
+        phone.progress(new JSONObject(running.toString()).put("tag", "omp-agent_end-1"));
+        check(phone.shade.isEmpty(), "another kind's tag cannot be used for progress", phone);
+        phone.progress(running);
+        phone.onStreamOpened();
+        phone.shouldRun.set(false);
+        phone.clearProgress();
+        phone.progress(running);
+        check(phone.shade.isEmpty() && phone.mainHandler.pending == null, "shutdown fences late work", phone);
+        foreground();
+        summary();
+        System.out.println("PASS notify-progress: progress and reconnects, foreground promotion, grouped inbox alerts");
+    }
+
+    private static void foreground() {
+        NotifyService service = new NotifyService();
+        service.startAsForeground();
+        service.startAsForeground();
+        check(service.promotions == 1, "repeated listens do not re-post the foreground notice", service);
+        NotifyService fresh = new NotifyService();
+        fresh.shade.putAll(service.shade);
+        fresh.startAsForeground();
+        check(fresh.promotions == 1, "a new service must promote even with a leftover notice", fresh);
+        fresh.shade.clear();
+        fresh.startAsForeground();
+        check(fresh.promotions == 2, "a dismissed foreground notice is restored", fresh);
+    }
+
+    private static void summary() {
+        Context phone = new Context();
+        phone.shade.put("a", child("first", "daemon", "n1"));
+        phone.shade.put("b", child("first", "daemon", "n2"));
+        NotificationHelper.updateConversationSummary(phone, "b", true, null);
+        phone.shade.put("b", child("first", "daemon", "n3"));
+        NotificationHelper.updateConversationSummary(phone, "b", true, null);
+        check(phone.posts == 1, "a replaced alert does not repost the same group count", phone);
+        phone.shade.remove(SUMMARY_TAG);
+        NotificationHelper.updateConversationSummary(phone, "b", true, null);
+        check(phone.posts == 2, "the same count restores a missing summary", phone);
+        phone.shade.put("c", child("second", "daemon", "n1"));
+        phone.shade.put("d", child("first", "new daemon", "n1"));
+        phone.shade.put("e", child("first", "daemon", "n4"));
+        phone.shade.put("f", child("first", "daemon", "n5"));
+        phone.shade.get("f").flags |= Notification.FLAG_BUBBLE;
+        NotificationHelper.cancelInboxNotifications(phone, "first", "daemon", Set.of("n1", "n2", "n4", "n5"));
+        check(phone.shade.keySet().equals(Set.of("b", "c", "d", "f", SUMMARY_TAG)),
+                "batch cancellation keeps another pairing, daemon, replacement ID and bubble", phone);
+        check(phone.posts == 3 && phone.shade.get(SUMMARY_TAG).text.equals("4 conversations"),
+                "a snapshot posts only the final changed count", phone);
+        phone.shade.remove("c");
+        phone.shade.remove("d");
+        NotificationHelper.cancelInboxNotifications(phone, "first", "daemon", Set.of("n3"));
+        check(phone.shade.keySet().equals(Set.of("f")), "the last child needs no summary", phone);
+    }
+
+    private static Notification child(String scope, String daemon, String id) {
+        Notification child = new Notification();
+        child.group = CONVERSATION_GROUP;
+        child.extras.origin = new NotificationOrigin(scope, daemon, id);
+        return child;
     }
 
     private static void check(boolean holds, String what, Context phone) {
@@ -43,66 +191,148 @@ public final class ProgressFixture {
 
     // ---- fakes: only what the extracted code calls ----
 
-    static final class Context {
+    static class Context {
+        int posts, cancels, refreshes;
+        boolean enabled = true;
+        boolean drop;
+        Context getApplicationContext() { return this; }
+        NotificationManager getSystemService(Class<NotificationManager> cls) { return new NotificationManager(this); }
         final Map<String, Notification> shade = new LinkedHashMap<>();
     }
 
-    record Notification(String title, String text) {}
+    static final class Notification {
+        static final int FLAG_GROUP_SUMMARY = 1, FLAG_BUBBLE = 2, FLAG_FOREGROUND_SERVICE = 4;
+        static final String EXTRA_TEXT = "text";
+        final Bundle extras = new Bundle();
+        String title, text, group;
+        PendingIntent stop;
+        int flags, id;
+        long timeout;
+        String getGroup() { return group; }
+    }
 
-    static final class PendingIntent {}
+    static final class Bundle {
+        NotificationOrigin origin;
+        String text;
+        final Map<String, Long> values = new LinkedHashMap<>();
+        CharSequence getCharSequence(String key) { return text; }
+        long getLong(String key, long fallback) { return values.getOrDefault(key, fallback); }
+        void putLong(String key, long value) { values.put(key, value); }
+    }
 
-    static final class SecurityException extends RuntimeException {
-        private static final long serialVersionUID = 1L;
+    record PendingIntent(String scope, String path) {}
+    record StatusBarNotification(String getTag, int getId, Notification getNotification) {}
+
+    static final class Build {
+        static final class VERSION { static final int SDK_INT = 35; }
+        static final class VERSION_CODES { static final int M = 23, Q = 29; }
+    }
+    static final class SystemClock {
+        static long ms;
+        static long elapsedRealtimeNanos() { return TimeUnit.MILLISECONDS.toNanos(ms++); }
+    }
+    static final class LruCache<K, V> {
+        final Map<K, V> entries = new LinkedHashMap<>();
+        LruCache(int size) {}
+        V get(K key) { return entries.get(key); }
+        void put(K key, V value) { entries.put(key, value); }
+        void remove(K key) { entries.remove(key); }
+        void evictAll() { entries.clear(); }
+    }
+    static final class Handler {
+        Runnable pending;
+        void postDelayed(Runnable action, long delay) { pending = action; }
+        void removeCallbacks(Runnable action) { if (pending == action) pending = null; }
+    }
+    static final class PulseWidget { static void refresh(Context ctx) { ctx.refreshes++; } }
+    static final class NotifyInbox { static void flushAsync(Context ctx) {} }
+    static final class ServiceInfo {
+        static final int FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING = 1, FOREGROUND_SERVICE_TYPE_DATA_SYNC = 2;
+    }
+    static final class ServiceCompat {
+        static void startForeground(NotifyService service, int id, Notification notice, int type) {
+            service.startForeground(id, notice);
+        }
     }
 
     private static final String TAG = "fixture";
     private static final String CH_PROGRESS = "omp_progress";
+    private static final String CH_AGENT_END = "omp_agent_end";
+    private static final String CONVERSATION_GROUP = "conversation";
+    private static final String SUMMARY_TAG = "summary";
+    private static final int ACCENT_COLOR = 1;
 
     private static int smallIconRes() { return 1; }
 
     private static PendingIntent buildContentPendingIntent(Context ctx, String path, String reqId, String kind,
-            String tag, String title, String body, NotificationOrigin origin) { return new PendingIntent(); }
+            String tag, String title, String body, NotificationOrigin origin) { return new PendingIntent(origin.scopeKey, path); }
 
     private static PendingIntent actionPendingIntent(Context ctx, String action, String path, String title,
-            String body, String kind, String tag, NotificationOrigin origin) { return new PendingIntent(); }
+            String body, String kind, String tag, NotificationOrigin origin) { return new PendingIntent(origin.scopeKey, path); }
 
     static final class NotificationActionReceiver { static final String ACTION_STOP = "stop"; }
 
-    static final class NotifyScope { String key() { return "scope"; } }
+    record NotifyScope(String key) {}
 
-    record NotificationOrigin(String scope, String daemon, String notification) {}
+    record NotificationOrigin(String scopeKey, String daemonId, String notificationId) {
+        static NotificationOrigin from(Bundle extras) { return extras.origin; }
+        boolean hasEntry() { return notificationId != null; }
+    }
 
     static final class NotificationPreferences {
         static final String EVENT_AGENT_END = "agent_end";
-        static boolean isEventEnabled(Context ctx, String path, String event) { return true; }
+        static boolean isEventEnabled(Context ctx, String path, String event) { return ctx.enabled; }
     }
 
-    static final class NotificationManagerCompat {
-        private final Context ctx;
-        private NotificationManagerCompat(Context ctx) { this.ctx = ctx; }
+    static class NotificationManager {
+        final Context ctx;
+        NotificationManager(Context ctx) { this.ctx = ctx; }
+        void cancel(String tag, int id) { ctx.cancels++; ctx.shade.remove(tag); }
+        StatusBarNotification[] getActiveNotifications() {
+            return ctx.shade.entrySet().stream()
+                    .map(e -> new StatusBarNotification(e.getKey(), e.getValue().id, e.getValue()))
+                    .toArray(StatusBarNotification[]::new);
+        }
+    }
+    static final class NotificationManagerCompat extends NotificationManager {
+        private NotificationManagerCompat(Context ctx) { super(ctx); }
         static NotificationManagerCompat from(Context ctx) { return new NotificationManagerCompat(ctx); }
-        void notify(String tag, int id, Notification shown) { ctx.shade.put(tag, shown); }
-        void cancel(String tag, int id) { ctx.shade.remove(tag); }
+        void notify(String tag, int id, Notification shown) {
+            ctx.posts++;
+            shown.id = id;
+            if (!ctx.drop) ctx.shade.put(tag, shown);
+        }
     }
 
     static final class NotificationCompat {
         static final String CATEGORY_PROGRESS = "progress";
         static final int PRIORITY_LOW = -1;
         static final int VISIBILITY_PRIVATE = 0;
+        static final int GROUP_ALERT_CHILDREN = 1;
+        static final class InboxStyle {
+            InboxStyle setSummaryText(String text) { return this; }
+        }
 
         static final class Action {
+            PendingIntent stop;
             static final class Builder {
-                Builder(int icon, String title, PendingIntent intent) {}
-                Action build() { return new Action(); }
+                final Action action = new Action();
+                Builder(int icon, String title, PendingIntent intent) { action.stop = intent; }
+                Action build() { return action; }
             }
         }
 
         static final class Builder {
-            private String title;
-            private String text;
+            private final Notification notice = new Notification();
             Builder(Context ctx, String channel) {}
-            Builder setContentTitle(String value) { title = value; return this; }
-            Builder setContentText(String value) { text = value; return this; }
+            Builder setContentTitle(String value) { notice.title = value; return this; }
+            Builder setContentText(String value) { notice.text = notice.extras.text = value; return this; }
+            Builder setGroup(String group) { notice.group = group; return this; }
+            Builder setColor(int color) { return this; }
+            Builder setGroupSummary(boolean on) { if (on) notice.flags |= Notification.FLAG_GROUP_SUMMARY; return this; }
+            Builder setGroupAlertBehavior(int behavior) { return this; }
+            Builder setAutoCancel(boolean on) { return this; }
+            Builder setStyle(InboxStyle style) { return this; }
             Builder setSmallIcon(int icon) { return this; }
             Builder setContentIntent(PendingIntent intent) { return this; }
             Builder setOngoing(boolean on) { return this; }
@@ -114,9 +344,9 @@ public final class ProgressFixture {
             Builder setUsesChronometer(boolean on) { return this; }
             Builder setWhen(long at) { return this; }
             Builder setShowWhen(boolean on) { return this; }
-            Builder setTimeoutAfter(long ms) { return this; }
-            Builder addAction(Action action) { return this; }
-            Notification build() { return new Notification(title, text); }
+            Builder setTimeoutAfter(long ms) { notice.timeout = ms; return this; }
+            Builder addAction(Action action) { notice.stop = action.stop; return this; }
+            Notification build() { return notice; }
         }
     }
 
@@ -124,6 +354,8 @@ public final class ProgressFixture {
         // postProgress swallows whatever it catches, so a fake that threw would
         // read as "nothing shown". Say what really happened instead.
         static void w(String tag, String message, Throwable cause) { throw new AssertionError(message, cause); }
+        static void d(String tag, String message, Throwable cause) { throw new AssertionError(message, cause); }
+        static void e(String tag, String message, Throwable cause) { throw new AssertionError(message, cause); }
     }
 
     /** Stands in for the {@code android} package the extracted code names in full. */

@@ -11,8 +11,10 @@ import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.service.notification.StatusBarNotification;
 import android.util.Log;
+import android.util.LruCache;
 
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.RemoteInput;
@@ -27,7 +29,9 @@ import org.json.JSONObject;
 
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 
 /**
@@ -369,6 +373,10 @@ public final class NotificationHelper {
         }
     }
 
+    // The shade can lag a cancel or an intervening update. Both the last request
+    // and the currently visible summary must agree before skipping a post.
+    private static int lastSummaryCount;
+
     /**
      * Post the group summary while two or more conversation notifications are
      * active, cancel it below two. Notifications are posted and cancelled
@@ -377,17 +385,23 @@ public final class NotificationHelper {
      * list alone would be one step behind. The summary is silent
      * (GROUP_ALERT_CHILDREN) so only the child alerts.
      */
-    private static void updateConversationSummary(Context ctx, String postedTag, boolean posted,
-                                                  Set<String> cancelled) {
+    private static synchronized void updateConversationSummary(Context ctx, String postedTag, boolean posted,
+                                                               Set<String> cancelled) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
         try {
             NotificationManager manager = ctx.getSystemService(NotificationManager.class);
             if (manager == null) return;
             int children = posted ? 1 : 0;
+            CharSequence summaryText = null;
             for (StatusBarNotification active : manager.getActiveNotifications()) {
                 Notification notification = active.getNotification();
                 if (!CONVERSATION_GROUP.equals(notification.getGroup())) continue;
-                if ((notification.flags & Notification.FLAG_GROUP_SUMMARY) != 0) continue;
+                if ((notification.flags & Notification.FLAG_GROUP_SUMMARY) != 0) {
+                    if (SUMMARY_TAG.equals(active.getTag()) && active.getId() == 0) {
+                        summaryText = notification.extras.getCharSequence(Notification.EXTRA_TEXT);
+                    }
+                    continue;
+                }
                 String activeTag = active.getTag();
                 if (posted && activeTag != null && activeTag.equals(postedTag)) continue;
                 if (cancelled != null && activeTag != null && cancelled.contains(activeTag)) continue;
@@ -395,9 +409,12 @@ public final class NotificationHelper {
             }
             NotificationManagerCompat notifications = NotificationManagerCompat.from(ctx);
             if (children < 2) {
+                lastSummaryCount = 0;
                 notifications.cancel(SUMMARY_TAG, 0);
                 return;
             }
+            String text = children + " conversations";
+            if (children == lastSummaryCount && summaryText != null && text.contentEquals(summaryText)) return;
             Notification summary = new NotificationCompat.Builder(ctx, CH_AGENT_END)
                     .setSmallIcon(smallIconRes())
                     .setColor(ACCENT_COLOR)
@@ -406,11 +423,12 @@ public final class NotificationHelper {
                     .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
                     .setStyle(new NotificationCompat.InboxStyle().setSummaryText("omp-pulse"))
                     .setContentTitle("omp-pulse")
-                    .setContentText(children + " conversations")
+                    .setContentText(text)
                     .setAutoCancel(true)
                     .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                     .build();
             notifications.notify(SUMMARY_TAG, 0, summary);
+            lastSummaryCount = children;
         } catch (SecurityException se) {
             Log.w(TAG, "summary blocked (POST_NOTIFICATIONS not granted)", se);
         } catch (Throwable e) {
@@ -418,11 +436,65 @@ public final class NotificationHelper {
         }
     }
 
+    // A successful notify() does not prove that Android displayed or kept a
+    // notification. If we cannot inspect the shade, err on the side of posting.
+    private static Notification activeNotification(Context ctx, String tag, int id) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null;
+        try {
+            NotificationManager manager = ctx.getSystemService(NotificationManager.class);
+            if (manager == null) return null;
+            for (StatusBarNotification active : manager.getActiveNotifications()) {
+                if (active.getId() == id && Objects.equals(tag, active.getTag())) return active.getNotification();
+            }
+        } catch (RuntimeException e) {
+            Log.d(TAG, "active notification lookup failed", e);
+        }
+        return null;
+    }
+
+    static boolean foregroundActive(Context ctx) {
+        Notification active = activeNotification(ctx, null, FG_ID);
+        return active != null && (active.flags & Notification.FLAG_FOREGROUND_SERVICE) != 0;
+    }
+
     // Safety net for a lost end event (daemon down, phone offline): the daemon
     // refreshes the notification at least on every tool/state change, so a
     // turn silent this long is gone or stuck, not working.
     private static final long PROGRESS_TIMEOUT_MS = 15 * 60 * 1000L;
     private static final String PROGRESS_TAG_PREFIX = "omp-progress-";
+    private static final String EXTRA_PROGRESS_POST = "com.omppulse.app.progressPost";
+    // Renew on a later tick at least once a minute, well inside Android's
+    // 15-minute timeout. Measure from the actual post, never a skipped tick.
+    private static final long PROGRESS_RENEW_NS = TimeUnit.MINUTES.toNanos(1);
+    private static final LruCache<String, ProgressPost> progressPosts = new LruCache<>(64);
+
+    private static final class ProgressPost {
+        final String scopeKey, path, title, body;
+        final long startedAt, postedAt;
+
+        ProgressPost(String scopeKey, String path, String title, String body, long startedAt, long postedAt) {
+            this.scopeKey = scopeKey;
+            this.path = path;
+            this.title = title;
+            this.body = body;
+            this.startedAt = startedAt;
+            this.postedAt = postedAt;
+        }
+    }
+
+    static String progressTag(JSONObject payload) {
+        String tag = payload.optString("tag", "");
+        return tag.startsWith(PROGRESS_TAG_PREFIX) && !payload.optString("sessionPath", "").isEmpty() ? tag : null;
+    }
+
+    static void cancelProgress(Context ctx, String tag) {
+        progressPosts.remove(tag);
+        try {
+            NotificationManagerCompat.from(ctx).cancel(tag, 0);
+        } catch (RuntimeException e) {
+            Log.d(TAG, "progress cancellation failed", e);
+        }
+    }
 
     /**
      * Post, update or clear the one ongoing notification of a running turn from
@@ -435,23 +507,38 @@ public final class NotificationHelper {
      * "Agent finished" switches also gate it: someone who muted that chat does
      * not want its status either.
      */
-    public static void postProgress(Context ctx, JSONObject payload, NotifyScope scope) {
+    static void postProgress(Context ctx, JSONObject payload, NotifyScope scope, String tag) {
         try {
-            String path = payload.optString("sessionPath", "");
-            String tag = payload.optString("tag", "");
-            if (path.isEmpty() || !tag.startsWith(PROGRESS_TAG_PREFIX)) return;
-            NotificationManagerCompat notifications = NotificationManagerCompat.from(ctx);
             if ("progress_end".equals(payload.optString("kind"))) {
-                notifications.cancel(tag, 0);
+                cancelProgress(ctx, tag);
                 return;
             }
-            if (!NotificationPreferences.isEventEnabled(ctx, path, NotificationPreferences.EVENT_AGENT_END)) return;
+            String path = payload.optString("sessionPath");
+            ProgressPost previous = progressPosts.get(tag);
+            if (!NotificationPreferences.isEventEnabled(ctx, path, NotificationPreferences.EVENT_AGENT_END)) {
+                if (previous != null) cancelProgress(ctx, tag);
+                return;
+            }
             String title = payload.optString("title", "omp-pulse");
             String body = payload.optString("body", "");
+            String scopeKey = scope.key();
+            long startedAt = payload.optLong("startedAt");
+            long now = SystemClock.elapsedRealtimeNanos();
+            // Android advances the chronometer itself. Only look in the shade
+            // for a potential duplicate, never for a new line or Stop target.
+            if (previous != null && now - previous.postedAt < PROGRESS_RENEW_NS
+                    && startedAt == previous.startedAt && path.equals(previous.path)
+                    && scopeKey.equals(previous.scopeKey) && title.equals(previous.title) && body.equals(previous.body)) {
+                Notification active = activeNotification(ctx, tag, 0);
+                if (active != null && active.extras.getLong(EXTRA_PROGRESS_POST, -1L) == previous.postedAt) return;
+            }
+            // FLAG_UPDATE_CURRENT can change the old row's tap/Stop intents
+            // even if the replacement itself fails to post.
+            if (previous != null) progressPosts.remove(tag);
             // The daemon's clock differs from the phone's: place the chronometer
             // by how long the turn has run, not by its absolute start.
-            long elapsed = Math.max(0L, payload.optLong("at") - payload.optLong("startedAt"));
-            NotificationOrigin origin = scope == null ? null : new NotificationOrigin(scope.key(), null, null);
+            long elapsed = Math.max(0L, payload.optLong("at") - startedAt);
+            NotificationOrigin origin = new NotificationOrigin(scopeKey, null, null);
             PendingIntent contentPi = buildContentPendingIntent(ctx, path, null, "progress", tag, title, body, origin);
             NotificationCompat.Builder b = new NotificationCompat.Builder(ctx, CH_PROGRESS)
                     .setSmallIcon(smallIconRes())
@@ -471,7 +558,11 @@ public final class NotificationHelper {
                     .addAction(new NotificationCompat.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel,
                             "Stop", actionPendingIntent(ctx, NotificationActionReceiver.ACTION_STOP, path,
                                     title, body, "progress", tag, origin)).build());
-            notifications.notify(tag, 0, b.build());
+            Notification notification = b.build();
+            // A Stop error can replace the progress row under the very same tag.
+            notification.extras.putLong(EXTRA_PROGRESS_POST, now);
+            NotificationManagerCompat.from(ctx).notify(tag, 0, notification);
+            progressPosts.put(tag, new ProgressPost(scopeKey, path, title, body, startedAt, now));
         } catch (SecurityException se) {
             Log.w(TAG, "progress notify blocked (POST_NOTIFICATIONS not granted)", se);
         } catch (Throwable e) {
@@ -479,12 +570,9 @@ public final class NotificationHelper {
         }
     }
 
-    /**
-     * Drop every progress notification. A (re)connected stream re-announces the
-     * turns that are still running, so anything left over is a turn whose end
-     * this phone never heard.
-     */
-    public static void cancelAllProgress(Context ctx) {
+    /** A service restart or a different primary computer owns none of the old progress rows. */
+    static void cancelAllProgress(Context ctx) {
+        progressPosts.evictAll();
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
         try {
             NotificationManager manager = ctx.getSystemService(NotificationManager.class);
@@ -546,22 +634,21 @@ public final class NotificationHelper {
     }
 
     /**
-     * Remove the delivered notification with exactly this inbox ID. Another device read or dismissed
-     * it. Matching the ID, not the tag, keeps a newer notification that replaced it under the same
-     * tag, and never touches another computer's notifications. Without a way to list what is posted
-     * (below Android 6) nothing can be matched exactly, so nothing is cleared.
+     * Remove only notifications this inbox reports read or dismissed. Scan the shade once even for
+     * a full snapshot. Exact IDs protect a newer entry under the same tag; scope and daemon protect a
+     * different pairing or a replacement computer. Below Android 6 we cannot match IDs safely.
      */
-    public static void cancelInboxNotification(Context ctx, String scopeKey, String notificationId) {
-        if (scopeKey == null || notificationId == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+    static void cancelInboxNotifications(Context ctx, String scopeKey, String daemonId, Set<String> ids) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
         try {
             NotificationManager manager = ctx.getSystemService(NotificationManager.class);
             if (manager == null) return;
             Set<String> cancelledTags = new HashSet<>();
             for (StatusBarNotification active : manager.getActiveNotifications()) {
-                android.app.Notification notification = active.getNotification();
+                Notification notification = active.getNotification();
                 NotificationOrigin origin = NotificationOrigin.from(notification.extras);
                 if (origin == null || !origin.hasEntry() || !scopeKey.equals(origin.scopeKey)
-                        || !notificationId.equals(origin.notificationId)) continue;
+                        || !daemonId.equals(origin.daemonId) || !ids.contains(origin.notificationId)) continue;
                 // The notification backing a live bubble stays, as when a conversation is viewed.
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                         && (notification.flags & Notification.FLAG_BUBBLE) != 0) continue;
@@ -570,7 +657,7 @@ public final class NotificationHelper {
             }
             if (!cancelledTags.isEmpty()) updateConversationSummary(ctx, null, false, cancelledTags);
         } catch (Throwable e) {
-            Log.d(TAG, "cancelInboxNotification failed", e);
+            Log.d(TAG, "cancelInboxNotifications failed", e);
         }
     }
 
@@ -603,7 +690,6 @@ public final class NotificationHelper {
     }
 
     public static Notification buildForegroundNotification(Context ctx) {
-        ensureChannels(ctx);
         PendingIntent pi = buildContentPendingIntent(ctx, "", null, "foreground", "fg",
                 "omp-pulse", "", null);
         // A silent, minimal ongoing notice is required while the foreground listener runs.

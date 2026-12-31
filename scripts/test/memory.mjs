@@ -1,6 +1,7 @@
 // How much memory there is for more processes, and what a test takes of it: that is what limits how many run at a time.
 
-import { readdirSync, readFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { freemem } from "node:os";
 import { dirname } from "node:path";
 
@@ -46,8 +47,53 @@ function measure() {
 }
 setInterval(() => { if (rooms.size) measure(); }, 1_000).unref();
 
+// Only managed Linux jobs have a broker. Use its installed path, never an
+// executable from a checkout. Other machines keep the local policy below.
+const broker = "/usr/local/bin/mach-perf";
+const shared = process.platform === "linux" && process.env.MACH_PERF_NO_MEMORY === undefined &&
+  (process.env.MACH_PERF_AGENT === "1" || process.env.MACH_PERF_IN_JOB === "1" ||
+    process.env.MACH_PERF_TEST_MEMORY === "1") && existsSync(broker);
+let waiting = Promise.resolve();
+let lost;
+
+/** One live promise while stdin stays open. A crashed runner closes every pipe. */
+function reserve(bytes) {
+  if (lost) throw lost;
+  return new Promise((resolve, reject) => {
+    const child = spawn(broker, ["memory", "hold", String(bytes)], { stdio: ["pipe", "pipe", "inherit"] });
+    let reply = "", released = false, granted = false;
+    const leave = () => {
+      released = true;
+      child.stdin.destroy();
+    };
+    const fail = (error) => {
+      if (released) return;
+      leave();
+      if (!granted) reject(error);
+      else {
+        // Do not kill a running suite, but do not start more unaccounted work.
+        lost = error;
+        console.error(error.message);
+      }
+    };
+    child.once("error", fail);
+    child.stdin.once("error", fail);
+    child.stdout.once("error", fail);
+    child.once("close", () => fail(new Error("Memory reservation ended before release")));
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      reply += chunk;
+      if (!"READY\n".startsWith(reply)) return fail(new Error("Invalid memory reservation reply"));
+      if (reply === "READY\n") {
+        granted = true;
+        resolve(leave);
+      }
+    });
+  });
+}
+
 /**
- * Wait until there is memory for a test that comes to take `bytes`. One always may.
+ * Wait until there is memory for a test that comes to take `bytes`. Only the
+ * local fallback makes an exception for a runner's first test.
  *
  * What the others have not taken yet is spoken for, however long they need for
  * it. It was once taken for theirs after two seconds: on a machine that had
@@ -62,8 +108,17 @@ export async function takeRoom(bytes) {
     measure();
     return [...rooms].reduce((sum, room) => sum + Math.max(0, room.bytes - room.taken), 0);
   };
-  while (rooms.size && memoryFree() < RESERVE + bytes + spokenFor()) await new Promise((resolve) => setTimeout(resolve, 50));
-  const room = { bytes, pid: undefined, taken: 0, fullest: 0, leave: () => rooms.delete(room) };
+  let release;
+  if (shared) {
+    // At most one waiter per runner, however many CPU slots it can use.
+    const estimate = Number.isSafeInteger(bytes) && bytes > 0 ? bytes : 1.1e9;
+    const next = waiting.then(() => reserve(estimate));
+    waiting = next.then(() => {}, () => {});
+    release = await next;
+  } else {
+    while (rooms.size && memoryFree() < RESERVE + bytes + spokenFor()) await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  const room = { bytes, pid: undefined, taken: 0, fullest: 0, leave: () => { if (rooms.delete(room)) release?.(); } };
   rooms.add(room);
   return room;
 }

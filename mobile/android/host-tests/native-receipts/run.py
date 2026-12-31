@@ -155,6 +155,12 @@ def migration_proof(source: str, output: Path) -> int:
 
 
 ANCHORS = [
+    '    public static void initialize(',
+    '    static void wakeFor(',
+    '    private static void wakeSaved(',
+    '    public static void wake(',
+    '    private static synchronized void requestDrain(',
+    '    static void runJob(',
     '    public static String namespace(',
     '    static JSONArray list(',
     '    static JSONObject get(',
@@ -202,6 +208,7 @@ ANCHORS = [
     '    private static String readResponse(',
     '    private static NativeReceiptValidator.Evidence applyReceipt(',
     '    private static void scheduleDeliveryRetryIfPending(',
+    '    private static long receiptDelay(',
     '    private static long followUpDelay(',
     '    private static void afterDeliveryReceipt(',
     '    private static void reportTerminalNotification(',
@@ -230,7 +237,11 @@ def run(output: Path, source_path: Path, mutations: bool) -> None:
     bridge_source = (ROOT / 'mobile/android/app/src/main/java/com/omppulse/app/NativeOutboxBridge.java').read_text()
     bridge_execute = block(bridge_source, '    private static Object execute(')
     segments['NativeOutboxBridge.execute'] = bridge_execute
+    job = SOURCE.with_name('NativeOutboxJob.java').read_text()
+    job_body = job[job.index('    private static final String TAG'):job.rfind('\n}')]
+    segments['NativeOutboxJob'] = job_body
     constant_names = ['DATABASE','DATABASE_VERSION','MAX_ROWS','MAX_BYTES','TERMINAL_TTL_MS','TOMBSTONE_TTL_MS','HTTP_DEADLINE_MS','MAX_RESPONSE_BYTES','VERSION_CACHE_MS','FOLLOW_UP_CAP_MS','FOLLOW_UP_GIVE_UP_MS']
+    constant_names += ['FOLLOW_UP_MS', 'RETRY_MS', 'RECEIPT_CAP_MS']
     constants = []
     for name in constant_names:
         found = re.findall(r'^    private static final (?:String|int|long) ' + name + r' = .*?;$', source, re.M)
@@ -256,9 +267,11 @@ def run(output: Path, source_path: Path, mutations: bool) -> None:
     subprocess.run(['java','-cp',str(validator_classes),'com.omppulse.app.NativeReceiptValidatorTest'],check=True,timeout=30)
     fixture = (FIXTURES/'integration/NativeReceiptIntegration.java.template').read_text().replace('// EXACT_SOURCE_METHODS','\n'.join(block(source,anchor) for anchor in ANCHORS)).replace('// EXACT_SOURCE_CONSTANTS','\n'.join(constants))
     fixture = fixture.replace('// EXACT_BRIDGE_EXECUTE', bridge_execute)
+    fixture = fixture.replace('// EXACT_JOB', job_body.replace('@Override ', ''))
+    platform = FIXTURES.parent / 'native-lifecycle/JobPlatform.java'
     fixture_path = output / 'NativeReceiptIntegration.java'; fixture_path.write_text(fixture)
     classes = output / 'integration-classes'; classes.mkdir(exist_ok=True)
-    compile_args=['java','com.sun.tools.javac.Main','-Xlint:all','-Werror','-d',str(classes),str(VALIDATOR),str(LOOKUPS),str(fixture_path),*[str(p) for p in sorted((FIXTURES/'integration/org').rglob('*.java'))]]
+    compile_args=['java','com.sun.tools.javac.Main','-Xlint:all','-Werror','-d',str(classes),str(VALIDATOR),str(LOOKUPS),str(platform),str(fixture_path),*[str(p) for p in sorted((FIXTURES/'integration/org').rglob('*.java'))]]
     subprocess.run(compile_args,check=True,timeout=30)
     subprocess.run(['java','-cp',str(classes),'com.omppulse.app.NativeOutbox'],check=True,timeout=30)
     sql_checks=migration_proof(source,output)
@@ -279,7 +292,7 @@ def run(output: Path, source_path: Path, mutations: bool) -> None:
             assert good in fixture, name
             mutant=output / ('mutation-'+name); mutant.mkdir(exist_ok=True)
             mutant_file=mutant/'NativeReceiptIntegration.java'; mutant_file.write_text(fixture.replace(good,bad))
-            subprocess.run(['java','com.sun.tools.javac.Main','-Xlint:all','-Werror','-d',str(mutant),str(VALIDATOR),str(LOOKUPS),str(mutant_file),*[str(p) for p in sorted((FIXTURES/'integration/org').rglob('*.java'))]],check=True,timeout=30,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+            subprocess.run(['java','com.sun.tools.javac.Main','-Xlint:all','-Werror','-d',str(mutant),str(VALIDATOR),str(LOOKUPS),str(platform),str(mutant_file),*[str(p) for p in sorted((FIXTURES/'integration/org').rglob('*.java'))]],check=True,timeout=30,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
             result=subprocess.run(['java','-cp',str(mutant),'com.omppulse.app.NativeOutbox'],timeout=30,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
             (mutant/'result.txt').write_text(result.stdout)
             assert result.returncode != 0 and 'AssertionError' in result.stdout, name + ' was not detected'

@@ -4,6 +4,10 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.Set;
+
 /**
  * One notification stream connection's view of the computer it was opened for.
  *
@@ -40,8 +44,8 @@ final class NotifyStreamSession {
         boolean current(NotifyScope scope);
         /** Post a notification payload as a normal, alerting notification. */
         void post(NotifyScope scope, JSONObject payload);
-        /** Remove the delivered notification with exactly this ID, if it is still shown. */
-        void cancel(NotifyScope scope, String daemonId, String notificationId);
+        /** Remove only the displayed entries with these exact IDs. */
+        void cancel(NotifyScope scope, String daemonId, Set<String> ids);
         void progress(NotifyScope scope, JSONObject payload);
         /** Bring this conversation to the screen now. */
         void show(NotifyScope scope, JSONObject payload);
@@ -153,6 +157,7 @@ final class NotifyStreamSession {
             record.daemonId = daemon;
         }
         JSONArray inbox = payload.optJSONArray("notifications");
+        Set<String> cleared = new LinkedHashSet<>();
         for (int i = 0; inbox != null && i < inbox.length(); i++) {
             JSONObject item = inbox.optJSONObject(i);
             if (item == null) continue;
@@ -161,8 +166,12 @@ final class NotifyStreamSession {
             if (owner.isEmpty()) owner = record.daemonId == null ? "" : record.daemonId;
             if (id.isEmpty() || owner.isEmpty() || !owner.equals(record.daemonId)) continue;
             // Unread items are left alone: a snapshot reconciles, it does not announce.
-            if (handled(item)) clear(owner, id);
+            if (handled(item)) {
+                record.remember(id);
+                cleared.add(id);
+            }
         }
+        if (!cleared.isEmpty()) host.cancel(scope, record.daemonId, cleared);
         String cursor = text(payload, "cursor");
         if (cursor.isEmpty() && sseId != null) cursor = sseId;
         if (!cursor.isEmpty()) record.cursor = cursor;
@@ -172,7 +181,7 @@ final class NotifyStreamSession {
     private void clear(String daemon, String id) {
         record.remember(id);
         dirty = true;
-        host.cancel(scope, daemon, id);
+        host.cancel(scope, daemon, Collections.singleton(id));
     }
 
     private boolean sameDaemon(String daemon) {

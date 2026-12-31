@@ -2,6 +2,7 @@ package com.omppulse.app;
 
 import android.app.ActivityManager;
 import android.app.KeyguardManager;
+import android.app.Notification;
 import android.app.Service;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -97,11 +98,13 @@ public class NotifyService extends Service {
     private volatile HttpURLConnection currentConn;
     private final AtomicBoolean shouldRun = new AtomicBoolean(true);
     private volatile long lastEventMillis = 0L;
-    // The computer and pairing the stream last connected for. The loop writes it; onStartCommand
-    // reads it to notice a switch that did not come with a new token.
+    // The computer and pairing the primary loop is connecting for.
     private volatile NotifyScope activeScope;
-    // Sessions whose turn this stream has announced and not yet ended.
-    private final Set<String> runningTurns = ConcurrentHashMap.newKeySet();
+    // A secondary stream never posts progress. All changes, including a
+    // reconnect's stale-row cleanup, are serialised with service shutdown.
+    private final Set<String> runningTurns = new HashSet<>();
+    private String progressScope;
+    private ProgressSnapshot pendingSnapshot;
     // Newest onStartCommand id; a start that arrives after it keeps the
     // service alive when the unpaired loop asks to stop.
     private int latestStartId;
@@ -165,8 +168,7 @@ public class NotifyService extends Service {
             sseThread = null;
         }
         // A turn announced by a stream that is gone has no one left to end it.
-        runningTurns.clear();
-        NotificationHelper.cancelAllProgress(this);
+        clearProgress();
         super.onDestroy();
     }
 
@@ -182,9 +184,13 @@ public class NotifyService extends Service {
 
     // ---- foreground ----
 
+    private boolean foreground;
+
     private boolean startAsForeground() {
-        NotificationHelper.ensureChannels(this);
-        android.app.Notification n = NotificationHelper.buildForegroundNotification(this);
+        // Promotion belongs to this service instance, not each LISTEN. On a
+        // fresh start or if Android removed the notice we still promote at once.
+        if (foreground && NotificationHelper.foregroundActive(this)) return true;
+        Notification n = NotificationHelper.buildForegroundNotification(this);
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 // Cross-device conversation continuity, not a bounded file sync.
@@ -196,6 +202,7 @@ public class NotifyService extends Service {
             } else {
                 startForeground(NotificationHelper.FG_ID, n);
             }
+            foreground = true;
             return true;
         } catch (Throwable e) {
             sLastError = "Could not start foreground service: " + e.getClass().getSimpleName();
@@ -217,38 +224,74 @@ public class NotifyService extends Service {
     private int stopStartRequest() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && startAsForeground()) {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+            foreground = false;
         }
         stopSelf();
         return START_NOT_STICKY;
     }
 
     // ---- live turn status ----
-    // Kept outside the span the notify-backoff host test extracts from the SSE
-    // loop: that harness stubs these two entry points, not Android widgets.
+    // The daemon sends running turns first, before inbox replay or a ping.
+    // Keep matching rows (and their chronometers) in place. With no backlog
+    // the next frame may be 25 s away, so give only unmatched rows a short
+    // grace period. This is a one-shot, non-waking callback, not a heartbeat.
+    private final class ProgressSnapshot implements Runnable {
+        final Set<String> missing = new HashSet<>(runningTurns);
 
-    /**
-     * The stream re-announces every running turn on connect, so a progress
-     * notification still up is one whose end was missed.
-     */
-    private void onStreamOpened() {
-        if (!runningTurns.isEmpty()) {
-            runningTurns.clear();
-            PulseWidget.refresh(getApplicationContext());
+        @Override public void run() {
+            synchronized (NotifyService.this) {
+                if (pendingSnapshot == this) finishProgressSnapshot();
+            }
         }
+    }
+
+    private void discardSnapshot() {
+        if (pendingSnapshot == null) return;
+        mainHandler.removeCallbacks(pendingSnapshot);
+        pendingSnapshot = null;
+    }
+
+    private synchronized void clearProgress() {
+        discardSnapshot();
+        runningTurns.clear();
         NotificationHelper.cancelAllProgress(this);
+    }
+
+    private synchronized void onStreamOpened() {
+        if (!shouldRun.get()) return;
+        String key = activeScope.key();
+        discardSnapshot();
+        if (!key.equals(progressScope)) {
+            progressScope = key;
+            boolean changed = !runningTurns.isEmpty();
+            clearProgress();
+            if (changed) PulseWidget.refresh(getApplicationContext());
+        } else if (!runningTurns.isEmpty()) {
+            pendingSnapshot = new ProgressSnapshot();
+            mainHandler.postDelayed(pendingSnapshot, 1000L);
+        }
         // Reaching the computer is the moment to tell it what was read or dismissed while away.
         NotifyInbox.flushAsync(this);
     }
 
-    /**
-     * Show or clear a running turn's notification and, when a turn starts or
-     * ends, nudge the home-screen widget so its running state follows.
-     */
-    private void onProgressEvent(NotifyScope scope, JSONObject payload) {
-        NotificationHelper.postProgress(this, payload, scope);
-        String path = payload.optString("sessionPath", "");
+    private synchronized void finishProgressSnapshot() {
+        if (pendingSnapshot == null) return;
+        Set<String> missing = pendingSnapshot.missing;
+        discardSnapshot();
+        for (String tag : missing) NotificationHelper.cancelProgress(this, tag);
+        if (runningTurns.removeAll(missing)) PulseWidget.refresh(getApplicationContext());
+    }
+
+    /** Only real starts and ends need to refresh the home-screen widget. */
+    private synchronized void onProgressEvent(NotifyScope scope, JSONObject payload) {
+        if (!shouldRun.get()) return;
+        String tag = NotificationHelper.progressTag(payload);
+        if (tag == null) return;
+        if (pendingSnapshot != null && pendingSnapshot.missing.remove(tag)
+                && pendingSnapshot.missing.isEmpty()) discardSnapshot();
+        NotificationHelper.postProgress(this, payload, scope, tag);
         boolean ended = "progress_end".equals(payload.optString("kind"));
-        if (ended ? runningTurns.remove(path) : runningTurns.add(path)) {
+        if (ended ? runningTurns.remove(tag) : runningTurns.add(tag)) {
             PulseWidget.refresh(getApplicationContext());
         }
     }
@@ -317,8 +360,8 @@ public class NotifyService extends Service {
             NotificationHelper.postFromPayload(NotifyService.this, payload, scope);
         }
 
-        @Override public void cancel(NotifyScope scope, String daemonId, String notificationId) {
-            NotificationHelper.cancelInboxNotification(NotifyService.this, scope.key(), notificationId);
+        @Override public void cancel(NotifyScope scope, String daemonId, Set<String> ids) {
+            NotificationHelper.cancelInboxNotifications(NotifyService.this, scope.key(), daemonId, ids);
         }
 
         @Override public void progress(NotifyScope scope, JSONObject payload) {
@@ -519,7 +562,9 @@ public class NotifyService extends Service {
         // Which events mean what, and the stream position they move, is the session's business.
         // Parsing proves transport health even if local posting is suppressed or fails; it does not
         // claim that Android delivered a notification.
-        return session.accept(id, event, data);
+        boolean valid = session.accept(id, event, data);
+        if (!session.stale() && !"progress".equals(event)) finishProgressSnapshot();
+        return valid;
     }
 
     /**
@@ -819,8 +864,8 @@ public class NotifyService extends Service {
                         Log.w(TAG, "secondary notify post failed", e);
                     }
                 }
-                @Override public void cancel(NotifyScope s, String daemonId, String notificationId) {
-                    NotificationHelper.cancelInboxNotification(NotifyService.this, s.key(), notificationId);
+                @Override public void cancel(NotifyScope s, String daemonId, Set<String> ids) {
+                    NotificationHelper.cancelInboxNotifications(NotifyService.this, s.key(), daemonId, ids);
                 }
                 @Override public void progress(NotifyScope s, JSONObject payload) {
                     // Omit ongoing progress bars for inactive machines to avoid shade clutter.

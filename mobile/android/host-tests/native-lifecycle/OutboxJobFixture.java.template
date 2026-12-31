@@ -3,79 +3,12 @@ package com.omppulse.app;
 import java.util.ArrayList;
 import java.util.List;
 
-final class OutboxJobFixture {
-    private static final String TAG = "fixture";
-    private static final int JOB_ID = 0x4f4d50;
-    private static final long NO_RETRY = Long.MAX_VALUE;
-    private static final Object LOCK = new Object();
-    private static final Handler MAIN = new Handler();
-    private static boolean scheduled;
-    private static boolean running;
-    private static long scheduledDelay = NO_RETRY;
-    private static long nextDelay = NO_RETRY;
-    private static Context application;
-    private static JobParameters activeJob;
-    private static long activeGeneration;
-    private long startedGeneration;
+final class OutboxJobFixture extends JobPlatform {
     private int finished;
     private int finishRetries;
     private Runnable finishHook;
     private static final List<Runnable> completions = new ArrayList<>();
-    private static final JobScheduler SCHEDULER = new JobScheduler();
-
-    private static final class Handler {
-        final List<Runnable> queued = new ArrayList<>();
-        boolean post(Runnable task) { queued.add(task); return true; }
-        void runNext() { queued.remove(0).run(); }
-    }
-    private static final class Context {
-        static final String JOB_SCHEDULER_SERVICE = "jobscheduler";
-        Object getSystemService(String name) { return SCHEDULER; }
-    }
-    private static final class JobParameters {
-        private final int id;
-        JobParameters() { this(JOB_ID); }
-        JobParameters(int id) { this.id = id; }
-        int getJobId() { return id; }
-    }
     private static final class NativeOutboxJob {}
-    private static final class ComponentName {
-        ComponentName(Context context, Class<?> service) {}
-    }
-    private static final class JobInfo {
-        static final int NETWORK_TYPE_ANY = 1;
-        long delay;
-        boolean persisted;
-        private static final class Builder {
-            private final JobInfo info = new JobInfo();
-            Builder(int id, ComponentName service) {}
-            Builder setRequiredNetworkType(int network) { return this; }
-            Builder setPersisted(boolean value) { info.persisted = value; return this; }
-            Builder setMinimumLatency(long delay) { info.delay = delay; return this; }
-            JobInfo build() { return info; }
-        }
-    }
-    private static final class JobScheduler {
-        static final int RESULT_SUCCESS = 1;
-        boolean accept = true;
-        boolean durable;
-        int attempts;
-        int schedules;
-        long delay;
-        Runnable scheduleHook;
-        int schedule(JobInfo info) {
-            attempts++;
-            check(info.persisted, "replacement recovery is persisted");
-            Runnable hook = scheduleHook;
-            scheduleHook = null;
-            if (hook != null) hook.run();
-            if (!accept) return 0;
-            schedules++;
-            durable = true;
-            delay = info.delay;
-            return RESULT_SUCCESS;
-        }
-    }
     private static final class Log {
         static void w(String tag, String message) {}
     }
@@ -101,21 +34,18 @@ final class OutboxJobFixture {
         if (!condition) throw new AssertionError(message);
     }
     private static void reset() {
-        scheduled = false;
+        SystemClock.now = 0;
+        scheduledAt = nextAt = NO_RETRY;
+        schedulerKnown = false;
+        scheduledId = JOB_ID;
         running = false;
-        scheduledDelay = NO_RETRY;
-        nextDelay = NO_RETRY;
+        workGeneration = 0;
         application = null;
         activeJob = null;
         activeGeneration = 0;
         completions.clear();
         MAIN.queued.clear();
-        SCHEDULER.accept = true;
-        SCHEDULER.durable = false;
-        SCHEDULER.attempts = 0;
-        SCHEDULER.schedules = 0;
-        SCHEDULER.delay = 0;
-        SCHEDULER.scheduleHook = null;
+        SCHEDULER.reset();
     }
     private static void completeWorker() {
         completions.remove(0).run();
@@ -154,7 +84,7 @@ final class OutboxJobFixture {
         reset();
         OutboxJobFixture service = new OutboxJobFixture();
         service.onStartJob(new JobParameters());
-        nextDelay = 5_000;
+        schedule(application, 5_000);
         completeWorker();
         check(service.onStopJob(new JobParameters()),
                 "stop before posted completion preserves unknown pending work");
@@ -165,7 +95,7 @@ final class OutboxJobFixture {
                 "same-service newer generation fences the queued old completion");
         check(!service.onStopJob(new JobParameters(JOB_ID + 1)) && activeJob == newer,
                 "a different scheduler ID cannot stop the active job");
-        nextDelay = 5_000;
+        schedule(application, 5_000);
         SCHEDULER.scheduleHook = () -> check(activeJob == newer && running,
                 "pending completion retains ownership until synchronous scheduling returns");
         service.finishHook = () -> check(SCHEDULER.durable && activeJob == newer,
@@ -183,20 +113,21 @@ final class OutboxJobFixture {
         reset();
         OutboxJobFixture service = new OutboxJobFixture();
         service.onStartJob(new JobParameters());
-        nextDelay = 5_000;
-        JobParameters newer = new JobParameters();
+        schedule(application, 5_000);
+        JobParameters newer = new JobParameters(OTHER_JOB_ID);
         SCHEDULER.scheduleHook = () -> {
             check(service.onStopJob(new JobParameters()),
-                    "same-ID replacement stop can run during synchronous scheduling");
+                    "a stop can run during synchronous scheduling");
             service.onStartJob(newer);
         };
         completeWorker();
         MAIN.runNext();
+        SCHEDULER.start();
         check(activeJob == newer && running && service.finished == 0,
                 "old schedule completion cannot finish or retire the newly started run");
-        check(!scheduled && scheduledDelay == NO_RETRY,
+        check(scheduledAt == NO_RETRY,
                 "old schedule acknowledgement cannot overwrite newer start bookkeeping");
-        nextDelay = 8_000;
+        schedule(application, 8_000);
         completeWorker();
         MAIN.runNext();
         check(SCHEDULER.schedules == 2 && SCHEDULER.delay == 8_000 && service.finished == 1,
@@ -209,7 +140,7 @@ final class OutboxJobFixture {
         reset();
         OutboxJobFixture service = new OutboxJobFixture();
         service.onStartJob(new JobParameters());
-        nextDelay = 5_000;
+        schedule(application, 5_000);
         SCHEDULER.scheduleHook = () -> check(service.onStopJob(new JobParameters()),
                 "stop during replacement scheduling acknowledges recovery before returning");
         completeWorker();
@@ -238,7 +169,7 @@ final class OutboxJobFixture {
         reset();
         OutboxJobFixture service = new OutboxJobFixture();
         service.onStartJob(new JobParameters());
-        nextDelay = 5_000;
+        schedule(application, 5_000);
         SCHEDULER.accept = false;
         completeWorker();
         MAIN.runNext();
@@ -255,6 +186,115 @@ final class OutboxJobFixture {
                 "fallback recovery of an empty drain does not keep retrying");
     }
 
+    private static void deadlinesAndIdleRaces() {
+        reset();
+        Context context = new Context();
+        SystemClock.now = 1_000;
+        long oldPass = beginPass();
+        guard(context, 30_000);
+        SystemClock.now += 10_000;
+        schedule(context, 20_000);
+        schedule(context, 25_000);
+        guard(context, 100);
+        finishPass(context, oldPass);
+        check(SCHEDULER.attempts == 1 && SCHEDULER.durable && SCHEDULER.cancellations == 0,
+                "a shrinking wait, later retry and stale idle result cannot displace the earlier job");
+        schedule(context, 8_000);
+        check(SCHEDULER.attempts == 2 && SCHEDULER.delay == 8_000,
+                "a genuinely earlier deadline advances the job");
+        schedulerKnown = false;
+        scheduledAt = NO_RETRY;
+        guard(context, 30_000);
+        check(SCHEDULER.attempts == 2 && SCHEDULER.delay == 8_000,
+                "an activity that starts a new process adopts the earlier persisted retry");
+        long idle = beginPass();
+        schedule(context, 30_000);
+        finishPass(context, idle);
+        check(SCHEDULER.durable && SCHEDULER.attempts == 2,
+                "a concurrent send protected by an existing job still fences idle cancellation");
+        finishPass(context, beginPass());
+        check(!SCHEDULER.durable && SCHEDULER.cancellations == 1,
+                "settling the last command retires the outstanding guard");
+
+        reset();
+        OutboxJobFixture service = new OutboxJobFixture();
+        service.onStartJob(new JobParameters());
+        guard(context, 1);
+        schedule(context, 10_000);
+        SystemClock.now += 4_000;
+        schedule(context, 8_000);
+        completeWorker();
+        SystemClock.now += 2_000;
+        MAIN.runNext();
+        check(SCHEDULER.schedules == 1 && SCHEDULER.delay == 4_000,
+                "worker and main-thread time count towards the earliest retry, not a guard");
+    }
+
+    private static void retryHandoff() {
+        reset();
+        OutboxJobFixture service = new OutboxJobFixture();
+        JobParameters current = new JobParameters();
+        for (int i = 0; i < 4; i++) {
+            service.onStartJob(current);
+            schedule(application, 30_000);
+            completeWorker();
+            MAIN.runNext();
+            check(SCHEDULER.pending.getId() != current.getJobId() && service.finished == i + 1,
+                    "each successor is durable without cancelling its running predecessor");
+            current = SCHEDULER.start();
+        }
+        service.onStartJob(current);
+        completeWorker();
+        MAIN.runNext();
+        check(!SCHEDULER.durable && SCHEDULER.cancellations == 0 && service.finished == 5,
+                "the last receipt drains both slots without another wake");
+
+        reset();
+        service = new OutboxJobFixture();
+        service.onStartJob(new JobParameters());
+        JobParameters second = new JobParameters(OTHER_JOB_ID);
+        service.onStartJob(second);
+        check(service.finished == 1 && activeJob == second && !service.onStopJob(new JobParameters()),
+                "overlapping recovery starts retire the old owner and fence its stop");
+        completeWorker();
+        MAIN.runNext();
+        check(activeJob == second && service.finished == 1, "the first completion cannot release the second owner");
+        schedule(application, 8_000);
+        completeWorker();
+        MAIN.runNext();
+        check(service.finished == 2 && SCHEDULER.schedules == 1 && SCHEDULER.pending.getId() != second.getJobId(),
+                "overlap converges on one persisted successor");
+    }
+
+    private static void coldHandoff() {
+        reset();
+        Context context = new Context();
+        schedule(context, 3_000);
+        JobParameters active = SCHEDULER.start();
+        SCHEDULER.previous = SCHEDULER.pending;
+        scheduledAt = NO_RETRY;
+        schedulerKnown = false;
+        // getAllPendingJobs also returns the job that is already executing.
+        OutboxJobFixture service = new OutboxJobFixture();
+        service.onStartJob(active);
+        schedule(context, 8_000);
+        completeWorker();
+        MAIN.runNext();
+        check(SCHEDULER.durable && SCHEDULER.pending.getId() != active.getJobId() && SCHEDULER.delay == 8_000,
+                "a cold start cannot mistake its own running ID for a persisted successor");
+
+        // Process loss between persisting the successor and finishing the old job.
+        scheduledAt = NO_RETRY;
+        schedulerKnown = false;
+        schedule(context, 30_000);
+        check(SCHEDULER.attempts == 2 && SCHEDULER.cancellations == 1
+                        && SCHEDULER.previous != null && !SCHEDULER.durable,
+                "cold recovery of a split handoff keeps the earlier job without adding a third");
+        finishPass(context, beginPass());
+        check(SCHEDULER.previous == null && !SCHEDULER.durable,
+                "an idle pass retires the surviving job");
+    }
+
     public static void main(String[] args) {
         interruptedRecovery();
         stopBeforeQueuedCompletion();
@@ -262,6 +302,9 @@ final class OutboxJobFixture {
         stopDuringSchedule();
         replacementDuringFinish();
         declinedScheduleRecovery();
+        deadlinesAndIdleRaces();
+        retryHandoff();
+        coldHandoff();
         System.out.println("PASS " + assertions + " job interruption and recovery assertions");
     }
 }

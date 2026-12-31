@@ -12,6 +12,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.HashMap;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 final class LoopFixture {
@@ -33,6 +34,7 @@ final class LoopFixture {
     private boolean stopSelfResult(int startId) { stoppedWith = startId; return true; }
     // Live-turn-status entry points: Android notification/widget work, outside the retry policy.
     private void onStreamOpened() {}
+    private void finishProgressSnapshot() {}
     private static boolean switched;
     private static void advanceTo(long target) { now = target; }
     private static final long INITIAL_BACKOFF_MS = 1000;
@@ -90,7 +92,7 @@ final class LoopFixture {
             now += postDelay;
             if (postFailure) throw new IllegalStateException("synthetic posting failure");
         }
-        @Override public void cancel(NotifyScope scope, String daemonId, String notificationId) {}
+        @Override public void cancel(NotifyScope scope, String daemonId, Set<String> ids) {}
         @Override public void progress(NotifyScope scope, JSONObject payload) {}
         @Override public void show(NotifyScope scope, JSONObject payload) {}
         @Override public void rejected(String event, Throwable error) {}
