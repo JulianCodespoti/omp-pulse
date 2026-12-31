@@ -284,6 +284,38 @@ pub(in crate::server::http) async fn add_draft(
     }
 }
 
+#[derive(Deserialize)]
+pub(in crate::server::http) struct DraftVisibility {
+    id: String,
+    at: u64,
+    dismissed: bool,
+}
+
+/// `POST /api/director/drafts/visibility`: the person, not Director, decides
+/// whether to keep a suggestion on offer. No chat is opened or changed.
+pub(in crate::server::http) async fn draft_visibility(
+    State(state): State<Arc<AppState>>,
+    Extension(context): Extension<AuthContext>,
+    Json(request): Json<DraftVisibility>,
+) -> Response {
+    if context.is_director() {
+        return err_status(StatusCode::FORBIDDEN, "Only you can dismiss drafts.");
+    }
+    let dir = state.cfg.state_dir.clone();
+    match off_runtime(move || {
+        drafts::set_dismissed(&dir, &request.id, request.at, request.dismissed)
+    })
+    .await
+    {
+        Some(Ok(())) => {
+            broadcast_invalidate(&state.hub, &["director:drafts"]);
+            ok(json!({ "ok": true }))
+        }
+        Some(Err(error)) => err_status(StatusCode::CONFLICT, &error),
+        None => err_status(StatusCode::INTERNAL_SERVER_ERROR, "Draft was not updated."),
+    }
+}
+
 /// `GET /api/director/drafts`: the recent drafts and what came of each.
 pub(in crate::server::http) async fn get_drafts(
     State(state): State<Arc<AppState>>,

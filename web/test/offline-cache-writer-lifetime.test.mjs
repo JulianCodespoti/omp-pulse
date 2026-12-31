@@ -265,6 +265,22 @@ test('cached context boundary validation bounds identity and strips untrusted fi
   assert.equal(cached.messages[0].text, 'saved-invalid');
 });
 
+test('a delayed write keeps the time of the newest in-memory page, not the later flush', async () => {
+  const f = await fixture();
+  await f.api.saveTail(path, messages('initial'), scope);
+  const second = f.api.saveTail(path, messages('second'), scope);
+  await f.advance(50);
+  const third = f.api.saveTail(path, messages('third'), scope);
+  const hot = f.api.peekHotTail(path, scope);
+  await f.advance(250);
+  f.api.warmTail(path, scope);
+  const disk = await f.api.loadTail(path, scope);
+  await Promise.all([second, third]);
+  assert.equal(disk.messages[0].text, 'third');
+  assert.equal(disk.savedAt, hot.savedAt);
+  assert.ok(f.api.peekHotTail(path, scope) === hot);
+});
+
 test('idle writers expire without another save or explicit cache clearing', async () => {
   const f = await fixture();
   await f.api.saveTail(path, messages('first'), scope);

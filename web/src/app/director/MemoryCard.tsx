@@ -1,4 +1,4 @@
-import { BookmarkCheckIcon, BookmarkIcon, BookmarkXIcon, CheckIcon, PencilLineIcon, Undo2Icon, XIcon } from "lucide-react";
+import { BookmarkCheckIcon, BookmarkIcon, BookmarkXIcon, CheckIcon, PencilLineIcon, QuoteIcon, Undo2Icon, XIcon } from "lucide-react";
 import { useState, type JSX } from "react";
 
 import { cn } from "@/lib/utils";
@@ -10,7 +10,7 @@ import { scopeLabel, undoChange, useDirectorMemory, useMemoryChange, type Direct
 
 /**
  * A rule waiting for a yes, the same wherever it is shown. A tap on it opens
- * the rest: when it applies, the reader's words behind it and the reason.
+ * the source and reason. Keep the conditions and scope beside approval.
  */
 export function Suggestion({ rule, onEdit }: { rule: DirectorRule; onEdit: () => void }): JSX.Element {
   const { busy, change } = useMemoryChange();
@@ -21,19 +21,15 @@ export function Suggestion({ rule, onEdit }: { rule: DirectorRule; onEdit: () =>
   };
   return (
     <div data-testid="rule-suggestion" className="min-w-0">
-      <button
-        type="button"
-        aria-expanded={whole}
-        onClick={() => setWhole((is) => !is)}
-        className="-my-[3px] flex min-h-11 w-full flex-col justify-center gap-2 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <span className="break-words text-row font-medium text-foreground [overflow-wrap:anywhere]">{rule.text}</span>
-        {rule.when ? <span className="break-words text-note text-tertiary">{rule.when}</span> : null}
-        {rule.quote ? <span className={cn("border-l-2 border-primary-text/50 pl-3 text-note text-muted-foreground [overflow-wrap:anywhere]", !whole && "line-clamp-2")}>“{rule.quote}”</span> : null}
-        {whole && rule.why ? <span className="break-words text-meta text-tertiary">{rule.why}</span> : null}
-      </button>
-      <div className="mt-4 flex min-h-8 items-center gap-3">
+      <p className="break-words text-row font-medium text-foreground [overflow-wrap:anywhere]">{rule.text}</p>
+      {rule.when ? <p className="mt-1 break-words text-note text-tertiary">{rule.when}</p> : null}
+      {whole && rule.quote ? <p className="mt-3 border-l-2 border-primary-text/50 pl-3 text-note text-muted-foreground [overflow-wrap:anywhere]">“{rule.quote}”</p> : null}
+      {whole && rule.why ? <p className="mt-2 break-words text-note text-tertiary">{rule.why}</p> : null}
+      <div className="mt-3 flex min-h-8 items-center gap-3">
         <p className="min-w-0 flex-1 break-words text-meta text-muted-foreground">{scopeLabel(rule)}</p>
+        {rule.quote || rule.why ? (
+          <IconAction Icon={QuoteIcon} label="Source" aria-expanded={whole} data-testid="rule-source" className="aria-expanded:text-primary-text" onClick={() => setWhole(!whole)} />
+        ) : null}
         <IconAction Icon={XIcon} label="Dismiss" data-testid="rule-dismiss" disabled={busy} onClick={() => answer("dismiss")} />
         <IconAction Icon={PencilLineIcon} label="Edit" data-testid="rule-edit" disabled={busy} onClick={onEdit} />
         <IconAction Icon={CheckIcon} label="Remember" tone="accent" className="bg-primary-tint hover:bg-primary-text/25" data-testid="rule-keep" disabled={busy} onClick={() => answer("keep")} />

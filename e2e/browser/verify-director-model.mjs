@@ -92,6 +92,9 @@ try {
     const result = await response.json();
     assert.ok(result.ok, result.error);
   }
+  // Sending keeps the keyboard up. Headless Chromium has no Android Back
+  // to dismiss it, so finish editing before reaching for the chat bar.
+  await phone.$eval('[data-testid=composer-input]', editor => editor.blur());
   await tap('tab-chats');
   await tap('composer-input');
   await tap('composer-model');

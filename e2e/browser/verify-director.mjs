@@ -11,8 +11,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { recordPainted, takePainted } from '../lib/painted.mjs';
-import { until } from '../lib/wait.mjs';
+import { atRest, until } from '../lib/wait.mjs';
 import { launchBrowser } from '../lib/env.mjs';
+import { showSessionsList } from '../lib/chat-nav.mjs';
 import { openPairedPage } from '../lib/browser-pairing.mjs';
 
 const {
@@ -337,6 +338,34 @@ try {
   assert.ok(!calls.some((c) => c.messages.some((m) => m.role === 'user' && text(m).includes(DRAFT))), 'a draft is not sent');
   await started;
 
+  // Dismiss from a second client. A local-only hide would still leave a
+  // Send button in Director on the first one. Undo must restore only d2.
+  const phone = await browser.createBrowserContext();
+  const inbox = await phone.newPage();
+  await inbox.setViewport({ width: 360, height: 780, isMobile: true, hasTouch: true });
+  await openPairedPage(inbox, `${base}/app/`, token);
+  await showSessionsList(inbox);
+  const drawer = '[data-testid="session-switcher"][data-open]';
+  await inbox.locator(`${drawer} [data-testid="inspect-chat"][aria-label^="Review draft"]`).click();
+  const beforeDismissal = readFileSync(session, 'utf8');
+  await inbox.locator(`${drawer} [data-testid="director-draft-dismiss"]`).click();
+  await page.waitForSelector('[data-testid="director-draft"][data-fate="dismissed"]');
+  assert.equal(await page.$('[data-testid="director-draft-send"]'), null);
+  await inbox.waitForSelector(`${drawer} [data-testid="director-draft"]`, { hidden: true });
+  // A prewarmed idle chat may have no snippet to expand without the draft.
+  assert.ok(await inbox.$(`${drawer} [data-testid="session-row"][data-session-path*="${id}"]`), 'dismissal kept the chat');
+  assert.equal((await get('/api/director/drafts')).drafts[0].dismissed, true);
+  assert.equal(readFileSync(session, 'utf8'), beforeDismissal);
+  await inbox.locator('[data-slot="toast-stack"] ::-p-text(Undo)').click();
+  await inbox.waitForSelector(`${drawer} [data-testid="director-draft-send"]`);
+  await page.waitForSelector('[data-testid="director-draft"][data-fate="waiting"] [data-testid="director-draft-send"]');
+  assert.equal((await get('/api/director/drafts')).drafts.filter(d => d.open).length, 1);
+  await page.bringToFront();
+  await phone.close();
+  // The receipt grew back into an actionable card while this page was hidden.
+  // Let the transcript finish anchoring before tapping its restored Send.
+  await atRest(page);
+
   await page.locator('[data-testid="director-draft-send"]').click();
   await page.waitForSelector('[data-testid="director-draft"][data-fate="sent"]');
   await waitFor(() => calls.some((c) => c.messages.some((m) => m.role === 'user' && text(m).includes(DRAFT))));
@@ -365,6 +394,18 @@ try {
   await page.waitForSelector('[data-testid="director-jobs-empty"]');
   await page.locator('[data-value="library"]').click();
   await page.waitForSelector('[data-testid="library-empty"]');
+  // The pager warms Memory before it moves the toolbar away from Jobs.
+  await page.waitForSelector('[data-testid="library-configure"]', {visible: true});
+  assert.equal(await page.$('[data-testid="job-add"]'), null);
+  assert.equal(await page.$('[data-testid="library-mode"]'), null);
+  await page.locator('[data-testid="library-configure"]').click();
+  await page.waitForSelector('[data-testid="library-mode"] [data-value="use"][aria-checked="true"]');
+  await page.locator('[data-testid="library-settings"] [data-testid="sheet-close"]').click();
+  await page.locator('[data-testid="library-tab"] [data-value="Activity"]').click();
+  await page.focus('[data-testid="library-tab"] [data-value="Activity"][aria-checked="true"]');
+  await page.keyboard.press('ArrowRight');
+  await page.waitForSelector('[data-testid="library-performance"]');
+  await page.locator('[data-testid="library-tab"] [data-value="Knowledge"]').click();
   await page.locator('[data-testid="library-add"]').click();
   await page.locator('[aria-label="Page title"]').fill('Checks / before a release');
   await page.locator('[aria-label="Lesson"]').fill('Do not skip the retry fixture.');
@@ -376,6 +417,10 @@ try {
   await page.waitForFunction(() => document.querySelector('[data-testid="library-text"]')?.textContent.includes('clean retry'));
   await page.locator('[data-testid="library-wrong"]').click();
   await page.waitForSelector('[data-testid="library-revision-3"]');
+  await page.locator('[aria-label="Back to memory"]').click();
+  await page.waitForSelector('[data-testid="library-empty"]');
+  await page.locator('[data-testid="library-archive"]').click();
+  await page.locator('[data-testid="library-row"]').click();
   await page.locator('[data-testid="library-revision-1"]').click();
   await page.locator('[data-testid="library-restore"]').click();
   await page.waitForSelector('[data-testid="library-revision-4"]');
@@ -389,8 +434,14 @@ try {
   await page.waitForFunction((rule) => document.querySelector('[data-testid="rule-row"]')?.textContent.includes(rule), {}, RULE);
   await page.locator('[data-value="drafts"]').click();
   await page.waitForFunction(() => document.querySelector('[data-testid="director-score"]')?.textContent.includes('1/1'));
+  const sentDraft = '[data-testid="draft-row"][data-fate="sent"]';
+  await page.locator(`${sentDraft} [aria-expanded="false"]`).click();
+  await page.waitForFunction((sel, text) => document.querySelector(sel)?.textContent.includes(text), {}, sentDraft, DRAFT);
+  await page.locator(`${sentDraft} [aria-expanded="true"]`).click();
   await page.locator('[data-value="history"]').click();
   await page.waitForFunction(() => !document.querySelector('[data-testid="workspace-tab-history"]')?.inert);
+  await page.locator('[data-testid="memory-change"] summary').click();
+  await page.waitForSelector('[data-testid="memory-change"] details[open]');
   await page.locator('[data-testid="memory-undo"]').click();
   await page.waitForFunction(() => document.querySelectorAll('[data-testid="memory-change"]').length === 3);
   await page.locator('[data-value="rules"]').click();
@@ -498,6 +549,8 @@ try {
   for (let x = 310; x >= 60; x -= 25) await profileSwipe.move(x, 420);
   await profileSwipe.end();
   await page.locator('[data-value="rules"]').click();
+  await page.locator('[data-testid="rules-configure"]').click();
+  await page.waitForSelector('[data-testid="rule-budget"]');
   await page.locator('[data-testid="rule-review-toggle"]').click();
   await waitFor(async () => (await review())?.state === 'active');
   const weekly = await review();

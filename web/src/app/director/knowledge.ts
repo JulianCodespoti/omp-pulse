@@ -9,12 +9,14 @@ import { readPairingToken } from "../../platform/browser-storage";
 import {
   conditionalFetchJson,
   invalidateResourceScopes,
+  peekResource,
+  seedResource,
   resourceKeys,
   useCachedResource,
   type UseCachedResourceResult,
 } from "../../runtime/resource-cache";
 import { DaemonApi } from "../../runtime/rpc-client";
-import { showErrorToast } from "../Notices";
+import { showErrorToast, showToast } from "../Notices";
 
 export type RuleState = "active" | "suggested" | "dismissed" | "removed";
 export type RuleScope = "director" | "all" | "files" | "text";
@@ -62,6 +64,7 @@ export interface DirectorDraft {
   rules: string[];
   /** It can still be sent, also after something else was written to that chat. */
   open?: boolean;
+  dismissed?: boolean;
   outcome?: { fate: DraftFate; sent?: string; sentAt?: number; reply?: string; next?: string };
 }
 
@@ -95,10 +98,10 @@ export function useDirectorDrafts(active = true): UseCachedResourceResult<Direct
   useEffect(() => {
     if (!telemetryOn()) { exposed.clear(); return; }
     if (!exposed.size) return;
-    for (const { id, at, outcome, open } of ledger.data?.drafts ?? []) {
+    for (const { id, at, outcome, open, dismissed } of ledger.data?.drafts ?? []) {
       const shown = exposed.get(id);
       if (!shown || at !== shown.at || open || !outcome) continue;
-      track("draft.action", { draft: id, via: shown.via, stage: "outcome", fate: outcome.fate });
+      track("draft.action", { draft: id, via: shown.via, stage: "outcome", fate: dismissed ? "dismissed" : outcome.fate });
       exposed.delete(id);
     }
   }, [ledger.data]);
@@ -143,6 +146,34 @@ export function useMemoryChange(): { busy: boolean; change: (change: MemoryChang
     }
   };
   return { busy, change };
+}
+
+/** Dismissal follows the draft across devices. Undo must never write to a
+ * different daemon, or make a replaced suggestion sendable from cached data. */
+export async function dismissDraft({ id, at }: DirectorDraft): Promise<void> {
+  const token = readPairingToken();
+  const key = resourceKeys.directorDrafts();
+  async function setDismissed(dismissed: boolean) {
+    if (readPairingToken() !== token) throw new Error("Return to the original computer to undo this.");
+    await new DaemonApi(token ?? "").fetchJson("/api/director/drafts/visibility", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, at, dismissed }),
+    });
+    // Don't leave a Send button behind if the next read fails. Restoration,
+    // unlike dismissal, must wait for the daemon to recompute eligibility.
+    const ledger = peekResource<DirectorDrafts>(token, key)?.data;
+    if (dismissed && ledger) {
+      const drafts = ledger.drafts.map(draft => draft.id === id && draft.at === at
+        ? { ...draft, dismissed: true, open: false } : draft);
+      seedResource(token, key, { ...ledger, drafts });
+    }
+    invalidateResourceScopes(token, [key]);
+  }
+  await setDismissed(true);
+  showToast("Draft dismissed", "info", {
+    label: "Undo", onClick: () => void setDismissed(false).catch(showErrorToast),
+  }, { kind: "undo", durationMs: 6000 });
 }
 
 /** A draft was just sent or replaced: what came of it is read again. */

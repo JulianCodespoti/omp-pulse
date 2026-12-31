@@ -158,15 +158,23 @@ Then write what should change. You can collect comments on several files. They w
 where a tap opens one to change it, and go to omp as one message when you press Send. Pictures and pages
 arrive with the spots marked.
 
+### Chat icons
+
+Pulse picks icons on this device from chat titles and project names, even with Director off. To pick
+one yourself, open **Chat settings > Chat icon**. Choose **Automatic** to let Pulse pick again.
+
 To follow one chat while you read another, hold it in the list and choose **Watch**. It stays in a corner
 of your other chats and shows when it is done or needs you.
 
 ### Suggested replies
 
 When omp predicts a reply, it appears in grey inside the empty message box.
-Tap the box to read the prediction. Press **Space** to put it in your draft,
-or start typing your own reply instead. On a hardware keyboard, Tab and Right
-Arrow also accept it. Nothing is sent until you send the message.
+Tap the box to read it. Press **Space**, Tab or Right Arrow to accept it.
+
+Already started typing? Tap **Suggested replies** (the sparkles beside **+**)
+and choose a reply to add below your words. You can leave the chat and come
+back to the same choices until the next turn. Nothing is sent until you send
+it.
 
 In omp settings, **Composer Predictions** controls whether omp asks the model
 for a suggestion. Each eligible turn can use one extra billed request. Opening

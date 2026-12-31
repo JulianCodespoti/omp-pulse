@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch for Pulse web deployments and rollbacks
+
+[Path]
+PathChanged=%h/.local/state/omp-pulse/client/.deployed
+
+[Install]
+WantedBy=default.target

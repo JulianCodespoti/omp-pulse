@@ -54,6 +54,7 @@ import { ComposerModelButton, ContextChip, ReadOnlyModelChip } from "./ComposerC
 import { useDeviceContext } from "./DeviceContext";
 import { withDeviceContext } from "../../platform/device-context";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
+import { ReplyMenu } from "./ReplyMenu";
 import { DropdownMenu, DropdownMenuChoice, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { HighlightedPromptInput } from "./HighlightedPromptInput";
 import { Button } from "@/components/ui/button";
@@ -162,6 +163,7 @@ export interface ComposerProps {
   /** Simplified ChatGPT SimpleDotComposer presentation for the Director room. */
   directorMode?: boolean;
   replyOffer?: ReplyOffer | null;
+  inlineReplyAllowed?: boolean;
   extensionDraft?: ExtensionEditorDraft | null;
   onConsumeExtensionDraft?: (id: string) => void;
   busy: boolean;
@@ -241,6 +243,7 @@ export function Composer({
   agent,
   directorMode = false,
   replyOffer = null,
+  inlineReplyAllowed = true,
   extensionDraft = null,
   onConsumeExtensionDraft,
   busy,
@@ -585,8 +588,10 @@ export function Composer({
     composingNow.current = false;
     setComposing(false);
   }, [sessionPath]);
-  // ChatGPT's expanded composer: a long draft can take most of the screen instead of scrolling in 10rem.
+  // The toolbar survives tab changes. Expansion belongs to the draft, not
+  // the toolbar, or an empty destination opens with a screenful of editor.
   const [expanded, setExpanded] = useState(false);
+  useLayoutEffect(() => { setExpanded(false); }, [sessionPath]);
   const [overflowing, setOverflowing] = useState(false);
   useLayoutEffect(() => {
     const node = getEditor();
@@ -1311,36 +1316,43 @@ export function Composer({
   const linkKind = useLinkIndicator().kind;
   const linkDown = linkKind === "unreachable" || linkKind === "offline" || linkKind === "daemon-down";
   const [dismissedReply, setDismissedReply] = useState<ReplyOffer | null>(null);
-  const offered = replyOffer && replyOffer.sessionPath === sessionPath
-    && !(dismissedReply?.sessionPath === sessionPath && dismissedReply?.id === replyOffer.id)
-    && !agent && !device.snapshot && !busy && !stopping && !extensionDraft && !sendBlockedReason && !linkDown && !pendingSends.some(entry => !entry.beforeWindow) && extensionReady
-    && !dictating && !dictation.canRetry && !interim && !editorText && !text && !images.length && !pendingFiles.length && !projection
+  const available = replyOffer && replyOffer.sessionPath === sessionPath && draftPath === sessionPath
+    && !agent && !busy && !stopping && !dictating && !pendingSends.some(entry => !entry.beforeWindow)
     ? replyOffer : null;
+  const canInsert = extensionReady && !device.snapshot && !extensionDraft && !sendBlockedReason && !dictation.canRetry && !interim;
+  const offered = available && inlineReplyAllowed && canInsert && !linkDown
+    && !(dismissedReply?.sessionPath === sessionPath && dismissedReply?.id === available.id)
+    && !editorText && !text && !images.length && !pendingFiles.length && !projection ? available : null;
 
   const [alternative, setAlternative] = useState<{ offer: ReplyOffer; index: number } | null>(null);
-  const replyIndex = alternative?.offer === offered ? alternative.index : 0;
+  const replyIndex = alternative && alternative.offer.sessionPath === offered?.sessionPath
+    && alternative.offer.id === offered.id && alternative.index < offered.choices.length ? alternative.index : 0;
   const reply = offered?.choices[replyIndex];
-  const insertReply = useCallback((spaceInEditor = false) => {
-    // The IME and an attachment owner can change between pointerdown and
-    // click. Keep this a guarded draft edit, never an alternate send path.
-    if (!reply || !offered || !sessionPath || offered.sessionPath !== sessionPathRef.current || composingNow.current
+  const insertReply = (source: "inline" | "space" | "menu" = "inline", choice = reply) => {
+    // The IME, another window and the attachment owner can all change the
+    // draft between opening the menu and tapping. Never replace an edit.
+    const manual = source === "menu";
+    if (!choice || !available || !canInsert || (!manual && !offered) || !sessionPath
+      || available.sessionPath !== sessionPathRef.current || composingNow.current
       || persistenceNamespaceRef.current !== getDraftNamespace()) return false;
     const node = getEditor();
     const attachment = getAttachmentOwner().getSnapshot();
-    if (!node || node.value !== (spaceInEditor ? " " : "") || textRef.current || currentProjection() || attachment.images.length
+    if (!node || node.value !== (source === "space" ? " " : visibleText) || textRef.current !== text
+      || (!manual && (currentProjection() || attachment.images.length)) || leadsWithCommand(visibleText) || visibleText.includes(choice)
       || attachment.loading || attachment.pending || attachment.sending || attachment.cleanupPending) return false;
     try { flushDraft(); } catch { return false; }
-    if (readDraft(sessionPath)) return false;
-    setDraftText(reply);
-    preparedSelection.current = { node, start: reply.length, end: reply.length, direction: "none", text: reply };
-    setCaret(reply.length);
-    setDismissedReply(offered);
-    node.focus({ preventScroll: true });
+    if (readDraft(sessionPath) !== text) return false;
+    const next = visibleText ? `${visibleText}\n\n${choice}` : choice;
+    const canonical = setVisibleDraftText(next);
+    if (canonical === null) return false;
+    preparedSelection.current = { node, start: next.length, end: next.length, direction: "none", text: canonical };
+    setCaret(next.length);
+    if (!manual) node.focus({ preventScroll: true });
     try { flushDraft(); }
     catch { setInlineError("The reply is in your draft but could not be saved. Keep a copy."); }
-    haptic("selection");
+    if (!manual) haptic("selection");
     return true;
-  }, [reply, offered, sessionPath, getEditor, getAttachmentOwner, currentProjection, flushDraft, setDraftText, setInlineError]);
+  };
 
   const handleTextareaKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -1893,6 +1905,32 @@ export function Composer({
                 {menuActions}
               </ComposerPlusMenu>
             ) : null}
+            {available || overflowing || expanded ? (
+              <div className="col-start-2 flex items-center">
+                {available ? (
+                  <ReplyMenu key={`${available.sessionPath}:${available.id}`}
+                    card={expanded ? undefined : formRef} choices={available.choices} draft={visibleText} disabled={!canInsert}
+                    onInsert={choice => insertReply("menu", choice) ? getEditor() : null} />
+                ) : null}
+                {overflowing || expanded ? (
+                  <button
+                    type="button"
+                    onClick={toggleExpanded}
+                    // Keep the field focused (and the keyboard up) through the tap.
+                    onPointerDown={(event) => event.preventDefault()}
+                    aria-expanded={expanded}
+                    aria-label={expanded ? "Collapse composer" : "Expand composer"}
+                    data-testid="composer-expand"
+                    className={cn(
+                      "press-bounce flex size-10 items-center justify-center rounded-full text-muted-foreground outline-none after:absolute after:-inset-[2px] focus-visible:ring-2 focus-visible:ring-ring",
+                      stacked ? "relative ml-1" : "absolute left-1 top-2",
+                    )}
+                  >
+                    {expanded ? <Minimize2Icon aria-hidden className="size-4" /> : <Maximize2Icon aria-hidden className="size-4" />}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
             <div className={cn(
               "min-w-0",
               stacked ? "col-span-full row-start-1 pl-2 pt-1" : "col-start-3",
@@ -1925,7 +1963,7 @@ export function Composer({
                   const input = event.nativeEvent;
                   if (reply && event.currentTarget.value === " " && input instanceof InputEvent
                     && input.inputType === "insertText" && input.data === " " && !input.isComposing
-                    && insertReply(true)) return;
+                    && insertReply("space")) return;
                   handleInput(event);
                 }}
                 onCompositionStart={() => { composingNow.current = true; setComposing(true); }}
@@ -1975,23 +2013,6 @@ export function Composer({
                 value={editorText}
               />
             </div>
-            {overflowing || expanded ? (
-              <button
-                type="button"
-                onClick={toggleExpanded}
-                // Keep the field focused (and the keyboard up) through the tap.
-                onPointerDown={(event) => event.preventDefault()}
-                aria-expanded={expanded}
-                aria-label={expanded ? "Collapse composer" : "Expand composer"}
-                data-testid="composer-expand"
-                className={cn(
-                  "press-bounce flex size-10 items-center justify-center rounded-full text-muted-foreground outline-none after:absolute after:-inset-[2px] focus-visible:ring-2 focus-visible:ring-ring",
-                  stacked ? "relative col-start-2 ml-1" : "absolute left-1 top-2",
-                )}
-              >
-                {expanded ? <Minimize2Icon aria-hidden className="size-4" /> : <Maximize2Icon aria-hidden className="size-4" />}
-              </button>
-            ) : null}
             {modelStore && sessionPath ? (
               <ComposerModelButton
                 store={modelStore}

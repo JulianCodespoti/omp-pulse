@@ -394,6 +394,7 @@ async function draftText(id: string, signal?: AbortSignal): Promise<string> {
   const { drafts } = await pulseFetch("/api/director/drafts", { signal });
   const draft = (Array.isArray(drafts) ? (drafts as DraftRow[]) : []).find((row) => row.id === id.trim());
   if (!draft) throw new Error(`There is no draft ${id}.`);
+  if (draft.dismissed) throw new Error(`Draft ${id} was dismissed.`);
   return draft.text;
 }
 
@@ -636,6 +637,7 @@ interface DraftRow {
   text: string;
   /** It is on their screen and can still be sent. */
   open?: boolean;
+  dismissed?: boolean;
   outcome?: { fate: string; sent?: string; reply?: string; next?: string };
 }
 

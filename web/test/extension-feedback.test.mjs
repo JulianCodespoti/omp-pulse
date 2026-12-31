@@ -390,6 +390,63 @@ test('dismiss or type instead of accepting, and keep the next turn’s suggestio
   assert.equal(f.input().value,'');assert.equal(f.f.sends.length,0);
 });
 
+const suggestionButton = f => f.w.document.querySelector('[data-testid="composer-replies"]');
+const replies = f => [...f.w.document.querySelectorAll('[data-testid="composer-reply-choice"]')];
+
+test('the original and alternatives stay within reach after typing, leaving, inserting and deleting', async t => {
+  const f = await fixture(t);
+  assert.equal(suggestionButton(f), null);
+  await f.act(() => f.f.offer(offer));
+  assert.ok(suggestionButton(f));
+  await f.type('Check the docs too.');
+  await f.act(() => f.f.switch('/b'));
+  assert.equal(suggestionButton(f), null);
+  await f.act(() => f.f.switch('/a'));
+  await f.act(() => suggestionButton(f).click());
+  assert.deepEqual(replies(f).map(node => node.textContent), offer.choices);
+  assert.equal(f.input().value, 'Check the docs too.');
+  await f.act(() => replies(f)[1].click());
+  const combined = 'Check the docs too.\n\nShow me the diff';
+  assert.equal(f.input().value, combined);
+  assert.equal(f.f.readDraft('/a'), combined);
+  assert.equal(f.input().selectionStart, combined.length);
+  assert.ok(suggestionButton(f));
+  await f.type('');
+  assert.equal(ghost(f)?.querySelector('span')?.textContent, offer.choices[0]);
+  await f.act(() => key(f, 'Escape'));
+  assert.equal(ghost(f), null);
+  await f.act(() => suggestionButton(f).click());
+  await f.act(() => replies(f)[0].click());
+  assert.equal(f.input().value, offer.choices[0]);
+  await f.type('');
+  assert.ok(suggestionButton(f));
+  assert.equal(f.f.sends.length, 0);
+});
+
+test('a hidden inline hint still has a touch action; it cannot overwrite a newer editor or join a command', async t => {
+  const f = await fixture(t);
+  await f.act(() => f.f.offer(offer));
+  await f.act(() => f.input().focus());
+  await f.act(() => key(f, 'Backspace'));
+  assert.equal(ghost(f), null);
+  await f.act(() => suggestionButton(f).click());
+  await f.act(() => {
+    f.w.localStorage.setItem(`omp-draft:${f.f.getDraftNamespace()}:/a`, 'Another view');
+    replies(f)[0].click();
+  });
+  assert.equal(f.input().value, 'Another view');
+  for (const draft of ['!echo ok', '  /new', '?explain', offer.choices[0]]) {
+    await f.type(draft);
+    await f.act(() => suggestionButton(f).click());
+    assert.equal(replies(f)[0].getAttribute('aria-disabled'), 'true');
+    await f.act(() => replies(f)[0].click());
+    assert.equal(f.input().value, draft);
+    await f.act(() => f.f.offer(null));
+    await f.act(() => f.f.offer(offer));
+  }
+  assert.equal(f.f.sends.length, 0);
+});
+
 test('routine reports cannot evict a failure or reset expiry during concurrent replay', async t => {
   const { f } = await fixture(t);
   const notice = (id, notifyType) => ({ type: 'extension_ui_request', method: 'notify', id, message: id, notifyType });

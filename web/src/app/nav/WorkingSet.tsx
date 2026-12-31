@@ -15,6 +15,8 @@ import { useStoreValue } from "../store-hooks";
 import { preloadChat } from "../chat-chunk";
 import { BottomSheet } from "../ui/Sheet";
 import { SessionPill, signalStyles, type Signal } from "./SessionPill";
+import { assignIcons, chatBadge } from "./chat-icons";
+import { ChatGlyph } from "./ChatGlyph";
 import { useCheckIns } from "./check-ins";
 import { difference, fingerprint, workingSet, type Checkpoint } from "./control-room";
 import { useOpenElsewhere } from "./open-elsewhere";
@@ -91,10 +93,12 @@ interface RecentProps {
 }
 
 function RecentSessions({ items, seen, select, opening, openElsewhere }: RecentProps) {
+  const { icons } = useCheckIns();
   const [preview, setPreview] = useState<string | null>(null);
   // Freeze slot identities, not status. A worker finishing while the sheet
   // is open must never move a different chat under an approaching finger.
   const [order, setOrder] = useState<Destination[] | null>(null);
+  const shown = useMemo(() => order && assignIcons(order, icons, []), [order, icons]);
   const open = order !== null;
   const index = Math.max(0, items.findIndex(item => chatKey(item.row, item.computer) === (opening ?? preview)));
   const focus = items[index];
@@ -122,7 +126,8 @@ function RecentSessions({ items, seen, select, opening, openElsewhere }: RecentP
       <BottomSheet open={open} title="Recent sessions" testId="recent-sessions" keepRowsOnExit
         onOpenChange={next => { if (!next) setOrder(null); }}>
         <div className="space-y-1 px-3 pb-2">
-          {order?.map((saved, slot) => {
+          {shown?.map((saved, slot) => {
+            if (!saved) return null;
             const key = chatKey(saved.row, saved.computer);
             const live = items.find(item => chatKey(item.row, item.computer) === key);
             const { row, computer, state } = live ?? saved;
@@ -147,7 +152,7 @@ function RecentSessions({ items, seen, select, opening, openElsewhere }: RecentP
                   else select(row.path);
                 }}>
                 <span aria-hidden className={cn("grid size-9 shrink-0 place-items-center rounded-full bg-foreground/[0.07] text-sm font-medium text-muted-foreground", signalStyles[signal])}>
-                  {title.split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join("").toUpperCase()}
+                  <ChatGlyph name={saved.icon.name} badge={live ? chatBadge(row, state, change) : null} />
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[15px] font-medium">{title}</span>

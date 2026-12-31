@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { importBundled } from './support/bundle-module.mjs';
 
-const { checkpoint, difference, fingerprint, visit, workingSet, draftOn } = await importBundled('web/src/app/nav/control-room.ts');
+const { checkpoint, difference, fingerprint, visit, workingSet, previewLines, draftOn } = await importBundled('web/src/app/nav/control-room.ts');
 const chat = { path: '/private/a.jsonl', activeAt: 5, revision: '1', running: true,
   now: { tools: 3, step: 'Reading the private branch', todo: { at: 2, total: 4, text: 'Migrate the tables' } } };
 const here = 'https://laptop.test', there = 'https://office.test';
@@ -79,4 +79,17 @@ test('a destination uses the same device clock, exact machine and exact session,
   assert.equal(arrival(ticket, key('other', there), 730), null);
   for (const now of [499, 60501]) assert.equal(arrival(ticket, key(chat.path, there), now), null);
   for (const invalid of ['{', ticket.replace(trip, chat.path)]) assert.equal(arrival(invalid, key(chat.path, there), 730), null);
+});
+
+test('a clipped step and its full reply appear once without conflating distinct work', () => {
+  const reply = 'The preview now opens in week view. All 11 cases pass.';
+  for (const step of [reply, 'The preview now opens in week view.', 'The preview now opens in we…', 'The preview   now opens in we...', 'The **preview** now opens…']) {
+    assert.deepEqual(previewLines(step, reply), [reply]);
+    assert.deepEqual(previewLines(reply, step), [reply]);
+  }
+  assert.deepEqual(previewLines('Run test 1', 'Run test 11'), ['Run test 1', 'Run test 11']);
+  assert.deepEqual(previewLines('Check the tablet', reply), ['Check the tablet', reply]);
+  assert.deepEqual(previewLines(null, reply), [reply]);
+  assert.deepEqual(previewLines('Waiting', null), ['Waiting']);
+  assert.deepEqual(previewLines(null, null), []);
 });

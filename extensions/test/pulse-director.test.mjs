@@ -334,6 +334,9 @@ test('a chat starts on the model that they name, and what its agent says it runs
   assert.equal(made(), before, 'nothing starts before all of it is right');
   await start({ initialMessage: undefined, draft: 'd3' });
   assert.equal(calls.findLast(({ path }) => path === '/api/prompt').body.text, 'Build the list');
+  state.drafts[0].dismissed = true;
+  await assert.rejects(start({ initialMessage: undefined, draft: 'd3' }), /dismissed/);
+  assert.equal(made(), before + 1, 'a dismissed draft cannot start another chat');
   // Or it waits for a draft that they are to see, and is on their model by then.
   calls.length = 0;
   const empty = await start({ initialMessage: undefined, model: 'astra', speed: 'fast' });

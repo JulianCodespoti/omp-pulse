@@ -817,6 +817,10 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(director::get_drafts).post(director::add_draft),
         )
         .route(
+            "/director/drafts/visibility",
+            post(director::draft_visibility),
+        )
+        .route(
             "/director/jobs",
             get(director::get_jobs).post(director::change_job),
         )

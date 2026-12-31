@@ -77,7 +77,7 @@ export function HighlightedPromptInput({ keywords, ghost, ...props }: ComponentP
       className={`pointer-events-none col-start-1 row-start-1 min-w-0 max-h-40 overflow-hidden ${DRAFT_TEXT} text-tertiary ${editing ? "[overflow-wrap:anywhere]" : "truncate"}`}>
       <span>{ghost.text}</span>
       {editing && <button type="button" aria-label="Accept prediction" tabIndex={-1}
-        className={showHint ? "pointer-events-auto relative ml-1.5 inline-block whitespace-nowrap rounded-md bg-foreground/10 px-2 py-0.5 align-middle text-meta leading-tight text-muted-foreground after:absolute after:-inset-y-2 after:inset-x-0 after:content-['']" : "sr-only"}
+        className={showHint ? "pointer-events-auto ml-1.5 inline-flex min-h-11 items-center whitespace-nowrap rounded-xl bg-foreground/10 px-3 align-middle text-meta leading-tight text-muted-foreground" : "sr-only"}
         data-testid={showHint ? "composer-reply-hint" : undefined}
         onPointerDown={event => event.preventDefault()} onClick={ghost.accept}>{showHint ? "Space to accept" : null}</button>}
     </div>}

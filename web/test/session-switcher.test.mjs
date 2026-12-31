@@ -189,6 +189,7 @@ test('a project row scopes the drawer to that folder, and All projects opens the
  const row = f.w.document.querySelectorAll('[data-testid="switcher-project"]')[0];
  assert.deepEqual([...f.w.document.querySelectorAll('[data-testid="switcher-project"]')].map(r => r.dataset.cwd),
   ['/synthetic/projects/project-0', '/synthetic/projects/project-1']);
+ assert.equal(f.byId('switcher-projects').textContent, 'All projects');
  const before = listingSnapshot(f.store);
  await f.act(async () => row.click());
  assert.equal(f.calls.switcherProject, '/synthetic/projects/project-0');
@@ -587,4 +588,24 @@ test('inspection neither opens nor marks a chat read and never shows a stopped t
  assert.match(f.byId('chat-detail').textContent, /turn failed/);
  assert.doesNotMatch(f.byId('chat-detail').textContent, /Detailed finding/);
  assert.equal(f.calls.switch.length, 0);
+});
+
+test('a preview without a suggestion is just the update and leaves opening to the title', async t => {
+ const snippet = { role:'assistant', text:'Final checks passed. All builds are ready.', gist:'Final checks passed.' };
+ const f = await fixture(t, [session(0, {snippet, revision:'2'})]);
+ const toggle = f.byId('inspect-chat');
+ await f.act(async () => toggle.click());
+ const panel = f.byId('chat-detail');
+ assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+ assert.equal(toggle.getAttribute('aria-controls'), panel.id);
+ assert.equal(panel.querySelectorAll('p').length, 1);
+ assert.equal(panel.querySelector('p').textContent, snippet.text);
+ assert.equal(panel.querySelectorAll('time').length, 1);
+ assert.doesNotMatch(panel.textContent, /Director|Draft|Last message/);
+ assert.equal(f.byId('session-line'), null);
+ await f.act(async () => toggle.click());
+ assert.equal(f.byId('chat-detail'), null);
+ assert.equal(f.calls.switch.length, 0);
+ await f.act(async () => f.rows()[0].click());
+ assert.equal(f.calls.switch.length, 1);
 });

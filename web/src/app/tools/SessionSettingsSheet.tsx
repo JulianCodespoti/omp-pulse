@@ -30,6 +30,7 @@ import { ContextRow } from "@/app/ui/ContextRing";
 import { ProviderLogo } from "@/app/ui/ProviderLogo";
 import { shortModel } from "@/app/session-format";
 import { thinkingButtonLabel } from "@/app/sessions/thinking-levels";
+import { ChatIconPicker, ChatIconRow } from "@/app/nav/ChatIconPicker";
 import { openSwitcher } from "@/app/nav/panels";
 import { showToast } from "@/app/Notices";
 import { hasNativeNotificationControls, readNativeChatNotifications, writeNativeChatNotifications } from "@/platform/native-notifications";
@@ -39,9 +40,9 @@ import { retryableLazy as lazy } from "@/app/ui/retryable-lazy";
 const JobsPanel = lazy(async () => ({ default: (await import("./JobsPanel")).JobsPanel }));
 const McpPanel = lazy(async () => ({ default: (await import("./McpPanel")).McpPanel }));
 const AgentsPage = lazy(async () => ({ default: (await import("../settings/AgentsPage")).AgentsPage }));
-type SettingsPage = "settings" | "compact" | "messages" | "spending" | "prewalk" | "cache" | "jobs" | "mcp" | "agents";
+type SettingsPage = "settings" | "icon" | "compact" | "messages" | "spending" | "prewalk" | "cache" | "jobs" | "mcp" | "agents";
 const PAGE_TITLES: Record<SettingsPage, string> = {
-  settings: "Chat settings", compact: "Compact", messages: "Messages", spending: "Spending caps",
+  settings: "Chat settings", icon: "Chat icon", compact: "Compact", messages: "Messages", spending: "Spending caps",
   prewalk: "Switch model after planning", cache: "Keep replies fast", jobs: "Jobs and services", mcp: "MCP servers", agents: "Agents and roles",
 };
 
@@ -363,7 +364,9 @@ export function SessionSettingsSheet({
   let body: React.ReactNode;
   const toolPage = page === "jobs" || page === "mcp" || page === "agents";
   const controlsPage = page === "spending" || page === "prewalk" || page === "cache";
-  if (toolPage) {
+  if (page === "icon" && sessionPath) {
+    body = <ChatIconPicker path={sessionPath} back={() => setPage("settings")} />;
+  } else if (toolPage) {
     body = open && sessionPath ? <Suspense fallback={<SheetLoading />}>
       {page === "jobs" && cwd ? <JobsPanel cwd={cwd} sessionPath={sessionPath} /> : null}
       {page === "mcp" ? <McpPanel sessionPath={sessionPath} /> : null}
@@ -558,6 +561,9 @@ export function SessionSettingsSheet({
     }} title={PAGE_TITLES[page]} description={project ?? undefined} leading={back} testId="session-settings-sheet">
       {body}
       {page === "settings" && sessionPath ? <>
+        <RowGroup className="mt-6">
+          <ChatIconRow path={sessionPath} open={() => setPage("icon")} />
+        </RowGroup>
         <RowGroup title="Tools" className="mt-6">
           <Row leading={<ActivityIcon />} title="Jobs and services" chevron={Boolean(cwd)} onClick={cwd ? () => setPage("jobs") : undefined} disabled={!cwd} />
           <Row leading={<PlugIcon />} title="MCP servers" chevron onClick={() => setPage("mcp")} />

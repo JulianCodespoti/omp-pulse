@@ -13,7 +13,7 @@ import { EMPTY_EXTENSION_FEEDBACK, type ExtensionFeedback } from "./extension-fe
 import type { GoalSnapshot } from "./goal-state";
 import type { LoopSnapshot } from "./loop-state";
 import type { PlanModeState } from "./plan-state";
-import { applyChange, EMPTY_TRANSCRIPT, type TranscriptChange, type TranscriptRecord } from "./transcript-record";
+import { applyChange, EMPTY_TRANSCRIPT, replyReceipt, type TranscriptChange, type TranscriptRecord } from "./transcript-record";
 
 export type ConnectionState =
   | "closed"
@@ -234,6 +234,8 @@ export interface OmpSessionState {
   /** Metadata-only transcript entries must repaint without inventing a message. */
   timelineRevision: number;
   replyOffer: ReplyOffer | null;
+  /** The next turn can start before its first message reaches the session file. */
+  retiredReplyId: string | null;
   /** The reply being written; null also while the window stops short of it. */
   streamingMessage: UiMessage | null;
   agentWorking: boolean;
@@ -723,6 +725,7 @@ const EMPTY_SESSION: SessionScopedState = {
   contextBoundary: null,
   timelineRevision: 0,
   replyOffer: null,
+  retiredReplyId: null,
   compacting: null,
   ...shownOf(EMPTY_TRANSCRIPT),
   agentWorking: false,
@@ -991,7 +994,18 @@ export function createOmpStore(): OmpStoreApi {
     setAwaitsComputer: (awaitsComputer) => set((state) => state.awaitsComputer === awaitsComputer ? state : { awaitsComputer }),
     apply: (change) => set((state) => {
       const transcript = applyChange(state.transcript, change);
-      return transcript === state.transcript ? state : shownOf(transcript);
+      if (transcript === state.transcript) return state;
+      const shown = shownOf(transcript);
+      if (change.type !== "page" || state.transcript.lines === transcript.lines) return shown;
+      const receipt = replyReceipt(transcript);
+      const { sessionPath, replyOffer } = state;
+      const { leaf } = transcript;
+      if (!sessionPath || !leaf || !receipt?.id || !receipt.replyChoices || receipt.id === state.retiredReplyId) {
+        return { ...shown, replyOffer: null };
+      }
+      if (replyOffer?.id === receipt.id && replyOffer.leaf === leaf && replyOffer.choices.length === receipt.replyChoices.length
+        && replyOffer.choices.every((text, index) => receipt.replyChoices?.[index] === text)) return shown;
+      return { ...shown, replyOffer: { sessionPath, id: receipt.id, leaf, choices: receipt.replyChoices } };
     }),
     setAgentWorking: (agentWorking, ingressSequence) => set((state) => {
       const path = state.sessionPath;

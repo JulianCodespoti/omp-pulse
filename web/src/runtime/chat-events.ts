@@ -173,8 +173,9 @@ export class ChatEvents {
       || event.type === "prompt_result" && event.agentInvoked !== false
       && !(typeof event.id === "string" && (event.id.startsWith("pulse-command:") || event.id.startsWith("pulse-ext:")));
     if (closesDialogs) this.extensions.closeDialogs();
-    if ((event.type === "agent_start" || event.type === "message_start") && this.store.getState().replyOffer) {
-      this.store.setState({ replyOffer: null });
+    if (event.type === "agent_start" || event.type === "message_start") {
+      const offer = this.store.getState().replyOffer;
+      if (offer) this.store.setState({ replyOffer: null, retiredReplyId: offer.id });
     }
     this.noteLocalActivity(path, event as JsonObject);
     switch (event.type) {

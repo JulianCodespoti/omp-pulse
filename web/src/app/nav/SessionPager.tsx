@@ -1,5 +1,5 @@
 import { BookOpenIcon, BookmarkIcon, BotIcon, FolderIcon, GitCompareArrowsIcon, HistoryIcon, ListChecksIcon, PencilLineIcon, PuzzleIcon, RepeatIcon, SquareTerminalIcon, XIcon } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, Suspense } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComponentType, CSSProperties, JSX, KeyboardEvent, ReactNode, RefObject } from "react";
 import type { LucideIcon } from "lucide-react";
 
@@ -9,7 +9,6 @@ import { haptic } from "@/platform/haptic";
 
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
 import { useSessionTracking, type SessionTracking } from "../chat/session-tracking";
-import { DirectorMark } from "../director/DirectorMark";
 import { useDirectorJobs } from "../director/jobs";
 import { useDirectorMemory } from "../director/knowledge";
 import { useWorkspacePlugins } from "../plugins/use-plugin-host";
@@ -27,6 +26,8 @@ type PageProps = {
   active: boolean;
   /** The page on screen: back layers and anything else that answers the user. */
   focused: boolean;
+  /** Only the page named in the header can put actions next to its title. */
+  toolbar: HTMLElement | null;
 };
 
 // Each workspace page is its own lazy chunk so opening Agents never pulls
@@ -53,7 +54,6 @@ const PLUGINS_PAGE: Page = {
 };
 const WITH_PLUGINS: readonly Page[] = [...WORKSPACE, PLUGINS_PAGE];
 // Director has no project of its own: its drawer holds what it does by itself and what it has learned.
-const AddRule = lazy(() => import("../director/DirectorPages").then((m) => ({ default: m.AddRule })));
 const directorPage = (page: "RulesPage" | "HistoryPage" | "DraftsPage") =>
   lazy(() => import("../director/DirectorPages").then((m) => ({ default: m[page] })));
 const DIRECTOR: readonly Page[] = [
@@ -365,6 +365,7 @@ const Workspace = memo(function Workspace({ sessionPath, isDirector, screenRef, 
   const hasPages = isDirector || sessionPath !== null;
   const swipeOpen = hasPages && canSwipeIntoWorkspace;
   // With one plugin the Plugins page is that plugin's own: the title names it.
+  const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
   const nearPage = pages[near];
   const title = nearPage?.value === "plugins" && workspacePlugins?.length === 1 ? workspacePlugins[0].name : nearPage?.label;
 
@@ -380,23 +381,14 @@ const Workspace = memo(function Workspace({ sessionPath, isDirector, screenRef, 
       swipeOpen={swipeOpen}
       push={screenRef}
     >
-      <div className={cn("ws-scope group/ws flex min-h-0 flex-1 flex-col", isDirector && "director-desk")}>
-      <div className={cn("flex shrink-0 items-center gap-2", isDirector ? "px-[var(--desk-gutter)] py-4" : "h-14 pl-4 pr-2")}>
-        <div className="min-w-0 flex-1">
-          {isDirector ? (
-            <div className="mb-1 flex items-center gap-1.5 text-meta font-medium text-primary-text">
-              <DirectorMark className="w-5" /> Director
-            </div>
-          ) : null}
-          <h2 data-testid="workspace-title" className={cn("truncate font-semibold", isDirector ? "text-large-title tracking-tight" : "text-title")}>
-            {title}
-          </h2>
-        </div>
-        {isDirector && open && nearPage?.value === "rules" ? <Suspense fallback={null}><AddRule /></Suspense> : null}
+      <div className="ws-scope group/ws flex min-h-0 flex-1 flex-col">
+      <div className="flex h-14 shrink-0 items-center gap-2 pl-4 pr-2">
+        <h2 data-testid="workspace-title" className="min-w-0 flex-1 truncate text-title font-semibold">{title}</h2>
+        {isDirector ? <div ref={setToolbar} className="flex items-center gap-3" /> : null}
         <Button
           aria-label={isDirector ? "Close" : "Close workspace"}
           data-testid="workspace-close"
-          className={cn("text-muted-foreground", isDirector && "bg-foreground/5 ring-1 ring-inset ring-hairline")}
+          className="text-muted-foreground"
           onClick={() => selectSessionTab("chat")}
           size="icon"
           type="button"
@@ -405,7 +397,7 @@ const Workspace = memo(function Workspace({ sessionPath, isDirector, screenRef, 
           <XIcon className="size-[22px]" strokeWidth={1.9} aria-hidden />
         </Button>
       </div>
-      <NoticeRoom below={isDirector ? "calc(env(safe-area-inset-top) + 5.25rem)" : "calc(env(safe-area-inset-top) + 3.5rem)"} />
+      <NoticeRoom below="calc(env(safe-area-inset-top) + 3.5rem)" />
       <LinkBanner className="mx-4 mb-2 shrink-0" />
       <div
         ref={pagerRef}
@@ -425,7 +417,7 @@ const Workspace = memo(function Workspace({ sessionPath, isDirector, screenRef, 
           >
             {hasPages && mounted.has(value) ? (
               <ScreenBoundary title={label} onBack={() => selectSessionTab("chat")} loading={null}>
-                <Content sessionPath={sessionPath ?? ""} active={open && (value === shown || live.has(value))} focused={open && value === shown} />
+                <Content sessionPath={sessionPath ?? ""} active={open && (value === shown || live.has(value))} focused={open && value === shown} toolbar={open && value === nearPage?.value ? toolbar : null} />
               </ScreenBoundary>
             ) : null}
           </section>
@@ -525,7 +517,7 @@ function WorkspaceTabs({
       // Hidden while a field in the drawer has focus: the keyboard is up.
       className={cn(
         "relative grid shrink-0 grid-cols-[repeat(var(--ws-count),minmax(0,1fr))] px-[var(--ws-inset)] group-has-[:is(input,textarea):focus]/ws:hidden",
-        pages === DIRECTOR ? "director-dock" : "border-t border-hairline bg-background/85 pb-1.5 pt-1.5 backdrop-blur-md",
+        "border-t border-hairline bg-background/85 pb-1.5 pt-1.5 backdrop-blur-md",
       )}
     >
       <span

@@ -4,6 +4,7 @@ import { useState, type JSX } from "react";
 import { haptic } from "@/platform/haptic";
 import { showToast } from "../Notices";
 import { relativeTime } from "../session-format";
+import { Row, RowGroup } from "../ui/Row";
 import { IconAction } from "../ui/IconAction";
 import { Segmented } from "../ui/Segmented";
 import { BottomSheet, SectionLabel } from "../ui/Sheet";
@@ -18,10 +19,10 @@ const SCOPES = [
   { value: "text", label: "Phrase" },
 ] as const;
 const HINT: Record<RuleScope, string> = {
-  director: "Only Director sees this, from its next turn.",
-  all: "Director and new omp sessions using this profile, including terminal chats.",
-  files: "An omp reminder when an edit or write matches this pattern. Not a guard before the edit.",
-  text: "An omp reminder when an agent writes this phrase in a reply. It doesn’t match your prompts.",
+  director: "Director only, from the next turn.",
+  all: "Director and new chats on this profile, including terminal chats.",
+  files: "Reminds agents after matching edits. Doesn’t block writes.",
+  text: "Matches agent replies, not your prompts.",
 };
 const KINDS = (["prompting", "you", "fact"] as const).map((value) => ({ value, label: KIND_LABEL[value] }));
 
@@ -37,6 +38,7 @@ export function RuleSheet({ rule, memory, conflict, onClose }: {
 }): JSX.Element {
   const director = useDirector();
   const { busy, change } = useMemoryChange();
+  const [showVersions, setShowVersions] = useState(false);
   const [text, setText] = useState(rule?.text ?? "");
   const [when, setWhen] = useState(rule?.when ?? "");
   const [kind, setKind] = useState<RuleKind>(rule?.kind ?? "you");
@@ -89,9 +91,9 @@ export function RuleSheet({ rule, memory, conflict, onClose }: {
     >
       <div className="director-sheet flex flex-col gap-5 pb-4 [overflow-wrap:anywhere]">
         {conflict ? (
-          <p className="break-words text-ui text-muted-foreground">Possible conflict: “{conflict}”<span className="mt-1 block text-meta">Edit the rule, forget it or tap the tick to keep it as is.</span></p>
+          <p className="break-words text-ui text-muted-foreground">Possible conflict: “{conflict}”<span className="mt-1 block text-meta">Confirm to keep this rule.</span></p>
         ) : null}
-        <div className="flex flex-col divide-y divide-hairline director-panel px-4 py-3.5">
+        <div className="flex flex-col divide-y divide-hairline rounded-xl bg-card px-4 py-3.5">
           <textarea
             data-testid="rule-text"
             aria-label="What to remember"
@@ -103,51 +105,49 @@ export function RuleSheet({ rule, memory, conflict, onClose }: {
             onChange={(event) => setText(event.target.value)}
           />
           <label className="flex flex-col gap-0.5 pt-3.5">
-            <span className="mb-1 text-note font-medium text-primary-text">When</span>
+            <span className="mb-1 text-note font-medium text-tertiary">When</span>
             <textarea data-testid="rule-when" rows={1} className={`${FIELD} text-row text-muted-foreground`} value={when} maxLength={500} aria-label="When it applies, and when not" placeholder="Any time" onChange={(event) => setWhen(event.target.value)} />
           </label>
         </div>
         <section className="flex flex-col gap-2.5">
-          <SectionLabel className="px-1 pb-0 font-semibold">Where to use it</SectionLabel>
-          <Segmented testId="rule-scope" variant="card" className="[&_button]:px-0.5 [&_button]:text-note" aria-label="Where to use it" options={SCOPES} value={scope} onChange={(value) => { setScope(value); setTrigger(value === rule?.scope ? rule.trigger ?? "" : ""); }} />
+          <SectionLabel className="px-4 pb-0">Scope</SectionLabel>
+          <Segmented testId="rule-scope" className="[&_button]:px-0.5 [&_button]:text-note" aria-label="Where to use it" options={SCOPES} value={scope} onChange={(value) => { setScope(value); setTrigger(value === rule?.scope ? rule.trigger ?? "" : ""); }} />
           {conditional ? (
             <input data-testid="rule-trigger" aria-label={scope === "files" ? "File pattern" : "Phrase in a reply"} className={`${FIELD} border-b border-hairline py-2 text-body`} placeholder={scope === "files" ? "e.g. *.rs" : "e.g. ready to deploy"} maxLength={100} value={trigger} onChange={(event) => setTrigger(event.target.value)} />
           ) : null}
-          <p className="text-meta text-muted-foreground">{HINT[scope]}</p>
+          <p className="px-4 text-note text-tertiary">{HINT[scope]}</p>
         </section>
         <section className="flex flex-col gap-2.5">
-          <SectionLabel className="px-1 pb-0 font-semibold">Category</SectionLabel>
-          <Segmented variant="card" className="[&_button]:px-0.5 [&_button]:text-note" aria-label="What the rule is about" options={KINDS} value={kind} onChange={setKind} />
-          {kind === "fact" ? <p className="text-meta text-muted-foreground">{rule?.needsCheck ? "Paused. Tap the tick to confirm this is still true for another 90 days." : "Facts pause after 90 days until you confirm them."}</p> : null}
+          <SectionLabel className="px-4 pb-0">Category</SectionLabel>
+          <Segmented className="[&_button]:px-0.5 [&_button]:text-note" aria-label="What the rule is about" options={KINDS} value={kind} onChange={setKind} />
+          {kind === "fact" ? <p className="px-4 text-note text-tertiary">{rule?.needsCheck ? "Paused. Confirm to renew for 90 days." : "Confirm facts every 90 days."}</p> : null}
         </section>
         {rule?.quote || rule?.why ? (
           <section>
             <div className="flex items-center justify-between pb-2">
-              <SectionLabel className="px-1 pb-0 font-semibold">Why</SectionLabel>
+              <SectionLabel className="px-4 pb-0">Source</SectionLabel>
               {from && !isDirectorSessionPath(from) && director ? (
                 <IconAction Icon={ArrowUpRightIcon} className="-mr-1.5" label="Open the chat it came from" onClick={() => { onClose(); director.openChat(from); }} />
               ) : null}
             </div>
-            <div className="director-panel flex flex-col gap-3 px-4 py-3">
+            <div className="rounded-xl bg-card flex flex-col gap-3 px-4 py-3">
               {rule.quote ? <p className="border-l-2 border-primary-text/60 pl-3 text-ui text-foreground">“{rule.quote}”</p> : null}
               {rule.why ? <p className="break-words text-ui text-tertiary">{rule.why}</p> : null}
             </div>
           </section>
         ) : null}
         {versions.length > 1 ? (
-          <section data-testid="rule-versions">
-            <SectionLabel className="px-1 font-semibold">History</SectionLabel>
-            <div className="divide-y divide-hairline director-panel px-4">
-              {versions.map((version, at) => (
-                <div key={version.seq} className="flex items-start gap-3 py-3">
-                  <p className="min-w-0 flex-1 break-words text-ui text-muted-foreground">{version.text}<span className="block text-meta text-tertiary">{scopeLabel(version)} · {version.state}</span></p>
-                  <span className="pt-0.5 text-meta tabular-nums text-tertiary">{relativeTime(version.changed)}</span>
-                  {at > 0 ? <IconAction Icon={Undo2Icon} label="Go back to this" className="-my-1.5 -mr-1.5" disabled={busy} onClick={() => void back(version.seq)} />
-                    : <span aria-hidden className="-mr-1.5 w-8 shrink-0" />}
-                </div>
-              ))}
-            </div>
-          </section>
+          <RowGroup testId="rule-versions">
+            <Row title="Earlier versions" trailing={versions.length - 1} expanded={showVersions} onClick={() => setShowVersions(!showVersions)} />
+            {showVersions ? versions.slice(1).map(version => (
+              <div key={version.seq} className="flex items-start gap-3 px-4 py-3">
+                <p className="min-w-0 flex-1 break-words text-ui">{version.text}
+                  <span className="mt-1 block text-meta text-tertiary">{scopeLabel(version)} · {version.state} · {relativeTime(version.changed)}</span>
+                </p>
+                <IconAction Icon={Undo2Icon} label="Restore this version" className="-mr-1.5" disabled={busy} onClick={() => void back(version.seq)} />
+              </div>
+            )) : null}
+          </RowGroup>
         ) : null}
       </div>
     </BottomSheet>

@@ -28,13 +28,16 @@ import {
 } from "../domain/messages";
 import type { OmpEntry } from "../domain/protocol";
 import { otherReply, sameReply } from "../domain/reply-identity";
-import { filterAbandoned, type BranchEntry } from "./branch-view";
+import { predictedReplies } from "../domain/reply-offer";
+import { filterAbandoned, GOTO_CUSTOM_TYPE, type BranchEntry } from "./branch-view";
 
 export type ToolPart = Extract<UiPart, { kind: "tool" }>;
 
 export interface TranscriptLine extends BranchEntry {
   /** The revision that came with these bytes, kept even in a cached page. */
   readonly replyRevision?: string;
+  /** A side request, never a message. Keep it with the receipt across page joins. */
+  readonly replyChoices?: readonly string[];
   /** What the line draws. Null for one that only holds its place in the tree, or whose row was shed. */
   readonly row: UiMessage | null;
   /**
@@ -179,10 +182,41 @@ export function pageOf(
     lines: entries.map((entry, index) => ({
       id: entry.id, type: entry.type, customType: entry.customType, parentId: entry.parentId, activeLeafId: entry.activeLeafId,
       ...(typeof entry.replyRevision === "string" ? { replyRevision: entry.replyRevision } : {}),
+      ...(entry.type === "model_usage" && typeof entry.composerPrediction === "string"
+        ? { replyChoices: predictedReplies(entry.composerPrediction) } : {}),
       row: drawn.rows[index] ?? null,
       ...(index === 0 ? { at: range.from ?? 0, ...(drawn.orphanResults.length > 0 ? { results: drawn.orphanResults } : {}) } : {}),
     })),
   };
+}
+
+/** The last assistant answer owns the prediction. Later UI or usage records
+ * move the leaf without answering it. Resolve against the joined branch, not
+ * the last network packet, which may contain only those records. */
+export function replyReceipt(held: TranscriptRecord): TranscriptLine | undefined {
+  const tail = held.messages.at(-1);
+  if (!held.leaf || held.below || held.behind || tail?.role !== "assistant" || !tail.sourceEntryId) return;
+  const parent = tail.sourceEntryId;
+  const lines = held.lines;
+  let candidate: TranscriptLine | undefined;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!;
+    if (!line.id) continue;
+    const active = !held.abandoned.has(line.id);
+    if (line.id === parent) return active ? candidate : undefined;
+    if (active && line.customType === GOTO_CUSTOM_TYPE) return;
+    if (candidate || line.type !== "model_usage" || line.parentId !== parent || !line.replyChoices?.length) continue;
+    // Desktop can append a UI marker during prediction. omp then leaves
+    // the receipt off the chain, naming the marker it kept instead. A
+    // marker from a different branch or the parent itself is not an offer.
+    const marker = line.activeLeafId;
+    if (marker === undefined || marker === line.id) {
+      if (active) candidate = line;
+    } else if (typeof marker === "string" && marker !== parent && !held.abandoned.has(marker)) {
+      const at = lines.findLastIndex(row => row.id === marker);
+      if (at >= 0 && at < i && at > lines.findLastIndex(row => row.id === parent)) candidate = line;
+    }
+  }
 }
 
 /** The run from the line at `cut` on. */

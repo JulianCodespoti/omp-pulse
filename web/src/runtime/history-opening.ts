@@ -151,6 +151,7 @@ export class HistoryOpening {
       // A slower disk read may also predate an in-memory save.
       if (!cached?.messages.length || cached === hot || opening.pageApplied || opening.settled ||
           !this.chat.isCurrent(generation, path)) return;
+      if (opening.painted && hot && cached.savedAt <= hot.savedAt) return;
       if (opening.painted || cached.savedAt >= activeAt) {
         applyCachedTail(cached);
         return;

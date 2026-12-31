@@ -188,7 +188,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
   const project = useSwitcherProject();
   const [visible, setVisible] = useState(() => document.visibilityState !== "hidden");
   useArrival("list", active);
-  const { seen } = useCheckIns();
+  const { seen, icons } = useCheckIns();
   const [previewed, setPreviewed] = useState<{ key: string; before?: Checkpoint } | null>(null);
   const watching = !!director && active && visible;
   const machines = useDirectorComputers(watching).data;
@@ -657,9 +657,8 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     );
   }, [sessions, elsewhere, searching, trimmedQuery, currentPath, pinnedSet, statusOf, project, hasMoreLoaded, hasOlder, firstSwipe]);
 
-  // A result arriving in the open drawer keeps the one-line gist until
-  // the next visit. Track it here: moving from Working to Recent remounts
-  // the row. Growing it by two lines would push the next chat out of reach.
+  // Keep the first gist stable while the drawer is open. Moving from Working
+  // to Recent remounts the row, so remember it here.
   const [workedHere, setWorkedHere] = useState(() => new Set<string>());
   useEffect(() => {
     const next = new Set<string>();
@@ -929,14 +928,14 @@ export const SessionSwitcher = memo(function SessionSwitcher({
               </button>
             )}
             {projects.length > 0 ? (
-              <section aria-label="Projects" className="mx-3.5 flex items-center gap-1">
+              <section aria-label="Projects" className="flex flex-col">
                 {projects.map((item) => (
                   <button
                     key={item.cwd}
                     type="button"
                     data-testid="switcher-project"
                     data-cwd={item.cwd}
-                    className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-lg px-3 text-note hover:bg-foreground/5 active:bg-foreground/10"
+                    className={navRow}
                     onClick={() => openSwitcherProject(item.cwd)}
                   >
                     <FolderIcon aria-hidden className={navIcon} strokeWidth={1.85} />
@@ -947,10 +946,11 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                   type="button"
                   data-testid="switcher-projects"
                   aria-label="All projects"
-                  className="flex size-11 shrink-0 items-center justify-center rounded-lg hover:bg-foreground/5 active:bg-foreground/10"
+                  className={navRow}
                   onClick={openProjects}
                 >
                   <LayoutGridIcon aria-hidden className={navIcon} strokeWidth={1.85} />
+                  <span className="min-w-0 truncate">All projects</span>
                 </button>
               </section>
             ) : null}
@@ -1051,6 +1051,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                         const computer = elsewhere.get(session);
                         const key = chatKey(session, computer);
                         const origin = computer ? new URL(computer.url).origin : null;
+                        const id = fingerprint(origin ?? window.location.origin, session.path);
                         const expanded = active && previewed?.key === key;
                         const draft = director && !machines?.home ? drafts?.find(item => draftOn(item, session.path, origin, machines?.computers ?? [])) : undefined;
                         return (
@@ -1070,7 +1071,8 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                             opening={computer !== undefined && opening === key}
                             draft={draft}
                             expanded={expanded}
-                            before={expanded ? previewed.before : seen[fingerprint(origin ?? window.location.origin, session.path)]}
+                            icon={icons[id]?.name}
+                            before={expanded ? previewed.before : seen[id]}
                             inspect={inspect}
                             onOpen={handleOpenRow}
                             onActions={openActions}

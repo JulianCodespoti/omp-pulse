@@ -17,6 +17,7 @@ const code = await bundleDomFixture(`
   } from ${src('app/director/director-state.ts')};
   import { exposedDraft, useDirectorDrafts } from ${src('app/director/knowledge.ts')};
   import { takeRows } from ${src('platform/telemetry.ts')};
+  import { Notices } from ${src('app/Notices.tsx')};
   import { ChatDetail } from ${src('app/nav/ChatDetail.tsx')};
   import { DotActionCard, isDirectorToolPart } from ${src('app/director/DotActionCard.tsx')};
   import { directorTranscript } from ${src('app/director/transcript.ts')};
@@ -72,7 +73,7 @@ const code = await bundleDomFixture(`
     },
     renderInline(draft, { onSend, onOpenChat }) {
       const view = createRoot(document.getElementById('root'));
-      view.render(h(DirectorScope, { onSend, onOpenChat }, h(ChatDetail, {
+      view.render(h(DirectorScope, { onSend, onOpenChat }, h(Notices), h(ChatDetail, {
         id: 'row', draft, state: 'idle', session: { path: draft.session, activeAt: 1 }, remote: false,
       })));
       return view;
@@ -91,7 +92,7 @@ const code = await bundleDomFixture(`
     renderJobs({ report, onOpenChat, onSend } = {}) {
       const view = createRoot(document.getElementById('root'));
       view.render(h(DirectorScope, { onOpenChat, onSend },
-        report ? h(JobReportCard, { report: jobReport(report) }) : h(JobsPage, { active: true })));
+        report ? h(JobReportCard, { report: jobReport(report) }) : h(JobsPage, { active: true, toolbar: document.body })));
       return { unmount: () => view.unmount() };
     },
     jobReport,
@@ -646,7 +647,8 @@ test('the agent of the newest unsent draft starts while the draft is on screen, 
 test('editing a draft keeps what is already typed in that chat', async (t) => {
   const { w, f, act } = await createEnv(t);
   const path = '/sessions/--repo--/payments.jsonl';
-  mockFetch(w, answer(daemon));
+  const draft = { id: 'd1', at: 1, session: path, text: 'Ship it', open: true };
+  mockFetch(w, answer({ ...daemon, drafts: { drafts: [draft] } }));
   const opened = [];
   f.seedDraft(path, 'Half a thought');
   let view;
@@ -679,6 +681,9 @@ test('a memory card shows the rule as it is now, and takes back only its own cha
   let view;
   await act(async () => { view = f.renderActionCard(part('pulse_remember', 'r1 suggested (version 4)\nWaiting')); });
   assert.equal(seen(w, 'director-memory-card').dataset.state, 'suggested');
+  assert.doesNotMatch(seen(w, 'rule-suggestion').textContent, /too long/);
+  await act(async () => seen(w, 'rule-source').click());
+  assert.match(seen(w, 'rule-suggestion').textContent, /too long/);
   await act(async () => seen(w, 'rule-keep').click());
   assert.deepEqual(calls.findLast((c) => c.method === 'POST').body, { action: 'keep', id: 'r1', seen: 4 });
   assert.equal(seen(w, 'director-memory-card').dataset.state, 'active');
@@ -728,6 +733,9 @@ test('a job is seen, paused and removed from the list, and a removal is taken ba
   await act(async () => seen(w, 'job-row').querySelector('button').click());
   assert.match(seen(w, 'job-looks').textContent, /3\/14.*\$0\.06/);
   assert.equal(seen(w, 'job-run-row').dataset.outcome, 'told');
+  assert.doesNotMatch(seen(w, 'job-sheet').textContent, /Say which need steering/);
+  await act(async () => seen(w, 'job-task').click());
+  assert.match(seen(w, 'job-sheet').textContent, /Say which need steering/);
   await act(async () => seen(w, 'job-remove').click());
   assert.ok(seen(w, 'director-jobs-empty'));
   assert.deepEqual(asked(), [{ action: 'pause', id: 'j1' }, { action: 'remove', id: 'j1' }]);
@@ -757,8 +765,9 @@ test('a job card shows the job as it is now', async (t) => {
 
 test('a report says which chat and why, and sends its message there', async (t) => {
   const { w, f, act } = await createEnv(t);
-  jobDaemon(w);
+  const { state } = jobDaemon(w);
   const path = '/sessions/--repo--/retries.jsonl';
+  state.drafts.drafts = [{ id: 'd4', at: 1, session: path, text: 'Yes, ship it', open: true }];
   const report = { job: 'j1', title: 'Check running chats', at: 1, report: { chats: [
     { path, title: 'Retries', why: 'It waits for a go-ahead.', message: 'Yes, ship it', draft: 'd4' },
     { path: '/b.jsonl', title: 'Docs', why: 'It is stuck.' },
@@ -929,6 +938,7 @@ test('reviewing and editing in Chats needs explicit approval, uses the right cha
   await render();
   const click = name => act(async () => seen(w, 'director-draft-' + name).click());
   await click('edit');
+  assert.equal(seen(w, 'director-draft-dismiss'), null, 'the only cross while editing discards edits');
   await click('edit');
   assert.equal(seen(w, 'director-draft-text').textContent, draft.text);
   await click('edit');
@@ -963,4 +973,57 @@ test('the next ledger read can reconcile a draft after its card has gone, withou
   assert.deepEqual(events.map(r => [r.stage, r.draft, r.fate, r.via]), [['outcome','d5','reworded','drawer']]);
   assert.doesNotMatch(JSON.stringify(events), /private|Confidential/);
   await act(async () => list.unmount());
+});
+
+test('dismiss an already actioned draft in place, undo it, and retry a failed dismissal without sending', async t => {
+  const { w, f, act } = await createEnv(t);
+  const draft = { id: 'd19', at: 100, session: '/repo/billing.jsonl', title: 'Billing', text: 'Send the invoice.', open: true,
+    outcome: { fate: 'other', sent: 'Already sent.' }, rules: [] };
+  const state = structuredClone(daemon);
+  state.drafts.drafts = [draft];
+  let refuse = false;
+  const calls = mockFetch(w, request => {
+    if (request.url !== '/api/director/drafts/visibility') return answer(state)(request);
+    if (refuse) return { status: 409, body: { error: 'Could not dismiss' } };
+    state.drafts.drafts = [{ ...draft, dismissed: request.body.dismissed, open: !request.body.dismissed }];
+    return { body: { ok: true } };
+  });
+  const sent = [];
+  let view;
+  await act(async () => { view = f.renderInline(draft, { onSend: (...args) => sent.push(args) }); });
+  const button = () => seen(w, 'director-draft-dismiss');
+  assert.equal(button().getAttribute('aria-label'), 'Dismiss draft');
+  assert.match(seen(w, 'director-draft').textContent, /Director draft/);
+  assert.doesNotMatch(seen(w, 'director-draft').textContent, /Billing/);
+  assert.doesNotMatch(seen(w, 'chat-detail').textContent, /Latest|No change/, 'no empty update above a standalone draft');
+  await act(async () => { button().click(); button().click(); seen(w, 'director-draft-send').click(); });
+  const changes = () => calls.filter(c => c.method === 'POST').map(c => c.body);
+  assert.deepEqual(changes(), [{ id: 'd19', at: 100, dismissed: true }]);
+  assert.equal(seen(w, 'director-draft-send'), null);
+  assert.equal(button(), null);
+  await act(async () => [...w.document.querySelectorAll('button')].find(b => b.textContent === 'Undo').click());
+  assert.deepEqual(changes()[1], { id: 'd19', at: 100, dismissed: false });
+  assert.ok(button());
+  refuse = true;
+  await act(async () => button().click());
+  assert.ok(!button().disabled);
+  assert.equal(seen(w, 'director-draft-text').textContent, draft.text);
+  refuse = false;
+  await act(async () => button().click());
+  assert.equal(seen(w, 'director-draft-send'), null);
+  assert.deepEqual(sent, []);
+  await act(async () => view.unmount());
+});
+
+test('a past transcript cannot resurrect a dismissed draft after it leaves recent history', async t => {
+  const { w, f, act } = await createEnv(t);
+  mockFetch(w, answer(daemon));
+  let view;
+  await act(async () => {
+    view = f.renderActionCard({ kind: 'tool', callId: 'c', name: 'pulse_draft_message', state: 'ok', args: { message: 'Ship it' },
+      output: 'Shown to the user as draft d1 for "API". Not sent.\npath: /repo/api.jsonl' });
+  });
+  assert.equal(seen(w, 'director-draft-send'), null);
+  assert.equal(seen(w, 'director-draft-edit'), null);
+  await act(async () => view.unmount());
 });

@@ -11,7 +11,9 @@ mod settings;
 pub(super) use ahead::before;
 pub(super) use jobs::{change as change_job, list as get_jobs, own as own_jobs};
 pub use jobs::{checkpoint as director_checkpoint, start as start_director_jobs};
-pub(super) use knowledge::{add_draft, change_memory, get_drafts, get_memory, story};
+pub(super) use knowledge::{
+    add_draft, change_memory, draft_visibility, get_drafts, get_memory, story,
+};
 pub(super) use settings::settings;
 
 use super::{AppState, err_status, off_runtime, ok, session_authority};

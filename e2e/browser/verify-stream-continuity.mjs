@@ -233,6 +233,45 @@ try {
   await first.keyboard.type(" Please.");
   assert.equal(await first.$eval(input, node => node.value), `${suggestion} Please.`);
   await first.waitForSelector(ghost, { hidden: true });
+  // The first-use Space tip is gone. Keep the actual reply accessible on a
+  // touchscreen, with a draft already in the field, even after a cold open.
+  const own = "Check Windows as well.";
+  const picker = '[data-testid="composer-replies"]';
+  const option = '[data-testid="composer-reply-choice"]';
+  await first.keyboard.down("Control");
+  await first.keyboard.press("a");
+  await first.keyboard.up("Control");
+  await first.keyboard.sendCharacter(own);
+  await first.waitForFunction((sel, text) => document.querySelector(sel)?.value === text, {}, input, own);
+  await first.waitForSelector(picker, { visible: true });
+  await chooseInChatMenu(first, "session-new-chat");
+  await first.waitForSelector(menu, { visible: true });
+  assert.equal(await first.$(picker), null);
+  await first.$eval(menu, el => el.click());
+  await first.waitForSelector(row, { visible: true });
+  await first.$eval(row, el => el.click());
+  await first.waitForSelector(picker, { visible: true });
+  assert.equal(await first.$eval(input, node => node.value), own);
+  await first.reload({ waitUntil: "domcontentloaded" });
+  await first.waitForSelector(picker, { visible: true });
+  await first.tap(input);
+  await first.tap(picker);
+  await first.waitForSelector(option, { visible: true });
+  assert.equal(await first.$eval(option, node => node.textContent), suggestion);
+  assert.ok(await first.$eval(option, node => node.closest('[role="menu"]').getBoundingClientRect().bottom <=
+    document.querySelector('[data-testid="composer-card"]').getBoundingClientRect().top), 'the choices do not cover the draft');
+  assert.equal(await first.$eval(input, node => node.value), own);
+  await first.tap(option);
+  await first.waitForFunction((sel, text) => document.querySelector(sel)?.value === text, {}, input, `${own}\n\n${suggestion}`);
+  await first.waitForSelector(option, { hidden: true });
+  assert.equal(await first.$eval(input, node => document.activeElement === node), true);
+  await first.keyboard.down("Control");
+  await first.keyboard.press("a");
+  await first.keyboard.up("Control");
+  await first.keyboard.press("Backspace");
+  await first.waitForSelector(ghost, {visible:true});
+  assert.equal(await first.$eval(`${ghost} span`, node => node.textContent), suggestion);
+  console.log("ok: touch recall after typing, chat switch, reload and deletion; no extra prediction or send");
   assert.equal(predictions, 1, "two viewers must not generate two predictions");
   assert.equal(prompts, 1);
   console.log("ok: paused joins, drawer return, tool execution and finalisation preserve the live replies");

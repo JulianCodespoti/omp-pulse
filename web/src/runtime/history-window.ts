@@ -571,7 +571,8 @@ export class HistoryWindow {
   }
 
   persistCurrentTail(sessionPath: string): void {
-    const tail = tailOf(this.store.getState().transcript);
+    const { transcript, replyOffer } = this.store.getState();
+    const tail = tailOf(transcript, replyOffer?.id ?? null);
     if (!tail) return;
     const markers = timelineMarkers(tail.messages[0]?.createdAt?.getTime() ?? 0);
     void saveTail(sessionPath, tail.messages, this.cacheNamespace, this.store.getState().contextBoundary, markers.length > 0 ? { ...tail.place, markers } : tail.place);
@@ -622,7 +623,6 @@ export class HistoryWindow {
     if (drawn.settledAgents.length > 0) this.store.getState().settleAgents(drawn.settledAgents);
     if (older) return true;
     if (entries.length > 0) this.store.getState().clearPartialLine();
-    this.owner.adoptReplyOffer(kept, tail);
     // A terminal `/todo` edit has no native event in omp 19.1. Read the
     // writer again rather than letting a replayed board override its state.
     const todoEdit = tail ? undefined : kept.findLast((entry) => entry.type === "custom" && entry.customType === "user_todo_edit");

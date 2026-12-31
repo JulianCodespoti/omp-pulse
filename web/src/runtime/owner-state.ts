@@ -1,7 +1,6 @@
 import { newestCompactionBoundary, parseTodoBoard } from "../domain/messages";
 import { modelFallbackMarker, parseModelFallback, type ModelFallback } from "../domain/model-fallback";
 import { isJsonObject, type JsonObject, type OmpEntry, type OmpHistoryPage, type OmpSessionAuthority } from "../domain/protocol";
-import { predictedReplies } from "../domain/reply-offer";
 import type { DaemonRequests } from "./daemon-requests";
 import { goalFromState } from "./goal-state";
 import { loopFromReport } from "./loop-state";
@@ -380,30 +379,6 @@ export class OwnerState {
     } catch {
       // A passive snapshot: the next owner event or peek corrects it.
     }
-  }
-
-  // Model usage isn't a chat message. Resolve it only at the active end,
-  // never when prepending older pages or replaying an abandoned branch.
-  adoptReplyOffer(entries: readonly OmpEntry[], replace = false): void {
-    const state = this.store.getState();
-    const { leaf } = state.transcript;
-    // Desktop extensions can append a custom UI entry during the request.
-    // In that case omp keeps that leaf instead of switching to model_usage.
-    const item = leaf ? entries.findLast(row => row.type === "model_usage" &&
-      (row.activeLeafId === undefined ? row.id === leaf : row.activeLeafId === leaf)) : undefined;
-    const tail = state.messages.at(-1);
-    const previous = state.replyOffer;
-    if (state.sessionPath && leaf && item?.id && tail?.role === "assistant"
-      && tail.sourceEntryId && item.parentId === tail.sourceEntryId && item.activeLeafId !== item.parentId) {
-      const choices = predictedReplies(item.composerPrediction);
-      if (choices.length) {
-        if (previous?.id !== item.id) {
-          this.store.setState({ replyOffer: { sessionPath: state.sessionPath, id: item.id, leaf, choices } });
-        }
-        return;
-      }
-    }
-    if (previous && (replace || leaf !== previous.leaf)) this.store.setState({ replyOffer: null });
   }
 
   adoptContextBoundary(entries: readonly OmpEntry[]): void {

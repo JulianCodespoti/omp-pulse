@@ -17,7 +17,7 @@ import {tellChat} from ${JSON.stringify(resolve(root, 'web/test/support/transcri
 import {getRawAssistantText, getAssistantDisplayBoundaries} from ${JSON.stringify(resolve(root, 'web/src/domain/message-provenance.ts'))};
 import {createOmpStore} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
 import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-session-controller.ts'))};
-import {saveTail, loadTail} from ${JSON.stringify(resolve(root, 'web/src/runtime/offline-cache.ts'))};
+import {saveTail, loadTail, tailOf, pageOfTail} from ${JSON.stringify(resolve(root, 'web/src/runtime/offline-cache.ts'))};
 import {entryToUiMessage} from ${JSON.stringify(resolve(root, 'web/src/domain/messages.ts'))};
 
 const store = createOmpStore();
@@ -45,7 +45,7 @@ function Live() {
  return shown ? h('section', {'data-live': true}, h(MessageParts, {message: shown, isStreaming: true}),
   h(CopyButton, {text: shown.text, label: 'Copy live reply'})) : null;
 }
-window.fixture = {act, store, grown: tellChat(store).grown, controller, createOmpStore, writes, getRawAssistantText, getAssistantDisplayBoundaries, saveTail, loadTail, entryToUiMessage,
+window.fixture = {act, tailOf, pageOfTail, store, grown: tellChat(store).grown, controller, createOmpStore, writes, getRawAssistantText, getAssistantDisplayBoundaries, saveTail, loadTail, entryToUiMessage,
  mount() { const r = createRoot(document.getElementById('root')); r.render(h('main', {}, h(Transcript), h(Live))); return r },
 };
 `, [{name: 'test-import-meta', options(options) {
@@ -218,4 +218,55 @@ for (const split of [true,false]) test(`a desktop metadata marker does not lose 
  assert.equal(f.store.getState().replyOffer?.choices[0],'Show me the changes');
  await f.history([{...entry({role:'user',content:'next'},'user2'),parentId:'note'}]);
  assert.equal(f.store.getState().replyOffer,null);
+});
+
+// The file can arrive as a bundle, a series of appends or a cached page.
+// The suggestion belongs to the same assistant turn in every partition.
+for (const desktop of [false, true]) test(`metadata after a reply cannot eat the suggestion (desktop=${desktop})`, async t => {
+ const f = await fixture(t);
+ const note = {type:'custom', id:'note', customType:'ui-state', parentId:finished.id};
+ const item = prediction('Show the diff\nRun the tests', desktop ? {activeLeafId:note.id} : {});
+ const marker = {type:'custom', id:'ui', customType:'ui-state', parentId:desktop ? note.id : item.id};
+ const cost = {type:'model_usage', id:'cost', parentId:marker.id};
+ const rows = [finished, ...(desktop ? [note] : []), item, marker, cost];
+ const expected = ['Show the diff', 'Run the tests'];
+ for (let split = 1; split <= rows.length; split++) {
+   await f.change(() => f.store.getState().beginSession('/synthetic'));
+   await f.history(rows.slice(0,split));
+   if (split < rows.length) await f.history(rows.slice(split));
+   assert.deepEqual(Array.from(f.store.getState().replyOffer?.choices ?? []), expected, `split at ${split}`);
+   const tail = f.w.fixture.tailOf(f.store.getState().transcript);
+   assert.equal(tail.messages.length, 1);
+   const reopened = f.w.fixture.createOmpStore();
+   reopened.getState().beginSession('/synthetic');
+   reopened.getState().apply({type:'page', page:f.w.fixture.pageOfTail(structuredClone(tail))});
+   assert.deepEqual(Array.from(reopened.getState().replyOffer?.choices ?? []), expected);
+   assert.equal(reopened.getState().messages.length, 1);
+ }
+ await f.event({type:'agent_start'});
+ await f.history([{type:'custom',id:'again',parentId:cost.id,customType:'ui-state'}]);
+ assert.equal(f.store.getState().replyOffer, null, 'an append cannot resurrect the prior turn');
+});
+
+test('a damaged offline offer cannot insert commands, mentions or secret references', async t => {
+ const f = await fixture(t);
+ await f.history([finished, prediction('Run the checks')]);
+ const tail = f.w.fixture.tailOf(f.store.getState().transcript);
+ const line = tail.place.lines.find(row => row.id === 'suggest');
+ for (const choices of [['/new'], ['@path'], ['Use $$SEC1$$'], ['hello\n!who'], [null], Array(5).fill('ok')]) {
+   line.replyChoices = choices;
+   const page = f.w.fixture.pageOfTail(tail);
+   assert.equal(page.lines.find(row => row.id === 'suggest').replyChoices, undefined);
+ }
+});
+
+test('a tree move and a newer reply both retire suggestions, including on reopen',async t=>{
+ const f=await fixture(t);
+ await f.history([finished,prediction('Prior')]);
+ await f.history([{type:'custom',customType:'omp-pulse-goto',id:'branch',parentId:'persisted'}]);
+ assert.equal(f.store.getState().replyOffer,null);
+ await f.history([{...entry(wire('r2','New reply'), 'later'),parentId:'branch'},prediction('Current',{id:'current',parentId:'later'})]);
+ assert.deepEqual(Array.from(f.store.getState().replyOffer.choices),['Current']);
+ const tail=f.w.fixture.tailOf(f.store.getState().transcript);
+ assert.ok(!JSON.stringify(tail).includes('Prior'), 'the offline copy needs only the current offer');
 });

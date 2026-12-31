@@ -93,7 +93,7 @@ Last verified: 2026-12-31
 | `server/delta.rs` | 1415 | Prefix-delta encoding for the assistant message stream. |
 | `server/device_auth.rs` | 699 | Independent device credentials and one-time enrollment codes. |
 | `server/director_brief.rs` | 1611 | How the person's chats stand, in as few words as answer "check on them". |
-| `server/director_drafts.rs` | 687 | The messages Director drafted, and what the person did with each. |
+| `server/director_drafts.rs` | 759 | The messages Director drafted, and what the person did with each. |
 | `server/director_jobs.rs` | 864 | Jobs that Director does again and again: when each is due, what it is to look at, and what came of it. |
 | `server/director_jobs/look.rs` | 470 | The look before a run, which asks no model: has anything that the job watches changed since the last one, and what does a run need to know of it? Each thing gets a mark that is the same as long as the |
 | `server/director_jobs/supervision.rs` | 717 | Phone-granted supervision of a chat job, its spending ledger and the evidence available at each decision. |
@@ -104,7 +104,7 @@ Last verified: 2026-12-31
 | `server/director_talk.rs` | 479 | What was said about something, in all of the chats. |
 | `server/director_twins.rs` | 240 | The same job, given to two chats. |
 | `server/git_changes.rs` | 1489 | Git working-tree changes of a session's cwd against HEAD, for the phone's Workspace → Changes panel. |
-| `server/http.rs` | 948 | Axum HTTP router: REST API (wire-identical to omp-remote/server.ts), static UI serving, and the /ws endpoint. |
+| `server/http.rs` | 952 | Axum HTTP router: REST API (wire-identical to omp-remote/server.ts), static UI serving, and the /ws endpoint. |
 | `server/http/attachment.rs` | 210 | Documents attached to a message: saved with the conversation's own files so the agent can open them with `local://`, as omp's prompt channel carries only text and images. |
 | `server/http/auth.rs` | 663 | Bearer-token authentication and per-route roles, plus the device pairing, listing and revocation endpoints. |
 | `server/http/bootstrap.rs` | 618 | Single-request client bootstrap, conditional ETag responses, background admin cache warmup, external config watching and WebSocket cache-invalidation pushes over the `__sessions__` channel. |
@@ -113,13 +113,13 @@ Last verified: 2026-12-31
 | `server/http/control.rs` | 1153 | Session control endpoints: shell, slash commands, compaction, deletion, abort and creation. |
 | `server/http/desktop.rs` | 126 | Desktop handoff endpoints: opening a conversation in a laptop terminal tab or closing an idle desktop owner through its link. |
 | `server/http/dialog.rs` | 357 | Pending dialogs: which sessions wait for an answer, and answering one from the phone. |
-| `server/http/director.rs` | 575 | Persistent Director conversation endpoints: session lookup/bootstrap, reset, and how all coding chats stand. |
+| `server/http/director.rs` | 577 | Persistent Director conversation endpoints: session lookup/bootstrap, reset, and how all coding chats stand. |
 | `server/http/director/ahead.rs` | 133 | What Director has to know before it starts or sends anything: whether somebody has that job already, whether there is an agent and the memory for one more, and whether the plan that it would run on is |
 | `server/http/director/dream.rs` | 511 | Optional idle consolidation. |
 | `server/http/director/jobs.rs` | 1644 | The jobs Director repeats: their endpoint, and the task that does them. |
 | `server/http/director/jobs/intervene.rs` | 225 | Reserve one fixed intervention before the extension uses the normal delivery path. |
 | `server/http/director/jobs/push.rs` | 161 | Settle one local checkpoint without buying a model review or waiting on other jobs. |
-| `server/http/director/knowledge.rs` | 398 | Endpoints for what Director learns: a chat told turn by turn, the rules it remembers, and the messages it drafted. |
+| `server/http/director/knowledge.rs` | 430 | Endpoints for what Director learns: a chat told turn by turn, the rules it remembers, and the messages it drafted. |
 | `server/http/director/review.rs` | 475 | Weekly rule review: a bounded sample of recent user messages, with one-use references for checking quotes. |
 | `server/http/director/settings.rs` | 561 | Settings that Director looks up and changes when the person asks for it: omp's, this daemon's own, and those of the app that they have open. |
 | `server/http/export.rs` | 292 | Session export: omp writes an HTML export into a daemon-named file that is served once and unlinked, and a sweeper removes leftovers. |
@@ -218,7 +218,7 @@ Last verified: 2026-12-31
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1553 | Shared types for the omp-pulse daemon. |
 
-Totals: 209 module files, 119867 lines (test-only files excluded).
+Totals: 209 module files, 119977 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

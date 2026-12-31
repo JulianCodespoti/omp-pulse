@@ -3,8 +3,10 @@
 import { XIcon } from "lucide-react";
 import { useState, type JSX } from "react";
 
+import { Button } from "@/components/ui/button";
 import { formatCost } from "@/domain/usage-meter";
 import { cn } from "@/lib/utils";
+import { Row, RowGroup, SwitchRow } from "../ui/Row";
 import { Segmented } from "../ui/Segmented";
 import { ChoiceChip } from "../ui/SelectRow";
 import { BottomSheet, SectionLabel } from "../ui/Sheet";
@@ -17,9 +19,9 @@ const MODES = [
   { value: "manage", label: "Manage" },
 ] as const;
 const MOVES: { key: Move; label: string; manage?: boolean }[] = [
-  { key: "verify", label: "Ask for proof against the original request" },
-  { key: "redirect", label: "Redirect work to the original goal" },
-  { key: "alternative", label: "Request a rough alternative" },
+  { key: "verify", label: "Check against the brief" },
+  { key: "redirect", label: "Refocus on the brief" },
+  { key: "alternative", label: "Ask for an alternative" },
   { key: "recover", label: "Resume interrupted work" },
   { key: "launch", label: "Start one worker in a new Git worktree", manage: true },
   { key: "model", label: "Set the approved model", manage: true },
@@ -81,26 +83,27 @@ export function ShiftEditor({ job, onClose }: { job?: DirectorJob; onClose: () =
   };
   return (
     <BottomSheet open title={job ? "Supervision" : "New chat job"} testId="shift-editor" onOpenChange={open => { if (!open) onClose(); }}
-      footer={<button type="button" data-testid="shift-save" disabled={busy || invalid} className={cn(BUTTON, "w-full bg-card")} onClick={() => void save()}>
+      footer={<Button variant="primary" data-testid="shift-save" disabled={busy || invalid} className="w-full" onClick={() => void save()}>
         {busy ? "Saving…" : job?.shift ? "Replace shift" : active ? "Allow selected actions" : "Save watch"}
-      </button>}>
+      </Button>}>
       <div className="director-sheet flex flex-col gap-4 pb-4">
         <Segmented<Mode> aria-label="Supervision" testId="shift-mode" options={MODES} value={policy.mode} onChange={select} />
-        {policy.mode === "supervise" && interval ? <label className={ROW}>
-          <input type="checkbox" data-testid="push-enable" className="size-5 accent-primary" checked={!!lanes}
-            onChange={e => update({ push: e.target.checked ? [] : undefined, events: true, moves: [], limit: e.target.checked ? 3 : 1 })} />
-          Coordinate a coding push
-        </label> : null}
-        <p className="text-ui text-muted-foreground">{lanes ? "Director checks the last foreground bash result locally. It can ask each worker once to finish its task and run your command. It can’t approve anything." : active ? "Only the actions you tick. Director can’t answer approvals or write its own instructions to a worker." : "Director reports gaps and drafts replies. You decide what to send."}</p>
+        {policy.mode === "supervise" && interval ? (
+          <RowGroup>
+            <SwitchRow title="Coordinate workers" switchTestId="push-enable" checked={!!lanes}
+              onCheckedChange={checked => update({ push: checked ? [] : undefined, events: true, moves: [], limit: checked ? 3 : 1 })} />
+          </RowGroup>
+        ) : null}
+        <p className="px-3 text-note text-tertiary">{lanes ? "Checks the last foreground Bash result locally. One request per worker to finish and run your command. Director can’t approve requests." : active ? "Director can only take selected actions. It can’t approve requests or write its own worker prompts." : "Reports and drafts only. You send."}</p>
         <label className={LABEL}>Job name<input className={FIELD} value={title} maxLength={60} onChange={e => setTitle(e.target.value)} /></label>
-        {!lanes ? <label className={LABEL}>What should be ready?<textarea rows={2} className={cn(FIELD, "field-sizing-content resize-none")} value={task} maxLength={4000} onChange={e => setTask(e.target.value)} /></label> : null}
-        <label className={LABEL}>Project on this computer
+        {!lanes ? <label className={LABEL}>Goal<textarea rows={2} className={cn(FIELD, "field-sizing-content resize-none")} value={task} maxLength={4000} onChange={e => setTask(e.target.value)} /></label> : null}
+        <label className={LABEL}>Project folder
           <input data-testid="shift-project" className={FIELD} placeholder={active ? "Full folder path" : "All watched chats"} list="shift-folders" value={policy.project} onChange={e => update({ project: e.target.value, push: lanes ? [] : undefined })} />
           <datalist id="shift-folders">{projects.map(path => <option key={path} value={path} />)}</datalist>
         </label>
         {lanes ? <section className="flex flex-col gap-3" data-testid="push-lanes">
-          <SectionLabel>Workers · {lanes.length} of 10</SectionLabel>
-          <p className="text-meta text-muted-foreground">Choose at least two chats. Mark one to run last if it depends on all the others. Use the exact test command, without shell operators.</p>
+          <SectionLabel>Workers · {lanes.length}/10</SectionLabel>
+          <p className="text-meta text-muted-foreground">Choose at least two chats. Enter exact commands without shell operators. One worker can run last.</p>
           {lanes.map(lane => {
             const worker = workers.find(w => w.path === lane.path);
             const name = worker?.title || job?.shift?.board?.find(r => r.path === lane.path)?.title || lane.path;
@@ -124,23 +127,27 @@ export function ShiftEditor({ job, onClose }: { job?: DirectorJob; onClose: () =
         </section> : null}
         {active ? <section>
           <SectionLabel>Allowed actions</SectionLabel>
-          {MOVES.filter(m => lanes ? m.key === "verify" || m.key === "redirect" : !m.manage || policy.mode === "manage").map(({ key, label }) => (
-            <label className={ROW} key={key}><input className="size-5 shrink-0 accent-primary" type="checkbox" checked={allowed(key)} data-testid={`move-${key}`}
-              onChange={e => update({ moves: e.target.checked ? [...policy.moves, key] : policy.moves.filter(move => move !== key) })} />{lanes ? key === "verify" ? "Ask for missing or failed checks" : "Redirect a worker that ran another command" : label}</label>
-          ))}
+          <div className="mb-3 divide-y divide-hairline rounded-xl bg-card px-4 py-1">
+            {MOVES.filter(m => lanes ? m.key === "verify" || m.key === "redirect" : !m.manage || policy.mode === "manage").map(({ key, label }) => (
+              <label className={ROW} key={key}><input className="size-5 shrink-0 accent-primary" type="checkbox" checked={allowed(key)} data-testid={`move-${key}`}
+                onChange={e => update({ moves: e.target.checked ? [...policy.moves, key] : policy.moves.filter(move => move !== key) })} />{lanes ? key === "verify" ? "Ask for missing or failed checks" : "Redirect a worker that ran another command" : label}</label>
+            ))}
+          </div>
           {allowed("launch") ? <label className={LABEL}>Exact first task<textarea className={FIELD} maxLength={2000} value={policy.brief} onChange={e => update({ brief: e.target.value })} /></label> : null}
           {allowed("model") ? <label className={LABEL}>Model for new or idle workers<input className={FIELD} placeholder="provider/id" value={policy.model} onChange={e => update({ model: e.target.value })} /></label> : null}
           <label className={LABEL}>Maximum actions (1–12)<input type="number" data-testid="shift-limit" min={1} max={12} className={FIELD} value={policy.limit || ""} onChange={e => update({ limit: Number(e.target.value) })} /></label>
-          <p className="mt-2 text-meta text-muted-foreground">One action per review and human request. Workers keep their own tools and permissions, including in a worktree.</p>
+          <p className="mt-2 text-meta text-muted-foreground">One action per review and user request. Workers retain their permissions, even in worktrees.</p>
         </section> : null}
-        <label className={LABEL}>Extra instructions (guidance, not enforced)<textarea rows={2} className={FIELD} maxLength={600} placeholder="Leave the design for me to approve" value={policy.restrictions} onChange={e => update({ restrictions: e.target.value })} /></label>
-        <label className={LABEL}>Budget in USD{active ? "" : " (optional)"}<input type="number" data-testid="shift-budget" inputMode="decimal" min="0.01" step="0.01" className={FIELD} value={budget} onChange={e => setBudget(e.target.value)} /></label>
-        <label className={LABEL}>Deadline on this phone{active ? "" : " (optional)"}<input className={FIELD} data-testid="shift-end" type="datetime-local" value={deadline} onChange={e => setDeadline(e.target.value)} /></label>
-        <p className="text-meta text-muted-foreground">Limits stop new reviews and actions, not work in progress. Estimates include Director and worker usage after intervention. Costs can go over.</p>
+        <label className={LABEL}>Guidance (not enforced)<textarea rows={2} className={FIELD} maxLength={600} placeholder="Leave the design for me to approve" value={policy.restrictions} onChange={e => update({ restrictions: e.target.value })} /></label>
+        <label className={LABEL}>Budget · USD{active ? "" : " · optional"}<input type="number" data-testid="shift-budget" inputMode="decimal" min="0.01" step="0.01" className={FIELD} value={budget} onChange={e => setBudget(e.target.value)} /></label>
+        <label className={LABEL}>Deadline · local{active ? "" : " · optional"}<input className={FIELD} data-testid="shift-end" type="datetime-local" value={deadline} onChange={e => setDeadline(e.target.value)} /></label>
+        <p className="text-meta text-muted-foreground">Limits stop new actions and reviews. Ongoing work can exceed the estimate, which includes workers after intervention.</p>
         {job ? <p className="text-ui text-foreground">{job.when}{lanes ? "" : " · same chats"}{job.state === "paused" ? " · stays paused" : ""}</p>
           : <label className={LABEL}>Check every (minutes)<input type="number" className={FIELD} min={5} max={10080} value={minutes || ""} onChange={e => setMinutes(Number(e.target.value))} /></label>}
-        {interval && !lanes ? <label className={ROW}><input className="size-5 shrink-0 accent-primary" type="checkbox" checked={policy.events} onChange={e => update({ events: e.target.checked })} />Also check plans, first results, blockers and finishes as they happen</label> : null}
-        <p className="text-meta text-muted-foreground">Keeps the last 12 local reviews, including excerpts from chats. {job?.shift ? "Replacing this shift resets its limits and clears its reviews and actions." : ""}</p>
+        {interval && !lanes ? <RowGroup>
+          <SwitchRow title="Check milestones" subtitle="Plans, first results, blockers and completion" checked={policy.events} onCheckedChange={events => update({ events })} />
+        </RowGroup> : null}
+        <p className="text-meta text-muted-foreground">Stores 12 reviews with chat excerpts locally. {job?.shift ? "Replacing resets limits and clears shift history." : ""}</p>
       </div>
     </BottomSheet>
   );
@@ -180,42 +187,44 @@ function Evidence({ job, review }: { job: DirectorJob; review: Checkpoint }): JS
   );
 }
 
-export function Supervision({ job, configure }: { job: DirectorJob; configure: () => void }): JSX.Element {
+export function SupervisionRow({ job, configure }: { job: DirectorJob; configure: () => void }): JSX.Element {
+  const mode = MODES.find(m => m.value === job.policy?.mode)?.label ?? "Watch";
+  return (
+    <Row testId="job-configure" title="Supervision" chevron disabled={!!job.running || job.replaying} onClick={configure}
+      subtitle={job.policy?.events ? "Checkpoints on" : undefined} trailing={job.policy?.push ? "Coding push" : mode} />
+  );
+}
+
+export function Supervision({ job }: { job: DirectorJob }): JSX.Element | null {
   const director = useDirector();
   const { policy, shift } = job;
-  const mode = MODES.find(m => m.value === policy?.mode)?.label ?? "Watch";
-  const rated = shift?.cases.filter(c => c.verdict) ?? [];
+  if (!policy || !shift) return null;
+  const rated = shift.cases.filter(c => c.verdict);
   return (
-    <section className="flex flex-col gap-2">
-      <div className="flex items-center justify-between">
-        <h3 className="font-medium">{policy?.push ? "Coding push" : `${mode}${policy?.events ? " · checkpoints on" : ""}`}</h3>
-        <button type="button" className={BUTTON} data-testid="job-configure" disabled={!!job.running || job.replaying} onClick={configure}>{shift ? "Edit shift" : "Set up supervision"}</button>
+    <section className="flex flex-col gap-3">
+      {shift.board?.length ? <div className="divide-y divide-hairline rounded-xl bg-card px-4" data-testid="push-board">
+        {shift.board.map(row => {
+          const lane = policy.push?.find(l => l.path === row.path);
+          return <button key={row.path} type="button" disabled={!director} onClick={() => director?.openChat(row.path)} className="pressable block min-h-11 w-full py-3 text-left">
+            <span className="flex flex-wrap items-baseline justify-between gap-x-2 text-ui">
+              <span className="min-w-0 truncate font-medium">{row.title || "Worker"}</span>
+              <span className={cn("text-note", row.state === "passed" ? "text-success" : row.state === "failed" ? "text-danger" : row.state === "decision" ? "text-warning" : "text-muted-foreground")}>{PROGRESS[row.state]}</span>
+            </span>
+            <span className="block break-all font-mono text-meta text-tertiary">{lane?.integration ? "Run last · " : ""}{lane?.check}</span>
+          </button>;
+        })}
+      </div> : null}
+      <div className="flex flex-col gap-1 break-words rounded-xl bg-card px-4 py-3 text-note tabular-nums text-muted-foreground">
+        <p className="text-row text-foreground">{policy.project || "All watched chats"}</p>
+        <p>{money(Math.max(0, job.cost - shift.base - shift.comparisons) + shift.workers)}{policy.budget ? ` of $${(policy.budget / 100).toFixed(2)}` : ""} estimated{policy.deadline ? ` · until ${when(policy.deadline)}` : ""}</p>
+        <p>{policy.moves.length ? `${shift.actions.length}/${policy.limit} actions · ${policy.moves.join(", ")}` : "Reports and drafts only"}</p>
+        {shift.actions.map(a => <button type="button" key={a.at} disabled={!a.path || !director} onClick={() => director?.openChat(a.path)} className="min-h-11 text-left text-primary-text">{when(a.at)} · {a.action} · {a.result}</button>)}
       </div>
-      {policy && shift ? <>
-        {shift.board?.length ? <div className="divide-y divide-hairline rounded-xl bg-card px-4" data-testid="push-board">
-          {shift.board.map(row => {
-            const lane = policy.push?.find(l => l.path === row.path);
-            return <button key={row.path} type="button" disabled={!director} onClick={() => director?.openChat(row.path)} className="block w-full py-3 text-left">
-              <span className="flex flex-wrap items-baseline justify-between gap-x-2 text-ui">
-                <span className="min-w-0 truncate font-medium">{row.title || "Worker"}</span>
-                <span className={row.state === "passed" ? "text-primary-text" : "text-muted-foreground"}>{PROGRESS[row.state]}</span>
-              </span>
-              <span className="block break-all text-meta text-muted-foreground">{lane?.integration ? "Run last · " : ""}{lane?.check}</span>
-            </button>;
-          })}
-        </div> : null}
-        <div className="flex flex-col gap-1 break-words rounded-xl bg-card px-4 py-3 text-ui tabular-nums text-muted-foreground">
-          <p>{policy.project || "All watched chats"}</p>
-          <p>{money(Math.max(0, job.cost - shift.base - shift.comparisons) + shift.workers)}{policy.budget ? ` of $${(policy.budget / 100).toFixed(2)}` : ""} estimated{policy.deadline ? ` · until ${when(policy.deadline)}` : ""}</p>
-          <p>{policy.moves.length ? `${shift.actions.length}/${policy.limit} actions · ${policy.moves.join(", ")}` : "Reports and drafts only"}</p>
-          {shift.actions.map(a => <button type="button" key={a.at} disabled={!a.path || !director} onClick={() => director?.openChat(a.path)} className="min-h-11 text-left text-primary-text">{when(a.at)} · {a.action} · {a.result}</button>)}
+      {shift.cases.length ? <>
+        <SectionLabel>Reviews{rated.length ? ` · ${rated.filter(c => c.verdict === "kept").length}/${rated.length} kept` : ""}</SectionLabel>
+        <div className="divide-y divide-hairline rounded-xl bg-card px-4">
+          {shift.cases.map(review => <Evidence key={`${review.at}:${review.path}`} review={review} job={job} />)}
         </div>
-        {shift.cases.length ? <>
-          <SectionLabel>Reviews{rated.length ? ` · ${rated.filter(c => c.verdict === "kept").length}/${rated.length} kept` : ""}</SectionLabel>
-          <div className="divide-y divide-hairline rounded-xl bg-card px-4">
-            {shift.cases.map(review => <Evidence key={`${review.at}:${review.path}`} review={review} job={job} />)}
-          </div>
-        </> : null}
       </> : null}
     </section>
   );

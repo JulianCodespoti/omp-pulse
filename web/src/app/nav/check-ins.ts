@@ -3,14 +3,16 @@ import { readBrowserPreference, writeBrowserPreference } from "../../platform/br
 import { onReturn, readShared, share } from "../../platform/shared";
 import { isDirectorSessionPath } from "../director/director-state";
 import { fingerprint, visit, type Checkpoint } from "./control-room";
+import { parseIcons, rememberIcons, type IconBook, type IconName } from "./chat-icons";
 
 interface Book {
+  icons: IconBook;
   recent: string[];
   seen: Record<string, Checkpoint>;
 }
 
 const key = "pulse-check-ins-v1";
-const empty: Book = { recent: [], seen: {} };
+const empty: Book = { icons: {}, recent: [], seen: {} };
 const listeners = new Set<() => void>();
 let book: Book | undefined;
 
@@ -18,10 +20,10 @@ function load(): Book {
   const source = readShared("check-ins") || readBrowserPreference(key);
   if (!source) return empty;
   try {
-    const { recent, seen } = JSON.parse(source);
+    const { recent, seen, icons } = JSON.parse(source);
     const valid = (value: unknown) => typeof value === "string" && /^[0-9a-z]{1,7}$/.test(value);
     if (!Array.isArray(recent) || !recent.every(valid) || !seen || typeof seen !== "object") return empty;
-    const clean: Book = { recent: recent.slice(0, 12), seen: {} };
+    const clean: Book = { icons: parseIcons(icons), recent: recent.slice(0, 12), seen: {} };
     for (const id of Object.keys(seen).slice(-128)) {
       const { phase, step, answer } = seen[id] ?? {};
       if (valid(id) && valid(phase) && (step === "" || valid(step)) && (answer === "" || valid(answer))) {
@@ -56,6 +58,14 @@ const subscribe = (fn: () => void) => {
   return () => { listeners.delete(fn); };
 };
 export const useCheckIns = () => useSyncExternalStore(subscribe, current, () => empty);
+
+/** Resetting deletes the preference; the visible chat is then assigned afresh. */
+export function setChatIcon(id: string, name: IconName | null) {
+  const previous = current();
+  const icons = name ? rememberIcons(previous.icons, [{ id, icon: { name, custom: name } }]) : { ...previous.icons };
+  if (!name) delete icons[id];
+  save({ ...previous, icons });
+}
 
 /** A preview is a checkpoint, never a read receipt or a visit. */
 export function inspected(id: string, mark: Checkpoint) {

@@ -8,6 +8,12 @@ test('an allowed send has no reason; an unlinked terminal-owned chat explains ho
   assert.match(sendBlockedReason(false, undefined), /isn’t available/);
 });
 
+test('a listing without a live owner cannot flash a refusal during a switch', () => {
+  assert.equal(sendBlockedReason(false, undefined, true), null);
+  assert.match(sendBlockedReason(false, 'foreign', true), /without a Pulse link/);
+  assert.match(sendBlockedReason(false, undefined, false), /isn’t available/);
+});
+
 test('the send-mode choice arrives with focus, and never where queueing is impossible', () => {
   const base = { running: true, hasContent: false, canQueue: null, canInterrupt: null };
   assert.equal(sendModeChoiceVisible({ ...base, focused: false }), false);

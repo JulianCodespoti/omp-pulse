@@ -288,7 +288,8 @@ try {
     window.dispatchEvent(new HashChangeEvent('hashchange'));
   }, path);
   await page.waitForSelector('[data-testid="chat-message"]');
-  await page.waitForSelector('[data-testid="tab-chats"][aria-current="page"]');
+  await page.waitForSelector('[data-testid="session-back"][aria-label="Open chats"]');
+  assert.ok(!await page.$('[data-testid="tab-chats"]'));
   assert.ok(!await page.$('[data-testid="director-header"]'));
   assert.doesNotMatch(await page.$eval(chat, input => input.placeholder), /Director/);
 } finally {

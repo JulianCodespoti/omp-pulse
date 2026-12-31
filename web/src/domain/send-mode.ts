@@ -47,8 +47,10 @@ export function sendModeChoiceVisible(context: SendModeContext & { focused: bool
  * Why Send is greyed out, or null when it is allowed. `foreign` is a terminal
  * on the computer that holds the session file.
  */
-export function sendBlockedReason(sendAllowed: boolean, ownerKind: string | undefined): string | null {
-  if (sendAllowed) return null;
+export function sendBlockedReason(sendAllowed: boolean, ownerKind: string | undefined, opening = false): string | null {
+  // A listing can say control:false until the opening bundle identifies
+  // the owner. Keep Send disabled but don't flash an error over the draft.
+  if (sendAllowed || (opening && !ownerKind)) return null;
   return ownerKind === "foreign"
     ? "This chat is open on your computer without a Pulse link. Restart omp in that terminal to control it from here."
     : "Sending isn’t available for this chat right now.";

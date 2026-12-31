@@ -1111,6 +1111,8 @@ function controlRoom(env) {
   return room;
 }
 
+// Eight concurrent turns. The long step and the reply are different cuts of
+// the same update; the person has already acted outside the suggestion.
 async function review(ui, path) {
   await openDrawer(ui);
   const selector = `[data-testid=inspect-chat][data-session-path="${path}"]`;
@@ -2114,8 +2116,8 @@ export const RECIPES = [
   {
     id: "director-library-activity", group: "Director", title: "Changes to project knowledge",
     setup: env => directorRoom(env), run: directorPage("library", async ui => {
-      await ui.click("[data-testid='library-tab-Activity']");
-      await ui.el("[data-testid='library-tab-Activity'][aria-pressed='true']");
+      await ui.click("[data-testid='library-tab'] [data-value='Activity']");
+      await ui.el("[data-testid='library-tab'] [data-value='Activity'][aria-checked='true']");
     }),
   },
   {
@@ -2127,13 +2129,27 @@ export const RECIPES = [
     run: directorPage("library", async ui => { await ui.click("[data-testid='library-row']"); await ui.el("[data-testid='library-text']"); }),
   },
   {
-    id: "director-library", group: "Director", title: "Project knowledge, lookup mode and optional idle review",
-    setup: env => directorRoom(env), run: directorPage("library", ui => ui.el("[data-testid='library-settings']")),
+    id: "director-library", group: "Director", title: "Project knowledge",
+    setup: env => directorRoom(env), run: directorPage("library", ui => ui.el("[data-testid='library-row']")),
+  },
+  {
+    id: "director-library-settings", group: "Director", title: "Learning mode and optional idle review",
+    setup: env => directorRoom(env), run: directorPage("library", async ui => {
+      await ui.click("[data-testid='library-configure']");
+      await ui.el("[data-testid='library-settings'] [data-testid='library-review']");
+    }),
+  },
+  {
+    id: "director-library-archive", group: "Director", title: "Withdrawn and stale pages",
+    setup: env => directorRoom(env), run: directorPage("library", async ui => {
+      await ui.click("[data-testid='library-archive']");
+      await ui.el("[data-testid='library-archive'][aria-pressed='true']");
+    }),
   },
   {
     id: "director-library-performance", group: "Director", title: "Lookup costs and direct feedback rather than inferred accuracy",
     setup: env => directorRoom(env), run: directorPage("library", async ui => {
-      await ui.click("[data-testid='library-tab-Performance']");
+      await ui.click("[data-testid='library-tab'] [data-value='Performance']");
       await ui.el("[data-testid='library-performance']");
     }),
   },
@@ -2149,13 +2165,28 @@ export const RECIPES = [
     setup: env => directorRoom(env), run: directorPage("rules", ui => ui.el("[data-testid='rule-row']")),
   },
   {
-    id: "director-rules-review", group: "Director", title: "A paused fact, a possible conflict and a completed rule review",
+    id: "director-rules-source", group: "Director", title: "Source of a suggested rule",
+    setup: env => directorRoom(env), run: directorPage("rules", async ui => {
+      await ui.click("[data-testid='director-rules'] [data-testid='rule-source']");
+      await ui.el("[data-testid='director-rules'] [data-testid='rule-source'][aria-expanded='true']");
+    }),
+  },
+  ...[
+    ["review", "A paused fact and a possible conflict"],
+    ["settings", "A completed weekly review and rule usage"],
+  ].map(([view, title]) => ({
+    id: `director-rules-${view}`, group: "Director", title,
     setup: env => directorRoom(env, directorKnows({ ...directorMemory,
       rules: [GOAL, directorRule(4, "r4", "active", "you", 60 * 24 * 92, "fact", "The test server runs on the laptop.", { scope: "all", needsCheck: true })],
     }, directorDrafts, { ok: true, jobs: [directorJob("j5", "Weekly rule review", "Mon 09:00", { watch: { kind: "review" }, tokens: 4192, runs: 1,
       lastReview: { at: CLOCK - 3 * MIN, messages: 37, partial: true, suggestions: 0, repeats: 1, wrong: 0, checks: [{ id: "r1", seq: 2, quote: "I want the steps included in my briefs now" }] } })] })),
-    run: directorPage("rules", ui => ui.el("[data-testid='rule-score']")),
-  },
+    run: directorPage("rules", async ui => {
+      await ui.el("[data-testid='rule-check']");
+      if (view === "review") return;
+      await ui.click("[data-testid='rules-configure']");
+      await ui.el("[data-testid='rule-score']");
+    }),
+  })),
   {
     id: "director-rule-files", group: "Director", title: "A rule triggered by an edit rather than every prompt",
     setup: env => directorRoom(env),
@@ -2177,8 +2208,23 @@ export const RECIPES = [
     run: directorPage("rules", async ui => { await ui.click("[data-testid='rule-row']"); await ui.el("[data-testid='rule-versions']"); }),
   },
   {
+    id: "director-rule-versions", group: "Director", title: "Earlier wording and restore action",
+    setup: env => directorRoom(env), run: directorPage("rules", async ui => {
+      await ui.click("[data-testid='rule-row']");
+      await ui.click("[data-testid='rule-versions'] button");
+      await ui.el("[data-testid='rule-versions'] [aria-label='Restore this version']");
+    }),
+  },
+  {
     id: "director-history", group: "Director", title: "Every change to what Director knows, with undo",
     setup: env => directorRoom(env), run: directorPage("history", ui => ui.el("[data-testid='memory-undo']")),
+  },
+  {
+    id: "director-history-open", group: "Director", title: "A rule before and after an edit",
+    setup: env => directorRoom(env), run: directorPage("history", async ui => {
+      await ui.click("[data-testid='memory-change']:nth-last-child(2) summary");
+      await ui.el("[data-testid='memory-change'] details[open]");
+    }),
   },
   {
     id: "director-drafts-open", group: "Director", title: "Sent draft and the reply it received",
@@ -3464,9 +3510,13 @@ export const RECIPES = [
     run: async (ui) => { await ui.chat(); await openWorkspaceTab(ui, "changes"); await ui.click("[data-testid='changes-file'] button"); await ui.text("retryBudget"); }
   },
 
-  ...[false, true].map(focused => ({
-    id: focused ? "composer-reply-focused" : "composer-reply", group: "Composer",
-    title: focused ? "Space to accept the inline prediction" : "Prediction in the empty message box",
+  ...[
+    ["composer-reply", "Prediction in the empty message box"],
+    ["composer-reply-focused", "Space to accept the inline prediction"],
+    ["composer-reply-draft", "Suggested replies beside an existing draft"],
+    ["composer-reply-choices", "Add a suggested reply below the draft"],
+  ].map(([id, title]) => ({
+    id, title, group: "Composer",
     setup: (env) => ({ hash: env.chatHash("tsconfig") }),
     run: async (ui) => {
       await ui.chat(); await ui.socket("chat");
@@ -3477,9 +3527,15 @@ export const RECIPES = [
           composerPrediction: "Run the tests and show me what fails.\nShow me the diff" },
       ] }]);
       await ui.el('[data-testid="composer-reply-ghost"]');
-      if (focused) {
+      if (id === "composer-reply-focused") {
         await ui.click('[data-testid="composer-input"]');
         await ui.el('[data-testid="composer-reply-hint"]');
+      } else if (id !== "composer-reply") {
+        await ui.type('[data-testid="composer-input"]', "Check Windows as well.");
+        if (id === "composer-reply-choices") {
+          await ui.click('[data-testid="composer-replies"]');
+          await ui.el('[data-testid="composer-reply-choice"]');
+        }
       }
     },
   })),

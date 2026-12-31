@@ -55,8 +55,8 @@ export function DirectorProfileSheet({
         title="Director"
         testId="director-profile-sheet"
       >
-        <div className="director-sheet space-y-4 pb-4 [&_[data-slot=row-group-list]]:rounded-lg [&_[data-slot=row-group-list]]:ring-1 [&_[data-slot=row-group-list]]:ring-inset [&_[data-slot=row-group-list]]:ring-hairline">
-          <RowGroup className="[&_[data-slot=row-leading]]:text-primary-text">
+        <div className="director-sheet space-y-4 pb-4">
+          <RowGroup>
             <Row
               leading={<RepeatIcon />}
               title="Jobs"

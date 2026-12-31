@@ -500,7 +500,8 @@ export const ChatScreen = memo(function ChatScreen({
               <Composer
                 draftActionsRef={composerDraftActions}
                 directorMode={isDirector}
-                replyOffer={atHead && !streamingPresent && dock.clear
+                inlineReplyAllowed={atHead && dock.clear}
+                replyOffer={!bottomDropped && !isOpening && !streamingPresent
                   && !queuedMessages.steering.length && !queuedMessages.followUp.length ? replyOffer : null}
                 extensionDraft={extensionDraft}
                 onConsumeExtensionDraft={(id) => { if (sessionPath) controller.consumeEditorDraft(sessionPath, id); }}
@@ -544,7 +545,7 @@ export const ChatScreen = memo(function ChatScreen({
                 onOpenPicker={handleOpenPicker}
                 sendMode={chat.sendMode}
                 stopping={stopping || (agentWorking && run.runBusy)}
-                sendBlockedReason={sendBlockedReason(sendAllowed, ownerKind)}
+                sendBlockedReason={sendBlockedReason(sendAllowed, ownerKind, isOpening && !readOnlyDevice)}
                 readOnlyDevice={readOnlyDevice}
                 onSendModeChange={(mode) => store.getState().setSendMode(mode)}
                 onSlashOpenChange={setSlashOpen}

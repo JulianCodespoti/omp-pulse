@@ -567,3 +567,42 @@ test('non-overflowing tool-heavy session (scrollHeight === clientHeight) keeps c
     'downward touch drag must release following even when scrollTop === 0 on a non-overflowing screen',
   );
 });
+
+// A phone can have the last page both in RAM and on disk. Delay the socket
+// so a second application of the same rows cannot hide behind a fast bundle.
+test('revisiting a chat paints a saved page once and accepts a newer copy', async t => {
+  const code = await bundleDomFixture(`
+    import { HistoryOpening } from "@/runtime/history-opening";
+    import { loadTail } from "@/runtime/offline-cache";
+    import { createOmpStore } from "@/runtime/omp-store";
+    const store = createOmpStore();
+    const opening = new HistoryOpening({store, chat:{isCurrent:()=>true},
+      socket:{connectSocket(){}, platformOffline:()=>false}, cacheNamespace:'test'});
+    window.fixture = { opening, store, loadTail };
+  `);
+  const dom = createDomFixture(code, {standstill:true});
+  t.after(() => dom.close());
+  const {window:w} = dom, {opening, store, loadTail} = w.fixture;
+  const path = '/room';
+  const page = (savedAt, text) => ({savedAt, messages:[{id:'1',sourceEntryId:'1',role:'assistant',text,parts:[]}]});
+  const now = w.Date.now();
+  let saved = page(now, 'first');
+  const give = result => {
+    const request = {result};
+    queueMicrotask(() => request.onsuccess());
+    return request;
+  };
+  w.indexedDB = {open:()=>give({transaction:()=>({objectStore:()=>({get:()=>give(structuredClone(saved))})})})};
+  await loadTail(path, 'test');
+  for (const lag of [0, -1, 1]) {
+    store.getState().beginSession(path);
+    saved = page(now + lag, lag === 0 ? 'first' : lag < 0 ? 'older' : 'newer');
+    void opening.begin(1, path);
+    const hot = store.getState().messages;
+    assert.equal(hot[0].text,'first');
+    await opening.openingHistory.cachedTail;
+    if (lag <= 0) assert.ok(store.getState().messages === hot, 'no second publication for equal or older disk data');
+    else assert.equal(store.getState().messages[0].text, 'newer');
+    opening.cancelOpeningHistoryPage();
+  }
+});

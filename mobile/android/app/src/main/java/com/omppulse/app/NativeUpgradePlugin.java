@@ -57,7 +57,12 @@ public class NativeUpgradePlugin extends Plugin {
     public void readSession(PluginCall call) {
         try {
             if (legacy().getAll().isEmpty() && !getContext().getDatabasePath("omp_native_outbox.db").isFile()) {
-                call.resolve(new JSObject()); return;
+                // No native chat can write either store any more. Distinguish
+                // this from one empty chat so the next editor can stay mounted.
+                JSObject empty = new JSObject();
+                empty.put("noLegacyData", true);
+                call.resolve(empty);
+                return;
             }
             String scope = scope(call), path = path(call), marker = hash(scope + "\n" + path);
             JSObject result = new JSObject();

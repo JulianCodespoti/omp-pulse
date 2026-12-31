@@ -66,6 +66,41 @@ last five clients and daemons are kept, and every client that a kept daemon name
 before that. What was built before is not built again, so a deploy that returns to
 it takes no time.
 
+### Keep a Windows desktop on the same web client
+
+Switching computers opens the web client **that computer serves**. To follow the
+Linux computer's deployments, give it an SSH alias that runs commands in WSL on
+Windows. Both ends need Python 3.12 or later. Test the alias first: it needs to work
+without prompts. Use the desktop daemon's existing state directory as WSL sees it.
+
+```sh
+python3 scripts/deploy/pulse-mirror.py my-desktop /mnt/c/Users/me/AppData/Roaming/omp-pulse
+```
+
+For automatic updates, put `MIRROR_HOST=my-desktop` and
+`MIRROR_STATE=/mnt/c/Users/me/AppData/Roaming/omp-pulse` on separate lines in
+`~/.config/omp-pulse/mirror.env`. Then, on the Linux computer:
+
+```sh
+install -Dm755 scripts/deploy/pulse-mirror.py ~/.local/lib/omp-pulse/pulse-mirror.py
+install -Dm644 -t ~/.config/systemd/user scripts/deploy/omp-pulse-mirror.{path,service}
+systemctl --user daemon-reload
+systemctl --user enable --now omp-pulse-mirror.{path,service}
+```
+
+The path unit follows the deployment record, including rollbacks, from any
+checkout. Test builds and edits do not trigger it. It runs at login too. If the
+desktop is offline, the service retries every minute with the latest live client.
+Check `journalctl --user -u omp-pulse-mirror.service`. To stop following, run
+`systemctl --user disable --now omp-pulse-mirror.{path,service}`.
+
+Only the published web files cross SSH. Each daemon's owner credential stays
+on its own machine. The desktop must already serve a published client and speak
+the same protocol. The receiver checks the live version after the switch and
+restores the old pointer if it cannot confirm the change. It keeps five recent
+copies and any still in use. Windows executables and Android apps have their own
+builds. This does not update them or restart a daemon.
+
 ### Merged work
 
 The script refuses a branch that lacks commits of GitHub's `main`. It compares with

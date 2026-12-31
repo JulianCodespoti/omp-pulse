@@ -142,8 +142,16 @@ try {
   await until("its agent to answer there", () => written().includes("It prints."));
   check("a message goes to a chat on the other computer, whose agent does the work", true);
 
-  const draft = await page.waitForSelector("[data-testid='director-draft'][data-fate='waiting']");
-  check("a draft says which computer its chat is on", (await draft.evaluate((node) => node.textContent)).includes("Port the printer driver · desk"));
+  // Both tools run in one turn. If the draft reaches the ledger first, the
+  // spooler message counts as intervening work, not a closed draft.
+  const draft = await page.waitForSelector("[data-testid='director-draft']:has([data-testid='director-draft-send'])");
+  const { title, fate, intervening } = await draft.evaluate(node => ({
+    title: node.querySelector("[data-testid='director-draft-open']").textContent,
+    fate: node.dataset.fate,
+    intervening: !!node.querySelector("[data-testid='director-draft-since']"),
+  }));
+  check("a draft says which computer its chat is on", title.includes("Port the printer driver · desk"));
+  check("the open draft flags intervening work only when something else arrived", fate === (intervening ? "other" : "waiting"));
   const ledger = (etag) => fetch(`${BASE}/api/director/drafts`, {
     headers: { authorization: `Bearer ${TOKEN}`, ...(etag && { "If-None-Match": etag }) },
   });
@@ -155,6 +163,7 @@ try {
   await page.locator("[data-testid='director-draft-send']").click();
   await until("the draft to be in that chat", () => written().includes(DRAFT));
   await page.waitForSelector("[data-testid='director-draft'][data-fate='sent']");
+  check("the sent draft has neither a second send button nor an error", !await page.$("[data-testid='director-draft-send'], [data-testid='director-draft-error']"));
   const drafts = await until("the ledger to know", async () => {
     const { drafts } = await ask(studio, "/api/director/drafts");
     return drafts[0]?.outcome?.fate === "sent" && drafts;

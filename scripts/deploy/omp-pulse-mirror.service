@@ -1,0 +1,13 @@
+[Unit]
+Description=Publish the live Pulse web client to a Windows desktop
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/omp-pulse/mirror.env
+ExecStart=/usr/bin/python3 %h/.local/lib/omp-pulse/pulse-mirror.py ${MIRROR_HOST} ${MIRROR_STATE}
+Restart=on-failure
+RestartSec=60s
+TimeoutStartSec=3min
+
+[Install]
+WantedBy=default.target

@@ -80,17 +80,21 @@ pub struct Draft {
     pub asked_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<Outcome>,
+    /// They no longer want this suggestion. Independent of what was sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dismissed: bool,
     /// It can still be sent. Worked out by `review`, never in the file.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub open: bool,
 }
 
-/// A line of the file: a draft, or later what came of it.
+/// A dismissal can race a review. Separate rows keep either write from undoing the other.
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum Row {
     Drafted(Draft),
     Settled { id: String, outcome: Outcome },
+    Visibility { id: String, dismissed: bool },
 }
 
 /// How often the first draft was the message that went out.
@@ -130,6 +134,11 @@ impl Ledger {
                 // A settlement never brings an older draft back into the window.
                 if let Some(draft) = self.recent.iter_mut().rev().find(|draft| draft.id == id) {
                     draft.outcome = Some(outcome);
+                }
+            }
+            Row::Visibility { id, dismissed } => {
+                if let Some(draft) = self.recent.iter_mut().rev().find(|draft| draft.id == id) {
+                    draft.dismissed = dismissed;
                 }
             }
         }
@@ -241,10 +250,36 @@ pub fn add(
         rules,
         asked_at,
         outcome: None,
+        dismissed: false,
         open: false,
     };
     ledger.append(Row::Drafted(draft.clone()))?;
     Ok(draft)
+}
+
+/// Hide or restore exactly the suggestion the person saw. Undo never makes a
+/// draft sendable: freshness, newer drafts and the actual chat still decide.
+///
+/// # Errors
+/// Returns an error if the record changed or the choice could not be saved.
+pub fn set_dismissed(state_dir: &Path, id: &str, at: u64, dismissed: bool) -> Result<(), String> {
+    let mut ledger = LEDGER.lock().unwrap_or_else(PoisonError::into_inner);
+    ledger
+        .load(file(state_dir))
+        .map_err(|error| format!("Drafts could not be read: {error}"))?;
+    let draft = ledger
+        .recent
+        .iter()
+        .rev()
+        .find(|draft| draft.id == id && draft.at == at)
+        .ok_or("Draft not found. Refresh and try again.")?;
+    if draft.dismissed == dismissed {
+        return Ok(());
+    }
+    ledger.append(Row::Visibility {
+        id: id.to_owned(),
+        dismissed,
+    })
 }
 
 /// The recent drafts, newest first, with what came of each. `story` reads a
@@ -290,7 +325,7 @@ pub fn review(
             refresh.insert(id.to_owned());
         }
         drafts[at].outcome = Some(outcome);
-        drafts[at].open = open;
+        drafts[at].open = open && !drafts[at].dismissed;
     }
     if !settled.is_empty() {
         let mut ledger = LEDGER.lock().unwrap_or_else(PoisonError::into_inner);
@@ -590,6 +625,7 @@ mod tests {
                 reply: String::new(),
                 next: String::new(),
             }),
+            dismissed: false,
             open: false,
         };
         let after = |second| {
@@ -675,6 +711,42 @@ mod tests {
         assert_eq!(look(350, &turns[..2]), stands);
         let late = 101 + UNUSED_AFTER_MS;
         assert_eq!(look(late, &turns[..2]), (Fate::Other, false, instead));
+    }
+
+    #[test]
+    fn dismiss_and_undo_only_change_the_offer_not_the_evidence() {
+        let dir = Dir::new("dismiss").with(&[(100, "/a", "Ship it"), (110, "/b", "Test it")]);
+        let see = || {
+            review(&dir.0, 300, |path| {
+                Some(if path == "/a" {
+                    vec![turn(150, "Already done", "OK")]
+                } else {
+                    vec![]
+                })
+            })
+        };
+        let (before, score) = see();
+        assert!(before.iter().all(|d| d.open));
+        assert!(set_dismissed(&dir.0, "d1", 111, true).is_err());
+        assert!(set_dismissed(&dir.0, "d3", 100, true).is_err());
+        for dismissed in [true, true, false, false, true] {
+            set_dismissed(&dir.0, "d1", 100, dismissed).unwrap();
+            let (after, actual) = see();
+            assert_eq!(actual, score);
+            assert_eq!(after[1].outcome, before[1].outcome);
+            assert_eq!(after[1].dismissed, dismissed);
+            assert_ne!(after[1].open, dismissed);
+            assert!(after[0].open);
+        }
+        set_dismissed(&dir.0, "d2", 110, true).unwrap();
+        assert!(!see().0[0].open);
+        let next = add(&dir.0, "/a".into(), String::new(), "New", vec![], None).unwrap();
+        assert_eq!(next.id, "d3");
+        assert!(see().0[0].open);
+        set_dismissed(&dir.0, "d1", 100, false).unwrap();
+        let (after, _) = see();
+        assert!(!after[2].open, "undo cannot revive a superseded draft");
+        assert!(after[0].open);
     }
 
     #[test]

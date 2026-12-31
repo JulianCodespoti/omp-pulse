@@ -6,7 +6,8 @@ import { isJsonObject } from "../domain/protocol";
 import type { OmpProjectSummary, OmpSessionSummary } from "../domain/protocol";
 import type { TimelineMarkerInput } from "../domain/timeline";
 import { offlineQueueNamespaceForCredential } from "./offline-queue";
-import { runFrom, type TranscriptLine, type TranscriptPage, type TranscriptRecord } from "./transcript-record";
+import { safeReply } from "../domain/reply-offer";
+import { replyReceipt, runFrom, type TranscriptLine, type TranscriptPage, type TranscriptRecord } from "./transcript-record";
 
 const DB_NAME = "omp-pulse-offline";
 const STORE_NAME = "history";
@@ -276,7 +277,7 @@ async function putSessionListRecord(record: StoredSessionList): Promise<void> {
   });
 }
 /** The newest part of the record, or null while its window stops short of the newest rows or has no place in the file. */
-export function tailOf(held: TranscriptRecord): { messages: UiMessage[]; place: TailPlace } | null {
+export function tailOf(held: TranscriptRecord, replyId: string | null = replyReceipt(held)?.id ?? null): { messages: UiMessage[]; place: TailPlace } | null {
   if (held.below > 0 || held.behind || held.to === 0 || held.saved.length === 0) return null;
   let start = 0, rows = 0;
   for (let i = held.lines.length - 1; i >= 0 && rows <= MAX_TAIL_ROWS; i--) {
@@ -287,7 +288,12 @@ export function tailOf(held: TranscriptRecord): { messages: UiMessage[]; place: 
     if (rows >= MAX_TAIL) break;
   }
   const messages: UiMessage[] = [];
-  const lines = runFrom(held.lines, start).map(({ row, ...line }) => row ? { ...line, draws: messages.push(row) - 1 } : line);
+  // Keep only the current suggestion, within this pairing's existing cache.
+  const lines = runFrom(held.lines, start).map(({ row, replyChoices, ...line }) => ({
+    ...line,
+    ...(replyChoices && line.id === replyId ? { replyChoices } : {}),
+    ...(row ? { draws: messages.push(row) - 1 } : {}),
+  }));
   return { messages, place: { from: start === 0 ? held.from : held.lines[start]!.at!, to: held.to, lines } };
 }
 
@@ -301,7 +307,11 @@ export function pageOfTail({ messages, place }: CachedTail): TranscriptPage {
   if (!place) return { from: 0, to: 0, lines: messages.flatMap((row) => row.sourceEntryId ? { id: row.sourceEntryId, type: "message", row } : []) };
   return {
     from: place.from, to: place.to,
-    lines: place.lines.map(({ draws, ...line }) => ({ ...line, row: draws === undefined ? null : messages[draws] ?? null })),
+    lines: place.lines.map(({ draws, replyChoices, ...line }) => ({
+      ...line,
+      ...(Array.isArray(replyChoices) && replyChoices.length <= 4 && replyChoices.every(safeReply) ? { replyChoices } : {}),
+      row: draws === undefined ? null : messages[draws] ?? null,
+    })),
   };
 }
 
@@ -520,11 +530,11 @@ async function writeTail(
   sessionPath: string,
   messages: readonly UiMessage[],
   scope: string,
+  savedAt: number,
   contextBoundary?: UiContextBoundary | null,
   place?: TailPlace,
 ): Promise<void> {
   try {
-    const now = Date.now();
     const partial: Omit<StoredRecord, "bytes"> = {
       key: recordKey(sessionPath, scope),
       namespace: scope,
@@ -532,9 +542,9 @@ async function writeTail(
       messages: sanitizeMessages(messages),
       ...(contextBoundary !== undefined ? { contextBoundary } : {}),
       ...(place ? { place } : {}),
-      savedAt: now,
+      savedAt,
     };
-    await saveRecord({ ...partial, bytes: byteSize(partial) }, now, scope);
+    await saveRecord({ ...partial, bytes: byteSize(partial) }, Date.now(), scope);
   } catch {
     /* history never blocks a live session */
   }
@@ -548,6 +558,8 @@ async function writeTail(
 // pending write lands as soon as the page is hidden or unloaded, and before a
 // loadTail of the same tail reads the store.
 interface PendingTail {
+  // The same timestamp as the RAM copy. A delayed flush is not newer data.
+  savedAt: number;
   sessionPath: string;
   messages: readonly UiMessage[];
   contextBoundary?: UiContextBoundary | null;
@@ -679,7 +691,7 @@ function startPendingTail(writer: TailWriter): Promise<void> | null {
   writer.pending = null;
   writer.startedAt = Date.now();
   scheduleIdleTailWriter(recordKey(write.sessionPath, writer.scope), writer);
-  const done = writeTail(write.sessionPath, write.messages, writer.scope, write.contextBoundary, write.place);
+  const done = writeTail(write.sessionPath, write.messages, writer.scope, write.savedAt, write.contextBoundary, write.place);
   void done.then(() => {
     for (const settle of write.settled) settle();
   });
@@ -736,15 +748,16 @@ export async function saveTail(
     const next: TailWriter = { scope, startedAt: now, pending: null, idleTimer: null };
     tailWriters.set(key, next);
     scheduleIdleTailWriter(key, next);
-    return writeTail(sessionPath, messages, scope, boundary, where);
+    return writeTail(sessionPath, messages, scope, now, boundary, where);
   }
   if (!writer.pending && now - writer.startedAt >= TAIL_WRITE_INTERVAL_MS) {
     writer.startedAt = now;
     scheduleIdleTailWriter(key, writer);
-    return writeTail(sessionPath, messages, scope, boundary, where);
+    return writeTail(sessionPath, messages, scope, now, boundary, where);
   }
   return new Promise<void>((resolve) => {
     if (writer.pending) {
+      writer.pending.savedAt = now;
       writer.pending.messages = messages;
       writer.pending.contextBoundary = boundary;
       writer.pending.place = where;
@@ -753,6 +766,7 @@ export async function saveTail(
     }
     cancelIdleTailWriter(writer);
     writer.pending = {
+      savedAt: now,
       sessionPath,
       messages,
       contextBoundary: boundary,
@@ -1001,7 +1015,7 @@ export const clearCachedHistory = clearAllCachedHistory;
 export async function prewarmRecentTails(
   sessionPaths: readonly string[],
   namespace?: string,
-  limit = 4,
+  limit = MAX_SESSIONS,
 ): Promise<void> {
   const scope = scopeOf(namespace);
   const targets = sessionPaths.slice(0, Math.min(limit, MAX_SESSIONS));

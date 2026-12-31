@@ -15,13 +15,13 @@ import { DirectorMark } from "./DirectorMark";
 import { useDirector } from "./DirectorScope";
 import { draftReceipt } from "./transcript";
 import type { UiToolPart } from "./DotActionCard";
-import { exposedDraft, refreshDirectorDrafts, useDirectorDrafts, useDirectorMemory, type DraftFate } from "./knowledge";
+import { dismissDraft, exposedDraft, refreshDirectorDrafts, useDirectorDrafts, useDirectorMemory, type DraftFate } from "./knowledge";
 
 /** What came of a draft once it is no longer waiting. */
 export const FATE: Record<Exclude<DraftFate, "waiting">, { Icon: LucideIcon; label: string }> = {
-  sent: { Icon: CheckIcon, label: "Sent as written" },
-  reworded: { Icon: PencilLineIcon, label: "Sent with changes" },
-  other: { Icon: XIcon, label: "You sent something else" },
+  sent: { Icon: CheckIcon, label: "Sent" },
+  reworded: { Icon: PencilLineIcon, label: "Edited and sent" },
+  other: { Icon: XIcon, label: "Different message sent" },
   redrafted: { Icon: XIcon, label: "Replaced by a newer draft" },
   unused: { Icon: MinusIcon, label: "Not sent" },
 };
@@ -89,7 +89,7 @@ export function DraftCard({ part, live }: { part: UiToolPart; live: boolean }): 
 const dispatched = new Set<string>();
 
 /** The draft itself: `id` in the ledger, for the chat at `path`. */
-export function Draft({ id, path, text: written, title: called, rules, failure, pending = false, reported = false, inline = false }: {
+export function Draft({ id, path, text: written, title: called, rules, failure, pending = false, reported = false, inline = false, warning }: {
   id?: string;
   path?: string;
   text: string;
@@ -101,12 +101,13 @@ export function Draft({ id, path, text: written, title: called, rules, failure, 
   /** In a job's report, which has named its chat. */
   reported?: boolean;
   inline?: boolean;
+  warning?: string;
 }): JSX.Element {
   const director = useDirector();
   const drafts = useDirectorDrafts();
   const memory = useDirectorMemory();
   const computer = useComputerOf(path);
-  const [state, setState] = useState<"idle" | "sending" | "sent">("idle");
+  const [state, setState] = useState<"idle" | "sending" | "sent" | "dismissing">("idle");
   /** When it went from here, until the ledger says. */
   const [wentAt, setWentAt] = useState(0);
   // State is a render behind: two quick taps sent the message twice.
@@ -120,10 +121,13 @@ export function Draft({ id, path, text: written, title: called, rules, failure, 
   const key = id && JSON.stringify([getDraftNamespace(), id, path, known?.at]);
   const title = known?.title || called || "chat";
   const fate = known?.outcome?.fate ?? "waiting";
-  const open = (fate === "waiting" || fate === "other") && (!known || known.open === true);
+  const dismissed = known?.dismissed === true;
+  const open = !dismissed && (fate === "waiting" || fate === "other") && (!known || known.open === true);
   const failed = !!failure && !known;
-  const ready = !!path && !!original && (reported || !!id) && open && state !== "sent" && !pending && !failed
-    && (!known || known.session === path) && (!inline || !!known);
+  // A receipt in the transcript outlives the recent ledger. It must not
+  // resurrect a dismissed draft while loading or after it ages out.
+  const confirmed = id ? known?.session === path : reported;
+  const ready = !!path && !!original && confirmed && open && state !== "sent" && !pending && !failed;
   const note = (stage: string) => {
     if (id && /^d\d{1,12}$/.test(id)) track("draft.action", { draft: id, via: inline ? "drawer" : "director", stage, fate, edited: editing !== null && editing !== original });
   };
@@ -131,7 +135,7 @@ export function Draft({ id, path, text: written, title: called, rules, failure, 
     .map((rule) => memory.data?.rules.find((known) => known.id === rule && known.state === "active"))
     .filter((rule) => rule !== undefined);
   // Only for the newest that can still go: an agent takes about 300 MB, and a job's report can hold a draft for every chat.
-  const next = drafts.data?.drafts.find((draft) => (draft.outcome?.fate ?? "waiting") === "waiting");
+  const next = drafts.data?.drafts.find((draft) => draft.open && (draft.outcome?.fate ?? "waiting") === "waiting");
   const place = useRef<HTMLElement | null>(null);
   useAgentReady(place, ready && known && known === next ? path : undefined);
 
@@ -176,6 +180,20 @@ export function Draft({ id, path, text: written, title: called, rules, failure, 
       showErrorToast(error);
     }
   };
+  const dismiss = async () => {
+    if (!known || !key || !ready || editing !== null || sending.current || dispatched.has(key)) return;
+    dispatched.add(key);
+    haptic("light");
+    setState("dismissing");
+    try {
+      await dismissDraft(known);
+    } catch (error) {
+      showErrorToast(error);
+    } finally {
+      dispatched.delete(key);
+      setState("idle");
+    }
+  };
   const edit = () => {
     if (!director || !path) return;
     haptic("light");
@@ -189,7 +207,7 @@ export function Draft({ id, path, text: written, title: called, rules, failure, 
   };
 
   const gone = state === "sent" || fate === "sent" || fate === "reworded";
-  const over = !gone && !open && fate !== "waiting";
+  const over = !gone && !open && (dismissed || fate !== "waiting");
   const settled = gone || over;
   const shown = state === "sent" && fate !== "reworded" ? "sent" : fate;
   const sentAt = known?.outcome?.sentAt ?? wentAt;
@@ -205,39 +223,60 @@ export function Draft({ id, path, text: written, title: called, rules, failure, 
       </details>
     );
   }
-  const says = shown === "waiting" || !settled ? (ready || pending ? "Draft" : "Draft unavailable") : SAYS[shown];
+  const says = dismissed && !gone ? "Draft dismissed"
+    : settled && shown !== "waiting" ? SAYS[shown]
+    : ready || pending ? "Draft" : "Draft unavailable";
   // In a job's report its chat is named above it.
-  const named = !reported && (!settled || gone || shown === "unused");
+  const named = !reported && (!settled || gone || dismissed || shown === "unused");
+  const since = warning ?? (fate === "other" ? "You’ve written there since" : undefined);
+  const dismissButton = ready && known && editing === null ? (
+    <IconAction Icon={XIcon} label="Dismiss draft" data-testid="director-draft-dismiss"
+      disabled={state !== "idle"} onClick={() => void dismiss()} />
+  ) : null;
   return (
     <section
       ref={place}
       data-testid="director-draft"
-      data-fate={shown}
+      data-fate={dismissed && !gone ? "dismissed" : shown}
       aria-label={`Director’s draft for ${title}`}
-      className={cn("flex w-fit max-w-[88%] flex-col gap-1.5", inline ? "mt-3 w-full max-w-full" : reported ? "mt-2" : "my-3")}
+      className={cn("flex min-w-0 flex-col", inline
+        ? "mt-3 border-t border-hairline first:mt-0 first:border-0"
+        : ["w-fit max-w-[88%] gap-1.5", reported ? "mt-2" : "my-3"])}
     >
-      <button
-        type="button"
-        data-testid="director-draft-open"
-        aria-label={`Open ${title}`}
-        disabled={!path || !director}
-        onClick={() => { haptic("light"); if (path) director?.openChat(path); }}
-        className="relative flex min-w-0 max-w-full items-start gap-2 self-start rounded-sm text-left text-note text-tertiary outline-none after:absolute after:inset-x-0 after:inset-y-[calc((100%-44px)/2)] after:content-[''] active:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <DirectorMark className={cn("mt-[5px] w-[18px]", ready ? "text-primary-text" : "text-tertiary")} />
-        <span role={settled ? "status" : undefined} className="min-w-0 break-words">
-          {says}
-          {named ? <>{settled ? " to " : " for "}<span className="text-foreground">{title}</span></> : null}
-          {named && computer ? ` · ${computer}` : null}
-          {at ? <span className="whitespace-nowrap tabular-nums">{` · ${at}`}</span> : null}
-        </span>
-      </button>
+      {inline ? (
+        <header className="flex min-h-11 items-center justify-between gap-2">
+          <button type="button" aria-label="Open Director" data-testid="inline-open-director"
+            className="flex min-h-11 min-w-0 items-center gap-2 rounded-sm text-note font-medium text-primary-text outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={() => director?.open()} disabled={!director}>
+            <DirectorMark className="w-5" working={director?.working} />
+            {ready ? "Director draft" : says}
+          </button>
+          {dismissButton}
+        </header>
+      ) : (
+        <button
+          type="button"
+          data-testid="director-draft-open"
+          aria-label={`Open ${title}`}
+          disabled={!path || !director}
+          onClick={() => { haptic("light"); if (path) director?.openChat(path); }}
+          className="relative flex min-w-0 max-w-full items-start gap-2 self-start rounded-sm text-left text-note text-tertiary outline-none after:absolute after:inset-x-0 after:inset-y-[calc((100%-44px)/2)] after:content-[''] active:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <DirectorMark className={cn("mt-[5px] w-[18px]", ready ? "text-primary-text" : "text-tertiary")} />
+          <span role={settled ? "status" : undefined} className="min-w-0 break-words">
+            {says}
+            {named ? <>{gone ? " to " : " for "}<span className="text-foreground">{title}</span></> : null}
+            {named && computer ? ` · ${computer}` : null}
+            {at ? <span className="whitespace-nowrap tabular-nums">{` · ${at}`}</span> : null}
+          </span>
+        </button>
+      )}
       <div
         className={cn(
           "min-w-0 transition-colors duration-[var(--dur-slow)] ease-[var(--ease-smooth)] motion-reduce:transition-none",
           // The words keep their place when the outline goes.
           settled ? "border-l-2 border-border-strong pl-3.5"
-            : "min-w-[min(100%,15rem)] rounded-[calc(1.125rem*var(--radius-scale,1))] rounded-tl-[calc(0.375rem*var(--radius-scale,1))] px-4 pb-2 pt-2.5 ring-1 ring-inset ring-border-strong",
+            : !inline && "min-w-[min(100%,15rem)] rounded-[calc(1.125rem*var(--radius-scale,1))] rounded-tl-[calc(0.375rem*var(--radius-scale,1))] px-4 pb-2 pt-2.5 ring-1 ring-inset ring-border-strong",
         )}
       >
         {settled ? (
@@ -247,15 +286,16 @@ export function Draft({ id, path, text: written, title: called, rules, failure, 
         ) : editing !== null ? (
           <textarea autoFocus rows={4} aria-label={`Draft for ${title}`} data-testid="inline-draft-input" disabled={state === "sending"}
             value={editing} onChange={event => setEditing(event.target.value)}
-            className="block w-full resize-y bg-transparent text-base leading-6 outline-none" />
+            className="block w-full resize-y rounded-md bg-background/60 p-2 text-base leading-6 outline-none ring-1 ring-ring" />
         ) : (
-          <p data-testid="director-draft-text" className="select-text whitespace-pre-wrap break-words text-body text-foreground [overflow-wrap:anywhere]">{text}</p>
+          <p data-testid="director-draft-text" className={cn("select-text whitespace-pre-wrap break-words text-foreground [overflow-wrap:anywhere]", inline ? "text-ui leading-relaxed" : "text-body")}>{text}</p>
         )}
         {ready || (pending && !settled) ? (
-          <footer className="mt-1 flex min-h-8 min-w-0 items-center gap-3 text-note text-tertiary">
-            {fate === "other" ? <p data-testid="director-draft-since" className="min-w-0">You’ve written there since</p> : null}
+          <footer className={cn("mt-1 flex min-w-0 flex-wrap items-center gap-x-3 text-tertiary", inline ? "min-h-11 text-meta" : "min-h-8 text-note")}>
+            {since ? <p data-testid="director-draft-since" className="min-w-0 flex-1 basis-24">{since}</p> : null}
             {pending ? <Spinner size={14} label={null} className="ml-auto" /> : (
-              <span className="-mr-1.5 ml-auto flex shrink-0 items-center gap-3">
+              <span className={cn("ml-auto flex min-h-11 shrink-0 items-center gap-3", !inline && "-mr-1.5")}>
+                {inline ? null : dismissButton}
                 {followed.length > 0 ? (
                   <button
                     type="button"

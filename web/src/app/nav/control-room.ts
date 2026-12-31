@@ -54,6 +54,23 @@ export function difference(row: OmpSessionSummary, state: SessionState, before?:
 const STRIP_LIMIT = 12;
 const VISIBLE_RECENTS = 3;
 
+/** A live step and the last reply can be two different cuts of one message.
+ * Compare plain text, but keep the original, more complete version for display. */
+export function previewLines(step: string | null, reply: string | null): string[] {
+  if (!step || !reply) return step ? [step] : reply ? [reply] : [];
+  const plain = (text: string) => text.replace(/\*\*|`/g, "").replace(/\s+/g, " ").trim();
+  const covers = (full: string, part: string) => {
+    if (full === part) return true;
+    const prefix = part.replace(/(?:…|\.\.\.)$/, "").trimEnd();
+    return prefix.length > 0 && full.startsWith(prefix) &&
+      (prefix !== part || (/[.!?]$/.test(prefix) && full[prefix.length] === " "));
+  };
+  const a = plain(step), b = plain(reply);
+  if (covers(b, a)) return [reply];
+  if (covers(a, b)) return [step];
+  return [step, reply];
+}
+
 export function visit(recent: readonly string[], id: string): string[] {
   return [id, ...recent.filter(item => item !== id)].slice(0, STRIP_LIMIT);
 }
@@ -90,7 +107,7 @@ export function workingSet<T extends { id: string; state: SessionState }>(rows: 
 
 /** An identical path on the wrong computer must never gain a Send button. */
 export function draftOn(draft: DirectorDraft, path: string, origin: string | null, computers: readonly DirectorComputer[]): boolean {
-  if (!draft.open) return false;
+  if (!draft.open || draft.dismissed) return false;
   if (!origin) return draft.session === path && !chatElsewhere(path);
   const address = chatElsewhere(draft.session);
   if (!address || address.path !== path) return false;
