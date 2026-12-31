@@ -52,7 +52,7 @@ export function memoryIndexedDb({ initialStores = {}, initialVersion = 0 } = {})
                   const key=keys[position];
                   if(key===undefined)return null;
                   control.beforeGet?.(name,key,rows);
-                  return {key,value:clone(rows.get(key)),continue(){position++;advance()}};
+                  return {key,value:clone(rows.get(key)),delete(){return request('delete',()=>rows.delete(key))},continue(){position++;advance()}};
                 });
                 current.onsuccess=()=>{
                   cursorRequest.result=current.result;

@@ -39,8 +39,8 @@ const MIB = 1024 * 1024;
 /** Balanced is the app as it behaved before this setting existed. */
 export const PROFILES: Readonly<Record<PerformanceLevel, PerformanceProfile>> = {
   saver: { lean: true, prefetchEarlier: false, cachedChats: 4, cacheBytes: 1 * MIB, pollScale: 2, preloadChunks: false },
-  balanced: { lean: false, prefetchEarlier: true, cachedChats: 8, cacheBytes: 4 * MIB, pollScale: 1, preloadChunks: true },
-  max: { lean: false, prefetchEarlier: true, cachedChats: 24, cacheBytes: 16 * MIB, pollScale: 1, preloadChunks: true },
+  balanced: { lean: false, prefetchEarlier: true, cachedChats: 24, cacheBytes: 24 * MIB, pollScale: 1, preloadChunks: true },
+  max: { lean: false, prefetchEarlier: true, cachedChats: 48, cacheBytes: 48 * MIB, pollScale: 1, preloadChunks: true },
 };
 
 export interface PerformanceChoice {
@@ -52,7 +52,7 @@ export interface PerformanceChoice {
 export const PERFORMANCE_MODES: readonly PerformanceChoice[] = [
   { value: "auto", label: "Auto", hint: "Follows your connection: Data saver on a slow or metered link, Maximum on fast Wi-Fi." },
   { value: "saver", label: "Saver", hint: "Data saver: skips thinking text and live tool output while they stream, prefetches nothing, keeps fewer chats on this device and checks for new chats less often." },
-  { value: "balanced", label: "Balanced", hint: "Streams everything and prefetches the page above the one you are reading." },
+  { value: "balanced", label: "Balanced", hint: "Streams everything. The Android app also saves recent messages from up to 20 chats per computer for offline reading." },
   { value: "max", label: "Max", hint: "Maximum: Balanced, plus a much larger on-device cache so more chats open instantly. Uses the most storage." },
 ];
 

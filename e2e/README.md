@@ -332,7 +332,8 @@ failures.
 | `verify-windowing.mjs` | browser | the transcript holds a bounded window into the file; an evicted span reloads by itself | no |
 | `verify-answer-intent.mjs` | android | a question tap delivers the notification kind to the WebView and opens the intended chat | no |
 | `verify-show-chat.mjs` | android | another screen points the phone at a chat: on screen, in the background without and with "appear on top", behind the lock, and with the app gone | no |
-| `verify-computers.mjs` | android | the phone paired with two daemons: the list of each shows the other's chats, read by the app itself, without a credential in the page; a tap starts the app again on the other one with the chat open; one that is stopped is named as offline | no |
+| `verify-computers.mjs` | android | pair the phone with two throwaway daemons, switch between their chats, send to one while looking at the other and stop one computer | scripted |
+| `verify-flight.mjs` | android | let two computers save recent chats on the emulator, stop the app, cut both routes and open all twenty chats in flight mode | scripted |
 | `verify-native.mjs` | android | everything only the Android shell has: bridge, plugins, permissions, deep links, predictive Back, native outbox, notifications and bubbles | yes |
 
 `verify-native.mjs` uses a debug-only loopback endpoint and never changes the

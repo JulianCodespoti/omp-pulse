@@ -17,8 +17,8 @@ const INSIDE = `
  *
  * @returns {Promise<{ base: string, token: string, sessions: string, scratch: string, stop: () => Promise<void> }>}
  */
-export async function startSecondDaemon() {
-  const child = spawn(fileURLToPath(new URL("../with-test-daemon.sh", import.meta.url)), [process.execPath, "-e", INSIDE], { stdio: ["pipe", "pipe", "inherit"] });
+export async function startSecondDaemon({ scripted = false } = {}) {
+  const child = spawn(fileURLToPath(new URL("../with-test-daemon.sh", import.meta.url)), [...(scripted ? ["--scripted-model"] : []), process.execPath, "-e", INSIDE], { stdio: ["pipe", "pipe", "inherit"] });
   const ended = new Promise((resolve) => child.once("exit", resolve));
   const daemon = await new Promise((resolve, reject) => {
     let said = "";

@@ -8,6 +8,7 @@ import { difference, fingerprint, type Checkpoint } from "./control-room";
 import { ChevronDownIcon, MonitorIcon, PinIcon } from "lucide-react";
 
 import { useAppearance } from "@/platform/appearance";
+import type { SendNote } from "../../platform/chat-directory";
 import { getOmpLocal } from "@/platform/local-mode";
 import { cn } from "@/lib/utils";
 
@@ -74,6 +75,7 @@ function RunningTime({ since }: { since: number }): JSX.Element {
 export const DrawerSessionRow = memo(function DrawerSessionRow({
   session,
   workedHere,
+  send,
   state,
   selected,
   pinned,
@@ -94,6 +96,7 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
 }: {
   session: OmpSessionSummary;
   workedHere: boolean;
+  send?: SendNote;
   state: SessionState;
   selected: boolean;
   pinned: boolean;
@@ -136,8 +139,9 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
   const label = showsLine && !opening && before && change !== "first" && change !== "stale" && change !== "stopped" ? changeLabel(change, state) : null;
   const hasResult = change === "reply" || (change === "first" && state !== "working") || change === "update";
   const keepGist = workedHere && state === "unread" && session.snippet?.gist;
-  const brief = showsLine && canInspect && assistant && hasResult && !keepGist && !expanded && !opening ? replyPreview(assistant) : "";
+  const brief = !send && showsLine && canInspect && assistant && hasResult && !keepGist && !expanded && !opening ? replyPreview(assistant) : "";
   const line = opening ? { text: `Opening on ${elsewhere?.name}…`, tone: "muted" as const, count: undefined }
+    : send ? sessionLine(session, state, !showsLine, send)
     : change === "stale" ? { text: "Checking for updates", tone: "muted", count: undefined }
     : change === "stopped" ? { text: "Stopped early", tone: "danger", count: undefined }
     : sessionLine(session, state, !showsLine);

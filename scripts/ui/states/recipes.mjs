@@ -1332,6 +1332,15 @@ export const RECIPES = [
     run: async (ui) => { await openDrawer(ui); await ui.text("Comparing the two spoolers"); await ui.text("attic is offline"); }
   },
   {
+    id: "sessions-saved", group: "Sessions", title: "Chats available offline",
+    setup: (env) => {
+      const url = "https://desk-pc.example-tailnet.ts.net/app/";
+      const saved = ["Port the printer driver", "Nightly build is slow"].map((title, i) => ({ title, path: `C:/desk/${i}.jsonl`, activeAt: now - i * 60_000 }));
+      return { ompLocal: PHONE({ mode: "laptop", computers: [url, env.appUrl], otherChats: [{ url, state: "offline", seen: { "": { until: Date.now() + 86_400_000, chats: saved } } }] }) };
+    },
+    run: async (ui) => { await openDrawer(ui); await ui.click("[data-testid='offline-chats']"); await ui.text("Nightly build is slow"); }
+  },
+  {
     id: "sessions-one-computer", group: "Sessions", title: "The list narrowed to one computer", note: "chosen over the list; the others are a choice away",
     setup: (env) => ({ ompLocal: PHONE({ mode: "laptop", computers: ["https://desk-pc.example-tailnet.ts.net/app/", env.appUrl], shared: { computer: new URL(env.appUrl).origin },
       otherChats: [{ url: "https://desk-pc.example-tailnet.ts.net/app/", state: "online", sessions: [] }] }) }),

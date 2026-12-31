@@ -42,9 +42,9 @@ test("each level spends strictly more on the phone than the one below it, and on
   assert.ok(saver.cacheBytes < balanced.cacheBytes && balanced.cacheBytes < max.cacheBytes);
   assert.deepEqual([saver.lean, balanced.lean, max.lean], [true, false, false]);
   assert.ok(saver.pollScale > balanced.pollScale, "Data saver checks for new chats less often");
-  // Balanced is the app as it was before the setting: 8 chats, 4 MiB, a one-page lookahead.
-  assert.equal(balanced.cachedChats, 8);
-  assert.equal(balanced.cacheBytes, 4 * 1024 * 1024);
+  // Room for twenty recent chats and the chats opened while they were being saved.
+  assert.equal(balanced.cachedChats, 24);
+  assert.equal(balanced.cacheBytes, 24 * 1024 * 1024);
   assert.equal(balanced.prefetchEarlier, true);
 });
 

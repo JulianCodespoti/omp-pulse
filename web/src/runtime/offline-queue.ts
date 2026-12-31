@@ -481,12 +481,16 @@ function migrateNativeQueue(namespace: string): Promise<void> {
   return run;
 }
 
-function refreshVisibleNativeQueue(): void {
+function refreshVisibleNativeQueue(fromSender = false): void {
   if (!usesNativeOutbox() || activeNamespace === "anonymous") return;
   nativeRefreshNeeded = true;
   nativeChangeVersion++;
   syncNativePoll();
-  if (document.visibilityState === "hidden") return;
+  // While the reader is on the other computer the sender can reject a
+  // conditional prompt. Let just these hints update the shared directory.
+  // No background poll, and no reads after the last such send settles.
+  if (document.visibilityState === "hidden" && !(fromSender && cachedEntries.some(entry =>
+    entry.commandId.startsWith("after1-") && !entry.editToken && !isTerminal(entry.state)))) return;
   // A hint may postdate what the pending listing read; keep one trailing read.
   if (nativeRefresh) { nativeRefreshAgain = true; return; }
   const namespace = activeNamespace;
@@ -494,7 +498,7 @@ function refreshVisibleNativeQueue(): void {
     nativeRefresh = null;
     if (!nativeRefreshAgain) return;
     nativeRefreshAgain = false;
-    refreshVisibleNativeQueue();
+    refreshVisibleNativeQueue(true);
   });
   void migrateNativeQueue(namespace).catch(() => undefined);
 }
@@ -991,10 +995,10 @@ export function getServerSnapshot(): QueuedPrompt[] {
 if (typeof window !== "undefined") {
   ensureChannel();
   if (usesNativeOutbox()) {
-    subscribeNativeOutboxChanges(refreshVisibleNativeQueue);
+    subscribeNativeOutboxChanges(() => refreshVisibleNativeQueue(true));
     // Every restore catches up on hints missed while hidden or before setup.
     syncNativePoll();
-    document.addEventListener("visibilitychange", refreshVisibleNativeQueue);
+    document.addEventListener("visibilitychange", () => refreshVisibleNativeQueue());
     // Old cadence until the first reply shows whether this APK pushes.
     syncNativePoll();
   }
