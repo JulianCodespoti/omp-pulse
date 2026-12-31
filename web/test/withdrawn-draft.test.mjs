@@ -142,20 +142,30 @@ test('withdrawn contract keeps whitespace, photo-only entries and only actual lo
   assert.equal(parsed.truncated,false);
 });
 
+async function offer(c,index,record) {
+  const {requests}=c.f;
+  await c.act(()=>requests[index].resolve({ok:true,data:{recoveries:[record],hasMore:false}}));
+  const check=requests[index+1];
+  assert.equal(check.body.command,'get_queue_recovery');
+  assert.equal(check.body.params.knownRecoveryId,record.id);
+  const {data,...header}=record;
+  await c.act(()=>check.resolve({ok:true,data:{recoveries:[header],hasMore:false}}));
+}
+
 test('owner recovery is acknowledged after durable photos and duplicate replay does not duplicate a draft',async t=>{
   const c=await fixture(t,{text:'Saved'});
   const record={id:'1'.repeat(32),kind:'message',sessionPath:'/a',itemId:'item-1',data:{removed:true,text:'Withdrawn [Image 1]',images:[PHOTO]}};
   let replay;await c.act(()=>{replay=c.f.controller.sends.recoverWithdrawnQueue('/a')});
   assert.equal(c.f.requests[0].body.command,'get_queue_recovery');
-  await c.act(()=>c.f.requests[0].resolve({ok:true,data:{recoveries:[record],hasMore:false}}));
+  await offer(c,0,record);
   assert.equal(c.input().value,'Withdrawn [Image 1]\n\nSaved');
   assert.equal((await c.savedImages())[0].data,PHOTO.data);
-  assert.equal(c.f.requests[1].body.command,'acknowledge_queue_recovery');
-  assert.equal(c.f.requests[1].body.params.recoveryId,record.id);
-  await c.act(async()=>{c.f.requests[1].reject(Error('Lost acknowledgement'));await replay});
+  assert.equal(c.f.requests[2].body.command,'acknowledge_queue_recovery');
+  assert.equal(c.f.requests[2].body.params.recoveryId,record.id);
+  await c.act(async()=>{c.f.requests[2].reject(Error('Lost acknowledgement'));await replay});
   await c.act(()=>{replay=c.f.controller.sends.recoverWithdrawnQueue('/a')});
-  await c.act(()=>c.f.requests[2].resolve({ok:true,data:{recoveries:[record],hasMore:false}}));
-  await c.act(async()=>{c.f.requests[3].resolve({ok:true,data:{acknowledged:true}});await replay});
+  await offer(c,3,record);
+  await c.act(async()=>{c.f.requests[5].resolve({ok:true,data:{acknowledged:true}});await replay});
   await c.remount();
   assert.equal(c.input().value,'Withdrawn [Image 1]\n\nSaved');
   assert.deepEqual(Array.from(await c.savedImages(),image=>image.data),[PHOTO.data]);
@@ -167,14 +177,15 @@ test('failed photo persistence keeps the owner recovery unacknowledged until a s
   const record={id:'2'.repeat(32),kind:'message',sessionPath:'/a',itemId:'item-2',data:{removed:true,text:'Keep [Image 1]',images:[PHOTO]}};
   c.db.control.beforeTransaction=(name,mode)=>{if(name==='draft-attachments-v3'&&mode==='readwrite')throw Error('Storage unavailable')};
   let replay;await c.act(()=>{replay=c.f.controller.sends.recoverWithdrawnQueue('/a')});
-  await c.act(async()=>{c.f.requests[0].resolve({ok:true,data:{recoveries:[record],hasMore:false}});await replay});
+  await offer(c,0,record);
+  await replay;
   assert.equal(c.f.requests.some(request=>request.body.command==='acknowledge_queue_recovery'),false);
   c.db.control.beforeTransaction=undefined;
   await c.act(()=>{replay=c.f.controller.sends.recoverWithdrawnQueue('/a')});
-  await c.act(()=>c.f.requests[1].resolve({ok:true,data:{recoveries:[record],hasMore:false}}));
+  await offer(c,2,record);
   assert.equal((await c.savedImages())[0].data,PHOTO.data);
-  assert.equal(c.f.requests[2].body.command,'acknowledge_queue_recovery');
-  await c.act(async()=>{c.f.requests[2].resolve({ok:true,data:{acknowledged:true}});await replay});
+  assert.equal(c.f.requests[4].body.command,'acknowledge_queue_recovery');
+  await c.act(async()=>{c.f.requests[4].resolve({ok:true,data:{acknowledged:true}});await replay});
   assert.equal(c.input().value,'Keep [Image 1]');
   assert.equal(c.f.sends.length,0);
 });
@@ -766,3 +777,224 @@ test('a refused chat save restores only the draft, not a second command',async t
   await c.remount();await c.click('Send');
   assert.equal(c.db.rows().length,1);assert.equal(c.db.rows()[0].text,'Check!');assert.equal(c.input().value,'');
 });
+
+for (const native of [false,true]) for (const reload of [false,true])
+  test(`restoring an already sent edit after a lost queue acknowledgement (${native?'Android':'IDB'}, reload=${reload})`,async t=>{
+    const c=await fixture(t,{native});
+    const record={id:'d'.repeat(32),sessionPath:'/a',data:{removed:true,text:'Words [Image #1]',images:[PHOTO]}};
+    async function restore(view, data, drop=false){
+      const {requests,controller}=view.f;
+      const index=requests.length;
+      let replay;
+      await view.act(()=>{replay=controller.sends.recoverWithdrawnQueue('/a')});
+      await offer(view,index,data);
+      const ack=requests[index+2];
+      assert.equal(ack.body.command,'acknowledge_queue_recovery');
+      assert.equal(ack.body.params.recoveryId,data.id);
+      await view.act(async()=>{if(drop)ack.reject(new Error('Gone offline'));else ack.resolve({ok:true});await replay});
+    }
+    await restore(c,record,true);
+    c.f.nativeSave=true;
+    await c.type('Revised [Image #1]');
+    await c.click('Send');
+    assert.equal(c.f.sends.length,1);
+    assert.equal(c.f.sends[0][0],'Revised [Image #1]');
+    assert.deepEqual(plain(c.f.queue.getSnapshot(c.namespace)[0].recoveryIds),[record.id]);
+    assert.equal(c.input().value,'');
+    assert.equal(c.photos().length,0);
+    const next=reload?await fixture(t,{native,missAck:true,records:c.db.rows(),storage:c.exportStorage(),
+      drafts:c.db.rows('draft-attachments-v3'),nativeEntries:plain([...c.nativeRows])}):c;
+    await next.type('Next question');
+    // A read overtook the outbox, or its answer overtook the POST's reply.
+    await restore(next,record);
+    assert.deepEqual([next.input().value,next.photos().length],['Next question',0]);
+    await restore(next,{...record,id:'e'.repeat(32)});
+    assert.deepEqual([next.input().value,next.photos().length],['Words [Image #1]\n\nNext question',1]);
+    assert.equal(next.f.sends.length,reload?0:1);
+  });
+
+for(const source of ['IDB', 'Android', 'refused']) test(`a second outbox edit still owns the old recovery (${source})`,async t=>{
+  const c=await fixture(t,{native:source!=='IDB'});
+  const old='b'.repeat(32), payload=content(['Original [Image #1]'],[PHOTO]);
+  await c.act(()=>c.f.restore('/a',payload,c.namespace,old));
+  c.f.nativeSave=true;
+  await c.type('Revised [Image #1]');await c.click('Send');
+  const [entry]=c.f.queue.getSnapshot(c.namespace);
+  assert.equal(entry.text,'Revised [Image #1]');
+  if(source==='refused') await c.act(async()=>{
+    Object.assign(c.nativeRows.get(entry.commandId),{state:'failed',error:'agent_rejected: Synthetic refusal'});
+    await c.f.queue.flush(()=>{throw Error('No browser dispatch')},{namespace:c.namespace,isTransient:()=>false});
+  });
+  await c.click('Edit');
+  assert.equal(await c.f.queue.getQueued(entry.commandId,c.namespace),null);
+  await c.remount();
+  assert.deepEqual([c.input().value,c.photos().length],['Revised [Image #1]',1]);
+  // The old Stop acknowledgement never got there. The edited prompt
+  // never arrived either, so the owner offers the original on reconnect.
+  await c.act(()=>c.f.restore('/a',payload,c.namespace,old));
+  assert.deepEqual([c.input().value,c.photos().length],['Revised [Image #1]',1]);
+  await c.type('Final [Image #1]');await c.click('Send');
+  const [next]=c.f.queue.getSnapshot(c.namespace);
+  assert.deepEqual(plain(next.recoveryIds),[old]);
+  assert.equal(next.imageCount,1);
+});
+
+test('an edit cannot drop the outbox copy if the draft cannot take its recovery IDs',async t=>{
+  const c=await fixture(t);
+  const id='c'.repeat(32), old=content(['Original'],[PHOTO]);
+  await c.act(()=>c.f.restore('/a',old,c.namespace,id));
+  c.f.nativeSave=true;
+  await c.type('Revised');await c.click('Send');
+  const [entry]=c.f.queue.getSnapshot(c.namespace);
+  const save=c.w.Storage.prototype.setItem;
+  c.w.Storage.prototype.setItem=function(key,value){
+    if(key.startsWith('omp-draft:')&&value.includes(id))throw Error('Quota exceeded');
+    return save.call(this,key,value);
+  };
+  try {await c.click('Edit')} finally {c.w.Storage.prototype.setItem=save}
+  assert.ok((await c.f.queue.getQueued(entry.id,c.namespace)).editToken);
+  await c.remount();await c.click('Edit');
+  assert.equal(await c.f.queue.getQueued(entry.id,c.namespace),null);
+  await c.act(()=>c.f.restore('/a',old,c.namespace,id));
+  assert.deepEqual([c.input().value,c.photos().length],['Revised',1]);
+  await c.act(()=>c.f.switch('/b'));
+  await c.act(()=>c.f.restore('/b',old,c.namespace,id));
+  assert.deepEqual([c.input().value,c.photos().length],['Original',1]);
+});
+
+for (const native of [false,true]) test(`an edited Stop already saved in the outbox follows the conversation once (${native?'Android':'IDB'})`,async t=>{
+  const c=await fixture(t,{native});
+  const id='a'.repeat(32), old=content(['From Stop [Image #1]'],[PHOTO]);
+  await c.act(()=>c.f.restore('/a',old,c.namespace,id));
+  c.f.nativeSave=true;
+  await c.type('Revised [Image #1]');await c.click('Send');
+  assert.equal(c.f.sends.length,1);
+  assert.deepEqual([c.input().value,c.photos().length],['',0]);
+  // A second phone spoke first. The daemon moved the recovery before
+  // our outbox could send its command or acknowledge the old draft.
+  const {controller,requests}=c.f;
+  controller.openSession=async path=>c.f.switch(path);
+  await c.act(()=>controller.events.handleEventFrame({type:'event',event:{type:'session_follow',sessionPath:'/b',reason:'continued'}},controller.chat.generation,'/a'));
+  assert.equal(controller.chat.path,'/b');
+  await c.type('Next');
+  async function replay(paths){
+    const start=requests.length;
+    let task;
+    await c.act(()=>{task=controller.sends.recoverWithdrawnQueue('/b')});
+    const record={id,sessionPath:'/b',previousPaths:paths,data:{removed:true,text:old.messages[0].text,images:[PHOTO]}};
+    await offer(c,start,record);
+    assert.equal(requests[start+2]?.body.command,'acknowledge_queue_recovery');
+    assert.equal(requests[start+2]?.body.sessionPath,'/b');
+    await c.act(async()=>{requests[start+2].resolve({ok:true});await task});
+  }
+  await replay(['/a']);
+  assert.deepEqual([c.input().value,c.photos().length],['Next',0]);
+  await replay(['/unrelated']);
+  assert.deepEqual([c.input().value,c.photos().length],['From Stop [Image #1]\n\nNext',1]);
+});
+
+for (const reached of [true,false]) test(`checking a submitted Stop draft while the chat moves to a copy, reached=${reached}`,async t=>{
+  const c=await fixture(t,{missAck:true});
+  const id='a'.repeat(32);
+  await c.act(()=>c.f.restore('/a',content(['From Stop']),c.namespace,id));
+  c.f.nativeSave=true;
+  await c.type('Revised');await c.click('Send');
+  assert.equal(c.db.rows().length,1);
+  const answer=Promise.withResolvers();
+  const checks=[];
+  // The local terminal row has aged out. Its scoped receipt is still
+  // being looked up when the daemon sends us to the next file.
+  const next=await fixture(t,{missAck:true,storage:c.exportStorage(),lookup:({sessionPath})=>{checks.push(sessionPath);return answer.promise}});
+  assert.deepEqual(checks,['/a']);
+  const {controller}=next.f;
+  controller.openSession=async path=>next.f.switch(path);
+  await next.act(()=>controller.events.handleEventFrame({type:'event',event:{type:'session_follow',sessionPath:'/b',reason:'continued'}},controller.chat.generation,'/a'));
+  assert.equal(controller.chat.path,'/b');
+  await next.act(()=>answer.resolve(reached?{receipt:{state:'completed'}}:null));
+  assert.equal(next.input().value,reached?'':'Revised');
+  assert.equal(next.f.sends.length,0);
+  assert.deepEqual([...new Set(checks)],['/a'],'the original session still owns the receipt');
+});
+
+for (const after of ['sent','still waiting','replaced','read failed','reopened','left']) {
+  test(`a queued draft overtaken by another phone: ${after}`,async t=>{
+    const c=await fixture(t,{text:'Next'});
+    const old={id:'a'.repeat(32),sessionPath:'/a',data:{removed:true,text:'Before',images:[PHOTO]}};
+    const replacement={...old,id:'b'.repeat(32),data:{removed:true,text:'Another'}};
+    const {controller,requests}=c.f;
+    let replay;await c.act(()=>{replay=controller.sends.recoverWithdrawnQueue('/a')});
+    assert.equal(requests[0].body.command,'get_queue_recovery');
+    if(after==='left'||after==='reopened') {
+      await c.act(()=>c.f.switch('/b'));
+      if(after==='reopened')await c.act(()=>c.f.switch('/a'));
+    } else await c.act(()=>c.f.save([{id:'sent',sourceEntryId:'sent',createdAt:new c.w.Date(1),role:'user',text:'Revised',parts:[{kind:'text',text:'Revised'}]}]));
+    await c.act(()=>requests[0].resolve({ok:true,data:{recoveries:[old]}}));
+    if(after==='left') {
+      assert.equal(requests.length,1,'leave the journal alone in another chat');
+      await c.act(()=>c.f.switch('/a'));
+    } else {
+      assert.equal(requests[1]?.body.command,'get_queue_recovery','ask again before adding anything to Next');
+      assert.deepEqual([c.input().value,c.photos().length],['Next',0]);
+      const current=after==='still waiting'?old:after==='replaced'?replacement:null;
+      await c.act(()=>{
+        if(after==='read failed')requests[1].reject(Error('link down'));
+        else requests[1].resolve({ok:true,data:{recoveries:current?[current]:[]}});
+      });
+      if(current) {
+        if(current.id!==old.id) {
+          assert.equal(requests[2].body.params.knownRecoveryId,current.id);
+          await c.act(()=>requests[2].resolve({ok:true,data:{recoveries:[current]}}));
+        }
+        const ack=requests.at(-1);
+        assert.equal(ack.body.command,'acknowledge_queue_recovery');
+        assert.equal(ack.body.params.recoveryId,current.id);
+        await c.act(()=>ack.resolve({ok:true}));
+      } else assert.equal(requests.length,2);
+    }
+    await replay;
+    await c.remount();
+    const want=after==='still waiting'?['Before\n\nNext',1]:after==='replaced'?['Another\n\nNext',0]:['Next',0];
+    assert.deepEqual([c.input().value,c.photos().length],want);
+    assert.equal(c.f.sends.length,0);
+  });
+}
+
+for (const after of ['gone','same','new','offline','left','crossed again']) {
+  test(`another phone sends while this one still has no history: ${after}`,async t=>{
+    const c=await fixture(t,{text:'Next'});
+    const old={id:'1'.repeat(32),sessionPath:'/a',data:{removed:true,text:'Before',images:[PHOTO]}};
+    const replacement={id:'2'.repeat(32),sessionPath:'/a',data:{removed:true,text:'Later'}};
+    const {controller,requests}=c.f;
+    let replay;await c.act(()=>{replay=controller.sends.recoverWithdrawnQueue('/a')});
+    // The response with the old photo took longer than another phone's
+    // entire edit. This phone has not heard about the new prompt yet.
+    await c.act(()=>requests[0].resolve({ok:true,data:{recoveries:[old]}}));
+    assert.deepEqual([c.input().value,c.photos().length],['Next',0],'do not insert the old draft yet');
+    assert.equal(requests[1]?.body.command,'get_queue_recovery');
+    assert.equal(requests[1].body.params.knownRecoveryId,old.id);
+    const confirm=(index,records)=>c.act(()=>requests[index].resolve({ok:true,data:{recoveries:records}}));
+    if(after==='left')await c.act(()=>c.f.switch('/b'));
+    if(after==='crossed again')await c.act(()=>c.f.save([{id:'sent',role:'user',text:'Revised',parts:[{kind:'text',text:'Revised'}],createdAt:new c.w.Date(1)}]));
+    if(after==='offline')await c.act(()=>requests[1].reject(Error('away')));
+    else if(after==='gone')await confirm(1,[]);
+    else if(after==='new')await confirm(1,[replacement]);
+    else await confirm(1,[{id:old.id,sessionPath:'/a'}]);
+    if(after==='new'||after==='crossed again') {
+      assert.equal(requests[2].body.command,'get_queue_recovery');
+      assert.equal(requests[2].body.params.knownRecoveryId,after==='new'?replacement.id:old.id);
+      await confirm(2,after==='new'?[{id:replacement.id,sessionPath:'/a'}]:[]);
+    }
+    if(after==='same'||after==='new') {
+      const ack=requests.at(-1);
+      assert.equal(ack.body.command,'acknowledge_queue_recovery');
+      assert.equal(ack.body.params.recoveryId,after==='same'?old.id:replacement.id);
+      await c.act(()=>ack.resolve({ok:true}));
+    } else assert.equal(requests.some(r=>r.body.command==='acknowledge_queue_recovery'),false);
+    await replay;
+    if(after==='left')await c.act(()=>c.f.switch('/a'));
+    await c.remount();
+    const want=after==='same'?['Before\n\nNext',1]:after==='new'?['Later\n\nNext',0]:['Next',0];
+    assert.deepEqual([c.input().value,c.photos().length],want);
+    assert.equal(c.f.sends.length,0);
+  });
+}

@@ -54,7 +54,8 @@ public final class NativeOutbox {
     // other. 3 has all of them; the upgrade adds whichever columns are
     // missing, so a v2 database from either build reaches the same schema.
     // 4 adds crash-durable draft-edit reservations without changing receipt states.
-    private static final int DATABASE_VERSION = 4;
+    // 5 keeps the withdrawn draft IDs with the edit if Android sends it after a restart.
+    private static final int DATABASE_VERSION = 5;
     private static final int MAX_ROWS = 50;
     private static final long MAX_BYTES = 32L * 1024 * 1024;
     private static final long TERMINAL_TTL_MS = 24L * 60 * 60 * 1000;
@@ -678,6 +679,14 @@ public final class NativeOutbox {
             editToken = (String) reservation;
         }
 
+        JSONArray recoveryIds = command.optJSONArray("recoveryIds");
+        if (recoveryIds != null) {
+            if (recoveryIds.length() > 64) throw new IllegalArgumentException("Too many recovery IDs");
+            for (int i = 0; i < recoveryIds.length(); i++) {
+                if (!recoveryIds.getString(i).matches("[0-9a-fA-F]{32}"))
+                    throw new IllegalArgumentException("Invalid recovery ID");
+            }
+        }
         long textBytes = utf8Length(text);
         long imageBytes = 0;
         MessageDigest fingerprint = MessageDigest.getInstance("SHA-256");
@@ -788,6 +797,7 @@ public final class NativeOutbox {
                     values.put("notify_kind", command.optString("kind", "agent_end"));
                     values.put("notify_tag", command.optString("tag", ""));
                     values.put("delivery", delivery(command));
+                    if (recoveryIds != null) values.put("recovery_ids", recoveryIds.toString());
                     db.insertOrThrow("commands", null, values);
                     for (int i = 0; i < prepared.size(); i++) {
                         ContentValues attachment = new ContentValues();
@@ -864,6 +874,8 @@ public final class NativeOutbox {
         if (editToken != null) result.put("editToken", editToken);
         String delivery = row.getString(row.getColumnIndexOrThrow("delivery"));
         if (delivery != null) result.put("delivery", delivery);
+        String recoveries = row.getString(row.getColumnIndexOrThrow("recovery_ids"));
+        if (recoveries != null) result.put("recoveryIds", new JSONTokener(recoveries).nextValue());
         return result;
     }
 
@@ -1254,6 +1266,11 @@ public final class NativeOutbox {
             if (delivery != null) {
                 writer.write(",\"delivery\":");
                 writeJsonString(writer, delivery);
+            }
+            JSONArray recoveryIds = command.optJSONArray("recoveryIds");
+            if (recoveryIds != null) {
+                writer.write(",\"recoveryIds\":");
+                writer.write(recoveryIds.toString());
             }
             List<Attachment> attachments = getAttachments(context, namespace, origin,
                     command.getString("commandId"));
@@ -1874,7 +1891,7 @@ public final class NativeOutbox {
                     "legacy INTEGER NOT NULL,may_post INTEGER NOT NULL,payload_hash TEXT NOT NULL," +
                     "payload_bytes INTEGER NOT NULL,notification_reply INTEGER NOT NULL," +
                     "notify_title TEXT NOT NULL,notify_body TEXT NOT NULL,notify_kind TEXT NOT NULL," +
-                    "notify_tag TEXT NOT NULL,delivery TEXT,PRIMARY KEY(namespace,origin,command_id))");
+                    "notify_tag TEXT NOT NULL,delivery TEXT,recovery_ids TEXT,PRIMARY KEY(namespace,origin,command_id))");
             db.execSQL("CREATE TABLE attachments(" +
                     "namespace TEXT NOT NULL,origin TEXT NOT NULL,command_id TEXT NOT NULL," +
                     "image_index INTEGER NOT NULL,mime_type TEXT NOT NULL,file_path TEXT NOT NULL," +
@@ -1905,6 +1922,9 @@ public final class NativeOutbox {
             }
             if (!columns.contains("edit_token")) {
                 db.execSQL("ALTER TABLE commands ADD COLUMN edit_token TEXT");
+            }
+            if (!columns.contains("recovery_ids")) {
+                db.execSQL("ALTER TABLE commands ADD COLUMN recovery_ids TEXT");
             }
         }
     }

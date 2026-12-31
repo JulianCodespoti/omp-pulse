@@ -395,6 +395,7 @@ export interface PromptRequest {
   sessionPath: string;
   text: string;
   images?: { data: string; mimeType: string }[];
+  recoveryIds?: readonly string[];
   /** How a send joins a running turn; absent = steer (src/omp/child.rs `PromptDelivery`). */
   delivery?: PromptDelivery;
 }

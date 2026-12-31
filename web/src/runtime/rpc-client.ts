@@ -744,6 +744,7 @@ export class DaemonApi {
     beforePost?: () => Promise<void>,
     delivery?: PromptDelivery,
     protocol = this.ensureReceiptProtocol(),
+    recoveryIds?: readonly string[],
   ): Promise<PromptResponse> {
     try {
       await protocol;
@@ -754,6 +755,7 @@ export class DaemonApi {
     const body: PromptRequest = { commandId, sessionPath: promptPath({ commandId, sessionPath }), text };
     if (images.length > 0) body.images = images.map((image) => ({ ...image }));
     if (delivery) body.delivery = delivery;
+    if (recoveryIds) body.recoveryIds = recoveryIds;
     const data = await this.fetchJson<PromptResponse>("/api/prompt", {
       method: "POST",
       body: JSON.stringify(body),
@@ -2196,6 +2198,7 @@ export async function sendPromptDurably(
         () => assertDispatchCurrent(queued, namespace, isCurrent),
         queued.delivery,
         protocol,
+        queued.recoveryIds,
       );
     },
     { isTransient: transientDeliveryError, namespace, isCurrent,

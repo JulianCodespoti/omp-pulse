@@ -147,7 +147,8 @@ export class AttachmentDraft {
   async restoreContent(
     messages: readonly WithdrawnMessage[], saveText: (text: string, recoveryId: string, references: readonly DraftImageReference[]) => void,
     recoveryId: string = makeCommandId(), removedImageIds: readonly string[] = [],
-  ): Promise<void> {
+    wasSent?: (id: string) => Promise<boolean>,
+  ): Promise<boolean> {
     if (this.disposed) throw new Error("The draft is no longer available.");
     const generation = this.generation;
     for (const id of removedImageIds) this.removedRecoveryImages.add(id);
@@ -159,7 +160,12 @@ export class AttachmentDraft {
     const run = async () => {
       try {
         await this.ready;
+        // Send clears both the draft and its recovery IDs. A delayed reply
+        // must not put its old text or photos into the next question.
+        if (this.lease && !this.lease.committed) await this.lease.enqueued;
+        const sent = await wasSent?.(recoveryId);
         if (generation !== this.generation) throw new Error("Draft recovery was cancelled.");
+        if (sent) return false;
         const images: DraftAttachment[] = [];
         const texts: string[] = [];
         const references: DraftImageReference[] = [];
@@ -204,6 +210,7 @@ export class AttachmentDraft {
         await this.persist();
         if (textError) throw textError;
         this.update({ error: null });
+        return true;
       } catch (error) {
         if (generation === this.generation) this.setError(message(error));
         throw error;
@@ -213,8 +220,8 @@ export class AttachmentDraft {
       }
     };
     const result = this.intakeTail.then(run, run);
-    this.intakeTail = result.catch(() => undefined);
-    await result;
+    this.intakeTail = result.then(() => undefined, () => undefined);
+    return result;
   }
   /** A recovery already visible in the editor must become durable before a
    * send captures its cleanup revision, or a later flush could replay it. */

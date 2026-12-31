@@ -40,6 +40,21 @@ async function fixture(t,{indexedDB=false}={}){
 const deadline=row=>row.updatedAt+60000+Math.ceil((row.text.length*2+row.imageBytes)*1000/(32*1024));
 const plain=x=>JSON.parse(JSON.stringify(x));
 
+for (const indexedDB of [false, true]) test(`a saved edit owns only its chat's journal entries (${indexedDB ? 'IDB' : 'fallback'})`, async t => {
+  const { f } = await fixture(t, { indexedDB });
+  const { namespace, queue } = f, first = 'a'.repeat(32), second = 'b'.repeat(32);
+  await queue.enqueue({ namespace, sessionPath: '/a', text: 'different words', commandId: 'recover' },
+    () => [first, '["outbox-edit","local"]', second]);
+  const saved = await f.rehydrate();
+  assert.deepEqual(plain(saved.recoveryIds), [first, second]);
+  assert.equal(await queue.submittedRecovery('/a', namespace, second), true);
+  assert.equal(await queue.submittedRecovery('/b', namespace, second), false);
+  assert.equal(await queue.submittedRecovery('/a', 'different', second), false);
+  assert.equal(await queue.submittedRecovery('/a', namespace, 'c'.repeat(32)), false);
+  assert.equal(queue.sameQueuedIntent(saved, { ...saved, recoveryIds: [first] }), false);
+  assert.deepEqual(f.calls.length, 0);
+});
+
 for(const indexedDB of [false,true])test('young hydrated claim expires on existing offline visible tick, without replay '+(indexedDB?'IDB':'fallback'),async t=>{
  const {w,f,tick}=await fixture(t,{indexedDB});await f.seed();await f.dispatch();await f.rehydrate();const before=plain(await f.get());
  w.now=deadline(before);await tick();assert.deepEqual(plain(await f.get()),before);

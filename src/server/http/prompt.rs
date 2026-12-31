@@ -295,6 +295,9 @@ pub(super) async fn send(state: Arc<AppState>, body: Value, grant: Option<Grant>
     let Ok(session) = session_str(&path) else {
         return err("invalid session path");
     };
+    let Some(recovery_ids) = queue_recovery::prompt_ids(&body) else {
+        return err_status(StatusCode::BAD_REQUEST, "invalid recovery IDs");
+    };
     let fingerprint = CommandLedger::fingerprint(&session, text, &images);
     let witness = CommandLedger::transcript_witness(&session, text, images.len());
     // Before the ledger knows of it: what it knows of and nobody is sending was
@@ -306,7 +309,13 @@ pub(super) async fn send(state: Arc<AppState>, body: Value, grant: Option<Grant>
     // the independent task *before* that write: losing the link as it committed
     // used to leave a dispatching receipt with nobody to send the message.
     // Retrying the command ID could only return that same receipt.
-    let route = crate::task::spawn(admit_prompt(state, sending, fingerprint, witness));
+    let route = crate::task::spawn(admit_prompt(
+        state,
+        sending,
+        fingerprint,
+        witness,
+        recovery_ids,
+    ));
     match route.await {
         Ok(response) => response,
         Err(e) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
@@ -318,6 +327,7 @@ async fn admit_prompt(
     sending: Arc<Sending>,
     fingerprint: String,
     witness: String,
+    recovery_ids: Vec<String>,
 ) -> Response {
     // The phone may name the original file or the copy. Find their common
     // destination before writing the receipt, but keep it bound to the name
@@ -329,14 +339,36 @@ async fn admit_prompt(
         let commands = Arc::clone(&state.commands);
         let destination = chat.file().to_owned();
         let item = Arc::clone(&sending);
+        let journals = (!recovery_ids.is_empty()).then(|| {
+            (
+                state.cfg.state_dir.clone(),
+                state.children.working_file(&chat),
+            )
+        });
         move || {
-            commands.submit_dispatching_witnessed(
+            let result = commands.submit_dispatching_witnessed(
                 &item.command_id,
                 &item.session,
                 &destination,
                 &fingerprint,
                 Some(&witness),
-            )
+            );
+            // Only a newly admitted edit can acknowledge a withdrawal. A retry
+            // must not attach different journal IDs to an existing command.
+            if matches!(
+                result,
+                Ok(crate::authority::command_ledger::Submission::New(_))
+            ) && let Some((dir, working)) = journals
+            {
+                for id in recovery_ids {
+                    if let Err(error) =
+                        queue_recovery::acknowledge(&dir, &item.session, &working, &id)
+                    {
+                        tracing::warn!(%error, "could not acknowledge a submitted draft");
+                    }
+                }
+            }
+            result
         }
     });
     let submitted = match submitted.await {

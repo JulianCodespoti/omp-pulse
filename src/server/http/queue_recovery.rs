@@ -189,6 +189,23 @@ fn write_record(path: &FsPath, record: &impl serde::Serialize) -> Result<(), Str
     result.map_err(|e| format!("cannot persist withdrawn draft: {e}"))
 }
 
+// A phone may still have the edited draft waiting to send to a previous
+// file. Only these names, not another chat with an equal item ID, identify
+// the same recovery. Bound the list even across repeated folder moves.
+fn remember_path(record: &mut Value, session: &str) {
+    const MAX_PATHS: usize = 64;
+    let mut paths = match record["previousPaths"].take() {
+        Value::Array(paths) => paths,
+        _ => Vec::new(),
+    };
+    paths.retain(|p| p.is_string() && p != session);
+    paths.push(json!(session));
+    if paths.len() > MAX_PATHS {
+        paths.drain(..paths.len() - MAX_PATHS);
+    }
+    record["previousPaths"] = Value::Array(paths);
+}
+
 /// A chat goes on in another file. The phones that follow it ask for its drafts
 /// under that name, so they are kept under that name from now on.
 pub(super) fn follow(state_dir: &FsPath, from: &str, to: &str) -> Result<(), String> {
@@ -202,6 +219,10 @@ pub(super) fn follow(state_dir: &FsPath, from: &str, to: &str) -> Result<(), Str
         let Ok(mut record) = serde_json::from_slice::<Value>(&bytes) else {
             continue;
         };
+        if record["sessionPath"].as_str() != Some(from) {
+            continue;
+        }
+        remember_path(&mut record, from);
         record["sessionPath"] = json!(to);
         write_record(&prepared_directory(state_dir, to)?.join(name), &record)?;
         let _ = std::fs::remove_file(&old);
@@ -211,7 +232,12 @@ pub(super) fn follow(state_dir: &FsPath, from: &str, to: &str) -> Result<(), Str
 
 /// The drafts withdrawn from the chat a phone knows as `asked`, whose agent
 /// may write `working` by now.
-pub(super) fn replay(state_dir: &FsPath, asked: &str, working: &str) -> Result<Value, String> {
+pub(super) fn replay(
+    state_dir: &FsPath,
+    asked: &str,
+    working: &str,
+    known_id: Option<&str>,
+) -> Result<Value, String> {
     let known = |session: &str| match records(&directory(state_dir, session)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         found => found.map_err(|e| format!("cannot read withdrawn drafts: {e}")),
@@ -233,7 +259,19 @@ pub(super) fn replay(state_dir: &FsPath, asked: &str, working: &str) -> Result<V
             return Err("withdrawn draft belongs to another session".into());
         }
         // The phone takes a draft only for the chat it asked about.
-        record["sessionPath"] = json!(asked);
+        if session != asked {
+            remember_path(&mut record, session);
+            record["sessionPath"] = json!(asked);
+        }
+        // A second phone may have used the withdrawal since the read.
+        // Confirm the identity and current paths without making the phone
+        // download the same photos twice. A different draft still needs them.
+        if let Some(id) = known_id
+            && record["id"] == id
+            && let Some(fields) = record.as_object_mut()
+        {
+            fields.remove("data");
+        }
         return Ok(Value::Object(serde_json::Map::from_iter([
             ("recoveries".into(), Value::Array(vec![record])),
             ("hasMore".into(), Value::Bool(index + 1 < paths.len())),
@@ -242,14 +280,42 @@ pub(super) fn replay(state_dir: &FsPath, asked: &str, working: &str) -> Result<V
     Ok(json!({"recoveries": []}))
 }
 
-pub(super) fn acknowledge(state_dir: &FsPath, session: &str, id: &str) -> Result<Value, String> {
-    if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+fn valid_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Check the whole list before admission. Never acknowledge half a request.
+pub(super) fn prompt_ids(body: &Value) -> Option<Vec<String>> {
+    let Some(value) = body.get("recoveryIds") else {
+        return Some(Vec::new());
+    };
+    let ids = value.as_array()?;
+    if ids.len() > MAX_RECORDS_PER_SESSION {
+        return None;
+    }
+    ids.iter()
+        .map(|id| id.as_str().filter(|s| valid_id(s)).map(str::to_owned))
+        .collect()
+}
+
+pub(super) fn acknowledge(
+    state_dir: &FsPath,
+    asked: &str,
+    working: &str,
+    id: &str,
+) -> Result<Value, String> {
+    if !valid_id(id) {
         return Err("invalid recovery ID".into());
     }
-    match std::fs::remove_file(directory(state_dir, session).join(format!("{id}.json"))) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("cannot acknowledge withdrawn draft: {e}")),
+    for session in [asked, working] {
+        match std::fs::remove_file(directory(state_dir, session).join(format!("{id}.json"))) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot acknowledge withdrawn draft: {e}")),
+        }
+        if asked == working {
+            break;
+        }
     }
     Ok(json!({"acknowledged": true}))
 }
@@ -300,7 +366,7 @@ mod tests {
         // observe its file with a bounded yield loop, never elapsed-time sleeps.
         let recovery = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
-                let value = replay(&root, "session", "session").unwrap();
+                let value = replay(&root, "session", "session", None).unwrap();
                 if !value["recoveries"].as_array().unwrap().is_empty() {
                     break value;
                 }
@@ -322,34 +388,37 @@ mod tests {
         let original = json!({"steering":[{"text":"look [Photo 1]","images":[{"data":"photo-bytes","mimeType":"image/png"}]}],"followUp":[{"text":"","images":[{"data":"second","mimeType":"image/jpeg"}]}]});
         let stored = retain(&root, "session-a", "queue", None, original.clone()).unwrap();
         let id = stored["recoveryId"].as_str().unwrap();
-        let first = replay(&root, "session-a", "session-a").unwrap();
+        let first = replay(&root, "session-a", "session-a", None).unwrap();
         assert_eq!(first["recoveries"][0]["data"], stored);
+        let check = replay(&root, "session-a", "session-a", Some(id)).unwrap();
+        assert_eq!(check["recoveries"][0]["id"], id);
+        assert!(check["recoveries"][0].get("data").is_none());
         assert_eq!(
-            replay(&root, "session-a", "session-a").unwrap(),
+            replay(&root, "session-a", "session-a", None).unwrap(),
             first,
             "reads never consume recovery"
         );
         assert_eq!(
-            replay(&root, "session-b", "session-b").unwrap()["recoveries"],
+            replay(&root, "session-b", "session-b", None).unwrap()["recoveries"],
             json!([])
         );
-        acknowledge(&root, "session-b", id).unwrap();
+        acknowledge(&root, "session-b", "session-b", id).unwrap();
         assert_eq!(
-            replay(&root, "session-a", "session-a").unwrap(),
+            replay(&root, "session-a", "session-a", None).unwrap(),
             first,
             "ack is session scoped"
         );
-        assert!(acknowledge(&root, "session-a", "../other").is_err());
-        acknowledge(&root, "session-a", id).unwrap();
-        acknowledge(&root, "session-a", id).unwrap();
+        assert!(acknowledge(&root, "session-a", "session-a", "../other").is_err());
+        acknowledge(&root, "session-a", "session-a", id).unwrap();
+        acknowledge(&root, "session-a", "session-a", id).unwrap();
         assert_eq!(
-            replay(&root, "session-a", "session-a").unwrap()["recoveries"],
+            replay(&root, "session-a", "session-a", None).unwrap()["recoveries"],
             json!([])
         );
         let message = json!({"removed":true,"text":"","images":[{"data":"only-photo","mimeType":"image/webp"}]});
         let saved = retain(&root, "session-a", "message", Some("item-7"), message).unwrap();
         assert_eq!(
-            replay(&root, "session-a", "session-a").unwrap()["recoveries"][0]["data"],
+            replay(&root, "session-a", "session-a", Some(id)).unwrap()["recoveries"][0]["data"],
             saved
         );
         std::fs::remove_dir_all(root).unwrap();
@@ -400,8 +469,52 @@ mod tests {
             .unwrap()
             .set_modified(std::time::UNIX_EPOCH)
             .unwrap();
-        let replayed = replay(&root, "s", "s").unwrap();
+        let replayed = replay(&root, "s", "s", None).unwrap();
         assert_eq!(replayed["recoveries"].as_array().unwrap().len(), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_bounded_sets_of_journal_ids_can_accompany_a_prompt() {
+        let id = "a".repeat(32);
+        let ids = vec![id.clone(); MAX_RECORDS_PER_SESSION];
+        assert_eq!(prompt_ids(&json!({})), Some(Vec::new()));
+        assert_eq!(prompt_ids(&json!({"recoveryIds": ids})), Some(ids));
+        let too_many = vec![id.clone(); MAX_RECORDS_PER_SESSION + 1];
+        for bad in [
+            json!(too_many),
+            json!(id),
+            json!([id, false]),
+            json!([id, "../other"]),
+        ] {
+            assert!(prompt_ids(&json!({"recoveryIds": bad})).is_none());
+        }
+    }
+
+    #[test]
+    fn a_copy_keeps_the_paths_of_this_record_only() {
+        let root = root();
+        let removed = json!({"removed":true,"text":"hello"});
+        for session in ["old", "unrelated"] {
+            retain(&root, session, "message", Some("one"), removed.clone()).unwrap();
+        }
+        follow(&root, "old", "middle").unwrap();
+        follow(&root, "middle", "new").unwrap();
+        let here = replay(&root, "new", "new", None).unwrap();
+        let stale = replay(&root, "old", "new", None).unwrap();
+        assert_eq!(
+            here["recoveries"][0]["previousPaths"],
+            json!(["old", "middle"])
+        );
+        assert_eq!(
+            stale["recoveries"][0]["previousPaths"],
+            json!(["old", "middle", "new"])
+        );
+        let id = here["recoveries"][0]["id"].as_str().unwrap();
+        acknowledge(&root, "old", "new", id).unwrap();
+        let other = replay(&root, "unrelated", "unrelated", None).unwrap();
+        assert_eq!(other["recoveries"][0]["id"], id);
+        assert!(other["recoveries"][0].get("previousPaths").is_none());
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -412,20 +525,20 @@ mod tests {
         let saved = retain(&root, "old", "message", Some("item-1"), removed).unwrap();
         // Withdrawn from an agent that has moved on, and asked for by a phone
         // that has not.
-        let asked = replay(&root, "phone", "old").unwrap();
+        let asked = replay(&root, "phone", "old", None).unwrap();
         assert_eq!(asked["recoveries"][0]["sessionPath"], "phone");
         assert_eq!(asked["recoveries"][0]["data"], saved);
         follow(&root, "old", "new").unwrap();
-        let there = replay(&root, "new", "new").unwrap();
+        let there = replay(&root, "new", "new", None).unwrap();
         assert_eq!(there["recoveries"][0]["sessionPath"], "new");
         assert_eq!(
-            replay(&root, "old", "old").unwrap()["recoveries"],
+            replay(&root, "old", "old", None).unwrap()["recoveries"],
             json!([])
         );
         let id = saved["recoveryId"].as_str().unwrap();
-        acknowledge(&root, "new", id).unwrap();
+        acknowledge(&root, "old", "new", id).unwrap();
         assert_eq!(
-            replay(&root, "new", "new").unwrap()["recoveries"],
+            replay(&root, "new", "new", None).unwrap()["recoveries"],
             json!([])
         );
         std::fs::remove_dir_all(root).unwrap();

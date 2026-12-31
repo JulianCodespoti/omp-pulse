@@ -207,7 +207,7 @@ export function OutgoingMessages({ controller, pending, onChooseModel, onOutboxC
     return {
       edit: entry.state === "saved" ? () => act(key, async () => {
         const restored = await actions.edit(async (withdrawn, namespace, recoveryId) => {
-          await restoreWithdrawnDraft(entry.sessionPath, withdrawn, namespace, recoveryId);
+          await restoreWithdrawnDraft(entry.sessionPath, withdrawn, namespace, recoveryId, { replaces: entry.recoveryIds });
         });
         if (restored) dropEcho(entry.commandId);
         else showToast("This saved message has moved on.", "info");

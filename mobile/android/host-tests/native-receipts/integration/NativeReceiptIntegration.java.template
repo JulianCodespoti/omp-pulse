@@ -50,7 +50,7 @@ final class NativeOutbox extends JobPlatform {
     private static final Set<StatusKey> STATUS_KEYS=new HashSet<>();
     private static final TestExecutor STATUS=new TestExecutor();
     private static final TestDeadlines DEADLINES=new TestDeadlines();
-    private static final List<String> COMMAND_COLUMNS=Arrays.asList("namespace","origin","command_id","session_path","text","created_at","updated_at","state","receipt","receipt_binding","receipt_revision","error","edit_token","legacy","may_post","payload_hash","payload_bytes","notification_reply","notify_title","notify_body","notify_kind","notify_tag","delivery");
+    private static final List<String> COMMAND_COLUMNS=Arrays.asList("namespace","origin","command_id","session_path","text","created_at","updated_at","state","receipt","receipt_binding","receipt_revision","error","edit_token","legacy","may_post","payload_hash","payload_bytes","notification_reply","notify_title","notify_body","notify_kind","notify_tag","delivery","recovery_ids");
     // Current-schema fixture used to exercise production queries. Declared before DB:
     // static initializers run in order.
     private static final Map<String,List<String>> CURRENT_SCHEMA=new LinkedHashMap<>();
@@ -561,6 +561,14 @@ final class NativeOutbox extends JobPlatform {
         check("delivery nonterminal success owns retry scheduling",gets==1 && SCHEDULER.schedules==1 && intent().state.equals("running") && posts==0);
         reset(); seed("saved",true,false); status=404; deliver(CONTEXT,TOKEN,ORIGIN,namespace,get(CONTEXT,namespace,ORIGIN,ID));
         check("new delivery accepts bound alias POST after one claim",gets==1 && posts==1 && claims==1 && intent().state.equals("completed") && intent().revision==2 && intent().binding!=null);
+        reset();
+        JSONArray restored=new JSONArray().put("1".repeat(32)).put("2".repeat(32));
+        enqueue(CONTEXT,namespace,ORIGIN,command(ID).put("recoveryIds",restored),false,Long.MAX_VALUE);
+        JSONObject reopened=get(CONTEXT,namespace,ORIGIN,ID);
+        check("recovered draft IDs survive reopening the outbox",restored.toString().equals(String.valueOf(reopened.optJSONArray("recoveryIds"))));
+        status=404; deliver(CONTEXT,TOKEN,ORIGIN,namespace,reopened);
+        check("a background send acknowledges the same two recoveries",posts==1 && connections.stream().anyMatch(connection ->
+                connection.sent.toString(StandardCharsets.UTF_8).contains("\"recoveryIds\":"+restored)));
         reset(); seed("uncertain",false,false); row().put("notification_reply",1); failNotification=true;
         deliver(CONTEXT,TOKEN,ORIGIN,namespace,get(CONTEXT,namespace,ORIGIN,ID));
         check("notification exception cannot undo committed terminal evidence",intent().state.equals("completed") && intent().revision==1 && notifications==1);
@@ -848,9 +856,9 @@ final class NativeOutbox extends JobPlatform {
     }
     private static void migratedQueuesRemainEditable() throws Exception {
         for(String[] absent:new String[][]{
-                {"receipt_binding","receipt_revision","delivery","edit_token"},
-                {"delivery","edit_token"}, {"receipt_binding","receipt_revision","edit_token"},
-                {"edit_token"}, {}}) {
+                {"receipt_binding","receipt_revision","delivery","edit_token","recovery_ids"},
+                {"delivery","edit_token","recovery_ids"}, {"receipt_binding","receipt_revision","edit_token","recovery_ids"},
+                {"edit_token","recovery_ids"}, {"recovery_ids"}, {}}) {
             reset(); insert(CONTEXT,ORIGIN,namespace,photoCommand(),false,false,Long.MAX_VALUE);
             List<String> old=new ArrayList<>(COMMAND_COLUMNS); old.removeAll(Arrays.asList(absent));
             DB.schema.put("commands",old);

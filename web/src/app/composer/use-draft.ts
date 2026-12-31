@@ -64,10 +64,11 @@ function keyFor(
 ): string | null {
   return sessionPath ? `${DRAFT_PREFIX}${namespace}:${sessionPath}` : null;
 }
-type DraftSend = Pick<ReceiptIntent, "sessionPath" | "commandId">;
+type DraftSend = Pick<ReceiptIntent, "sessionPath" | "commandId"> & { continuedTo?: string };
 type SavedTextDraft = {
   after?: string;
   saving?: DraftSend;
+  replaced?: readonly string[];
   format: "omp-recovered-draft-v1"; text: string; recoveries: string[];
   references: readonly DraftImageReference[]; removedImages: string[];
 };
@@ -85,8 +86,9 @@ function readTextDraft(sessionPath: string | null, namespace: string, tolerateUn
         return {
           format: value.format, text: value.text, recoveries: value.recoveries,
           after: typeof value.after === "string" ? value.after : undefined,
+          replaced: Array.isArray(value.replaced) ? value.replaced.filter(id => typeof id === "string") : undefined,
           saving: typeof value.saving?.commandId === "string" && typeof value.saving.sessionPath === "string"
-            && (value.saving.sessionPath === sessionPath || sessionPath === "__director__") ? value.saving : undefined,
+            && (value.saving.sessionPath === sessionPath || value.saving.continuedTo === sessionPath || sessionPath === "__director__") ? value.saving : undefined,
           references: Array.isArray(value.references) ? value.references.filter(reference =>
             reference && Number.isInteger(reference.start) && Number.isInteger(reference.end)
             && reference.start >= 0 && reference.end > reference.start && reference.end <= value.text!.length
@@ -113,10 +115,7 @@ function writeDraft(
   sessionPath: string | null,
   value: string,
   namespace = getDraftNamespace(),
-  recoveries: readonly string[] = [],
-  references?: readonly DraftImageReference[],
-  removedImages: readonly string[] = [],
-  saving?: DraftSend,
+  { recoveries = [], references, removedImages = [], saving, replaced: replaces }: Partial<SavedTextDraft> = {},
   revision?: string | null,
 ): boolean {
   const key = keyFor(sessionPath, namespace);
@@ -127,9 +126,10 @@ function writeDraft(
     const ids = [...new Set([...saved.recoveries, ...recoveries])];
     const owned = references ?? editedImageReferences(saved.text, value, saved.references);
     const removed = [...new Set([...saved.removedImages, ...removedImages])];
+    const replaced = replaces?.length ? [...new Set([...(saved.replaced ?? []), ...replaces])].slice(-64) : saved.replaced;
     if (!saving && value === "" && !ids.length && !removed.length) localStorage.removeItem(key);
     else localStorage.setItem(key, after || saving || ids.length || owned.length || removed.length
-      ? JSON.stringify({ format: "omp-recovered-draft-v1", text: value, recoveries: ids, references: owned, removedImages: removed, saving, after } satisfies SavedTextDraft)
+      ? JSON.stringify({ format: "omp-recovered-draft-v1", text: value, recoveries: ids, references: owned, removedImages: removed, saving, after, replaced } satisfies SavedTextDraft)
       : value);
     return true;
   } catch {
@@ -180,8 +180,16 @@ export function removeDraft(
  * the copy has a draft of its own.
  */
 export function carryDraft(from: string, to: string, namespace = getDraftNamespace()): void {
-  const { text, after } = readTextDraft(from, namespace);
-  if (text && !readTextDraft(to, namespace).text && writeDraft(to, text, namespace, [], undefined, [], undefined, after)) removeDraft(from, namespace, text);
+  const { text, after, recoveries, replaced, removedImages, saving } = readTextDraft(from, namespace);
+  const destination = readTextDraft(to, namespace);
+  if (!text || destination.text || destination.saving) return;
+  // An outbox lookup can still be running when the chat moves. Carry the
+  // check too, or this becomes an editable second copy. Only the original
+  // path can look up its receipt, even if the chat moves more than once.
+  if (writeDraft(to, text, namespace, {
+    recoveries, replaced, removedImages,
+    saving: saving && { ...saving, continuedTo: to },
+  }, after)) removeDraft(from, namespace, text);
 }
 /**
  * Text a refused send must put back. The payload stays first and anything
@@ -205,9 +213,23 @@ export function restoreSavedDraft(sessionPath: string, payload: string, namespac
   const saved = readTextDraft(sessionPath, namespace);
   if (saved.recoveries.includes(recoveryId)) return;
   const offset = payload ? payload.length + (saved.text ? 2 : 0) : 0;
-  if (!writeDraft(sessionPath, recoveredDraftText(payload, saved.text), namespace, [recoveryId],
-    [...references, ...saved.references.map(reference => ({ ...reference, start: reference.start + offset, end: reference.end + offset }))]))
+  if (!writeDraft(sessionPath, recoveredDraftText(payload, saved.text), namespace, {
+    recoveries: [recoveryId],
+    references: [...references, ...saved.references.map(reference => ({ ...reference, start: reference.start + offset, end: reference.end + offset }))],
+  }))
     throw new Error("Could not save the recovered text. Keep this chat open and try again.");
+}
+// Edit drops the outbox row after saving the draft. From then on the
+// draft must distinguish an old Stop reply (including all its photos)
+// from a partial restoration that may still owe us some of the images.
+export function rememberReplacedDraft(sessionPath: string, namespace: string, editId: string, ids: readonly string[]): void {
+  const saved = readTextDraft(sessionPath, namespace);
+  if (!saved.recoveries.includes(editId) ||
+    !writeDraft(sessionPath, saved.text, namespace, { ...saved, replaced: ids }))
+    throw new Error("Could not save the edit. The original message has been kept.");
+}
+export function draftReplaced(sessionPath: string, namespace: string, id: string): boolean {
+  return readTextDraft(sessionPath, namespace, true).replaced?.includes(id) ?? false;
 }
 export function removedDraftImages(sessionPath: string, namespace: string): string[] {
   return readTextDraft(sessionPath, namespace, true).removedImages;
@@ -240,7 +262,7 @@ export function flushAllDraftWrites(): void {
   for (const [key, state] of failedWrites) {
     if (!state.path || keyFor(state.path, namespace) !== key) continue;
     if (readDraft(state.path, namespace) !== state.observed
-      || !writeDraft(state.path, state.value, namespace, state.recoveries, state.references, state.removedImages, undefined, state.after ?? null)) {
+      || !writeDraft(state.path, state.value, namespace, state, state.after ?? null)) {
       throw new Error("A draft is still unsaved. Free up space and try again before leaving.");
     }
     failedWrites.delete(key);
@@ -347,7 +369,7 @@ export function useDraft(sessionPath: string | null, revision?: (path: string) =
     }
     state.foreign = null;
     const key = keyFor(state.path, namespace)!;
-    if (writeDraft(state.path, state.value, namespace, state.recoveries, state.references, state.removedImages, undefined, state.after ?? null)) {
+    if (writeDraft(state.path, state.value, namespace, state, state.after ?? null)) {
       state.observed = state.value;
       state.dirty = false;
       failedWrites.delete(key);
@@ -580,15 +602,16 @@ export function useDraft(sessionPath: string | null, revision?: (path: string) =
     const saved = readTextDraft(sessionPath, namespace);
     if (saved.saving) throw new Error("This draft is already being sent.");
     if (saved.text !== expected || (state.path === sessionPath && state.value !== expected)) return;
-    if (!writeDraft(sessionPath, saved.text, namespace, saved.recoveries, saved.references, saved.removedImages, intent))
+    if (!writeDraft(sessionPath, saved.text, namespace, { ...saved, saving: intent }))
       throw new Error("Could not save the draft. Free up space and try again.");
     if (state.path === sessionPath) setSaving(intent);
+    if (sessionPath === intent.sessionPath) return [...(saved.replaced ?? []), ...saved.recoveries];
   }, [flush, namespace, sessionPath]);
 
   const releaseSave = useCallback((intent: DraftSend) => {
     const saved = readTextDraft(sessionPath, namespace);
     if (saved.saving?.commandId === intent.commandId &&
-      !writeDraft(sessionPath, saved.text, namespace, saved.recoveries, saved.references, saved.removedImages))
+      !writeDraft(sessionPath, saved.text, namespace, { ...saved, saving: undefined }))
       throw new Error("Could not update the draft.");
     syncFromStorage();
   }, [namespace, sessionPath, syncFromStorage]);
