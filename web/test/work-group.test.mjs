@@ -11,7 +11,17 @@ import { createRoot } from ${JSON.stringify(require.resolve("react-dom/client"))
 import { WorkFold } from ${JSON.stringify(resolve(root, "web/src/app/parts/WorkFold.tsx"))};
 import { resetStretchStates, tokenizeCommand } from ${JSON.stringify(resolve(root, "web/src/app/parts/work-fold.ts"))};
 import { setAppearance } from ${JSON.stringify(resolve(root, "web/src/platform/appearance.ts"))};
-window.fixture = { act, resetStretchStates, setAppearance, tokenizeCommand, mount(props) {
+import { writePairingToken } from ${JSON.stringify(resolve(root, "web/src/platform/browser-storage.ts"))};
+import { resourceKeys, seedResource } from ${JSON.stringify(resolve(root, "web/src/runtime/resource-cache.ts"))};
+function confirmDraft() {
+  const token = "test-token-1";
+  writePairingToken(token);
+  seedResource(token, resourceKeys.directorDrafts(), { drafts: [
+    { id: "d1", session: "/sessions/payments.jsonl", text: "Ship it", open: true, at: 1, rules: [] },
+  ] });
+  seedResource(token, resourceKeys.directorMemory(), { rules: [], changes: [] });
+}
+window.fixture = { act, resetStretchStates, setAppearance, tokenizeCommand, confirmDraft, mount(props) {
   const r = createRoot(document.getElementById("root"));
   const render = (next) => r.render(h(WorkFold, next));
   render(props);
@@ -32,10 +42,11 @@ const edit = (id, path, added, removed, start, end) => ({
 });
 const message = (parts, id = "m1") => ({ id, role: "assistant", text: "", parts, createdAt: new Date(1_000_000) });
 
-async function fixture(t, props, prefs = { foldWork: true }) {
+async function fixture(t, props, { confirmDraft = false, ...prefs } = {}) {
   const dom = createDomFixture(code), w = dom.window, { act } = w.fixture;
   w.fixture.resetStretchStates();
-  w.fixture.setAppearance(prefs);
+  w.fixture.setAppearance({ foldWork: true, ...prefs });
+  if (confirmDraft) w.fixture.confirmDraft();
   let mounted;
   await act(async () => { mounted = w.fixture.mount(props); });
   t.after(async () => { try { await act(async () => mounted.unmount()); } finally { dom.close(); } });
@@ -237,11 +248,18 @@ test('a settled turn with a separate edit summary only counts changes on the rev
   assert.match(f.q('[data-testid="work-step"]').textContent, /\+8/);
 });
 
+const draft = { kind: "tool", callId: "d1", name: "pulse_draft_message", args: { message: "Ship it" }, state: "ok",
+  output: 'Shown to the user as draft d1 for "Payments". Not sent.\npath: /sessions/payments.jsonl' };
+
+test("a transcript receipt alone cannot revive a Director draft", async (t) => {
+  const f = await fixture(t, { stretchKey: "run:m1", live: false, messages: [message([draft])] });
+  assert.equal(f.q('[data-testid="director-draft-text"]').textContent, "Ship it");
+  assert.equal(f.q('[data-testid="director-draft-send"]'), null);
+});
+
 test("Director's draft is offered once, whether the work is open or folded", async (t) => {
-  const draft = { kind: "tool", callId: "d1", name: "pulse_draft_message", args: { message: "Ship it" }, state: "ok",
-    output: 'Shown to the user as draft d1 for "Payments". Not sent.\npath: /sessions/payments.jsonl' };
   const f = await fixture(t, { stretchKey: "run:m1", live: true, toolsLive: true,
-    messages: [message([{ kind: "thinking", text: "one message is enough" }, draft])] });
+    messages: [message([{ kind: "thinking", text: "one message is enough" }, draft])] }, { confirmDraft: true });
   assert.equal(f.q('[data-testid="turn-work"]').dataset.open, "true");
   assert.ok(f.q('[data-testid="work-steps"]'));
   assert.equal(f.all('[data-testid="director-draft-send"]').length, 1);
@@ -250,11 +268,9 @@ test("Director's draft is offered once, whether the work is open or folded", asy
 });
 
 test('a folded Director thought opens in one tap and does not count inline cards or offer a second Send', async t => {
-  const draft = { kind: 'tool', callId: 'd1', name: 'pulse_draft_message', args: { message: 'Ship it' }, state: 'ok',
-    output: 'Shown to the user as draft d1 for "Payments". Not sent.\npath: /sessions/payments.jsonl' };
   const thought = { kind: 'thinking', text: 'one message is enough' };
   const props = parts => ({ stretchKey: 'run:m1', live: false, messages: [message(parts)] });
-  const f = await fixture(t, props([thought, draft]));
+  const f = await fixture(t, props([thought, draft]), { confirmDraft: true });
   assert.match(f.q('[data-testid="turn-work-title"]').textContent, /Thought/);
   await f.click('[data-testid="turn-work-title"]');
   assert.match(f.q('[data-testid="thought-text"]').textContent, /one message/);
