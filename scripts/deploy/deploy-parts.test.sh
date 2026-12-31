@@ -245,6 +245,21 @@ done
 [ "$(find "$binaries" -type f | wc -l)" -eq 5 ] || die 'does not keep five daemons'
 [ "$(find "$clients" -name 'for-*' | wc -l)" -eq 5 ] || die 'names clients for daemons that are gone'
 
+# A checked desktop batch can ship without a local Android build. The next
+# normal deploy must still see the APK as due.
+write mobile/app.java deferred
+write web/src/app.ts desktop
+write src/lib.rs desktop
+deploy --no-apk || die 'defer APK'
+ran "cargo restart $binaries/omp-pulse-$(id daemon) web"
+[ "$(live)" = "$(id client)" ] || die 'wrong client after --no-apk'
+grep -q -- '--no-apk' "$fixture/out" || die 'must say APK was deferred'
+for arg in --daemon --apk --phone --rollback --build-only; do
+  if deploy --no-apk "$arg"; then die "accepted --no-apk $arg"; fi
+done
+deploy || die 'offer deferred app'
+ran "apk $(apk_id)"
+
 # Work merged on GitHub meanwhile stops the deploy, known before or not.
 before="$(live)"
 git clone -q "$fixture/github" "$fixture/colleague"
