@@ -52,6 +52,10 @@ async function open(browser, sessionPath, fault) {
       }
       const cmd = path === "/api/rpc" && JSON.parse(init.body).command;
       if (cmd === "acknowledge_queue_recovery" && ++recovery.acknowledgements === 1 && (fault === "ack" || fault === "move")) {
+        // The move exercises a live send already in flight when the other
+        // phone writes. A network loss instead binds it to the old reply,
+        // so the flight guard would rightly refuse it in the copy.
+        if (fault === "move") return Response.json({ ok: false, error: "Retry acknowledgement" }, { status: 409 });
         throw new TypeError("Failed to fetch");
       }
       if (fault === "blind" && path === "/api/history") await recovery.history;
@@ -124,7 +128,10 @@ try {
     }
     assert.equal((await (await response).json()).ok, true);
     assert.equal(posts[i].text, `${text} revised`);
-    assert.equal(posts[i].sessionPath, sessionPath);
+    assert.deepEqual(posts[i].recoveryIds, [id]);
+    const conditional = posts[i].commandId.startsWith("after1-");
+    if (who === "move") assert.equal(conditional, false);
+    assert.equal(posts[i].sessionPath, conditional ? `${sessionPath}#unchanged` : sessionPath);
     await until("the edited message is saved", () => sent(file).length >= (who === "move" ? 2 : 1));
     if (who === "move") {
       assert.deepEqual(messages(sessionPath), original);

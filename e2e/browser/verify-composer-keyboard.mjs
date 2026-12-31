@@ -289,7 +289,7 @@ try {
   }, path);
   await page.waitForSelector('[data-testid="chat-message"]');
   await page.waitForSelector('[data-testid="session-back"][aria-label="Open chats"]');
-  assert.ok(!await page.$('[data-testid="tab-chats"]'));
+  await page.waitForSelector('[data-testid="tab-chats"][aria-current="page"]');
   assert.ok(!await page.$('[data-testid="director-header"]'));
   assert.doesNotMatch(await page.$eval(chat, input => input.placeholder), /Director/);
 } finally {

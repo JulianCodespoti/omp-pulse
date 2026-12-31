@@ -498,12 +498,13 @@ export class DurableSends {
       namespace,
       ...(delivery ? { delivery } : {}),
     }, (path, id) => {
-      beforeSave?.(path, id);
+      const recoveryIds = beforeSave?.(path, id);
       // Native delivery can beat even the save acknowledgement.
       if (echoQueueCurrent() && this.getReceiptScope()) {
         saving = id;
         this.timing.start(id, started, path, eligible);
       }
+      return recoveryIds;
     }).catch(error => {
       if (saving) this.timing.interrupted(saving);
       throw error;
