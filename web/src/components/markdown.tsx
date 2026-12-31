@@ -688,7 +688,7 @@ function PlainFallback({
   const fenceRe = /(```[\s\S]*?```|~~~[\s\S]*?~~~)/g;
   const parts = children.split(fenceRe);
   return (
-    <div className={className}>
+    <div className={className} data-markdown-pending={transient ? "" : undefined}>
       {parts.map((part, idx) => {
         const partStart = source.indexOf(part, sourceCursor);
         sourceCursor = Math.max(sourceCursor, partStart + part.length);
@@ -1360,7 +1360,7 @@ function MarkdownInner({
     </PlainFallback>
   );
   return (
-    <div ref={rootRef} className={proseFix}>
+    <div ref={rootRef} className={proseFix} data-markdown-pending={hasMath && !mathPlugin ? "" : undefined}>
       <MarkdownBoundary fallback={fallback}>
         <Suspense fallback={loadingFallback}>
           <RichMarkdown
