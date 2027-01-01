@@ -23,8 +23,11 @@ const listens = (port) => {
   return promise;
 };
 
-/** Makes the project in `cwd`, and starts its dev server there as an agent's shell does. */
-export async function startDevApp(cwd, { port } = {}) {
+/**
+ * Makes the project in `cwd`, and starts its dev server there as an agent's shell does: omp names the chat
+ * to every command, by its session file `chat`.
+ */
+export async function startDevApp(cwd, { port, chat } = {}) {
   cpSync(here("../fixtures/preview-app"), cwd, { recursive: true });
   const modules = join(cwd, "node_modules");
   if (!existsSync(modules)) {
@@ -41,7 +44,7 @@ export async function startDevApp(cwd, { port } = {}) {
     async start() {
       // No browser of its own, and no colours in what it writes.
       app.server = spawn(process.execPath, [join(cwd, "node_modules/vite/bin/vite.js"), "--port", String(app.port), "--strictPort"], {
-        cwd, env: { ...process.env, BROWSER: "none", NO_COLOR: "1" }, stdio: ["ignore", "pipe", "pipe"],
+        cwd, env: { ...process.env, BROWSER: "none", NO_COLOR: "1", ...(chat && { PI_SESSION_FILE: chat }) }, stdio: ["ignore", "pipe", "pipe"],
       });
       let said = "";
       for (const stream of [app.server.stdout, app.server.stderr]) stream.on("data", (chunk) => { said += chunk; });

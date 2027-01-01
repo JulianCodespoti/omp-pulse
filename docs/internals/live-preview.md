@@ -41,7 +41,9 @@ The listener takes the port after Pulse's own, or any free one, and keeps it in
 
 1. **Finding it.** `GET /api/preview/servers?session=` lists what listens on
    loopback (`src/server/preview/servers.rs`). A server belongs to the chat when its
-   agent started it or it runs in the chat's project folder. Only those are asked for
+   agent started it or it runs in the chat's project folder. omp names the chat in the
+   environment of every command (`PI_SESSION_FILE`), so one that runs on as a service, in
+   whatever folder, is known too. Only those are asked for
    a page, each once however many phones want the list. The phone asks when a chat opens, around each command of its agent and at
    the end of a turn, never on a clock.
 2. **Getting in.** `POST /api/preview/open {port, path}` needs the pairing credential

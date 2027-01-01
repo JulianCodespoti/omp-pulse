@@ -133,15 +133,18 @@ impl Servers {
     }
 }
 
-/// The servers of this computer: those of a chat first, which has its project in
-/// `project` and its agent in the process `agent`, and a newer page before an
-/// older one.
+/// The servers of this computer: those of the chat `session` first, which has its
+/// project in `project` and its agent in the process `agent`, and a newer page
+/// before an older one.
 pub async fn list(
     preview: &Arc<Preview>,
+    session: &str,
     agent: Option<u32>,
     project: Option<PathBuf>,
 ) -> Vec<Server> {
-    let found = crate::task::spawn_blocking(move || find(agent, project.as_deref())).await;
+    let session = PathBuf::from(session);
+    let find = move || find(&session, agent, project.as_deref());
+    let found = crate::task::spawn_blocking(find).await;
     let mut found = found.unwrap_or_default();
     found.retain(|(listener, _)| preview.may_show(listener.port));
 
@@ -262,23 +265,33 @@ async fn first_page(servers: &Servers, port: u16) -> Option<(Seen, String)> {
     Some((seen(true, page::title(&html)), html))
 }
 
-/// Everything that listens, with its program if the chat started it.
-fn find(agent: Option<u32>, project: Option<&Path>) -> Vec<(Listener, Option<String>)> {
+/// What omp tells every command that it runs: the file of the chat that it is for.
+const RAN_FOR: &str = "PI_SESSION_FILE=";
+
+/// Everything that listens, with its program if it belongs to the chat.
+fn find(
+    session: &Path,
+    agent: Option<u32>,
+    project: Option<&Path>,
+) -> Vec<(Listener, Option<String>)> {
     let mut system = System::new();
     system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
         ProcessRefreshKind::nothing()
             .without_tasks()
-            .with_cwd(UpdateKind::Always),
+            .with_cwd(UpdateKind::Always)
+            .with_environ(UpdateKind::Always),
     );
     let running: HashMap<u32, Running> = system
         .processes()
         .iter()
         .map(|(pid, process)| {
+            let mut told = process.environ().iter().filter_map(|told| told.to_str());
             let running = Running {
                 parent: process.parent().map(sysinfo::Pid::as_u32),
                 folder: process.cwd().map(Path::to_path_buf),
+                chat: told.find_map(|told| told.strip_prefix(RAN_FOR).map(PathBuf::from)),
                 started: process.start_time(),
                 program: process.name().to_string_lossy().into_owned(),
             };
@@ -286,7 +299,7 @@ fn find(agent: Option<u32>, project: Option<&Path>) -> Vec<(Listener, Option<Str
         })
         .collect();
     let project = project.and_then(|folder| folder.canonicalize().ok());
-    let mine = of_chat(&running, agent, project.as_deref());
+    let mine = of_chat(&running, session, agent, project.as_deref());
     let named = |listener: Listener| {
         let pid = listener.pid.filter(|pid| mine.contains(pid));
         let program = pid.and_then(|pid| Some(running.get(&pid)?.program.clone()));
@@ -319,19 +332,33 @@ fn newest_first(found: &mut [(Listener, Option<String>)], running: &HashMap<u32,
 struct Running {
     parent: Option<u32>,
     folder: Option<PathBuf>,
+    /// The chat whose agent ran it, or what it came from.
+    chat: Option<PathBuf>,
     /// In seconds.
     started: u64,
     program: String,
 }
 
 /// The processes that belong to a chat: what its agent started, and what runs in
-/// its project folder. A server sent to the background has lost its parent, and
-/// one that a person started there shows the same project.
+/// its project folder, as a server that a person started there shows the same project.
+///
+/// Whose child a process is does not say enough. One that was sent to the background
+/// has lost its parent, and omp runs services apart from every chat: a dev server that
+/// an agent started in another checkout was never offered. But whatever a command of
+/// omp's starts goes on naming the chat.
 fn of_chat(
     running: &HashMap<u32, Running>,
+    session: &Path,
     agent: Option<u32>,
     project: Option<&Path>,
 ) -> HashSet<u32> {
+    // A helper of the agent has its own file, in a folder that is called as the chat's file is.
+    let name = session.file_stem();
+    let ran_for = |process: &Running| {
+        let file = process.chat.iter().flat_map(|file| file.ancestors());
+        file.filter_map(Path::file_stem)
+            .any(|part| Some(part) == name)
+    };
     // In the home folder everything would be of every chat.
     let home = crate::paths::home_dir().and_then(|home| home.canonicalize().ok());
     let project = project.filter(|folder| {
@@ -358,7 +385,8 @@ fn of_chat(
                 .iter()
                 .any(|name| process.program.starts_with(name))
                 && !process.program.starts_with("omp")
-                && (started(**pid)
+                && (ran_for(process)
+                    || started(**pid)
                     || project.is_some_and(|project| {
                         let folder = process.folder.as_deref();
                         folder.is_some_and(|folder| folder.starts_with(project))
@@ -532,6 +560,7 @@ mod tests {
         Running {
             parent: Some(parent),
             folder: Some(folder.to_path_buf()),
+            chat: None,
             started: 0,
             program: program.into(),
         }
@@ -541,6 +570,11 @@ mod tests {
     fn a_chat_has_what_its_agent_started_and_what_runs_in_its_folder() {
         let root = std::env::temp_dir().join("projects");
         let (shop, other) = (root.join("shop"), root.join("other"));
+        let chats = root.join("sessions");
+        let apart = |chat| Running {
+            chat: Some(chat),
+            ..process(1, &other, "node")
+        };
         let running = HashMap::from([
             (10, process(1, &shop, "omp")),
             (11, process(10, &other, "bash")),
@@ -549,17 +583,21 @@ mod tests {
             (14, process(1, &root.join("shop-two"), "node")),
             (15, process(10, &shop, "chrome")),
             (16, process(16, &other, "odd")),
+            (17, apart(chats.join("a.jsonl"))),
+            (18, apart(chats.join("a").join("Helper.jsonl"))),
+            (19, apart(chats.join("b.jsonl"))),
         ]);
         let of = |agent, project: Option<&Path>| {
-            let mut pids: Vec<u32> = of_chat(&running, agent, project).into_iter().collect();
+            let chat = of_chat(&running, &chats.join("a.jsonl"), agent, project);
+            let mut pids: Vec<u32> = chat.into_iter().collect();
             pids.sort_unstable();
             pids
         };
-        assert_eq!(of(Some(10), Some(&shop)), [11, 12, 13]);
-        assert_eq!(of(None, Some(&shop)), [13]);
-        assert_eq!(of(Some(10), None), [11, 12]);
+        assert_eq!(of(Some(10), Some(&shop)), [11, 12, 13, 17, 18]);
+        assert_eq!(of(None, Some(&shop)), [13, 17, 18]);
+        assert_eq!(of(Some(10), None), [11, 12, 17, 18]);
         let root = shop.ancestors().last();
-        assert_eq!(of(None, root), [0; 0], "the whole disk is no project");
+        assert_eq!(of(None, root), [17, 18], "the whole disk is no project");
     }
 
     #[test]

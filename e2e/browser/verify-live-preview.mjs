@@ -34,13 +34,15 @@ const check = (name, ok, detail = "") => {
 };
 
 const ROOT = mkdtempSync(`${SCRATCH}/live-preview-`);
-// The newest is the one that the chat offers.
-const other = await startDevApp(join(ROOT, "shop", "packages", "admin"));
-other.edit("index.html", "Northwind Coffee", "Northwind Admin");
-const shop = await startDevApp(join(ROOT, "shop"));
-
 const id = "019ff400-0000-7000-0000-0000000007d1";
 const SESSION = `${SESSIONS}/-tmp-verify-live-preview/2026-08-21T02-00-00-000Z_${id}.jsonl`;
+// Not in the chat's folder, nor below its agent: a helper of the agent started it as a service, which omp runs apart
+// from every chat. No such server was ever offered.
+const other = await startDevApp(join(ROOT, "admin"), { chat: SESSION.replace(".jsonl", "/Admin.jsonl") });
+other.edit("index.html", "Northwind Coffee", "Northwind Admin");
+// The newest is the one that the chat offers.
+const shop = await startDevApp(join(ROOT, "shop"));
+
 mkdirSync(join(SESSION, ".."), { recursive: true });
 const at = new Date(Date.now() - 60_000).toISOString();
 writeFileSync(SESSION, `${currentFormat([

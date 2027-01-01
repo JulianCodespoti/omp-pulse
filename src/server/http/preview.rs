@@ -38,7 +38,7 @@ pub(super) async fn servers(
         .pid_for(&session)
         .or_else(|| crate::omp::desktop::live_pid(&session))
         .and_then(|pid| u32::try_from(pid).ok());
-    let servers = preview::list(&state.preview, agent, project).await;
+    let servers = preview::list(&state.preview, &session, agent, project).await;
     if servers.iter().any(|server| server.mine && server.page) {
         expect(&state, &headers);
     }
