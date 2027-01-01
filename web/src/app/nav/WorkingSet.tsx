@@ -109,7 +109,9 @@ export function WorkingSet({ store, current, select }: Workspace) {
     const el = list.current;
     const tab = el?.querySelector<HTMLElement>(`[data-tab="${id}"]`);
     if (!el || !tab) return;
-    const start = tab.offsetLeft, end = start + tab.offsetWidth;
+    // Reveal the curved join too, including the padding at either end.
+    const start = tab === el.firstElementChild ? 0 : tab.offsetLeft;
+    const end = tab === el.lastElementChild ? el.scrollWidth : tab.offsetLeft + tab.offsetWidth;
     if (start < el.scrollLeft) el.scrollLeft = start;
     else if (end > el.scrollLeft + el.clientWidth) el.scrollLeft = end - el.clientWidth;
   };

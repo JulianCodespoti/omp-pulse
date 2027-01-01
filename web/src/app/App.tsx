@@ -1109,10 +1109,11 @@ export function App() {
       call={<CallReturnBar store={store} openPath={callElsewhere} onReturn={handleSwitch} />}
       workspace={{ store, current: callElsewhere, select: handleSwitch }}
       activeTab={inDirector ? "director" : "chats"}
+      onNewChat={screen === "chat" ? () => goHome(inDirector ? undefined : openCwd) : undefined}
       onSelectChats={handleSelectChatsTab}
       onSelectDirector={() => handleEnterDirector(directorSessionPath.current)}
     />
-  ), [store, callElsewhere, handleSwitch, inDirector, handleSelectChatsTab, handleEnterDirector]);
+  ), [store, callElsewhere, handleSwitch, inDirector, screen, goHome, openCwd, handleSelectChatsTab, handleEnterDirector]);
 
   const warmAgent = useCallback((path: string) => void controller.prewarm(path), [controller]);
 

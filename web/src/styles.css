@@ -1505,6 +1505,10 @@ html[data-hidden] *::after {
 [data-testid="working-set"] {
  mask-image: linear-gradient(to right, transparent, black var(--tabs-left, 0px), black calc(100% - var(--tabs-right, 0px)), transparent);
 }
+/* The scroll container clips the curved join outside the first and last tabs. */
+[data-testid="working-set"]:has(.composer-tab[data-active]) {
+ padding-inline: 10px;
+}
 [data-testid="working-set"][data-more] {
  --tabs-right: 17px;
 }
@@ -1575,11 +1579,8 @@ html[data-hidden] *::after {
 }
 html .composer-dock nav:has(.composer-tab[data-active]) + .glass-composer {
  background-color: var(--surface-2);
- border-radius: 0 9px 20px 20px;
+ border-radius: 9px 9px 20px 20px;
  box-shadow: 0 4px 18px -6px oklch(0 0 0 / 0.4);
-}
-html .composer-dock nav:has(.composer-tab:not(:first-child)[data-active]) + .glass-composer {
- border-top-left-radius: 9px;
 }
 .composer-dock form {
  touch-action: pan-y;
