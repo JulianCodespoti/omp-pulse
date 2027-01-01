@@ -53,6 +53,7 @@ import { Notice } from "../ui/Notice";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
 import { retryableLazy as lazy } from "../ui/retryable-lazy";
 import { SearchField } from "../ui/SearchField";
+import { StatusDot } from "../ui/Status";
 import { DrawerComputerRow } from "./DrawerComputerRow";
 import { useDirector } from "../director/DirectorScope";
 import { DirectorMark } from "../director/DirectorMark";
@@ -1084,7 +1085,14 @@ export const SessionSwitcher = memo(function SessionSwitcher({
                     </button>
                   ) : (
                     // A project's own page has its name at the top.
-                    <h3 className={cn(heading, project !== null && section.label === projectName(project) && "sr-only")}>{displayLabel}</h3>
+                    <h3 className={cn(heading, project !== null && section.label === projectName(project) && "sr-only")}>
+                      {section.label === "Working" ? (
+                        <span data-slot="session-status" data-state="working" className="mr-2 inline-flex">
+                          <StatusDot tone="running" size={8} />
+                        </span>
+                      ) : null}
+                      {displayLabel}
+                    </h3>
                   )}
                   {open
                     ? section.sessions.map((session) => {

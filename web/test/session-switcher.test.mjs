@@ -118,13 +118,14 @@ test('drawer marks an idle desktop turn as running only while its agents run', a
  await f.reply(0, { sessions: [{ ...conversation, sessionState: { ...idle, activeAgents: 1 } }] });
  assert.equal(f.rows()[0].dataset.state, 'working');
  assert.match(f.rows()[0].getAttribute('aria-label'), /1 agent running/);
- assert.ok(f.byId('running-ring'));
+ const marker = () => f.w.document.querySelector('section[data-section="Working"] h3 [data-slot="status-dot"]');
+ assert.ok(marker());
  const request = f.requests.length;
  await f.act(async () => f.setActive(false));
  await f.act(async () => f.setActive(true));
  await f.reply(request, { sessions: [{ ...conversation, sessionState: { ...idle, revision: 2 } }] });
  assert.equal(f.rows()[0].dataset.state, 'on-computer');
- assert.equal(f.byId('running-ring'), null);
+ assert.equal(marker(), null);
 });
 test('an empty drawer keeps only the bottom new-chat action', async t => {
  const f = await fixture(t, [], null, { manual: true });
@@ -590,6 +591,28 @@ test('a live result keeps its gist across sections, with the full preview on the
  await f.act(async () => f.setActive(false));
  await f.act(async () => f.setActive(true));
  assert.equal(f.byId('session-line').textContent, snippet.text);
+ assert.equal(f.calls.switch.length, 0);
+});
+
+test('working chats share one dot; the chevron reveals routine activity without switching chats', async t => {
+ const working = { status:'streaming', streaming:true, running:true };
+ const f = await fixture(t, [session(0, working), session(1, working)]);
+ const section = f.w.document.querySelector('section[data-section="Working"]');
+ assert.equal(section.querySelectorAll('[data-slot="status-dot"]').length, 1);
+ assert.equal(section.querySelectorAll('[data-testid="session-line"]').length, 0);
+ const toggle = f.byId('inspect-chat');
+ const icon = f.rows()[0].querySelector('svg');
+ assert.equal(icon.getAttribute('width'), '16');
+ assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+ await f.act(async () => toggle.click());
+ assert.match(f.byId('chat-detail').textContent, /Working…/);
+ assert.ok(icon.classList.contains('text-primary-text'));
+ assert.ok(toggle.classList.contains('text-primary-text'));
+ assert.ok(toggle.querySelector('svg').classList.contains('rotate-180'));
+ await f.act(async () => toggle.click());
+ assert.equal(f.byId('chat-detail'), null);
+ assert.equal(icon.classList.contains('text-primary-text'), false);
+ assert.equal(toggle.getAttribute('aria-expanded'), 'false');
  assert.equal(f.calls.switch.length, 0);
 });
 

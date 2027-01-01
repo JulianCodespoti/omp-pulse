@@ -59,11 +59,11 @@ export function ChatDetail({ session, state, id, panelId, before, draft, remote 
   }, [id, mark.phase, mark.answer, mark.step, change, draft?.id, showUpdate]);
   return (
     <div id={panelId} ref={panel} data-testid="chat-detail" data-change={change}
-      className="mx-3.5 px-3.5 pb-3 text-ui [overflow-wrap:anywhere]">
+      className="pl-10.5 pr-3.5 pb-3 text-ui [overflow-wrap:anywhere]">
       {showUpdate ? (
         <div ref={detail} className="flex flex-col gap-1.5">
           <div className="flex flex-wrap items-baseline justify-between gap-1 text-meta text-tertiary">
-            <span className="font-medium">{changeLabel(change, state)}</span>
+            <span className="font-medium text-primary-text">{changeLabel(change, state)}</span>
             {at && at > 0 ? <time className="tabular-nums" title={new Date(at).toLocaleString()}>{messageTime(at)}</time> : null}
           </div>
           {lines.map((text, index) => (

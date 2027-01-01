@@ -131,7 +131,7 @@ test('DictationBar shows a ring only for bounded capture and can only finish to 
   assert.equal(stopped, 1);
 });
 
-test('DrawerSessionRow applies deep-purple wash on working sessions and stays flat on idle sessions', async (t) => {
+test('DrawerSessionRow keeps working chats flat and includes the disclosure in the selected surface', async (t) => {
   const { f, host, r } = mount(t);
   const workingSession = {
     path: '/tmp/s1.jsonl',
@@ -150,16 +150,18 @@ test('DrawerSessionRow applies deep-purple wash on working sessions and stays fl
   await f.act(async () => {
     r.render(f.h('div', null,
       f.h(f.DrawerSessionRow, { session: workingSession, state: f.sessionStatus(workingSession), selected: false, pinned: false, ambiguousTitle: false, raised: false, onOpen() {}, onActions() {} }),
-      f.h(f.DrawerSessionRow, { session: workingSession, state: f.sessionStatus(workingSession), selected: true, pinned: false, ambiguousTitle: false, raised: false, onOpen() {}, onActions() {} }),
+      f.h(f.DrawerSessionRow, { session: workingSession, state: f.sessionStatus(workingSession), selected: true, pinned: false, ambiguousTitle: false, raised: false, inspect() {}, onOpen() {}, onActions() {} }),
       f.h(f.DrawerSessionRow, { session: idleSession, state: f.sessionStatus(idleSession), selected: false, pinned: false, ambiguousTitle: false, raised: false, onOpen() {}, onActions() {} }),
     ));
   });
   const rows = host.querySelectorAll('[data-testid="session-row"]');
   assert.equal(rows[0].dataset.state, 'working');
-  assert.match(rows[0].className, /--working-wash/, 'working row gets deep-purple gradient wash');
-  assert.match(rows[1].className, /bg-foreground\/\[0\.08\]/, 'selected working row keeps frosted selection fill');
-  assert.match(rows[1].className, /--working-wash/, 'selected working row keeps deep-purple wash');
-  assert.doesNotMatch(rows[2].className, /--working-wash|--needs-wash|--desktop-wash/, 'idle row stays flat');
+  const cards = host.querySelectorAll('[data-slot="chat-entry"]');
+  assert.doesNotMatch(cards[0].className, /bg-/);
+  assert.match(cards[1].className, /bg-foreground\/\[0\.08\]/);
+  assert.ok(cards[1].contains(rows[1]));
+  assert.ok(cards[1].querySelector('[data-testid="inspect-chat"]'));
+  assert.doesNotMatch(cards[2].className, /bg-/);
 });
 
 test('NovaSidebar drawer physics match ChatGPT 1.2026.328 m571/c571/j7m1 constants with zero overshoot', async (t) => {

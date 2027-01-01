@@ -350,12 +350,13 @@ try {
     return rows.map((button) => ({
       state: button.getAttribute("data-state"),
       glyph: button.querySelector("[data-slot='session-status']")?.getAttribute("data-state") ?? null,
+      workingGroup: !!button.closest("section")?.querySelector("h3 [data-state='working'] [data-slot='status-dot']"),
     }));
   });
   check(
-    "session drawer shows running ring on a streaming row and marks an idle row with nothing",
-    statusMarks.some((m) => m.state === "working" && m.glyph === "working")
-      && statusMarks.some((m) => m.state === "idle" && m.glyph === null),
+    "the Working heading marks streaming chats once, and idle chats stay unmarked",
+    statusMarks.some((m) => m.state === "working" && m.workingGroup && m.glyph === null)
+      && statusMarks.some((m) => m.state === "idle" && !m.workingGroup && m.glyph === null),
     `rows=${JSON.stringify(statusMarks)} fake=${useFakeSessions}`,
   );
   // Flip to real sessions for remaining checks (e, g, etc.)
