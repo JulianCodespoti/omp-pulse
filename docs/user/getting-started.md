@@ -158,6 +158,23 @@ Then write what should change. You can collect comments on several files. They w
 where a tap opens one to change it, and go to omp as one message when you press Send. Pictures and pages
 arrive with the spots marked.
 
+### Switch chats
+
+Tap a tab above the message box to switch chats. Swipe along the row to see more tabs.
+The active tab joins the message box.
+
+![The Chat tab is selected. A purple waveform sits to the right of the tabs.](../media/screenshot-chat-tabs.png)
+
+Tap the waveform to open [Director](configuration.md#director). Tap the speech bubble
+in the same spot to return to your chats.
+
+![Director’s message box with a speech bubble at the right end of the tab row.](../media/screenshot-director-tabs.png)
+
+Tap the active tab or press and hold any tab to rename, move or close it. **Close tab**
+keeps the chat, its draft and any running work. Tap **Undo** to put the tab back.
+
+![The Chat tab menu with a name field and buttons to save, move or close the tab.](../media/screenshot-chat-tab-menu.png)
+
 ### Chat icons
 
 Pulse picks icons on this device from chat titles and project names, even with Director off. To pick
