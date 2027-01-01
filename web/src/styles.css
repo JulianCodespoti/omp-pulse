@@ -1540,18 +1540,14 @@ html[data-hidden] *::after {
  font-weight: 600;
 }
 @media (prefers-reduced-motion: no-preference) {
- .composer-tab[data-active] > button:first-child::before {
+ .composer-tab[data-active] > button::before {
   animation: tab-marker 160ms ease-out;
  }
  @keyframes tab-marker {
   from { opacity: 0; width: 8px; }
  }
 }
-.composer-tab[data-active] > button:first-child {
- padding-right: 0;
- padding-left: 12px;
-}
-.composer-tab[data-active] > button:first-child::before {
+.composer-tab[data-active] > button::before {
  content: "";
  position: absolute;
  top: 0;

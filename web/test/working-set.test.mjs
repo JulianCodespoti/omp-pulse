@@ -103,13 +103,15 @@ test('reading the open chat touches only its own marker, and switching reveals t
   assert.ok(!f.paths().includes(chats[1].path));
 });
 
-test('closing the current tab switches to its neighbour, keeps drafts and can be undone', async t => {
+test('the active tab has one button; closing from its menu switches to its neighbour and preserves drafts and undo', async t => {
   const f = await fixture(t, chats.slice(0, 3));
   const doc = f.w.document;
-  const close = doc.querySelector('[data-testid=close-chat-tab]');
-  assert.equal(doc.querySelector('[aria-current=page]').dataset.sessionPath, chats[0].path);
+  const active = doc.querySelector('[aria-current=page]');
+  assert.equal(active.dataset.sessionPath, chats[0].path);
+  assert.equal(active.closest('[data-tab]').querySelectorAll('button').length, 1);
   f.seedDraft(chats[0].path, 'Unsent');
-  await f.press(close, 'click');
+  await f.press(active, 'click');
+  await f.press([...doc.querySelectorAll('button')].find(b => b.textContent === 'Close tab'), 'click');
   assert.deepEqual(Array.from(f.selected), [chats[1].path]);
   await f.act(async () => f.show(chats[1].path));
   assert.deepEqual(f.paths(), [chats[2].path]);

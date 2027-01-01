@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowLeftIcon, ArrowRightIcon, PencilIcon, XIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowRightIcon, PencilIcon } from "lucide-react";
 import { readDraft } from "../composer/use-draft";
 import { useLongPress } from "../hooks/use-long-press";
 import { showToast } from "../Notices";
@@ -239,12 +239,6 @@ export function WorkingSet({ store, current, select }: Workspace) {
               <span className="truncate">{text}{computer && <span className="text-tertiary"> · {computer.name}</span>}</span>
               {draft && <PencilIcon aria-hidden size={12} className="shrink-0 text-primary-text" />}
             </button>
-            {here && shown.length > 1 && (
-              <button type="button" aria-label={`Close ${text} tab`} data-testid="close-chat-tab" onClick={() => close(item)}
-                className="flex size-11 shrink-0 items-center justify-center rounded-xl text-muted-foreground active:bg-foreground/5">
-                <XIcon size={15} aria-hidden />
-              </button>
-            )}
           </div>
         );
       })}
