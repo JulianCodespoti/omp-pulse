@@ -263,6 +263,27 @@ try {
     }, gap, scale);
   }
 
+  // Force overflow even with one fixture chat. WebViews without scrollbar-width
+  // need the WebKit rule too, or the thumb cuts the active tab off the editor.
+  await page.waitForSelector('[data-testid="working-set"] [data-active]', { visible: true });
+  const tabLayout = await page.$eval('[data-testid="working-set"]', rail => {
+    rail.style.maxWidth = '60px';
+    try {
+      rail.scrollLeft = 12;
+      const tab = rail.querySelector('[data-active]');
+      const editor = rail.closest('nav').nextElementSibling;
+      return {
+        scrolls: rail.scrollLeft > 0,
+        scrollbar: getComputedStyle(rail).scrollbarWidth,
+        webkit: getComputedStyle(rail, '::-webkit-scrollbar').display,
+        gap: editor.getBoundingClientRect().top - tab.getBoundingClientRect().bottom,
+      };
+    } finally {
+      rail.style.removeProperty('max-width');
+    }
+  });
+  assert.deepEqual(tabLayout, { scrolls: true, scrollbar: 'none', webkit: 'none', gap: 0 });
+
   await edit(chat, 'Chat');
   await showSessionsList(page);
   await page.tap('[data-testid="switcher-new-chat"]');

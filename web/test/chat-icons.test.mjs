@@ -12,12 +12,18 @@ test('icons come from the task before the shared project, even without Director,
     'Plan rollout', 'Improve home screen', 'Diagnose RPC failure', 'Overhaul the desktop shell', 'Speed up file uploads'];
   const items = assignIcons(tasks.map((title, i) => chat(String(i), title)), {}, []);
   assert.deepEqual(names(items), ['Air', 'Money', 'Chat', 'Plan', 'Home', 'RPC', 'Desk', 'Files']);
-  assert.deepEqual(tasks.map(title => chatLabel(title)), names(items));
   assert.deepEqual(names(assignIcons(['authentication', 'performance', 'navigation', 'notifications'].map((task, i) =>
     chat(String(i), `Pulse ${task}`)), {}, [])), ['Auth', 'Speed', 'Nav', 'Bell']);
   assert.equal(assignIcons([chat('a', 'Routine maintenance', '/dev/calendar')], {}, [])[0].icon.name, 'Cal');
   assert.equal(assignIcons([chat('a', '\uf120 Investigate timeout')], {}, [])[0].icon.name, 'RPC');
-  assert.equal(chatLabel('Fix the Atlassian app'), 'Atlas');
+});
+
+test('tab labels use title words even if several chats suggest the same icon', () => {
+  const titles = ['Assess Atlas training', 'Assess Orion training', 'Fix calendar notifications'];
+  assert.deepEqual(titles.map(chatLabel), ['Atlas', 'Orion', 'calendar']);
+  assert.equal(assignIcons([chat('a', titles[0])], {}, [])[0].icon.name, 'Learn');
+  assert.equal(assignIcons([chat('b', 'Workout training')], {}, [])[0].icon.name, 'Fit');
+  assert.equal(chatLabel('Fix the Atlassian app'), 'Atlassian');
   assert.equal(chatLabel('Worker 4'), 'Work4');
   assert.equal(chatLabel('New chat'), 'New');
 });
@@ -43,8 +49,6 @@ test('the dock uses another cue from the same task before an unrelated fallback 
   const titles = ['Fix double retries', 'Clean up feature flags', 'Registry clean-up', 'Chat search', 'Chat keyboard', 'Chat notifications'];
   const rows = assignIcons(titles.map((title, i) => chat(String(i), title)), {}, []);
   assert.deepEqual(names(rows), ['Retry', 'Flag', 'Clean', 'Chat', 'Keys', 'Bell']);
-  assert.deepEqual(rows.map(item => chatLabel(item.row.title, item.icon.name)), names(rows));
-  assert.equal(chatLabel('Chat keyboard', 'Star'), 'Chat', 'choosing an unrelated custom icon does not rename a chat');
 });
 
 test('all visible slots have distinct glyphs, including duplicate titles, gaps, foreign computers and missing metadata', () => {
