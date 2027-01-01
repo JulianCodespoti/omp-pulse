@@ -267,26 +267,28 @@ try {
   await page.waitForSelector('[data-testid="working-set"] [data-active]', { visible: true });
   const tabLayout = await page.$eval('[data-testid="working-set"]', rail => {
     const nav = rail.closest('nav');
-    const add = nav.querySelector('[data-testid="tab-new-chat"]');
-    const left = nav.getBoundingClientRect().left;
+    const add = rail.querySelector('[data-testid="tab-new-chat"]');
+    const director = nav.querySelector('[data-testid="tab-director"]');
     rail.style.maxWidth = '60px';
     try {
-      rail.scrollLeft = 12;
-      const button = add.getBoundingClientRect();
+      const right = director.getBoundingClientRect().right;
+      rail.scrollLeft = rail.scrollWidth;
       const tab = rail.querySelector('[data-active]');
       const editor = nav.nextElementSibling;
       return {
-        pinned: button.left === left && button.right <= rail.getBoundingClientRect().left,
-        scrolls: rail.scrollLeft > 0,
+        first: rail.firstElementChild === add,
+        scrolledAway: add.getBoundingClientRect().right <= rail.getBoundingClientRect().left,
+        directorFixed: director.getBoundingClientRect().right === right,
         scrollbar: getComputedStyle(rail).scrollbarWidth,
         webkit: getComputedStyle(rail, '::-webkit-scrollbar').display,
         gap: editor.getBoundingClientRect().top - tab.getBoundingClientRect().bottom,
       };
     } finally {
+      rail.scrollLeft = 0;
       rail.style.removeProperty('max-width');
     }
   });
-  assert.deepEqual(tabLayout, { pinned: true, scrolls: true, scrollbar: 'none', webkit: 'none', gap: 0 });
+  assert.deepEqual(tabLayout, { first: true, scrolledAway: true, directorFixed: true, scrollbar: 'none', webkit: 'none', gap: 0 });
 
   await edit(chat, 'Chat');
   await page.tap('[data-testid="tab-new-chat"]');

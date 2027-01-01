@@ -305,7 +305,7 @@ test('DotActionCard renders cross-chat actions and jumps directly to the target 
   await act(async () => view.unmount());
 });
 
-test('MainTabBar pins New chat opposite the Director toggle and omits it on the new chat screen', async (t) => {
+test('New chat leads the scrolling list even with no chats in Director, but is absent on the new chat screen', async (t) => {
   const { w, f, act } = await createEnv(t);
   mockFetch(w, () => ({ body: { ok: true, sessionPath: null, exists: false, running: false, model: '' } }));
 
@@ -322,9 +322,10 @@ test('MainTabBar pins New chat opposite the Director toggle and omits it on the 
   });
 
   const bar = w.document.querySelector('[data-testid="main-tab-bar"]');
-  assert.equal(bar.firstElementChild.getAttribute('aria-label'), 'New chat');
+  const rail = bar.querySelector('[data-testid="working-set"]');
+  assert.equal(rail.firstElementChild.getAttribute('aria-label'), 'New chat');
   assert.equal(bar.lastElementChild.dataset.testid, 'tab-chats');
-  await act(async () => bar.firstElementChild.click());
+  await act(async () => rail.firstElementChild.click());
   assert.equal(w.document.querySelector('[data-testid="tab-director"]'), null);
   assert.equal(w.document.querySelector('[data-testid="tab-inbox"]'), null);
 

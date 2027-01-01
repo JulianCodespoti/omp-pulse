@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowLeftIcon, ArrowRightIcon, PencilIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowRightIcon, PencilIcon, PlusIcon } from "lucide-react";
 import { readDraft } from "../composer/use-draft";
 import { useLongPress } from "../hooks/use-long-press";
 import { showToast } from "../Notices";
@@ -48,7 +48,7 @@ function updateEdges(el: HTMLDivElement) {
 }
 
 /** Keep the selected chat in the strip, joined to its own editor. */
-export function WorkingSet({ store, current, select }: Workspace) {
+export function WorkingSet({ store, current, select, onNewChat }: Workspace & { onNewChat?: () => void }) {
   const { icons, recent, seen } = useCheckIns();
   const sessions = useStoreValue(store, s => s.sessions);
   const others = useOtherComputers(true, true);
@@ -109,8 +109,8 @@ export function WorkingSet({ store, current, select }: Workspace) {
     const el = list.current;
     const tab = el?.querySelector<HTMLElement>(`[data-tab="${id}"]`);
     if (!el || !tab) return;
-    // Reveal the curved join too, including the padding at either end.
-    const start = tab === el.firstElementChild ? 0 : tab.offsetLeft;
+    // Returning to the first chat also brings New chat back into view.
+    const start = tab === el.querySelector("[data-tab]") ? 0 : tab.offsetLeft;
     const end = tab === el.lastElementChild ? el.scrollWidth : tab.offsetLeft + tab.offsetWidth;
     if (start < el.scrollLeft) el.scrollLeft = start;
     else if (end > el.scrollLeft + el.clientWidth) el.scrollLeft = end - el.clientWidth;
@@ -173,7 +173,7 @@ export function WorkingSet({ store, current, select }: Workspace) {
   }, [held]);
   const shown = held ?? items;
   const taken = new Set<string>();
-  if (!shown.length) return null;
+  if (!shown.length && !onNewChat) return null;
   return <>
     <div ref={list} data-testid="working-set" data-swipe-ignore role="group" aria-label="Conversation tabs"
       className="no-scrollbar relative flex min-w-0 flex-1 touch-pan-x overflow-x-auto overscroll-x-contain"
@@ -193,6 +193,13 @@ export function WorkingSet({ store, current, select }: Workspace) {
         track("nav.scroll", { via: g.via });
         gesture.current = null;
       }}>
+      {onNewChat && (
+        <button type="button" data-testid="tab-new-chat" aria-label="New chat"
+          className="mr-1 flex size-11 shrink-0 items-center justify-center rounded-xl text-primary-text outline-none active:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={() => { haptic("light"); onNewChat(); }}>
+          <PlusIcon aria-hidden className="size-7 rounded-full bg-primary/15 p-1" />
+        </button>
+      )}
       {shown.map((item, slot) => {
         const { row, state, computer, id } = item;
         const title = sessionTitle(row);

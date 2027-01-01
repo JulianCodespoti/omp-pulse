@@ -1505,9 +1505,12 @@ html[data-hidden] *::after {
 [data-testid="working-set"] {
  mask-image: linear-gradient(to right, transparent, black var(--tabs-left, 0px), black calc(100% - var(--tabs-right, 0px)), transparent);
 }
-/* The scroll container clips the curved join outside the first and last tabs. */
+/* Leave room for the curved join after New chat and after the last tab. */
 [data-testid="working-set"]:has(.composer-tab[data-active]) {
- padding-inline: 10px;
+ padding-right: 10px;
+}
+[data-testid="working-set"]:has(.composer-tab[data-active]) > [data-testid="tab-new-chat"] {
+ margin-right: 14px;
 }
 [data-testid="working-set"][data-more] {
  --tabs-right: 17px;
