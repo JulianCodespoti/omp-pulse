@@ -70,7 +70,8 @@ exact path. Writing is always confined to the project folder.
 
 ### Transport
 
-- The daemon binds `127.0.0.1:7681` by default (loopback only).
+- The daemon binds `127.0.0.1:7681` by default (loopback only), and its listener for live previews the
+  same address with another port.
 - API requests authenticate with `Authorization: Bearer <token>`. The WebSocket (`/ws`) and the
   server-sent event stream accept the token as a `?token=` query parameter because browser
   WebSocket and `EventSource` APIs cannot set headers; anything that logs full URLs (reverse
@@ -86,6 +87,29 @@ exact path. Writing is always confined to the project folder.
 - **Never expose the port to the public internet.** No router port forwarding, no `0.0.0.0` bind
   on an untrusted network. `tailscale funnel` is public internet exposure, not a private tailnet
   share.
+
+### Live previews
+
+A dev server's page is code that an agent or a package wrote, and it runs on your phone.
+
+- **It is another origin than Pulse.** It comes from a second listener with a port of its own, so the
+  browser keeps Pulse's storage, and the device credential in it, out of its reach. Where a proxy has
+  only one address to give, Pulse refuses to show the page instead of protecting it less. An HTML file
+  comes from Pulse's own address and is sandboxed without an origin on every answer.
+- **Only a paired device gets in.** A device with control rights asks for a signed ticket, good for a
+  minute; the listener trades it for a signed, `HttpOnly` cookie that names the device. Revoking the
+  device ends its previews at once. A page cannot act through that cookie unless it is the preview's own.
+- **What can be opened** is what listens on loopback from port 1024 up. Pulse itself and its own
+  listeners cannot. A control device can run any command on the computer, so this gives it nothing new.
+- **Other servers on the computer** that a previewed page asks for answer under their own CORS rules,
+  which the daemon enforces as a browser on the computer would.
+- **The page is not believed.** It can say what it likes about the element you tapped. Pulse shows that as
+  text with a limit, and it reaches your agent only in a comment that you send. Read it as you would any
+  text from a web page.
+- **Its own security headers are taken off.** They would stop it from being shown in Pulse. So a preview is
+  no test of a page's content policy.
+- **The Android app up to 0.4.1** gives its controls to every frame in it, previewed pages
+  included. Update the app before you open pages that you don't trust.
 
 ### Web Push
 

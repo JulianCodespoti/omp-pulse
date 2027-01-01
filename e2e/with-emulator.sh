@@ -64,6 +64,13 @@ if [ "$DAEMON_PORT" = "7682" ]; then
   echo "refusing reserved live daemon port 7682" >&2
   exit 2
 fi
+# Live previews come from an address of their own: another port of the same daemon,
+# which it writes down a moment after the first.
+PREVIEW_PORT=
+for _ in $(seq 1 100); do
+  PREVIEW_PORT="$(jq -r .port "$OMP_PULSE_TEST_STATE_DIR/preview.json" 2>/dev/null)" && break
+  sleep 0.05
+done
 if ! [[ "$OMP_PULSE_TEST_DAEMON_PID" =~ ^[0-9]+$ ]] || ((OMP_PULSE_TEST_DAEMON_PID <= 1)) \
   || ! kill -0 "$OMP_PULSE_TEST_DAEMON_PID" 2>/dev/null; then
   echo "OMP_PULSE_TEST_DAEMON_PID is not a running isolated child; start through e2e/with-test-daemon.sh" >&2
@@ -92,10 +99,14 @@ done
 adb_bounded() { timeout 20s "$ADB" "$@"; }
 
 # ── emulator ────────────────────────────────────────────────────────────────
-if ! adb_bounded devices | grep -q "^$SERIAL[[:space:]]*device"; then
+if ! [[ "$SERIAL" =~ ^emulator-[0-9]+$ ]]; then
+  echo "refusing non-emulator serial" >&2
+  exit 2
+fi
+if ! adb_bounded -s "$SERIAL" devices | grep -q "^$SERIAL[[:space:]]*device"; then
   echo "→ booting $AVD (headless)"
   "$EMULATOR" -avd "$AVD" -no-window -no-audio -no-boot-anim \
-    -gpu "${OMP_PULSE_EMU_GPU:-swiftshader_indirect}" -no-snapshot -port "$PORT_NUM" >/tmp/omp-emu.log 2>&1 &
+    -gpu "${OMP_PULSE_EMU_GPU:-swiftshader_indirect}" -no-snapshot -port "$PORT_NUM" >"$TEST_ROOT/emulator.log" 2>&1 &
   for _ in $(seq 1 180); do
     if [ "$(adb_bounded -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then break; fi
     sleep 1
@@ -103,14 +114,20 @@ if ! adb_bounded devices | grep -q "^$SERIAL[[:space:]]*device"; then
 fi
 [ "$(adb_bounded -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] ||
   {
-    echo "emulator did not boot; see /tmp/omp-emu.log" >&2
+    echo "emulator did not boot" >&2
+    tail -20 "$TEST_ROOT/emulator.log" >&2
     exit 2
   }
+if [ "$(adb_bounded -s "$SERIAL" shell getprop ro.kernel.qemu | tr -d '\r')" != "1" ]; then
+  echo "refusing to install outside an emulator" >&2
+  exit 2
+fi
 
 # A reused AVD can retain a dead inspection proxy, even for adb reverse traffic.
 # Scope this override to the harness rather than changing native client routing.
 OLD_PROXY="$(adb_bounded -s "$SERIAL" shell settings get global http_proxy | tr -d '\r')"
 restore_proxy() {
+  adb_bounded -s "$SERIAL" reverse --remove "tcp:$PREVIEW_PORT" >/dev/null || true
   if [ "$OLD_PROXY" = null ]; then
     adb_bounded -s "$SERIAL" shell settings delete global http_proxy >/dev/null
   else
@@ -123,6 +140,7 @@ adb_bounded -s "$SERIAL" shell settings put global http_proxy :0 >/dev/null
 # The emulator's own localhost, forwarded to the harness daemon on the host.
 # Keeps the app on loopback: no tailnet name, no LAN exposure.
 "$ADB" -s "$SERIAL" reverse "tcp:$DAEMON_PORT" "tcp:$DAEMON_PORT" >/dev/null
+"$ADB" -s "$SERIAL" reverse "tcp:$PREVIEW_PORT" "tcp:$PREVIEW_PORT" >/dev/null
 
 # Debug-only endpoint override; the release config is never mutated.
 export OMP_PULSE_SERVER_URL="http://localhost:$DAEMON_PORT/app/"

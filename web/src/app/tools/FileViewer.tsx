@@ -26,7 +26,7 @@ import { humanizeDaemonError } from "@/app/ui/OwnedBySession";
 import { errorRecoveryAction } from "@/app/ui/error-recovery";
 import { LazyMount } from "@/app/ui/LazyMount";
 import { retryableLazy } from "@/app/ui/retryable-lazy";
-import { DocumentFolder, isSessionResource, LazyPagePreviewSheet, SessionResources } from "@/app/parts/SessionResources";
+import { DocumentFolder, isSessionResource, LazyPageStudio, SessionResources } from "@/app/parts/SessionResources";
 import { SvgPreview } from "@/app/parts/SvgPreview";
 import { Segmented } from "@/app/ui/Segmented";
 import { MessageResponse } from "@/components/ai-elements/message";
@@ -647,7 +647,7 @@ function FileSheet({ open, onOpenChange, path, sessionPath }: FileViewerProps) {
       <FileSubject value={subject}>{body}</FileSubject>
       {open && preview && preview.session === resolvedSession && preview.target.path === filePath ? (
         <LazyMount open onClose={() => setPreview(null)}>
-          <LazyPagePreviewSheet open target={preview.target} sessionPath={preview.session}
+          <LazyPageStudio open target={preview.target} sessionPath={preview.session}
             onOpenChange={(next) => { if (!next) setPreview(null); }} />
         </LazyMount>
       ) : null}

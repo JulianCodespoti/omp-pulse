@@ -437,6 +437,20 @@ export interface BranchMessage {
   text: string;
 }
 
+// GET /api/preview/servers: src/server/preview/servers.rs `Server`
+/** Something on the computer that listens like a dev server. */
+export interface PreviewServer {
+  port: number;
+  /** What its first page is called. */
+  title: string | null;
+  /** What runs it: `node`, `python3`. */
+  program: string | null;
+  /** It answers with a page; otherwise it is an API, or still starting. */
+  page: boolean;
+  /** It belongs to the chat that asked: its agent started it, or it runs in its folder. */
+  mine: boolean;
+}
+
 export interface AvailableCommand {
   name: string;
   description?: string;

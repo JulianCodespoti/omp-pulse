@@ -11,7 +11,8 @@
 //     unpaired  boot without a token (pairing screen)
 //     storage   extra localStorage entries
 //     stubs     [{ method?, path ('/api/x', '/api/x*', any same-origin path), query?, rpc?, skip?,
-//                  status?, body?, delay?, hang?, fail? (reject like an unreachable host) }] — first match wins
+//                  status?, body?, delay?, hang?, fail? (reject like an unreachable host),
+//                  real? (ask the daemon: only for a POST that changes nothing) }] — first match wins
 //     ws        { chat?, sessions? }: 'real' (default) | 'hang' | 'fail'
 //     native    { status, permission }: stub the Android bridge
 //     notificationPermission  override Notification.permission
@@ -27,7 +28,7 @@
 // text — never a sleep.
 
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname } from "node:path";
 
@@ -146,6 +147,41 @@ const WORKSPACE_REPORT = `<!doctype html>
 <p>Skip other 4xx responses.</p>
 <progress value="3" max="5"></progress>
 `;
+const DEV_SERVERS = {
+  method: "GET", path: "/api/preview/servers",
+  body: { ok: true, servers: [
+    { port: 5173, title: "Checkout", program: "node", page: true, mine: true },
+    { port: 6006, title: "Storybook", program: "node", page: true, mine: true },
+    { port: 8000, title: null, program: null, page: false, mine: false },
+  ] },
+};
+const NEEDS_OPERATOR = {
+  ok: false, code: "needs_operator",
+  error: "Tailscale only lets an administrator give previews an address. Run this once on your computer, then open the preview again.",
+  command: "sudo tailscale set --operator=$USER",
+};
+/** A chat whose folder has the report that its agent names. The daemon itself opens the page, which has Pulse's script in it then. */
+function reportChat(env) {
+  const page = `${env.row(MADE).cwd}/src/payments/retry-report.html`;
+  mkdirSync(dirname(page), { recursive: true });
+  writeFileSync(page, RETRY_REPORT_HTML);
+  return { hash: env.chatHash(MADE), stubs: [MADE_STUB, { method: "POST", path: "/api/preview/file", real: true }] };
+}
+async function openReport(ui) {
+  await ui.chat(); await ui.socket("chat");
+  await ui.frames("chat", streamingFrames([{ type: "text", text: PAGE_LINKS_REPLY }]));
+  // The rich layer draws page links; a chip tapped on the plain paint before it is replaced.
+  await ui.el("[data-testid='page-link']");
+  await ui.clickText("src/payments/retry-report.html", { exact: true });
+  await ui.el("[data-testid='live-page'][data-painted]");
+  await previewFrameShows(ui, "h1");
+}
+/** Puts a finger on what `selector` is in the page. */
+async function tapOnPage(ui, selector) {
+  const iframe = await ui.el("[data-testid='preview-iframe']");
+  const { x, y } = await (await (await iframe.contentFrame()).$(selector)).boundingBox();
+  await ui.page.touchscreen.tap(x + 12, y + 6);
+}
 /** Wait until the sandboxed preview frame (another origin) has drawn `selector`. */
 async function previewFrameShows(ui, selector) {
   for (let tries = 0; tries < 200; tries++) {
@@ -1989,6 +2025,19 @@ export const RECIPES = [
     run: async (ui) => { await ui.chat(); await ui.click("button[aria-label^='Open image']"); await ui.el("[data-testid='image-viewer-stage']"); }
   },
   {
+    id: "chat-compare", group: "Chat", title: "Before and after",
+    setup: (env) => ({ hash: env.chatHash("Capture: pictures of the work") }),
+    run: async (ui) => {
+      await ui.chat(); await ui.text("+3");
+      const photos = "[data-testid='run-photo']:not([hidden]) [data-testid='image-open']";
+      await ui.page.waitForFunction((s) => document.querySelectorAll(s).length >= 5, {}, photos);
+      await ui.page.$$eval(photos, (all) => all.at(-4).click());
+      await ui.click("button[aria-label='Compare images']");
+      await ui.el("[data-testid='compare-stage'] [role='slider']");
+      await ui.page.waitForFunction(() => [...document.querySelectorAll("[data-testid='compare-stage'] img")].filter((img) => img.naturalWidth).length === 2);
+    }
+  },
+  {
     id: "chat-pictures", group: "Chat", title: "Pictures an agent looked at", note: "three to a row, a desktop's screen whole, the rest behind +N",
     setup: (env) => ({ hash: env.chatHash("Capture: pictures of the work") }),
     run: async (ui) => { await ui.chat(); await ui.text("+3"); await ui.page.waitForFunction(() => document.querySelectorAll("[data-testid='run-photo']:not([hidden]) [data-testid='image-open'] img").length >= 5); }
@@ -2989,6 +3038,36 @@ export const RECIPES = [
     id: "checks-none", group: "Chat", title: "Under a reply: code changed and nothing checked it", setup: (env) => ({ hash: env.chatHash(CHECKS) }),
     run: async (ui) => { await showChecks(ui, "The pool now holds", "No checks ran"); }
   },
+  ...["view", "point", "measure", "comment", "damaged"].map((state) => ({
+    id: `file-viewer-model-${state}`, group: "Session sheets", title: `STL model: ${state}`,
+    setup(env) {
+      const path = `out/wedge-${state}.stl`;
+      const points = [[0, 0, 0], [60, 0, 0], [60, 40, 0], [0, 40, 0], [0, 40, 30], [60, 40, 30]];
+      const faces = [[0, 2, 1], [2, 0, 3], [0, 1, 5], [5, 4, 0], [4, 5, 2], [2, 3, 4], [4, 3, 0], [1, 2, 5]];
+      const stl = state === "damaged" ? "solid wedge\nvertex 1 2 3" : `solid wedge\n${faces.map((face) =>
+        `facet normal 0 0 0\nouter loop\n${face.map((i) => `vertex ${points[i].join(" ")}`).join("\n")}\nendloop\nendfacet`).join("\n")}\nendsolid wedge\n`;
+      writeFileSync(`${env.row(MADE).cwd}/${path}`, stl);
+      const files = [{ path, size: stl.length, mtime: now - 3_700_000, named: false }];
+      return { hash: env.chatHash(MADE), stubs: [MADE_STUB, { ...SCRIPT_MADE_STUB, body: { ok: true, files } }] };
+    },
+    async run(ui) {
+      await ui.chat();
+      await ui.click("[data-testid='made-files-all']");
+      await ui.click(`[data-testid='made-file'][aria-label='Open wedge-${state}.stl']`);
+      if (state === "damaged") return ui.el("[data-testid='file-unreadable']");
+      await ui.el("[data-testid='file-model'] canvas");
+      if (state === "view") return;
+      if (state === "comment") await ui.click("[aria-label='Comment on model']");
+      await ui.click("[data-testid='file-model'] canvas");
+      if (state === "comment") return ui.el("[data-testid='model-pin']");
+      await ui.el("[data-testid='model-inspection']");
+      if (state === "measure") {
+        const box = await (await ui.page.$("[data-testid='file-model'] canvas")).boundingBox();
+        await ui.page.mouse.click(box.width * 0.67, box.height / 2);
+        await ui.page.waitForFunction(() => document.querySelector("[data-testid='model-inspection']")?.textContent.endsWith("mm") && !document.querySelector("[data-testid='model-inspection']").textContent.includes("X"));
+      }
+    },
+  })),
   {
     id: "file-viewer-markdown", group: "Session sheets", title: "File viewer: Markdown, formatted", setup: (env) => ({ hash: env.chatHash(MADE), stubs: [MADE_STUB] }),
     run: async (ui) => { await ui.chat(); await ui.click("[data-testid='made-file'][aria-label='Open summary.md']"); await ui.el("[data-testid='file-markdown'] [data-testid='table-chart']"); }
@@ -3083,17 +3162,48 @@ export const RECIPES = [
   },
   {
     id: "page-preview-file", group: "Session sheets", title: "Page preview: an HTML file the agent wrote",
-    note: "The grant is stubbed (no write reaches the daemon); the frame shows the page inline",
-    setup: (env) => ({ hash: env.chatHash(MAIN), stubs: [{ method: "POST", path: "/api/preview/file", body: { ok: true, url: `data:text/html;charset=utf-8,${encodeURIComponent(RETRY_REPORT_HTML)}`, name: "retry-report.html", expiresInSecs: 1800 } }] }),
-    run: async (ui) => {
-      await ui.chat(); await ui.socket("chat");
-      await ui.frames("chat", streamingFrames([{ type: "text", text: PAGE_LINKS_REPLY }]));
-      // The rich layer draws page links; a chip tapped on the plain paint before it is replaced.
-      await ui.el("[data-testid='page-link']");
-      await ui.clickText("src/payments/retry-report.html", { exact: true });
-      await ui.el("[data-testid='preview-iframe']");
-      await previewFrameShows(ui, "h1");
-    }
+    setup: reportChat,
+    run: openReport,
+  },
+  ...[
+    ["comment", "Live preview: what to do to comment"],
+    ["words", "Live preview: an element, and what should change"],
+    ["pins", "Live preview: two comments, ready to send"],
+    ["draft", "Live preview: its comments in the draft"],
+    ["words-light", "Live preview: an element, on a light theme"],
+  ].map(([step, title]) => ({
+    id: `live-preview-${step}`, group: "Session sheets", title,
+    setup: (env) => ({ ...reportChat(env), ...(step === "words-light" ? { storage: { "omp-appearance": JSON.stringify({ background: "light" }) } } : {}) }),
+    async run(ui) {
+      await openReport(ui);
+      await ui.click("[data-testid='page-comment']");
+      await ui.text("Tap what should change");
+      if (step === "comment") return;
+      const words = { h1: "Say which retries it means", ".bar": "Show the budget beside the bar" };
+      for (const [selector, note] of Object.entries(words)) {
+        await tapOnPage(ui, selector);
+        await ui.type("[data-testid='comment-note']", note);
+        if (step.startsWith("words")) return;
+        await ui.click("[data-testid='comment-save']");
+        await ui.el("[data-testid='comment-hint']");
+        // The page comes back down from above the words.
+        await ui.settle();
+      }
+      if (step === "pins") return;
+      await ui.click("[data-testid='comment-done']");
+      await ui.click("[data-testid='preview-close']");
+      await ui.el("[data-testid='comment-list']");
+    },
+  })),
+  {
+    id: "live-preview-start", group: "Session sheets", title: "Live preview: what runs on the computer",
+    setup: (env) => ({ hash: env.chatHash(MAIN), stubs: [DEV_SERVERS] }),
+    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-settings"); await ui.click("[data-testid='session-preview']"); await ui.el("[data-testid='preview-server']"); }
+  },
+  {
+    id: "live-preview-command", group: "Session sheets", title: "Live preview: a command to run on the computer first",
+    setup: (env) => ({ hash: env.chatHash(MAIN), stubs: [DEV_SERVERS, { method: "POST", path: "/api/preview/open", status: 409, body: NEEDS_OPERATOR }] }),
+    run: async (ui) => { await ui.chat(); await ui.click("[data-testid='preview-chip']"); await ui.el("[data-testid='preview-problem']"); }
   },
   {
     id: "agents-sheet", group: "Session sheets", title: "Agents tab", setup: (env) => ({ hash: env.chatHash(MAIN) }),
@@ -3561,22 +3671,28 @@ export const RECIPES = [
     ["preview", "Changes: preview the saved page"],
   ].map(([step, title]) => ({
     id: `workspace-html-${step}`, group: "Workspace", title,
-    setup: (env) => ({ hash: env.chatHash(MAIN), stubs: [
-      { method: "GET", path: "/api/changes", body: {
-        ok: true, cwd: "/repo/web", repoRoot: "/repo", branch: "main", notRepo: false, truncated: false,
-        totals: { files: 1, additions: 2, deletions: 1 }, files: [
-          { path: "web/report.html", status: "modified", additions: 2, deletions: 1, binary: false, patchTruncated: false,
-            patch: `@@ -9,3 +9,4 @@
+    setup: (env) => {
+      // The daemon itself opens the page, so the file is there.
+      const folder = env.row(MAIN).cwd;
+      mkdirSync(`${folder}/web`, { recursive: true });
+      writeFileSync(`${folder}/web/report.html`, WORKSPACE_REPORT);
+      return { hash: env.chatHash(MAIN), stubs: [
+        { method: "GET", path: "/api/changes", body: {
+          ok: true, cwd: folder, repoRoot: folder, branch: "main", notRepo: false, truncated: false,
+          totals: { files: 1, additions: 2, deletions: 1 }, files: [
+            { path: "web/report.html", status: "modified", additions: 2, deletions: 1, binary: false, patchTruncated: false,
+              patch: `@@ -9,3 +9,4 @@
  <h1>Retry report</h1>
 -<p>Retry all errors.</p>
 +<p class="ok">Retry 429 and 5xx.</p>
 +<p>Skip other 4xx responses.</p>
  <progress value="3" max="5"></progress>\n` },
-        ]
-      } },
-      { method: "GET", path: "/api/file", body: { ok: true, content: WORKSPACE_REPORT, size: WORKSPACE_REPORT.length } },
-      { method: "POST", path: "/api/preview/file", body: { ok: true, url: `data:text/html;charset=utf-8,${encodeURIComponent(WORKSPACE_REPORT)}`, name: "report.html", expiresInSecs: 1800 } },
-    ] }),
+          ]
+        } },
+        { method: "GET", path: "/api/file", body: { ok: true, content: WORKSPACE_REPORT, size: WORKSPACE_REPORT.length } },
+        { method: "POST", path: "/api/preview/file", real: true },
+      ] };
+    },
     run: async (ui) => {
       await ui.chat(); await openWorkspaceTab(ui, "changes");
       await ui.click("[data-testid='changes-file'] button");
@@ -3584,7 +3700,10 @@ export const RECIPES = [
       if (step === "diff") return;
       await ui.click("[data-testid='changes-open-file']");
       await ui.el("[data-testid='file-preview-page']");
-      if (step === "preview") { await ui.click("[data-testid='file-preview-page']"); await ui.el("[data-testid='preview-iframe']"); }
+      if (step !== "preview") return;
+      await ui.click("[data-testid='file-preview-page']");
+      await ui.el("[data-testid='live-page'][data-painted]");
+      await previewFrameShows(ui, "h1");
     }
   })),
 

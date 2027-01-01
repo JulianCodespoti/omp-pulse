@@ -28,7 +28,7 @@ const install = async (from) => {
 
 /** As many as are at work, so that a message to another chat has to wait. */
 process.env.OMP_PULSE_MAX_CHILDREN = '3';
-const daemon = new Daemon(PROGRAM);
+const daemon = new Daemon({ program: PROGRAM });
 const phone = new Phone();
 
 async function send(route, body, method = 'POST') {

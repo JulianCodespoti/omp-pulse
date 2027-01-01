@@ -1,4 +1,5 @@
-//! Folder grants: an HTML file on this computer, opened as a page on the phone.
+//! An HTML file on this computer, opened as a page on the phone: a report that
+//! an agent wrote, which no server serves.
 //!
 //! `POST /api/preview/file {session, path}` resolves the page the way a tap on
 //! a link would mean it and mints a `/p/{token}/…` capability bound to one
@@ -15,49 +16,104 @@
 //! file. When the root is a shared folder (the filesystem root or the home
 //! folder) data files (JSON, CSV, text) are refused too, so a page that
 //! happens to live in `~` cannot read `~/credentials.json` beside it.
+//!
+//! These pages come from Pulse's own address, where a dev server's never do:
+//! so they open behind any proxy. [`SANDBOX`] is what makes that safe.
 
-use super::{
-    GrantTarget, MAX_PREVIEW_RESPONSE_BYTES, PREVIEW_TTL, issue_grant, rewrite_html_root_paths,
-};
-use crate::server::http::{
-    AppState, body_value, err_status,
-    files::{image_embeds, project_cwd, resolve_under_cwd},
-    ok, resolve_session_path,
+use crate::server::{
+    assets,
+    http::{
+        AppState, body_value, err_status,
+        files::{image_embeds, project_cwd, resolve_under_cwd},
+        ok, resolve_session_path,
+    },
+    preview::{helper, with_helper},
 };
 use axum::{
     Json,
     body::Body,
-    extract::{Request, State},
-    http::{HeaderValue, Method, StatusCode, header},
+    extract::{Path as UrlPath, Request, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::Response,
 };
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, LazyLock, Mutex},
+    time::{Duration, Instant},
 };
 
+/// How long a page that is no longer used can be opened again.
+const GRANT_LASTS: Duration = Duration::from_secs(30 * 60);
+const MAX_GRANTS: usize = 32;
+const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// On every `/p/` response. The iframe's sandbox attribute protects the page
+/// only while it sits in the iframe: "Open in new tab" once loaded a previewed
+/// page as a top-level document on Pulse's own origin, where its scripts could
+/// read the pairing token. The header makes the document opaque-origin wherever
+/// it is opened. Flags match the iframe.
+const SANDBOX: &str = "sandbox allow-scripts allow-forms allow-popups allow-modals";
+
 #[derive(Clone)]
-pub(in crate::server::http) struct FolderGrant {
+struct FolderGrant {
     /// Canonical folder every served file must stay under.
     root: PathBuf,
     /// False for a shared root: only page assets are served there.
     data_files: bool,
 }
 
+struct Issued {
+    folder: FolderGrant,
+    /// Pulse's own origin, which the page's helper may talk to.
+    app: String,
+    expires_at: Instant,
+}
+
+static GRANTS: LazyLock<Mutex<HashMap<String, Issued>>> = LazyLock::new(Mutex::default);
+
+fn issue(folder: FolderGrant, app: String) -> String {
+    let token = format!("{:032x}", rand::random::<u128>());
+    let now = Instant::now();
+    let mut grants = GRANTS.lock().unwrap_or_else(|p| p.into_inner());
+    grants.retain(|_, grant| grant.expires_at > now);
+    if grants.len() >= MAX_GRANTS
+        && let Some(oldest) = grants
+            .iter()
+            .min_by_key(|(_, grant)| grant.expires_at)
+            .map(|(token, _)| token.clone())
+    {
+        grants.remove(&oldest);
+    }
+    let grant = Issued {
+        folder,
+        app,
+        expires_at: now + GRANT_LASTS,
+    };
+    grants.insert(token.clone(), grant);
+    token
+}
+
+/// The folder behind a token. A page that is being used does not run out.
+fn granted(token: &str) -> Option<(FolderGrant, String)> {
+    let now = Instant::now();
+    let mut grants = GRANTS.lock().unwrap_or_else(|p| p.into_inner());
+    let grant = grants.get_mut(token).filter(|g| g.expires_at > now)?;
+    grant.expires_at = now + GRANT_LASTS;
+    Some((grant.folder.clone(), grant.app.clone()))
+}
+
 /// `POST /api/preview/file`: mint a capability path for an HTML file the
-/// conversation can see. Responds `{ ok, url, name, expiresInSecs }`.
-pub(in crate::server::http) async fn preview_create_file_session(
+/// conversation can see. Responds `{ ok, url, name }`.
+pub(in crate::server::http) async fn open_file(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     body: Option<Json<Value>>,
 ) -> Response {
     let body = body_value(body);
-    let session = body
-        .get("session")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let path = body.get("path").and_then(Value::as_str).map(str::to_owned);
-    let (Some(session), Some(path)) = (session, path) else {
+    let text = |key: &str| body[key].as_str().map(str::to_owned);
+    let (Some(session), Some(path)) = (text("session"), text("path")) else {
         return err_status(StatusCode::BAD_REQUEST, "session and path required");
     };
     let result = crate::task::spawn_blocking(move || {
@@ -73,17 +129,43 @@ pub(in crate::server::http) async fn preview_create_file_session(
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let token = issue_grant(GrantTarget::Folder(page.grant));
+            let app = super::app_origin(&headers).unwrap_or_default();
+            let token = issue(page.grant, app);
             ok(json!({
                 "ok": true,
                 "url": format!("/p/{token}/{}", encode_path(&page.entry)),
                 "name": name,
-                "expiresInSecs": PREVIEW_TTL.as_secs(),
             }))
         }
         Ok(Err((status, message))) => err_status(status, &message),
         Err(_) => err_status(StatusCode::INTERNAL_SERVER_ERROR, "preview worker failed"),
     }
+}
+
+pub(in crate::server::http) async fn root(
+    UrlPath(token): UrlPath<String>,
+    request: Request,
+) -> Response {
+    answer(&token, String::new(), request).await
+}
+
+pub(in crate::server::http) async fn below(
+    UrlPath((token, rest)): UrlPath<(String, String)>,
+    request: Request,
+) -> Response {
+    answer(&token, rest, request).await
+}
+
+async fn answer(token: &str, rest: String, request: Request) -> Response {
+    let mut response = match granted(token) {
+        Some((folder, app)) => serve(folder, &app, token, rest, request).await,
+        None => err_status(StatusCode::NOT_FOUND, "preview session expired or unknown"),
+    };
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(SANDBOX),
+    );
+    response
 }
 
 struct Page {
@@ -256,7 +338,7 @@ fn servable_mime(path: &Path, data_files: bool) -> Option<&'static str> {
 }
 
 /// Serve `rest` from a folder grant.
-pub(super) async fn serve(grant: FolderGrant, token: &str, rest: String, req: Request) -> Response {
+async fn serve(grant: FolderGrant, app: &str, token: &str, rest: String, req: Request) -> Response {
     let head = match *req.method() {
         Method::GET => false,
         Method::HEAD => true,
@@ -267,33 +349,29 @@ pub(super) async fn serve(grant: FolderGrant, token: &str, rest: String, req: Re
             );
         }
     };
-    let prefix = format!("/p/{token}");
     let result = crate::task::spawn_blocking(move || read_file(&grant, &rest)).await;
     let (mime, body) = match result {
         Ok(Ok(found)) => found,
         Ok(Err((status, message))) => return err_status(status, &message),
         Err(_) => return err_status(StatusCode::INTERNAL_SERVER_ERROR, "preview worker failed"),
     };
-    let body = if mime.starts_with("text/html") {
-        // Root-absolute references (`/home/me/proj/a.png`, after the rewrite
-        // `/p/{token}/home/me/proj/a.png`) and `file:///…` URLs reach
-        // `read_file`, which serves them when they name a file under the root.
-        let rewritten = rewrite_html_root_paths(body, &prefix, false);
-        String::from_utf8(rewritten)
-            .map(|html| {
-                html.replace("=\"file:///", &format!("=\"{prefix}/"))
-                    .replace("='file:///", &format!("='{prefix}/"))
-                    .into_bytes()
-            })
-            .unwrap_or_default()
-    } else {
-        body
-    };
-    let mut response = Response::new(if head {
+    let body = if head {
         Body::empty()
+    } else if mime.starts_with("text/html") {
+        // A file with other bytes than UTF-8 is shown as it is.
+        let page = match String::from_utf8(body) {
+            Ok(html) => Body::from(rewrite_root_paths(&html, &format!("/p/{token}"))),
+            Err(other) => Body::from(other.into_bytes()),
+        };
+        let agent = format!("/app/preview/agent.js?v={}", assets::client_id());
+        match helper(&json!({ "app": app, "agent": agent })).await {
+            Some(helper) => with_helper(page, helper),
+            None => page,
+        }
     } else {
         Body::from(body)
-    });
+    };
+    let mut response = Response::new(body);
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
     headers.insert(
@@ -308,7 +386,52 @@ pub(super) async fn serve(grant: FolderGrant, token: &str, rest: String, req: Re
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
+    if is_part_of_a_page(mime) {
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_ORIGIN,
+            HeaderValue::from_static("*"),
+        );
+    }
     response
+}
+
+/// What a page is made of. A sandboxed page has no origin, so it is a stranger to
+/// its own folder: without this its module scripts and its fonts are refused, and
+/// its images are missing from a picture of it. Other pages and data stay unreadable.
+fn is_part_of_a_page(mime: &str) -> bool {
+    match mime.split(';').next() {
+        Some("text/css" | "text/javascript" | "application/wasm") => true,
+        _ => ["image/", "font/", "audio/", "video/"]
+            .iter()
+            .any(|kind| mime.starts_with(kind)),
+    }
+}
+
+/// Lead root-absolute references (`src="/…"`) and `file:///…` URLs through the
+/// grant: [`read_file`] serves them when they name a file under its root.
+/// Protocol-relative URLs (`//cdn…`) are left alone: prefixing them once turned
+/// every CDN script into a 404.
+fn rewrite_root_paths(html: &str, prefix: &str) -> String {
+    let mut out = String::with_capacity(html.len() + 64);
+    let mut rest = html;
+    loop {
+        let next = ["src=\"/", "href=\"/", "src='/", "href='/"]
+            .iter()
+            .filter_map(|needle| rest.find(needle).map(|at| (at, needle.len())))
+            .min();
+        let Some((at, len)) = next else {
+            out.push_str(rest);
+            break;
+        };
+        // Everything up to and including the quote; the `/` stays in `rest`.
+        out.push_str(&rest[..at + len - 1]);
+        rest = &rest[at + len - 1..];
+        if !rest.starts_with("//") {
+            out.push_str(prefix);
+        }
+    }
+    out.replace("=\"file:///", &format!("=\"{prefix}/"))
+        .replace("='file:///", &format!("='{prefix}/"))
 }
 
 /// Read the file `rest` names under the grant root. A missing relative
@@ -316,7 +439,12 @@ pub(super) async fn serve(grant: FolderGrant, token: &str, rest: String, req: Re
 fn read_file(grant: &FolderGrant, rest: &str) -> Result<(&'static str, Vec<u8>), Refusal> {
     let not_found = || refuse(StatusCode::NOT_FOUND, "not found in this preview");
     let segments: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
-    if segments.iter().any(|segment| !segment_allowed(segment)) {
+    // Hidden names are judged below, from the root down: a worktree's own folder often
+    // lies in one, and an absolute reference names it.
+    if segments
+        .iter()
+        .any(|segment| !segment_allowed(segment.trim_start_matches('.')))
+    {
         return Err(not_found());
     }
     let relative = segments
@@ -354,7 +482,7 @@ fn read_file(grant: &FolderGrant, rest: &str) -> Result<(&'static str, Vec<u8>),
     if !meta.is_file() {
         return Err(not_found());
     }
-    if meta.len() > MAX_PREVIEW_RESPONSE_BYTES {
+    if meta.len() > MAX_FILE_BYTES {
         return Err(refuse(
             StatusCode::PAYLOAD_TOO_LARGE,
             "file exceeds the 16 MiB preview cap",

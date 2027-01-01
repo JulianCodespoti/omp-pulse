@@ -7,6 +7,8 @@
 // - the functions of the web client that the browser ran for it, and what the
 //   files it loaded do when they are loaded (coverage.mjs,
 //   scripts/test/sources.mjs). A function it never entered can change without it;
+// - if it opened a page in a preview, all of the script that Pulse puts there
+//   (web/src/preview-agent): what of it ran is not recorded;
 // - the daemon, all of it: the identity of its sources;
 // - everything else the client is made from (styles, the page, packages), the
 //   suite and the helpers it imports, the harness, omp and the browser.
@@ -80,6 +82,12 @@ function suiteHash(suite, command) {
     // What a comment names is not used.
     const text = read(path).replace(/^\s*(?:\/\/|\*|\/\*|#).*$/gm, "");
     for (const [, name] of text.matchAll(/(?:from|import)\s*\(?\s*["'](\.[^"']+)["']/g)) add(posix.join(posix.dirname(path), name));
+    // A folder that it copies, as the app in dev-app.mjs is.
+    for (const [, name] of text.matchAll(/["'](\.\.?\/[^"']+)["']/g)) {
+      const folder = posix.join(posix.dirname(path), name);
+      if (!folder.startsWith("e2e/") || !existsSync(join(ROOT, folder)) || !statSync(join(ROOT, folder)).isDirectory()) continue;
+      for (const entry of readdirSync(join(ROOT, folder), { recursive: true, withFileTypes: true })) if (entry.isFile()) add(join(entry.parentPath, entry.name).slice(ROOT.length));
+    }
     // Named in any other way: read, run, or handed to omp.
     for (const [name] of text.matchAll(/\b[\w-]+\.(?:mjs|ts|jsx|py|sh|json)\b/g)) {
       for (const dir of [posix.dirname(path), "e2e/lib", "e2e/omp/fixtures"]) if (name !== posix.basename(path)) add(posix.join(dir, name));
@@ -180,6 +188,10 @@ export class Affected {
       const path = pathname.slice("/app/".length);
       return this.client.script(copies[path] ?? path);
     };
+    if (read.some(({ previews }) => previews)) {
+      const folder = "web/src/preview-agent/";
+      for (const name of readdirSync(join(ROOT, folder))) whole.add(this.sources.file(folder + name));
+    }
     for (const { scripts, workers, files = [] } of read) {
       for (const path of files) {
         const file = path.startsWith(ROOT) && this.sources.file(path.slice(ROOT.length));

@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pairing a phone ends with an offer to turn on notifications.
 - `omp-pulse service restart` puts an update to work. On Linux and macOS agents that are working go on through it, and an open chat on your phone notices nothing. On Windows it refuses while an agent is working.
 - On an iPhone, the pairing page says to add Pulse to the Home Screen before you use the code. Pairing in the Safari tab used up the code and left the Home Screen app unpaired.
+- **Live previews.** When your agent starts a dev server, a button with the page's name appears under the chat's header. Tap it, and the page works on your phone as it does on your computer: links, forms, uploads and hot reload. You don't forward a port or change the project. Over Tailscale and at home it needs no setup, or one command that Pulse shows you. See [Reviewing what an agent builds](docs/user/reviewing.md).
+- Comment on a page in a live preview: tap what should change, or hold and drag around it, and write it down. Your agent gets the element, its component and line, and a picture with your mark. Pins stay on their elements while the page changes under them.
+- Compare before and after with one swipe: a page you commented on with what your agent made of it, or two pictures in a reply. Pinch to look closer, hold one side to see the other.
+- STL models open edge to edge. Turn and zoom them with your fingers, tap a point for its place and a second for the distance, and comment on a spot.
 - A reply lists the files its turn made, ready to open. Pictures, PDFs, Word and Excel files, CSV tables, STL models, videos and formatted Markdown now show on the phone. They used to say "Binary file, not shown", or appear as raw text.
 - Finished replies show which tests, builds and other checks the agent really ran, and how they ended. Tap to see each command and its output. Checks from before the last file change are marked out of date.
 - Files made by a script are listed under the reply even when the reply doesn't name them.
@@ -59,7 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Notes that an extension leaves one after another share one line, which says how many there are and what the newest one is about. A tap shows them all.
 - Every screen now follows one design, after the ChatGPT app. Settings, sheets and menus are rounded groups with an icon on every row, usage shows each provider with its logo, buttons and answers are pills, and the **+** menu starts with Camera, Photos and Files. Labels replaced most explanations; a sentence stays only where something cannot be undone, failed, or is shared.
 - A chat is calmer to read. Its name stays at the top, with only the context ring and the menu beside it and no moving line above it, and the model is in the message box while you write. As a reply arrives its words fade in without a cursor or "Working…" under them, and the page stays where you are reading instead of running after the text; the **Down** button follows it. A finished reply has **Copy** and **⋯**, with Try again, another model and Read aloud in there. Work that failed reads in grey, like all other work, and says what it was instead of counting steps.
-- **New chat** and **Workspace** are in a chat's **⋮** menu, which is half as long. Activity, Preview localhost, Copy path and Reload moved to its Chat settings.
+- **New chat** and **Workspace** are in a chat's **⋮** menu, which is half as long. Activity, Live preview, Copy path and Reload moved to its Chat settings.
 - Director's mark is the line of the app's icon, in the app's colour, instead of a blue ball. It has no colours of its own to choose any more.
 - A permission shows the command in a box of its own, puts the answer for this once first, and says which answers count from now on. **Skip** is gone from it: it denied the request.
 - **Settings → omp settings** opens on the few that people change. The rest is behind **All settings**, and what you have changed under **Customised**. Some have plainer names, such as "Switch model after planning" for Prewalk.
@@ -90,6 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- In the Android app, a page opened from your computer could use the app's own controls, such as its notifications and saved pairings. Previewed pages no longer get them. Install this version of the app for that.
+- Pages from `localhost` that need their server's root, cookies or a live connection used to open blank or broken. They work now.
 - A message that Director wrote for a chat can still be sent after you have written something else there. Its Send button went away without a word.
 - You can write to Director again after it has rested. Once its agent had been idle for a quarter of an hour, its message box said "Sending isn't available for this chat right now", and stayed that way.
 - Tapping the recommended answer of a question to confirm it no longer clears it.

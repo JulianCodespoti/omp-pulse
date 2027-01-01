@@ -138,6 +138,7 @@ From the phone (`web/src/platform/telemetry-recorder.ts` unless noted):
 | `socket`, `api` | the live connection's life; every request with its duration. `req` matches the daemon's `http` row (`runtime/request.ts`) |
 | `send`, `send.timing` | a message by command id: kept, what the phone had heard when it let go of it (Android's own sender may still be working then: the daemon's `prompt` row says when an agent had it), first words received, first words on screen |
 | `chat`, `reply` | changes in what the open chat shows (connection, working, error, queue…); how a reply arrived: updates and the longest silence |
+| `preview` | a page that was opened in a live preview: `what` (a dev server's `port` or a `file`) and the `ms` from the tap until something of it was on the screen, or the `code` of why not. Never its address (`app/review/LivePage.tsx`) |
 | `picker`, `toast`, `banner`, `error` | a visit to the model picker; notices; errors with their stack |
 | `bug.duplicate`, `bug.repeat`, `bug.echo`, `bug.vanished`, `bug.blank` | something the transcript must never do, checked as it changes |
 

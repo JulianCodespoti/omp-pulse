@@ -47,9 +47,14 @@ async function freePort() {
 }
 
 export class Daemon {
-  /** @param {string} [program] a copy of the daemon to run, for a suite that replaces it */
-  constructor(program = binary) {
+  /**
+   * @param {object} [options]
+   * @param {string} [options.program] a copy of the daemon to run, for a suite that replaces it
+   * @param {string} [options.host] the address that it listens on
+   */
+  constructor({ program = binary, host = '127.0.0.1' } = {}) {
     this.program = program;
+    this.host = host;
   }
 
   async start() {
@@ -61,14 +66,14 @@ export class Daemon {
     await symlink(OMP_PULSE_TEST_CLIENT, at('state', 'client', client.trim())).catch((error) => assert.equal(error.code, 'EEXIST'));
     await writeFile(at('state', 'client', `for-${path.basename(OMP_PULSE_TEST_BIN).replace('omp-pulse-', '')}`), client);
     this.port ??= await freePort();
-    this.base = `http://127.0.0.1:${this.port}`;
+    this.base = `http://${this.host}:${this.port}`;
     this.child = start(this.program, [], {
       stdio: 'ignore',
       env: {
         ...process.env,
         DISPLAY: ':0',
         PATH: `${at('bin')}:${process.env.PATH}`,
-        OMP_PULSE_HOST: '127.0.0.1',
+        OMP_PULSE_HOST: this.host,
         OMP_PULSE_PORT: String(this.port),
         OMP_PULSE_TOKEN: token,
         OMP_PULSE_STATE_DIR: at('state'),

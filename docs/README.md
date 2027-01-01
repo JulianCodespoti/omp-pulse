@@ -6,6 +6,7 @@ a phone. Everything else is here, by reader.
 ## For users
 
 - [Getting started](user/getting-started.md): install Pulse, pair your phone and start your first conversation.
+- [Reviewing what an agent builds](user/reviewing.md): open the page your agent is working on, tap what should change, compare before and after, turn a 3D part.
 - [Agent knowledge and idle review](user/knowledge.md): on-demand learning, evidence and corrections.
 - [Rules for Director and omp](user/rules.md): decide what to remember, where it applies and when to review it.
 - [Configuration and operation](user/configuration.md): commands, `config.toml`, environment variables, files, platform support, troubleshooting.
@@ -48,6 +49,7 @@ Directory guides:
 - [Dialogs and controls](internals/dialogs-and-controls.md): `ask` dialogs, blocked conversations, phone controls.
 - [omp administration](internals/omp-admin.md): settings, agents and roles, plugins, skills, jobs and MCP through omp's own CLI; compaction styles, spending caps and other session controls.
 - [Web client](internals/web-client.md): read state, session listing, usage meters, workspace tabs, images, offline cache.
+- [Live previews](internals/live-preview.md): a dev server's page on the phone, why it has an address of its own, comments on its elements and how it loads fast.
 - [I/O bounds](internals/io-bounds.md): file-I/O admission, session-index memos, watcher boundaries, socket queue accounting.
 - [Notifications](internals/notifications.md): Web Push and the Android native stream.
 - [Updates in place](internals/updates-in-place.md): how a new daemon takes over from the running one with every agent at work.

@@ -613,6 +613,7 @@ async fn cmd_serve(
         push: Arc::clone(&push),
         asr: Arc::clone(&asr),
         https_origin: Arc::default(),
+        preview: omp_pulse::server::preview::Preview::new(cfg.clone(), Arc::clone(&devices)),
         #[cfg(unix)]
         swap: Arc::default(),
         saved_images: omp_pulse::server::saved_images::SavedImages::new(
@@ -676,6 +677,10 @@ async fn cmd_serve(
     // it desktop conversations are still readable from their files.
     if let Err(error) = omp_pulse::omp::desktop::serve(Arc::clone(&state)).await {
         warn!(%error, "desktop link unavailable");
+    }
+    // Dev servers, shown on the phone from an origin of their own.
+    if let Err(error) = state.preview.serve().await {
+        warn!(%error, "live previews unavailable");
     }
 
     // Warm the default listing only once the socket is accepting: see

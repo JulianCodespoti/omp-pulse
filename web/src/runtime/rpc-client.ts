@@ -39,6 +39,7 @@ import type {
   ModelSpeed,
   ModelSpeedChange,
   ModelSpeedState,
+  PreviewServer,
   PromptRequest,
   PromptResponse,
   ReceiptResponse,
@@ -499,10 +500,8 @@ export class DaemonApi {
     };
 
     if (!res.ok) {
-      const code =
-        body !== null && typeof body === "object" && "code" in body
-          ? (body as Record<string, unknown>).code
-          : undefined;
+      const said = body !== null && typeof body === "object" ? body as Record<string, unknown> : {};
+      const { code } = said;
       const msg = detail();
       if (code === "session_owned_by_terminal") {
         const err = new OwnershipError(msg);
@@ -510,7 +509,8 @@ export class DaemonApi {
         throw err;
       }
       if (res.status === 403) throw new ForbiddenError(msg);
-      throw Object.assign(new Error(msg), { status: res.status, code });
+      // `command`: what on the computer would settle it.
+      throw Object.assign(new Error(msg), { status: res.status, code, command: said.command });
     }
 
     // HTTP 200 — every endpoint, including prompt, must reject an explicit
@@ -679,30 +679,25 @@ export class DaemonApi {
     return { sessionPath: data.sessionPath };
   }
 
-  // ── Localhost preview proxy ──────────────────────────────────────────
-  async previewPorts(): Promise<number[]> {
-    const data = await this.fetchJson<{ ok: boolean; ports?: number[] }>("/api/preview/ports");
-    return Array.isArray(data.ports) ? data.ports.filter((p) => typeof p === "number") : [];
+  // ── Live previews ────────────────────────────────────────────────────
+  // src/server/http/preview.rs
+  /** The dev servers that run on the computer: first those of the chat at `session`, the newest page before others. */
+  async previewServers(session: string, signal?: AbortSignal): Promise<PreviewServer[]> {
+    const { servers } = await this.fetchJson<{ servers: PreviewServer[] }>(
+      `/api/preview/servers?session=${encodeURIComponent(session)}`,
+      { signal },
+    );
+    return servers;
   }
 
-  async createPreviewSession(port: number): Promise<{ url: string; port: number }> {
-    const data = await this.fetchJson<{ ok: boolean; url?: string; port?: number }>(
-      "/api/preview/session",
-      { method: "POST", body: JSON.stringify({ port }) },
-    );
-    if (!data.url) throw new Error("missing preview url");
-    return { url: data.url, port: data.port ?? port };
+  /** An address that opens `path` of a dev server, for a minute, on an origin that holds previews only. */
+  openPreview(port: number, path: string): Promise<{ url: string; origin: string }> {
+    return this.fetchJson("/api/preview/open", { method: "POST", body: JSON.stringify({ port, path }) });
   }
 
-  // POST /api/preview/file  src/server/http/preview/folder.rs
-  /** Open an HTML file the conversation at `session` names, as a page preview. */
-  async createFilePreview(session: string, path: string): Promise<{ url: string; name: string }> {
-    const data = await this.fetchJson<{ ok: boolean; url?: string; name?: string }>(
-      "/api/preview/file",
-      { method: "POST", body: JSON.stringify({ session, path }) },
-    );
-    if (!data.url) throw new Error("missing preview url");
-    return { url: data.url, name: data.name ?? "" };
+  /** The address of an HTML file that the chat at `session` names, as a page that no server has to serve. */
+  openFilePreview(session: string, path: string): Promise<{ url: string; name: string }> {
+    return this.fetchJson("/api/preview/file", { method: "POST", body: JSON.stringify({ session, path }) });
   }
 
   // ── Prewarm ──────────────────────────────────────────────────────────

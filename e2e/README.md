@@ -278,6 +278,7 @@ failures.
 | `verify-markdown.mjs` | browser | the lazily loaded markdown layer and restricted grammar set | no |
 | `verify-looking.mjs` | browser | opening chats starts no agent for them, a project never seen is asked about once, a tap on the message box does start one, and coloured words keep their colour; prints how many agents and how long | scripted |
 | `verify-model-picker.mjs` | browser | `/model` opens a searchable picker fed by a live child | no |
+| `verify-model-viewer.mjs` | browser | turn, zoom, measure and pin a 3D print, check the picture and coordinates omp receives, and time a 300,000-triangle part | scripted |
 | `verify-nav-paging.mjs` | browser | history paging and the way back to the live edge | no |
 | `verify-nav.mjs` | browser | the jump control's "latest" gesture lands accurately | no |
 | `verify-open-scroll.mjs` | browser | a long chat opens at the newest message without travelling, and a reader who left the end is not pulled back | no |
@@ -327,6 +328,9 @@ failures.
 | `verify-sync.mjs` | browser | sync fundamentals: paging, bounded listing reads, optimistic echo | no |
 | `verify-tool-images.mjs` | browser | `blob:sha256:` images resolve through the authenticated fetch | no |
 | `verify-pictures.mjs` | browser | the pictures of a turn, swiped through with real touches, also those behind "+N"; a slow slip, an enlarged picture and another turn's pictures do not turn; the first tap after a flick that closed the viewer opens the next | no |
+| `verify-compare-viewer.mjs` | browser | compare two captures of a page from the chat or image viewer; check the pixels across the split, while zoomed and on hold, keyboard and Back, and that a swipe and a pinch lay nothing out again; times their frames | no |
+| `verify-live-preview.mjs` | browser | open a real Vite, React and Tailwind app from a chat with one tap: assets, routes, hot reload over its WebSocket, event streams, a 3 MB upload, cookies and redirects work; the page reaches nothing of Pulse; a second server starts clean, a stopped one comes back, an address the phone cannot reach is named | no |
+| `verify-page-comments.mjs` | browser | comment on elements and an area of that page with real touches, and on an HTML file; pins follow a hot reload; omp's session file has the selector, the component, its line and the marked pictures; compare the page before and after an edit | scripted |
 | `verify-transcript-content.mjs` | browser | every content kind omp emits renders | no |
 | `verify-warm-tail.mjs` | browser | saved history paints before the network replies, preserves the reading position and pages on scroll | no |
 | `verify-windowing.mjs` | browser | the transcript holds a bounded window into the file; an evicted span reloads by itself | no |
@@ -335,6 +339,8 @@ failures.
 | `verify-computers.mjs` | android | pair the phone with two throwaway daemons, switch between their chats, send to one while looking at the other and stop one computer | scripted |
 | `verify-flight.mjs` | android | let two computers save recent chats on the emulator, stop the app, cut both routes and open all twenty chats in flight mode | scripted |
 | `verify-native.mjs` | android | everything only the Android shell has: bridge, plugins, permissions, deep links, predictive Back, native outbox, notifications and bubbles | yes |
+| `verify-preview-frame.mjs` | android | only the app gets the Android controls, and a screen capture includes a live WebGL preview at the phone's pixel density | no |
+| `verify-page-studio.mjs` | android | the same page in the installed app, with its keyboard, Back and a picture of the screen; compare before and after, then turn an STL part | scripted |
 
 `verify-native.mjs` uses a debug-only loopback endpoint and never changes the
 release endpoint. Its predictive-Back swipes need a navigation bar

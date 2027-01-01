@@ -308,7 +308,7 @@ test('Changes opens the same project file, previews only on request and keeps th
     }
     if (route.pathname === '/api/preview/file') {
       previews.push(JSON.parse(init.body));
-      return { ok: true, status: 200, json: async () => ({ ok: true, url: 'about:blank', name: 'Report 1.html' }) };
+      return { ok: true, status: 200, json: async () => ({ ok: true, url: '/p/grant/Report%201.html', name: 'Report 1.html' }) };
     }
     return fetch(url, init);
   };

@@ -9,8 +9,8 @@ import { LazyMount } from "../ui/LazyMount";
 
 // Static import would pull the reader/editor sheet into every eager chat chunk.
 export const LazyFileViewer = lazy(async () => ({ default: (await import("@/app/tools/FileViewer")).FileViewer }));
-// The same for the page preview a tapped localhost or HTML link opens.
-export const LazyPagePreviewSheet = lazy(async () => ({ default: (await import("@/app/chat/PagePreviewSheet")).PagePreviewSheet }));
+// The same for the studio that shows a live page.
+export const LazyPageStudio = lazy(async () => ({ default: (await import("@/app/review/PageStudio")).PageStudio }));
 const ResourceContext = createContext<((uri: string) => void) | null>(null);
 const PageContext = createContext<((page: PageLink) => void) | null>(null);
 
@@ -71,7 +71,7 @@ export function SessionResources({ sessionPath, children }: { sessionPath?: stri
       <LazyFileViewer open={open} onOpenChange={setOpen} path={selection.uri} sessionPath={selection.sessionPath} />
     </LazyMount> : null}
     {page ? <LazyMount open={pageOpen} onClose={() => setPageOpen(false)}>
-      <LazyPagePreviewSheet open={pageOpen} onOpenChange={setPageOpen} target={page} sessionPath={sessionPath ?? null} />
+      <LazyPageStudio open={pageOpen} onOpenChange={setPageOpen} target={page} sessionPath={sessionPath ?? null} />
     </LazyMount> : null}
   </ResourceContext.Provider>;
 }

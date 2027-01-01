@@ -13,8 +13,9 @@ struct Fixture {
 impl Fixture {
     /// A project folder and a folder outside it; the assistant's reply is `text`.
     fn new(text: &str) -> Self {
+        // Hidden, as the folder of a worktree often is.
         let root = std::env::temp_dir().join(format!(
-            "pulse-page-preview-{:032x}",
+            ".pulse-page-preview-{:032x}",
             rand::random::<u128>()
         ));
         let project = root.join("project");
@@ -252,20 +253,20 @@ async fn a_served_page_is_read_only_and_its_absolute_references_stay_in_the_prev
         .method(Method::GET)
         .body(Body::empty())
         .unwrap();
-    let response = serve(grant.clone(), "tok", "out/abs.html".into(), get).await;
+    let app = "https://desk.ts.net";
+    let response = serve(grant.clone(), app, "tok", "out/abs.html".into(), get).await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let html = String::from_utf8(body.to_vec()).unwrap();
     assert!(html.contains("href=\"/p/tok/assets/app.css\""), "{html}");
     assert!(html.contains("src=\"//cdn.example/x.js\""), "{html}");
     assert!(html.contains("src='/p/tok/tmp/a.png'"), "{html}");
-    assert!(!html.contains("<base"), "{html}");
 
     let post = Request::builder()
         .method(Method::POST)
         .body(Body::empty())
         .unwrap();
-    let response = serve(grant, "tok", "out/abs.html".into(), post).await;
+    let response = serve(grant, app, "tok", "out/abs.html".into(), post).await;
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
 }
 
@@ -273,17 +274,37 @@ async fn a_served_page_is_read_only_and_its_absolute_references_stay_in_the_prev
 async fn every_preview_response_is_sandboxed_even_outside_the_iframe() {
     let fx = Fixture::new("Done.");
     let grant = resolve_page(&fx.session, "out/report.html").unwrap().grant;
-    let token = issue_grant(GrantTarget::Folder(grant));
+    let token = issue(grant, "https://desk.ts.net".into());
     for (token, rest) in [(token.as_str(), "out/report.html"), ("unknown", "x.html")] {
         let get = Request::builder()
             .method(Method::GET)
             .body(Body::empty())
             .unwrap();
-        let response = super::super::proxy_preview(token.to_string(), rest.to_string(), get).await;
+        let response = answer(token, rest.to_string(), get).await;
         let csp = response
             .headers()
             .get(header::CONTENT_SECURITY_POLICY)
             .unwrap();
         assert!(csp.to_str().unwrap().starts_with("sandbox "), "{rest}");
+    }
+}
+
+#[tokio::test]
+async fn a_page_may_read_what_it_is_made_of_but_no_data_and_no_other_page() {
+    let fx = Fixture::new("Done.");
+    let grant = resolve_page(&fx.session, "out/report.html").unwrap().grant;
+    for (rest, allowed) in [
+        ("assets/app.css", true),
+        ("data.json", false),
+        ("out/report.html", false),
+    ] {
+        let get = Request::builder()
+            .method(Method::GET)
+            .body(Body::empty())
+            .unwrap();
+        let response = serve(grant.clone(), "", "tok", rest.to_string(), get).await;
+        assert_eq!(response.status(), StatusCode::OK, "{rest}");
+        let cross = response.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN);
+        assert_eq!(cross.is_some(), allowed, "{rest}");
     }
 }

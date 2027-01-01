@@ -143,7 +143,7 @@ pub fn https_state(run: Run, host: &str, port: u16) -> Https {
         Some(target) => Https::Taken {
             origin: origin_of(domain, 443),
             target: target.to_string(),
-            spare_port: spare_port(&serving),
+            spare_port: spare_ports(&serving).next().unwrap_or(FIRST_SPARE_PORT),
         },
         None => Https::Available,
     }
@@ -152,13 +152,47 @@ pub fn https_state(run: Run, host: &str, port: u16) -> Https {
 /// Create the front door. Call only when [`https_state`] said
 /// [`Https::Available`]: `serve` replaces whatever held the address.
 pub fn serve(run: Run, host: &str, port: u16) -> Https {
+    add(run, host, port, None, &Https::Available)
+}
+
+/// Give `port`, where the daemon serves something beside Pulse itself, an
+/// address of its own: one of the HTTPS ports that nothing uses. One that it has
+/// already is kept, so that a page open on a phone goes on working.
+pub fn serve_beside(run: Run, host: &str, port: u16) -> Https {
+    let before = https_state(run, host, port);
+    if !matches!(before, Https::Available | Https::Taken { .. }) {
+        return before;
+    }
+    let serving = run(&["serve", "status", "--json"]).and_then(|reply| parse(&reply));
+    let free = serving.and_then(|serving| {
+        // Something may hold the port without Tailscale knowing of it.
+        spare_ports(&serving).find(|https| !answers_here(*https))
+    });
+    match free {
+        Some(https) => add(run, host, port, Some(https), &before),
+        None => Https::Failed("every address it could use is taken".to_string()),
+    }
+}
+
+fn answers_here(port: u16) -> bool {
+    let here = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port));
+    std::net::TcpStream::connect_timeout(&here, Duration::from_millis(200)).is_ok()
+}
+
+/// Serve `port` on the HTTPS port `https`, or on the default one, and say where
+/// that leaves this computer, which was at `before`.
+fn add(run: Run, host: &str, port: u16, https: Option<u16>, before: &Https) -> Https {
     let target = serve_target(host, port);
-    let Some(reply) = run(&["serve", "--bg", "--set-path", "/", &target]) else {
+    let at = https.map(|port| format!("--https={port}"));
+    let mut args = vec!["serve", "--bg"];
+    args.extend(at.as_deref());
+    args.extend(["--set-path", "/", &target]);
+    let Some(reply) = run(&args) else {
         return Https::NotInstalled;
     };
     // The table is the proof, whatever the command printed.
     let state = https_state(run, host, port);
-    if state != Https::Available {
+    if state != *before {
         return state;
     }
     if let Some(url) = reply
@@ -361,9 +395,9 @@ fn holder(status: &Value) -> Option<&str> {
     (tcp["HTTPS"] != true).then(|| tcp["TCPForward"].as_str().unwrap_or("something else"))
 }
 
-/// An HTTPS port that nothing uses in any way. `tailscale serve` replaces what
+/// The HTTPS ports that nothing uses in any way. `tailscale serve` replaces what
 /// it finds, so offering a used one would cut that service off.
-fn spare_port(status: &Value) -> u16 {
+fn spare_ports(status: &Value) -> impl Iterator<Item = u16> {
     let used = |port: u16| {
         ["Web", "TCP", "AllowFunnel"]
             .into_iter()
@@ -371,8 +405,7 @@ fn spare_port(status: &Value) -> u16 {
     };
     (FIRST_SPARE_PORT..=u16::MAX)
         .step_by(1000)
-        .find(|port| !used(*port))
-        .unwrap_or(FIRST_SPARE_PORT)
+        .filter(move |port| !used(*port))
 }
 
 /// The public origin whose root proxies to this daemon's `host:port`: to the

@@ -4,8 +4,7 @@
  * `http://localhost:5173/` and `/tmp/report.html` point at the computer the
  * agent runs on; tapped on the phone they opened the phone's own localhost or
  * nothing at all. Each is classified here so the transcript can open it as a
- * page preview through the daemon instead (`/api/preview/session` for a
- * port, `/api/preview/file` for a file). Pure and framework-free.
+ * live preview instead (docs/internals/live-preview.md). Pure and framework-free.
  */
 
 export type PageLink =

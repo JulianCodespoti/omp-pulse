@@ -85,6 +85,7 @@ impl Daemon {
             asr_threads: 1,
             terminal: Default::default(),
             saved_images: Default::default(),
+            previews: Default::default(),
         });
         let devices = Arc::new(DeviceRegistry::open(&cfg.state_dir).unwrap());
         let push = Push::load(cfg.clone(), Arc::clone(&devices), idle).unwrap();
@@ -97,7 +98,7 @@ impl Daemon {
             desktop_handoffs: Default::default(),
             session_states: Default::default(),
             commands: Arc::new(CommandLedger::open(&cfg.state_dir).unwrap()),
-            devices,
+            devices: Arc::clone(&devices),
             hub: WsHub::new(cfg.clone()),
             watcher: Watcher::new(
                 cfg.clone(),
@@ -107,6 +108,7 @@ impl Daemon {
             push,
             asr: omp_pulse::server::asr::Asr::new(cfg.clone(), None),
             https_origin: Default::default(),
+            preview: omp_pulse::server::preview::Preview::new(cfg.clone(), Arc::clone(&devices)),
             #[cfg(unix)]
             swap: Default::default(),
             saved_images: omp_pulse::server::saved_images::SavedImages::new(

@@ -908,7 +908,7 @@ An agent's links often mean its own computer: `http://localhost:5173`, or a
 report it wrote to `/tmp/report.html`. Opened as an anchor on the phone, the
 first loaded the phone's own localhost and the second nothing.
 `web/src/domain/page-link.ts` classifies them, and a transcript (anything under
-`SessionResources`) opens them in `PagePreviewSheet` instead:
+`SessionResources`) opens them as a [live preview](live-preview.md) instead:
 
 - a Markdown link or autolink to a loopback host with a port of 1024 or more
   (`localhost`, `127.x.x.x`, `0.0.0.0`, `[::1]`), keeping its path;
@@ -917,21 +917,8 @@ first loaded the phone's own localhost and the second nothing.
   `index.html` alone stays code).
 
 A path to any other file opens the file viewer ([above](#files-an-agent-made)),
-and outside a transcript the links stay ordinary anchors. Chat settings' **Preview localhost** opens
-the same sheet with no target, as a port picker: one route for both.
-
-The sheet asks the daemon for a capability path (`src/server/http/preview.rs`):
-`POST /api/preview/session {port}` for a dev server, `POST /api/preview/file
-{session, path}` for a file. A file inside the project folder is granted with
-the project folder as its root, so `../assets/app.css` still loads; a file
-outside it opens only when the conversation names it, by the same rule as any
-other file, and its own folder becomes the root. A folder grant serves web file types only,
-never a hidden name or a symlink out of the root, and refuses data files
-(JSON, CSV, text) when the root is the filesystem root or the home folder.
-Every `/p/` response carries `Content-Security-Policy: sandbox`, so a page is
-opaque-origin in the sheet's sandboxed iframe and in its own tab alike, and
-can never read the pairing token. A dev server's live reload does not work
-through the proxy: it forwards plain HTTP, not WebSockets.
+and outside a transcript the links stay ordinary anchors. The chip under a chat's
+header and Chat settings' **Live preview** open the same screen: one route for all.
 
 ## Unconfirmed file-save outcomes
 

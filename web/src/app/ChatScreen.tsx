@@ -35,6 +35,7 @@ import { HiddenUnderPanels } from "./chat/HiddenUnderPanels";
 import { useJumpToEntry } from "./chat/jump-to-entry";
 import { useLaptopHandoff } from "./chat/laptop-handoff";
 import { LoopChip } from "./chat/LoopChip";
+import { PreviewChip } from "./review/PreviewChip";
 import { useOpenChat } from "./chat/open-chat";
 import { OutgoingMessages, type OutboxAccess } from "./chat/OutgoingMessages";
 import { usePendingSends } from "./chat/pending-sends";
@@ -332,6 +333,7 @@ export const ChatScreen = memo(function ChatScreen({
             <GoalChip store={store} onOpen={() => side.setGoalSeed({ objective: "" })} />
             <PlanChip store={store} onOpen={openSessionSettings} />
             <LoopChip store={store} onOpen={() => side.setLoopOpen(true)} />
+            <PreviewChip store={store} session={sessionPath} onOpen={settingsSheets.openPreview} />
           </SessionHeader>
         )}
         <SessionPager sessionPath={sessionPath} controller={controller} isDirector={isDirector}>
@@ -476,7 +478,7 @@ export const ChatScreen = memo(function ChatScreen({
                   onOpenContext: () => settingsSheets.setContextSheetOpen(true),
                   onOpenActivity: openActivity,
                   linkOutdated: summary?.linkOutdated,
-                  onOpenPreview: () => settingsSheets.setPreviewOpen(true),
+                  onOpenPreview: () => settingsSheets.openPreview(null),
                   onReload: () => void controller.reloadHistory(),
                 }}
               />

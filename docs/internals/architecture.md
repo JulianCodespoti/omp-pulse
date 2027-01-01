@@ -56,7 +56,8 @@ are handlers). Every file starts with a `//!` header stating its job;
   `device_auth.rs` enrols devices; `push.rs` (with `push/` for turn bookkeeping, alerts and the RFC 8291
   Web Push code) builds notifications for Web Push and the Android stream;
   `asr.rs` and its `asr-server.py` sidecar do dictation; `git_changes.rs` backs
-  the Changes tab.
+  the Changes tab; `preview.rs` (and `preview/`) is a second listener that carries a
+  dev server on this computer to the phone.
 - **`src/omp/`: driving omp processes.** `child.rs` (and `child/`) is the pool of
   `omp --mode rpc-ui` children the daemon spawns, including the helper extension
   they load; `desktop.rs` (and `desktop/`) is the desktop link every desktop omp's
@@ -145,7 +146,7 @@ such as the user's own prompt. The phone knows a saved line it has already heard
   it compiled in; one published for exactly this daemon under `<state_dir>/client/`
   goes before it (`assets/published.rs`), and `--public-dir` before both, for
   development only. What is published is listed once per change, never per request.
-- Process-wide mutable state is NOT absent: there are 137 statics across 30 modules
+- Process-wide mutable state is NOT absent: there are 137 statics across 31 modules
   (counted over every file of a module, tests included), and pretending otherwise
   would mislead. They fall into six categories, and a new one should fit an existing
   category or justify itself:
@@ -286,6 +287,8 @@ error elsewhere. The cross-check catches platform drift across all of them.
   Go here, labels, `!!`).
 - [web-client.md](web-client.md): web client internals: read state, session status,
   listing, usage meters, workspace tabs, images, file saves, offline cache, HTTPS.
+- [live-preview.md](live-preview.md): a dev server's page on the phone: its own origin,
+  the pass that opens it, comments on its elements and how it loads fast.
 - [io-bounds.md](io-bounds.md): daemon I/O and memory bounds: file-I/O admission,
   session-index memos, watcher boundaries, socket queue accounting.
 - [notifications.md](notifications.md): Web Push and the Android native stream: one

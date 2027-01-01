@@ -20,7 +20,7 @@ pub(super) fn bind_is_loopback(host: &str) -> bool {
 
 /// The host part of a `Host` header value: `127.0.0.1:7681` → `127.0.0.1`,
 /// `[::1]:7681` → `[::1]`, `localhost` → `localhost`.
-fn host_name(host: &str) -> &str {
+pub(crate) fn host_name(host: &str) -> &str {
     if let Some(end) = host.strip_prefix('[').and_then(|rest| rest.find(']')) {
         return &host[..end + 2];
     }
@@ -52,7 +52,7 @@ fn is_local_direct(headers: &HeaderMap) -> bool {
 /// Local-direct requests are served identity bodies: dropping
 /// `Accept-Encoding` before the per-route `CompressionLayer`s see the request
 /// is what turns compression off for them (see [`is_local_direct`]).
-pub(super) async fn identity_for_local_direct(
+pub(crate) async fn identity_for_local_direct(
     mut req: axum::extract::Request,
     next: middleware::Next,
 ) -> Response {

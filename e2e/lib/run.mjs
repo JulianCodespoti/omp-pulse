@@ -86,7 +86,7 @@ function how(suite) {
   // One emulator, one screen.
   // These phones send prompts, so isolate the agent before the daemon
   // starts. Only the emulator tools need their SDK and AVD back.
-  if (suite.startsWith("e2e/android/") && ["verify-computers", "verify-flight"].includes(name)) {
+  if (suite.startsWith("e2e/android/") && ["verify-computers", "verify-flight", "verify-page-studio"].includes(name)) {
     return { command: [daemon, "--scripted-model", "env", `HOME=${env.HOME}`, "e2e/with-emulator.sh", ...command], alone: true };
   }
   if (suite.startsWith("e2e/android/")) return { command: [daemon, "e2e/with-emulator.sh", ...command], alone: true };
