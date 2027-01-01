@@ -482,6 +482,16 @@ public class OmpShellActivity extends BridgeActivity {
         return page == front;
     }
 
+    /** A window copy must never include the computer fading out over this one. */
+    boolean canCapture(ShellPage page) {
+        if (!started || closed() || !isFront(page) || !hasWindowFocus()
+                || !page.view.hasWindowFocus() || !page.view.isShown()) return false;
+        for (ShellPage other : pages.values()) {
+            if (other != page && other.view.isShown()) return false;
+        }
+        return true;
+    }
+
     private int maxPages() {
         ActivityManager manager = getSystemService(ActivityManager.class);
         return manager != null && manager.isLowRamDevice() ? 1 : MAX_PAGES;

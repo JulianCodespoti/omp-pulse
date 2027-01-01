@@ -50,6 +50,7 @@ public final class NativeConfig {
      * the WebView refuses to load from a file origin.
      */
     public static final String BUNDLED_APP_URL = "https://localhost/";
+    private static final AppDocument BUNDLED_DOCUMENT = new AppDocument(BUNDLED_APP_URL);
 
     private static final String SHELL_PREFS = "omp_pulse_shell";
     private static final String KEY_LAPTOP_URL = "laptop_url";
@@ -320,6 +321,20 @@ public final class NativeConfig {
         }
     }
 
+    // Origin matching alone includes same-origin frames. Check the effective
+    // origin too (CSP sandbox), and exclude inherited about:blank/blob URLs.
+    static String appDocument(String pageUrl) {
+        String origin = originOf(pageUrl);
+        if (origin == null) return "false";
+        Uri app = Uri.parse(pageUrl);
+        return "(window.origin===" + JSONObject.quote(origin)
+                + "&&location.origin===window.origin&&location.protocol==="
+                + JSONObject.quote(app.getScheme().toLowerCase(Locale.ROOT) + ":")
+                + "&&location.pathname===" + JSONObject.quote(app.getEncodedPath()) + ")";
+    }
+
+    static final String TOP_DOCUMENT = "window===window.top&&window.opener===null";
+
     /**
      * Register a one-document migration before the WebView app executes. The
      * script is restricted to the page's own origin and never overwrites
@@ -348,9 +363,10 @@ public final class NativeConfig {
     public static ScriptHandler installServiceWorkerProbe(WebView webView, String pageUrl) {
         if (webView == null) return null;
         String origin = originOf(pageUrl);
-        if (origin == null || BUNDLED_APP_URL.equals(pageUrl)
+        if (origin == null || BUNDLED_DOCUMENT.matches(pageUrl)
                 || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return null;
-        String script = "(function(){try{window.__ompHadController="
+        String script = "(function(){if(!(" + TOP_DOCUMENT + "&&" + appDocument(pageUrl) + "))return;"
+                + "try{window.__ompHadController="
                 + "!!(navigator.serviceWorker&&navigator.serviceWorker.controller);"
                 + "}catch(_){window.__ompHadController=false;}})()";
         try {
@@ -367,11 +383,11 @@ public final class NativeConfig {
      * holding a daemon credential.
      */
     public static String pairingTokenMigrationScript(Context context, String pageUrl) {
-        if (context == null || BUNDLED_APP_URL.equals(pageUrl)) return null;
+        if (context == null || BUNDLED_DOCUMENT.matches(pageUrl)) return null;
         try {
             String token = TokenStore.getTokenAt(context, pageUrl);
             if (token == null || token.trim().isEmpty()) return null;
-            return "(function(){try{"
+            return "(function(){if(!(" + TOP_DOCUMENT + "&&" + appDocument(pageUrl) + "))return false;try{"
                     + "var k='omp-remote-token',t=" + JSONObject.quote(token) + ";"
                     + "var current=localStorage.getItem(k);"
                     + "if(current&&current.trim())return false;"
@@ -398,19 +414,8 @@ public final class NativeConfig {
     public static String conversationPathFromTrustedUrl(String appUrl, String pageUrl) {
         if (appUrl == null || pageUrl == null) return null;
         try {
-            Uri configured = Uri.parse(appUrl);
-            Uri page = Uri.parse(pageUrl);
-            String scheme = configured.getScheme();
-            String host = configured.getHost();
-            if (scheme == null || configured.getUserInfo() != null
-                    || configured.getQuery() != null || configured.getFragment() != null
-                    || !scheme.equalsIgnoreCase(page.getScheme())
-                    || page.getUserInfo() != null
-                    || configured.getPort() != page.getPort()
-                    || !sameNullableIgnoreCase(host, page.getHost())
-                    || !sameNullable(configured.getEncodedPath(), page.getEncodedPath())) return null;
-
-            String fragment = page.getEncodedFragment();
+            if (!new AppDocument(appUrl).matches(pageUrl)) return null;
+            String fragment = Uri.parse(pageUrl).getEncodedFragment();
             if (fragment == null || fragment.isEmpty()) return null;
             String encodedPath = null;
             int start = 0;
@@ -430,14 +435,6 @@ public final class NativeConfig {
         } catch (Exception ignored) {
             return null;
         }
-    }
-
-    private static boolean sameNullable(String left, String right) {
-        return left == null ? right == null : left.equals(right);
-    }
-
-    private static boolean sameNullableIgnoreCase(String left, String right) {
-        return left == null ? right == null : right != null && left.equalsIgnoreCase(right);
     }
 
     private static byte[] readAll(InputStream in) throws Exception {

@@ -19,15 +19,22 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import androidx.annotation.RequiresApi;
 import androidx.webkit.ScriptHandler;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
 
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeWebChromeClient;
+import com.getcapacitor.MessageHandler;
 import com.getcapacitor.PluginHandle;
 import com.omppulse.app.bridge.LocalModeBridge;
 import com.omppulse.app.runtime.LocalRuntime;
 import com.omppulse.app.runtime.RuntimeStatus;
 
 import org.json.JSONObject;
+
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 
 /**
  * One page of the shell: a WebView with its Capacitor bridge, showing the app of one daemon (or the
@@ -43,6 +50,8 @@ final class ShellPage implements LocalModeBridge.Host {
     /** Between tries to load a page nobody sees. */
     private static final long RETRY_GAP_MS = 15_000;
     private static final String LOCAL_FALLBACK = "file:///android_asset/public/offline.html";
+    /** The name that Capacitor's script in the page knows its plugins by. */
+    private static final String PLUGINS = "androidBridge";
     /** Shown while the on-device daemon installs or starts; the native waiter updates #m. */
     private static final String STARTING_PAGE = "<!doctype html><html><head>"
             + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"></head>"
@@ -52,6 +61,7 @@ final class ShellPage implements LocalModeBridge.Host {
             + "<div id=\"m\">Starting omp on this phone…</div></body></html>";
 
     final String appUrl;
+    private final AppDocument configuredDocument;
     final Bridge bridge;
     final WebView view;
     /** What is shown and hidden: the view that the WebView was inflated in. */
@@ -73,22 +83,22 @@ final class ShellPage implements LocalModeBridge.Host {
     private long navigationGeneration;
     /** The WebView's renderer died, or the window let the page go. */
     private volatile boolean gone;
+    final DocumentGate documents = new DocumentGate();
     private LocalModeBridge localModeBridge;
+    private ScriptHandler shellScript;
+    private ScriptHandler hideReceiversScript;
     /** The document has a use for Back; see BackNavigationPlugin. */
     boolean wantsBack;
     /** Dark icons in the system bars, or null while the document has not said. */
     Boolean lightBars;
 
-    /**
-     * Main-frame URL as last reported to the WebViewClient. OmpLocal runs on
-     * the JavaBridge thread, where WebView.getUrl() is not allowed, and gates
-     * every call on this value.
-     */
+    /** The committed main-frame URL, also read by the document's JavaBridge thread. */
     private volatile String trackedPageUrl;
 
     ShellPage(OmpShellActivity shell, String appUrl, Bridge bridge, PageFragment fragment) {
         this.shell = shell;
         this.appUrl = appUrl;
+        configuredDocument = new AppDocument(appUrl);
         this.bridge = bridge;
         this.fragment = fragment;
         view = bridge.getWebView();
@@ -125,8 +135,7 @@ final class ShellPage implements LocalModeBridge.Host {
         return didFallback;
     }
 
-    @Override
-    public void settled() {
+    @Override public void settled() {
         shell.runOnUiThread(() -> shell.arrived(this));
     }
 
@@ -141,6 +150,56 @@ final class ShellPage implements LocalModeBridge.Host {
     }
 
     /**
+     * Capacitor offers the app's plugins to the daemon's whole URL. That has a path, so it is no
+     * origin: WebView refuses it, and Capacitor falls back to an object that every frame can see.
+     * A previewed page could call the plugins. Offer them again, to the origin: its top document
+     * is then the only one that they answer.
+     */
+    private void installPluginBridge() {
+        String origin = NativeConfig.originOf(appUrl);
+        if (origin != null && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            bridge.getAllowedOriginRules().clear();
+            bridge.getAllowedOriginRules().add(origin);
+            WebViewCompat.removeWebMessageListener(view, PLUGINS);
+            new MessageHandler(bridge, view, null);
+        }
+        view.removeJavascriptInterface(PLUGINS);
+    }
+
+    /**
+     * Android injects the raw objects into every frame, so every method
+     * requires a document key. Bind it before any page code can run. Bound
+     * arguments live in internal slots, not properties, function source or a
+     * later lookup on a mutable prototype. Use named receivers: WebView can
+     * discard transient Java objects between document start and commit.
+     */
+    private void installShellBridge() {
+        String origin = NativeConfig.originOf(appUrl);
+        if (origin == null || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return;
+        String script = "(()=>{if(!(" + NativeConfig.TOP_DOCUMENT + "))return;"
+                + "if(!(" + NativeConfig.appDocument(appUrl) + ")&&location.href.split('#')[0]!=="
+                + JSONObject.quote(LOCAL_FALLBACK) + ")return;"
+                + "const shell=window.OmpShellBridge;"
+                + "const key=shell.open('" + documents.bootstrapKey() + "');if(!key)return;"
+                + "const expose=(name,api)=>{const facade=Object.create(null);"
+                + "for(const k of Object.keys(api)){if(k!=='open'&&k!=='leave')facade[k]=api[k].bind(api,key);}"
+                + "Object.defineProperty(window,name,{value:Object.freeze(facade)});};"
+                + "expose('OmpNative',shell);expose('OmpLocal',window.OmpLocalBridge);"
+                + "const leave=shell.leave.bind(shell,key);"
+                + "addEventListener('pagehide',()=>leave(),{once:true,capture:true});})();";
+        shellScript = WebViewCompat.addDocumentStartJavaScript(view, script,
+                new HashSet<>(Arrays.asList(origin, "file://")));
+        // Registered second so the bound functions above already own their
+        // receivers. This script carries no key. Never depend on deletion for
+        // authorisation: an initial empty frame need not run start scripts.
+        hideReceiversScript = WebViewCompat.addDocumentStartJavaScript(view,
+                "delete window.OmpShellBridge;delete window.OmpLocalBridge;", Collections.singleton("*"));
+        view.addJavascriptInterface(new NativeShellMarker(shell, this), "OmpShellBridge");
+        localModeBridge = new LocalModeBridge(shell, this);
+        view.addJavascriptInterface(localModeBridge, "OmpLocalBridge");
+    }
+
+    /**
      * Hooks everything the document needs to the WebView and loads it. The JavaScript interfaces
      * only reach documents loaded afterwards, and Capacitor began a load as it made the bridge:
      * that one is stopped, and starts again here.
@@ -150,9 +209,8 @@ final class ShellPage implements LocalModeBridge.Host {
         OmpShellActivity.SHELLS.attach(this, wv);
         // Black until the page paints; the default WebView paints white.
         wv.setBackgroundColor(Color.BLACK);
-        wv.addJavascriptInterface(new NativeShellMarker(shell, this::setLightBars), "OmpNative");
-        localModeBridge = new LocalModeBridge(shell, this);
-        wv.addJavascriptInterface(localModeBridge, "OmpLocal");
+        installPluginBridge();
+        installShellBridge();
         NativeOutboxBridge.install(shell, wv, appUrl);
         tokenBootstrapScript = NativeConfig.installPairingTokenBootstrap(shell, wv, appUrl);
         serviceWorkerProbeScript = NativeConfig.installServiceWorkerProbe(wv, appUrl);
@@ -230,8 +288,10 @@ final class ShellPage implements LocalModeBridge.Host {
         // Its call only: the bubble and the main window each have a page.
         PluginHandle calls = bridge.getPlugin("OmpCall");
         if (calls != null) ((VoiceCallPlugin) calls.getInstance()).pageGone();
+        documents.close();
         if (localModeBridge != null) localModeBridge.destroy();
-        localModeBridge = null;
+        if (shellScript != null) shellScript.remove();
+        if (hideReceiversScript != null) hideReceiversScript.remove();
         // The handles belong to this WebView.
         removeTokenBootstrap();
         removeServiceWorkerProbe();
@@ -303,7 +363,7 @@ final class ShellPage implements LocalModeBridge.Host {
         // claimDaemonPort may have moved the daemon off a port another process
         // holds since onCreate; only a fresh activity rebuilds the Capacitor
         // config for the new authority.
-        if (!appUrl.equals(NativeConfig.appUrl(shell))) {
+        if (!isConfiguredAppUrl(NativeConfig.appUrl(shell))) {
             shell.restartForMode();
             return;
         }
@@ -502,8 +562,7 @@ final class ShellPage implements LocalModeBridge.Host {
                 if (original != null) {
                     try { original.onPageStarted(view, url, favicon); } catch (Throwable ignore) {}
                 }
-                // Before the new document's scripts run, so OmpLocal never
-                // judges a page by its predecessor's origin.
+                // A secondary URL check for the already authenticated document.
                 trackedPageUrl = url;
                 // A new document must not inherit the previous page's back claim.
                 setBack(false);
@@ -629,7 +688,7 @@ final class ShellPage implements LocalModeBridge.Host {
     }
 
     private boolean isConfiguredAppUrl(String url) {
-        return url != null && url.startsWith(appUrl);
+        return configuredDocument.matches(url);
     }
 
     /**
@@ -824,8 +883,8 @@ final class ShellPage implements LocalModeBridge.Host {
         shell.watchNetwork();
     }
 
-    @Override
-    public String trackedPageUrl() {
-        return trackedPageUrl;
+    @Override public String trustedUrl(String document) {
+        String url = trackedPageUrl;
+        return documents.owns(document) && (isConfiguredAppUrl(url) || isFallbackUrl(url)) ? url : null;
     }
 }

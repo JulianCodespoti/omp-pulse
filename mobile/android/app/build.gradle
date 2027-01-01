@@ -339,6 +339,8 @@ dependencies {
     implementation "androidx.core:core:$androidxCoreVersion"
     implementation "androidx.webkit:webkit:$androidxWebkitVersion"
     implementation project(':capacitor-android')
+    // For one constructor of Capacitor's that names a class of Cordova's: ShellPage.installPluginBridge.
+    compileOnly "org.apache.cordova:framework:$cordovaAndroidVersion"
     testImplementation "junit:junit:$junitVersion"
     implementation project(':capacitor-cordova-android-plugins')
 }

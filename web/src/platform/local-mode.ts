@@ -1,8 +1,5 @@
-// Bridge to the Android app's `OmpLocal` JavascriptInterface. It exists only
-// inside the native shell, and the shell answers only pages it trusts (the
-// bundled app, the on-phone daemon, the configured laptop); everything else
-// gets "{}"/"[]". Every caller must treat its absence as "laptop mode,
-// nothing to do".
+// The Android shell exposes OmpLocal synchronously in the trusted top
+// document only. Without it, treat the page as a browser in laptop mode.
 
 /** "unset" has no active runtime: first run, or phone mode explicitly stopped. */
 export type LocalMode = "unset" | "phone" | "laptop";
@@ -144,11 +141,7 @@ export function getOmpLocal(): OmpLocalBridge | undefined {
   return bridge && typeof bridge.state === "function" ? bridge : undefined;
 }
 
-/**
- * Null when the shell refused the call: an untrusted origin gets "{}", which
- * has no `mode`, and must not be mistaken for a real state.
- */
-/** `bridge.state()` JSON, or null when unreadable. Split out so a poll can skip unchanged JSON. */
+/** A retired document gets "{}". Return null then, or for unreadable JSON. */
 export function parseLocalState(raw: string): LocalState | null {
   try {
     const state = JSON.parse(raw) as Partial<LocalState>;

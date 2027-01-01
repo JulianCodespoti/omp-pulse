@@ -1,9 +1,8 @@
 package com.omppulse.app;
 
-import android.app.Activity;
-import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Base64;
@@ -14,25 +13,36 @@ import androidx.core.content.FileProvider;
 import java.io.File;
 import java.io.FileOutputStream;
 
-/** Non-secret shell facts: capability marker, system font scale, system bars, file export, and pending share handoff. */
+/** Raw receiver. Only the trusted top document gets the keyed OmpNative facade. */
 public final class NativeShellMarker {
     private static final String TAG = "OmpNativeShell";
     private static final int MAX_EXPORT_BYTES = 20 * 1024 * 1024;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private final Context context;
-    private final Bars bars;
+    private final OmpShellActivity context;
+    private final ShellPage page;
+    private final ScreenCapture captures;
 
-    /** The system bars, as the page wants them. Called on the main thread. */
-    interface Bars {
-        void show(boolean light);
-    }
-
-    NativeShellMarker(Context context, Bars bars) {
+    NativeShellMarker(OmpShellActivity context, ShellPage page) {
         this.context = context;
-        this.bars = bars;
+        this.page = page;
+        captures = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? new ScreenCapture(context, page) : null;
     }
 
-    @JavascriptInterface public boolean senderRequired() { return true; }
+    // Used only by document-start and pagehide, never put on either facade.
+    @JavascriptInterface public String open(String key) {
+        String document = page.documents.open(key);
+        if (document != null && captures != null) captures.clear();
+        return document;
+    }
+
+    @JavascriptInterface public void leave(String document) {
+        if (page.documents.owns(document) && captures != null) captures.clear();
+        page.documents.leave(document);
+    }
+
+    private boolean trusted(String document) { return page.trustedUrl(document) != null; }
+
+    @JavascriptInterface public boolean senderRequired(String document) { return trusted(document); }
 
     /**
      * The system font size (Settings › Display), e.g. 0.9 on a phone set one
@@ -40,18 +50,32 @@ public final class NativeShellMarker {
      * so it scales text and boxes together the way sp scales a native app;
      * WebView textZoom stays pinned at 100 because it grows text only.
      */
-    @JavascriptInterface public float fontScale() {
-        return context.getResources().getConfiguration().fontScale;
+    @JavascriptInterface public float fontScale(String document) {
+        return trusted(document) ? context.getResources().getConfiguration().fontScale : 1;
     }
 
     /** Switch Android status/navigation bar icon ink when the user toggles Light vs Dark backgrounds. */
-    @JavascriptInterface public void setLightSystemBars(boolean light) {
-        MAIN.post(() -> bars.show(light));
+    @JavascriptInterface public void setLightSystemBars(String document, boolean light) {
+        if (!trusted(document)) return;
+        MAIN.post(() -> {
+            if (trusted(document)) page.setLightBars(light);
+        });
     }
 
     /** Return and clear any content shared into the app via Android ACTION_SEND. */
-    @JavascriptInterface public String takePendingShare() {
-        return PendingShare.take();
+    @JavascriptInterface public String takePendingShare(String document) {
+        return trusted(document) ? PendingShare.take() : null;
+    }
+
+    /** Returns once the requested visual-viewport pixels are safe from later UI changes. */
+    @JavascriptInterface public String captureScreen(String document, double left, double top, double width, double height) {
+        if (captures == null || !trusted(document)) return null;
+        return captures.capture(document, left, top, width, height);
+    }
+
+    @JavascriptInterface public String takeCapture(String document, String id) {
+        if (captures == null || !trusted(document)) return null;
+        return captures.take(document, id);
     }
 
     /**
@@ -59,8 +83,8 @@ public final class NativeShellMarker {
      * share/save sheet via FileProvider. Replaces broken WebView <a download>
      * and absent navigator.share({ files }) support on Android WebView.
      */
-    @JavascriptInterface public boolean saveOrShareFile(String name, String mimeType, String base64Data) {
-        if (base64Data == null || base64Data.isEmpty()) return false;
+    @JavascriptInterface public boolean saveOrShareFile(String document, String name, String mimeType, String base64Data) {
+        if (!trusted(document) || base64Data == null || base64Data.isEmpty()) return false;
         try {
             byte[] bytes = Base64.decode(base64Data, Base64.DEFAULT);
             if (bytes.length == 0 || bytes.length > MAX_EXPORT_BYTES) return false;
@@ -79,7 +103,6 @@ public final class NativeShellMarker {
             send.putExtra(Intent.EXTRA_SUBJECT, safeName);
             send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             Intent chooser = Intent.createChooser(send, safeName);
-            if (!(context instanceof Activity)) chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             context.startActivity(chooser);
             return true;
         } catch (Throwable e) {

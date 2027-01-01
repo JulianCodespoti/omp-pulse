@@ -54,17 +54,21 @@ public final class NativeOutboxBridge {
     }
     public static boolean install(Context context, WebView view, String pageUrl) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return false;
+        String allowedOrigin = NativeConfig.originOf(pageUrl);
+        if (allowedOrigin == null) return false;
         Context app = context.getApplicationContext();
         OutboxPageRegistry.Owner<JavaScriptReplyProxy> owner = PAGES.install(view);
         try {
+            // Keep the original spelling for the persisted outbox key and its
+            // delivery worker. WebView, however, drops explicit default ports.
             URL url = new URL(pageUrl);
             String origin = url.getProtocol() + "://" + url.getAuthority();
-            WebViewCompat.addWebMessageListener(view, "OmpOutbox", Collections.singleton(origin),
+            WebViewCompat.addWebMessageListener(view, "OmpOutbox", Collections.singleton(allowedOrigin),
                     (WebView webView, WebMessageCompat message, Uri sourceOrigin,
                      boolean isMainFrame, JavaScriptReplyProxy reply) -> {
                         String data = message.getData();
                         boolean trusted = isMainFrame && sourceOrigin != null
-                                && origin.equals(sourceOrigin.toString());
+                                && allowedOrigin.equals(NativeConfig.originOf(sourceOrigin.toString()));
                         if (trusted && PAGES.attach(webView, owner, reply)) {
                             updateChangeListener();
                             // Covers changes before the first request registered this channel.

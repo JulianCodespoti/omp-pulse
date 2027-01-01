@@ -3,20 +3,26 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { probeScript, resetScript } from './stale-client-reset.mjs';
 
+const APP = 'http://127.0.0.1:7681/app/';
+
 function memoryStorage() {
   const items = new Map();
   return { getItem: (key) => items.get(key) ?? null, setItem: (key, value) => { items.set(key, value); } };
 }
 
-function harness({ controller = null, registrations = [], cacheKeys = [], failRegistrations = false, sessionStorage = memoryStorage() } = {}) {
+function harness({ controller = null, registrations = [], cacheKeys = [], failRegistrations = false, sessionStorage = memoryStorage(), page = {} } = {}) {
   let reloads = 0;
   const unregistered = [];
   const deleted = [];
   const worker = {
     unregister: async () => { unregistered.push('worker'); return true; }
   };
+  const { origin, protocol, pathname } = new URL(APP);
+  const window = { sessionStorage, origin, opener: null };
+  window.top = window;
+  Object.assign(window, page);
   const context = {
-    window: { sessionStorage },
+    window,
     document: { getElementById: (id) => (id === 'root' ? {} : null) },
     navigator: {
       serviceWorker: {
@@ -31,10 +37,10 @@ function harness({ controller = null, registrations = [], cacheKeys = [], failRe
       keys: async () => cacheKeys.slice(),
       delete: async (key) => { deleted.push(key); return true; }
     },
-    location: { reload: () => { reloads += 1; } }
+    location: { origin, protocol, pathname: page.pathname ?? pathname, reload: () => { reloads += 1; } }
   };
   vm.createContext(context);
-  const runProbe = () => vm.runInContext(probeScript(), context);
+  const runProbe = () => vm.runInContext(probeScript(APP), context);
   const runReset = () => vm.runInContext(resetScript(), context);
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
   return { context, worker, unregistered, deleted, runProbe, runReset, settle, reloads: () => reloads };
@@ -124,6 +130,20 @@ test('cleanup that keeps failing reloads once, not forever', async () => {
     states.push([h.context.window.__ompReset, h.reloads()]);
   }
   assert.deepEqual(states, [['reload-error', 1], ['error', 0], ['error', 0]]);
+});
+
+test('a page that is not the app is left alone', () => {
+  const others = [
+    { top: {} },
+    { opener: {} },
+    { origin: 'null' },
+    { pathname: '/p/grant/report.html' },
+  ];
+  for (const page of others) {
+    const h = harness({ controller: {}, page });
+    h.runProbe();
+    assert.equal(h.context.window.__ompHadController, undefined, Object.keys(page)[0]);
+  }
 });
 
 test('probe fails closed and error page skips cleanup', () => {
