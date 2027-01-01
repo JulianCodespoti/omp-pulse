@@ -244,8 +244,10 @@ try {
     const painted = () => panel.evaluate((el, selector) => new Promise((resolve) => {
       const observer = new IntersectionObserver(([{ intersectionRect }]) => {
         observer.disconnect();
-        resolve({ top: Math.round(intersectionRect.top), visible: intersectionRect.height,
-          picture: el.querySelector(selector)?.naturalWidth === 600 });
+        resolve({
+          top: Math.round(intersectionRect.top), visible: intersectionRect.height,
+          picture: el.querySelector(selector)?.naturalWidth === 600
+        });
       });
       observer.observe(el);
     }), image);
@@ -317,7 +319,10 @@ try {
   await closeFile();
 
   await openMade("box.stl");
-  check("a model opens with its size", await seen("[data-testid='file-model'] canvas") && /40 × 30 × 20 mm · 12 triangles/.test(await text("[data-testid='file-model'] figcaption")), await text("[data-testid='file-model'] figcaption"));
+  check("a model opens full screen with its size", await seen("[data-testid='file-model'] canvas")
+    && await text("[data-testid='model-size']") === "40 × 30 × 20 mm"
+    && await page.$eval("[data-testid='file-model'] canvas", (canvas) => canvas.clientWidth === innerWidth && canvas.clientHeight === innerHeight),
+    await text("[data-testid='model-size']"));
   await atRest(page);
   await until("the model to be drawn", async () => (await colours("[data-testid='file-model'] canvas")).length >= 3, { timeout: 5_000 }).catch(() => undefined);
   const solid = (await colours("[data-testid='file-model'] canvas")).length;

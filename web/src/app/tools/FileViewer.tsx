@@ -25,6 +25,7 @@ import { BottomSheet, SheetLoading } from "@/app/ui/Sheet";
 import { humanizeDaemonError } from "@/app/ui/OwnedBySession";
 import { errorRecoveryAction } from "@/app/ui/error-recovery";
 import { LazyMount } from "@/app/ui/LazyMount";
+import { retryableLazy } from "@/app/ui/retryable-lazy";
 import { DocumentFolder, isSessionResource, LazyPagePreviewSheet, SessionResources } from "@/app/parts/SessionResources";
 import { SvgPreview } from "@/app/parts/SvgPreview";
 import { Segmented } from "@/app/ui/Segmented";
@@ -167,7 +168,23 @@ function CsvFileView({ content, truncated }: { content: string; truncated: boole
   );
 }
 
-export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewerProps) {
+// Like the other binary readers, load this chunk only for its file kind, not on every visit to Files.
+const ModelView = retryableLazy(async () => ({ default: (await import("./viewers/ModelView")).ModelView }));
+
+export function FileViewer(props: FileViewerProps) {
+  const { path, sessionPath, open, onOpenChange } = props;
+  // The model owns the whole screen. Never start the sheet's text read or restore an ASCII STL as an edit.
+  if (path && sessionPath && fileKind(path) === "model") {
+    return (
+      <LazyMount open={open} onClose={() => onOpenChange(false)}>
+        <ModelView key={JSON.stringify([sessionPath, path])} session={sessionPath} path={path} open={open} onOpenChange={onOpenChange} />
+      </LazyMount>
+    );
+  }
+  return <FileSheet {...props} />;
+}
+
+function FileSheet({ open, onOpenChange, path, sessionPath }: FileViewerProps) {
   const resolvedSession = sessionPath ?? null;
   const filePath = path ?? "";
   const readOnly = isSessionResource(filePath);
@@ -311,7 +328,7 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
   const subject = useMemo(() => (resolvedSession && filePath
     ? { session: resolvedSession, key: filePath, path: filePath, name: fileName }
     : null), [resolvedSession, filePath, fileName]);
-  // Drawn from its bytes, so its text (a PDF or an STL can start as text) is no use to a reader or an editor.
+  // A PDF can start as text, but its bytes belong to the reader, never to the editor.
   const drawn = drawnFromBytes(kind);
   const isEditable = Boolean(!readOnly && data && !data.readOnly && !data.binary && !data.truncated && !drawn);
 
