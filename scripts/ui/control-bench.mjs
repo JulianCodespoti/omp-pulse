@@ -184,7 +184,7 @@ const tap = (name, chat) => ({ tap: name, selector: (['session-row', 'inspect-ch
   id(name) + (chat ? `[data-session-path="${chat.path}"]` : '') });
 const read = (chat, inline = false) => ({ name: chat.title, words: chat.answer,
   selector: inline ? drawer + id('chat-detail') : '.chat-scroll' });
-const chats = tap('tab-chats');
+const chats = tap(side === 'before' ? 'tab-chats' : 'session-back');
 const row = chat => tap('session-row', chat);
 const fast = chat => tap('working-chat', chat);
 const inspect = chat => tap('inspect-chat', chat);

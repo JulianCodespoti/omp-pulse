@@ -56,7 +56,7 @@ import { startCall } from "./call/start-call";
 import { useArrival } from "./nav/transition";
 import { useVisit } from "./nav/check-ins";
 import { MainTabBar, type MainTabBarProps } from "./nav/MainTabBar";
-import { useKeyboardInset, useTabsHidden } from "./hooks/use-keyboard-inset";
+import { useKeyboardInset, useKeyboardActive } from "./hooks/use-keyboard-inset";
 import { Notices, showToast } from "./Notices";
 import { humanizeDaemonError } from "./ui/OwnedBySession";
 import { updateClientNow, warnBeforeUnload } from "./update-client";
@@ -121,9 +121,9 @@ const GlobalPalette = lazy(() =>
   import("./commands/GlobalPalette").then((module) => ({ default: module.GlobalPalette })),
 );
 
-function BottomBars({ call, ...tabs }: Omit<MainTabBarProps, "hidden"> & { call: ReactNode }) {
-  const hidden = useTabsHidden();
-  return <>{hidden ? null : call}<MainTabBar {...tabs} hidden={hidden} /></>;
+function BottomBars({ call, ...tabs }: MainTabBarProps & { call: ReactNode }) {
+  const editing = useKeyboardActive();
+  return <>{editing ? null : call}<MainTabBar {...tabs} /></>;
 }
 
 // Opacity only: a transform here would become the containing block for the
@@ -1036,22 +1036,18 @@ export function App() {
   }, [popToHome]);
 
   const handleSelectChatsTab = useCallback(() => {
-    if (inDirector) {
-      const target = lastRegularPathRef.current;
-      setDirectorMode(false);
-      if (target) {
-        handleOpen(target);
-      } else {
-        popToHome();
-        // Entering Director rewrites home's own history entry rather than
-        // pushing one, so there is nothing to go back past. Left in the
-        // address, Director reopened on the next reload instead of home.
-        forgetChatInUrl();
-      }
-      return;
+    const target = lastRegularPathRef.current;
+    setDirectorMode(false);
+    if (target) {
+      handleOpen(target);
+    } else {
+      popToHome();
+      // Entering Director rewrites home's own history entry rather than
+      // pushing one, so there is nothing to go back past. Left in the
+      // address, Director reopened on the next reload instead of home.
+      forgetChatInUrl();
     }
-    openSwitcher();
-  }, [inDirector, handleOpen, popToHome]);
+  }, [handleOpen, popToHome]);
   const handleSwitch = useCallback(
     (path: string, entryId?: string) => {
       repairRestore.current = null;
@@ -1491,10 +1487,9 @@ export function App() {
         >
           <div className="min-h-0 flex-1">
             <ScreenBoundary title="New chat">
-              <NewSessionScreen key={pairingGeneration} controller={controller} onStarted={handleStarted} onOpenSession={handleOpen} />
+              <NewSessionScreen key={pairingGeneration} controller={controller} onStarted={handleStarted} onOpenSession={handleOpen} tabs={mainTabBar} />
             </ScreenBoundary>
           </div>
-          {mainTabBar}
         </div>
       </ScreenActivityContext.Provider>
       {switcher}

@@ -427,6 +427,7 @@ type DraftCatalogue = { cwd: string; commands: OmpCommand[] } | { cwd: string; e
  */
 export function NewSessionScreen({
   controller,
+  tabs,
   onStarted,
   onOpenSession,
 }: {
@@ -434,6 +435,7 @@ export function NewSessionScreen({
   onStarted: (sessionPath: string, selection?: CommandSelection) => void;
   /** An existing chat, from the "Continue" suggestion. */
   onOpenSession: (sessionPath: string) => void;
+  tabs?: ReactNode;
 }) {
   const store = controller.getStore();
   const needsYouHint = useId();
@@ -1094,6 +1096,7 @@ export function NewSessionScreen({
             ) : null}
           </div>
         ) : null}
+        {tabs}
         <fieldset
           disabled={sending || transferredSessionPath !== null}
           data-testid="new-session-card"

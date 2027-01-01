@@ -1123,7 +1123,9 @@ async function review(ui, path) {
 }
 
 export const RECIPES = [
-  { id: "control-chat", group: "Sessions", title: "Active chats under the conversation", setup: controlRoom,
+  { id: "control-tab", group: "Sessions", title: "Manage a composer tab", setup: controlRoom,
+    run: async ui => { await ui.chat(); await ui.click('[data-testid=working-chat][aria-current="page"]'); await ui.text("Save name"); } },
+  { id: "control-chat", group: "Sessions", title: "Chat tabs above the composer", setup: controlRoom,
     run: async ui => { await ui.chat(); await ui.el("[data-testid=working-chat]"); } },
   { id: "control-home", group: "Sessions", title: "Working set on a new chat", setup: env => ({ ...controlRoom(env), hash: "" }),
     run: async ui => { await ui.newSession(); await ui.el("[data-testid=working-chat]"); } },

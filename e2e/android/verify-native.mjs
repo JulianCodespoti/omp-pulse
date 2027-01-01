@@ -442,7 +442,7 @@ if (process.argv.includes("--keyboard-only")) {
       const sample = () => {
         const gap = visualViewport.height - bottom;
         if (document.querySelectorAll('textarea[data-composer-input]').length !== 1 ||
-            document.activeElement !== input || document.querySelector('[data-testid="main-tab-bar"]') ||
+            document.activeElement !== input || !document.querySelector('[data-testid="main-tab-bar"]') ||
             input.getBoundingClientRect().bottom !== bottom || gap < -1 || gap > 60) return resolve(false);
         if (++frames === 30) resolve(true);
         else requestAnimationFrame(sample);
@@ -450,7 +450,7 @@ if (process.argv.includes("--keyboard-only")) {
       requestAnimationFrame(sample);
     })`);
     photographDevice(`keyboard-${name}`);
-    check(`${name}: one steady input above the keyboard, no tabs for 30 frames`, steady === true);
+    check(`${name}: one steady input above the keyboard, tabs present for 30 frames`, steady === true);
     adb("shell", "input", "keyevent", "KEYCODE_BACK");
     await until(`${name} keyboard dismissed`, async () => await visible("main-tab-bar")
       && await evaluate(`innerHeight === ${height}`), 9000);

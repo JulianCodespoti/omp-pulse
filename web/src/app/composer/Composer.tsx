@@ -210,6 +210,7 @@ export interface ComposerProps {
   contextPercent?: number | null;
   /** Banners that sit on the composer (interruption, a waiting question, extension notices). They float with it, so it never covers them. */
   above?: ReactNode;
+  tabs?: ReactNode;
   /** Session-specific actions inside the + menu, not beneath the input. */
   menuActions?: ReactNode;
   controller?: OmpSessionController;
@@ -239,6 +240,7 @@ function setComposerHeight(height: number): void {
 
 export function Composer({
   draftActionsRef,
+  tabs,
   sessionPath: sessionPathProp,
   agent,
   directorMode = false,
@@ -1816,6 +1818,7 @@ export function Composer({
           </div>
         ) : null}
 
+        {tabs}
         {inCall ? <CallBar call={call} /> : null}
         <form
           ref={formRef}

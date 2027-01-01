@@ -24,6 +24,7 @@ const code = await bundleDomFixture(`
   import { JobsPage, JobReportCard } from ${src('app/director/DirectorJobs.tsx')};
   import { jobReport } from ${src('app/director/jobs.ts')};
   import { MainTabBar } from ${src('app/nav/MainTabBar.tsx')};
+  import { createOmpStore } from ${src('runtime/omp-store.ts')};
   import { captureReply } from ${src('app/director/source.ts')};
   import { writePairingToken } from ${src('platform/browser-storage.ts')};
   import { seedDraft } from ${src('app/composer/use-draft.ts')};
@@ -102,7 +103,7 @@ const code = await bundleDomFixture(`
         h(
           DirectorScope,
           { onEnterDirector: props.onEnterDirector },
-          h(MainTabBar, props),
+          h(MainTabBar, { ...props, workspace: { store: createOmpStore(), current: null, select() {} } }),
         ),
       );
       return { unmount: () => view.unmount() };
@@ -304,7 +305,7 @@ test('DotActionCard renders cross-chat actions and jumps directly to the target 
   await act(async () => view.unmount());
 });
 
-test('MainTabBar renders Chats and Director, and hides when keyboard is open', async (t) => {
+test('MainTabBar offers only the opposite destination, with a waveform for Director', async (t) => {
   const { w, f, act } = await createEnv(t);
   mockFetch(w, () => ({ body: { ok: true, sessionPath: null, exists: false, running: false, model: '' } }));
 
@@ -313,7 +314,6 @@ test('MainTabBar renders Chats and Director, and hides when keyboard is open', a
   await act(async () => {
     view = f.renderTabBar({
       activeTab: 'director',
-      hidden: false,
       onSelectChats: () => events.push('chats'),
       onSelectDirector: () => events.push('director'),
       onEnterDirector: () => events.push('enter-director'),
@@ -321,24 +321,24 @@ test('MainTabBar renders Chats and Director, and hides when keyboard is open', a
   });
 
   assert.ok(w.document.querySelector('[data-testid="main-tab-bar"]'));
-  assert.equal(w.document.querySelector('[data-testid="tab-director"]').getAttribute('aria-current'), 'page');
-  assert.ok(w.document.querySelector('[data-testid="tab-director"] [data-testid="director-mark"]'));
+  assert.equal(w.document.querySelector('[data-testid="tab-director"]'), null);
   assert.equal(w.document.querySelector('[data-testid="tab-inbox"]'), null);
 
   await act(async () => w.document.querySelector('[data-testid="tab-chats"]').click());
-  await act(async () => w.document.querySelector('[data-testid="tab-director"]').click());
-  assert.deepEqual(events, ['chats', 'enter-director']);
   await act(async () => view.unmount());
 
   await act(async () => {
     view = f.renderTabBar({
       activeTab: 'chats',
-      hidden: true,
       onSelectChats: () => {},
-      onSelectDirector: () => {},
+      onSelectDirector: () => events.push('director'),
+      onEnterDirector: () => events.push('enter-director'),
     });
   });
-  assert.equal(w.document.querySelector('[data-testid="main-tab-bar"]'), null);
+  assert.equal(w.document.querySelector('[data-testid="tab-chats"]'), null);
+  assert.ok(w.document.querySelector('[data-testid="tab-director"] [data-testid="director-mark"]'));
+  await act(async () => w.document.querySelector('[data-testid="tab-director"]').click());
+  assert.deepEqual(events, ['chats', 'enter-director']);
   await act(async () => view.unmount());
 });
 

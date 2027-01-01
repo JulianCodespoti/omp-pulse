@@ -1,5 +1,11 @@
 import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { cn } from "@/lib/utils";
+import { ArrowLeftIcon, ArrowRightIcon, PencilIcon, XIcon } from "lucide-react";
+import { readDraft } from "../composer/use-draft";
+import { useLongPress } from "../hooks/use-long-press";
+import { showToast } from "../Notices";
+import { BottomSheet } from "../ui/Sheet";
+import { chatLabel } from "./chat-icons";
+import { useChatTabs } from "./chat-tabs";
 import { haptic } from "../../platform/haptic";
 import { getOmpLocal } from "../../platform/local-mode";
 import { selected } from "./transition";
@@ -12,9 +18,9 @@ import { STATUS_LABEL, type SessionState } from "../session-status";
 import { useDeletedPaths } from "../sessions/pending-delete";
 import { useStoreValue } from "../store-hooks";
 import { preloadChat } from "../chat-chunk";
-import { SessionStatusGlyph } from "../ui/Status";
+import { StatusDot } from "../ui/Status";
 import { useCheckIns } from "./check-ins";
-import { difference, fingerprint, workingSet } from "./control-room";
+import { difference, fingerprint } from "./control-room";
 import { useOpenElsewhere } from "./open-elsewhere";
 import { chatKey, statusOn, useOtherComputers, type OtherComputer } from "./other-chats";
 import type { OmpSessionSummary } from "../../domain/protocol";
@@ -36,7 +42,12 @@ function destination(row: OmpSessionSummary, origin: string, computer?: OtherCom
   return { row, computer, id: fingerprint(origin, row.path), state: statusOn(row, computer, undefined) };
 }
 
-/** Three immediately under a thumb. The same row scrolls through the rest of the working set. */
+function updateEdges(el: HTMLDivElement) {
+  el.toggleAttribute("data-more", Math.ceil(el.scrollLeft + el.clientWidth) < el.scrollWidth);
+  el.toggleAttribute("data-scrolled", el.scrollLeft > 1);
+}
+
+/** Keep the selected chat in the strip, joined to its own editor. */
 export function WorkingSet({ store, current, select }: Workspace) {
   const { recent, seen } = useCheckIns();
   const sessions = useStoreValue(store, s => s.sessions);
@@ -77,13 +88,71 @@ export function WorkingSet({ store, current, select }: Workspace) {
     }
     return rows;
   }, [others]);
-  const items = useMemo(() => workingSet(local.concat(remote), recent,
-    current ? fingerprint(window.location.origin, current) : null), [local, remote, recent, current]);
+  const active = useMemo<Destination | null>(() => {
+    if (!current || isDirectorSessionPath(current)) return null;
+    const row = sessions.find(s => s.path === current) ?? { path: current, title: "Chat" };
+    return { row, id: fingerprint(window.location.origin, current), state: "idle" };
+  }, [current, sessions]);
+  const rows = useMemo(() => local.concat(remote), [local, remote]);
+  const { items, labels, actions } = useChatTabs(rows, recent, active);
+  const [editing, edit] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const press = useLongPress();
+  const index = items.findIndex(item => item.id === editing);
+  const target = items[index];
+  const drafts = useMemo(() => new Map<string, boolean>(), [current]);
+  const hasDraft = (path: string) => {
+    if (!drafts.has(path)) drafts.set(path, !!readDraft(path).trim());
+    return drafts.get(path);
+  };
+  const reveal = (id: string) => {
+    const el = list.current;
+    const tab = el?.querySelector<HTMLElement>(`[data-tab="${id}"]`);
+    if (!el || !tab) return;
+    const start = tab.offsetLeft, end = start + tab.offsetWidth;
+    if (start < el.scrollLeft) el.scrollLeft = start;
+    else if (end > el.scrollLeft + el.clientWidth) el.scrollLeft = end - el.clientWidth;
+  };
+  const activeId = active?.id;
+  const activeSlot = items.findIndex(item => item === active);
+  useLayoutEffect(() => {
+    const el = list.current;
+    if (!el) return;
+    const resize = () => {
+      if (activeId) reveal(activeId);
+      updateEdges(el);
+    };
+    resize();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(resize);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [activeId, activeSlot, labels, items.length]);
+  function close(item: Destination) {
+    const at = items.findIndex(candidate => chatKey(candidate.row, candidate.computer) === chatKey(item.row, item.computer));
+    if (at < 0) return;
+    const here = items[at] === active;
+    const next = items[at + 1] ?? items[at - 1];
+    if (!next || opening) return;
+    actions.close(item.id);
+    edit(null);
+    if (here) {
+      if (next.computer) openElsewhere(next.row, next.computer, "bar");
+      else select(next.row.path);
+    }
+    showToast("Tab closed", "info", {
+      label: "Undo",
+      onClick: () => {
+        actions.restore(item.id);
+        if (here) select(item.row.path);
+      },
+    }, { kind: "undo", durationMs: 5000, group: "tab-close" });
+  }
   // A change in a worker's status can move its slot between touch and click.
   const [held, hold] = useState<typeof items | null>(null);
   useLayoutEffect(() => {
     gesture.current = null;
-    if (list.current) list.current.scrollLeft = 0;
+    edit(null);
     hold(null);
   }, [current]);
   useLayoutEffect(() => {
@@ -101,10 +170,11 @@ export function WorkingSet({ store, current, select }: Workspace) {
     };
   }, [held]);
   const shown = held ?? items;
+  const taken = new Set<string>();
   if (!shown.length) return null;
-  return (
-    <div ref={list} data-testid="working-set" data-swipe-ignore role="group" aria-label="Active and recent chats"
-      className="flex min-w-0 flex-1 snap-x snap-mandatory gap-1 overflow-x-auto overscroll-x-contain [scrollbar-width:none]"
+  return <>
+    <div ref={list} data-testid="working-set" data-swipe-ignore role="group" aria-label="Conversation tabs"
+      className="relative flex min-w-0 flex-1 touch-pan-x overflow-x-auto overscroll-x-contain [scrollbar-width:none]"
       onPointerDownCapture={event => {
         hold(items);
         gesture.current = { start: event.currentTarget.scrollLeft, via: "touch" };
@@ -115,41 +185,88 @@ export function WorkingSet({ store, current, select }: Workspace) {
         wheel.current = event.timeStamp;
       }}
       onScroll={event => {
+        updateEdges(event.currentTarget);
         const g = gesture.current;
         if (!g || Math.abs(event.currentTarget.scrollLeft - g.start) < 8) return;
         track("nav.scroll", { via: g.via });
         gesture.current = null;
       }}>
-      {shown.map(({ row, state, computer, id }, index) => {
+      {shown.map((item, slot) => {
+        const { row, state, computer, id } = item;
         const title = sessionTitle(row);
         const change = difference(row, state, seen[id]);
         const busy = opening === chatKey(row, computer);
         const status = busy ? "Opening" : change === "stale" ? "Checking" : change === "stopped" ? "Stopped" : change === "step" ? "New step" : change === "update" ? "Update" : change === "reply" ? "New reply" : STATUS_LABEL[state];
-        const label = [title, computer?.name, status].filter(Boolean).join(", ");
+        const here = !computer && row.path === current;
+        const draft = !here && !computer && hasDraft(row.path);
+        const base = labels[id] || chatLabel(title);
+        let text = base;
+        for (let n = 2; taken.has(text); n++) text = `${base} ${n}`;
+        taken.add(text);
+        const label = [title, computer?.name, here ? "Current chat" : status, draft && "Draft"].filter(Boolean).join(", ");
+        const tone = change === "stale" ? null : change === "stopped" ? "danger" : state === "needs-you" ? "warning"
+          : state === "working" ? "running" : state === "unread" ? "unread" : null;
+        const manage = () => { setName(labels[id] || ""); edit(id); };
         return (
-          <button key={chatKey(row, computer)} type="button" data-testid="working-chat" data-session-path={row.path}
-            data-state={state} data-computer={computer?.name} aria-busy={busy} aria-label={label} title={label}
-            className={cn("flex h-12 min-w-0 grow shrink-0 basis-[calc((100%-0.5rem)/3)] snap-start flex-col justify-center rounded-lg px-1.5 text-left outline-none hover:bg-foreground/[0.05] active:bg-foreground/[0.09] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:basis-32", index === 0 && "bg-foreground/[0.05]")}
-            onPointerDown={() => {
-              if (computer) getOmpLocal()?.expectChatOn?.(computer.url, row.path);
-              else { preloadChat(); warmTail(row.path, undefined, row.activeAt); }
-            }}
-            onClick={() => {
-              if (opening) { track("transition.repeat"); return; }
-              if (!items.some(item => chatKey(item.row, item.computer) === chatKey(row, computer))) return;
-              haptic("light");
-              selected(row.path, "bar", !!computer, { slot: index + 1, state, change });
-              if (computer) openElsewhere(row, computer, "bar");
-              else select(row.path);
-            }}>
-            <span className="w-full truncate text-[13px] font-medium leading-5 text-foreground">{title}</span>
-            <span className={cn("flex w-full items-center gap-1 text-[11px] leading-4 text-muted-foreground", state === "needs-you" && "text-warning", status === "Stopped" && "text-danger")}>
-              <SessionStatusGlyph state={state} decorative />
-              <span className="truncate">{busy ? status : computer?.name ?? status}</span>
-            </span>
-          </button>
+          <div key={chatKey(row, computer)} data-tab={id} data-active={here || undefined} className="composer-tab">
+            <button type="button" data-testid="working-chat" data-session-path={row.path} aria-current={here ? "page" : undefined}
+              data-state={state} data-computer={computer?.name} aria-busy={busy} aria-label={label} title={label}
+              className="flex h-11 min-w-11 flex-1 items-center justify-center gap-1.5 rounded-xl px-2 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              onContextMenu={event => { event.preventDefault(); manage(); }}
+              onPointerMove={press.onPointerMove} onPointerUp={press.onPointerUp} onPointerLeave={press.onPointerLeave} onPointerCancel={press.onPointerCancel}
+              onPointerDown={event => {
+                press.onPointerDown(event, manage);
+                if (here) return;
+                if (computer) getOmpLocal()?.expectChatOn?.(computer.url, row.path);
+                else { preloadChat(); warmTail(row.path, undefined, row.activeAt); }
+              }}
+              onClick={() => {
+                if (press.shouldSuppressClick()) { press.consumeFired(); return; }
+                if (here) { manage(); return; }
+                if (opening) { track("transition.repeat"); return; }
+                if (!items.some(candidate => chatKey(candidate.row, candidate.computer) === chatKey(row, computer))) return;
+                haptic("light");
+                selected(row.path, "bar", !!computer, { slot: slot + 1, state, change });
+                if (computer) openElsewhere(row, computer, "bar");
+                else select(row.path);
+              }}>
+              {!here && tone ? <StatusDot tone={tone} /> : null}
+              <span className="truncate">{text}{computer && <span className="text-tertiary"> · {computer.name}</span>}</span>
+              {draft && <PencilIcon aria-hidden size={12} className="shrink-0 text-primary-text" />}
+            </button>
+            {here && shown.length > 1 && (
+              <button type="button" aria-label={`Close ${text} tab`} data-testid="close-chat-tab" onClick={() => close(item)}
+                className="flex size-11 items-center justify-center rounded-xl text-muted-foreground active:bg-foreground/5">
+                <XIcon size={15} aria-hidden />
+              </button>
+            )}
+          </div>
         );
       })}
     </div>
-  );
+    {target && (
+      <BottomSheet title="Chat tab" description={sessionTitle(target.row)} open onOpenChange={open => { if (!open) edit(null); }}>
+        <div className="space-y-3 px-4 pb-4">
+          <label className="block text-meta text-muted-foreground">Tab name
+            <input maxLength={12} value={name} placeholder={chatLabel(sessionTitle(target.row))}
+              className="mt-1 block h-11 w-full rounded-xl bg-surface-2 px-3 text-foreground"
+              onChange={event => setName(event.target.value)} />
+          </label>
+          <button type="button" className="h-11 w-full rounded-xl bg-primary text-primary-foreground"
+            onClick={() => { actions.rename(target.id, name.trim()); edit(null); }}>Save name</button>
+          <div className="flex gap-2">
+            {([-1, 1] as const).map(dir => {
+              const other = items[index + dir];
+              return <button type="button" key={dir} disabled={!other} className="flex h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-surface-2 disabled:opacity-40"
+                onClick={() => { actions.move(target.id, other.id); edit(null); requestAnimationFrame(() => reveal(target.id)); }}>
+                {dir < 0 ? <><ArrowLeftIcon size={16} /> Move left</> : <>Move right <ArrowRightIcon size={16} /></>}
+              </button>;
+            })}
+          </div>
+          {items.length > 1 && <button type="button" className="h-11 w-full" onClick={() => close(target)}>Close tab</button>}
+          <p className="text-note text-muted-foreground">Closing a tab keeps the chat, its draft and any running work.</p>
+        </div>
+      </BottomSheet>
+    )}
+  </>;
 }

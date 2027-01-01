@@ -9,12 +9,15 @@ const code = await bundleDomFixture(`
   import { WorkingSet } from '@/app/nav/WorkingSet';
   import { createOmpStore } from '@/runtime/omp-store';
   import { markSeen } from '@/app/session-format';
+  import { Notices } from '@/app/Notices';
+  import { seedDraft } from '@/app/composer/use-draft';
   import { saveTail } from '@/runtime/offline-cache';
   const store = createOmpStore(), root = createRoot(document.getElementById('root'));
   const selected = [];
   const select = path => selected.push(path);
   window.strip = { act, store, markSeen, saveTail, selected,
-    show(current) { root.render(h(WorkingSet, { store, current, select })); },
+    seedDraft,
+    show(current) { root.render(h('div', null, h(WorkingSet, { store, current, select }), h(Notices))); },
     close() { root.unmount(); },
   };
 `);
@@ -39,7 +42,7 @@ async function fixture(t, local, remote = []) {
     expectChatOn: (...args) => expected.push(args),
     openChatOn: (...args) => { opened.push(args); return JSON.stringify({ ok:true }); },
   };
-  const buttons = () => Array.from(w.document.querySelectorAll('[data-testid=working-chat]'));
+  const buttons = () => Array.from(w.document.querySelectorAll('[data-testid=working-chat]:not([aria-current])'));
   const paths = () => buttons().map(b => b.dataset.sessionPath);
   const press = (b, type) => act(async () => b.dispatchEvent(new w.MouseEvent(type, { bubbles: true })));
   const pass = ms => act(() => dom.clock.pass(ms));
@@ -60,11 +63,12 @@ test('remote polls and open-chat updates do not reread the other 49 local marker
   for (let i = 0; i < 10; i++) await f.pass(1000);
   assert.equal(f.polls(), 11);
   assert.equal(f.reads.length, 0);
-  assert.equal(f.buttons()[0].dataset.state, 'needs-you');
-  assert.equal(f.buttons()[0].dataset.computer, 'desk');
+  const waiting = f.buttons().find(b => b.dataset.state === 'needs-you');
+  assert.equal(waiting.dataset.computer, 'desk');
+  assert.equal(f.paths()[0], chats[1].path, 'status changes do not move open tabs');
   for (let i = 0; i < 10; i++) await f.update([{...chats[0], revision:String(i + 3)}, ...chats.slice(1)]);
   assert.equal(f.reads.length, 0);
-  await f.press(f.buttons()[0], 'pointerdown');
+  await f.press(waiting, 'pointerdown');
   assert.deepEqual(f.expected, [['https://desk.test/app/', chats[0].path]]);
 });
 
@@ -78,6 +82,43 @@ test('reading the open chat touches only its own marker, and switching reveals t
   assert.equal(f.paths()[0], chats[0].path);
   assert.equal(f.buttons()[0].dataset.state, 'unread');
   assert.ok(!f.paths().includes(chats[1].path));
+});
+
+test('closing the current tab switches to its neighbour, keeps drafts and can be undone', async t => {
+  const f = await fixture(t, chats.slice(0, 3));
+  const doc = f.w.document;
+  const close = doc.querySelector('[data-testid=close-chat-tab]');
+  assert.equal(doc.querySelector('[aria-current=page]').dataset.sessionPath, chats[0].path);
+  f.seedDraft(chats[0].path, 'Unsent');
+  await f.press(close, 'click');
+  assert.deepEqual(Array.from(f.selected), [chats[1].path]);
+  await f.act(async () => f.show(chats[1].path));
+  assert.deepEqual(f.paths(), [chats[2].path]);
+  await f.press([...doc.querySelectorAll('button')].find(b => b.textContent === 'Undo'), 'click');
+  assert.deepEqual(Array.from(f.selected), [chats[1].path, chats[0].path]);
+  assert.match(f.buttons()[0].getAttribute('aria-label'), /Draft/);
+  await f.act(async () => f.show(null));
+  assert.equal(doc.querySelector('[aria-current]'), null);
+  assert.deepEqual(f.paths(), chats.slice(0, 3).map(c => c.path));
+});
+
+test('tab names and order survive switching without changing the chat title', async t => {
+  const f = await fixture(t, chats.slice(0, 3));
+  const doc = f.w.document;
+  const action = text => [...doc.querySelectorAll('button')].find(b => b.textContent.trim() === text);
+  await f.press(doc.querySelector('[aria-current=page]'), 'click');
+  const input = doc.querySelector('input[maxlength="12"]');
+  await f.act(async () => {
+    Object.getOwnPropertyDescriptor(f.w.HTMLInputElement.prototype, 'value').set.call(input, 'Local');
+    input.dispatchEvent(new f.w.Event('input', { bubbles:true }));
+  });
+  await f.press(action('Save name'), 'click');
+  await f.press(doc.querySelector('[aria-current=page]'), 'click');
+  await f.press(action('Move right'), 'click');
+  await f.act(async () => f.show(null));
+  assert.equal(f.paths()[1], chats[0].path);
+  assert.equal(f.buttons()[1].textContent, 'Local');
+  assert.equal(f.store.getState().sessions[0].title, 'Chat 0');
 });
 
 test('one tap opens the remote tile on its computer, not the local copy with the same title and path', async t => {
@@ -105,15 +146,18 @@ test('touching a locally cached tile warms only a stale copy', async t => {
   assert.equal(db.calls.filter(c => c.type === 'get').length, 1);
 });
 
-test('a read receipt changes priority without replacing the session list', async t => {
+test('a read receipt clears the dot without moving the newly visible tab', async t => {
   const f = await fixture(t, chats);
   const last = chats.at(-1);
   assert.ok(!f.paths().includes(last.path));
   await f.act(async () => f.markSeen(last.path, '1'));
-  assert.equal(f.paths()[0], last.path);
-  assert.equal(f.buttons()[0].dataset.state, 'unread');
+  const tab = f.buttons().at(-1);
+  assert.equal(tab.dataset.sessionPath, last.path);
+  assert.equal(tab.dataset.state, 'unread');
+  assert.ok(tab.querySelector('[data-slot="status-dot"]'));
   await f.act(async () => f.markSeen(last.path, '2'));
-  assert.ok(!f.paths().includes(last.path));
+  assert.equal(f.buttons().at(-1), tab);
+  assert.equal(tab.querySelector('[data-slot="status-dot"]'), null);
 });
 
 test('a held tile cannot change targets or open a chat removed before click', async t => {
@@ -126,10 +170,10 @@ test('a held tile cannot change targets or open a chat removed before click', as
   await f.press(first, 'click');
   assert.deepEqual(Array.from(f.selected), [chats[1].path]);
   await f.pass(20);
-  const next = f.buttons()[0];
-  assert.equal(next.dataset.sessionPath, chats[20].path);
+  const next = f.buttons().find(b => b.dataset.sessionPath === chats[20].path);
+  assert.ok(next);
   await f.press(next, 'pointerdown');
-  await f.update(chats);
+  await f.update(chats.filter(c => c.path !== chats[20].path));
   await f.press(next, 'pointerup');
   await f.press(next, 'click');
   assert.equal(f.selected.length, 1);

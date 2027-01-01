@@ -11,22 +11,21 @@ type Editing = {
   phase: "focused" | "open" | "dismissed";
 };
 
-// The first full-height frame after Android Back must include the tabs.
-// A state update in App waited for a later task, redrawing the entire chat
-// and moving the editor up 55px. Only the bars and watch card need a render.
+// Keep the editor steady through Android Back. Only the call banner and
+// compact layout need to respond; the chat tabs stay above the editor.
 const listeners = new Set<() => void>();
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 }
 
-export function useTabsHidden(): boolean {
-  return useSyncExternalStore(subscribe, () => document.documentElement.hasAttribute("data-tabs-hidden"), () => false);
+export function useKeyboardActive(): boolean {
+  return useSyncExternalStore(subscribe, () => document.documentElement.hasAttribute("data-keyboard-active"), () => false);
 }
 
 /** Mount once in App. Android already subtracts the keyboard from 100dvh;
  * only the part covering the layout viewport belongs in the shared --kb.
- * Focus hides the tabs even when that inset stays zero throughout typing. */
+ * An Android keyboard can be active even when the inset stays zero. */
 export function useKeyboardInset(): void {
   useLayoutEffect(() => {
     const vv = window.visualViewport;
@@ -44,7 +43,7 @@ export function useKeyboardInset(): void {
     const begin = (): Editing => ({ width: window.innerWidth, height: window.innerHeight, phase: "focused" });
     const measure = () => {
       frame = 0;
-      // Fractional CSS pixels used to toggle the entire 55px tab bar. Pinch
+      // Fractional CSS pixels used to toggle the compact layout. Pinch
       // zoom also shortens the visual viewport without opening a keyboard.
       const zoomed = vv && Math.abs(vv.scale - 1) > 0.01;
       const gap = vv && !zoomed ? window.innerHeight - vv.height - vv.offsetTop : 0;
@@ -68,7 +67,7 @@ export function useKeyboardInset(): void {
       const hide = inset > 0 || (editing !== null && editing.phase !== "dismissed");
       if (hidden !== hide) {
         hidden = hide;
-        document.documentElement.toggleAttribute("data-tabs-hidden", hide);
+        document.documentElement.toggleAttribute("data-keyboard-active", hide);
         for (const notify of listeners) notify();
       }
     };
@@ -118,7 +117,7 @@ export function useKeyboardInset(): void {
       vv?.removeEventListener("resize", schedule);
       vv?.removeEventListener("scroll", schedule);
       style.removeProperty("--kb");
-      document.documentElement.removeAttribute("data-tabs-hidden");
+      document.documentElement.removeAttribute("data-keyboard-active");
     };
   }, []);
 }
