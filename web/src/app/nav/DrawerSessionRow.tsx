@@ -22,21 +22,11 @@ import { activeTime, identityHint, markSeen, relativeTime, runningTime, sessionT
 import { sessionLine } from "../session-line";
 import { STATUS_LABEL, type SessionState } from "../session-status";
 import { Chip } from "../ui/Chip";
-import { StatusDot, StatusRing } from "../ui/Status";
+import { StatusDot } from "../ui/Status";
 import { PluginNodeView } from "../plugins/NodeView";
 import { toPluginSession } from "../plugins/session-info";
 import { usePluginKey } from "../plugins/use-plugin-host";
 import { chatKey, type OtherComputer } from "./other-chats";
-
-/**
- * A left-to-right wash behind a chat that is working (purple) or needs you
- * (amber), so colour in the list always means something is going on.
- */
-function stateWash(state: string): string {
-  if (state === "working") return "bg-[linear-gradient(90deg,color-mix(in_srgb,var(--working-wash)_28%,transparent),transparent_76%)]";
-  if (state === "needs-you") return "bg-[linear-gradient(90deg,color-mix(in_srgb,var(--needs-wash)_55%,transparent),transparent_76%)]";
-  return "";
-}
 
 /** Marks every case-insensitive occurrence of `query` in `text`. */
 export function markMatches(text: string, query: string | undefined): ReactNode {
@@ -137,8 +127,11 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
   const canInspect = inspect && (draft || showsLine && (assistant || state === "working" || state === "needs-you" || change === "stopped" || change === "ended" || change === "stale"));
   const showing = !!(canInspect && expanded);
   const label = showsLine && !opening && before && change !== "first" && change !== "stale" && change !== "stopped" ? changeLabel(change, state) : null;
-  const hasResult = change === "reply" || (change === "first" && state !== "working") || change === "update";
-  const keepGist = workedHere && state === "unread" && session.snippet?.gist;
+  // The Working heading already says what a generic "Thinking…" line would.
+  // Leave the full step and previous reply in the disclosure, not on every row.
+  const routine = state === "working" && !session.now?.todo && !session.now?.step && !send && !opening && change !== "stale";
+  const hasResult = state === "unread" && change === "reply";
+  const keepGist = workedHere && session.snippet?.gist;
   const brief = !send && showsLine && canInspect && assistant && hasResult && !keepGist && !expanded && !opening ? replyPreview(assistant) : "";
   const line = opening ? { text: `Opening on ${elsewhere?.name}…`, tone: "muted" as const, count: undefined }
     : send ? sessionLine(session, state, !showsLine, send)
@@ -150,9 +143,15 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
   const pluginContext = useMemo(() => ({ session: toPluginSession(session) }), [session]);
   const pluginChips = usePluginKey("session.row", showsMeta && !elsewhere ? session.path : null, pluginContext);
   const hasPluginChips = showsMeta && pluginChips.views.length > 0;
-  const surface = showing ? "active:bg-foreground/[0.05]" : cn(
-    selected ? "bg-foreground/[0.08]" : "active:bg-foreground/[0.07]",
-    stateWash(state),
+  // Search mixes running and idle results instead of grouping by state.
+  const showRunning = state === "working" && !!highlight;
+  const hasMeta = ambiguousTitle || (sessionTime !== "hidden" && at > 0) || pinned || computer ||
+    showRunning || (state !== "working" && (state !== "idle" || unlinkedDesktop));
+  const rowStyle = cn(
+    "pressable flex min-h-12 min-w-0 flex-1 items-center gap-3 rounded-xl pl-3.5 text-left",
+    canInspect ? "pr-1" : "pr-3.5",
+    !selected && "active:bg-foreground/[0.07]",
+    raised && "relative z-20 bg-surface-2/90",
   );
   const rowButton = (
     <button
@@ -195,17 +194,12 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
       }}
       className={
         hasPluginChips
-          ? "min-w-0 flex-1 py-2 text-left outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-ring"
-          : cn(
-              "pressable mx-3.5 flex min-h-12 w-[calc(100%-1.75rem)] items-center gap-3 rounded-lg px-3.5 py-2 text-left outline-none transition-colors duration-[var(--dur-fast)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
-              pending && "ring-1 ring-inset ring-primary-text bg-primary/10",
-              surface,
-              raised && "relative z-20 bg-surface-2/90",
-            )
+          ? "flex min-w-0 flex-1 items-center gap-3 py-2 text-left outline-none after:absolute after:inset-0 after:rounded-xl after:content-[''] focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-ring"
+          : cn(rowStyle, "py-2 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring")
       }
     >
       {elsewhere ? null : <span id={hintId} className="sr-only">{ROW_ACTIONS_HINT}</span>}
-      <Icon aria-hidden size={18} strokeWidth={1.8} className="-mr-1 shrink-0 text-muted-foreground" />
+      <Icon aria-hidden size={16} strokeWidth={1.7} className={cn("shrink-0", showing ? "text-primary-text" : "text-tertiary")} />
       <span className="flex min-w-0 flex-1 flex-col">
         <span
           data-testid="session-title"
@@ -217,7 +211,7 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
         >
           {markMatches(title, highlight)}
         </span>
-        {showing && !opening ? null : brief ? <span data-testid="session-line" className="line-clamp-3 text-note text-muted-foreground">{label ? `${label} · ` : ""}{brief}</span> : line ? (
+        {(showing && !opening) || routine ? null : brief ? <span data-testid="session-line" className="truncate text-note text-muted-foreground">{label ? `${label} · ` : ""}{brief}</span> : line ? (
           <span
             data-testid="session-line"
             className={cn(
@@ -230,7 +224,7 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
           </span>
         ) : label && change !== "same" ? <span className="text-note text-tertiary">{label}</span> : null}
       </span>
-      {!hasPluginChips ? (
+      {!hasPluginChips && hasMeta ? (
         <span className="flex max-w-[42%] shrink-0 flex-col items-end gap-0.5 text-meta text-tertiary">
           <span className="flex max-w-full flex-wrap items-center justify-end gap-x-1.5">
             {ambiguousTitle ? (
@@ -243,9 +237,7 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
             ) : null}
             {pinned ? <PinIcon aria-hidden data-testid="pin-glyph" className="size-3.5 shrink-0 text-tertiary" /> : null}
             {state === "working" ? (
-              <span aria-hidden data-testid="running-ring" data-slot="session-status" data-state="working" className="inline-flex shrink-0 items-center justify-center">
-                <StatusRing />
-              </span>
+              showRunning ? <StatusDot tone="running" size={8} /> : null
             ) : awaitingApproval ? (
               <Chip tone="warning" testId="session-approval-chip">Approval</Chip>
             ) : unlinkedDesktop && state !== "needs-you" ? (
@@ -268,13 +260,7 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
     </button>
   );
   const row = !hasPluginChips ? rowButton : (
-    <div
-      className={cn(
-        "pressable relative mx-3.5 flex min-h-12 w-[calc(100%-1.75rem)] items-center gap-3 rounded-lg px-3.5 text-left transition-colors duration-[var(--dur-fast)]",
-        surface,
-        raised && "z-20 bg-surface-2/90",
-      )}
-    >
+    <div className={cn(rowStyle, "relative")}>
       {rowButton}
       <span
         data-testid="plugin-row-badges"
@@ -306,13 +292,18 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
     </div>
   );
   return (
-    <div data-slot="chat-entry" className={cn("relative py-0.5", showing && "my-1 rounded-xl before:pointer-events-none before:absolute before:inset-x-3.5 before:inset-y-0 before:rounded-xl before:bg-foreground/[0.055] before:ring-1 before:ring-inset before:ring-hairline")}>
-      <div className={cn(canInspect && "flex items-stretch pr-3.5 [&>:first-child]:mr-0 [&>:first-child]:min-w-0 [&>:first-child]:flex-1 [&>:first-child]:gap-1.5 [&>:first-child]:pr-2")}>
+    <div data-slot="chat-entry" className={cn(
+      "mx-3.5 mb-1 rounded-xl transition-colors duration-[var(--dur-fast)]",
+      showing ? "bg-foreground/[0.055]" : selected && "bg-foreground/[0.08]",
+      !showing && state === "needs-you" && "bg-[linear-gradient(90deg,color-mix(in_srgb,var(--needs-wash)_55%,transparent),transparent_76%)]",
+      pending && "ring-1 ring-inset ring-primary-text bg-primary/10",
+    )}>
+      <div className="flex items-stretch">
         {row}
         {canInspect ? (
           <button type="button" aria-expanded={showing} aria-controls={showing ? panelId : undefined} aria-label={`${expanded ? "Collapse" : draft ? "Review draft for" : "Inspect"} ${title}${computer ? ` on ${computer}` : ""}`}
             data-testid="inspect-chat" data-session-path={session.path} onClick={() => inspect(chatKey(session, elsewhere), before)}
-            className={cn("flex min-h-11 w-11 shrink-0 flex-col items-center justify-center rounded-xl text-tertiary outline-none hover:bg-foreground/5 active:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring", (draft || expanded) && "text-primary-text")}>
+            className={cn("flex min-h-11 w-11 shrink-0 flex-col items-center justify-center rounded-xl outline-none hover:bg-foreground/5 active:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring", draft || showing ? "text-primary-text" : "text-tertiary")}>
             {draft && !showing ? <span className="text-xs font-medium">Draft</span> : null}
             <ChevronDownIcon aria-hidden className={cn("size-4 motion-safe:transition-transform motion-safe:duration-150", showing && "rotate-180")} />
           </button>

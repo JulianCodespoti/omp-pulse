@@ -1273,7 +1273,7 @@ export const RECIPES = [
     run: async (ui) => { await ui.sessions(); await ui.probeLink(); await ui.el("[data-testid='session-switcher'][data-open] [data-testid='link-banner']"); }
   },
   {
-    id: "sessions-running", group: "Sessions", title: "Working row and computer row", note: "running ring on the working row; the part-variants row is open on the computer",
+    id: "sessions-running", group: "Sessions", title: "Working row and computer row", note: "one dot beside Working; the part-variants row is open on the computer",
     setup: (env) => ({ stubs: [env.listingStub((r) => r.title?.includes(MAIN) ? { sessionState: undefined, status: "streaming", streaming: true, running: true } : r.title?.includes(PARTS) ? { live: true, ownerPid: 4242 } : null)] }),
     run: async (ui) => {
       await ui.allChats();
