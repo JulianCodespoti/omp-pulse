@@ -8,10 +8,10 @@ const require = createRequire(resolve(root, 'web/package.json'));
 const code = await bundleDomFixture(`
   import { act, createElement as h } from ${JSON.stringify(require.resolve('react'))};
   import { createRoot } from ${JSON.stringify(require.resolve('react-dom/client'))};
-  import { useKeyboardInset, useTabsHidden } from ${JSON.stringify(resolve(root, 'web/src/app/hooks/use-keyboard-inset.ts'))};
+  import { useKeyboardInset, useKeyboardActive } from ${JSON.stringify(resolve(root, 'web/src/app/hooks/use-keyboard-inset.ts'))};
   function Host() {
     useKeyboardInset();
-    const hideTabs = useTabsHidden();
+    const hideTabs = useKeyboardActive();
     window.renders.push(hideTabs);
     return h('nav', { hidden: hideTabs });
   }
@@ -51,7 +51,7 @@ test('already focused, blurred and unrelated fields work without visualViewport'
   assert.equal(hidden(), false);
 });
 
-test('Android Back between paints restores navigation without stealing focus', async t => {
+test('Android Back between paints restores the full layout without stealing focus', async t => {
   const { w, editor, frame, hidden } = await keyboard(t);
   await w.act(w.mount);
   editor.focus(); await frame();
@@ -68,7 +68,7 @@ test('Android Back between paints restores navigation without stealing focus', a
   assert.equal(hidden(), true);
 });
 
-test('fractional viewport noise never hides tabs and overlay animation does not re-render the app per pixel', async t => {
+test('fractional viewport noise never activates compact mode and overlay animation does not re-render the app per pixel', async t => {
   const { w, editor, frame, hidden } = await keyboard(t);
   const vv = Object.assign(new w.EventTarget(), { height: w.innerHeight, offsetTop: 0, scale: 1 });
   Object.defineProperty(w, 'visualViewport', { value: vv });

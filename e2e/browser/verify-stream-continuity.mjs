@@ -168,7 +168,7 @@ try {
   const change = async (action, focused) => {
     await action();
     await first.waitForSelector(modes, focused ? { visible: true } : { hidden: true });
-    await first.waitForFunction(hidden => document.documentElement.hasAttribute("data-tabs-hidden") === hidden, {}, focused);
+    await first.waitForFunction(hidden => document.documentElement.hasAttribute("data-keyboard-active") === hidden, {}, focused);
     const now = await first.evaluate(() => performance.now());
     await first.waitForFunction(t => window.__painted.filter(f => f.time > t).length >= 4, {}, now);
     return (await takePainted(first)).filter(f => f.shown).map(f => f.distance);

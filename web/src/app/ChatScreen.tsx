@@ -485,8 +485,8 @@ export const ChatScreen = memo(function ChatScreen({
 
           {messageActions.sheet}
 
-          {/* pan-y: a sideways drag in the composer edits text, never pages. */}
-          <div className="shrink-0 touch-pan-y">
+          {/* The editor pans vertically, but the tab strip above it needs pan-x. */}
+          <div className="shrink-0">
             {targetSubagent && sessionPath ? (
               <TargetedReply
                 store={store}
@@ -495,11 +495,13 @@ export const ChatScreen = memo(function ChatScreen({
                 above={<>
                   <ActiveAgentsPill store={store} sessionPath={sessionPath} onOpenAgents={openAgentsTab} targetAgent={targetSubagent} onSelectTargetAgent={selectTarget} />
                   {activity}
+                  {bottomBar}
                 </>}
               />
             ) : (
               <Composer
                 draftActionsRef={composerDraftActions}
+                tabs={bottomBar}
                 directorMode={isDirector}
                 inlineReplyAllowed={atHead && dock.clear}
                 replyOffer={!bottomDropped && !isOpening && !streamingPresent
@@ -556,7 +558,6 @@ export const ChatScreen = memo(function ChatScreen({
           {/* belowEditor widgets live inside Composer's `below` slot so `--composer-height` measures them and they never float beneath the composer card. */}
         </SessionPager>
       </ChatOpening>
-      {bottomBar}
       {room.sheet}
       {fork.sheet}
       {plan.sheet}

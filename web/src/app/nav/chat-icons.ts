@@ -301,7 +301,7 @@ export function assignIcons<T extends Chat>(items: (T | null)[], book: IconBook,
   });
 }
 
-/** Only the Recent sessions sheet needs distinct icons. */
+/** Drawer rows have full titles, so they can share the same icon. */
 export function drawerIcon(chat: Chat) {
   const taken = new Set<IconName>();
   return suggest(chat, taken)?.name ?? fallbackIcon(chat.id, taken);

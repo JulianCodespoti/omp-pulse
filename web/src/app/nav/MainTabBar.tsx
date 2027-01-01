@@ -1,90 +1,43 @@
-import { WorkingSet, type Workspace } from "./WorkingSet";
-import { track } from "../../platform/telemetry";
 import { MessageSquareIcon } from "lucide-react";
-import type { JSX } from "react";
-import { cn } from "@/lib/utils";
-import { haptic } from "@/platform/haptic";
+import { haptic } from "../../platform/haptic";
+import { track } from "../../platform/telemetry";
 import { useDirector } from "../director/DirectorScope";
 import { DirectorMark } from "../director/DirectorMark";
+import { WorkingSet, type Workspace } from "./WorkingSet";
 
 export type MainTab = "chats" | "director";
 
 export interface MainTabBarProps {
   activeTab: MainTab;
-  workspace?: Workspace;
-  /** Hide completely while virtual keyboard is open so typing keeps full height. */
-  hidden?: boolean;
+  workspace: Workspace;
   onSelectChats: () => void;
   onSelectDirector: () => void;
 }
 
-/** Bottom navigation bar: Chats and Director, hidden while the keyboard is up. */
-export function MainTabBar({
-  activeTab,
-  workspace,
-  hidden = false,
-  onSelectChats,
-  onSelectDirector,
-}: MainTabBarProps): JSX.Element | null {
+/** Keep the destination in the same thumb position on both sides of a switch. */
+export function MainTabBar({ activeTab, workspace, onSelectChats, onSelectDirector }: MainTabBarProps) {
   const director = useDirector();
-  if (hidden) return null;
-
-  const tabClass = (active: boolean) =>
-    cn(
-      "pressable relative flex h-[52px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-lg px-2 outline-none transition-[color,transform] duration-[var(--dur-fast)] active:scale-[0.94] focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
-      active ? "text-foreground" : "text-muted-foreground hover:text-foreground/80",
-    );
-
+  const back = activeTab === "director";
   return (
-    <nav
-      aria-label="Primary navigation"
-      data-testid="main-tab-bar"
-      className="relative z-raised shrink-0 bg-background pb-[env(safe-area-inset-bottom)]"
-    >
-      <div className="mx-auto flex h-[54px] max-w-2xl items-center justify-around gap-1 px-1 [&:has(.session-pill)>button]:max-w-16 [&:has(.session-pill)>button>span]:sr-only">
-        <button
-          type="button"
-          data-testid="tab-chats"
-          aria-current={activeTab === "chats" ? "page" : undefined}
-          className={tabClass(activeTab === "chats")}
-          onClick={() => {
-            haptic("light");
-            if (activeTab === "director" && director?.goBack()) return;
-            onSelectChats();
-          }}
-        >
-          <MessageSquareIcon
-            aria-hidden
-            className="size-[22px]"
-            strokeWidth={activeTab === "chats" ? 2.2 : 1.75}
-          />
-          <span className={cn("text-[11px] leading-none", activeTab === "chats" ? "font-semibold" : "font-medium")}>
-            Chats
-          </span>
-        </button>
-
-        {workspace ? <WorkingSet {...workspace} /> : null}
-        <button
-          type="button"
-          data-testid="tab-director"
-          aria-current={activeTab === "director" ? "page" : undefined}
-          className={tabClass(activeTab === "director")}
-          onClick={() => {
-            haptic("light");
+    <nav aria-label="Open chats" data-testid="main-tab-bar" data-swipe-ignore
+      className="flex h-11 min-w-0 items-stretch gap-1"
+      onMouseDown={event => event.preventDefault()}>
+      <WorkingSet {...workspace} />
+      <button type="button" data-testid={back ? "tab-chats" : "tab-director"}
+        aria-label={back ? "Return to chats" : "Open Director"}
+        className="relative ml-auto flex size-11 shrink-0 items-center justify-center rounded-xl text-primary-text outline-none before:absolute before:left-0 before:h-5 before:border-l before:border-hairline active:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring"
+        onClick={() => {
+          haptic("light");
+          if (back) {
+            if (!director?.goBack()) onSelectChats();
+          } else {
             track("nav.select", { via: "director-tab" });
             if (director) director.open();
             else onSelectDirector();
-          }}
-        >
-          <DirectorMark
-            className={cn("h-[22px] w-7", activeTab === "director" && "stroke-[27]")}
-            working={Boolean(director?.working)}
-          />
-          <span className={cn("text-[11px] leading-none", activeTab === "director" ? "font-semibold" : "font-medium")}>
-            Director
-          </span>
-        </button>
-      </div>
+          }
+        }}>
+        {back ? <MessageSquareIcon aria-hidden size={21} /> : <DirectorMark className="w-6" working={Boolean(director?.working)} />}
+      </button>
     </nav>
   );
 }

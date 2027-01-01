@@ -1,7 +1,6 @@
 import { XIcon } from "lucide-react";
-import { useEffect, useRef, useState, type CSSProperties, type JSX, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useRef, useState, type JSX, type PointerEvent as ReactPointerEvent } from "react";
 
-import { useTabsHidden } from "@/app/hooks/use-keyboard-inset";
 import { useNow } from "@/app/parts/duration";
 import { replyPreview } from "@/app/reply-ready";
 import { activityDuration, relativeTime, sessionTitle } from "@/app/session-format";
@@ -16,19 +15,15 @@ import type { OmpSessionController } from "@/runtime/omp-session-controller";
 import { HiddenUnderPanels } from "./HiddenUnderPanels";
 import { moveWatched, stopWatching, useWatchedChat, type Corner, type WatchedChat } from "./watched-chat";
 
-// The 54px tab row, border and home indicator. Importing MainTabBar here for
-// this inset pulls in the working set, which preloads this very chat chunk.
-const MAIN_TAB_BAR_HEIGHT = "calc(55px + env(safe-area-inset-bottom))";
-
 /** A finger that travels less than this tapped the card; it did not drag it. */
 const TAP_SLOP_PX = 8;
 
-// Clear of the header above, and below of the composer, whatever height it has grown to, and the tabs under it.
+// The composer measurement includes the chat tabs and the safe area.
 const PLACE: Record<Corner, string> = {
   "top-left": "left-3 top-[calc(env(safe-area-inset-top)+4rem)]",
   "top-right": "right-3 top-[calc(env(safe-area-inset-top)+4rem)]",
-  "bottom-left": "left-3 bottom-[calc(var(--composer-height,7rem)+var(--kb,0px)+var(--watch-floor)+0.75rem)]",
-  "bottom-right": "right-3 bottom-[calc(var(--composer-height,7rem)+var(--kb,0px)+var(--watch-floor)+0.75rem)]",
+  "bottom-left": "left-3 bottom-[calc(var(--composer-height,7rem)+var(--kb,0px)+0.75rem)]",
+  "bottom-right": "right-3 bottom-[calc(var(--composer-height,7rem)+var(--kb,0px)+0.75rem)]",
 };
 
 /**
@@ -73,7 +68,6 @@ function news(row: OmpSessionSummary, now: number): { tone: "warning" | "running
 }
 
 function Card({ watched, controller, onOpen }: { watched: WatchedChat; controller: OmpSessionController; onOpen: (path: string) => void }) {
-  const aboveTabs = !useTabsHidden();
   const row = useWatchedRow(controller, watched.path);
   const now = useNow(row !== null);
   const card = useRef<HTMLDivElement>(null);
@@ -156,7 +150,6 @@ function Card({ watched, controller, onOpen }: { watched: WatchedChat; controlle
         "fixed z-sticky w-[min(15rem,64vw)] touch-none select-none rounded-xl glass-toast motion-safe:animate-[fade-in_var(--dur-fast)_var(--ease-smooth)]",
         PLACE[watched.corner],
       )}
-      style={{ "--watch-floor": aboveTabs ? MAIN_TAB_BAR_HEIGHT : "0px" } as CSSProperties}
     >
       <button
         type="button"

@@ -155,7 +155,7 @@ try {
     }
     await page.tap(selector);
     await page.waitForSelector(`${selector}:focus`);
-    await page.waitForSelector(tabs, { hidden: true });
+    await page.waitForSelector(tabs, { visible: true });
     await page.keyboard.type('Draft');
     if (cold) {
       await resize(444);
@@ -176,7 +176,7 @@ try {
       await resize(phone.height);
       await page.waitForSelector(tabs, { visible: true });
       await page.tap(selector);
-      await page.waitForSelector(tabs, { hidden: true });
+      await page.waitForSelector(tabs, { visible: true });
     }
     if (screen === 'Director') {
       await resize(444);
@@ -184,7 +184,7 @@ try {
       await resize(phone.height);
       await page.waitForSelector(tabs, { visible: true });
       await page.tap(selector);
-      await page.waitForSelector(tabs, { hidden: true });
+      await page.waitForSelector(tabs, { visible: true });
     }
     const field = await page.$(selector);
     const assertPosition = async bottom => {
@@ -192,11 +192,11 @@ try {
         count: document.querySelectorAll('textarea[data-composer-input]').length,
         focused: node === document.activeElement,
         text: node.value,
-        tabs: !!document.querySelector(tabs),
+        tabs: document.querySelector(tabs)?.getBoundingClientRect().bottom <= node.getBoundingClientRect().top,
         bottom: node.getBoundingClientRect().bottom,
       }), tabs);
       const { bottom: actual, ...editor } = state;
-      assert.deepEqual(editor, { count: 1, focused: true, text: 'Draft', tabs: false });
+      assert.deepEqual(editor, { count: 1, focused: true, text: 'Draft', tabs: true });
       assert.ok(Math.abs(actual - bottom) < 2, `${selector} bottom at ${actual}, expected ${bottom}`);
     };
     await atRest(page);
@@ -208,7 +208,7 @@ try {
       await assertPosition(height - margin);
     }
     // System Back can dismiss the keyboard without blurring the textarea.
-    // Looking only once the tabs are back misses the first full-height
+    // Looking only once the view settles misses the first full-height
     // paint. The phone used to draw the editor there, then lift it 55px.
     await field.evaluate((node, height) => {
       const positions = window.fullHeight = [];
@@ -233,7 +233,7 @@ try {
       return window.fullHeight;
     }) });
     await page.tap(selector);
-    await page.waitForSelector(tabs, { hidden: true });
+    await page.waitForSelector(tabs, { visible: true });
     // Model Safari panning as the keyboard opens. A pinch is not a keyboard.
     for (const [gap, scale] of [[0.4, 1], [216, 1], [298, 1], [298, 1.5], [298, 1]]) {
       await visualGap(gap, scale);
@@ -241,7 +241,7 @@ try {
     }
     await field.evaluate(node => node.blur());
     await visualGap(130, 1);
-    assert.ok(!await page.$(tabs), 'wait for the overlay to close');
+    assert.ok(await page.$(tabs), 'tabs stay available while the overlay closes');
     for (const gap of [0, 0.3, -0.4, 0.75, 0]) {
       await visualGap(gap, 1);
       assert.ok(await page.$(tabs), `tabs flickered at a ${gap}px gap`);
@@ -280,7 +280,7 @@ try {
     console.log(`${screen} at full height after Back, editor bottom (px): ${bottoms.join(', ')}`);
   }
   assert.deepEqual(afterBack.filter(({ bottoms }) => Math.max(...bottoms) - Math.min(...bottoms) > 1)
-    .map(({ screen }) => screen), [], 'no screen paints the editor where the tabs belong');
+    .map(({ screen }) => screen), [], 'the editor stays steady as the keyboard closes');
 
   // The native shell delivers a warm notification without a page reload.
   await page.evaluate(path => {
@@ -289,7 +289,8 @@ try {
   }, path);
   await page.waitForSelector('[data-testid="chat-message"]');
   await page.waitForSelector('[data-testid="session-back"][aria-label="Open chats"]');
-  await page.waitForSelector('[data-testid="tab-chats"][aria-current="page"]');
+  await page.waitForSelector('[data-testid="tab-director"]');
+  assert.equal(await page.$('[data-testid="tab-chats"]'), null);
   assert.ok(!await page.$('[data-testid="director-header"]'));
   assert.doesNotMatch(await page.$eval(chat, input => input.placeholder), /Director/);
 } finally {

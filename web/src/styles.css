@@ -1496,21 +1496,105 @@ html[data-hidden] *::after {
  backdrop-filter: blur(20px) saturate(160%);
  box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.1), 0 0 0 1px oklch(1 0 0 / 0.08), 0 6px 20px -8px oklch(0 0 0 / 0.45);
 }
-/* The tab bar already clears the home indicator. Only reserve space here
-   when the composer itself is at the screen edge (e.g. a hardware keyboard). */
+/* Tabs sit above the input; the dock owns the home indicator inset. */
 .composer-dock {
- padding-bottom: 0.5rem;
-}
-[data-tabs-hidden] .composer-dock {
  padding-bottom: max(0.5rem, calc(env(safe-area-inset-bottom) - var(--kb, 0px)));
+}
+/* Only a selected conversation joins the card. Home and Director keep a
+   separate rounded editor; a swipe in the strip never pages the transcript. */
+[data-testid="working-set"] {
+ mask-image: linear-gradient(to right, transparent, black var(--tabs-left, 0px), black calc(100% - var(--tabs-right, 0px)), transparent);
+}
+[data-testid="working-set"][data-more] {
+ --tabs-right: 17px;
+}
+[data-testid="working-set"][data-scrolled] {
+ --tabs-left: 17px;
+}
+.composer-tab {
+ position: relative;
+ display: flex;
+ flex: 1 0 auto;
+ max-width: 9.5rem;
+ min-width: 3.5rem;
+ align-items: stretch;
+ white-space: nowrap;
+ user-select: none;
+ -webkit-touch-callout: none;
+ font-size: 0.8125rem;
+ font-weight: 500;
+ color: var(--muted-foreground);
+}
+.composer-tab:not([data-active]) + .composer-tab:not([data-active])::before {
+ content: "";
+ position: absolute;
+ inset: 34% auto 34% 0;
+ border-left: 1px solid var(--hairline);
+}
+.composer-tab[data-active] {
+ z-index: 1;
+ min-width: 5.75rem;
+ border-radius: 14px 14px 0 0;
+ background: var(--surface-2);
+ color: var(--foreground);
+ font-weight: 600;
+}
+@media (prefers-reduced-motion: no-preference) {
+ .composer-tab[data-active] > button:first-child::before {
+  animation: tab-marker 160ms ease-out;
+ }
+ @keyframes tab-marker {
+  from { opacity: 0; width: 8px; }
+ }
+}
+.composer-tab[data-active] > button:first-child {
+ padding-right: 0;
+ padding-left: 12px;
+}
+.composer-tab[data-active] > button:first-child::before {
+ content: "";
+ position: absolute;
+ top: 0;
+ left: 50%;
+ width: 30px;
+ height: 3px;
+ border-radius: 4px;
+ transform: translateX(-50%);
+ background: var(--primary-text);
+}
+.composer-tab[data-active]::before,
+.composer-tab[data-active]::after {
+ content: "";
+ pointer-events: none;
+ position: absolute;
+ bottom: 0;
+ right: 100%;
+ width: 10px;
+ height: 10px;
+ background: radial-gradient(circle at top left, transparent 9.5px, var(--surface-2) 10px);
+}
+.composer-tab[data-active]::after {
+ left: 100%;
+ transform: scaleX(-1);
+}
+html .composer-dock nav:has(.composer-tab[data-active]) + .glass-composer {
+ background-color: var(--surface-2);
+ border-radius: 0 9px 20px 20px;
+ box-shadow: 0 4px 18px -6px oklch(0 0 0 / 0.4);
+}
+html .composer-dock nav:has(.composer-tab:not(:first-child)[data-active]) + .glass-composer {
+ border-top-left-radius: 9px;
+}
+.composer-dock form {
+ touch-action: pan-y;
 }
 /* The transcript follows its bottom edge. On a short keyboard viewport the
    starter chips pushed the Director greeting behind the floating header. */
-[data-tabs-hidden] .empty-chat-hero {
+[data-keyboard-active] .empty-chat-hero {
  gap: 0.75rem;
  padding-block: 0.5rem;
 }
-[data-tabs-hidden] .empty-chat-hero > [role="group"] {
+[data-keyboard-active] .empty-chat-hero > [role="group"] {
  display: none;
 }
 .glass-composer {
