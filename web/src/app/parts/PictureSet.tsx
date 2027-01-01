@@ -1,9 +1,15 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 
+import { LazyMount } from "@/app/ui/LazyMount";
+import { retryableLazy as lazy } from "@/app/ui/retryable-lazy";
+import { picturePairs, similarShape, type PictureName } from "@/domain/picture-pairs";
 import type { CommentSubject } from "@/domain/result-comment";
 import { ImageViewer } from "./ImageViewer";
+
+// Static import would put the comparison stage in the eager chat chunk for every conversation.
+const CompareViewer = lazy(async () => ({ default: (await import("./CompareViewer")).CompareViewer }));
 
 /** A picture as the viewer needs it. No `src`: it is on its way, or `failed`. */
 export interface Picture {
@@ -19,6 +25,9 @@ interface Placed extends Picture {
   node: () => HTMLElement | null;
   /** Read it now, also when it is far from the screen or behind "+N". */
   load: () => void;
+  label: PictureName | null;
+  offer: (before: string | null) => void;
+  aspect?: number;
 }
 
 /**
@@ -28,7 +37,8 @@ interface Placed extends Picture {
 interface Pictures {
   /** Returns what takes it away again. */
   put: (id: string, picture: Placed) => () => void;
-  open: (id: string) => void;
+  open: (id: string, node: HTMLElement) => void;
+  compare: (before: string, after: string) => void;
 }
 
 const Context = createContext<Pictures | null>(null);
@@ -36,21 +46,50 @@ const Context = createContext<Pictures | null>(null);
 /** The set around a picture, or null for one that stands alone (`ImagePart` then brings its own). */
 export const usePictureSet = () => useContext(Context);
 
-/** The pictures of the turn that `id` is in, as they are read. A turn begins with the reader's own message. */
-function turnAround(id: string, all: ReadonlyMap<string, Placed[]>): string[] {
-  const node = all.get(id)?.at(-1)?.node();
-  if (!node) return [id];
-  const begins = [...(node.closest(".chat-scroll") ?? document).querySelectorAll("[data-user-turn]")];
-  const isAfter = (a: Node, b: Node) => (a.compareDocumentPosition(b) & (Node.DOCUMENT_POSITION_FOLLOWING | Node.DOCUMENT_POSITION_CONTAINED_BY)) !== 0;
-  const turnOf = (at: Node) => begins.filter((begin) => isAfter(begin, at)).length;
-  const turn = turnOf(node);
-  const found: { id: string; node: HTMLElement }[] = [];
-  for (const [other, places] of all) {
-    // Also in the reply: it is one picture, and the first place is where it is met.
-    const at = places.flatMap((place) => place.node() ?? []).sort((a, b) => (isAfter(a, b) ? -1 : 1)).find((place) => turnOf(place) === turn);
-    if (at) found.push({ id: other, node: at });
+type Entry = { id: string; picture: Placed; node: HTMLElement };
+type Pair = { before: string; after: string };
+
+/** The whole turn around a tap, or just the named pictures in each turn for the transcript pills.
+ * The same image can have several places, even in different turns. Only the tapped place tells
+ * us which neighbours to show. */
+function readingOrder(all: ReadonlyMap<string, Placed[]>, around?: HTMLElement): Entry[][] {
+  const begins = document.querySelectorAll("[data-user-turn]");
+  const precedes = (a: Node, b: Node) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  const turnOf = (node: Node) => {
+    let lo = 0, hi = begins.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (precedes(begins[mid], node)) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  const wanted = around && turnOf(around);
+  const turns = new Map<number, Entry[]>();
+  for (const [id, places] of all) for (const picture of places) {
+    if (!around && !picture.label) continue;
+    const node = picture.node();
+    if (!node) continue;
+    const turn = turnOf(node);
+    if (wanted !== undefined && wanted !== turn) continue;
+    const group = turns.get(turn) ?? [];
+    group.push({ id, picture, node });
+    turns.set(turn, group);
   }
-  return found.sort((a, b) => (isAfter(a.node, b.node) ? -1 : 1)).map((picture) => picture.id);
+  return [...turns.values()].map((turn) => turn.sort((a, b) => precedes(a.node, b.node) ? -1 : 1));
+}
+
+function partners(turn: Entry[]): Map<string, Pair> {
+  // A thumbnail repeated in the answer is one picture. Either mention can give it its name.
+  const labels = new Map<string, PictureName>();
+  for (const { id, picture } of turn) if (picture.label) labels.set(id, picture.label);
+  const ids = [...labels.keys()], pairs = new Map<string, Pair>();
+  for (const match of picturePairs([...labels.values()])) {
+    const pair = { before: ids[match.before], after: ids[match.after] };
+    pairs.set(pair.before, pair);
+    pairs.set(pair.after, pair);
+  }
+  return pairs;
 }
 
 /**
@@ -60,43 +99,82 @@ function turnAround(id: string, all: ReadonlyMap<string, Placed[]>): string[] {
  */
 export function PictureSet({ children }: { children: ReactNode }) {
   const all = useRef(new Map<string, Placed[]>());
-  const [visit, setVisit] = useState<{ ids: string[]; at: number; open: boolean } | null>(null);
+  const [visit, setVisit] = useState<{ ids: string[]; at: number; pairs: Map<string, Pair>; open: boolean } | null>(null);
+  const [comparison, setComparison] = useState<(Pair & { open: boolean }) | null>(null);
+  const [names, updateNames] = useReducer((n: number) => n + 1, 0);
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const visiting = useRef(false);
-  visiting.current = visit?.open === true;
+  visiting.current = visit?.open === true || comparison?.open === true;
 
   const pictures = useMemo<Pictures>(() => ({
     put: (id, picture) => {
+      // Markdown has no media type, and its file is a blob URL by the time either viewer opens.
+      if (!picture.mimeType && /(?:\.svg(?:[?#]|$)|^data:image\/svg\+xml[;,])/i.test(id)) picture.mimeType = "image/svg+xml";
       all.current.set(id, [...(all.current.get(id) ?? []), picture]);
+      if (picture.label) updateNames();
       if (visiting.current) redraw();
       return () => {
         const left = (all.current.get(id) ?? []).filter((other) => other !== picture);
         if (left.length) all.current.set(id, left);
         else all.current.delete(id);
+        if (picture.label) updateNames();
         if (visiting.current) redraw();
       };
     },
-    open: (id) => {
-      const ids = turnAround(id, all.current);
-      setVisit({ ids, at: ids.indexOf(id), open: true });
+    open: (id, node) => {
+      const [turn] = readingOrder(all.current, node);
+      const ids = [...new Set(turn.map((entry) => entry.id))];
+      setVisit({ ids, at: ids.indexOf(id), pairs: partners(turn), open: true });
     },
+    compare: (before, after) => setComparison({ before, after, open: true }),
   }), []);
+
+  // Batch the registrations of a whole page. Unnamed shots never trigger a transcript scan.
+  useLayoutEffect(() => {
+    if (!names) return;
+    for (const turn of readingOrder(all.current)) {
+      const pairs = partners(turn);
+      for (const { id, picture } of turn) {
+        if (picture.label?.side === "after") picture.offer(pairs.get(id)?.before ?? null);
+      }
+    }
+  }, [names]);
 
   // The ones beside it are ready before the finger moves.
   useEffect(() => {
     if (visit?.open) for (const by of [0, 1, -1]) all.current.get(visit.ids[visit.at + by] ?? "")?.at(-1)?.load();
   }, [visit]);
+  useEffect(() => {
+    if (comparison?.open) {
+      all.current.get(comparison.before)?.at(-1)?.load();
+      all.current.get(comparison.after)?.at(-1)?.load();
+    }
+  }, [comparison]);
 
   const go = useCallback((by: -1 | 1) => setVisit((now) => (now && now.ids[now.at + by] ? { ...now, at: now.at + by } : now)), []);
   const close = useCallback((open: boolean) => { if (!open) setVisit((now) => now && { ...now, open: false }); }, []);
 
-  const beside = (by: number): (Picture & { id: string }) | null => {
-    const id = visit?.ids[visit.at + by];
-    const places = id === undefined ? undefined : all.current.get(id);
+  const changeComparison = (open: boolean) => setComparison((now) => now && { ...now, open });
+  const pictureAt = (id?: string) => {
+    if (id === undefined) return null;
+    const places = all.current.get(id);
     const picture = places?.find((place) => place.src) ?? places?.at(-1);
-    return picture ? { ...picture, id: id! } : null;
+    return picture ? { ...picture, id } : null;
   };
-  const shown = beside(0);
+  const decoded = (id: string, aspect: number) => {
+    // The strip decodes even the neighbours behind "+N", where a lazy thumbnail never loads.
+    const places = all.current.get(id);
+    if (!places || places.every((place) => place.aspect === aspect)) return;
+    for (const place of places) place.aspect = aspect;
+    redraw();
+  };
+  const shown = pictureAt(visit?.ids[visit.at]);
+  const previous = pictureAt(visit?.ids[visit.at - 1]);
+  const next = pictureAt(visit?.ids[visit.at + 1]);
+  const pair = shown && (visit?.pairs.get(shown.id) ??
+    (previous && similarShape(shown.aspect, previous.aspect) ? { before: previous.id, after: shown.id }
+      : next && similarShape(shown.aspect, next.aspect) ? { before: shown.id, after: next.id } : null));
+  const before = pictureAt(comparison?.before), after = pictureAt(comparison?.after);
   return (
     <Context.Provider value={pictures}>
       {children}
@@ -104,8 +182,16 @@ export function PictureSet({ children }: { children: ReactNode }) {
         <ImageViewer
           src={shown.src} alt={shown.alt} mimeType={shown.mimeType} subject={shown.subject}
           open={visit.open} onOpenChange={close}
-          turn={{ id: shown.id, failed: shown.failed, previous: beside(-1), next: beside(1), at: visit.at + 1, of: visit.ids.length, go }}
+          turn={{
+            id: shown.id, failed: shown.failed, previous, next, at: visit.at + 1, of: visit.ids.length, go, decoded,
+            compare: pair ? () => pictures.compare(pair.before, pair.after) : undefined
+          }}
         />
+      ) : null}
+      {comparison && before && after ? (
+        <LazyMount open={comparison.open} onClose={() => changeComparison(false)}>
+          <CompareViewer before={before} after={after} open={comparison.open} onOpenChange={changeComparison} />
+        </LazyMount>
       ) : null}
     </Context.Provider>
   );

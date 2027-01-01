@@ -37,6 +37,8 @@ import {
   replaceAgentDraftPrefix,
   replaceAgentDraftReference,
   validAgentDraftProjection,
+  withoutReferences,
+  withoutReferenceText,
   type AgentDraftProjection,
 } from "../../domain/agent-draft-projection";
 import {
@@ -78,7 +80,7 @@ import {
   getAttachmentDraftSnapshot,
 } from "../../runtime/attachment-draft";
 import type { PendingSend } from "../../runtime/browser-pending-presentation";
-import { assertNoPendingEdit, type BeforeSave } from "../../runtime/offline-queue";
+import { assertNoPendingEdit, type BeforeSave, type DraftAttachment } from "../../runtime/offline-queue";
 import { acknowledgeNativeSave, NativeOutboxError } from "../../runtime/native-outbox";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
 import type { ExtensionEditorDraft } from "../../runtime/extension-feedback";
@@ -105,6 +107,7 @@ import {
   restoreSavedDraft,
   restoredDraftText,
   seedDraft,
+  takeFromDraft,
   useDraft,
   useDraftPosition
 } from "./use-draft";
@@ -155,6 +158,9 @@ export interface AgentComposerMode {
 
 /** How long Send keeps its place after a message went out. */
 const SENT_REST_MS = 1_500;
+
+/** What a viewer sends of a draft that holds more: its own references, and the pictures of those. */
+interface DraftPart { references: readonly DraftReference[]; images: readonly DraftAttachment[] }
 
 export interface ComposerProps {
   draftActionsRef?: Ref<ComposerDraftActions>;
@@ -360,11 +366,6 @@ export function Composer({
     (error: string | null) => getAttachmentOwner().setError(error),
     [getAttachmentOwner],
   );
-  useLayoutEffect(() => getAttachmentOwner().attachTextEditor((expected) => {
-    textRef.current = clearDraft(expected);
-    currentProjection();
-    return textRef.current;
-  }), [getAttachmentOwner, clearDraft, currentProjection]);
   const setDraftText = useCallback(
     (value: string, nextProjection: AgentDraftProjection | null = null) => {
       ++draftRevision.current;
@@ -377,6 +378,17 @@ export function Composer({
     },
     [getAttachmentOwner, setText],
   );
+  useLayoutEffect(() => getAttachmentOwner().attachTextEditor((expected) => {
+    textRef.current = clearDraft(expected);
+    currentProjection();
+    return textRef.current;
+  }, (sent) => {
+    const current = currentProjection();
+    const left = current && withoutReferences(current, sent);
+    setDraftText(left?.text ?? withoutReferenceText(textRef.current, sent), left);
+    // Before the next message: these words have been sent.
+    flushDraft();
+  }), [getAttachmentOwner, clearDraft, currentProjection, flushDraft, setDraftText]);
 
   const fileRef = useRef<HTMLInputElement | null>(null);
   const cameraRef = useRef<HTMLInputElement | null>(null);
@@ -463,6 +475,8 @@ export function Composer({
     setDraftText(next.text, next);
     return null;
   }, [currentProjection, preserveSelection, referenceProblem, setDraftText]);
+  // It is made further down, and again for every draft; the viewers hold one function.
+  const sendCommentsNow = useRef<() => Promise<string | null>>(async () => null);
   const resultComments = useResultComments({
     session: sessionPathProp,
     allowed: !agent && sendAllowed && !readOnlyDevice,
@@ -473,6 +487,8 @@ export function Composer({
       reference && sessionPath ? addReference(sessionPath, reference) : referenceProblem(sessionPath)
     ), [addReference, referenceProblem, sessionPath]),
     drop: removeReference,
+    send: useCallback(() => sendCommentsNow.current(), []),
+    controller,
   });
   useLayoutEffect(() => {
     const capture = () => {
@@ -1149,30 +1165,33 @@ export function Composer({
   // The lease, tray and current text editor survive the App's keyed remount.
   // While a turn runs a plain send carries the remembered Steer/Queue mode;
   // `interrupt` comes only from the long-press sheet and is never remembered.
-  const handleSend = useCallback(async (interrupt = false) => {
-    if (!sendAllowed || checking || composingNow.current || dictating || uploading) return;
+  // `part` is what a viewer sends of the draft; the rest of it stays as it is.
+  // Resolves to whether the message is on its way.
+  const handleSend = useCallback(async (interrupt = false, part?: DraftPart): Promise<boolean> => {
+    if (!sendAllowed || checking || composingNow.current || dictating || uploading) return false;
     const focusedEditor = getEditor();
     const restoreFocus = focusedEditor !== null && document.activeElement === focusedEditor;
     const attachmentDraft = getAttachmentOwner();
     const retry = attachmentDraft.retryCleanup();
-    if (retry) { await retry; return; }
+    if (retry) return retry;
     try { attachmentDraft.settleRecoveryText(); }
     catch (error) {
       attachmentDraft.setError(humanizeDaemonError(error));
-      return;
+      return false;
     }
     const current = currentProjection();
-    if (current && leadsWithCommand(current.prefix)) {
+    if (!part && current && leadsWithCommand(current.prefix)) {
       setInlineError(COMPACT_COMMAND_ERROR);
-      return;
+      return false;
     }
-    const payloadText = textRef.current;
-    if (device.snapshot && leadsWithCommand(payloadText)) return;
-    const photos = attachmentDraft.getSnapshot().images;
-    if (!payloadText.trim() && !photos.length) return;
+    const payloadText = part ? part.references.map(({ text: words }) => words).join("\n\n") : textRef.current;
+    const context = part ? null : device.snapshot;
+    if (context && leadsWithCommand(payloadText)) return false;
+    const photos = part?.images ?? attachmentDraft.getSnapshot().images;
+    if (!payloadText.trim() && !photos.length) return false;
     if (imagesTooLargeToSend(photos)) {
       setInlineError(PAYLOAD_TOO_LARGE_COPY);
-      return;
+      return false;
     }
     const sendPath = attachmentDraft.path;
     const revision = after();
@@ -1180,29 +1199,39 @@ export function Composer({
     const namespace = attachmentDraft.namespace;
     // Lock and snapshot the exact tap before any async storage check. Otherwise
     // a second tap could submit the next draft, even as a shell command.
-    const lease = attachmentDraft.beginSend(attachmentDraft.captureTextCleanup(
+    const lease = attachmentDraft.beginSend(part ? attachmentDraft.captureReferenceCleanup(
+      part.references,
+      (imageIds) => {
+        keepComments(namespace, sendPath, null);
+        return takeFromDraft(sendPath, namespace, part.references, imageIds);
+      },
+    ) : attachmentDraft.captureTextCleanup(
       payloadText,
       () => removeDraft(sendPath, namespace, payloadText),
       () => readDraft(sendPath, namespace),
-    ));
-    if (!lease) return;
+    ), photos);
+    if (!lease) return false;
     try {
       if (sendPath) await assertNoPendingEdit(sendPath, namespace);
     } catch (error) {
       lease.fail(humanizeDaemonError(error));
-      return;
+      return false;
     }
     if (composingNow.current || !mountedRef.current || sendPath !== sessionPathRef.current || namespace !== getDraftNamespace()) {
       lease.fail("Message not sent. Check your draft before sending again.");
-      return;
+      return false;
     }
-    // Sending moves on from a failed dictation; its kept recording goes.
-    discardDictationRetry();
-    // The message is on its way: the next draft starts compact.
-    setExpanded(false);
+    if (!part) {
+      // Sending moves on from a failed dictation; its kept recording goes.
+      discardDictationRetry();
+      // The message is on its way: the next draft starts compact.
+      setExpanded(false);
+    }
     let submitted: typeof saving;
     const beforeSave: BeforeSave = (sessionPath, commandId) => {
       if (currentDraftGeneration() !== draftGeneration) throw new Error("The draft was cleared before it could be sent.");
+      // The mark is for a draft that is the message, and clears all of it after a crash.
+      if (part) return;
       const intent = { sessionPath, commandId };
       const recoveries = markSaving(payloadText, intent);
       submitted = intent;
@@ -1215,7 +1244,7 @@ export function Composer({
         haptic("light");
         setJustSent(true);
         // Accepted, so it is history; a refused send is not.
-        device.clear();
+        if (!part) device.clear();
         recordPromptHistory(payloadText, namespace);
         historyNav.current = null;
       }
@@ -1223,7 +1252,7 @@ export function Composer({
     };
     try {
       const delivery = interrupt ? "interrupt" : deliveryForSend(busy, sendMode, canQueue);
-      await onSend(withDeviceContext(payloadText, device.snapshot), lease.images.map(({ data, mimeType }) => ({ data, mimeType })), sendPath, commit, delivery, !!current?.references.length, beforeSave, revision);
+      await onSend(withDeviceContext(payloadText, context), lease.images.map(({ data, mimeType }) => ({ data, mimeType })), sendPath, commit, delivery, !!(part ?? current)?.references.length, beforeSave, revision);
       await commit();
     } catch (error) {
       if (!saved && submitted && !(error instanceof NativeOutboxError && error.code === "unconfirmed")) {
@@ -1236,7 +1265,26 @@ export function Composer({
         focusedEditor.focus({ preventScroll: true });
       }
     }
+    return saved;
   }, [after, busy, canQueue, checking, markSaving, releaseSave, currentProjection, device.snapshot, device.clear, dictating, discardDictationRetry, getAttachmentOwner, getEditor, onSend, sendAllowed, sendMode, setInlineError, uploading]);
+
+  /**
+   * The comments and their pictures, from the viewer they were made in. The
+   * composer is out of sight there, so whatever else is in the draft stays.
+   */
+  const sendComments = async (): Promise<string | null> => {
+    const draft = currentProjection();
+    const references = draft?.references.filter(({ excerpt }) => excerpt === "comment") ?? [];
+    if (!draft || !references.length) return "There is no comment to send.";
+    const pictures = new Set(references.map((reference) => reference.excerpt === "comment" && reference.comment.picture));
+    const owner = getAttachmentOwner();
+    const photos = owner.getSnapshot().images;
+    const images = photos.filter(({ recoveryId }) => recoveryId !== undefined && pictures.has(recoveryId));
+    const isAll = !draft.prefix && !device.snapshot && references.length === draft.references.length && images.length === photos.length;
+    if (await handleSend(false, isAll ? undefined : { references, images })) return null;
+    return owner.getSnapshot().error ?? "The message could not be sent yet. Try again in a moment.";
+  };
+  useLayoutEffect(() => { sendCommentsNow.current = sendComments; });
 
   const handlePromptSubmit = useCallback(
     async (e: React.FormEvent) => {

@@ -7,6 +7,7 @@ import {
   saveDraftAttachments,
   type DraftAttachment,
 } from "./offline-queue";
+import type { DraftReference } from "../domain/agent-draft-projection";
 import { recoverImageReferences, type DraftImageReference } from "../domain/image-references";
 import type { WithdrawnMessage } from "./withdrawn-queue";
 
@@ -62,6 +63,7 @@ export class AttachmentDraft {
   private unregister: () => void = () => {};
   private started = false;
   private textEditor: ((expected: string) => string) | null = null;
+  private referenceEditor: ((sent: readonly DraftReference[]) => void) | null = null;
   private textRestorer: ((text: string, recoveryId: string, references: readonly DraftImageReference[]) => void) | null = null;
   private imageReferenceEditor: ((imageIds: readonly (string | undefined)[], removedId?: string) => void) | null = null;
   private removedRecoveryImages = new Set<string>();
@@ -113,11 +115,12 @@ export class AttachmentDraft {
     this.update({ error });
   }
   noteTextEdit(): void { this.start(); this.textRevision++; }
-  attachTextEditor(clear: (expected: string) => string): () => void {
+  attachTextEditor(clear: (expected: string) => string, take: (sent: readonly DraftReference[]) => void): () => void {
     this.textEditor = clear;
+    this.referenceEditor = take;
     this.start();
     return () => {
-      if (this.textEditor === clear) this.textEditor = null;
+      if (this.textEditor === clear) this.textEditor = this.referenceEditor = null;
       queueMicrotask(() => this.disposeIfIdle());
     };
   }
@@ -239,6 +242,20 @@ export class AttachmentDraft {
       if (this.textEditor) this.textEditor(expected);
       else clearStored();
       return readStored() !== expected || expected === "";
+    };
+  }
+
+  /**
+   * For a send of some of the draft's references, with the pictures of those.
+   * All else in the draft stays, in whichever composer has it open by then.
+   */
+  captureReferenceCleanup(sent: readonly DraftReference[], takeStored: (imageIds: readonly (string | undefined)[]) => boolean): () => boolean {
+    return () => {
+      const left = this.snapshot.images.map(image => image.recoveryId);
+      if (!this.referenceEditor) return takeStored(left);
+      this.referenceEditor(sent);
+      this.imageReferenceEditor?.(left);
+      return true;
     };
   }
 
@@ -413,13 +430,14 @@ export class AttachmentDraft {
     await result;
   }
 
-  beginSend(cleanup: () => boolean) {
+  /** `images` when the message takes only some of them along. */
+  beginSend(cleanup: () => boolean, images: readonly DraftAttachment[] = this.snapshot.images) {
     this.start();
     if (this.disposed || this.snapshot.loading || this.lease || this.unsavedRecoveryText.length) return null;
     if (this.snapshot.pending) return null;
     let resolve!: (cleared: boolean) => void, settleEnqueue!: () => void;
     const lease: SendLease = {
-      generation: this.generation, images: [...this.snapshot.images], committed: false, cleanup,
+      generation: this.generation, images: [...images], committed: false, cleanup,
       done: new Promise<boolean>(done => { resolve = done; }), resolve: cleared => resolve(cleared),
       enqueued: new Promise<void>(done => { settleEnqueue = done; }), settleEnqueue: () => settleEnqueue(),
     };
@@ -433,10 +451,10 @@ export class AttachmentDraft {
           lease.committed = true;
           lease.settleEnqueue();
           const submitted = new Set(lease.images);
-          const images = this.snapshot.images.filter(image => !submitted.has(image));
-          this.dirty ||= images.length !== this.snapshot.images.length;
+          const left = this.snapshot.images.filter(image => !submitted.has(image));
+          this.dirty ||= left.length !== this.snapshot.images.length;
           this.revision++;
-          this.update({ images, cleanupPending: true });
+          this.update({ images: left, cleanupPending: true });
           revoke(lease.images);
           void this.finishCleanup(lease);
         }

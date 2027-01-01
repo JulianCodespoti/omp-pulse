@@ -1,6 +1,7 @@
 import { createContext, useLayoutEffect, useSyncExternalStore } from "react";
 
 import type { CommentSubject, ResultComment } from "@/domain/result-comment";
+import type { OmpSessionController } from "@/runtime/omp-session-controller";
 
 /** A comment as a viewer hands it over; the draft gives a new one its number. */
 export type CommentInput = Omit<ResultComment, "number" | "picture"> & { number?: number };
@@ -20,6 +21,14 @@ export interface CommentHost {
   /** Adds a comment, or changes the one with its number. `picture` is what a spot is marked on. Resolves to a problem, or null. */
   save: (comment: CommentInput, picture?: Blob) => Promise<string | null>;
   remove: (number: number) => void;
+  /**
+   * Sends the comments now, from where they were made. Words still being
+   * written in the composer stay there. Resolves to a problem, or null once
+   * the message is on its way.
+   */
+  send: () => Promise<string | null>;
+  /** What the chat is doing, for a viewer that stays open after it has sent. */
+  controller?: OmpSessionController;
 }
 
 let current: CommentHost | null = null;

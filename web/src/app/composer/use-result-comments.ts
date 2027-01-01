@@ -110,7 +110,7 @@ async function markPicture(owner: AttachmentDraft, picture: string, original: Bl
  * sending, the size limits and the offline queue are the composer's own.
  * Comments on one picture share one copy.
  */
-export function useResultComments({ session, allowed, references, getOwner, readText, put, drop }: {
+export function useResultComments({ session, allowed, references, getOwner, readText, put, drop, send, controller }: {
   session: string | null;
   /** A message can be sent to this chat, by this device. */
   allowed: boolean;
@@ -120,6 +120,9 @@ export function useResultComments({ session, allowed, references, getOwner, read
   /** Adds the reference to the draft, or changes the one with its identity; without one, says whether it could. Returns a problem, or null. */
   put: (reference?: DraftReference) => string | null;
   drop: (identity: string) => void;
+  /** Sends what is in the draft. Stable, like the host it becomes part of. */
+  send: CommentHost["send"];
+  controller: CommentHost["controller"];
 }): { comments: readonly ResultComment[]; save: CommentHost["save"]; remove: CommentHost["remove"] } {
   const comments = useMemo(() => commentsIn(references), [references]);
   // The viewers hold on to a host across an await; what is in the draft is read when it is needed.
@@ -148,6 +151,8 @@ export function useResultComments({ session, allowed, references, getOwner, read
     const together = latest.current.filter((other) => other.picture !== undefined && other !== before && other.subject.key === subject.key);
     const picture = before?.picture ?? together[0]?.picture ?? `comment:${makeCommandId()}`;
     const source = original ?? originals.get(picture);
+    // What a place on a page is, its elements say as well.
+    if (!source && place.of?.kind === "page") return put(commentReference(comment));
     if (!source) return "The picture is no longer open. Open it again to comment on it.";
     const problem = await markPicture(owner, picture, source, [...together, comment]);
     if (problem) return problem;
@@ -179,6 +184,9 @@ export function useResultComments({ session, allowed, references, getOwner, read
     }, { kind: "undo", durationMs: 5000 });
   }, [drop, getOwner, save]);
 
-  useProvideCommentHost(useMemo(() => (allowed && session ? { session, comments, save, remove } : null), [allowed, session, comments, save, remove]));
+  useProvideCommentHost(useMemo(
+    () => (allowed && session ? { session, comments, save, remove, send, controller } : null),
+    [allowed, session, comments, save, remove, send, controller],
+  ));
   return { comments, save, remove };
 }

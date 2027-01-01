@@ -34,8 +34,42 @@ export interface CommentSubject {
   exact?: boolean;
 }
 
+/** An element of a running page, as its own code knows it. */
+export interface PageElement {
+  /** Finds it, and nothing else, in the page as it was; empty if none was found. */
+  selector: string;
+  /** What it is and says: `button “Add a bag”`. */
+  label: string;
+  /** The component that drew it, and its place in the source. Only a development build knows them. */
+  component?: string;
+  source?: string;
+}
+
+type Place3 = readonly [x: number, y: number, z: number];
+
+/**
+ * What a marked spot is, in a thing that is more than a picture. The picture
+ * sent with it only shows how it looked; these are what the agent can look up.
+ */
+export type SpotOf =
+  /** `url` as the agent's own computer reaches it, null for an HTML file, whose path the subject has. Places in CSS pixels of `viewport`. */
+  | {
+    kind: "page";
+    url: string | null;
+    viewport: Size;
+    scroll: Point;
+    box: Area;
+    /** The point in the viewport that was tapped. */
+    at: Point;
+    /** What was tapped; or, for an area that was `drawn`, what that lies in. */
+    element: PageElement;
+    drawn: boolean;
+  }
+  /** Millimetres in the file's own axes; with `to`, the distance between two points. */
+  | { kind: "model"; at: Place3; to?: Place3 };
+
 export type CommentPlace =
-  | { kind: "spot"; spot: Spot; pixels?: Size }
+  | { kind: "spot"; spot: Spot; pixels?: Size; of?: SpotOf }
   | { kind: "cell"; sheet?: string; cell: string; value: string; formula?: boolean }
   | { kind: "passage"; text: string };
 
@@ -141,10 +175,31 @@ function spotText(spot: Spot, pixels?: Size): string {
     : share;
 }
 
-function placeText({ number, place, subject }: ResultComment): string {
+const point = (at: Place3) => `x ${hundredths(at[0])}, y ${hundredths(at[1])}, z ${hundredths(at[2])}`;
+const hundredths = (value: number) => Math.round(value * 100) / 100;
+
+/** A spot by what the thing itself knows of it; a picture only has the share of its width and height. */
+function lookedUp(of: SpotOf): string {
+  if (of.kind === "model") {
+    return of.to
+      ? `at the ${hundredths(Math.hypot(...of.at.map((value, axis) => value - of.to![axis]!)))} mm between ${point(of.at)} and ${point(of.to)}`
+      : `at the point ${point(of.at)} mm`;
+  }
+  const { box, viewport, scroll, element, drawn } = of;
+  const area = `${Math.round(box.width)} × ${Math.round(box.height)} px at x ${Math.round(box.left)}, y ${Math.round(box.top)} of the ${viewport.width} × ${viewport.height} px viewport${scroll.y >= 1 ? `, scrolled down ${Math.round(scroll.y)} px` : ""}`;
+  const known = [element.selector && code(element.selector), element.component && `component ${element.component}`, element.source && code(element.source)].filter(Boolean);
+  const what = `the ${element.label}${known.length ? ` (${known.join(", ")})` : ""}`;
+  return drawn ? `at an area of ${area}, in ${what}` : `at ${what}, ${area}`;
+}
+
+function placeText({ number, place, subject, picture }: ResultComment): string {
   switch (place.kind) {
-    case "spot":
-      return `at ${spotText(place.spot, place.pixels)}, marked ${number} in the attached picture${subject.page ? " of that page" : ""}`;
+    case "spot": {
+      const where = place.of ? lookedUp(place.of) : `at ${spotText(place.spot, place.pixels)}`;
+      // A page that cannot be drawn is still known by its elements.
+      if (place.of?.kind === "page" && picture === undefined) return where;
+      return `${where}, marked ${number} in the attached picture${subject.page ? " of that page" : ""}`;
+    }
     case "cell": {
       const value = excerpt(place.value, CELL_CHARS);
       const holds = place.formula ? `which holds ${value} with no saved result` : value ? `which shows “${value}”` : "which is empty";
@@ -157,8 +212,11 @@ function placeText({ number, place, subject }: ResultComment): string {
 
 /** What the agent reads. It stands alone: the message can hold several, in any order, with the person's own words before them. */
 export function commentText(comment: ResultComment): string {
-  const { path, name, page, part } = comment.subject;
-  const what = path === null ? (name ? `the picture “${name}” in this chat` : "a picture in this chat") : `${part ? `the picture “${part}” in ` : ""}${code(path)}`;
+  const { subject: { path, name, page, part }, place } = comment;
+  const url = place.kind === "spot" && place.of?.kind === "page" ? place.of.url : null;
+  const what = url !== null ? `the page ${code(url)}`
+    : path === null ? (name ? `the picture “${name}” in this chat` : "a picture in this chat")
+      : `${part ? `the picture “${part}” in ` : ""}${code(path)}`;
   return `Comment ${comment.number} on ${what}${page ? `, page ${page}` : ""}, ${placeText(comment)}:\n${comment.note.trim()}`;
 }
 
@@ -181,5 +239,6 @@ export function nextCommentNumber(draft: string): number {
 /** Where it is, for the person: "report.pdf, page 3". */
 export function commentWhere({ subject, place }: Pick<ResultComment, "subject" | "place">): string {
   if (place.kind === "cell") return `${subject.name}, ${place.sheet ? `${place.sheet} ` : ""}${place.cell}`;
-  return [subject.name || "Picture", subject.page && `page ${subject.page}`, subject.part].filter(Boolean).join(", ");
+  const element = place.kind === "spot" && place.of?.kind === "page" ? place.of.element.label : undefined;
+  return [element, subject.name || "Picture", subject.page && `page ${subject.page}`, subject.part].filter(Boolean).join(", ");
 }
