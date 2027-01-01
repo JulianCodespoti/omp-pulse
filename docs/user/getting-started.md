@@ -161,7 +161,7 @@ arrive with the spots marked.
 ### Switch chats
 
 Tap a tab above the message box to switch chats. Swipe along the row to see more tabs.
-The **+** at the left stays put as you swipe. Tap it to start a new chat in the same
+Swipe back to the start of the row and tap **+** to open a new chat in the same
 project. You can change the project before sending your first message.
 
 ![Chat tabs between the New chat plus button and the Director waveform.](../media/screenshot-chat-tabs.png)
