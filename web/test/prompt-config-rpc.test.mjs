@@ -66,3 +66,12 @@ test('a rewritten history offset cannot restore a different entry with identical
     session: { path: '/synthetic/session', offset: 123, entryId: 'original' },
   }, (...args) => api.readUserMessageAt(...args)));
 });
+
+test('a computer whose Pulse is from before live previews is told apart from a preview that failed', async t => {
+  const api = new DaemonApi('synthetic-token', 'https://synthetic.invalid');
+  let answer = new Response(null, { status: 405 });
+  t.mock.method(globalThis, 'fetch', async () => answer);
+  await assert.rejects(api.openPreview(5173, '/'), { message: 'Update Pulse on your computer to preview its pages.' });
+  answer = new Response(JSON.stringify({ ok: false, error: 'Nothing listens there', code: 'not_running' }), { status: 409, headers: { 'content-type': 'application/json' } });
+  await assert.rejects(api.openPreview(5173, '/'), { message: 'Nothing listens there', code: 'not_running' });
+});

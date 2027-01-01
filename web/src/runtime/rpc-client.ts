@@ -691,8 +691,15 @@ export class DaemonApi {
   }
 
   /** An address that opens `path` of a dev server, for a minute, on an origin that holds previews only. */
-  openPreview(port: number, path: string): Promise<{ url: string; origin: string }> {
-    return this.fetchJson("/api/preview/open", { method: "POST", body: JSON.stringify({ port, path }) });
+  async openPreview(port: number, path: string): Promise<{ url: string; origin: string }> {
+    try {
+      return await this.fetchJson("/api/preview/open", { method: "POST", body: JSON.stringify({ port, path }) });
+    } catch (error) {
+      // A second computer gets this client on a daemon of its own (scripts/deploy/pulse-mirror.py). One from
+      // before live previews has no such route, and "Try again" would never have helped.
+      if (error instanceof Error && Reflect.get(error, "status") === 405) throw new Error("Update Pulse on your computer to preview its pages.");
+      throw error;
+    }
   }
 
   /** The address of an HTML file that the chat at `session` names, as a page that no server has to serve. */
