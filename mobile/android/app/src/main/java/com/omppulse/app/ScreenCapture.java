@@ -20,7 +20,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
-/** Only the JavaBridge thread waits. PixelCopy and encoding have separate deadlines. */
+/** The JavaBridge thread, and so the page, waits for the copy for a second at most, and for the encoder never. */
 @RequiresApi(Build.VERSION_CODES.O)
 final class ScreenCapture {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -42,24 +42,16 @@ final class ScreenCapture {
         return bitmap == null ? null : pending.offer(document, bitmap);
     }
 
+    /** Empty while the picture is being made, null when there is none to come. */
     String take(String document, String id) {
-        CompletableFuture<String> picture = pending.take(document, id);
-        if (picture == null) return null;
-        CompletableFuture<String> delivery = new CompletableFuture<>();
-        picture.whenComplete((url, error) -> {
-            if (url == null) delivery.complete(null);
-            else MAIN.post(() -> delivery.complete(visible(document) ? url : null));
-        });
-        String url = await(delivery);
-        if (url == null) picture.complete(null);
-        return url;
+        return pending.take(document, id);
     }
 
     void clear() {
         pending.clear();
     }
 
-    private static <T> T await(CompletableFuture<T> result) {
+    private static Bitmap await(CompletableFuture<Bitmap> result) {
         try {
             return result.get(1, TimeUnit.SECONDS);
         } catch (InterruptedException e) {

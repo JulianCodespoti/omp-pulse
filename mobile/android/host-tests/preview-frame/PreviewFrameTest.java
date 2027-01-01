@@ -66,16 +66,18 @@ final class PreviewFrameTest {
         assert recycled.equals(List.of("before")) : "superseded pixels held until encoding";
         assert images.take("app", first) == null;
         assert images.take("other", second) == null;
-        var photo = images.take("app", second);
-        assert !photo.isDone() && images.take("app", second) == null : "a picture can only be claimed once";
+        assert "".equals(images.take("app", second)) && "".equals(images.take("app", second)) : "a slow encoder lost the picture";
         worker.forEach(Runnable::run);
         worker.clear();
-        assert photo.join().equals("png:after");
+        assert "png:after".equals(images.take("app", second));
+        assert images.take("app", second) == null : "a picture can only be claimed once";
         assert recycled.equals(List.of("before", "after")) : "bitmap was leaked or recycled twice";
         String old = images.offer("app", "old");
         images.clear();
         worker.remove().run();
         assert images.take("app", old) == null && recycled.equals(List.of("before", "after", "old"));
+        PendingCapture<String> broken = new PendingCapture<>(Runnable::run, pixels -> { throw new IllegalStateException(); }, recycled::add);
+        assert broken.take("app", broken.offer("app", "torn")) == null && recycled.contains("torn") : "a failed picture is waited for";
     }
 
     public static void main(String[] args) {

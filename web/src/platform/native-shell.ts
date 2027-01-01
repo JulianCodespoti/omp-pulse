@@ -81,13 +81,18 @@ export function captureScreen(area: { left: number; top: number; width: number; 
   return readCapture(bridge.takeCapture, id);
 }
 
+// Many times what a slow phone needs for a sharp screen. The page is used meanwhile.
+const CAPTURE_MS = 10_000;
+
 async function readCapture(take: (id: string) => string | null | undefined, id: string): Promise<Blob | null> {
-  // takeCapture waits synchronously for Android's encoder. Give the page
-  // time to paint the tap response while the PNG is being compressed.
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, 200);
-  await promise;
-  const image = take(id);
+  const started = performance.now();
+  let image: string | null | undefined;
+  // Android says "" until the picture is made. One call that waited for it stopped the page,
+  // and gave up after a second: the comment went out without its picture.
+  do {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    image = take(id);
+  } while (image === "" && performance.now() - started < CAPTURE_MS);
   return image ? (await fetch(image)).blob() : null;
 }
 

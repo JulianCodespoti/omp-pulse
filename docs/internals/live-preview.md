@@ -97,6 +97,9 @@ HTTP/2 as behind Tailscale. The daemon, the dev server and the browser shared on
 | 20 ms, 50 Mbit/s | 582 ms | 283 ms | 820 ms | | | |
 | 60 ms, 20 Mbit/s | 531 ms | 333 ms | 1,648 ms | 2,198 ms | 979 ms | 6,912 ms |
 
+Of the small one, the phone's own part is 103 ms of work for the browser's main thread the first time and
+58 ms again, on a laptop's processor. On one a quarter as fast, that is 0.3 s more.
+
 What is left of the large one is the page itself: a dev server answers 259 "has this changed?" in
 50 ms, and the app then starts up.
 
@@ -142,7 +145,8 @@ leaves it. Each says where it is in words that stand alone:
 the person to choose a screen every time, and Android's browsers do not have it. So in a browser the previewed page draws
 itself from its elements and styles (`draw.ts`, loaded when needed), which misses images from elsewhere
 that forbid it. Pulse's Android app photographs the screen instead (`captureScreen` in
-`web/src/platform/native-shell.ts`), with everything on it, WebGL and video included.
+`web/src/platform/native-shell.ts`), with everything on it, WebGL and video included. Android makes the file on
+a thread of its own, and the page asks for it until it is there.
 
 **Before and after.** The view that a comment was made on is kept until the next round of comments, also
 when the preview is closed. Once omp is done, **Compare** takes the same views again, as wide as they were, and opens them in the

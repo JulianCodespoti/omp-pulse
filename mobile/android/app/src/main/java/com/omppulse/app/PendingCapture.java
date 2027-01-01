@@ -45,11 +45,13 @@ final class PendingCapture<T> {
         return id;
     }
 
-    CompletableFuture<String> take(String document, String key) {
+    /** Empty while the picture is being made, null when there is none to come. It is handed over once. */
+    String take(String document, String key) {
         if (result == null || !owner.equals(document) || !id.equals(key)) return null;
-        CompletableFuture<String> picture = result;
+        if (!result.isDone()) return "";
+        CompletableFuture<String> made = result;
         result = null;
-        return picture;
+        return made.isCompletedExceptionally() ? null : made.join();
     }
 
     void clear() {
