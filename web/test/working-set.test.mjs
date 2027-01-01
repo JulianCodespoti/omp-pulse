@@ -7,6 +7,8 @@ const code = await bundleDomFixture(`
   import { act, createElement as h } from 'react';
   import { createRoot } from 'react-dom/client';
   import { WorkingSet } from '@/app/nav/WorkingSet';
+  import { setChatIcon } from '@/app/nav/check-ins';
+  import { fingerprint } from '@/app/nav/control-room';
   import { createOmpStore } from '@/runtime/omp-store';
   import { markSeen } from '@/app/session-format';
   import { Notices } from '@/app/Notices';
@@ -17,6 +19,7 @@ const code = await bundleDomFixture(`
   const select = path => selected.push(path);
   window.strip = { act, store, markSeen, saveTail, selected,
     seedDraft,
+    icon(path, name) { setChatIcon(fingerprint(window.location.origin, path), name); },
     show(current) { root.render(h('div', null, h(WorkingSet, { store, current, select }), h(Notices))); },
     close() { root.unmount(); },
   };
@@ -52,6 +55,22 @@ async function fixture(t, local, remote = []) {
   t.after(async () => { await act(async () => close()); dom.close(); });
   return { ...w.strip, w, reads, buttons, paths, pass, press, expected, opened, update, polls: () => revision };
 }
+
+test('tabs draw the drawer icon and follow changes on this computer without renaming the tab', async t => {
+  const row = { ...chats[0], title: 'Fix Orion notifications' };
+  const f = await fixture(t, [row], [row]);
+  const active = f.w.document.querySelector('[aria-current=page]');
+  const [remote] = f.buttons();
+  const drawn = (button, name) => assert.ok(button.querySelector(`[data-chat-icon="${name}"] svg`));
+  drawn(active, 'Bell');
+  drawn(remote, 'Bell');
+  await f.act(async () => f.icon(row.path, 'Star'));
+  drawn(active, 'Star');
+  drawn(remote, 'Bell');
+  assert.equal(active.textContent, 'Orion');
+  await f.act(async () => f.icon(row.path, null));
+  drawn(active, 'Bell');
+});
 
 test('remote polls and open-chat updates do not reread the other 49 local markers', async t => {
   const remote = chats.map(row => ({ ...row }));

@@ -121,7 +121,7 @@ export const chatIcons = {
   Bulb: [Lightbulb, "lamp lights lighting bulb bulbs ideas idea"],
   TV: [Tv, "television tv"],
   Water: [Droplets, "water purifier pump humidity garden"],
-  Fit: [HeartPulse, "fitness heart workout exercise healthcheck medical training"],
+  Fit: [HeartPulse, "fitness heart workout exercise healthcheck medical"],
   Game: [Gamepad2, "game games gaming controller"],
   Safe: [LifeBuoy, "recovery recover rescue backup backups restore rollback"],
   Tune: [SlidersHorizontal, "tuning calibration adjust controls control"],
@@ -145,7 +145,7 @@ export const chatIcons = {
   Share: [Share2, "share sharing shares"],
   Sign: [Signature, "signing signature signed"],
   Math: [Calculator, "calculator maths math calculation calculations"],
-  Learn: [GraduationCap, "learn learning education school course courses study"],
+  Learn: [GraduationCap, "learn learning education school course courses study training"],
   Lab: [Microscope, "research experiments experiment prototype prototypes analysis"],
   Goal: [Target, "goal goals objectives objective target targets"],
   Scale: [Scale, "legal law contract contracts terms licence license"],
@@ -199,7 +199,7 @@ const phrases = new Map<string, IconName>([
   ["sign in", "Auth"], ["log in", "Auth"], ["pull request", "Merge"], ["dark mode", "Art"],
 ]);
 const general = new Set<IconName>(["Speed", "Check", "Code", "Build", "UI", "App", "Patch", "Run", "Open", "Photo", "Tune", "Clean"]);
-const filler = new Set("a an and add new the to for of on in fix make update improve set up implement change debug with untitled session".split(" "));
+const filler = new Set("a an and add new the to for of on in fix make update improve set up implement change debug with untitled session assess analyse analyze diagnose investigate overhaul automate".split(" "));
 const tokens = (text: string) => text.slice(0, 180).match(/[\p{L}\p{N}]+/gu) ?? [];
 
 export function findIcons(query: string): readonly IconName[] {
@@ -221,20 +221,16 @@ function topics(words: string[]): IconName[] {
   return specific.concat(secondary);
 }
 
-/** Labels stay local to the rendered title. The shared preferences never hold chat text. */
-export function chatLabel(title: string, icon?: IconName): string {
-  if (title === "New chat") return "New";
+/** Name the tab after its title, not the icon's search key (e.g. “Bell”). */
+export function chatLabel(title: string): string {
+  if (title === "New chat" || title === "Untitled session") return "New";
   const words = tokens(title);
-  const matches = topics(words);
-  if (icon && matches.includes(icon)) return icon;
-  if (matches.length) return matches[0];
-  const word = words.find(part => !filler.has(part.toLowerCase()));
+  const word = words.find(part => !filler.has(part.toLowerCase())) ?? words[0];
   if (!word) return "New";
   const suffix = words.at(-1);
-  const prefix = Array.from(word);
   // Keep the distinguishing part of titles like “Worker 4” and “PRJ-612”.
-  if (suffix && suffix !== word && /^\d{1,4}$/.test(suffix)) return prefix.slice(0, 5 - suffix.length).join("") + suffix;
-  return prefix.slice(0, 5).join("");
+  if (suffix && suffix !== word && /^\d{1,4}$/.test(suffix)) return Array.from(word).slice(0, 5 - suffix.length).join("") + suffix;
+  return word;
 }
 
 // More neutral silhouettes than slots, so even twelve chats without titles

@@ -4,7 +4,7 @@ import { readDraft } from "../composer/use-draft";
 import { useLongPress } from "../hooks/use-long-press";
 import { showToast } from "../Notices";
 import { BottomSheet } from "../ui/Sheet";
-import { chatLabel } from "./chat-icons";
+import { chatIcons, chatLabel, drawerIcon } from "./chat-icons";
 import { useChatTabs } from "./chat-tabs";
 import { haptic } from "../../platform/haptic";
 import { getOmpLocal } from "../../platform/local-mode";
@@ -49,7 +49,7 @@ function updateEdges(el: HTMLDivElement) {
 
 /** Keep the selected chat in the strip, joined to its own editor. */
 export function WorkingSet({ store, current, select }: Workspace) {
-  const { recent, seen } = useCheckIns();
+  const { icons, recent, seen } = useCheckIns();
   const sessions = useStoreValue(store, s => s.sessions);
   const others = useOtherComputers(true, true);
   const deleted = useDeletedPaths();
@@ -174,7 +174,7 @@ export function WorkingSet({ store, current, select }: Workspace) {
   if (!shown.length) return null;
   return <>
     <div ref={list} data-testid="working-set" data-swipe-ignore role="group" aria-label="Conversation tabs"
-      className="relative flex min-w-0 flex-1 touch-pan-x overflow-x-auto overscroll-x-contain [scrollbar-width:none]"
+      className="no-scrollbar relative flex min-w-0 flex-1 touch-pan-x overflow-x-auto overscroll-x-contain"
       onPointerDownCapture={event => {
         hold(items);
         gesture.current = { start: event.currentTarget.scrollLeft, via: "touch" };
@@ -199,6 +199,8 @@ export function WorkingSet({ store, current, select }: Workspace) {
         const status = busy ? "Opening" : change === "stale" ? "Checking" : change === "stopped" ? "Stopped" : change === "step" ? "New step" : change === "update" ? "Update" : change === "reply" ? "New reply" : STATUS_LABEL[state];
         const here = !computer && row.path === current;
         const draft = !here && !computer && hasDraft(row.path);
+        const glyph = icons[id]?.name ?? drawerIcon(item);
+        const [Glyph] = chatIcons[glyph];
         const base = labels[id] || chatLabel(title);
         let text = base;
         for (let n = 2; taken.has(text); n++) text = `${base} ${n}`;
@@ -230,13 +232,16 @@ export function WorkingSet({ store, current, select }: Workspace) {
                 if (computer) openElsewhere(row, computer, "bar");
                 else select(row.path);
               }}>
-              {!here && tone ? <StatusDot tone={tone} /> : null}
+              <span aria-hidden data-chat-icon={glyph} className="relative shrink-0">
+                <Glyph size={16} strokeWidth={1.75} className={here ? "text-primary-text" : undefined} />
+                {!here && tone ? <StatusDot tone={tone} className="absolute -right-0.5 -top-0.5 ring-1 ring-background" /> : null}
+              </span>
               <span className="truncate">{text}{computer && <span className="text-tertiary"> · {computer.name}</span>}</span>
               {draft && <PencilIcon aria-hidden size={12} className="shrink-0 text-primary-text" />}
             </button>
             {here && shown.length > 1 && (
               <button type="button" aria-label={`Close ${text} tab`} data-testid="close-chat-tab" onClick={() => close(item)}
-                className="flex size-11 items-center justify-center rounded-xl text-muted-foreground active:bg-foreground/5">
+                className="flex size-11 shrink-0 items-center justify-center rounded-xl text-muted-foreground active:bg-foreground/5">
                 <XIcon size={15} aria-hidden />
               </button>
             )}
