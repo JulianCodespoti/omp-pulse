@@ -78,6 +78,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      contents: write # one commit object for each run, on no branch
       pages: write
       id-token: write
     environment:
@@ -89,8 +90,39 @@ jobs:
           name: website-dist
           path: website/dist
       - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v4
+      - id: site
+        uses: actions/upload-pages-artifact@v4
         with:
           path: website/dist
+      # Not actions/deploy-pages. It names a deployment after the run's commit, and Pages drops
+      # a second one of that name while it reports success (actions/deploy-pages#383). The commit
+      # of v0.5.1 had been deployed from main before, with the downloads of v0.4.1, and publishing
+      # the release left the site at that. Pages takes nothing but a commit for a name, so each
+      # run makes one with the same files.
       - id: deployment
-        uses: actions/deploy-pages@v4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ steps.site.outputs.artifact_id }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          tree=$(gh api "$repo/git/commits/$GITHUB_SHA" --jq .tree.sha)
+          name=$(gh api "$repo/git/commits" -f message="Website of run $GITHUB_RUN_ID" \
+            -f tree="$tree" -f "parents[]=$GITHUB_SHA" --jq .sha)
+          proof=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er .value)
+          echo "::add-mask::$proof"
+          page=$(gh api "$repo/pages/deployments" -F artifact_id="$ARTIFACT" \
+            -f pages_build_version="$name" -f oidc_token="$proof" --jq .page_url)
+          echo "page_url=$page" >> "$GITHUB_OUTPUT"
+          echo "$GITHUB_SHA goes to $page as $name"
+          # What Pages reports is no proof, so look at the site as well.
+          for _ in $(seq 30); do
+            sleep 10
+            status=$(gh api "$repo/pages/deployments/$name" --jq .status || true)
+            echo "Pages: $status"
+            [ "$status" = succeed ] || continue
+            if curl -fsSL "$page" | cmp -s - website/dist/index.html; then exit 0; fi
+            echo "$page is still another one"
+          done
+          echo "::error::$page does not show the site of this run"
+          exit 1
