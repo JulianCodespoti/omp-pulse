@@ -78,7 +78,8 @@ To update on Windows, [stop Pulse first](windows.md#updating). On Mac and
 Linux, wait until no agent is working. If you started `omp-pulse serve`, press
 **Ctrl+C**, run the installer again and restart `omp-pulse serve`. For a
 background service, run the installer again, then `omp-pulse service install`
-and `omp-pulse service restart`. Your phones stay paired.
+and `omp-pulse service restart`. With Homebrew, `brew upgrade omp-pulse` takes
+the installer's place. Your phones stay paired.
 
 A paired browser can keep the old app even after you reload the page.
 Open Pulse at the same address. From a new chat, open the top left menu,

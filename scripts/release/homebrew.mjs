@@ -58,6 +58,9 @@ const formula = `class ${className} < Formula
       If Pulse isn't running yet, leave this command open:
         omp-pulse serve
       Open the private link from setup in a browser on this computer.
+
+      After an update, a running Pulse is still the old version. To switch it over:
+        ${homepage}docs/getting-started.html#updating-pulse
     EOS
   end
 
