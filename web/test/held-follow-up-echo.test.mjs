@@ -21,6 +21,8 @@ const chatCode = await bundleDomFixture(`
   // ChatScreen fetches its own listing row when the controller's list lacks it.
   // The chat header's +a −r count reads the workspace changes summary.
   DaemonApi.prototype.getChangesSummary = async () => ({notRepo:true, totals:{files:0, added:0, removed:0}, files:[]});
+  // The header looks for dev servers half a second after a chat opens, and a slow machine gets that far.
+  DaemonApi.prototype.previewServers = async () => [];
   const store = createOmpStore();
   store.setState({sessionPath:'/synthetic/held', connection:'open',sessionAuthorities:{'/synthetic/held':{daemonInstanceId:'held-fixture',revision:1,bindingEpoch:1,observedAt:1,owner:{kind:'child'},turn:'running',confidence:'confirmed',connection:'connected',activity:null,capabilities:{control:true,queue:true}}}});
 const emptyInbox={phase:'ready',daemonId:null,items:[],pending:new Map(),canMutate:false};

@@ -30,6 +30,8 @@ DaemonApi.prototype.getBranchMessages = (...args) => new Promise((resolve,reject
 DaemonApi.prototype.branch = (...args) => new Promise((resolve,reject)=>branches.push({args,resolve,reject}));
 DaemonApi.prototype.runCommand = (...args) => {const request=Promise.withResolvers();commands.push({args,...request});return request.promise};
 DaemonApi.prototype.getChangesSummary = async () => ({cwd:'/synthetic',repoRoot:null,branch:null,notRepo:true,files:[],totals:{files:0,additions:0,deletions:0},truncated:false});
+// The header looks for dev servers half a second after a chat opens, and a slow machine gets that far.
+DaemonApi.prototype.previewServers = async () => [];
 DaemonApi.prototype.getPromptConfig = async () => ({magicKeywords:[]});
 DaemonApi.prototype.listFiles = async () => [];
 DaemonApi.prototype.rpc = async () => ({});

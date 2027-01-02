@@ -74,6 +74,8 @@ const chatCode=await bundleDomFixture(`
  DaemonApi.prototype.rpc=async()=>({});
  // The chat header's +a −r count reads the workspace changes summary.
  DaemonApi.prototype.getChangesSummary=async()=>({notRepo:true,totals:{files:0,added:0,removed:0},files:[]});
+ // The header looks for dev servers half a second after a chat opens, and a slow machine gets that far.
+ DaemonApi.prototype.previewServers=async()=>[];
  const store=createOmpStore();
  const path='/synthetic/cut.jsonl';
  const calls={sent:[],dismissed:[]};
