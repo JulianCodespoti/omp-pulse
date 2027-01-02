@@ -129,6 +129,7 @@ fn capacity_not_length_includes_both_path_copies_and_all_value_strings() {
         role,
         text,
         gist: Some(gist),
+        last_reply_at: None,
         at: None,
     });
     assert_eq!(snippet.retained_bytes(), snippet_capacity);

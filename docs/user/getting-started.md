@@ -167,6 +167,8 @@ to use the page on your phone, tap what should change, and compare it with how i
 ### Switch chats
 
 Tap a tab above the message box to switch chats. Swipe along the row to see more tabs.
+The chat with the newest agent reply comes first. Sending a message or reading a
+chat doesn’t move its tab. If you move a tab yourself, that order lasts until the next reply.
 Swipe back to the start of the row and tap **+** to open a new chat in the same
 project. You can change the project before sending your first message.
 
