@@ -180,10 +180,11 @@ export function pageShim(cfg) {
       stub = s;
       break;
     }
-    // INVARIANT: no write reaches the daemon. See the header of capture.mjs.
+    // INVARIANT: no write reaches the daemon. See the header of capture.mjs. `real` is for a POST that only asks.
     if (isApi && (stub === null || stub === "pass") && method !== "GET") stub = { status: 200, body: { ok: true, data: {} } };
     const label = `${method} ${url.pathname}${rpc ? `#${rpc}` : ""}`;
     if (stub && stub !== "pass") {
+      if (stub.real) return track(label, () => realFetch(input, init));
       if (stub.hang) return new Promise(() => {});
       // The browser's own transport failure: the request never reached the daemon.
       if (stub.fail) return Promise.reject(new TypeError("Failed to fetch"));

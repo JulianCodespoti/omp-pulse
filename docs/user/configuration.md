@@ -246,6 +246,7 @@ The state directory holds:
 | `saved-images/` | imported conversation pictures and their lookup keys; back up this directory with the conversation if you need its saved copies |
 | `link.json` | published while the daemon runs (`0600`): loopback port and Bearer token the desktop extension dials |
 | `daemon.json` | written while the daemon runs, so `doctor` and `pair` can find it whatever flags it was started with |
+| `preview.json` | the port that [live previews](networking.md#live-previews) come from, and the key that signs who may see them (a live secret) |
 | `commands.json`, `command-receipts/` | the command ledger and archived delivery receipts |
 | `turns-in-flight.json` | turns running when the daemon stopped, so the phone can say they were interrupted |
 | `telemetry.json`, `telemetry/` | whether **Record problems** is on, and what it recorded (at most 200 MB, 30 days) |
@@ -262,7 +263,7 @@ across.
 ### config.toml
 
 `setup` writes a commented `config.toml`. Every key is optional and unknown keys
-are ignored: `host`, `port`, `sessions_root`, `omp_bin`, `public_dir`,
+are ignored: `host`, `port`, `preview_port`, `preview_origin`, `sessions_root`, `omp_bin`, `public_dir`,
 `max_children`, `watch_interval_ms`, `ws_queue_cap`, `ws_queue_bytes`,
 `child_idle_secs`, `child_unwatched_secs`, `child_recent_secs`, `child_rss_mb`, `child_lean_js`,
 `prewarm_on_attach`, `owner_cache_ms`, `ws_deflate_min`, `asr_python`,
@@ -352,6 +353,8 @@ honoured. `OMP_BIN` names an external binary. omp's own variables also affect
 |---|---|---|
 | `OMP_PULSE_HOST` (`OMP_PULSE_BIND`, `OMP_REMOTE_HOST`) | `127.0.0.1` | address to bind |
 | `OMP_PULSE_PORT` (`OMP_REMOTE_PORT`) | `7681` | port to listen on |
+| `OMP_PULSE_PREVIEW_PORT` | the port after Pulse's own, or any free one | port that [live previews](networking.md#live-previews) come from (`preview_port`) |
+| `OMP_PULSE_PREVIEW_ORIGIN` | found by itself | address of that port behind a tunnel or proxy of your own, such as `https://preview.example.com` (`preview_origin`) |
 | `OMP_PULSE_TOKEN` (`OMP_REMOTE_TOKEN`) | token file | owner credential override |
 | `OMP_PULSE_SESSIONS_ROOT` (`OMP_REMOTE_SESSIONS_ROOT`) | omp's session store | where sessions are found |
 | `OMP_PULSE_STATE_DIR` (`OMP_REMOTE_STATE_DIR`) | platform state dir | daemon-owned state location |

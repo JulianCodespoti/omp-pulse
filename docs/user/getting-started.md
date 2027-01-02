@@ -158,6 +158,12 @@ Then write what should change. You can collect comments on several files. They w
 where a tap opens one to change it, and go to omp as one message when you press Send. Pictures and pages
 arrive with the spots marked.
 
+### Pages it builds
+
+When your agent starts a dev server, a button with the page's name appears under the chat's header. Tap it
+to use the page on your phone, tap what should change, and compare it with how it was:
+[Reviewing what an agent builds](reviewing.md).
+
 ### Switch chats
 
 Tap a tab above the message box to switch chats. Swipe along the row to see more tabs.

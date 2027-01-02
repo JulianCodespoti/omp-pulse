@@ -1,6 +1,6 @@
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
-  ActivityIcon, BellIcon, ChevronRightIcon, CopyIcon, FlameIcon, FootprintsIcon, GlobeIcon, HandIcon, HourglassIcon, InboxIcon, ListChecksIcon,
+  ActivityIcon, AppWindowIcon, BellIcon, ChevronRightIcon, CopyIcon, FlameIcon, FootprintsIcon, HandIcon, HourglassIcon, InboxIcon, ListChecksIcon,
   ListEndIcon, MessagesSquareIcon, Minimize2Icon, PlugIcon, RefreshCwIcon, RotateCwIcon, SendIcon, SettingsIcon, UsersRoundIcon, WalletIcon, ZapIcon,
 } from "lucide-react";
 
@@ -569,7 +569,7 @@ export function SessionSettingsSheet({
           <Row leading={<PlugIcon />} title="MCP servers" chevron onClick={() => setPage("mcp")} />
           <Row leading={<UsersRoundIcon />} title="Agents and roles" chevron={Boolean(cwd)} onClick={cwd ? () => setPage("agents") : undefined} disabled={!cwd} />
           <Row testId="session-activity" leading={<InboxIcon />} title="Activity" subtitle={linkOutdated ? "Restart omp to finish updating" : undefined} chevron onClick={instead(onOpenActivity)} />
-          <Row testId="session-preview" leading={<GlobeIcon />} title="Preview localhost" chevron onClick={instead(onOpenPreview)} />
+          <Row testId="session-preview" leading={<AppWindowIcon />} title="Live preview" chevron onClick={instead(onOpenPreview)} />
           <Row testId="session-copy-path" leading={<CopyIcon />} title="Copy path" onClick={() => void copyPath(sessionPath)} />
           <Row testId="session-reload" leading={<RefreshCwIcon />} title="Reload" onClick={instead(onReload)} />
         </RowGroup>

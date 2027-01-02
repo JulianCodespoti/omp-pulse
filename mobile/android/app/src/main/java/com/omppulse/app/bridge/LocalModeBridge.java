@@ -38,13 +38,9 @@ import java.nio.charset.StandardCharsets;
  * runtime, sign in to a model provider and request the Android permissions
  * the phone agent needs. Contract: web/src/platform/local-mode.ts.
  *
- * INVARIANT: addJavascriptInterface exposes this object to every document the
- * WebView ever shows, including pages a link navigates to. Every method first
- * checks that the current document is one of ours — the bundled app (or its
- * offline page), the on-device daemon in phone mode, or the configured laptop
- * — and otherwise does nothing, returning "{}" / "[]". Methods run on the
- * WebView's JavaBridge thread, so the URL comes from the page's tracked
- * main-frame URL; WebView.getUrl() may only be called on the UI thread.
+ * The raw receiver is visible in every frame. The host returns a URL only
+ * for the key bound into the top document's OmpLocal facade. Also check the
+ * saved computers: a page can stay loaded after that computer is forgotten.
  */
 public final class LocalModeBridge {
     private static final String TAG = "OmpLocalModeBridge";
@@ -67,8 +63,8 @@ public final class LocalModeBridge {
 
     /** The page that this object is given to. */
     public interface Host {
-        /** Its main-frame URL, from any thread. */
-        String trackedPageUrl();
+        /** The document's URL, or null after it leaves. Safe on the JavaBridge thread. */
+        String trustedUrl(String document);
 
         /** See {@link LocalModeBridge#settled}. */
         void settled();
@@ -97,8 +93,8 @@ public final class LocalModeBridge {
     }
 
     @JavascriptInterface
-    public String state() {
-        if (!trusted()) return "{}";
+    public String state(String document) {
+        if (!trusted(document)) return "{}";
         try {
             LocalRuntime runtime = LocalRuntime.get(activity);
             RuntimeStatus.Snapshot status = runtime.status();
@@ -130,8 +126,8 @@ public final class LocalModeBridge {
      * mode's document with a matching Capacitor server.url.
      */
     @JavascriptInterface
-    public void setMode(String value) {
-        if (!trusted()) return;
+    public void setMode(String document, String value) {
+        if (!trusted(document)) return;
         LocalRuntime.Mode mode = LocalRuntime.Mode.fromJson(value);
         if (mode == null) return;
         LocalRuntime runtime = LocalRuntime.get(activity);
@@ -154,8 +150,8 @@ public final class LocalModeBridge {
      * Typing an address and then a code by hand was the only way before.
      */
     @JavascriptInterface
-    public String connectLaptop(String link) {
-        if (!trusted()) return "{}";
+    public String connectLaptop(String document, String link) {
+        if (!trusted(document)) return "{}";
         try {
             String[] parsed;
             try {
@@ -183,43 +179,46 @@ public final class LocalModeBridge {
      * a new main window starts on it.
      */
     @JavascriptInterface
-    public String useComputer(String url) {
+    public String useComputer(String document, String url) {
+        if (!trusted(document)) return "{}";
         return switchTo(url, null);
     }
 
     /** As {@link #useComputer}, with that computer's chats listed: a choice of the switcher. */
     @JavascriptInterface
-    public String openListOn(String url) {
+    public String openListOn(String document, String url) {
+        if (!trusted(document)) return "{}";
         return switchTo(url, "#list=1");
     }
 
     /** As {@link #useComputer}, at a new chat. */
     @JavascriptInterface
-    public String newChatOn(String url) {
+    public String newChatOn(String document, String url) {
+        if (!trusted(document)) return "{}";
         return switchTo(url, "#new=1");
     }
 
     /** A finger is on a chat of that computer's: its page may begin to get it. */
     @JavascriptInterface
-    public void expectChatOn(String url, String sessionPath) {
-        if (trusted() && url != null && sessionPath != null) activity.runOnUiThread(() -> activity.expectChat(url, sessionPath));
+    public void expectChatOn(String document, String url, String sessionPath) {
+        if (trusted(document) && url != null && sessionPath != null) activity.runOnUiThread(() -> activity.expectChat(url, sessionPath));
     }
 
     /** The page shows what it was last asked to go to, so the one that somebody came from may leave the screen. */
     @JavascriptInterface
-    public void settled() {
-        if (trusted()) page.settled();
+    public void settled(String document) {
+        if (trusted(document)) page.settled();
     }
 
     /** As {@link #useComputer}, onto one of that computer's chats: a row of the one list. */
     @JavascriptInterface
-    public String openChatOn(String url, String sessionPath) {
+    public String openChatOn(String document, String url, String sessionPath) {
+        if (!trusted(document)) return "{}";
         if (sessionPath == null || sessionPath.isEmpty()) return "{\"ok\":false,\"error\":\"That chat isn't there any more.\"}";
         return switchTo(url, "#s=" + Uri.encode(sessionPath));
     }
 
     private String switchTo(String url, String hash) {
-        if (!trusted()) return "{}";
         try {
             if (url == null || !NativeConfig.computers(activity).contains(url)) {
                 return "{\"ok\":false,\"error\":\"That computer isn't saved on this phone.\"}";
@@ -250,8 +249,8 @@ public final class LocalModeBridge {
      * computer, mode, tokens or list order. Never blocks on the network.
      */
     @JavascriptInterface
-    public String computerStatus(boolean active) {
-        if (!trusted()) return "{}";
+    public String computerStatus(String document, boolean active) {
+        if (!trusted(document)) return "{}";
         try {
             if (!active) {
                 computerProbe.cancel();
@@ -278,10 +277,10 @@ public final class LocalModeBridge {
      * No credential is part of the answer.
      */
     @JavascriptInterface
-    public String otherChats(String known) {
-        if (!trusted()) return "";
+    public String otherChats(String document, String known) {
+        if (!trusted(document)) return "";
         try {
-            String here = NativeConfig.originOf(page.trackedPageUrl());
+            String here = NativeConfig.originOf(page.trustedUrl(document));
             java.util.List<OtherChats.Computer> others = new java.util.ArrayList<>();
             for (String url : NativeConfig.computers(activity)) {
                 String origin = NativeConfig.originOf(url);
@@ -318,14 +317,14 @@ public final class LocalModeBridge {
      * one app. A page looks here as it starts and each time it comes to the front. "" when unset.
      */
     @JavascriptInterface
-    public String shared(String name) {
-        if (!trusted() || name == null) return "";
+    public String shared(String document, String name) {
+        if (!trusted(document) || name == null) return "";
         return activity.getSharedPreferences(SHARED_PREFS, Context.MODE_PRIVATE).getString(name, "");
     }
 
     @JavascriptInterface
-    public void share(String name, String value) {
-        if (!trusted() || name == null || !SHARED_NAMES.contains(name) || value == null || value.length() > MAX_SEEN_CHARS) return;
+    public void share(String document, String name, String value) {
+        if (!trusted(document) || name == null || !SHARED_NAMES.contains(name) || value == null || value.length() > MAX_SEEN_CHARS) return;
         activity.getSharedPreferences(SHARED_PREFS, Context.MODE_PRIVATE).edit().putString(name, value).apply();
     }
 
@@ -335,9 +334,9 @@ public final class LocalModeBridge {
      * markers in its own origin's storage, where no other computer's page can read them.
      */
     @JavascriptInterface
-    public void keepSeen(String markers) {
-        if (!trusted() || markers == null || markers.length() > MAX_SEEN_CHARS) return;
-        String here = NativeConfig.originOf(page.trackedPageUrl());
+    public void keepSeen(String document, String markers) {
+        if (!trusted(document) || markers == null || markers.length() > MAX_SEEN_CHARS) return;
+        String here = NativeConfig.originOf(page.trustedUrl(document));
         if (here == null) return;
         activity.getSharedPreferences(SEEN_PREFS, Context.MODE_PRIVATE).edit().putString(here, markers).apply();
     }
@@ -357,8 +356,8 @@ public final class LocalModeBridge {
      * are left.
      */
     @JavascriptInterface
-    public void forgetComputer(String url) {
-        if (!trusted() || url == null) return;
+    public void forgetComputer(String document, String url) {
+        if (!trusted(document) || url == null) return;
         boolean activeChanged = NativeConfig.forgetComputer(activity, url);
         String origin = NativeConfig.originOf(url);
         OTHER_CHATS.forget(origin);
@@ -373,63 +372,63 @@ public final class LocalModeBridge {
 
     /** Install or upgrade the runtime if needed, then start it; progress shows in state(). */
     @JavascriptInterface
-    public void prepare() {
-        if (!trusted()) return;
+    public void prepare(String document) {
+        if (!trusted(document)) return;
         LocalRuntime.get(activity).prepare();
     }
 
     /** Settings › Phone access › "Phone tools for the agent"; state().phoneTools reads it back. */
     @JavascriptInterface
-    public void setPhoneTools(boolean on) {
-        if (!trusted()) return;
+    public void setPhoneTools(String document, boolean on) {
+        if (!trusted(document)) return;
         LocalRuntime.get(activity).setPhoneTools(on);
     }
 
     @JavascriptInterface
-    public void providersStart() {
-        if (!trusted()) return;
+    public void providersStart(String document) {
+        if (!trusted(document)) return;
         ProviderLogin.startProviders(LocalRuntime.get(activity));
     }
 
     @JavascriptInterface
-    public String providersPoll() {
-        if (!trusted()) return "{\"running\":false,\"raw\":\"[]\"}";
+    public String providersPoll(String document) {
+        if (!trusted(document)) return "{\"running\":false,\"raw\":\"[]\"}";
         return ProviderLogin.pollProviders();
     }
 
     @JavascriptInterface
-    public void loginStart(String providerId) {
-        if (!trusted()) return;
+    public void loginStart(String document, String providerId) {
+        if (!trusted(document)) return;
         ProviderLogin.start(activity, LocalRuntime.get(activity), providerId);
     }
 
     @JavascriptInterface
-    public void loginInput(String text) {
-        if (!trusted()) return;
+    public void loginInput(String document, String text) {
+        if (!trusted(document)) return;
         ProviderLogin.input(text);
     }
 
     @JavascriptInterface
-    public String loginState() {
-        if (!trusted()) return "{}";
+    public String loginState(String document) {
+        if (!trusted(document)) return "{}";
         return ProviderLogin.state();
     }
 
     @JavascriptInterface
-    public void loginCancel() {
-        if (!trusted()) return;
+    public void loginCancel(String document) {
+        if (!trusted(document)) return;
         ProviderLogin.cancel();
     }
 
     /** Reserve the browser redirect before opening consent. Only the paired origin can receive it. */
     @JavascriptInterface
-    public synchronized String openProviderLoopback(String authorizationUrl, String pairingToken) {
-        String origin = NativeConfig.originOf(page.trackedPageUrl());
+    public synchronized String openProviderLoopback(String document, String authorizationUrl, String pairingToken) {
+        String origin = NativeConfig.originOf(page.trustedUrl(document));
         if (origin == null || !origin.equals(NativeConfig.originOf(NativeConfig.laptopUrl(activity)))
                 || LocalRuntime.get(activity).mode() != LocalRuntime.Mode.LAPTOP) {
             return "Open sign-in from your paired computer in Pulse.";
         }
-        closeProviderLoopback();
+        closeProviderLoopback(document);
         try {
             ProviderLoopback loopback = new ProviderLoopback(authorizationUrl);
             providerLoopback = loopback;
@@ -437,14 +436,14 @@ public final class LocalModeBridge {
             activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(authorizationUrl)));
             return "";
         } catch (IllegalArgumentException | IOException | ActivityNotFoundException ignored) {
-            closeProviderLoopback();
+            closeProviderLoopback(document);
             return "Could not open the browser callback on this phone. Close any other sign-in and try again.";
         }
     }
 
     @JavascriptInterface
-    public synchronized void closeProviderLoopback() {
-        if (!trusted()) return;
+    public synchronized void closeProviderLoopback(String document) {
+        if (!trusted(document)) return;
         if (providerLoopback != null) providerLoopback.close();
         providerLoopback = null;
     }
@@ -477,8 +476,8 @@ public final class LocalModeBridge {
 
     /** What the phone agent may do: {storage,install,accessibility,battery,notifications}. */
     @JavascriptInterface
-    public String access() {
-        if (!trusted()) return "{}";
+    public String access(String document) {
+        if (!trusted(document)) return "{}";
         try {
             return new JSONObject()
                     .put("storage", hasStorage())
@@ -496,8 +495,8 @@ public final class LocalModeBridge {
 
     /** Open the system screen or prompt that grants {@code kind} (see access()). */
     @JavascriptInterface
-    public void grant(String kind) {
-        if (!trusted() || kind == null) return;
+    public void grant(String document, String kind) {
+        if (!trusted(document) || kind == null) return;
         activity.runOnUiThread(() -> {
             switch (kind) {
                 case "storage": grantStorage(); break;
@@ -512,22 +511,22 @@ public final class LocalModeBridge {
 
     /** Restricted settings and permanently denied permissions need the app's own details page. */
     @JavascriptInterface
-    public void openAppSettings() {
-        if (!trusted()) return;
+    public void openAppSettings(String document) {
+        if (!trusted(document)) return;
         activity.runOnUiThread(() ->
                 launch(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri()), null));
     }
 
     @JavascriptInterface
-    public void openNetworkSettings() {
-        if (!trusted()) return;
+    public void openNetworkSettings(String document) {
+        if (!trusted(document)) return;
         activity.runOnUiThread(() -> {
-            if (trusted()) launch(new Intent(Settings.ACTION_WIRELESS_SETTINGS), null);
+            if (trusted(document)) launch(new Intent(Settings.ACTION_WIRELESS_SETTINGS), null);
         });
     }
 
-    private boolean trusted() {
-        String url = page.trackedPageUrl();
+    private boolean trusted(String document) {
+        String url = page.trustedUrl(document);
         if (url == null) return false;
         if (url.startsWith(BUNDLED_ASSETS)) return true;
         String origin = NativeConfig.originOf(url);

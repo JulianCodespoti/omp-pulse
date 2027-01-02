@@ -57,7 +57,7 @@ mod dialogs;
 mod endpoint;
 #[cfg(unix)]
 pub mod handover;
-mod install;
+pub(crate) mod install;
 mod rpc;
 mod stream;
 

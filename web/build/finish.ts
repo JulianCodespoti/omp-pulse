@@ -51,7 +51,7 @@ async function dropUnused(): Promise<void> {
   }));
 }
 
-function outDirPlugin(name: string, finish: (outDir: string) => Promise<void>) {
+export function outDirPlugin(name: string, finish: (outDir: string) => Promise<void>) {
   let outDir = "";
   return {
     name,

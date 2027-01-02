@@ -44,6 +44,7 @@ Everything you would check at your desk, from wherever you are. Pulse shows the 
 - **Get a tap when it needs you.** Pulse notifies you when a reply is ready or the agent is waiting on you, even when the app is closed. Open **Activity** in the chat menu to review notifications and extension updates.
 - **Answer in one tap.** When the agent needs a decision, pick a choice and it carries on, with no typing.
 - **Check the work before it lands.** See exactly what changed, open any file, run a command in a terminal, and watch helper agents and the to-do list.
+- **Point at what should change.** Open the page your agent is building, tap a part of it and say what you want; then swipe between before and after. Works for pictures, documents and 3D parts too. [How it works](docs/user/reviewing.md).
 - **Every conversation, one swipe away.** Sessions are grouped by project, and you can search every conversation by title or by what was said.
 - **Make it yours.** Add your own buttons, status chips and cards with [plugins](docs/user/plugins.md), or type `/pulse-plugin` and ask your agent to build one. Nothing runs until you approve it.
 

@@ -17,6 +17,7 @@ pub mod director_twins;
 pub mod git_changes;
 pub mod http;
 pub(crate) mod library;
+pub mod preview;
 pub mod push;
 pub mod saved_images;
 pub mod ws;

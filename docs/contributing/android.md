@@ -20,6 +20,14 @@ own daemon end to end is in [deploying.md](deploying.md); release builds are in
 
 Gradle runs through the wrapper, `mobile/android/gradlew`.
 
+Use a current Android System WebView on the phone or emulator. The app needs
+[document-start scripts](https://developer.android.com/reference/androidx/webkit/WebViewCompat#addDocumentStartJavaScript(android.webkit.WebView,java.lang.String,java.util.Set))
+for its Android controls, including the first-run and offline choosers.
+[Stable WebView 91](https://chromium.googlesource.com/chromium/src/+/91.0.4472.77/android_webview/support_library/java/src/org/chromium/support_lib_glue/SupportLibWebViewChromiumFactory.java)
+added support. On a provider without it the controls stay off, rather than
+letting a preview use them. Copying pixels from a live preview also needs
+Android 8.0 (API 26) or newer.
+
 ## A public debug build on a laptop
 
 No baked daemon URL; the app shows onboarding on first run.

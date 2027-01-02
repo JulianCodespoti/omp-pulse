@@ -18,10 +18,10 @@ Last verified: 2027-01-02
 | `authority/receipt_proof.rs` | 608 | Settle `uncertain` command receipts from the session transcript. |
 | `authority/session_state.rs` | 1866 | Canonical session owner, turn, approval and activity state with revisioned projections. |
 | `bin/omp-pulse/director.rs` | 85 | `omp-pulse director`: which other computers' chats this computer's Director looks after. |
-| `bin/omp-pulse/main.rs` | 1882 | Daemon wiring for omp-pulse: CLI dispatch, module construction, the single event serializer (router task), supervision, serving, and graceful shutdown. |
+| `bin/omp-pulse/main.rs` | 1887 | Daemon wiring for omp-pulse: CLI dispatch, module construction, the single event serializer (router task), supervision, serving, and graceful shutdown. |
 | `bin/omp-pulse/native_publish.rs` | 450 | Private, synchronous publication protocol for the Android archive importer. |
 | `bin/omp-pulse/plugin.rs` | 310 | `omp-pulse plugin <verb>`: manage plugin folders from the terminal. |
-| `bin/omp-pulse/setup.rs` | 621 | `omp-pulse setup`, `pair` and `service`: the commands that get Pulse running on this computer and a phone connected to it. |
+| `bin/omp-pulse/setup.rs` | 626 | `omp-pulse setup`, `pair` and `service`: the commands that get Pulse running on this computer and a phone connected to it. |
 | `cli.rs` | 840 | Command-line interface. |
 | `doctor.rs` | 1067 | `omp_pulse doctor` — self-test of the daemon chain, portable across platforms. |
 | `lib.rs` | 41 | The omp-pulse daemon as a library. |
@@ -46,7 +46,7 @@ Last verified: 2027-01-02
 | `omp/child/agents.rs` | 412 | Bounded agent conversation discovery for one native child binding. |
 | `omp/child/busy.rs` | 484 | Versioned CPU-work signal for the phone wake lock: every OMP child (including boots and one-shot scopes), native maintenance and active ASR. |
 | `omp/child/call.rs` | 481 | Voice calls. |
-| `omp/child/catalogue.rs` | 1084 | Read-only command and model catalogues cached per project. |
+| `omp/child/catalogue.rs` | 1085 | Read-only command and model catalogues cached per project. |
 | `omp/child/ephemeral.rs` | 146 | Caller-scope cleanup and reap-owned admission for unregistered RPC children. |
 | `omp/child/extension.rs` | 423 | The helper extension every phone-driven omp child loads with `-e`. |
 | `omp/child/follow.rs` | 442 | Keeping each child registered under the file omp really writes, and each call on the file it is meant for. |
@@ -85,7 +85,7 @@ Last verified: 2027-01-02
 | `plugins/skill.rs` | 399 | The `pulse-plugin` omp skill and `/pulse-plugin` command, which teach an agent to build, check and link a plugin. |
 | `plugins/sources.rs` | 735 | Plugin sources: runs the host commands an enabled plugin declared and hands back their latest output, so a sandboxed client script can show host data without any other access to the machine. |
 | `plugins/testkit.rs` | 81 | Test-only fixtures for the plugin modules: a self-cleaning scratch folder and a manifest builder, so the manifest, registry and source tests build their plugin folders the same way. |
-| `server.rs` | 22 | What the phone talks to: the HTTP and WebSocket API, the per-client fan-out hub and its delta encoding, notifications, paired devices, the embedded web app, and the features behind individual endpoint |
+| `server.rs` | 23 | What the phone talks to: the HTTP and WebSocket API, the per-client fan-out hub and its delta encoding, notifications, paired devices, the embedded web app, and the features behind individual endpoint |
 | `server/asr.rs` | 892 | Speech-to-text for the phone's dictation button. |
 | `server/assets.rs` | 432 | The web client and the Android app, as the daemon serves them. |
 | `server/assets/published.rs` | 186 | Web clients and the Android app published beside the daemon, on disk. |
@@ -104,7 +104,7 @@ Last verified: 2027-01-02
 | `server/director_talk.rs` | 479 | What was said about something, in all of the chats. |
 | `server/director_twins.rs` | 240 | The same job, given to two chats. |
 | `server/git_changes.rs` | 1489 | Git working-tree changes of a session's cwd against HEAD, for the phone's Workspace → Changes panel. |
-| `server/http.rs` | 952 | Axum HTTP router: REST API (wire-identical to omp-remote/server.ts), static UI serving, and the /ws endpoint. |
+| `server/http.rs` | 960 | Axum HTTP router: REST API (wire-identical to omp-remote/server.ts), static UI serving, and the /ws endpoint. |
 | `server/http/attachment.rs` | 210 | Documents attached to a message: saved with the conversation's own files so the agent can open them with `local://`, as omp's prompt channel carries only text and images. |
 | `server/http/auth.rs` | 663 | Bearer-token authentication and per-route roles, plus the device pairing, listing and revocation endpoints. |
 | `server/http/bootstrap.rs` | 618 | Single-request client bootstrap, conditional ETag responses, background admin cache warmup, external config watching and WebSocket cache-invalidation pushes over the `__sessions__` channel. |
@@ -142,8 +142,8 @@ Last verified: 2027-01-02
 | `server/http/omp_admin.rs` | 695 | Control/Admin HTTP boundary for omp settings, catalogue, jobs and MCP. |
 | `server/http/ownership.rs` | 139 | Per-write ownership routing: the cached terminal-owner verdict and `write_path`. |
 | `server/http/plugins.rs` | 189 | Plugin endpoints for paired devices: the catalogue, a plugin's client script, the on/off decision, option values, the latest reading of a declared host source and the run of a declared host action. |
-| `server/http/preview.rs` | 547 | Authenticated page previews: a localhost dev server or an HTML file on this computer, shown on the phone under a short-lived capability path. |
-| `server/http/preview/folder.rs` | 381 | Folder grants: an HTML file on this computer, opened as a page on the phone. |
+| `server/http/preview.rs` | 137 | What the phone asks about previews: which dev servers a chat can show, and the address that opens one (`src/server/preview.rs` answers there). |
+| `server/http/preview/folder.rs` | 509 | An HTML file on this computer, opened as a page on the phone: a report that an agent wrote, which no server serves. |
 | `server/http/prompt.rs` | 802 | The send path: opening and pre-warming sessions, then admitting a prompt and dispatching it to the writer that owns the session. |
 | `server/http/prompt/sending.rs` | 285 | Messages on their way to an agent, for an update of the daemon (src/swap.rs): it waits for those that are being handed over, and the next daemon sends the ones that wait for a free agent. |
 | `server/http/providers.rs` | 864 | Model-provider management for paired devices: list providers and sign in through `omp login`. |
@@ -157,6 +157,16 @@ Last verified: 2027-01-02
 | `server/http/telemetry.rs` | 249 | `/api/telemetry`: the recording's switch, the rows a phone uploads, and the middleware that records every API request. |
 | `server/library.rs` | 613 | Local, versioned working knowledge for omp and Director. |
 | `server/library/store.rs` | 140 | The knowledge ledger, opt-in switch and read counters. |
+| `server/preview.rs` | 439 | Live previews: a dev server on this computer, open and working on the phone, over the connection that Pulse already has. |
+| `server/preview/beside.rs` | 298 | A page that talks to another server on this computer: an app on one port and its API on the next. |
+| `server/preview/cookies.rs` | 134 | The cookies of a dev server, on a host that it shares with everything else. |
+| `server/preview/door.rs` | 331 | Finds the address on which a phone reaches the preview listener, given the one on which it reached Pulse. |
+| `server/preview/modules.rs` | 314 | What a page imports before any of it runs, found out before a phone asks. |
+| `server/preview/page.rs` | 280 | Puts Pulse's helper at the start of a page that passes through. |
+| `server/preview/pass.rs` | 302 | What lets a browser see a live preview: a signed ticket in the address that opens it, which the preview's listener trades for a signed cookie. |
+| `server/preview/proxy.rs` | 678 | Carries a request of a preview to a dev server on this computer and brings the answer back as it comes: uploads, event streams and sockets included. |
+| `server/preview/servers.rs` | 729 | Which servers on this computer a chat may want to show: what listens on loopback, which of it was started in the chat's project folder or by its agent, and what its pages are called. |
+| `server/preview/wire.rs` | 150 | Connections to the dev servers on this computer, plain and over TLS. |
 | `server/push.rs` | 1127 | Web-push notifications with a persisted device-scoped subscription store. |
 | `server/push/alerts.rs` | 630 | Feeds [`super::policy`] with what omp reports, and carries out what it decides. |
 | `server/push/inbox.rs` | 894 | The daemon's shared notification inbox: one bounded, durable list of recent notifications with shared read/dismissed state, and the cursor-addressed stream clients resume from. |
@@ -167,7 +177,7 @@ Last verified: 2027-01-02
 | `server/push/webpush.rs` | 759 | Web Push implemented in-house: RFC 8291 payload encryption in RFC 8188 records, VAPID (RFC 8292) authorization and the notification payload. |
 | `server/saved_images.rs` | 510 | Durable copies of remote images a conversation embeds ("Save image"). |
 | `server/saved_images/testkit.rs` | 239 | A hermetic HTTPS upstream for tests: a real TLS server on 127.0.0.1 whose certificate chains to a private test CA. |
-| `server/ws.rs` | 2816 | WS client registry / fan-out hub. |
+| `server/ws.rs` | 2817 | WS client registry / fan-out hub. |
 | `server/ws/checkpoint.rs` | 384 | Bounded, owner-fenced snapshots at the instant a chat socket subscribes. |
 | `service.rs` | 577 | Running the daemon as the user's own background service. |
 | `service/launchd.rs` | 227 | launchd (macOS): a LaunchAgent in the user's own `gui/<uid>` domain. |
@@ -208,7 +218,7 @@ Last verified: 2027-01-02
 | `sessions/watcher.rs` | 1083 | Cross-platform session-file tailer. |
 | `setup.rs` | 478 | The part of `omp-pulse setup` that reaches outside Pulse's own files: start the background service and create the HTTPS address, so one command ends at a QR code a phone can use. |
 | `swap.rs` | 600 | Replacing the running daemon with another build, without ending what it runs. |
-| `tailscale.rs` | 704 | Tailscale's HTTPS front door: find the one that serves this daemon, say what stands in the way when there is none, and create it on request. |
+| `tailscale.rs` | 737 | Tailscale's HTTPS front door: find the one that serves this daemon, say what stands in the way when there is none, and create it on request. |
 | `task.rs` | 34 | Spawning work, in a shape that compiles in pieces. |
 | `telemetry.rs` | 843 | Opt-in recording of how Pulse behaves, for finding and fixing problems later. |
 | `terminal.rs` | 5 | The laptop's terminals: opening a conversation in a new herdr or Tern tab and closing an idle desktop owner through its link. |
@@ -216,9 +226,9 @@ Last verified: 2027-01-02
 | `terminal/handoff/queue.rs` | 184 | Bounded desktop handoffs that outlive the HTTP request, not the daemon. |
 | `terminal/handoff/tern.rs` | 726 | Tern half of the phone -> laptop handoff. |
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
-| `types.rs` | 1553 | Shared types for the omp-pulse daemon. |
+| `types.rs` | 1629 | Shared types for the omp-pulse daemon. |
 
-Totals: 209 module files, 120002 lines (test-only files excluded).
+Totals: 219 module files, 123505 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

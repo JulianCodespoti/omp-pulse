@@ -88,6 +88,17 @@ impl Default for SavedImageConfig {
     }
 }
 
+/// Where live previews of dev servers are answered
+/// (`src/server/preview.rs`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PreviewConfig {
+    /// The port to listen on; the one after Pulse's own when nobody chose.
+    pub port: Option<u16>,
+    /// The HTTPS origin that leads to it, for a proxy that only its operator can
+    /// give a second address.
+    pub origin: Option<String>,
+}
+
 /// `https://Host[:443]/` -> `https://host`. Accepts only a bare HTTPS origin:
 /// no userinfo, path, query or fragment, so an allow-list entry can never
 /// widen into "anything on that host".
@@ -265,6 +276,7 @@ pub struct Config {
     pub terminal: TerminalPreference,
     /// Remote-image saving: operator allow-list and limits (see [`SavedImageConfig`]).
     pub saved_images: SavedImageConfig,
+    pub previews: PreviewConfig,
 }
 
 /// Optional view of `config.toml`. Every key is optional; unknown keys are
@@ -298,6 +310,8 @@ struct FileConfig {
     saved_image_timeout_secs: Option<u64>,
     saved_image_max_concurrent: Option<usize>,
     saved_image_store_max_bytes: Option<u64>,
+    preview_port: Option<u16>,
+    preview_origin: Option<String>,
 }
 
 /// A single env var holding a path; empty means unset.
@@ -574,6 +588,19 @@ impl Config {
                 Some(raw) => TerminalPreference::parse(&raw)?,
                 None => file.terminal.unwrap_or_default(),
             },
+            previews: PreviewConfig {
+                port: env_nonempty("OMP_PULSE_PREVIEW_PORT")
+                    .and_then(|v| v.trim().parse().ok())
+                    .or(file.preview_port),
+                origin: env_nonempty("OMP_PULSE_PREVIEW_ORIGIN")
+                    .or(file.preview_origin)
+                    .map(|raw| normalize_https_origin(&raw))
+                    .transpose()
+                    .map_err(|_| {
+                        "preview_origin must be an HTTPS origin such as \
+                         https://previews.example.com, without a path"
+                    })?,
+            },
             saved_images: {
                 let defaults = SavedImageConfig::default();
                 let number =
@@ -775,6 +802,14 @@ pub fn default_config_toml() -> &'static str {
 
 # HTTP port for the PWA and API.
 # port = 7681
+
+# Port for live previews of dev servers, which a phone sees as an address of its
+# own. Default: the one after `port`.
+# preview_port = 7682
+
+# The HTTPS origin that leads to that port, for a reverse proxy in front of
+# Pulse. Not needed with Tailscale or a plain address: Pulse finds it itself.
+# preview_origin = ""
 
 # Where omp keeps its sessions (normally ~/.omp/agent/sessions). Pulse
 # follows your omp profile and agent directory. If the legacy Pulse folder
@@ -1377,6 +1412,47 @@ mod tests {
             "ftp://host",
         ] {
             assert!(normalize_https_origin(bad).is_err(), "{bad:?} was accepted");
+        }
+    }
+
+    #[test]
+    fn previews_take_their_address_from_the_operator_when_he_has_one() {
+        let tmp = testenv::scratch("preview-config");
+        let home = tmp.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let file = tmp.join("config.toml");
+        let previews = |text: &str, env: &[(&'static str, Option<&str>)]| {
+            std::fs::write(&file, text).unwrap();
+            let _env = testenv::set_env_owned(&full_env(&home, env));
+            let config = Some(file.clone());
+            Config::from_layers(&CliOverrides {
+                config,
+                ..Default::default()
+            })
+            .map(|config| config.previews)
+        };
+        let says = |port, origin: Option<&str>| PreviewConfig {
+            port,
+            origin: origin.map(Into::into),
+        };
+        assert_eq!(previews("", &[]).unwrap(), says(None, None));
+        let in_file = "preview_port = 9000\npreview_origin = \"https://Previews.example/\"\n";
+        assert_eq!(
+            previews(in_file, &[]).unwrap(),
+            says(Some(9000), Some("https://previews.example"))
+        );
+        let env = [
+            ("OMP_PULSE_PREVIEW_PORT", Some("9001")),
+            ("OMP_PULSE_PREVIEW_ORIGIN", Some("https://other.example")),
+        ];
+        assert_eq!(
+            previews(in_file, &env).unwrap(),
+            says(Some(9001), Some("https://other.example"))
+        );
+        // The phone has Pulse open over HTTPS there, and loads nothing plain in it.
+        for origin in ["http://previews.example", "https://example.com/previews"] {
+            let error = previews(&format!("preview_origin = \"{origin}\"\n"), &[]).unwrap_err();
+            assert!(error.contains("must be an HTTPS origin"), "{error}");
         }
     }
 

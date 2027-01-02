@@ -2,6 +2,8 @@ type NativeBridge = {
   saveOrShareFile?: (name: string, mimeType: string, base64Data: string) => boolean;
   takePendingShare?: () => string | null;
   setLightSystemBars?: (light: boolean) => void;
+  captureScreen?: (left: number, top: number, width: number, height: number) => string | null | undefined;
+  takeCapture?: (id: string) => string | null | undefined;
 };
 
 type CapacitorWindow = Window & {
@@ -56,6 +58,42 @@ async function blobToBase64(blob: Blob): Promise<string> {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
   }
   return btoa(binary);
+}
+
+/**
+ * Photograph a rectangle in this page's CSS pixels. A non-null return means
+ * the screen may change now. The promise resolves to the image, or null if
+ * encoding or delivery fails. Outside Android or on refusal, return null immediately.
+ */
+export function captureScreen(area: { left: number; top: number; width: number; height: number }): Promise<Blob | null> | null {
+  if (typeof window === "undefined") return null;
+  const bridge = (window as CapacitorWindow).OmpNative;
+  if (!bridge?.captureScreen || !bridge.takeCapture) return null;
+  const { left, top, width, height } = area;
+  const viewport = window.visualViewport;
+  const id = bridge.captureScreen(
+    left - (viewport?.offsetLeft ?? 0),
+    top - (viewport?.offsetTop ?? 0),
+    width,
+    height,
+  );
+  if (!id) return null;
+  return readCapture(bridge.takeCapture, id);
+}
+
+// Many times what a slow phone needs for a sharp screen. The page is used meanwhile.
+const CAPTURE_MS = 10_000;
+
+async function readCapture(take: (id: string) => string | null | undefined, id: string): Promise<Blob | null> {
+  const started = performance.now();
+  let image: string | null | undefined;
+  // Android says "" until the picture is made. One call that waited for it stopped the page,
+  // and gave up after a second: the comment went out without its picture.
+  do {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    image = take(id);
+  } while (image === "" && performance.now() - started < CAPTURE_MS);
+  return image ? (await fetch(image)).blob() : null;
 }
 
 /**

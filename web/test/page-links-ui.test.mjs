@@ -6,7 +6,7 @@ import { bundleDomFixture, createDomFixture, root } from './support/react-dom.mj
 
 const require = createRequire(resolve(root, 'web/package.json'));
 const react = JSON.stringify(require.resolve('react'));
-// The real Markdown, links, chips and provider; the sheet records what it was asked to open.
+// The real Markdown, links, chips and provider; the studio records what it was asked to open.
 const stubs = [{
   name: 'file-viewer-stub',
   resolveId: (id) => id === '@/app/tools/FileViewer' ? '\0file-viewer' : null,
@@ -17,12 +17,12 @@ const stubs = [{
        }`
     : null,
 }, {
-  name: 'page-preview-stub',
-  resolveId: (id) => id === '@/app/chat/PagePreviewSheet' ? '\0page-sheet' : null,
-  load: (id) => id === '\0page-sheet'
+  name: 'page-studio-stub',
+  resolveId: (id) => id === '@/app/review/PageStudio' ? '\0page-studio' : null,
+  load: (id) => id === '\0page-studio'
     ? `import { createElement as h } from ${react};
-       export function PagePreviewSheet({ open, target, sessionPath }) {
-         return open ? h('div', { 'data-testid': 'page-sheet', 'data-target': JSON.stringify(target), 'data-session': sessionPath ?? '' }) : null;
+       export function PageStudio({ open, target, sessionPath }) {
+         return open ? h('div', { 'data-testid': 'page-studio', 'data-target': JSON.stringify(target), 'data-session': sessionPath ?? '' }) : null;
        }`
     : null,
 }];
@@ -59,8 +59,8 @@ async function mount(t, session = '/s/session.jsonl', text = REPLY) {
   const q = (selector) => [...w.document.querySelectorAll(selector)];
   const openFrom = async (element) => {
     await act(async () => { element.click(); await sleep(20); });
-    const sheet = w.document.querySelector('[data-testid="page-sheet"]');
-    return sheet ? { target: JSON.parse(sheet.getAttribute('data-target')), session: sheet.getAttribute('data-session') } : null;
+    const studio = w.document.querySelector('[data-testid="page-studio"]');
+    return studio ? { target: JSON.parse(studio.getAttribute('data-target')), session: studio.getAttribute('data-session') } : null;
   };
   return { w, q, openFrom };
 }
@@ -120,13 +120,13 @@ test('outside a conversation the links stay as they were', async (t) => {
 });
 
 
-test('rows share one preview sheet but an agent link uses its own conversation', async (t) => {
+test('rows share one studio but an agent link uses its own conversation', async (t) => {
   const { q, openFrom } = await mount(t, '/chat');
   const links = q('[data-testid="page-link"]');
   assert.equal((await openFrom(links[0])).session, '/chat');
   assert.equal((await openFrom(links[1])).target.port, 3001);
-  assert.equal(q('[data-testid="page-sheet"]').length, 1);
+  assert.equal(q('[data-testid="page-studio"]').length, 1);
   await openFrom(links[2]);
-  const agent = q('[data-testid="page-sheet"]').find(sheet => sheet.dataset.session === '/agent');
+  const agent = q('[data-testid="page-studio"]').find(studio => studio.dataset.session === '/agent');
   assert.equal(JSON.parse(agent.dataset.target).port, 3002);
 });

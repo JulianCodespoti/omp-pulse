@@ -32,10 +32,6 @@ const READERS: Partial<Record<FileKind, ComponentType<DrawnFile>>> = {
     const [{ WorkbookView }, { readWorkbook }] = await Promise.all([import("./SheetView"), import("./xlsx")]);
     return { default: withBytes(WorkbookView, (bytes) => ({ workbook: readWorkbook(bytes) })) };
   }),
-  model: retryableLazy(async () => {
-    const [{ ModelView }, { readStl }] = await Promise.all([import("./ModelView"), import("./stl")]);
-    return { default: withBytes(ModelView, (bytes, name) => ({ mesh: readStl(bytes), name })) };
-  }),
 };
 
 function VideoView({ blob, name }: DrawnFile) {
@@ -74,9 +70,8 @@ class ReaderBoundary extends Component<{ children: ReactNode; fallback: (error: 
 }
 
 /**
- * A file drawn from its bytes: a picture, PDF, Word document, workbook, 3D
- * model or video. One that is damaged or too big says so and offers the way
- * out the viewer always had, another app.
+ * A file drawn from its bytes: a picture, PDF, Word document, workbook or
+ * video. One that is damaged or too big offers a way out to another app.
  */
 export function RichFileView({ session, path, name, kind, elsewhere }: {
   session: string;

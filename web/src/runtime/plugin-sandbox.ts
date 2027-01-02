@@ -41,11 +41,10 @@ const PORT_HANDOFF = "omp-pulse-plugin-port";
 /** The failure reason for a worker message that is not bounded JSON text. */
 const INVALID_MESSAGE = "The plugin sent an invalid message";
 
-// INVARIANT (Android): the shell injects `window.OmpLocal` and `window.OmpNative`
-// into every frame, including this one, and trusts by main-frame URL. Plugin text
-// must therefore never be evaluated on the frame's main thread, only inside the
-// worker. Nothing below may call eval, new Function, import(), or put plugin
-// text in a script element.
+// Android reserves `window.OmpLocal` and `window.OmpNative` for the trusted
+// top document. Only the worker may run plugin text: the frame owns the
+// control port. Never call eval, new Function, import(), or put plugin text
+// in a script element here.
 //
 // Wire format over the port. Frame to host: a STRING is a relayed worker
 // message (the only thing the worker can produce); an object is a bootstrap
@@ -54,9 +53,8 @@ const INVALID_MESSAGE = "The plugin sent an invalid message";
 // Host to frame: { c: "boot", source } once, { c: "w", d } to forward to the
 // worker, { c: "stop" } to terminate it.
 const BOOTSTRAP = String.raw`"use strict";
-// INVARIANT (Android): the shell injects window.OmpLocal and window.OmpNative into
-// every frame, including this one, and trusts by main-frame URL. Plugin text must
-// therefore never be evaluated on this thread, only inside the worker it starts.
+// This frame owns the port, not the Android controls. Keep plugin text off
+// this thread: only the worker may run it.
 (function () {
   var MAX = __MAX__;
   var port = null;

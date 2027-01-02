@@ -269,6 +269,7 @@ pub(crate) fn fixture_manager() -> ChildManager {
         asr_threads: 1,
         terminal: crate::types::TerminalPreference::Auto,
         saved_images: Default::default(),
+        previews: Default::default(),
     };
     ChildManager {
         chosen_cap: AtomicUsize::new(0),

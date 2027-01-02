@@ -79,3 +79,18 @@ export function removeAgentDraftReference(projection: AgentDraftProjection, iden
   if (references.length === 0) return null;
   return { ...projection, references, text: canonicalText(projection.prefix, references) };
 }
+
+/** What is left once these were sent without the rest. One that was changed since has not been sent. */
+export function withoutReferences(projection: AgentDraftProjection, sent: readonly DraftReference[]): AgentDraftProjection | null {
+  const references = projection.references.filter(({ identity, text }) => !sent.some((other) => other.identity === identity && other.text === text));
+  return references.length ? { ...projection, references, text: canonicalText(projection.prefix, references) } : null;
+}
+
+/** The same for a draft that is only text, in which a reference is a paragraph of its own. */
+export function withoutReferenceText(draft: string, sent: readonly DraftReference[]): string {
+  return sent.reduce((left, { text }) => {
+    const at = `\n\n${left}\n\n`.indexOf(`\n\n${text}\n\n`);
+    if (at < 0) return left;
+    return [left.slice(0, Math.max(0, at - 2)), left.slice(at + text.length + 2)].filter(Boolean).join("\n\n");
+  }, draft);
+}

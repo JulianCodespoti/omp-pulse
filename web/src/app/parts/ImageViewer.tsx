@@ -1,13 +1,13 @@
 "use client";
 
-import { CheckIcon, DownloadIcon, MessageSquarePlusIcon, MicIcon, Share2Icon, XIcon } from "lucide-react";
+import { CheckIcon, DownloadIcon, MessageSquarePlusIcon, MicIcon, Share2Icon, SquareSplitHorizontalIcon, XIcon } from "lucide-react";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 
 import { usePictureComments } from "../comments/PictureComments";
 import { Microphone } from "../composer/DictationScope";
 import type { DictationCapture } from "../../runtime/dictation-capture";
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Stage, StageAction, StageBar, STAGE_ACTION } from "@/app/ui/Stage";
 import { showToast } from "@/app/Notices";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
@@ -15,6 +15,7 @@ import type { CommentSubject } from "@/domain/result-comment";
 import { prefersReducedMotion } from "@/platform/appearance";
 import { isNativeShell } from "@/platform/native-shell";
 import type { Picture } from "./PictureSet";
+import { clampView, dismissPicture, DISMISS_FADE_PX, DOUBLE_TAP_MS, DOUBLE_TAP_SCALE, TAP_SLOP_PX, zoomView, type Point } from "./picture-gestures";
 
 // Full-screen image viewer with pinch, pan, double-tap and wheel zoom.
 //
@@ -38,23 +39,11 @@ import type { Picture } from "./PictureSet";
 // place: a tap points at a spot, a drag draws a box, and neither zooms, closes
 // nor moves the picture. Two fingers still zoom and move it.
 
-const MIN_SCALE = 1;
-const MAX_SCALE = 8;
-const DOUBLE_TAP_SCALE = 3;
-const DOUBLE_TAP_MS = 300;
-const TAP_SLOP_PX = 8;
-// Swipe-down dismiss at scale 1: release past this distance, or flick faster
-// than the speed, to close; the backdrop is fully faded by DISMISS_FADE_PX.
-const DISMISS_DISTANCE_PX = 96;
-const DISMISS_FLICK_PX_PER_MS = 0.5;
-const DISMISS_FADE_PX = 400;
 // Going to the next picture: past this part of the screen, or a flick that way.
 const TURN_PART = 0.25;
 const TURN_FLICK_PX_PER_MS = 0.4;
 const TURN_MS = 200;
 const TURN_GAP_PX = 24;
-
-type Point = { x: number; y: number };
 
 // Subscribe only while the viewer is open. A meter tick must not re-render
 // every thumbnail in a long conversation or disturb the zoom gesture.
@@ -101,6 +90,8 @@ export function ImageViewer({
     at: number;
     of: number;
     go: (by: -1 | 1) => void;
+    decoded: (id: string, aspect: number) => void;
+    compare?: () => void;
   } | null;
 }) {
   const capture = useContext(Microphone);
@@ -236,11 +227,7 @@ export function ImageViewer({
     const stage = stageRef.current;
     if (!img || !stage) return;
     const v = view.current;
-    v.s = Math.min(MAX_SCALE, Math.max(MIN_SCALE, v.s));
-    const maxX = Math.max(0, (img.offsetWidth * v.s - stage.clientWidth) / 2);
-    const maxY = Math.max(0, (img.offsetHeight * v.s - stage.clientHeight) / 2);
-    v.tx = Math.min(maxX, Math.max(-maxX, v.tx));
-    v.ty = Math.min(maxY, Math.max(-maxY, v.ty));
+    clampView(v, img.offsetWidth * v.s - stage.clientWidth, img.offsetHeight * v.s - stage.clientHeight);
   }, []);
 
   // Screen point relative to the stage centre.
@@ -250,11 +237,7 @@ export function ImageViewer({
   }, []);
 
   const zoomAbout = useCallback((f: Point, next: number) => {
-    const v = view.current;
-    const s2 = Math.min(MAX_SCALE, Math.max(MIN_SCALE, next));
-    v.tx = f.x - ((f.x - v.tx) * s2) / v.s;
-    v.ty = f.y - ((f.y - v.ty) * s2) / v.s;
-    v.s = s2;
+    zoomView(view.current, f, next);
   }, []);
 
   const reset = useCallback(() => {
@@ -474,7 +457,7 @@ export function ImageViewer({
       // closes; anything less springs back.
       g.dismissing = false;
       const dy = view.current.ty;
-      if (e.type !== "pointercancel" && (dy >= DISMISS_DISTANCE_PX || (dy > TAP_SLOP_PX && g.vy >= DISMISS_FLICK_PX_PER_MS))) {
+      if (e.type !== "pointercancel" && dismissPicture(dy, g.vy, e.timeStamp - g.lastMoveAt)) {
         changeOpen(false);
         return;
       }
@@ -525,143 +508,109 @@ export function ImageViewer({
   };
 
   return (
-    <Dialog
+    <Stage
+      // The drag-down dismiss fades its black inline.
+      ref={popupRef}
+      title={alt || "Image"}
       open={open}
       onOpenChange={(next) => {
         // Back and Escape leave commenting first, and the picture after it.
         if (!next && commenting) comments.leave();
         else changeOpen(next);
       }}
+      // Focus the stage, not the first button: auto-focusing Close drew a
+      // focus ring on it every time the viewer opened from a tap.
+      initialFocus={stageRef}
+      onKeyDown={(event) => {
+        if (!commenting && (event.key === "ArrowLeft" || event.key === "ArrowRight")) turnTo(event.key === "ArrowLeft" ? -1 : 1);
+      }}
     >
-      <DialogContent
-        ref={popupRef}
-        showCloseButton={false}
-        // A sideways swipe is for the next picture, and opened the chat list beneath it.
-        data-swipe-ignore=""
-        // Focus the stage, not the first button: auto-focusing Close drew a
-        // focus ring on it every time the viewer opened from a tap.
-        initialFocus={stageRef}
-        // Full-bleed black, like the platform photo viewer: no translucent
-        // chat showing through, no frame around the picture. The drag-down
-        // dismiss fades this background inline.
-        className="flex h-dvh w-screen max-w-none flex-col gap-0 rounded-none bg-black p-0 ring-0 shadow-none sm:max-w-none"
-        onKeyDown={(event) => {
-          if (!commenting && (event.key === "ArrowLeft" || event.key === "ArrowRight")) turnTo(event.key === "ArrowLeft" ? -1 : 1);
-        }}
+      <div
+        ref={bindStage}
+        data-testid="image-viewer-stage"
+        tabIndex={-1}
+        data-commenting={commenting || undefined}
+        className={cn(
+          "relative flex min-h-0 w-full flex-1 touch-none items-center justify-center overflow-hidden outline-none select-none",
+          commenting ? "!cursor-crosshair" : "cursor-zoom-in",
+        )}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+        // Keeps the keyboard up when the spot is moved while its words are being written.
+        onMouseDown={commenting ? (event) => event.preventDefault() : undefined}
+        // Not on the release of the finger: the words open where the finger
+        // was, and the click that comes after the release pressed whatever
+        // of theirs was now under it.
+        onClick={commenting ? (event) => {
+          if (!gesture.current.moved) comments.tap({ x: event.clientX, y: event.clientY });
+        } : undefined}
       >
-        <DialogTitle className="sr-only">{alt || "Image"}</DialogTitle>
-        <div
-          ref={bindStage}
-          data-testid="image-viewer-stage"
-          tabIndex={-1}
-          data-commenting={commenting || undefined}
-          className={cn(
-            "relative flex min-h-0 w-full flex-1 touch-none items-center justify-center overflow-hidden outline-none select-none",
-            commenting ? "!cursor-crosshair" : "cursor-zoom-in",
-          )}
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={onPointerUp}
-          onPointerCancel={onPointerUp}
-          // Keeps the keyboard up when the spot is moved while its words are being written.
-          onMouseDown={commenting ? (event) => event.preventDefault() : undefined}
-          // Not on the release of the finger: the words open where the finger
-          // was, and the click that comes after the release pressed whatever
-          // of theirs was now under it.
-          onClick={commenting ? (event) => {
-            if (!gesture.current.moved) comments.tap({ x: event.clientX, y: event.clientY });
-          } : undefined}
-        >
-          <div ref={stripRef} className="absolute inset-0">
-            {[
-              { side: 0, id: shownId ?? "only", src, alt, mimeType, failed: turn?.failed },
-              ...(turn?.previous && !commenting ? [{ side: -1, ...turn.previous }] : []),
-              ...(turn?.next && !commenting ? [{ side: 1, ...turn.next }] : []),
-            ].map((picture) => (
-              <div
-                key={picture.id}
-                aria-hidden={picture.side !== 0 || undefined}
-                className="absolute inset-0 flex items-center justify-center"
-                style={picture.side ? { transform: `translateX(calc(${picture.side * 100}% + ${picture.side * TURN_GAP_PX}px))` } : undefined}
-              >
-                {picture.src ? (
-                  <img
-                    ref={picture.side ? undefined : imgRef}
-                    src={picture.src}
-                    alt={picture.alt ?? ""}
-                    draggable={false}
-                    onLoad={picture.side ? undefined : () => apply(false)}
-                    // An SVG is drawn for paper: its black lines vanish on this black.
-                    className={cn("max-h-full max-w-full object-contain will-change-transform", picture.mimeType === "image/svg+xml" && "bg-white")}
-                  />
-                ) : picture.failed ? <p className="text-ui text-white/70">Couldn’t load image</p> : <Spinner size={24} className="text-white/70" />}
-              </div>
-            ))}
-          </div>
-          {commenting ? (
-            <div ref={bindMarks} aria-hidden className="pointer-events-none absolute left-1/2 top-1/2">{comments.marks}</div>
+        <div ref={stripRef} className="absolute inset-0">
+          {[
+            { side: 0, id: shownId ?? "only", src, alt, mimeType, failed: turn?.failed },
+            ...(turn?.previous && !commenting ? [{ side: -1, ...turn.previous }] : []),
+            ...(turn?.next && !commenting ? [{ side: 1, ...turn.next }] : []),
+          ].map((picture) => (
+            <div
+              key={picture.id}
+              aria-hidden={picture.side !== 0 || undefined}
+              className="absolute inset-0 flex items-center justify-center"
+              style={picture.side ? { transform: `translateX(calc(${picture.side * 100}% + ${picture.side * TURN_GAP_PX}px))` } : undefined}
+            >
+              {picture.src ? (
+                <img
+                  ref={picture.side ? undefined : imgRef}
+                  src={picture.src}
+                  alt={picture.alt ?? ""}
+                  draggable={false}
+                  onLoad={({ currentTarget }) => {
+                    if (!picture.side) apply(false);
+                    turn?.decoded(picture.id, currentTarget.naturalWidth / currentTarget.naturalHeight);
+                  }}
+                  // An SVG is drawn for paper: its black lines vanish on this black.
+                  className={cn("max-h-full max-w-full object-contain will-change-transform", picture.mimeType === "image/svg+xml" && "bg-white")}
+                />
+              ) : picture.failed ? <p className="text-ui text-white/70">Couldn’t load image</p> : <Spinner size={24} className="text-white/70" />}
+            </div>
+          ))}
+        </div>
+        {commenting ? (
+          <div ref={bindMarks} aria-hidden className="pointer-events-none absolute left-1/2 top-1/2">{comments.marks}</div>
+        ) : null}
+      </div>
+      {commenting ? comments.panel : null}
+      {/* Close leads (the Android back/close position), Share/Download trail. */}
+      <StageBar className={commenting ? "hidden" : undefined}>
+        <StageAction Icon={XIcon} label="Close image" onClick={() => changeOpen(false)} />
+        {turn && turn.of > 1 ? (
+          <span data-testid="image-viewer-count" aria-live="polite" className="mr-auto text-ui text-white/80 tabular-nums">{turn.at} of {turn.of}</span>
+        ) : null}
+        {open && capture ? <ImageRecording capture={capture} /> : null}
+        <div className="flex">
+          {turn?.compare ? <StageAction Icon={SquareSplitHorizontalIcon} label="Compare images" onClick={turn.compare} /> : null}
+          {comments.start ? (
+            <StageAction
+              Icon={MessageSquarePlusIcon}
+              label={comments.count ? `Comment on this picture, ${comments.count} so far` : "Comment on this picture"}
+              data-testid="picture-comment"
+              onClick={comments.start}
+            >
+              {comments.count || null}
+            </StageAction>
+          ) : null}
+          {canShareFiles ? (
+            <StageAction Icon={Share2Icon} label="Share image" disabled={sharing} aria-busy={sharing} onClick={() => void share()} />
+          ) : null}
+          {/* The Android shell cannot save from an anchor download; Share above is the only save path there. */}
+          {src !== null && !isNativeShell() ? (
+            <a href={src} download={fileName} aria-label="Download image" className={STAGE_ACTION}>
+              <DownloadIcon aria-hidden className="size-5.5" strokeWidth={1.75} />
+            </a>
           ) : null}
         </div>
-        {commenting ? comments.panel : null}
-        {/* One top bar on a soft scrim: Close leads (the Android back/close
-            position), Share/Download trail. Bare white glyphs, no circle boxes;
-            each keeps a 44px target. */}
-        <div className={cn(
-          "pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between bg-linear-to-b from-black/60 to-transparent px-1 pb-6 pt-[max(0.25rem,env(safe-area-inset-top))]",
-          commenting && "hidden",
-        )}>
-          <button
-            type="button"
-            aria-label="Close image"
-            onClick={() => changeOpen(false)}
-            className="pressable pointer-events-auto flex size-11 items-center justify-center rounded-full text-white outline-none focus-visible:ring-2 focus-visible:ring-white/70"
-          >
-            <XIcon aria-hidden className="size-6" />
-          </button>
-          {turn && turn.of > 1 ? (
-            <span data-testid="image-viewer-count" aria-live="polite" className="mr-auto text-ui text-white/80 tabular-nums">{turn.at} of {turn.of}</span>
-          ) : null}
-          {open && capture ? <ImageRecording capture={capture} /> : null}
-          <div className="pointer-events-auto flex">
-            {comments.start ? (
-              <button
-                type="button"
-                aria-label={comments.count ? `Comment on this picture, ${comments.count} so far` : "Comment on this picture"}
-                data-testid="picture-comment"
-                onClick={comments.start}
-                className="pressable flex h-11 min-w-11 items-center justify-center gap-1 rounded-full px-2 text-ui text-white tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-white/70"
-              >
-                <MessageSquarePlusIcon aria-hidden className="size-5" />
-                {comments.count || null}
-              </button>
-            ) : null}
-            {canShareFiles ? (
-              <button
-                type="button"
-                aria-label="Share image"
-                disabled={sharing}
-                aria-busy={sharing}
-                onClick={() => void share()}
-                className="pressable flex size-11 items-center justify-center rounded-full text-white outline-none focus-visible:ring-2 focus-visible:ring-white/70 disabled:opacity-50"
-              >
-                <Share2Icon aria-hidden className="size-5" />
-              </button>
-            ) : null}
-            {/* The Android shell cannot save from an anchor download; Share above
-                is the only save path there. */}
-            {src !== null && !isNativeShell() ? (
-              <a
-                href={src}
-                download={fileName}
-                aria-label="Download image"
-                className="pressable flex size-11 items-center justify-center rounded-full text-white outline-none focus-visible:ring-2 focus-visible:ring-white/70"
-              >
-                <DownloadIcon aria-hidden className="size-5" />
-              </a>
-            ) : null}
-          </div>
-        </div>
-      </DialogContent>
-    </Dialog>
+      </StageBar>
+    </Stage>
   );
 }

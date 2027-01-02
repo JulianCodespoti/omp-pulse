@@ -1,7 +1,7 @@
 "use client";
 
-import { ImageOffIcon } from "lucide-react";
-import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { ImageOffIcon, SquareSplitHorizontalIcon } from "lucide-react";
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
@@ -22,6 +22,7 @@ import {
 } from "@/runtime/saved-image";
 import { rawFileUrl } from "@/runtime/raw-file";
 import { resolveInFolder } from "@/domain/page-link";
+import { pictureName } from "@/domain/picture-pairs";
 import type { CommentSubject } from "@/domain/result-comment";
 import { fileKind } from "@/domain/file-kind";
 import { imageBox, noteImageSize } from "./image-sizes";
@@ -283,6 +284,8 @@ function ImageResource({ src, alt, mimeType, width, thumbnail = false, id, place
   const imageSrc = blobUrl ?? (remote ? remote.url : source.kind === "inline" ? source.src : "");
   const filePath = source.kind === "computer" ? resolveInFolder(folder ?? "", source.path) : source.kind === "sandbox" ? source.path : null;
   const address = filePath ?? remote?.url ?? null;
+  const label = useMemo(() => pictureName(alt, address), [alt, address]);
+  const [before, offer] = useState<string | null>(null);
   // A picture straight from another host cannot be read back to be marked.
   const subject: CommentSubject | null = session && (blobUrl || source.kind === "inline") ? {
     session, key: address ?? imageSrc, path: address,
@@ -291,14 +294,15 @@ function ImageResource({ src, alt, mimeType, width, thumbnail = false, id, place
   } : null;
   // Straight from its host, a picture that failed there cannot be shown larger either.
   const largeSrc = failure !== null || (readUrl && !showsDirect && !blobUrl) ? null : imageSrc || null;
-  const isShown = source.kind !== "none" && source.kind !== "blocked" && failure !== "missing" && failure !== "decode";
+  // Keep a broken half available to a named pair, even when its neighbour loads first.
+  const isShown = source.kind !== "none" && source.kind !== "blocked" && (label !== null || (failure !== "missing" && failure !== "decode"));
   const subjectKey = subject && JSON.stringify(subject);
   useLayoutEffect(() => {
     if (!pictures || !isShown) return;
-    return pictures.put(id, { src: largeSrc, alt, mimeType, subject, failed: failure !== null, node: () => place.current, load: onNear });
+    return pictures.put(id, { src: largeSrc, alt, mimeType, subject, failed: failure !== null, node: () => place.current, load: onNear, label, offer });
     // `subject` is another object each time, and `onNear` does the same each time.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pictures, id, isShown, largeSrc, alt, mimeType, subjectKey, failure]);
+  }, [pictures, id, isShown, largeSrc, alt, mimeType, subjectKey, failure, label]);
 
   const saveImage = () => {
     if (!remote?.saveKey || !session || importing.current || save.phase === "saving") return;
@@ -350,17 +354,18 @@ function ImageResource({ src, alt, mimeType, width, thumbnail = false, id, place
     return <ImageTile state="absent" icon={<ImageOffIcon aria-hidden className="size-5" />}>This image can only be shown inside its chat</ImageTile>;
   }
   if (failure === "missing") {
-    return <ImageTile state="missing" icon={<ImageOffIcon aria-hidden className="size-5" />} role="status" onRetry={onRetry}>
+    return <ImageTile anchorRef={anchorRef} state="missing" icon={<ImageOffIcon aria-hidden className="size-5" />} role="status" onRetry={onRetry}>
       {source.kind === "sandbox" ? "Sandbox image isn't available" : "Image is no longer available"}
     </ImageTile>;
   }
   if (failure === "waiting") {
-    return <ImageTile state="waiting" icon={<Spinner size={20} label={null} />} role="status" onRetry={onRetry}>Waiting for the connection…</ImageTile>;
+    return <ImageTile anchorRef={anchorRef} state="waiting" icon={<Spinner size={20} label={null} />} role="status" onRetry={onRetry}>Waiting for the connection…</ImageTile>;
   }
   if (failure === "decode") {
     const fromHost = showsDirect && !blobUrl && remote;
     return (
       <ImageTile
+        anchorRef={anchorRef}
         state={fromHost ? "remote-failed" : "failed"}
         icon={<ImageOffIcon aria-hidden className="size-5" />}
         role="alert"
@@ -376,57 +381,79 @@ function ImageResource({ src, alt, mimeType, width, thumbnail = false, id, place
   }
   const rowState = !remote ? null
     : blobUrl ? "saved"
-    : save.phase === "saving" ? "saving"
-    : save.phase === "error" ? "save-failed"
-    : "unsaved";
-  return (
-    <>
-      <button
-        type="button"
-        data-testid="image-open"
-        aria-label={alt ? `Open image: ${alt}` : "Open image"}
-        ref={place as RefObject<HTMLButtonElement | null>}
-        // An agent's picture is a phone's or a desktop's screen: the one is best filled, the other shown whole.
-        data-wide={settled && isWide ? "" : undefined}
-        onClick={() => pictures?.open(id)}
-        style={!settled && widthPx ? { maxWidth: `${widthPx}px` } : box}
-        className={cn(
-          "not-prose my-2 block cursor-zoom-in rounded-lg focus-visible:outline-2 focus-visible:outline-ring",
-          // Same box as ImageTile until the bytes are decoded.
-          settled ? "min-h-11 min-w-11 max-w-full" : "w-full max-w-[20rem] bg-surface-1",
-        )}
-      >
-        {/* The picture itself, rounded, with no frame (no boxes). A tall
+      : save.phase === "saving" ? "saving"
+        : save.phase === "error" ? "save-failed"
+          : "unsaved";
+  const image = (
+    <button
+      type="button"
+      data-testid="image-open"
+      aria-label={alt ? `Open image: ${alt}` : "Open image"}
+      ref={place as RefObject<HTMLButtonElement | null>}
+      // An agent's picture is a phone's or a desktop's screen: the one is best filled, the other shown whole.
+      data-wide={settled && isWide ? "" : undefined}
+      onClick={(event) => pictures?.open(id, event.currentTarget)}
+      style={!settled && widthPx ? { maxWidth: `${widthPx}px` } : box}
+      className={cn(
+        "not-prose my-2 block cursor-zoom-in rounded-lg focus-visible:outline-2 focus-visible:outline-ring",
+        // Same box as ImageTile until the bytes are decoded.
+        settled ? "min-h-11 min-w-11 max-w-full" : "w-full max-w-[20rem] bg-surface-1",
+      )}
+    >
+      {/* The picture itself, rounded, with no frame (no boxes). A tall
             screenshot is bounded by the viewport; the viewer shows it whole.
             Until it has loaded it fills the tile's box, so the transcript does
             not jump when the bytes arrive; the layout effect then glides it to
             its natural height. */}
-        <img
-          ref={imgRef}
-          src={imageSrc}
-          alt={alt ?? ""}
-          loading="lazy"
-          // Another host's picture learns nothing about this app's address.
-          referrerPolicy={remote && !blobUrl ? "no-referrer" : undefined}
-          style={settled && widthPx ? { width: `min(${widthPx}px, 100%)` } : undefined}
-          onLoad={(event) => {
-            if (settled) return;
-            noteImageSize(name, event.currentTarget.naturalWidth, event.currentTarget.naturalHeight);
-            fromHeight.current = event.currentTarget.offsetHeight;
-            setIsWide(event.currentTarget.naturalWidth > event.currentTarget.naturalHeight);
-            setSettled(true);
-          }}
-          onError={() => {
-            // Retry reads it again.
-            if (isFixed) forgetPicture(readUrl);
-            setFailure(remote && !blobUrl && typeof navigator !== "undefined" && navigator.onLine === false ? "waiting" : "decode");
-          }}
-          className={cn(
-            "rounded-lg border border-hairline",
-            settled ? "max-h-[60dvh] max-w-full" : box ? cn("size-full", !seen && "opacity-0") : "aspect-[4/3] w-full object-contain opacity-0",
+      <img
+        ref={imgRef}
+        src={imageSrc}
+        alt={alt ?? ""}
+        loading="lazy"
+        // Another host's picture learns nothing about this app's address.
+        referrerPolicy={remote && !blobUrl ? "no-referrer" : undefined}
+        style={settled && widthPx ? { width: `min(${widthPx}px, 100%)` } : undefined}
+        onLoad={(event) => {
+          if (settled) return;
+          noteImageSize(name, event.currentTarget.naturalWidth, event.currentTarget.naturalHeight);
+          fromHeight.current = event.currentTarget.offsetHeight;
+          setIsWide(event.currentTarget.naturalWidth > event.currentTarget.naturalHeight);
+          setSettled(true);
+        }}
+        onError={() => {
+          // Retry reads it again.
+          if (isFixed) forgetPicture(readUrl);
+          setFailure(remote && !blobUrl && typeof navigator !== "undefined" && navigator.onLine === false ? "waiting" : "decode");
+        }}
+        className={cn(
+          "rounded-lg border border-hairline",
+          settled ? "max-h-[60dvh] max-w-full" : box ? cn("size-full", !seen && "opacity-0") : "aspect-[4/3] w-full object-contain opacity-0",
+        )}
+      />
+    </button>
+  );
+  return (
+    <>
+      {label?.side === "after" ? (
+        <span
+          className={cn("not-prose relative block", thumbnail ? "size-full" : settled ? "w-fit max-w-full" : "w-full")}
+          style={!thumbnail && settled && widthPx ? { width: widthPx } : undefined}
+        >
+          {image}
+          {before && (
+            <button
+              type="button"
+              aria-label="Compare images"
+              className="pressable absolute top-0.5 left-0.5 grid size-11! min-h-[44px] min-w-[44px] place-items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => pictures?.compare(before, id)}
+            >
+              <span className="glass-pill grid size-8 place-items-center rounded-full text-foreground">
+                <SquareSplitHorizontalIcon aria-hidden className="size-4.5" strokeWidth={1.75} />
+              </span>
+            </button>
           )}
-        />
-      </button>
+        </span>
+      ) : image}
       {remote ? (
         <div
           data-testid="image-source"

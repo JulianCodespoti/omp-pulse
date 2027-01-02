@@ -140,6 +140,36 @@ also cross the LAN in the clear, which is acceptable on a trusted home
 network and not on public Wi-Fi. Tailscale is free for personal use and takes
 two commands; prefer it.
 
+## Live previews
+
+When you [open a page](reviewing.md) that your agent is working on, it comes from a
+second address of your computer. A browser keeps addresses apart, so a page that
+somebody else wrote cannot read what Pulse keeps on your phone. What you have to do
+depends on how your phone reaches Pulse:
+
+- **Tailscale.** Nothing. With the first preview, Pulse asks Tailscale for a second
+  HTTPS port beside the one it has, `8443` or the next free one, for devices on your
+  tailnet only. On Linux, Tailscale may want you to allow that once: Pulse shows the
+  command. `tailscale serve --https=8443 --set-path / off` takes the address down again.
+- **Your home network.** Open a second TCP port in the computer's firewall, if it has
+  one: the one after Pulse's own, `7682`. If that port was taken, `preview.json` in the
+  [state directory](configuration.md#files) has the one in use.
+- **A named tunnel, or a proxy of your own.** Give it a second address that leads to
+  the preview port, and name both in `config.toml`:
+
+  ```toml
+  preview_port = 7682
+  preview_origin = "https://preview.example.com"
+  ```
+
+  A subdomain of the same domain works best. Phones with strict cookie settings may
+  refuse one on another domain.
+- **A quick tunnel.** It has one address, so a live page cannot be kept apart from Pulse
+  and is not shown. HTML files still open.
+
+An address for previews is no way into Pulse. Without a device that is paired and has
+just opened a page, it answers with a refusal.
+
 ## Revocation and migration from shared-token pairing
 
 Each enrolled device has its own read, control or administrator credential.

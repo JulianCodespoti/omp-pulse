@@ -207,7 +207,7 @@ try {
   // scripts from the shell and a real worker, without the update gate above.
   const app = await (await browser.createBrowserContext()).newPage();
   await app.setViewport({ width: 411, height: 840, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
-  await app.evaluateOnNewDocument(probeScript());
+  await app.evaluateOnNewDocument(probeScript(`${BASE}/app/`));
   await openPairedPage(app, `${BASE}/app/`, TOKEN, { waitUntil: "load" });
   const editor = '[data-testid="new-session-input"]';
   const visit = async () => {

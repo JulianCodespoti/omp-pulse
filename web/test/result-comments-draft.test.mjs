@@ -23,7 +23,7 @@ const sends=[];let setView;
 function Viewer(){window.host=useCommentHost('/chat/a.jsonl');return null}
 function App(){const [view,update]=useState({path:'/chat/a.jsonl',allowed:true,readOnly:false});setView=update;
  return h('div',null,h(Viewer),h(Notices),h(Composer,{key:view.path,sessionPath:view.path,busy:false,sendAllowed:view.allowed,readOnlyDevice:view.readOnly,commands:[],onStop(){},
-  onSend:async(text,images,path,onSaved)=>{sends.push({text,images});await onSaved()}}))}
+  onSend:async(text,images,path,onSaved)=>{sends.push({text,images});await window.sending;await onSaved()}}))}
 window.fixture={act,sends,setView:patch=>setView(v=>({...v,...patch})),flushAllDraftWrites,
  draft:()=>readDraft('/chat/a.jsonl',getDraftNamespace()),owner:()=>getAttachmentDraft(getDraftNamespace(),'/chat/a.jsonl'),
  mount(){const r=createRoot(document.getElementById('root'));r.render(h(App));return r}};
@@ -175,6 +175,58 @@ test('comments are still comments after a look at another chat', async (t) => {
   assert.equal(f.rows().length, 2);
   await f.act(() => f.w.host.remove(1));
   assert.deepEqual(f.pictures(), ['shot.png [2]']);
+});
+
+/** A photo of the person's own, which no comment is on. */
+const photo = { data: 'own photo', mimeType: 'image/png', previewUrl: 'data:image/png;base64,c3ludGhldGlj', name: 'own.png', recoveryId: 'own' };
+const WORDS = 'Half a thought\n\nwith a second paragraph';
+
+test('comments sent from a viewer leave what else is in the draft, and it is saved all the while', async (t) => {
+  const f = await fixture(t, WORDS);
+  await f.saved();
+  await f.act(() => f.f.owner().restoreImage(0, photo));
+  await f.spot('out/shot.png', 0.1, 'Too dark\n\nAnd too small');
+  await f.cell('B7', 'Wrong total');
+  const saved = [];
+  const { setItem, removeItem } = f.w.Storage.prototype;
+  f.w.Storage.prototype.setItem = function(key, value) { if (key.startsWith('omp-draft:')) saved.push(value); setItem.call(this, key, value); };
+  f.w.Storage.prototype.removeItem = function(key) { if (key.startsWith('omp-draft:')) saved.push(''); removeItem.call(this, key); };
+  assert.equal(await f.act(() => f.w.host.send()), null);
+  assert.equal(f.f.sends.length, 1);
+  assert.match(f.f.sends[0].text, /^Comment 1 on `out\/shot\.png`, .*\nToo dark\n\nAnd too small\n\nComment 2 on .*\nWrong total$/);
+  assert.deepEqual(Array.from(f.f.sends[0].images, (image) => image.data), ['shot.png [1]']);
+  assert.deepEqual([f.input().value, f.rows(), f.pictures(), await f.saved()], [WORDS, [], ['own photo'], WORDS]);
+  assert.ok(saved.length);
+  for (const value of saved) assert.match(value, /Half a thought/, 'a crash at any moment finds the words');
+  // The next message is the person's own, and all of it.
+  await f.click('[data-testid="composer-send-btn"]');
+  assert.deepEqual([f.f.sends[1].text, f.f.sends[1].images.length], [WORDS, 1]);
+});
+
+test('comments that were sent leave the draft of a chat that is no longer open', async (t) => {
+  const f = await fixture(t, WORDS);
+  await f.act(() => f.f.owner().restoreImage(0, photo));
+  await f.spot('out/shot.png', 0.1, 'Too dark');
+  let release;
+  f.w.sending = new Promise((done) => { release = done; });
+  let sent;
+  await f.act(() => { sent = f.w.host.send(); });
+  await f.act(() => f.f.setView({ path: '/chat/b.jsonl' }));
+  await f.act(() => release());
+  assert.equal(await sent, null);
+  const tray = [...f.w.drafts.values()].flatMap((images) => Array.from(images, (image) => image.data));
+  assert.deepEqual([f.f.draft(), tray], [WORDS, ['own photo']]);
+  await f.act(() => f.f.setView({ path: '/chat/a.jsonl' }));
+  assert.deepEqual([f.input().value, f.rows()], [WORDS, []]);
+});
+
+test('comments that could not be sent stay, and so does the rest', async (t) => {
+  const f = await fixture(t, WORDS);
+  await f.spot('out/shot.png', 0.1, 'Too dark');
+  const before = await f.saved();
+  f.w.sending = Promise.reject(new Error('No room on this phone'));
+  assert.match(await f.act(() => f.w.host.send()), /No room/);
+  assert.deepEqual([await f.saved(), f.rows().length, f.pictures()], [before, 1, ['shot.png [1]']]);
 });
 
 test('nothing can be commented on where nothing can be sent', async (t) => {

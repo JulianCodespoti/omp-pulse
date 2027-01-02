@@ -2363,6 +2363,7 @@ pub(crate) mod tests {
             paths: Arc::new(crate::paths::Paths::default()),
             terminal: crate::types::TerminalPreference::Auto,
             saved_images: Default::default(),
+            previews: Default::default(),
         }
     }
 

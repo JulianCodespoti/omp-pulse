@@ -39,6 +39,7 @@ fn test_config(root: &FsPath) -> Config {
         asr_threads: 1,
         terminal: crate::types::TerminalPreference::Auto,
         saved_images: Default::default(),
+        previews: Default::default(),
     }
 }
 

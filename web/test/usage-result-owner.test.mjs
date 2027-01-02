@@ -21,6 +21,8 @@ DaemonApi.prototype.runCommand = (...args) => new Promise((resolve,reject) => ca
 DaemonApi.prototype.planLimits = () => new Promise((resolve,reject) => calls.push({args:['plan limits'],resolve,reject}));
 // The track strip reads the working tree; this chat is not in a repository.
 DaemonApi.prototype.getChangesSummary = async () => ({cwd:'/synthetic',repoRoot:null,branch:null,notRepo:true,files:[],totals:{files:0,additions:0,deletions:0},truncated:false});
+// The header looks for dev servers half a second after a chat opens, and a slow machine gets that far.
+DaemonApi.prototype.previewServers = async () => [];
 // ChatScreen fetches its own listing row when the controller's list lacks it.
 const emptyInbox={phase:'ready',daemonId:null,items:[],pending:new Map(),canMutate:false};
 const controller = {noteUserActivity(){},notificationInbox:{subscribe:()=>()=>{},getSnapshot:()=>emptyInbox,view:()=>({visible:[],unread:0}),start(){},stop(){},invalidate(){},noteTap(){}},getReceiptScope:()=>"", getStore:()=>store, loadCommands:async()=>[{name:'usage',source:'builtin'},{name:'context',source:'builtin'}],

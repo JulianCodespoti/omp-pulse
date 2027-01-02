@@ -91,6 +91,7 @@ pub use bootstrap::spawn_admin_warmup;
 pub use director::{director_checkpoint, start_director_jobs};
 pub use export::spawn_export_sweeper;
 pub(crate) use library::agent_request;
+pub(crate) use local_direct::{host_name, identity_for_local_direct};
 #[cfg(unix)]
 pub use prompt::Unfinished;
 #[cfg(unix)]
@@ -162,6 +163,8 @@ pub struct AppState {
     /// needs the real address to offer, and the app used to carry a HARDCODED
     /// tailnet URL that was wrong on every other machine.
     pub https_origin: Arc<std::sync::OnceLock<String>>,
+    /// Dev servers of this computer, shown on the phone (src/server/preview.rs).
+    pub preview: Arc<crate::server::preview::Preview>,
     /// Where an update of the running daemon is asked for (src/swap.rs).
     #[cfg(unix)]
     pub swap: Arc<crate::swap::Desk>,
@@ -665,6 +668,11 @@ async fn serve_static(request_path: &str, accept_encoding: &str) -> Response {
         .status(StatusCode::OK)
         .header("content-type", asset.content_type)
         .header("cache-control", assets::cache_control(request_path));
+    // A live preview is the same site as Pulse to a browser, so a page in one
+    // could have put a signed-in Pulse in a frame, under buttons of its own.
+    if asset.content_type == "text/html" {
+        response = response.header("content-security-policy", "frame-ancestors 'none'");
+    }
     if let Some(encoding) = asset.encoding {
         response = response
             .header("content-encoding", encoding.token())
@@ -884,9 +892,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/push/unsubscribe", post(push_unsubscribe))
         .route("/notifications", get(notifications_snapshot))
         .route("/notifications/ack", post(notifications_ack))
-        .route("/preview/ports", get(preview::preview_ports))
-        .route("/preview/session", post(preview::preview_create_session))
-        .route("/preview/file", post(preview::preview_create_file_session))
+        .route("/preview/servers", get(preview::servers))
+        .route("/preview/open", post(preview::open))
+        .route("/preview/file", post(preview::folder::open_file))
         .route(
             "/telemetry",
             get(get_telemetry)
@@ -934,11 +942,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         // polling without them, merely laggy rather than broken.
         .route("/ws", get(ws_handler))
         .route("/ws/sessions", get(sessions_ws_handler))
-        .route("/p/{token}", axum::routing::any(preview::preview_root))
-        .route("/p/{token}/", axum::routing::any(preview::preview_root))
+        .route("/p/{token}", axum::routing::any(preview::folder::root))
+        .route("/p/{token}/", axum::routing::any(preview::folder::root))
         .route(
             "/p/{token}/{*rest}",
-            axum::routing::any(preview::preview_subpath),
+            axum::routing::any(preview::folder::below),
         )
         .route("/r/{*room}", get(retired_collab_relay))
         .route("/{*path}", get(static_file).layer(CompressionLayer::new()))

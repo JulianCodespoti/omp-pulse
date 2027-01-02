@@ -5,6 +5,7 @@ import { clearBackgroundRecordings } from "../../runtime/dictation-retry";
 import { readPairingToken } from "../../platform/browser-storage";
 import { getImages, getQueued, offlineQueueNamespaceForCredential, sameDraftAttachments, type QueuedImage } from "../../runtime/offline-queue";
 import { clearTerminalHistory } from "../../runtime/terminal-history";
+import { withoutReferenceText, type DraftReference } from "../../domain/agent-draft-projection";
 import { submittedDraftCleanup } from "./draft-cleanup";
 import { editedImageReferences, updateDraftImageReferences, type DraftImageReference } from "../../domain/image-references";
 
@@ -171,6 +172,20 @@ export function removeDraft(
     localStorage.removeItem(key);
     if (expected === undefined || failedWrites.get(key)?.value === expected) failedWrites.delete(key);
     return localStorage.getItem(key) === null;
+  } catch {
+    return false;
+  }
+}
+/**
+ * Some of a saved draft was sent, and no composer has it open. The rest stays,
+ * and speaks of the photos that are left (`imageIds`) by their new numbers.
+ */
+export function takeFromDraft(sessionPath: string | null, namespace: string, sent: readonly DraftReference[], imageIds: readonly (string | undefined)[]): boolean {
+  try {
+    const saved = readTextDraft(sessionPath, namespace);
+    const text = withoutReferenceText(saved.text, sent);
+    const left = updateDraftImageReferences(text, editedImageReferences(saved.text, text, saved.references), imageIds);
+    return left.text === saved.text || writeDraft(sessionPath, left.text, namespace, { ...saved, references: left.references }, saved.after ?? null);
   } catch {
     return false;
   }

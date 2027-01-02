@@ -13,6 +13,7 @@ use tracing::{info, warn};
 use omp_pulse::cli::{self, ServiceCommand};
 use omp_pulse::paths::{self, RuntimeInfo};
 use omp_pulse::server::device_auth::{DeviceRegistry, DeviceRole};
+use omp_pulse::server::preview;
 use omp_pulse::server::push::Push;
 use omp_pulse::service::{self, Definition, Installed, Registered};
 use omp_pulse::setup::{self, Background, Port};
@@ -463,12 +464,16 @@ pub fn service(args: cli::ServiceArgs) -> Result<(), String> {
                 Some(daemon) => (daemon.bind, daemon.port),
                 None => service::address((None, None), Some(&current), configured),
             };
-            if let Some(origin) = tailscale::front_door(&host, port) {
-                println!(
-                    "{origin} still leads to port {port} on this computer, whatever listens there \
-                     next. To take it down, run:\n  {}",
-                    tailscale::take_down(&origin)
-                );
+            // Live previews may have got an address of their own.
+            let previews = preview::last_port(&cfg.state_dir);
+            for port in [Some(port), previews].into_iter().flatten() {
+                if let Some(origin) = tailscale::front_door(&host, port) {
+                    println!(
+                        "{origin} still leads to port {port} on this computer, whatever listens \
+                         there next. To take it down, run:\n  {}",
+                        tailscale::take_down(&origin)
+                    );
+                }
             }
             Ok(())
         }

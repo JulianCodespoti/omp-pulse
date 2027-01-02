@@ -6,6 +6,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { precompressOutput, thirdPartyLicenses } from "./build/finish.ts";
+import { previewAgent } from "./build/preview-agent.ts";
 
 const daemonTarget = process.env.OMP_PULSE_WEB_TARGET ?? "http://127.0.0.1:7682";
 const releaseId = (process.env.VITE_RELEASE_ID ?? "dev").trim() || "dev";
@@ -220,7 +221,7 @@ export default defineConfig({
       },
     },
     restrictShikiLangs(), restrictShikiThemes(), dropWasmEngine(), dropRehypeRaw(), react(), tailwindcss(),
-    thirdPartyLicenses(), precompressOutput(),
+    thirdPartyLicenses(), previewAgent(), precompressOutput(),
   ],
   // ES workers can split: the shiki worker loads each grammar as its own chunk on
   // demand. The default (iife) inlined all of them, a single 9.5 MB file.
@@ -272,6 +273,8 @@ export default defineConfig({
       // Preview URLs are relative. Without this route the sandbox renders
       // another copy of the Vite app instead of the saved page.
       "/p/": { target: daemonTarget, ws: true },
+      // The script inside such a page, which the daemon has with its client.
+      "/app/preview/": { target: daemonTarget },
       "/ws": { target: daemonTarget, ws: true },
     },
   },

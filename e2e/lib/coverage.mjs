@@ -58,6 +58,9 @@ async function record(page) {
   // A worker has run something by the time it can be asked, so all of it counts.
   const workers = new Set();
   page.on("workercreated", (worker) => workers.add(worker.url()));
+  // The one thing of Pulse's that stands in a frame with an address: a page of the computer, with Pulse's script in it.
+  let previews = false;
+  page.on("framenavigated", (frame) => { previews ||= frame !== page.mainFrame() && frame.url().startsWith("http"); });
   let saved;
   const save = () => saved ??= (async () => {
     const { result } = await cdp.send("Profiler.takePreciseCoverage");
@@ -67,7 +70,7 @@ async function record(page) {
       // Start, end and whether it ran, one after the other.
       functions: functions.flatMap(({ ranges: [{ startOffset, endOffset, count }] }) => [startOffset, endOffset, count ? 1 : 0]),
     })));
-    writeFileSync(join(FOLDER, `${process.pid}-${files++}.json`), JSON.stringify({ scripts, workers: [...workers] }));
+    writeFileSync(join(FOLDER, `${process.pid}-${files++}.json`), JSON.stringify({ scripts, workers: [...workers], previews }));
   })();
   const close = page.close.bind(page);
   page.close = async (...args) => {
