@@ -258,7 +258,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- In the Android app up to 0.4.1, a page opened from your computer could use the app's own controls, such as its notifications and saved pairings. Previewed pages no longer get them. Install this version of the app for that.
+- In the Android app up to 0.4.1, a page opened from your computer could use the app's own controls, such as its notifications and saved pairings. Previewed pages no longer get them. Install this version of the app for that. Until you do, Pulse opens no pages in the old one.
 - The quick start links to both installer scripts and to the desktop security warnings before the first command. The Windows example no longer suggests overriding your PowerShell policy.
 - The Mac programs carry no Apple Developer ID signature, and the Windows program no Authenticode signature. A matching checksum shows that the download is the one on the release page, not who published it. If the check fails or your computer blocks Pulse, stop and leave your security settings on.
 

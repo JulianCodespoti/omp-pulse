@@ -43,9 +43,11 @@ The listener takes the port after Pulse's own, or any free one, and keeps it in
    loopback (`src/server/preview/servers.rs`). A server belongs to the chat when its
    agent started it or it runs in the chat's project folder. omp names the chat in the
    environment of every command (`PI_SESSION_FILE`), so one that runs on as a service, in
-   whatever folder, is known too. Only those are asked for
-   a page, each once however many phones want the list. The phone asks when a chat opens, around each command of its agent and at
-   the end of a turn, never on a clock.
+   whatever folder, is known too. Only those are asked for a page, each once however many
+   phones want the list. A server on a port that the system picked (32768 and up) has to stay
+   for three seconds first: it is most often that of a unit test, which counts what it is
+   asked. The phone asks when a chat opens, around each command of its agent and at the end
+   of a turn, never on a clock.
 2. **Getting in.** `POST /api/preview/open {port, path}` needs the pairing credential
    and answers with an address that holds a signed ticket, good for a minute. The
    listener trades it for a signed `HttpOnly` cookie and redirects to the page
@@ -124,6 +126,8 @@ two sides say to each other.
 message apart field by field with a limit on every text, and Pulse shows all of it as
 text. The worst a page can do is describe itself wrongly in a comment that a person reads
 and sends. It cannot send one, open another address in Pulse or reach the app's controls.
+An Android app that is too old to keep its controls from a page (`givesPagesItsControls` in
+`web/src/platform/native-shell.ts`) is asked to be updated, and gets no page to show.
 
 ## What a comment holds
 
