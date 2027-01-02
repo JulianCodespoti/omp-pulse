@@ -7,17 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2027-01-02
+
 ### Added
 
 - Director writes your next message for a chat and shows it as its own proposal, with **Draft** above it: send it with one tap, open it in that chat to edit, or say what is wrong with it. Afterwards the same place says what became of it: sent and when, sent with changes, replaced, or not sent.
 - Open Director and it starts with how your chats stand, on all your computers: who needs you, what is being worked on, and what finished since you last looked. Tap one to go there. It uses no model.
-- One Director for all your computers. `omp-pulse director add <link>` pairs another computer with the one Director lives on: Director then knows, searches, writes to and watches the chats of both, and the Director tab on either leads to it. Take it back at any time under **Settings → Devices** on the other computer. See [One Director for several computers](docs/user/configuration.md#one-director-for-several-computers).
+- One Director for all your computers. `omp-pulse director add <link>` pairs another computer with the one Director lives on: Director then knows, searches, writes to and watches the chats of both, and opens from either. Take it back at any time under **Settings → Devices** on the other computer. See [One Director for several computers](docs/user/configuration.md#one-director-for-several-computers).
 - Director chooses what a chat runs on. Say "start it on Astra, extra high, fast mode" and the chat starts that way; "put the web chat on Opus" changes an open one. It sees what every chat runs on, and tells you what the agent itself reports.
 - Director changes settings when you ask: omp's, how many agents work at once, and the look, performance and notifications of the app you have open. You see what it was and what it is now. Approvals, secrets and sharing stay yours to change.
 - Before Director starts or sends anything, Pulse looks whether another chat has the same job, whether an agent and memory are free on that computer, and whether your plan has anything left. If not, nothing goes out and it says why. It also says so when the same job already runs twice.
 - Director says whether a message arrived. One that waits for a free agent, or that got lost, is called that and comes up again until it is settled.
-- Director remembers. Tell it to remember something and it holds in every later conversation. When you correct it, it may suggest a rule, which counts only once you agree. Swipe left in Director to see its rules, why each is there and how it changed, to edit or undo any of them, and to see how many of its drafts you sent as first written.
+- Director remembers. Tell it to remember something, or correct it, and it proposes a rule. Once you approve the rule, it holds in every later conversation. Swipe left in Director to see its rules, why each is there and how it changed, to edit or undo any of them, and to see how many of its drafts you sent as first written.
 - Director repeats jobs for you. Say "check my running chats every 30 minutes and tell me if any need steering", or name a time of day, a folder or a web page. Your phone rings only when there is something to tell, with the reason and what Director would say. A look at which nothing has changed asks no model and costs nothing. **Jobs** in Director lists them, with what each found and cost, and pauses or removes one with a tap.
+- Director can look after a project within limits you set on the phone. In **Director → Jobs** you choose the chats, what it may do there (ask for proof, redirect work, resume a turn, start one worker), how often, until when and for how much. New jobs only watch and draft. The budget stops new actions, not work that is already running. See [Director](docs/user/configuration.md#director).
+- **Coordinate workers**, in such a job, names a command for each chat that proves its work. One chat can be held back until the others have passed.
 - Director knows how your chats stand before you ask. "Check on them" is answered from what each chat's own record says at that moment, instead of by opening them one by one: in about half the time, and for about a sixth of the cost. It says what is new since you last spoke, which chats need you, what they asked earlier that is still open, and which have gone quiet or failed.
 - Memory that every agent and Director share, in **Director → Memory**. Agents save what they have tested and look it up when earlier work may help; nothing is put into a new conversation by itself. It is off until you choose **Capture** or **On request**, keeps each project's pages apart, and shows every change so that you can correct, withdraw or forget a page. An idle review that learns overnight is a separate switch, off by default. It does not use omp's own memory or Mnemopi. See [Memory](docs/user/knowledge.md).
 - What Director is told to remember waits in **Rules** until you approve it, and an approved rule can apply to Director alone or to every omp agent. See [Rules](docs/user/rules.md).
@@ -30,6 +34,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Comment on a page in a live preview: tap what should change, or hold and drag around it, and write it down. Your agent gets the element, its component and line, and a picture with your mark. Pins stay on their elements while the page changes under them.
 - Compare before and after with one swipe: a page you commented on with what your agent made of it, or two pictures in a reply. Pinch to look closer, hold one side to see the other.
 - STL models open edge to edge. Turn and zoom them with your fingers, tap a point for its place and a second for the distance, and comment on a spot.
+- Chat tabs. The chats you are working with are tabs above the message box, in place of the Chats and Director bar. Tap one to switch. The chat with the newest reply comes first, **+** at the start of the row opens a new chat in the same project, and the waveform at its end opens Director. Hold a tab to rename, move or close it. Closing keeps the chat, its draft and running work. See [Switch chats](docs/user/getting-started.md#switch-chats).
+- Every chat has an icon, picked on your device from its title and project. Choose your own under **Chat settings → Chat icon**.
+- The arrow beside a chat in the list shows what changed since you last looked. You can send or edit what Director wrote for that chat there, without opening it.
+- In the Android app, your last 20 chats of each computer open without a connection, for up to a week. **Available offline** in the chat list shows them. A message you write there goes out when you are back. If the chat has moved on by then, the message waits under **Needs you** instead.
+- **Outbox**, in the **+** menu, lists the messages that are still on their way and what each one waits for.
+- Once you have started typing, the sparkles beside **+** hold the replies that omp suggests. A tap adds one below your words.
 - A reply lists the files its turn made, ready to open. Pictures, PDFs, Word and Excel files, CSV tables, STL models, videos and formatted Markdown now show on the phone. They used to say "Binary file, not shown", or appear as raw text.
 - Finished replies show which tests, builds and other checks the agent really ran, and how they ended. Tap to see each command and its output. Checks from before the last file change are marked out of date.
 - Files made by a script are listed under the reply even when the reply doesn't name them.
@@ -47,12 +57,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Compaction offers Smolscan and Spotlight where omp does.
 - 34 more omp settings, and newer choices for existing ones.
 - **Settings → Diagnostics → Record problems** (off by default) saves timings, errors, taps and screen movement on your computer, so an agent there can find what went wrong instead of asking you to remember it. It never holds your messages or replies, nothing is sent anywhere else, it stops at 200 MB, and you can delete it there. It replaces the 30-second recording in Performance.
-- The chat list says what each chat has to tell, in one line under its title: the question it waits with, what its agent is doing (with "4 of 7" when it works through a list of tasks), or the first sentence of a reply you have not opened. Chats with nothing new stay one line high. Turn it off under **Settings → Appearance → Status line**, and nothing that was said shows in the list.
+- The chat list says what each chat has to tell, in one line under its title: the question it waits with, the task its agent is at (with "4 of 7" when it works through a list), or the first sentence of a reply you have not opened. Chats with nothing new stay one line high. Turn it off under **Settings → Appearance → Status line**, and nothing that was said shows in the list.
 - Another screen of yours, such as a dashboard on a tablet, can open a chat on your Android phone: `POST /api/phone/show`. It comes to the front by itself once you allow Pulse to **appear on top** in Android's settings, and is one tap away until then.
 - A chat open on your computer says so when its omp still runs an older Pulse extension: **Activity** in the chat menu asks you to restart it. Fixes in the extension did not reach that chat until then, and nothing told you.
 
 ### Changed
 
+- A message on its way stands at the end of the chat and says what it waits for. It used to sit in a bar above the message box. Tap it for details, or swipe it away: that hides it and does not cancel the message.
+- Opening and switching chats, the chat list and live replies take less work on the phone and on your computer. A search stops reading as soon as you change or close it.
 - Director's idle agent is no longer stopped to make room for another chat. One agent more than the limit then ran, and Director had to start again at your next question.
 - Pulse runs as many agents at once as the computer has memory for, from 6 to 16, instead of 6 everywhere. Director always gets one: a message to it no longer waits until another chat is done.
 - An agent's question opens with everything the agent wrote around it: why it asks, what you need to do, lists, tables, code, pictures, diagrams and links you can tap. It used to show the question and its answers only. All questions stand on one page with the recommended answers picked, and one button takes you to each and then sends them. It names the next question from the start, and never sends one you have not seen.
@@ -86,15 +98,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Director shows running and waiting chats instead of describing a page of recent results as watched chats.
 - The agent of the chat you left last stays ready for 15 minutes instead of 3 when memory permits, so coming back to it needs no start-up.
 - Switching chats can reuse one recent worker when memory permits. Pulse shares concurrent model and Director lookups and defers building large WebSocket snapshots for receivers using deltas.
-- The model picker opens in its final layout. **Current** and **Recent** are there from the start, so rows no longer move under your finger as the list finishes loading. A search typed while it loads is kept.
+- The model picker opens in its final layout, without drawing the whole list first. **Current** and **Recent** are there from the start, so rows no longer move under your finger as the list finishes loading. A search typed while it loads is kept.
 - New chat and the model picker reuse the model list until you sign in or out of a provider or change omp's configuration, instead of starting an omp process most times they open.
-
 - Long chats open and page faster: a page no longer waits for up to 16 MB of unrelated reading. The Timeline of a very large chat uses a fraction of the memory and, once open, keeps up with new messages without reading the chat again.
 - Pictures near the end of a long chat load without searching it from the start.
 
 ### Fixed
 
-- In the Android app, a page opened from your computer could use the app's own controls, such as its notifications and saved pairings. Previewed pages no longer get them. Install this version of the app for that.
+- Messages go out once, and in the order you wrote them. After a crash, an update, a dropped connection or a change of the phone's clock, one could go out twice, start a second chat or overtake another.
+- Messages that had not reached an agent when Pulse was killed come back for you to edit. They stayed on "Not confirmed".
+- After a long absence the phone no longer skips unread messages, and every phone shows **Stop** while a turn runs.
+- When Wi-Fi stops answering, Pulse catches up over mobile data at once.
+- Nothing moves under your finger in the chat list, Director and the model picker when a list refreshes, a model loads or the connection drops.
+- Going back from a project in the chat list returns to where you were. **New chat** after Back stays in Pulse. It could leave for the site you had open before.
+- In a long message, the line you are typing stays in view after a paste, and coloured words line up with the text.
+- A skill that you pick on the phone reaches a chat that is open on your computer. With omp 19.8.14 it ended in "Not sent".
+- `file:///` links in a chat open the file in Pulse. A link in a folded message no longer unfolds the message.
+- Chats that an agent starts for itself, by running `omp -p` in a command, no longer fill the chat list, search and Director.
+- With omp 18.10 to 19.0, Pulse hears that a chat open on your computer is only waiting for background work.
+- The Linux, Mac and Windows installers read the version from the release's checksums. An error from GitHub's API could stop an install before it reached the download.
+- On Windows, installing Pulse no longer changes how your PowerShell window handles later errors and HTTPS requests. It also verifies the download in a Windows PowerShell started from PowerShell 7.
+- The README explains how to install omp and get a first reply on the same computer, and what a minimal Linux install needs for it. It links to a small local model you can try without an account.
 - Pages from `localhost` that need their server's root, cookies or a live connection used to open blank or broken. They work now.
 - A message that Director wrote for a chat can still be sent after you have written something else there. Its Send button went away without a word.
 - You can write to Director again after it has rested. Once its agent had been idle for a quarter of an hour, its message box said "Sending isn't available for this chat right now", and stayed that way.
@@ -150,8 +174,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Leaving a chat part-way up and coming back shows the same line in the same place. Scrolling on before the chat has finished loading no longer takes you back.
 - Taking a queued message back with Edit or Remove no longer looks like the end of the turn. **Stop** went, the reply froze until it was finished, and a question the agent was asking closed on the phone.
 - Replies appear once and in order, whatever the connection does. On a weak one they could show twice, out of order, or go missing until you reopened the chat.
-- A message you send while the agent is working waits above the message box until the agent takes it. It could disappear, or stand above a reply that was still being written.
-- A message that was waiting for the agent when the agent crashed, or when Pulse restarted, is no longer lost without a word. It stays above the message box as **Interrupted** until you edit or discard it.
+- A message you send while the agent is working waits at the end of the chat until the agent takes it. It could disappear, or stand above a reply that was still being written.
+- A message that was waiting for the agent when the agent crashed, or when Pulse restarted, is no longer lost without a word. It stays at the end of the chat as **Interrupted** until you edit or discard it.
 - A message sent while a chat opens no longer stands below its own answer, and your messages no longer blink out when you return to a chat on a slow connection.
 - **Update** is not held back by a message your computer already has.
 - After a long absence the **Plan** chip shows what omp says, not what it was before you left.
@@ -231,6 +255,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A turn on your computer that ends while Pulse is restarting is told once Pulse is back. So is one that ends just as you open its chat, or while the computer is too busy to keep up. omp has to be restarted once for the first of these.
 - A question you have read in the app no longer keeps the next one from reaching your phone.
 - Your phone is told about a reply in a terminal that finishes just as you leave the computer. A key pressed within the last minute used to be enough to keep it quiet. Now it stays quiet only if you use the computer after the reply, and the app lists the reply as unread either way.
+
+### Security
+
+- In the Android app up to 0.4.1, a page opened from your computer could use the app's own controls, such as its notifications and saved pairings. Previewed pages no longer get them. Install this version of the app for that. Until you do, Pulse opens no pages in the old one.
+- The quick start links to both installer scripts and to the desktop security warnings before the first command. The Windows example no longer suggests overriding your PowerShell policy.
+- The Mac programs carry no Apple Developer ID signature, and the Windows program no Authenticode signature. A matching checksum shows that the download is the one on the release page, not who published it. If the check fails or your computer blocks Pulse, stop and leave your security settings on.
 
 ## [0.4.1] - 2026-12-16
 
@@ -1523,7 +1553,8 @@ on the phone itself.
 - Aggressive OEM battery optimisation can still stop background delivery or
   the phone-mode daemon.
 
-[Unreleased]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.4.1...v0.5.1
 [0.4.1]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.3.1...v0.4.1
 [0.3.1]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.2.1...v0.3.1
 [0.2.1]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.2.0...v0.2.1

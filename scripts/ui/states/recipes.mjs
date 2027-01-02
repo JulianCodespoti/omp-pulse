@@ -3206,6 +3206,11 @@ export const RECIPES = [
     run: async (ui) => { await ui.chat(); await ui.click("[data-testid='preview-chip']"); await ui.el("[data-testid='preview-problem']"); }
   },
   {
+    id: "live-preview-old-app", group: "Session sheets", title: "Live preview: an Android app that must be updated first",
+    setup: (env) => ({ hash: env.chatHash(MAIN), stubs: [DEV_SERVERS], native: { status: {}, permission: { display: "granted" } } }),
+    run: async (ui) => { await ui.chat(); await ui.click("[data-testid='preview-chip']"); await ui.el("[data-testid='preview-old-app']"); }
+  },
+  {
     id: "agents-sheet", group: "Session sheets", title: "Agents tab", setup: (env) => ({ hash: env.chatHash(MAIN) }),
     run: async (ui) => { await ui.chat(); await openWorkspaceTab(ui, "agents"); await ui.el("[data-testid='agents-tab']"); }
   },

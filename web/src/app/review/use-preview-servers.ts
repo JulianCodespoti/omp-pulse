@@ -6,7 +6,10 @@ import { DaemonApi } from "@/runtime/rpc-client";
 import { selectActivity, selectSessionTurn, type OmpStoreApi } from "@/runtime/omp-store";
 import { useStoreValue } from "@/app/store-hooks";
 
-/** A server that was just started needs a moment until it listens, and a slow one some more. */
+/**
+ * A server that was just started needs a moment until it listens, and a slow one some more.
+ * One on a port that the system picked is offered the second time (`STAYS` in servers.rs).
+ */
 const ASK_AFTER_MS = [500, 5000];
 const AT_ONCE = [0];
 

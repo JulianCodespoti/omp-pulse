@@ -27,6 +27,15 @@ export function isNativeShell(): boolean {
   return typeof cap?.isNativePlatform === "function" && cap.isNativePlatform() === true;
 }
 
+/**
+ * Up to 0.4.1 the app gave its own controls (pairings, notifications, which computer to use) to every frame in
+ * it. The version that stopped is the one that learned to photograph the screen. People update the app by hand,
+ * often long after the computer that serves this client, so a page has to stay out of it until then.
+ */
+export function givesPagesItsControls(): boolean {
+  return isNativeShell() && !(window as CapacitorWindow).OmpNative?.captureScreen;
+}
+
 function hasNativeFileExport(): boolean {
   if (typeof window === "undefined") return false;
   return typeof (window as CapacitorWindow).OmpNative?.saveOrShareFile === "function";

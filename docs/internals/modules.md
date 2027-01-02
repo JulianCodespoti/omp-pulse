@@ -165,7 +165,7 @@ Last verified: 2027-01-02
 | `server/preview/page.rs` | 280 | Puts Pulse's helper at the start of a page that passes through. |
 | `server/preview/pass.rs` | 302 | What lets a browser see a live preview: a signed ticket in the address that opens it, which the preview's listener trades for a signed cookie. |
 | `server/preview/proxy.rs` | 678 | Carries a request of a preview to a dev server on this computer and brings the answer back as it comes: uploads, event streams and sockets included. |
-| `server/preview/servers.rs` | 729 | Which servers on this computer a chat may want to show: what listens on loopback, which of it was started in the chat's project folder or by its agent, and what its pages are called. |
+| `server/preview/servers.rs` | 780 | Which servers on this computer a chat may want to show: what listens on loopback, which of it was started in the chat's project folder or by its agent, and what its pages are called. |
 | `server/preview/wire.rs` | 150 | Connections to the dev servers on this computer, plain and over TLS. |
 | `server/push.rs` | 1127 | Web-push notifications with a persisted device-scoped subscription store. |
 | `server/push/alerts.rs` | 630 | Feeds [`super::policy`] with what omp reports, and carries out what it decides. |
@@ -228,7 +228,7 @@ Last verified: 2027-01-02
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1629 | Shared types for the omp-pulse daemon. |
 
-Totals: 219 module files, 123505 lines (test-only files excluded).
+Totals: 219 module files, 123556 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

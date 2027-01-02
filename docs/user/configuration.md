@@ -89,11 +89,9 @@ up. If something speaks against it, nothing goes out and Director tells you. Say
 message. One that waits for a free agent, or that nobody can account for, is called
 that, and Director brings it up again until it is settled.
 
-Director learns in two ways, and both hold in every later conversation:
-
-- Tell it to remember something. It is a rule at once.
-- Correct it. When the correction would help next time too, it suggests a rule.
-  A suggestion changes nothing until you tap its tick or say yes.
+Director learns from what you tell it to remember and from how you correct it.
+Either becomes a suggestion in **Rules**, which changes nothing until you tap its
+tick. From then on it holds in every later conversation. See [Rules](rules.md).
 
 Director can also repeat something for you. Say what and when: "check my running
 chats every 30 minutes and tell me if any need steering", "every weekday at 8,
@@ -181,10 +179,10 @@ on:
 2. On the computer that Director lives on: `omp-pulse director add <link>`.
 
 From then on Director is told of all of their chats, and reads, drafts, sends,
-starts and stops on either. Its jobs look at all of them. The **Director** tab of
-the other computer goes to the same Director, takes a reply along that you want to
-discuss, and **Chats** leads back to the chat you were in. For that, the phone has
-to be paired with both.
+starts and stops on either. Its jobs look at all of them. Opening Director from a
+chat on the other computer leads to the same one and takes a reply along that you
+want to discuss. The speech bubble beside its message box leads back to the chat
+you were in. For that, the phone has to be paired with both.
 
 The other computer's own Director, with its jobs, rests for as long. Rules for every
 omp agent, Memory and its reviews stay with each computer. A computer that is off is

@@ -1,8 +1,10 @@
-import { XIcon } from "lucide-react";
+import { SmartphoneIcon, XIcon } from "lucide-react";
 import { useRef, useState, type JSX, type RefObject } from "react";
 
+import { EmptyState } from "@/app/ui/EmptyState";
 import { Stage, StageAction, StageBar } from "@/app/ui/Stage";
 import type { PageLink } from "@/domain/page-link";
+import { givesPagesItsControls } from "@/platform/native-shell";
 import { LivePage } from "./LivePage";
 import { PreviewStart } from "./PreviewStart";
 import { usePreviewServers } from "./use-preview-servers";
@@ -28,7 +30,17 @@ export function PageStudio({ open, onOpenChange, target = null, sessionPath = nu
       // Back and Escape leave commenting first, and the page after it.
       onOpenChange={(next) => { if (!next && leave.current) leave.current(); else onOpenChange(next); }}
     >
-      <Studio key={target?.label} target={target} session={sessionPath} leave={leave} onClose={() => onOpenChange(false)} />
+      {givesPagesItsControls() ? (
+        <>
+          <div className="dark flex min-h-0 flex-1 flex-col items-center justify-center" data-testid="preview-old-app">
+            <EmptyState icon={<SmartphoneIcon />} title="Update the Pulse app first"
+              description="In this version, a page could use the app’s own controls, such as your pairings. Install the new one the way you installed this one." />
+          </div>
+          <CloseBar onClose={() => onOpenChange(false)} />
+        </>
+      ) : (
+        <Studio key={target?.label} target={target} session={sessionPath} leave={leave} onClose={() => onOpenChange(false)} />
+      )}
     </Stage>
   );
 }
@@ -47,9 +59,15 @@ function Studio({ target, session, leave, onClose }: {
   return (
     <>
       <PreviewStart servers={servers} onOpen={setLink} />
-      <StageBar edge="bottom">
-        <StageAction Icon={XIcon} label="Close preview" data-testid="preview-close" onClick={onClose} />
-      </StageBar>
+      <CloseBar onClose={onClose} />
     </>
+  );
+}
+
+function CloseBar({ onClose }: { onClose: () => void }) {
+  return (
+    <StageBar edge="bottom">
+      <StageAction Icon={XIcon} label="Close preview" data-testid="preview-close" onClick={onClose} />
+    </StageBar>
   );
 }

@@ -108,8 +108,8 @@ A dev server's page is code that an agent or a package wrote, and it runs on you
   text from a web page.
 - **Its own security headers are taken off.** They would stop it from being shown in Pulse. So a preview is
   no test of a page's content policy.
-- **The Android app up to 0.4.1** gives its controls to every frame in it, previewed pages
-  included. Update the app before you open pages that you don't trust.
+- **The Android app up to 0.4.1** gives its controls to every frame in it. Pulse opens no page in
+  such an app and asks for the update instead.
 
 ### Web Push
 

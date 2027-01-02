@@ -35,6 +35,13 @@ const GIVE_UP: Duration = Duration::from_secs(45);
 const LOOK_AGAIN: Duration = Duration::from_secs(5 * 60);
 /// One that had nothing to say may have been busy.
 const TRY_AGAIN: Duration = Duration::from_secs(30);
+/// From here on the system picks the port, for a server that does not care which one it
+/// gets: most often that of a test. Linux starts here, macOS and Windows at 49152.
+const PICKED: u16 = 32768;
+/// Such a server is asked when it is still there after this long. Tests count what their
+/// servers are asked, and Pulse's two requests made some fail while a phone had the chat
+/// open. Less than the phone waits until it looks again (`use-preview-servers.ts`).
+const STAYS: Duration = Duration::from_secs(3);
 /// How much of a page is read for its title and scripts.
 const READ: usize = 512 * 1024;
 /// A script longer than this is not read for its imports.
@@ -87,6 +94,8 @@ pub struct Servers {
     tls: Mutex<HashMap<u16, (Instant, bool)>>,
     /// The scripts of a project are read whole, so one project at a time.
     following: tokio::sync::Mutex<()>,
+    /// Since when that what listens now is known, by its port and `Listener::id`.
+    met: Mutex<HashMap<(u16, u64), Instant>>,
 }
 
 fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -94,6 +103,21 @@ fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Servers {
+    /// The ports of those in `open`, which is all that listens, that are there to stay.
+    fn staying(&self, open: impl Iterator<Item = Listener>, now: Instant) -> HashSet<u16> {
+        let mut met = lock(&self.met);
+        let before = std::mem::take(&mut *met);
+        let since = |known| before.get(&known).copied().unwrap_or(now);
+        *met = open
+            .map(|Listener { port, id, .. }| ((port, id), since((port, id))))
+            .collect();
+        let stays = |port, since| port < PICKED || now.duration_since(since) >= STAYS;
+        met.iter()
+            .filter(|((port, _), since)| stays(*port, **since))
+            .map(|((port, _), _)| *port)
+            .collect()
+    }
+
     /// What came of a look, unless another server has taken the port since.
     fn change(&self, listener: Listener, change: impl FnOnce(&mut Look)) {
         if let Some(look) = lock(&self.looks).get_mut(&listener.port)
@@ -148,8 +172,12 @@ pub async fn list(
     let mut found = found.unwrap_or_default();
     found.retain(|(listener, _)| preview.may_show(listener.port));
 
-    let mine = found.iter().filter(|(_, program)| program.is_some());
-    let looks = mine.map(|(listener, _)| timeout(NAME_WITHIN, look_at(preview, *listener)));
+    let open = found.iter().map(|(listener, _)| *listener);
+    let staying = preview.servers.staying(open, Instant::now());
+    let asked = found
+        .iter()
+        .filter(|(listener, program)| program.is_some() && staying.contains(&listener.port));
+    let looks = asked.map(|(listener, _)| timeout(NAME_WITHIN, look_at(preview, *listener)));
     join_all(looks).await;
 
     let looks = lock(&preview.servers.looks);
@@ -164,7 +192,7 @@ pub async fn list(
                 title: seen.and_then(|seen| seen.title.clone()),
                 program,
                 // One that is still at its first page is taken to have one.
-                page: seen.map_or(mine, |seen| seen.page),
+                page: seen.map_or(mine && staying.contains(&port), |seen| seen.page),
                 mine,
             }
         })
@@ -687,6 +715,29 @@ mod tests {
         let (seen, _) = first_page(&Servers::default(), port).await.unwrap();
         assert!(seen.page);
         assert_eq!(seen.title.as_deref(), Some("Roast & Co"));
+    }
+
+    /// The system picks the ports of a test's servers, and each lives for a moment.
+    #[test]
+    fn a_server_of_a_test_is_left_alone() {
+        let servers = Servers::default();
+        let listener = |port, id| Listener {
+            port,
+            id,
+            pid: None,
+            v6: false,
+        };
+        let staying = |open: [Listener; 2], now| {
+            let mut ports = Vec::from_iter(servers.staying(open.into_iter(), now));
+            ports.sort_unstable();
+            ports
+        };
+        let start = Instant::now();
+        let [vite, test, next] = [listener(5173, 1), listener(41753, 2), listener(41753, 3)];
+        assert_eq!(staying([vite, test], start), [5173]);
+        assert_eq!(staying([vite, test], start + STAYS), [5173, 41753]);
+        // The server of the next test got the same port.
+        assert_eq!(staying([vite, next], start + STAYS), [5173]);
     }
 
     /// Two phones have the chat open while the dev server compiles its first page.
