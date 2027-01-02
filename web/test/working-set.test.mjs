@@ -72,6 +72,44 @@ test('tabs draw the drawer icon and follow changes on this computer without rena
   drawn(active, 'Bell');
 });
 
+test('open tabs rank by assistant text across computers, not prompts, tool activity, reads or file times', async t => {
+  const rows = [
+    { ...chats[0], snippet: { role: 'assistant', lastReplyAt: 100 } },
+    { ...chats[1], snippet: { role: 'user', lastReplyAt: 300 } },
+    { ...chats[2], snippet: { role: 'assistant', lastReplyAt: 100 } },
+    { ...chats[3], snippet: { role: 'user' }, activeAt: 9999 },
+  ];
+  const remote = [{ ...chats[4], snippet: { role: 'assistant', lastReplyAt: 200 } }];
+  const f = await fixture(t, rows, remote);
+  const order = () => Array.from(f.w.document.querySelectorAll('[data-testid=working-chat]'), b => b.dataset.sessionPath);
+  const expected = [1, 4, 0, 2, 3].map(i => chats[i].path);
+  assert.deepEqual(order(), expected);
+  await f.act(async () => f.show(chats[2].path));
+  await f.update(rows.map((row, i) => i === 0 ? {
+    ...row, activeAt: 9000, mtime: 10000, revision: '3', snippet: { role: 'user', lastReplyAt: 100 },
+  } : row));
+  assert.deepEqual(order(), expected);
+  remote[0].snippet.lastReplyAt = 400;
+  await f.pass(1000);
+  assert.deepEqual(order(), [4, 1, 0, 2, 3].map(i => chats[i].path));
+  await f.update(rows.map((row, i) => i === 2 ? { ...row, snippet: { role: 'assistant', lastReplyAt: 500 } } : row));
+  assert.deepEqual(order(), [2, 4, 1, 0, 3].map(i => chats[i].path));
+  assert.equal(f.w.document.querySelector('[aria-current=page]').dataset.sessionPath, chats[2].path);
+});
+
+test('a new agent reply waits for the tap to finish before moving the tab under it', async t => {
+  const f = await fixture(t, chats.slice(0, 3));
+  const first = f.buttons()[0];
+  await f.press(first, 'pointerdown');
+  await f.update([chats[0], chats[1], { ...chats[2], snippet: { role: 'assistant', lastReplyAt: 400 } }]);
+  assert.equal(f.buttons()[0], first);
+  await f.press(first, 'pointerup');
+  await f.press(first, 'click');
+  assert.deepEqual(Array.from(f.selected), [chats[1].path]);
+  await f.pass(20);
+  assert.deepEqual(f.paths(), [chats[2].path, chats[1].path]);
+});
+
 test('remote polls and open-chat updates do not reread the other 49 local markers', async t => {
   const remote = chats.map(row => ({ ...row }));
   const f = await fixture(t, chats, remote);
@@ -123,8 +161,9 @@ test('the active tab has one button; closing from its menu switches to its neigh
   assert.deepEqual(f.paths(), chats.slice(0, 3).map(c => c.path));
 });
 
-test('tab names and order survive switching without changing the chat title', async t => {
-  const f = await fixture(t, chats.slice(0, 3));
+test('manual order survives switching until a newer reply, without losing a custom tab name', async t => {
+  const rows = chats.slice(0, 3).map((row, i) => ({ ...row, snippet: { role: 'assistant', lastReplyAt: 300 - i } }));
+  const f = await fixture(t, rows);
   const doc = f.w.document;
   const action = text => [...doc.querySelectorAll('button')].find(b => b.textContent.trim() === text);
   await f.press(doc.querySelector('[aria-current=page]'), 'click');
@@ -140,6 +179,9 @@ test('tab names and order survive switching without changing the chat title', as
   assert.equal(f.paths()[1], chats[0].path);
   assert.equal(f.buttons()[1].textContent, 'Local');
   assert.equal(f.store.getState().sessions[0].title, 'Chat 0');
+  await f.update([rows[0], rows[1], { ...rows[2], snippet: { role: 'assistant', lastReplyAt: 400 } }]);
+  assert.deepEqual(f.paths(), [chats[2].path, chats[0].path, chats[1].path]);
+  assert.equal(f.buttons()[1].textContent, 'Local');
 });
 
 test('one tap opens the remote tile on its computer, not the local copy with the same title and path', async t => {

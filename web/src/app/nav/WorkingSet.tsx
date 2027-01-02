@@ -94,7 +94,11 @@ export function WorkingSet({ store, current, select, onNewChat }: Workspace & { 
     return { row, id: fingerprint(window.location.origin, current), state: "idle" };
   }, [current, sessions]);
   const rows = useMemo(() => local.concat(remote), [local, remote]);
-  const { items, labels, actions } = useChatTabs(rows, recent, active);
+  const { items, labels, actions, latest } = useChatTabs(rows, recent, active);
+  // Defer both the reorder and the scroll that reveals the active chat.
+  // Otherwise a reply can slide the intended tab away under a fingertip.
+  const [held, hold] = useState<typeof items | null>(null);
+  const shown = held ?? items;
   const [editing, edit] = useState<string | null>(null);
   const [name, setName] = useState("");
   const press = useLongPress();
@@ -116,7 +120,7 @@ export function WorkingSet({ store, current, select, onNewChat }: Workspace & { 
     else if (end > el.scrollLeft + el.clientWidth) el.scrollLeft = end - el.clientWidth;
   };
   const activeId = active?.id;
-  const activeSlot = items.findIndex(item => item === active);
+  const activeSlot = shown.findIndex(item => item.id === activeId);
   useLayoutEffect(() => {
     const el = list.current;
     if (!el) return;
@@ -129,7 +133,7 @@ export function WorkingSet({ store, current, select, onNewChat }: Workspace & { 
     const observer = new ResizeObserver(resize);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [activeId, activeSlot, labels, items.length]);
+  }, [activeId, activeSlot, labels, shown.length]);
   function close(item: Destination) {
     const at = items.findIndex(candidate => chatKey(candidate.row, candidate.computer) === chatKey(item.row, item.computer));
     if (at < 0) return;
@@ -150,8 +154,6 @@ export function WorkingSet({ store, current, select, onNewChat }: Workspace & { 
       },
     }, { kind: "undo", durationMs: 5000, group: "tab-close" });
   }
-  // A change in a worker's status can move its slot between touch and click.
-  const [held, hold] = useState<typeof items | null>(null);
   useLayoutEffect(() => {
     gesture.current = null;
     edit(null);
@@ -171,7 +173,6 @@ export function WorkingSet({ store, current, select, onNewChat }: Workspace & { 
       document.removeEventListener("visibilitychange", release);
     };
   }, [held]);
-  const shown = held ?? items;
   const taken = new Set<string>();
   if (!shown.length && !onNewChat) return null;
   return <>
@@ -266,7 +267,7 @@ export function WorkingSet({ store, current, select, onNewChat }: Workspace & { 
             {([-1, 1] as const).map(dir => {
               const other = items[index + dir];
               return <button type="button" key={dir} disabled={!other} className="flex h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-surface-2 disabled:opacity-40"
-                onClick={() => { actions.move(target.id, other.id); edit(null); requestAnimationFrame(() => reveal(target.id)); }}>
+                onClick={() => { actions.move(target.id, other.id, latest); edit(null); requestAnimationFrame(() => reveal(target.id)); }}>
                 {dir < 0 ? <><ArrowLeftIcon size={16} /> Move left</> : <>Move right <ArrowRightIcon size={16} /></>}
               </button>;
             })}

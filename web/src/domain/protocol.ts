@@ -232,7 +232,14 @@ export interface OmpSessionSummary extends JsonObject {
   lastTurnOutcome?: "completed" | "failed" | string;
   capabilities?: OmpSessionCapabilities;
   /** Last entry preview the daemon attaches to every listing row (src/sessions/index.rs). */
-  snippet?: { role?: string; text?: string; /** An agent's words as one plain sentence (src/sessions/jsonl/gist.rs). */ gist?: string } | null;
+  snippet?: {
+    role?: string;
+    text?: string;
+    /** An agent's words as one plain sentence (src/sessions/jsonl/gist.rs). */
+    gist?: string;
+    /** Epoch ms of the last assistant text, independent of the preview role. */
+    lastReplyAt?: number;
+  } | null;
   messageCount?: number;
   /** Exact context percent; only daemon-hosted live children report it. */
   ctxPercent?: number;
