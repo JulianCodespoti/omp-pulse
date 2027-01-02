@@ -243,6 +243,10 @@ function transformHast(tree, sourceFile, currentSlug) {
         seenIds.set(base, count + 1);
         node.properties = node.properties || {};
         node.properties.id = count === 0 ? base : `${base}-${count}`;
+      } else if (node.tagName === "img" && node.properties?.src?.startsWith("../media/")) {
+        // The guides sit beside media in the repo, but the site serves it under assets.
+        node.properties.src = posix.relative(posix.dirname(currentSlug), `assets/media/${posix.basename(node.properties.src)}`);
+        node.properties.width = 390;
       } else if (node.tagName === "a" && typeof node.properties?.href === "string") {
         const resolved = resolveDocLink(node.properties.href, sourceFile, currentSlug);
         node.properties.href = resolved;
@@ -1231,6 +1235,9 @@ export function buildSite(outDir = DIST) {
     "film.webm",
     "film-poster.jpg",
     "screenshot-chat.png",
+    "screenshot-chat-tabs.png",
+    "screenshot-director-tabs.png",
+    "screenshot-chat-tab-menu.png",
     "screenshot-notice.png",
     "screenshot-plugin.png",
     "screenshot-drawer.png",

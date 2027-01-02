@@ -59,6 +59,11 @@ test("website builds cleanly and all internal links, anchors, and media resolve"
     assert.doesNotMatch(landing, /SessionsScreen|all-chats-layer|screenshot-sessions\.png/);
     assert.doesNotMatch(landing, /\b[\w/]+\.rs\b/, "landing page shows no source file names");
 
+    const guide = pageHtml.get("docs/getting-started.html");
+    for (const shot of ["chat-tabs", "director-tabs", "chat-tab-menu"]) {
+      assert.ok(guide.includes(`src="../assets/media/screenshot-${shot}.png"`), `missing inline screenshot: ${shot}`);
+    }
+
     // Validate every href and src across every generated HTML page
     for (const [relPage, html] of pageHtml.entries()) {
       const pageDir = dirname(join(out, relPage));

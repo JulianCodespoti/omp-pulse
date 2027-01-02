@@ -10,19 +10,20 @@ export type MainTab = "chats" | "director";
 export interface MainTabBarProps {
   activeTab: MainTab;
   workspace: Workspace;
+  onNewChat?: () => void;
   onSelectChats: () => void;
   onSelectDirector: () => void;
 }
 
 /** Keep the destination in the same thumb position on both sides of a switch. */
-export function MainTabBar({ activeTab, workspace, onSelectChats, onSelectDirector }: MainTabBarProps) {
+export function MainTabBar({ activeTab, workspace, onNewChat, onSelectChats, onSelectDirector }: MainTabBarProps) {
   const director = useDirector();
   const back = activeTab === "director";
   return (
     <nav aria-label="Open chats" data-testid="main-tab-bar" data-swipe-ignore
       className="flex h-11 min-w-0 items-stretch gap-1"
       onMouseDown={event => event.preventDefault()}>
-      <WorkingSet {...workspace} />
+      <WorkingSet {...workspace} onNewChat={onNewChat} />
       <button type="button" data-testid={back ? "tab-chats" : "tab-director"}
         aria-label={back ? "Return to chats" : "Open Director"}
         className="relative ml-auto flex size-11 shrink-0 items-center justify-center rounded-xl text-primary-text outline-none before:absolute before:left-0 before:h-5 before:border-l before:border-hairline active:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring"

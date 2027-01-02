@@ -305,7 +305,7 @@ test('DotActionCard renders cross-chat actions and jumps directly to the target 
   await act(async () => view.unmount());
 });
 
-test('MainTabBar offers only the opposite destination, with a waveform for Director', async (t) => {
+test('New chat leads the scrolling list even with no chats in Director, but is absent on the new chat screen', async (t) => {
   const { w, f, act } = await createEnv(t);
   mockFetch(w, () => ({ body: { ok: true, sessionPath: null, exists: false, running: false, model: '' } }));
 
@@ -314,13 +314,18 @@ test('MainTabBar offers only the opposite destination, with a waveform for Direc
   await act(async () => {
     view = f.renderTabBar({
       activeTab: 'director',
+      onNewChat: () => events.push('new'),
       onSelectChats: () => events.push('chats'),
       onSelectDirector: () => events.push('director'),
       onEnterDirector: () => events.push('enter-director'),
     });
   });
 
-  assert.ok(w.document.querySelector('[data-testid="main-tab-bar"]'));
+  const bar = w.document.querySelector('[data-testid="main-tab-bar"]');
+  const rail = bar.querySelector('[data-testid="working-set"]');
+  assert.equal(rail.firstElementChild.getAttribute('aria-label'), 'New chat');
+  assert.equal(bar.lastElementChild.dataset.testid, 'tab-chats');
+  await act(async () => rail.firstElementChild.click());
   assert.equal(w.document.querySelector('[data-testid="tab-director"]'), null);
   assert.equal(w.document.querySelector('[data-testid="tab-inbox"]'), null);
 
@@ -336,9 +341,10 @@ test('MainTabBar offers only the opposite destination, with a waveform for Direc
     });
   });
   assert.equal(w.document.querySelector('[data-testid="tab-chats"]'), null);
+  assert.equal(w.document.querySelector('[data-testid="tab-new-chat"]'), null);
   assert.ok(w.document.querySelector('[data-testid="tab-director"] [data-testid="director-mark"]'));
   await act(async () => w.document.querySelector('[data-testid="tab-director"]').click());
-  assert.deepEqual(events, ['chats', 'enter-director']);
+  assert.deepEqual(events, ['new', 'chats', 'enter-director']);
   await act(async () => view.unmount());
 });
 

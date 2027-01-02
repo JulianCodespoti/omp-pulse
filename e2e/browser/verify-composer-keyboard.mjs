@@ -3,9 +3,8 @@
 // of it (iOS). Exercise both against real layout without sending a message.
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { openPairedPage } from '../lib/browser-pairing.mjs';
-import { showSessionsList } from '../lib/chat-nav.mjs';
 import { launchBrowser } from '../lib/env.mjs';
 import { atRest, until } from '../lib/wait.mjs';
 
@@ -267,27 +266,35 @@ try {
   // need the WebKit rule too, or the thumb cuts the active tab off the editor.
   await page.waitForSelector('[data-testid="working-set"] [data-active]', { visible: true });
   const tabLayout = await page.$eval('[data-testid="working-set"]', rail => {
+    const nav = rail.closest('nav');
+    const add = rail.querySelector('[data-testid="tab-new-chat"]');
+    const director = nav.querySelector('[data-testid="tab-director"]');
     rail.style.maxWidth = '60px';
     try {
-      rail.scrollLeft = 12;
+      const right = director.getBoundingClientRect().right;
+      rail.scrollLeft = rail.scrollWidth;
       const tab = rail.querySelector('[data-active]');
-      const editor = rail.closest('nav').nextElementSibling;
+      const editor = nav.nextElementSibling;
       return {
-        scrolls: rail.scrollLeft > 0,
+        first: rail.firstElementChild === add,
+        scrolledAway: add.getBoundingClientRect().right <= rail.getBoundingClientRect().left,
+        directorFixed: director.getBoundingClientRect().right === right,
         scrollbar: getComputedStyle(rail).scrollbarWidth,
         webkit: getComputedStyle(rail, '::-webkit-scrollbar').display,
         gap: editor.getBoundingClientRect().top - tab.getBoundingClientRect().bottom,
       };
     } finally {
+      rail.scrollLeft = 0;
       rail.style.removeProperty('max-width');
     }
   });
-  assert.deepEqual(tabLayout, { scrolls: true, scrollbar: 'none', webkit: 'none', gap: 0 });
+  assert.deepEqual(tabLayout, { first: true, scrolledAway: true, directorFixed: true, scrollbar: 'none', webkit: 'none', gap: 0 });
 
   await edit(chat, 'Chat');
-  await showSessionsList(page);
-  await page.tap('[data-testid="switcher-new-chat"]');
-  await page.waitForSelector('[data-testid="session-switcher"]', { hidden: true });
+  await page.tap('[data-testid="tab-new-chat"]');
+  await page.waitForSelector(home, { visible: true });
+  await page.waitForSelector('[data-testid="tab-new-chat"]', { hidden: true });
+  assert.equal(await page.$eval('[data-testid="new-session-project"]', chip => chip.textContent.trim()), basename(tmp));
   await edit(home, 'New chat');
   let lookups = 0;
   page.on('request', request => {

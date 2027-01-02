@@ -164,6 +164,24 @@ When your agent starts a dev server, a button with the page's name appears under
 to use the page on your phone, tap what should change, and compare it with how it was:
 [Reviewing what an agent builds](reviewing.md).
 
+### Switch chats
+
+Tap a tab above the message box to switch chats. Swipe along the row to see more tabs.
+Swipe back to the start of the row and tap **+** to open a new chat in the same
+project. You can change the project before sending your first message.
+
+![Chat tabs between the New chat plus button and the Director waveform.](../media/screenshot-chat-tabs.png)
+
+Tap the waveform to open [Director](configuration.md#director). Tap the speech bubble
+in the same spot to return to your chats.
+
+![Director’s message box with a speech bubble at the right end of the tab row.](../media/screenshot-director-tabs.png)
+
+Tap the active tab or press and hold any tab to rename, move or close it. **Close tab**
+keeps the chat, its draft and any running work. Tap **Undo** to put the tab back.
+
+![The Chat tab menu with a name field and buttons to save, move or close the tab.](../media/screenshot-chat-tab-menu.png)
+
 ### Chat icons
 
 Pulse picks icons on this device from chat titles and project names, even with Director off. To pick
