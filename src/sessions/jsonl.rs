@@ -169,7 +169,7 @@ pub struct BackwardRead {
 }
 
 /// Newest chat-message snippet for the session-list inbox (`/api/sessions`
-/// rows gain `snippet`). Wire shape: `{"role","text"}`.
+/// rows gain `snippet`).
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Snippet {
     pub role: String,
@@ -177,6 +177,9 @@ pub struct Snippet {
     /// What an agent wrote, as one plain line for the chat list.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gist: Option<String>,
+    /// Epoch ms of the last assistant text, even when the preview is a newer prompt.
+    #[serde(rename = "lastReplyAt", skip_serializing_if = "Option::is_none")]
+    pub last_reply_at: Option<f64>,
     /// When that message was written (epoch ms). Internal: it orders the
     /// list when the metadata window held no message; not part of the wire.
     #[serde(skip)]

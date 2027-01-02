@@ -22,10 +22,7 @@ const SNIPPET_MAX: usize = 160;
 /// yet". Paging by entries bounds the scan (16 pages of 32 = 512 newest
 /// entries) while capturing arbitrarily large lines whole; tool-heavy tails
 /// measured 386 deep in the wild.
-fn newest_matching(
-    path: &Path,
-    mut accept: impl FnMut(&serde_json::Map<String, Value>) -> bool,
-) -> Option<Value> {
+fn newest_matching(path: &Path, mut accept: impl FnMut(&Value) -> bool) -> Option<Value> {
     const PAGE: usize = 32;
     const MAX_PAGES: usize = 16;
     let mut before: Option<u64> = None;
@@ -35,9 +32,7 @@ fn newest_matching(
             return None;
         }
         for entry in page.entries.into_iter().rev() {
-            if let Some(obj) = entry.as_object()
-                && accept(obj)
-            {
+            if accept(&entry) {
                 return Some(entry);
             }
         }
@@ -54,33 +49,37 @@ fn newest_matching(
 /// older ones. Missing or unreadable files, and sessions with no matching
 /// message in the bounded scan, yield None — never an error or panic.
 pub fn last_snippet(path: &Path) -> Option<Snippet> {
-    let hit = newest_matching(path, |obj| {
-        if obj.get("type").and_then(|t| t.as_str()) != Some("message") {
+    // Keep the preview and the reply clock in one bounded scan. A prompt
+    // replaces the preview but must not move the tab ahead of a real reply.
+    let mut preview = None;
+    let reply = newest_matching(path, |entry| {
+        if entry.get("type").and_then(Value::as_str) != Some("message") {
             return false;
         }
-        let Some(msg) = obj.get("message").and_then(|m| m.as_object()) else {
+        let Some(role @ ("user" | "assistant")) = entry.as_object().and_then(role) else {
             return false;
         };
-        let Some(role) = msg.get("role").and_then(|r| r.as_str()) else {
-            return false;
-        };
-        if role != "user" && role != "assistant" {
+        if role == "user" && preview.is_some() {
             return false;
         }
-        let Some(raw) = extract_message_text(msg.get("content")) else {
+        let Some(raw) = extract_message_text(entry.pointer("/message/content")) else {
             return false;
         };
-        !collapse_ws(&raw).is_empty()
-    })?;
-    let msg = hit.get("message")?.as_object()?;
-    let role = msg.get("role")?.as_str()?;
-    let raw = extract_message_text(msg.get("content"))?;
-    Some(Snippet {
-        role: role.to_string(),
-        text: truncate_snippet(&collapse_ws(&without_block_markers(&raw))),
-        gist: (role == "assistant").then(|| gist(&raw)).flatten(),
-        at: entry_time_ms(&hit),
-    })
+        if raw.trim().is_empty() {
+            return false;
+        }
+        preview.get_or_insert_with(|| Snippet {
+            role: role.to_string(),
+            text: truncate_snippet(&collapse_ws(&without_block_markers(&raw))),
+            gist: (role == "assistant").then(|| gist(&raw)).flatten(),
+            last_reply_at: None,
+            at: entry_time_ms(entry),
+        });
+        role == "assistant"
+    });
+    let mut preview = preview?;
+    preview.last_reply_at = reply.as_ref().and_then(entry_time_ms);
+    Some(preview)
 }
 /// Return identity metadata from one bounded tail read. The scan stops once
 /// both the newest visible entry and the latest terminal outcome are known.
@@ -206,13 +205,13 @@ pub(super) fn newest_turn(path: &Path) -> Option<(String, f64)> {
     if let (Some(id), Some(at)) = (tail.latest_entry_id, tail.active_at) {
         return Some((id, at));
     }
-    let entry = newest_matching(path, is_visible_entry)?;
+    let entry = newest_matching(path, |v| v.as_object().is_some_and(is_visible_entry))?;
     Some((visible_entry_id(&entry)?, entry_time_ms(&entry)?))
 }
 
 /// Id of the newest message a person sent.
 pub(super) fn newest_request(path: &Path) -> Option<String> {
-    let entry = newest_matching(path, |entry| role(entry) == Some("user"))?;
+    let entry = newest_matching(path, |v| v.as_object().and_then(role) == Some("user"))?;
     visible_entry_id(&entry)
 }
 
@@ -839,6 +838,26 @@ mod tests {
         let snippet = last_snippet(&p).expect("snippet");
         assert_eq!(snippet.role, "user");
         assert!(snippet.text.contains("hello there"), "{}", snippet.text);
+        assert!(snippet.last_reply_at.is_none());
+    }
+
+    #[test]
+    fn last_reply_clock_ignores_prompts_thinking_and_tool_traffic() {
+        let p = scratch(
+            "last-reply-clock",
+            concat!(
+                "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"timestamp\":100,\"content\":\"first\"}}\n",
+                "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"timestamp\":200,\"content\":[{\"type\":\"text\",\"text\":\"second\"}]}}\n",
+                "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"timestamp\":300,\"content\":\"next question\"}}\n",
+                "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"timestamp\":400,\"content\":[{\"type\":\"thinking\"},{\"type\":\"toolCall\"}]}}\n",
+                "{\"type\":\"message\",\"message\":{\"role\":\"toolResult\",\"timestamp\":500,\"content\":\"output\"}}\n",
+            ),
+        );
+        let snippet = last_snippet(&p).unwrap();
+        assert_eq!(snippet.text, "next question");
+        assert_eq!(snippet.at, Some(300.0));
+        assert_eq!(serde_json::to_value(snippet).unwrap()["lastReplyAt"], 200.0);
+        let _ = fs::remove_file(p);
     }
 
     #[test]
